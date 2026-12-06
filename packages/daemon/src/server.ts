@@ -28,6 +28,7 @@ import { ApprovalHub } from "./core/approval-hub.js";
 import { BotRegistry } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
+import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { SettingsStore } from "./core/settings-store.js";
 import { openDaemonDatabase } from "./db/schema.js";
 
@@ -236,21 +237,35 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       if (pathname === "/api/v1/runtimes/health" && req.method === "GET") {
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
-        const runtimes = await runtimeManager.checkAllHealth(overrides);
+        const forceRefresh = url.searchParams.get("refresh") === "1";
+        const runtimes = await runtimeManager.checkAllHealth(overrides, { forceRefresh });
         sendJson(res, 200, { runtimes });
         return;
       }
 
-      const rtInstallMatch = pathname.match(/^\/api\/v1\/runtimes\/([^/]+)\/install$/);
-      if (rtInstallMatch && req.method === "POST") {
-        const rtType = RuntimeTypeSchema.parse(decodeURIComponent(rtInstallMatch[1]));
+      const rtActionMatch = pathname.match(/^\/api\/v1\/runtimes\/([^/]+)\/(install|update|login)$/);
+      if (rtActionMatch && req.method === "POST") {
+        const rtType = RuntimeTypeSchema.parse(decodeURIComponent(rtActionMatch[1]));
+        const action = rtActionMatch[2];
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+        if (action === "login") {
+          const result = await runtimeManager.launchLogin(rtType, overrides[rtType]);
+          sendJson(res, result.ok ? 200 : 500, result);
+          return;
+        }
         const result = await runtimeManager.installOrUpdate(rtType, overrides[rtType]);
         sendJson(res, 200, result);
         return;
       }
 
       // ── 全局 MCP 服务器管理 API ──
+      if (pathname === "/api/v1/mcp-servers/discovered" && req.method === "GET") {
+        const existingNames = new Set(
+          settingsStore.listMcpServers().map((s) => s.name.trim().toLowerCase())
+        );
+        sendJson(res, 200, discoverLocalMcpServers(existingNames));
+        return;
+      }
       if (pathname === "/api/v1/mcp-servers" && req.method === "GET") {
         sendJson(res, 200, { servers: settingsStore.listMcpServers() });
         return;

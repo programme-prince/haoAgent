@@ -16,6 +16,24 @@ export interface GlobalMcpServerRecord {
   updatedAt: string;
 }
 
+export interface DiscoveredMcpServer {
+  key: string;
+  name: string;
+  sources: string[];
+  transport: "http" | "stdio";
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  imported: boolean;
+}
+
+export interface DiscoveredMcpServersResponse {
+  servers: DiscoveredMcpServer[];
+  scannedSources: string[];
+}
+
 export const CreateGlobalMcpInputSchema = McpServerConfigSchema.extend({
   description: z.string().max(300).optional().default(""),
   enabled: z.boolean().optional().default(true),

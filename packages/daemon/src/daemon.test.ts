@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseMcpServerInput } from "@haoagent/shared";
+import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 describe("haoAgent Daemon end-to-end", () => {
@@ -149,5 +151,95 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(history.length).toBeGreaterThanOrEqual(2);
     expect(history.some((m) => m.senderBotId === master.id && m.targetBotId === backend.id)).toBe(true);
     expect(history.some((m) => m.senderBotId === backend.id)).toBe(true);
+  });
+
+  it("parses custom MCP URLs, CLI commands, and JSON configs accurately", () => {
+    const urlRes = parseMcpServerInput("https://mcp.context7.com/mcp");
+    expect(urlRes.ok).toBe(true);
+    expect(urlRes.kind).toBe("url");
+    expect(urlRes.servers).toHaveLength(1);
+    expect(urlRes.servers[0]).toMatchObject({
+      name: "context7",
+      transport: "http",
+      url: "https://mcp.context7.com/mcp",
+    });
+
+    const cmdRes = parseMcpServerInput('GITHUB_TOKEN=abc npx -y @modelcontextprotocol/server-filesystem "D:\\My Docs"');
+    expect(cmdRes.ok).toBe(true);
+    expect(cmdRes.kind).toBe("command");
+    expect(cmdRes.servers[0]).toMatchObject({
+      name: "filesystem",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-filesystem", "D:\\My Docs"],
+      env: { GITHUB_TOKEN: "abc" },
+    });
+
+    const jsonRes = parseMcpServerInput(
+      JSON.stringify({
+        mcpServers: {
+          playwright: { command: "npx", args: ["-y", "@playwright/mcp@latest"] },
+          linear: { url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer tok" } },
+        },
+      })
+    );
+    expect(jsonRes.ok).toBe(true);
+    expect(jsonRes.kind).toBe("json");
+    expect(jsonRes.servers).toHaveLength(2);
+    expect(jsonRes.servers[0].name).toBe("playwright");
+    expect(jsonRes.servers[1]).toMatchObject({
+      name: "linear",
+      transport: "http",
+      url: "https://mcp.linear.app/mcp",
+      headers: { Authorization: "Bearer tok" },
+    });
+  });
+
+  it("discovers MCP servers across Claude, Codex, and Antigravity configs and exposes API", async () => {
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-home-"));
+    try {
+      fs.writeFileSync(
+        path.join(fakeHome, ".claude.json"),
+        JSON.stringify({
+          mcpServers: {
+            "kimi-cu": { command: "npx", args: ["-y", "kimi-cu"] },
+          },
+        })
+      );
+      fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeHome, ".codex", "config.toml"),
+        `[mcp_servers."kimi-cu"]\ncommand = "npx"\nargs = ["-y", "kimi-cu"]\n`
+      );
+      fs.mkdirSync(path.join(fakeHome, ".gemini", "antigravity"), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeHome, ".gemini", "antigravity", "mcp_config.json"),
+        JSON.stringify({
+          mcpServers: {
+            "kimi-cu": { command: "npx", args: ["-y", "kimi-cu"] },
+            "docs-http": { url: "https://mcp.context7.com/mcp" },
+          },
+        })
+      );
+
+      const res = discoverLocalMcpServers(new Set(["docs-http"]), fakeHome);
+      expect(res.scannedSources).toEqual(expect.arrayContaining(["Claude", "Codex", "Antigravity"]));
+      const kimi = res.servers.find((s) => s.key === "kimi-cu");
+      expect(kimi).toBeDefined();
+      expect(kimi?.sources).toEqual(["Claude", "Antigravity", "Codex"]);
+      expect(kimi?.imported).toBe(false);
+
+      const docs = res.servers.find((s) => s.key === "docs-http");
+      expect(docs?.imported).toBe(true);
+      expect(docs?.transport).toBe("http");
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
+
+    const apiRes = await fetch(`${daemon.baseUrl}/api/v1/mcp-servers/discovered`);
+    expect(apiRes.status).toBe(200);
+    const body = (await apiRes.json()) as { servers: unknown[]; scannedSources: string[] };
+    expect(Array.isArray(body.servers)).toBe(true);
+    expect(Array.isArray(body.scannedSources)).toBe(true);
   });
 });

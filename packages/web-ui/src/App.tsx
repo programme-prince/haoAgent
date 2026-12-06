@@ -175,12 +175,12 @@ export function App() {
     ? openFileTabs.find((t) => t.tabId === activeFileTabId) ?? null
     : null;
 
-  const refreshCore = async () => {
+  const refreshCore = async (forceRuntimeRefresh = false) => {
     try {
       const [bRes, cRes, rRes, aRes, sRes, mRes] = await Promise.all([
         api.listBots(),
         api.listChannels(),
-        api.getRuntimesHealth(),
+        api.getRuntimesHealth(forceRuntimeRefresh),
         api.listPendingApprovals(),
         api.getSystemInfo(),
         api.listMcpServers(),

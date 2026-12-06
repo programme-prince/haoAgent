@@ -53,6 +53,11 @@ export interface RuntimeHealthInfo {
   displayName?: string;
   description?: string;
   version?: string;
+  latestVersion?: string;
+  hasUpdate?: boolean;
+  canInstall?: boolean;
+  canUpdate?: boolean;
+  canLogin?: boolean;
   binaryPath?: string;
   hint?: string;
   installCommand?: string;

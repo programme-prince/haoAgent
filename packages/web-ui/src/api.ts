@@ -7,6 +7,7 @@ import type {
   CreateBotInput,
   CreateChannelInput,
   CreateGlobalMcpInput,
+  DiscoveredMcpServersResponse,
   GlobalMcpServerRecord,
   MemoryItem,
   MessageRecord,
@@ -56,6 +57,13 @@ export interface RuntimeInstallResult {
   runtime: RuntimeHealthInfo;
 }
 
+export interface RuntimeLoginResult {
+  ok: boolean;
+  launched: boolean;
+  command: string;
+  message: string;
+}
+
 export const api = {
   getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
@@ -63,12 +71,25 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  getRuntimesHealth: () => request<{ runtimes: RuntimeHealthInfo[] }>("/api/v1/runtimes/health"),
+  getRuntimesHealth: (forceRefresh = false) =>
+    request<{ runtimes: RuntimeHealthInfo[] }>(
+      `/api/v1/runtimes/health${forceRefresh ? "?refresh=1" : ""}`
+    ),
   installRuntime: (type: RuntimeType) =>
     request<RuntimeInstallResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/install`, {
       method: "POST",
     }),
+  updateRuntime: (type: RuntimeType) =>
+    request<RuntimeInstallResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/update`, {
+      method: "POST",
+    }),
+  loginRuntime: (type: RuntimeType) =>
+    request<RuntimeLoginResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/login`, {
+      method: "POST",
+    }),
 
+  listDiscoveredMcpServers: () =>
+    request<DiscoveredMcpServersResponse>("/api/v1/mcp-servers/discovered"),
   listMcpServers: () => request<{ servers: GlobalMcpServerRecord[] }>("/api/v1/mcp-servers"),
   createMcpServer: (input: CreateGlobalMcpInput) =>
     request<{ server: GlobalMcpServerRecord }>("/api/v1/mcp-servers", {
