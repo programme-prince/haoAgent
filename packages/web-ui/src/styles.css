@@ -1220,18 +1220,30 @@ body,
   z-index: 200;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1100px) {
+  .sidebar {
+    width: 220px;
+  }
   .inspector {
-    display: none;
+    width: 248px;
   }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 720px) {
   .rail {
     display: none;
   }
   .sidebar {
-    width: 210px;
+    width: 200px;
+  }
+  .inspector {
+    position: fixed;
+    top: 38px;
+    right: 0;
+    bottom: 26px;
+    width: 280px;
+    z-index: 50;
+    box-shadow: var(--shadow-modal);
   }
   .form-row-2,
   .runtime-grid {
