@@ -14,6 +14,26 @@ export function getBotDir(botId: string, dataDir = getDataDir()): string {
   return path.join(dataDir, "bots", botId);
 }
 
+export function getBotWorkspaceDir(botId: string, dataDir = getDataDir()): string {
+  return path.join(getBotDir(botId, dataDir), "workspace");
+}
+
+/**
+ * 将名称转为合法的目录/ID slug（小写字母、数字、-、_）
+ */
+export function slugifyBotId(input: string): string {
+  const cleaned = input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "")
+    .slice(0, 32);
+  if (/^[a-z0-9][a-z0-9_-]{1,31}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return "";
+}
+
 /**
  * 所有 Bot 共享的统一系统指令基座（保持前缀稳定以利缓存命中）。
  * 差异化内容（人设、独立记忆、频道上下文）由 Daemon 在运行期动态拼接。

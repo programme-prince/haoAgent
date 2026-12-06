@@ -4,6 +4,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   getBotDir,
+  getBotWorkspaceDir,
+  slugifyBotId,
   type BotConfig,
   type CreateBotInput,
   type McpServerConfig,
@@ -71,12 +73,112 @@ export class BotRegistry {
     return first ? this.rowToBot(first) : null;
   }
 
-  createBot(input: CreateBotInput): BotConfig {
-    const id = input.id || `bot_${crypto.randomBytes(4).toString("hex")}`;
-    const botDir = getBotDir(id, this.dataDir);
-    fs.mkdirSync(botDir, { recursive: true });
+  private resolveNewBotId(input: CreateBotInput): string {
+    if (input.id?.trim()) {
+      const explicit = input.id.trim().toLowerCase();
+      if (this.getBot(explicit)) {
+        throw new Error(`实际名称（目录 ID）「${explicit}」已存在，请换一个英文名称`);
+      }
+      return explicit;
+    }
+    const base = slugifyBotId(input.name);
+    if (base) {
+      if (!this.getBot(base)) return base;
+      for (let i = 2; i < 100; i++) {
+        const candidate = `${base.slice(0, 28)}-${i}`;
+        if (!this.getBot(candidate)) return candidate;
+      }
+    }
+    return `bot_${crypto.randomBytes(4).toString("hex")}`;
+  }
 
-    const personaPath = path.join(botDir, "persona.md");
+  private writeBotJson(bot: BotConfig): void {
+    const botDir = getBotDir(bot.id, this.dataDir);
+    fs.mkdirSync(botDir, { recursive: true });
+    const botJsonPath = path.join(botDir, "bot.json");
+    const payload = {
+      id: bot.id,
+      name: bot.name,
+      role: bot.role,
+      runtimeType: bot.runtimeType,
+      runtimeConfig: bot.runtimeConfig,
+      workspaceRoot: bot.workspaceRoot || getBotWorkspaceDir(bot.id, this.dataDir),
+      approvalPolicy: bot.approvalPolicy,
+      isMaster: bot.isMaster,
+      enabled: bot.enabled,
+      personaPath: bot.personaPath,
+      memoryPath: bot.memoryPath,
+      updatedAt: bot.updatedAt,
+    };
+    fs.writeFileSync(botJsonPath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
+  }
+
+  ensureBotScaffold(botId: string): void {
+    const bot = this.getBot(botId);
+    if (!bot) return;
+    const botDir = getBotDir(botId, this.dataDir);
+    for (const sub of [
+      "",
+      ".agents",
+      ".agents/skills",
+      ".claude",
+      ".claude/skills",
+      "memory",
+      "skills",
+      "workspace",
+    ]) {
+      fs.mkdirSync(path.join(botDir, sub), { recursive: true });
+    }
+
+    const soulPath = path.join(botDir, "SOUL.md");
+    if (!fs.existsSync(soulPath)) {
+      const personaText = bot.persona || `你是「${bot.name}」，职责是：${bot.role}。`;
+      fs.writeFileSync(soulPath, `# ${bot.name} (@${bot.id})\n\n${personaText.trim()}\n`, "utf-8");
+    }
+
+    const agentsPath = path.join(botDir, "AGENTS.md");
+    if (!fs.existsSync(agentsPath)) {
+      fs.writeFileSync(
+        agentsPath,
+        `# AGENTS.md — ${bot.name} (@${bot.id})\n\n` +
+          `> 本文件由 haoAgent 自动生成，供 Codex / 通用智能体原生读取。\n\n` +
+          `## 身份与定位\n` +
+          `- 显示名称：${bot.name}\n` +
+          `- 唯一标识：\`@${bot.id}\`\n` +
+          `- 职责定位：${bot.role}\n\n` +
+          `## 核心参考文件\n` +
+          `- 人设与原则：\`SOUL.md\`\n` +
+          `- 长期记忆索引：\`MEMORY.md\`（细分归档在 \`memory/\`）\n` +
+          `- 专属技能目录：\`skills/\`、\`.agents/skills/\`\n` +
+          `- 默认工作区：\`workspace/\`\n`,
+        "utf-8"
+      );
+    }
+
+    const claudePath = path.join(botDir, "CLAUDE.md");
+    if (!fs.existsSync(claudePath)) {
+      fs.writeFileSync(
+        claudePath,
+        `# CLAUDE.md — ${bot.name} (@${bot.id})\n\n` +
+          `> 本文件由 haoAgent 自动生成，供 Claude Code 原生读取。\n\n` +
+          `请先遵循 \`SOUL.md\` 中的人设与沟通风格，并结合 \`MEMORY.md\` 中记录的长期偏好开展工作。\n` +
+          `所有协作与记忆工具均通过内置 \`haoagent-hub\` MCP 提供。\n`,
+        "utf-8"
+      );
+    }
+
+    this.memoryStore.ensureMemoryFile(botId, bot.name);
+    this.writeBotJson(bot);
+  }
+
+  createBot(input: CreateBotInput): BotConfig {
+    const id = this.resolveNewBotId(input);
+    const botDir = getBotDir(id, this.dataDir);
+    const defaultWorkspace = getBotWorkspaceDir(id, this.dataDir);
+    fs.mkdirSync(botDir, { recursive: true });
+    fs.mkdirSync(defaultWorkspace, { recursive: true });
+
+    const personaPath = path.join(botDir, "SOUL.md");
     const memoryPath = path.join(botDir, "MEMORY.md");
     fs.writeFileSync(personaPath, input.persona.trim() + "\n", "utf-8");
     this.memoryStore.ensureMemoryFile(id, input.name);
@@ -121,6 +223,7 @@ export class BotRegistry {
       .prepare("INSERT OR IGNORE INTO channel_members (channel_id, bot_id, joined_at) VALUES (?, ?, ?)")
       .run(dmId, id, now);
 
+    this.ensureBotScaffold(id);
     return this.getBot(id)!;
   }
 
@@ -176,7 +279,11 @@ export class BotRegistry {
         .run(patch.name, now, `ch_dm_${botId}`);
     }
 
-    return this.getBot(botId);
+    const updated = this.getBot(botId);
+    if (updated) {
+      this.writeBotJson(updated);
+    }
+    return updated;
   }
 
   deleteBot(botId: string): boolean {

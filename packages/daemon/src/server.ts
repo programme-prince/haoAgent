@@ -6,14 +6,19 @@ import { WebSocketServer, type WebSocket } from "ws";
 import {
   CreateBotInputSchema,
   CreateChannelInputSchema,
+  CreateGlobalMcpInputSchema,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   getBotDir,
   getDataDir,
+  RuntimeTypeSchema,
   SearchMemoryInputSchema,
   SendMessageInputSchema,
+  UpdateAppSettingsInputSchema,
   UpdateBotInputSchema,
   UpdateChannelInputSchema,
+  UpdateGlobalMcpInputSchema,
+  type BotFileNode,
   type WsClientMessage,
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
@@ -23,6 +28,7 @@ import { ApprovalHub } from "./core/approval-hub.js";
 import { BotRegistry } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
+import { SettingsStore } from "./core/settings-store.js";
 import { openDaemonDatabase } from "./db/schema.js";
 
 export interface DaemonServerOptions {
@@ -44,6 +50,7 @@ export interface DaemonInstance {
   readonly approvalHub: ApprovalHub;
   readonly tokenRegistry: HubTokenRegistry;
   readonly runtimeManager: RuntimeManager;
+  readonly settingsStore: SettingsStore;
   close(): Promise<void>;
 }
 
@@ -68,6 +75,60 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   res.end(body);
 }
 
+const IGNORED_TREE_DIRS = new Set(["node_modules", ".git", "dist", ".next", "__pycache__"]);
+
+function buildFileTree(rootDir: string, relDir = "", depth = 0): BotFileNode[] {
+  if (depth > 5) return [];
+  const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
+  if (!fs.existsSync(absDir)) return [];
+  const entries = fs.readdirSync(absDir, { withFileTypes: true });
+  const nodes: BotFileNode[] = [];
+  for (const entry of entries) {
+    if (entry.isDirectory() && IGNORED_TREE_DIRS.has(entry.name)) continue;
+    const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      nodes.push({
+        name: entry.name,
+        path: relPath,
+        type: "dir",
+        children: buildFileTree(rootDir, relPath, depth + 1),
+      });
+    } else {
+      nodes.push({
+        name: entry.name,
+        path: relPath,
+        type: "file",
+      });
+    }
+  }
+  nodes.sort((a, b) => {
+    if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  });
+  return nodes;
+}
+
+function resolveSafeBotPath(botDir: string, relPath: string): string | null {
+  const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleaned || cleaned.includes("..")) return null;
+  const resolvedRoot = path.resolve(botDir);
+  const resolvedTarget = path.resolve(botDir, cleaned);
+  if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+    return null;
+  }
+  return resolvedTarget;
+}
+
+function getImageMime(filePath: string): string | null {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  if (ext === ".gif") return "image/gif";
+  if (ext === ".svg") return "image/svg+xml";
+  return null;
+}
+
 export async function startDaemonServer(options: DaemonServerOptions = {}): Promise<DaemonInstance> {
   const host = options.host ?? DEFAULT_DAEMON_HOST;
   const requestedPort = options.port ?? DEFAULT_DAEMON_PORT;
@@ -84,6 +145,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const runtimeManager = new RuntimeManager();
   const approvalHub = new ApprovalHub(db, eventBus);
   const tokenRegistry = new HubTokenRegistry();
+  const settingsStore = new SettingsStore(db);
 
   let actualPort = requestedPort;
   const collabEngine = new CollabEngine(
@@ -94,7 +156,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     approvalHub,
     tokenRegistry,
     eventBus,
-    () => `http://${host}:${actualPort}/mcp`
+    () => `http://${host}:${actualPort}/mcp`,
+    settingsStore,
+    dataDir
   );
   const hubMcpHandler = new HubMcpHandler(collabEngine);
 
@@ -141,16 +205,75 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
-      // ── 健康检查 ──
+      // ── 健康检查 & 系统路径/设置 ──
       if (pathname === "/api/v1/health" && req.method === "GET") {
         sendJson(res, 200, { ok: true, name: "haoAgent", version: "0.1.0", port: actualPort });
         return;
       }
 
+      if (pathname === "/api/v1/system/info" && req.method === "GET") {
+        sendJson(res, 200, {
+          name: "haoAgent",
+          version: "0.1.0",
+          platform: process.platform,
+          nodeVersion: process.version,
+          dataDir,
+          dbPath,
+          botsDir: path.join(dataDir, "bots"),
+          hubMcpUrl: `http://${host}:${actualPort}/mcp`,
+          daemonUrl: `http://${host}:${actualPort}`,
+          settings: settingsStore.getSettings(),
+        });
+        return;
+      }
+
+      if (pathname === "/api/v1/settings" && req.method === "PATCH") {
+        const patch = UpdateAppSettingsInputSchema.parse(await readJsonBody(req));
+        const settings = settingsStore.updateSettings(patch);
+        sendJson(res, 200, { settings });
+        return;
+      }
+
       if (pathname === "/api/v1/runtimes/health" && req.method === "GET") {
-        const runtimes = await runtimeManager.checkAllHealth();
+        const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+        const runtimes = await runtimeManager.checkAllHealth(overrides);
         sendJson(res, 200, { runtimes });
         return;
+      }
+
+      const rtInstallMatch = pathname.match(/^\/api\/v1\/runtimes\/([^/]+)\/install$/);
+      if (rtInstallMatch && req.method === "POST") {
+        const rtType = RuntimeTypeSchema.parse(decodeURIComponent(rtInstallMatch[1]));
+        const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+        const result = await runtimeManager.installOrUpdate(rtType, overrides[rtType]);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // ── 全局 MCP 服务器管理 API ──
+      if (pathname === "/api/v1/mcp-servers" && req.method === "GET") {
+        sendJson(res, 200, { servers: settingsStore.listMcpServers() });
+        return;
+      }
+      if (pathname === "/api/v1/mcp-servers" && req.method === "POST") {
+        const body = CreateGlobalMcpInputSchema.parse(await readJsonBody(req));
+        const serverRecord = settingsStore.createMcpServer(body);
+        sendJson(res, 201, { server: serverRecord });
+        return;
+      }
+      const mcpMatch = pathname.match(/^\/api\/v1\/mcp-servers\/([^/]+)$/);
+      if (mcpMatch) {
+        const mcpId = decodeURIComponent(mcpMatch[1]);
+        if (req.method === "PATCH") {
+          const patch = UpdateGlobalMcpInputSchema.parse(await readJsonBody(req));
+          const updated = settingsStore.updateMcpServer(mcpId, patch);
+          if (!updated) return sendJson(res, 404, { error: "MCP server not found" });
+          return sendJson(res, 200, { server: updated });
+        }
+        if (req.method === "DELETE") {
+          const deleted = settingsStore.deleteMcpServer(mcpId);
+          return sendJson(res, deleted ? 200 : 404, { deleted });
+        }
       }
 
       // ── Bots API ──
@@ -209,7 +332,65 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      // ── Bot 目录文件浏览/编辑 API（供右侧「文件」面板使用） ──
+      // ── Bot 目录文件树浏览与任意相对路径文件读写 API ──
+      const botFileQueryMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/file$/);
+      if (botFileQueryMatch) {
+        const botId = decodeURIComponent(botFileQueryMatch[1]);
+        const bot = botRegistry.getBot(botId);
+        if (!bot) return sendJson(res, 404, { error: "Bot not found" });
+        const relPath = url.searchParams.get("path") || "";
+        const botDir = getBotDir(botId, dataDir);
+        const fullPath = resolveSafeBotPath(botDir, relPath);
+        if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
+
+        if (req.method === "GET") {
+          if (!fs.existsSync(fullPath)) {
+            return sendJson(res, 404, { error: `File not found: ${relPath}` });
+          }
+          const stat = fs.statSync(fullPath);
+          if (stat.isDirectory()) {
+            return sendJson(res, 400, { error: "Target path is a directory" });
+          }
+          const mime = getImageMime(fullPath);
+          if (mime) {
+            const b64 = fs.readFileSync(fullPath).toString("base64");
+            return sendJson(res, 200, {
+              path: relPath,
+              name: path.basename(fullPath),
+              readonly: true,
+              isImage: true,
+              dataUrl: `data:${mime};base64,${b64}`,
+              content: "",
+            });
+          }
+          const content = fs.readFileSync(fullPath, "utf-8");
+          const readonly = relPath.replace(/\\/g, "/") === "bot.json";
+          return sendJson(res, 200, {
+            path: relPath,
+            name: path.basename(fullPath),
+            readonly,
+            isImage: false,
+            content,
+          });
+        }
+
+        if (req.method === "PUT") {
+          const normRel = relPath.replace(/\\/g, "/");
+          if (normRel === "bot.json") {
+            return sendJson(res, 400, { error: "bot.json 由系统自动同步维护，请在设置页修改 Bot 配置" });
+          }
+          const body = (await readJsonBody(req)) as { content?: string };
+          const text = String(body.content ?? "");
+          fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+          if (normRel === "MEMORY.md") {
+            memoryStore.writeRawMarkdown(botId, text);
+          } else {
+            fs.writeFileSync(fullPath, text, "utf-8");
+          }
+          return sendJson(res, 200, { ok: true, path: normRel });
+        }
+      }
+
       const botFilesMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/files(?:\/([^/]+))?$/);
       if (botFilesMatch) {
         const botId = decodeURIComponent(botFilesMatch[1]);
@@ -217,36 +398,25 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const bot = botRegistry.getBot(botId);
         if (!bot) return sendJson(res, 404, { error: "Bot not found" });
 
+        botRegistry.ensureBotScaffold(botId);
         const botDir = getBotDir(botId, dataDir);
-        fs.mkdirSync(botDir, { recursive: true });
 
         if (!fileName && req.method === "GET") {
-          const entries = fs.readdirSync(botDir, { withFileTypes: true }).map((d) => ({
-            name: d.name,
-            type: d.isDirectory() ? "dir" : "file",
-          }));
-          if (!entries.some((e) => e.name === "bot.json")) {
-            entries.push({ name: "bot.json", type: "file" });
-          }
-          entries.sort((a, b) => a.name.localeCompare(b.name));
-          return sendJson(res, 200, { botId, dir: botDir, files: entries });
+          const tree = buildFileTree(botDir);
+          const flat = tree.map((n) => ({ name: n.name, type: n.type }));
+          return sendJson(res, 200, { botId, dir: botDir, tree, files: flat });
         }
 
         if (fileName) {
-          if (fileName.includes("..") || fileName.includes("/") || fileName.includes("\\")) {
-            return sendJson(res, 400, { error: "Invalid file name" });
-          }
-          if (fileName === "bot.json" && req.method === "GET") {
-            return sendJson(res, 200, {
-              name: "bot.json",
-              readonly: true,
-              content: JSON.stringify(bot, null, 2),
-            });
-          }
-          const fullPath = path.join(botDir, fileName);
+          const fullPath = resolveSafeBotPath(botDir, fileName);
+          if (!fullPath) return sendJson(res, 400, { error: "Invalid file name" });
           if (req.method === "GET") {
             const content = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf-8") : "";
-            return sendJson(res, 200, { name: fileName, readonly: false, content });
+            return sendJson(res, 200, {
+              name: fileName,
+              readonly: fileName === "bot.json",
+              content,
+            });
           }
           if (req.method === "PUT") {
             const body = (await readJsonBody(req)) as { content?: string };
@@ -392,6 +562,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     approvalHub,
     tokenRegistry,
     runtimeManager,
+    settingsStore,
     async close() {
       unsubscribeBus();
       if (watcher) await watcher.stop();

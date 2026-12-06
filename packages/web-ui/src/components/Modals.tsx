@@ -35,8 +35,19 @@ const RUNTIME_META: Record<
   },
 };
 
+function toSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "")
+    .slice(0, 32);
+}
+
 export function CreateBotModal(props: {
   runtimes: RuntimeHealthInfo[];
+  developerMode?: boolean;
+  botsDir?: string;
   hasExistingBots: boolean;
   onClose: () => void;
   onSubmit: (input: CreateBotInput) => Promise<void>;
@@ -45,6 +56,8 @@ export function CreateBotModal(props: {
     props.runtimes.find((r) => r.available && r.type !== "mock")?.type ?? "claude-sdk";
 
   const [name, setName] = useState("");
+  const [slugId, setSlugId] = useState("");
+  const [slugTouched, setSlugTouched] = useState(false);
   const [role, setRole] = useState("");
   const [persona, setPersona] = useState("");
   const [runtimeType, setRuntimeType] = useState<RuntimeType>(defaultRt);
@@ -56,17 +69,35 @@ export function CreateBotModal(props: {
   const [error, setError] = useState("");
 
   const healthMap = new Map(props.runtimes.map((r) => [r.type, r]));
-  const selectableRuntimes: RuntimeType[] = ["claude-sdk", "codex-app", "acp", "mock"];
+  const selectedModels = healthMap.get(runtimeType)?.models ?? [];
+  const selectableRuntimes: RuntimeType[] = props.developerMode
+    ? ["claude-sdk", "codex-app", "acp", "mock"]
+    : ["claude-sdk", "codex-app", "acp"];
+
+  const handleNameChange = (val: string) => {
+    setName(val);
+    if (!slugTouched) {
+      setSlugId(toSlug(val));
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return setError("请填写 Bot 名称");
+    if (!name.trim()) return setError("请填写显示名称");
+    const cleanId = slugId.trim().toLowerCase();
+    if (!cleanId) {
+      return setError("请填写实际名称（英文目录 ID，例如 haohao）");
+    }
+    if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(cleanId)) {
+      return setError("实际名称（目录 ID）需为 2-32 位小写字母、数字、- 或 _，且以字母或数字开头");
+    }
     if (!role.trim()) return setError("请填写一句话职责（供协作识别）");
 
     setSubmitting(true);
     setError("");
     try {
       await props.onSubmit({
+        id: cleanId,
         name: name.trim(),
         avatar: "",
         role: role.trim(),
@@ -106,22 +137,37 @@ export function CreateBotModal(props: {
 
           <div className="form-row-2">
             <div className="field">
-              <label>Bot 名称 *</label>
+              <label>显示名称 *（支持中英文）</label>
               <input
                 autoFocus
                 value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="例如：haoAgent / 前端助理 / 审查员"
+                onChange={(e) => handleNameChange(e.target.value)}
+                placeholder="例如：浩浩 / 前端专家"
               />
             </div>
             <div className="field">
-              <label>一句话定位 *</label>
+              <label>实际名称 / 目录 ID *（英文标识）</label>
               <input
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-                placeholder="例如：我的最高私人助理 / 负责前端 UI 实现"
+                value={slugId}
+                onChange={(e) => {
+                  setSlugTouched(true);
+                  setSlugId(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""));
+                }}
+                placeholder="例如：haohao / frontend-dev"
               />
+              <span className="field-hint mono">
+                目录：{props.botsDir || "~/.haoagent/bots"}\{slugId || "haohao"}
+              </span>
             </div>
+          </div>
+
+          <div className="field">
+            <label>一句话定位 *</label>
+            <input
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              placeholder="例如：我的最高私人助理 / 负责前端 UI 实现"
+            />
           </div>
 
           <div className="field">
@@ -161,21 +207,29 @@ export function CreateBotModal(props: {
               <input
                 value={workspaceRoot}
                 onChange={(e) => setWorkspaceRoot(e.target.value)}
-                placeholder="例如：D:\Desktop\Agent\haoAgent"
+                placeholder={`留空自动使用 ${props.botsDir || "~/.haoagent/bots"}\\${slugId || "haohao"}\\workspace`}
               />
             </div>
             <div className="field">
-              <label>指定模型（可选，留空沿用 CLI 默认）</label>
+              <label>选择模型（可选，留空沿用 CLI 默认）</label>
               <input
+                list="create-bot-model-list"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                placeholder="例如：claude-sonnet-4-5 / gpt-5.2-codex"
+                placeholder="留空沿用 CLI 默认，或下拉选择 / 手动输入"
               />
+              <datalist id="create-bot-model-list">
+                {selectedModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </datalist>
             </div>
           </div>
 
           <div className="field">
-            <label>人设说明（保存至该 Bot 专属 persona.md）</label>
+            <label>人设说明（保存至该 Bot 专属 SOUL.md）</label>
             <textarea
               rows={3}
               value={persona}

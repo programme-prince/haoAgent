@@ -1,14 +1,22 @@
 import type {
+  AppSettings,
   ApprovalRecord,
   BotConfig,
+  BotFileNode,
   ChannelRecord,
   CreateBotInput,
   CreateChannelInput,
+  CreateGlobalMcpInput,
+  GlobalMcpServerRecord,
   MemoryItem,
   MessageRecord,
   RuntimeHealthInfo,
+  RuntimeType,
+  SystemInfoResponse,
+  UpdateAppSettingsInput,
   UpdateBotInput,
   UpdateChannelInput,
+  UpdateGlobalMcpInput,
   WsServerEnvelope,
 } from "@haoagent/shared";
 
@@ -40,8 +48,43 @@ export interface BotFileEntry {
   type: "file" | "dir";
 }
 
+export interface RuntimeInstallResult {
+  ok: boolean;
+  packageName: string;
+  command: string;
+  output: string;
+  runtime: RuntimeHealthInfo;
+}
+
 export const api = {
+  getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
+  updateSettings: (patch: UpdateAppSettingsInput) =>
+    request<{ settings: AppSettings }>("/api/v1/settings", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
   getRuntimesHealth: () => request<{ runtimes: RuntimeHealthInfo[] }>("/api/v1/runtimes/health"),
+  installRuntime: (type: RuntimeType) =>
+    request<RuntimeInstallResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/install`, {
+      method: "POST",
+    }),
+
+  listMcpServers: () => request<{ servers: GlobalMcpServerRecord[] }>("/api/v1/mcp-servers"),
+  createMcpServer: (input: CreateGlobalMcpInput) =>
+    request<{ server: GlobalMcpServerRecord }>("/api/v1/mcp-servers", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateMcpServer: (id: string, patch: UpdateGlobalMcpInput) =>
+    request<{ server: GlobalMcpServerRecord }>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteMcpServer: (id: string) =>
+    request<{ deleted: boolean }>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+
   listBots: () => request<{ bots: BotConfig[] }>("/api/v1/bots"),
   createBot: (input: CreateBotInput) =>
     request<{ bot: BotConfig }>("/api/v1/bots", { method: "POST", body: JSON.stringify(input) }),
@@ -64,16 +107,23 @@ export const api = {
     ),
 
   listBotFiles: (botId: string) =>
-    request<{ botId: string; dir: string; files: BotFileEntry[] }>(
+    request<{ botId: string; dir: string; tree: BotFileNode[]; files: BotFileEntry[] }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/files`
     ),
-  readBotFile: (botId: string, name: string) =>
-    request<{ name: string; readonly: boolean; content: string }>(
-      `/api/v1/bots/${encodeURIComponent(botId)}/files/${encodeURIComponent(name)}`
+  readBotFile: (botId: string, relPath: string) =>
+    request<{
+      path: string;
+      name: string;
+      readonly: boolean;
+      isImage?: boolean;
+      dataUrl?: string;
+      content: string;
+    }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/file?path=${encodeURIComponent(relPath)}`
     ),
-  writeBotFile: (botId: string, name: string, content: string) =>
-    request<{ ok: boolean; name: string }>(
-      `/api/v1/bots/${encodeURIComponent(botId)}/files/${encodeURIComponent(name)}`,
+  writeBotFile: (botId: string, relPath: string, content: string) =>
+    request<{ ok: boolean; path: string }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/file?path=${encodeURIComponent(relPath)}`,
       { method: "PUT", body: JSON.stringify({ content }) }
     ),
 

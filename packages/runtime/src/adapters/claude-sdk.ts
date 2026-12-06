@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { promisify } from "node:util";
-import type { RuntimeEvent, RuntimeHealthInfo } from "@haoagent/shared";
+import type { RuntimeEvent, RuntimeHealthInfo, RuntimeModelOption } from "@haoagent/shared";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -231,21 +231,113 @@ class ClaudeCodeSession implements RuntimeSession {
   }
 }
 
+function readClaudeLocalModels(): RuntimeModelOption[] {
+  const models: RuntimeModelOption[] = [];
+  const seen = new Set<string>();
+  let defaultModel = "";
+
+  try {
+    const cfgPath = path.join(os.homedir(), ".claude", "settings.json");
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as {
+        model?: string;
+        modelPicker?: { options?: Array<{ model?: string; label?: string; description?: string }> };
+        env?: Record<string, string>;
+      };
+
+      defaultModel = typeof cfg.model === "string" ? cfg.model.trim() : "";
+
+      // 1. 优先读取本机 ~/.claude/settings.json 的 modelPicker.options
+      if (Array.isArray(cfg.modelPicker?.options)) {
+        for (const opt of cfg.modelPicker.options) {
+          const id = opt.model?.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          models.push({
+            id,
+            label: opt.label?.trim() || id,
+            description: opt.description?.trim(),
+            isDefault: Boolean(defaultModel && id === defaultModel),
+          });
+        }
+      }
+
+      // 2. 补充 settings.model 与 env 中配置的模型
+      const envCandidates = [
+        { id: defaultModel, desc: "来自 ~/.claude/settings.json 默认模型" },
+        { id: cfg.env?.ANTHROPIC_DEFAULT_SONNET_MODEL?.trim(), desc: "Claude CLI 默认 Sonnet 映射" },
+        { id: cfg.env?.ANTHROPIC_DEFAULT_OPUS_MODEL?.trim(), desc: "Claude CLI 默认 Opus 映射" },
+        { id: cfg.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL?.trim(), desc: "Claude CLI 默认 Haiku 映射" },
+        { id: cfg.env?.ANTHROPIC_SMALL_FAST_MODEL?.trim(), desc: "Claude CLI 默认快速模型" },
+      ];
+      for (const c of envCandidates) {
+        if (!c.id || seen.has(c.id)) continue;
+        seen.add(c.id);
+        models.push({
+          id: c.id,
+          label: c.id,
+          description: c.desc,
+          isDefault: Boolean(defaultModel && c.id === defaultModel),
+        });
+      }
+    }
+  } catch {
+    // ignore invalid settings.json
+  }
+
+  // 3. 若本机未配置自定义 modelPicker / env，提供 Claude CLI 原生别名
+  if (models.length === 0) {
+    models.push(
+      { id: "sonnet", label: "sonnet", description: "Claude Code 默认 Sonnet 别名", isDefault: true },
+      { id: "opus", label: "opus", description: "Claude Code Opus 别名" },
+      { id: "haiku", label: "haiku", description: "Claude Code Haiku 别名" }
+    );
+  } else {
+    models.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  }
+
+  return models;
+}
+
 export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
   readonly type = "claude-sdk" as const;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
-    const bin = binaryOverride || "claude";
+    const bin = binaryOverride?.trim() || "claude";
+    const meta = {
+      type: "claude-sdk" as const,
+      displayName: "Claude Code",
+      description: "Anthropic 官方本地编码智能体 CLI，支持流式推理、文件编辑与 MCP 注入",
+      installCommand: "npm install -g @anthropic-ai/claude-code",
+      updateCommand: "npm install -g @anthropic-ai/claude-code@latest",
+      loginCommand: "claude auth login",
+      docsUrl: "https://docs.anthropic.com/en/docs/claude-code/overview",
+      isDebug: false,
+    };
     try {
       const { stdout } = await execFileAsync(bin, ["--version"], {
         shell: process.platform === "win32",
         timeout: 5000,
       });
-      return { type: "claude-sdk", available: true, version: stdout.trim(), binaryPath: bin };
+      let resolvedPath = bin;
+      try {
+        const locateCmd = process.platform === "win32" ? "where" : "which";
+        const loc = await execFileAsync(locateCmd, [bin], {
+          shell: process.platform === "win32",
+          timeout: 3000,
+        });
+        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
+        if (firstLine) resolvedPath = firstLine.trim();
+      } catch {
+        // fallback to bin
+      }
+      const models = readClaudeLocalModels();
+      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath, models };
     } catch {
       return {
-        type: "claude-sdk",
+        ...meta,
         available: false,
+        models: [],
         hint: "未检测到 claude CLI，请先安装 Claude Code 并完成登录 (claude auth login)",
       };
     }

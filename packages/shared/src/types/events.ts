@@ -40,12 +40,27 @@ export type RuntimeEvent =
     }
   | { type: "error"; code: string; message: string };
 
+export interface RuntimeModelOption {
+  id: string;
+  label: string;
+  description?: string;
+  isDefault?: boolean;
+}
+
 export interface RuntimeHealthInfo {
   type: RuntimeType;
   available: boolean;
+  displayName?: string;
+  description?: string;
   version?: string;
   binaryPath?: string;
   hint?: string;
+  installCommand?: string;
+  updateCommand?: string;
+  loginCommand?: string;
+  docsUrl?: string;
+  isDebug?: boolean;
+  models?: RuntimeModelOption[];
 }
 
 export type WsServerEvent =

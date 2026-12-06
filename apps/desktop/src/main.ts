@@ -54,13 +54,19 @@ async function createMainWindow(): Promise<void> {
     height: 820,
     minWidth: 920,
     minHeight: 620,
+    show: false,
     title: "haoAgent",
-    backgroundColor: "#0c0f16",
+    backgroundColor: "#f7f7f8",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.once("ready-to-show", () => {
+    mainWindow?.show();
+    mainWindow?.focus();
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

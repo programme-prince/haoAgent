@@ -50,9 +50,13 @@ export class MockRuntimeAdapter implements AgentRuntimeAdapter {
   async checkHealth(): Promise<RuntimeHealthInfo> {
     return {
       type: "mock",
+      displayName: "Mock 调试模拟器",
+      description: "内置离线调试适配器，不调用真实大模型，仅用于界面测试与零 Token 联调",
       available: true,
       version: "mock-0.1.0",
       hint: "内置离线调试适配器，不消耗外部 Token",
+      isDebug: true,
+      models: [{ id: "mock-0.1.0", label: "Mock 0.1.0", description: "本地回显模拟器", isDefault: true }],
     };
   }
 

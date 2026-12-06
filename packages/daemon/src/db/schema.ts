@@ -112,6 +112,27 @@ CREATE TABLE IF NOT EXISTS gateway_bindings (
     created_at          TEXT NOT NULL,
     UNIQUE (gateway_type, external_chat_id)
 );
+
+CREATE TABLE IF NOT EXISTS global_mcp_servers (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL UNIQUE,
+    transport           TEXT NOT NULL,
+    url                 TEXT DEFAULT '',
+    headers_json        TEXT NOT NULL DEFAULT '{}',
+    command             TEXT DEFAULT '',
+    args_json           TEXT NOT NULL DEFAULT '[]',
+    env_json            TEXT NOT NULL DEFAULT '{}',
+    description         TEXT NOT NULL DEFAULT '',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key                 TEXT PRIMARY KEY,
+    value_json          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
 `;
 
 export function openDaemonDatabase(dbPath: string): DatabaseSyncType {

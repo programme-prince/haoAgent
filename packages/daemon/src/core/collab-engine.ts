@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_MAX_BOT_TURNS,
+  getBotWorkspaceDir,
   SHARED_SYSTEM_PROMPT_BASE,
   type AttachmentRecord,
   type BotConfig,
@@ -20,6 +22,7 @@ import type { RuntimeManager, RuntimeSession } from "@haoagent/runtime";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { BotRegistry } from "./bot-registry.js";
 import type { DaemonEventBus } from "./event-bus.js";
+import type { SettingsStore } from "./settings-store.js";
 
 interface ChannelRow {
   id: string;
@@ -70,7 +73,9 @@ export class CollabEngine implements HubBackendBridge {
     private readonly approvalHub: ApprovalHub,
     private readonly tokenRegistry: HubTokenRegistry,
     private readonly eventBus: DaemonEventBus,
-    private readonly getHubMcpUrl: () => string
+    private readonly getHubMcpUrl: () => string,
+    private readonly settingsStore?: SettingsStore,
+    private readonly dataDir?: string
   ) {}
 
   // ── Channel CRUD ────────────────────────────────────────────────
@@ -299,11 +304,40 @@ export class CollabEngine implements HubBackendBridge {
 
     const existingSession = this.db
       .prepare(
-        "SELECT external_session_id FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND status = 'active'"
+        "SELECT external_session_id FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
       )
-      .get(bot.id, params.channel.id) as { external_session_id: string } | undefined;
+      .get(bot.id, params.channel.id, bot.runtimeType) as { external_session_id: string } | undefined;
 
-    const cwd = params.channel.workspaceRoot || bot.workspaceRoot || process.cwd();
+    const appSettings = this.settingsStore?.getSettings();
+    const globalMcps = this.settingsStore?.listEnabledMcpConfigs() ?? [];
+    const mergedMcpMap = new Map<string, McpServerConfig>();
+    mergedMcpMap.set(hubMcpServer.name, hubMcpServer);
+    for (const srv of globalMcps) {
+      if (srv.name !== hubMcpServer.name) mergedMcpMap.set(srv.name, srv);
+    }
+    for (const srv of bot.extraMcpServers) {
+      if (srv.name !== hubMcpServer.name) mergedMcpMap.set(srv.name, srv);
+    }
+    const mcpServers = Array.from(mergedMcpMap.values());
+
+    const fallbackWorkspace = this.dataDir
+      ? getBotWorkspaceDir(bot.id, this.dataDir)
+      : process.cwd();
+    const cwd =
+      params.channel.workspaceRoot ||
+      bot.workspaceRoot ||
+      appSettings?.defaultWorkspaceRoot ||
+      fallbackWorkspace;
+    if (cwd === fallbackWorkspace && this.dataDir) {
+      fs.mkdirSync(cwd, { recursive: true });
+    }
+
+    const binaryOverride = appSettings?.runtimeBinaryOverrides?.[bot.runtimeType];
+    const effectiveRuntimeConfig = {
+      ...bot.runtimeConfig,
+      ...(bot.runtimeConfig.binary || !binaryOverride ? {} : { binary: binaryOverride }),
+    };
+
     let session: RuntimeSession | null = null;
     let content = "";
     let thought = "";
@@ -317,9 +351,9 @@ export class CollabEngine implements HubBackendBridge {
         channelId: params.channel.id,
         cwd,
         systemPrompt,
-        mcpServers: [hubMcpServer, ...bot.extraMcpServers],
+        mcpServers,
         resumeExternalSessionId: existingSession?.external_session_id,
-        runtimeConfig: bot.runtimeConfig,
+        runtimeConfig: effectiveRuntimeConfig,
         approvalPolicy: bot.approvalPolicy,
       });
 

@@ -7,6 +7,7 @@ export * from "./core/bot-registry.js";
 export * from "./core/collab-engine.js";
 export * from "./core/approval-hub.js";
 export * from "./core/event-bus.js";
+export * from "./core/settings-store.js";
 
 const isMain =
   process.argv[1] &&

@@ -1,0 +1,59 @@
+import { z } from "zod";
+import { McpServerConfigSchema } from "./bot.js";
+
+export interface GlobalMcpServerRecord {
+  id: string;
+  name: string;
+  transport: "http" | "stdio";
+  url?: string;
+  headers?: Record<string, string>;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  description: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const CreateGlobalMcpInputSchema = McpServerConfigSchema.extend({
+  description: z.string().max(300).optional().default(""),
+  enabled: z.boolean().optional().default(true),
+});
+export type CreateGlobalMcpInput = z.infer<typeof CreateGlobalMcpInputSchema>;
+
+export const UpdateGlobalMcpInputSchema = CreateGlobalMcpInputSchema.partial();
+export type UpdateGlobalMcpInput = z.infer<typeof UpdateGlobalMcpInputSchema>;
+
+export interface AppSettings {
+  developerMode: boolean;
+  defaultWorkspaceRoot: string;
+  runtimeBinaryOverrides: Record<string, string>;
+}
+
+export const UpdateAppSettingsInputSchema = z.object({
+  developerMode: z.boolean().optional(),
+  defaultWorkspaceRoot: z.string().optional(),
+  runtimeBinaryOverrides: z.record(z.string()).optional(),
+});
+export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;
+
+export interface BotFileNode {
+  name: string;
+  path: string;
+  type: "file" | "dir";
+  children?: BotFileNode[];
+}
+
+export interface SystemInfoResponse {
+  name: string;
+  version: string;
+  platform: string;
+  nodeVersion: string;
+  dataDir: string;
+  dbPath: string;
+  botsDir: string;
+  hubMcpUrl: string;
+  daemonUrl: string;
+  settings: AppSettings;
+}

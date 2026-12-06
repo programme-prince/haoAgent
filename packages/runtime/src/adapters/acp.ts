@@ -218,18 +218,40 @@ export class AcpAdapter implements AgentRuntimeAdapter {
   readonly type = "acp" as const;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
-    const bin = binaryOverride || "claude-agent-acp";
+    const bin = binaryOverride?.trim() || "claude-agent-acp";
+    const meta = {
+      type: "acp" as const,
+      displayName: "ACP 标准协议智能体",
+      description: "支持 Agent Client Protocol 的通用本地智能体（如 claude-agent-acp / codex-acp / Gemini CLI）",
+      installCommand: "npm install -g @agentclientprotocol/claude-agent-acp",
+      updateCommand: "npm install -g @agentclientprotocol/claude-agent-acp@latest",
+      docsUrl: "https://agentclientprotocol.com/",
+      isDebug: false,
+      models: [],
+    };
     try {
       const { stdout } = await execFileAsync(bin, ["--version"], {
         shell: process.platform === "win32",
         timeout: 4000,
       });
-      return { type: "acp", available: true, version: stdout.trim(), binaryPath: bin };
+      let resolvedPath = bin;
+      try {
+        const locateCmd = process.platform === "win32" ? "where" : "which";
+        const loc = await execFileAsync(locateCmd, [bin], {
+          shell: process.platform === "win32",
+          timeout: 3000,
+        });
+        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
+        if (firstLine) resolvedPath = firstLine.trim();
+      } catch {
+        // fallback to bin
+      }
+      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath };
     } catch {
       return {
-        type: "acp",
+        ...meta,
         available: false,
-        hint: `未检测到 ACP 可执行文件 (${bin})，可安装 @agentclientprotocol/claude-agent-acp 或 codex-acp`,
+        hint: `未检测到 ACP 可执行文件 (${bin})，可安装 @agentclientprotocol/claude-agent-acp 或配置自定义路径`,
       };
     }
   }

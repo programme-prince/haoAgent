@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
-import type { RuntimeEvent, RuntimeHealthInfo } from "@haoagent/shared";
+import type { RuntimeEvent, RuntimeHealthInfo, RuntimeModelOption } from "@haoagent/shared";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -11,6 +14,104 @@ import {
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 
 const execFileAsync = promisify(execFile);
+
+interface CodexModelListItem {
+  id?: string;
+  model?: string;
+  slug?: string;
+  displayName?: string;
+  display_name?: string;
+  description?: string;
+  hidden?: boolean;
+  isDefault?: boolean;
+}
+
+function readCodexConfigInfo(): { defaultModel?: string; catalogPath?: string } {
+  try {
+    const cfgPath = path.join(os.homedir(), ".codex", "config.toml");
+    if (!fs.existsSync(cfgPath)) return {};
+    const raw = fs.readFileSync(cfgPath, "utf-8");
+    const modelMatch = raw.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
+    const catalogMatch = raw.match(/^\s*model_catalog_json\s*=\s*["']([^"']+)["']/m);
+    return {
+      defaultModel: modelMatch?.[1]?.trim(),
+      catalogPath: catalogMatch?.[1]?.trim(),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error("timeout")), ms)),
+  ]);
+}
+
+async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> {
+  const { defaultModel, catalogPath } = readCodexConfigInfo();
+  let items: CodexModelListItem[] = [];
+
+  // 1. 优先实时向本机 codex app-server 请求 model/list
+  const rpc = new StdioJsonRpcClient(bin, ["app-server"], { cwd: process.cwd() });
+  try {
+    await withTimeout(
+      rpc.request("initialize", { clientInfo: { name: "haoAgent-probe", version: "0.1.0" } }),
+      4000
+    );
+    rpc.notify("initialized", {});
+    const res = await withTimeout(
+      rpc.request<{ data?: CodexModelListItem[]; models?: CodexModelListItem[] }>("model/list", {}),
+      5000
+    );
+    items = res?.data ?? res?.models ?? [];
+  } catch {
+    // fallback below
+  } finally {
+    rpc.close();
+  }
+
+  // 2. 若 app-server 不可用，降级读取 config.toml 指向的 model_catalog_json
+  if (items.length === 0 && catalogPath && fs.existsSync(catalogPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(catalogPath, "utf-8")) as {
+        models?: CodexModelListItem[];
+        data?: CodexModelListItem[];
+      };
+      items = parsed.models ?? parsed.data ?? [];
+    } catch {
+      // ignore
+    }
+  }
+
+  const seen = new Set<string>();
+  const models: RuntimeModelOption[] = [];
+  for (const item of items) {
+    if (item.hidden) continue;
+    const id = (item.model || item.id || item.slug || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    models.push({
+      id,
+      label: (item.displayName || item.display_name || id).trim(),
+      description: item.description?.trim(),
+      isDefault: defaultModel ? id === defaultModel : Boolean(item.isDefault),
+    });
+  }
+
+  if (defaultModel && !seen.has(defaultModel)) {
+    models.unshift({
+      id: defaultModel,
+      label: defaultModel,
+      description: "来自 ~/.codex/config.toml 默认配置",
+      isDefault: true,
+    });
+  }
+
+  models.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  return models;
+}
 
 /**
  * OpenAI Codex App-Server 适配器：
@@ -140,6 +241,7 @@ class CodexAppSession implements RuntimeSession {
     this.rpc
       .request<{ turn?: { id?: string } }>("turn/start", {
         threadId: this.externalSessionId,
+        ...(this.options.runtimeConfig.model ? { model: this.options.runtimeConfig.model } : {}),
         input: [{ type: "text", text: fullText }],
       })
       .then((res) => {
@@ -194,17 +296,41 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
   readonly type = "codex-app" as const;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
-    const bin = binaryOverride || "codex";
+    const bin = binaryOverride?.trim() || "codex";
+    const meta = {
+      type: "codex-app" as const,
+      displayName: "OpenAI Codex",
+      description: "OpenAI 官方本地编程智能体 CLI，通过 App-Server 双向 JSON-RPC 驱动",
+      installCommand: "npm install -g @openai/codex",
+      updateCommand: "npm install -g @openai/codex@latest",
+      loginCommand: "codex login",
+      docsUrl: "https://github.com/openai/codex",
+      isDebug: false,
+    };
     try {
       const { stdout } = await execFileAsync(bin, ["--version"], {
         shell: process.platform === "win32",
         timeout: 5000,
       });
-      return { type: "codex-app", available: true, version: stdout.trim(), binaryPath: bin };
+      let resolvedPath = bin;
+      try {
+        const locateCmd = process.platform === "win32" ? "where" : "which";
+        const loc = await execFileAsync(locateCmd, [bin], {
+          shell: process.platform === "win32",
+          timeout: 3000,
+        });
+        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
+        if (firstLine) resolvedPath = firstLine.trim();
+      } catch {
+        // fallback to bin
+      }
+      const models = await fetchCodexLiveModels(bin);
+      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath, models };
     } catch {
       return {
-        type: "codex-app",
+        ...meta,
         available: false,
+        models: [],
         hint: "未检测到 codex CLI，请先安装 @openai/codex 并完成登录 (codex login)",
       };
     }
