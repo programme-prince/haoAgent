@@ -11,6 +11,7 @@ import type {
   WsServerEnvelope,
 } from "@haoagent/shared";
 import { api, connectDaemonWs } from "./api.js";
+import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ActivityTrace } from "./components/ActivityTrace.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
@@ -51,6 +52,12 @@ const RUNTIME_SHORT_LABELS: Record<string, string> = {
   acp: "ACP",
   mock: "Mock",
 };
+
+declare global {
+  interface Window {
+    readonly __HAOAGENT_WINDOWS_TITLEBAR__?: true;
+  }
+}
 
 export function App() {
   const [wsConnected, setWsConnected] = useState(false);
@@ -93,6 +100,17 @@ export function App() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerBackdropRef = useRef<HTMLDivElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const strip = tabsRef.current;
+    const tab = strip?.querySelector(".tab-item.active");
+    if (!strip || !tab) return;
+    const viewport = strip.getBoundingClientRect();
+    const bounds = tab.getBoundingClientRect();
+    if (bounds.left < viewport.left) strip.scrollLeft += bounds.left - viewport.left;
+    else if (bounds.right > viewport.right) strip.scrollLeft += bounds.right - viewport.right;
+  }, [activeChannelId, activeFileTabId, showSettings, showSidebar]);
 
   const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const mentionTokens = useMemo(() => bots.flatMap((b) => [b.id, b.name]), [bots]);
@@ -412,20 +430,28 @@ export function App() {
     .map((r) => (r.type === "claude-sdk" ? "Claude ✓" : r.type === "codex-app" ? "Codex ✓" : `${r.type} ✓`));
 
   return (
-    <div className="shell">
-      {/* 1. Top Title & Tabs Bar */}
+    <div className={`shell${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}>
       <header className="topbar">
         <div className="topbar-left">
+          <img className="app-logo" src="./haoagent-logo.svg" width={26} height={22} alt="haoAgent" draggable={false} />
+          <ApplicationMenu
+            onCreateBot={() => setShowCreateBot(true)}
+            onCreateGroup={() => setShowCreateGroup(true)}
+            onToggleSidebar={() => setShowSidebar((v) => !v)}
+            onToggleInspector={showSettings ? undefined : () => setShowInspector((v) => !v)}
+          />
           <button
-            className={`icon-btn ${showSidebar ? "active" : ""}`}
+            className="chrome-button sidebar-toggle"
             onClick={() => setShowSidebar((v) => !v)}
+            aria-label="切换左侧栏"
+            aria-expanded={showSidebar}
             title="切换左侧栏"
           >
-            <IconSidebarLeft size={15} />
+            <IconSidebarLeft size={17} />
           </button>
         </div>
 
-        <div className="tabs-strip">
+        <div className="tabs-strip" ref={tabsRef} role="group" aria-label="工作区标签">
           {openTabIds.map((id) => {
             const ch = channelMap.get(id);
             if (!ch) return null;
@@ -433,84 +459,57 @@ export function App() {
             const title = dmBot?.name || ch.name;
             const active = !showSettings && !activeFileTabId && activeChannelId === id;
             return (
-              <div
-                key={id}
-                role="tab"
-                tabIndex={0}
-                className={`tab-item ${active ? "active" : ""}`}
-                onClick={() => {
-                  setShowSettings(false);
-                  setActiveFileTabId("");
-                  setActiveChannelId(id);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    setShowSettings(false);
-                    setActiveFileTabId("");
-                    setActiveChannelId(id);
-                  }
-                }}
-              >
-                {ch.type === "group" ? (
-                  <IconHash size={13} />
-                ) : (
-                  <span className="avatar xs">{title.slice(0, 1).toUpperCase()}</span>
-                )}
-                <span className="tab-label">{title}</span>
-                <span className="tab-close" onClick={(e) => closeChannelTab(id, e)}>
-                  <IconClose size={11} />
-                </span>
+              <div key={id} className={`tab-item ${active ? "active" : ""}`}>
+                <button className="tab-select" aria-pressed={active} title={title} onClick={() => openChannelTab(id)}>
+                  {ch.type === "group" ? <IconHash size={14} /> : <IconBot size={14} />}
+                  <span className="tab-label">{title}</span>
+                </button>
+                <button className="tab-close" aria-label={`关闭 ${title}`} onClick={(e) => closeChannelTab(id, e)}>
+                  <IconClose size={12} />
+                </button>
               </div>
             );
           })}
           {openFileTabs.map((ft) => {
             const active = !showSettings && activeFileTabId === ft.tabId;
             return (
-              <div
-                key={ft.tabId}
-                role="tab"
-                tabIndex={0}
-                title={`${ft.botId}/${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}`}
-                className={`tab-item file-tab ${ft.isPreview ? "preview" : ""} ${active ? "active" : ""}`}
-                onClick={() => {
-                  setShowSettings(false);
-                  setActiveFileTabId(ft.tabId);
-                }}
-                onDoubleClick={() => pinFileTab(ft.tabId)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+              <div key={ft.tabId} className={`tab-item file-tab ${ft.isPreview ? "preview" : ""} ${active ? "active" : ""}`}>
+                <button
+                  className="tab-select"
+                  aria-pressed={active}
+                  title={`${ft.botId}/${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}`}
+                  onClick={() => {
                     setShowSettings(false);
                     setActiveFileTabId(ft.tabId);
-                  }
-                }}
-              >
-                <IconFile size={13} />
-                <span className="tab-label">{ft.fileName}</span>
-                {ft.isDirty && <span className="file-dirty-dot" />}
-                <span className="tab-close" onClick={(e) => closeFileTab(ft.tabId, e)}>
-                  <IconClose size={11} />
-                </span>
+                  }}
+                  onDoubleClick={() => pinFileTab(ft.tabId)}
+                >
+                  <IconFile size={14} />
+                  <span className="tab-label">{ft.fileName}</span>
+                  {ft.isDirty && <span className="file-dirty-dot" />}
+                </button>
+                <button className="tab-close" aria-label={`关闭 ${ft.fileName}`} onClick={(e) => closeFileTab(ft.tabId, e)}>
+                  <IconClose size={12} />
+                </button>
               </div>
             );
           })}
-          <button
-            className="tab-add"
-            title="创建新 Bot"
-            onClick={() => setShowCreateBot(true)}
-          >
-            <IconPlus size={14} />
-          </button>
         </div>
-
-        <div className="topbar-right">
+        <button className="chrome-button tab-add" aria-label="创建新 Bot" title="创建新 Bot" onClick={() => setShowCreateBot(true)}>
+          <IconPlus size={15} />
+        </button>
+        <div className="topbar-drag-space" />
+        {!showSettings && (
           <button
-            className={`icon-btn ${showInspector ? "active" : ""}`}
+            className="chrome-button inspector-toggle"
             onClick={() => setShowInspector((v) => !v)}
+            aria-label="切换右侧检查器"
+            aria-expanded={showInspector}
             title="切换右侧检查器"
           >
-            <IconSidebarRight size={15} />
+            <IconSidebarRight size={16} />
           </button>
-        </div>
+        )}
       </header>
 
       {/* 2. Middle 4-Column Body */}
@@ -575,8 +574,9 @@ export function App() {
           <aside className="sidebar">
             <div className="sidebar-search-wrap">
               <div className="sidebar-search">
-                <IconSearch size={13} />
+                <IconSearch size={16} />
                 <input
+                  aria-label="搜索侧栏"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="搜索"

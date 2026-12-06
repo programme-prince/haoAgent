@@ -1,5 +1,6 @@
 :root {
   --bg-chrome: #f7f7f8;
+  --bg-workspace-chrome: #f3f3f4;
   --bg-canvas: #ffffff;
   --bg-hover: #eceef1;
   --bg-active: #e6e8ed;
@@ -42,70 +43,214 @@ body,
 /* ── 4-Region Orca Desktop Shell ─────────────────────────── */
 
 .shell {
+  --topbar-height: 44px;
+  --rail-width: 49px;
+  --sidebar-width: clamp(220px, 28vw, 351px);
+  --topbar-left-width: 128px;
+  --caption-fallback-width: 0px;
   display: grid;
-  grid-template-rows: 38px 1fr 26px;
+  grid-template-rows: var(--topbar-height) 1fr 26px;
   height: 100%;
   width: 100%;
   overflow: hidden;
 }
 
+.shell.sidebar-open {
+  --topbar-left-width: max(128px, calc(var(--rail-width) + var(--sidebar-width)));
+}
+
+.shell.windows-titlebar {
+  /* Electron can briefly omit overlay geometry, including after a windowed reload. */
+  --caption-fallback-width: 140px;
+}
+
 .topbar {
-  background: var(--bg-chrome);
+  background: var(--bg-workspace-chrome);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: stretch;
-  justify-content: space-between;
+  /* Reserve the native caption buttons to the right of the overlay’s usable rectangle. */
+  padding-inline-end: max(0px, calc(100% - env(titlebar-area-x, 0px) - env(
+    titlebar-area-width, calc(100% - var(--caption-fallback-width))
+  )));
   user-select: none;
+  -webkit-app-region: drag;
 }
 
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 0 10px;
-  min-width: 92px;
+  gap: 5px;
+  padding-inline: 12px 8px;
+  flex: 0 0 var(--topbar-left-width);
+}
+
+.sidebar-open .topbar-left {
+  border-right: 1px solid var(--border);
+}
+
+.app-logo {
+  flex: none;
+}
+
+.chrome-button,
+.tab-select,
+.tab-close,
+.app-menu button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chrome-button {
+  align-self: center;
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 5px;
+  color: #62646a;
+  -webkit-app-region: no-drag;
+}
+
+.chrome-button:hover,
+.tab-close:hover {
+  background: #e5e5e7;
+  color: var(--text);
+}
+
+.sidebar-toggle {
+  margin-inline-start: 9px;
+}
+
+.chrome-button[aria-expanded="true"] {
+  color: #3e4147;
+}
+
+.app-menu,
+.app-submenu {
+  padding: 8px;
+  color: var(--text);
+  background: var(--bg-canvas);
+  border: 1px solid #ececee;
+  border-radius: 13px;
+  box-shadow: 0 10px 28px rgba(23, 24, 28, 0.17), 0 2px 7px rgba(23, 24, 28, 0.07);
+  -webkit-app-region: no-drag;
+}
+
+.app-menu {
+  position: absolute;
+  inset: calc(var(--topbar-height) - 12px) auto auto 45px;
+  margin: 0;
+  width: 124px;
+  overflow: visible;
+}
+
+.app-menu-group {
+  position: relative;
+}
+
+.app-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  text-align: start;
+}
+
+.app-menu button svg {
+  color: #6c6d72;
+  flex: none;
+}
+
+.app-menu button:hover,
+.app-menu button:focus-visible,
+.app-menu button[aria-expanded="true"] {
+  background: #f0f0f2;
+}
+
+.app-submenu {
+  position: absolute;
+  top: -8px;
+  left: 100%;
+  z-index: 1;
+  width: 166px;
+  max-width: calc(100vw - 172px);
+  max-height: calc(100vh - 260px);
+  overflow: auto;
+}
+
+.app-submenu button {
+  min-height: 31px;
 }
 
 .tabs-strip {
-  flex: 1;
   display: flex;
-  align-items: stretch;
-  overflow-x: auto;
+  flex: 0 1 auto;
   min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
 }
 
 .tab-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 12px;
-  border: none;
-  border-right: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 12.5px;
-  cursor: pointer;
   position: relative;
-  max-width: 200px;
-  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 134px;
+  max-width: 235px;
+  border-right: 1px solid var(--border);
+  padding-right: 7px;
+  color: var(--text-2);
 }
+
 .tab-item:hover {
-  background: rgba(0, 0, 0, 0.03);
-  color: var(--text);
+  background: #eeeeef;
 }
+
 .tab-item.active {
   background: var(--bg-canvas);
   color: var(--text);
-  font-weight: 500;
 }
+
 .tab-item.active::after {
-  content: "";
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: auto 0 0;
   height: 2px;
-  background: var(--blue);
+  background: #454851;
+  content: "";
+  pointer-events: none;
+}
+
+.tab-select {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+  gap: 7px;
+  padding: 0 8px 0 11px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.tab-select:focus-visible {
+  outline-offset: -3px;
+}
+
+.tab-select svg {
+  flex: none;
+  color: #6b707b;
 }
 
 .tab-label {
@@ -114,37 +259,25 @@ body,
 }
 
 .tab-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 21px;
+  height: 21px;
+  padding: 0;
   border-radius: 4px;
-  color: var(--muted);
-}
-.tab-close:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+  color: #737780;
 }
 
 .tab-add {
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  padding: 0 10px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-}
-.tab-add:hover {
-  color: var(--text);
+  margin-inline-start: 5px;
 }
 
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 10px;
+.topbar-drag-space {
+  flex: 1 0 38px;
+}
+
+.inspector-toggle {
+  margin-inline: 3px 8px;
 }
 
 /* ── Middle Body: Rail + Sidebar + Canvas + Inspector ─────── */
@@ -156,9 +289,9 @@ body,
 }
 
 .rail {
-  width: 46px;
+  width: var(--rail-width);
   flex-shrink: 0;
-  background: var(--bg-chrome);
+  background: var(--bg-workspace-chrome);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -223,9 +356,9 @@ body,
 /* ── Left Sidebar ─────────────────────────────────────────── */
 
 .sidebar {
-  width: 252px;
+  width: var(--sidebar-width);
   flex-shrink: 0;
-  background: var(--bg-chrome);
+  background: var(--bg-workspace-chrome);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -233,18 +366,26 @@ body,
 }
 
 .sidebar-search-wrap {
-  padding: 10px 10px 6px;
+  padding: 10px 10px 9px;
 }
 
 .sidebar-search {
   display: flex;
   align-items: center;
-  gap: 6px;
-  background: var(--bg-input);
-  border-radius: 8px;
-  padding: 0 9px;
-  height: 30px;
-  color: var(--muted);
+  gap: 8px;
+  background: #e9e9eb;
+  border-radius: 9px;
+  padding: 0 10px;
+  height: 38px;
+  color: #737780;
+}
+
+.sidebar-search:focus-within {
+  outline: 1px solid var(--border-strong);
+}
+
+.sidebar-search svg {
+  flex: none;
 }
 
 .sidebar-search input {
@@ -4330,24 +4471,22 @@ body,
 }
 
 @media (max-width: 1100px) {
-  .sidebar {
-    width: 220px;
-  }
   .inspector {
     width: 248px;
   }
 }
 
 @media (max-width: 720px) {
+  .shell {
+    --rail-width: 0px;
+    --sidebar-width: clamp(128px, 36vw, 200px);
+  }
   .rail {
     display: none;
   }
-  .sidebar {
-    width: 200px;
-  }
   .inspector {
     position: fixed;
-    top: 38px;
+    top: var(--topbar-height);
     right: 0;
     bottom: 26px;
     width: 280px;

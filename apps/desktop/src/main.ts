@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
+import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_HOST = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
@@ -57,12 +58,19 @@ async function createMainWindow(): Promise<void> {
     show: false,
     title: "haoAgent",
     backgroundColor: "#f7f7f8",
+    ...(process.platform === "win32" && {
+      titleBarStyle: "hidden",
+      titleBarOverlay: { color: "#f3f3f4", symbolColor: "#383a40", height: 44 },
+    }),
     webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
+      preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
+
+  // Keep the application menu registered for its native editing accelerators.
+  if (process.platform === "win32") mainWindow.setMenuBarVisibility(false);
 
   mainWindow.once("ready-to-show", () => {
     mainWindow?.show();
@@ -74,20 +82,16 @@ async function createMainWindow(): Promise<void> {
     return { action: "deny" };
   });
 
-  const devServerUrl = process.env.HAOAGENT_WEB_URL;
-  if (devServerUrl) {
-    await mainWindow.loadURL(devServerUrl);
-  } else {
-    const builtIndex = path.resolve(__dirname, "../../../packages/web-ui/dist/index.html");
-    if (fs.existsSync(builtIndex)) {
-      await mainWindow.loadFile(builtIndex);
-    } else {
-      await mainWindow.loadURL("http://127.0.0.1:5173");
-    }
-  }
+  const builtIndex = path.resolve(__dirname, "../../../packages/web-ui/dist/index.html");
+  const entryUrl = new URL(process.env.HAOAGENT_WEB_URL || (
+    fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
+  ));
+  registerApplicationMenu(mainWindow, entryUrl.href);
+  await mainWindow.loadURL(entryUrl.href);
 }
 
 app.whenReady().then(async () => {
+  configureAboutPanel();
   await ensureDaemonRunning();
   await createMainWindow();
 
