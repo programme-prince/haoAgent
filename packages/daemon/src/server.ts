@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -12,6 +13,7 @@ import {
   SearchMemoryInputSchema,
   SendMessageInputSchema,
   UpdateBotInputSchema,
+  UpdateChannelInputSchema,
   type WsClientMessage,
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
@@ -96,7 +98,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   );
   const hubMcpHandler = new HubMcpHandler(collabEngine);
 
-  if (options.seedDefaults !== false) {
+  if (options.seedDefaults === true) {
     botRegistry.seedDefaultsIfEmpty();
   }
 
@@ -207,6 +209,58 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
+      // ── Bot 目录文件浏览/编辑 API（供右侧「文件」面板使用） ──
+      const botFilesMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/files(?:\/([^/]+))?$/);
+      if (botFilesMatch) {
+        const botId = decodeURIComponent(botFilesMatch[1]);
+        const fileName = botFilesMatch[2] ? decodeURIComponent(botFilesMatch[2]) : null;
+        const bot = botRegistry.getBot(botId);
+        if (!bot) return sendJson(res, 404, { error: "Bot not found" });
+
+        const botDir = getBotDir(botId, dataDir);
+        fs.mkdirSync(botDir, { recursive: true });
+
+        if (!fileName && req.method === "GET") {
+          const entries = fs.readdirSync(botDir, { withFileTypes: true }).map((d) => ({
+            name: d.name,
+            type: d.isDirectory() ? "dir" : "file",
+          }));
+          if (!entries.some((e) => e.name === "bot.json")) {
+            entries.push({ name: "bot.json", type: "file" });
+          }
+          entries.sort((a, b) => a.name.localeCompare(b.name));
+          return sendJson(res, 200, { botId, dir: botDir, files: entries });
+        }
+
+        if (fileName) {
+          if (fileName.includes("..") || fileName.includes("/") || fileName.includes("\\")) {
+            return sendJson(res, 400, { error: "Invalid file name" });
+          }
+          if (fileName === "bot.json" && req.method === "GET") {
+            return sendJson(res, 200, {
+              name: "bot.json",
+              readonly: true,
+              content: JSON.stringify(bot, null, 2),
+            });
+          }
+          const fullPath = path.join(botDir, fileName);
+          if (req.method === "GET") {
+            const content = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf-8") : "";
+            return sendJson(res, 200, { name: fileName, readonly: false, content });
+          }
+          if (req.method === "PUT") {
+            const body = (await readJsonBody(req)) as { content?: string };
+            const text = String(body.content ?? "");
+            if (fileName === "MEMORY.md") {
+              memoryStore.writeRawMarkdown(botId, text);
+            } else {
+              fs.writeFileSync(fullPath, text, "utf-8");
+            }
+            return sendJson(res, 200, { ok: true, name: fileName });
+          }
+        }
+      }
+
       // ── Channels & Messages API ──
       if (pathname === "/api/v1/channels" && req.method === "GET") {
         sendJson(res, 200, { channels: collabEngine.listChannels() });
@@ -217,6 +271,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channel = collabEngine.createChannel(body);
         sendJson(res, 201, { channel });
         return;
+      }
+
+      const chSingleMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)$/);
+      if (chSingleMatch) {
+        const channelId = decodeURIComponent(chSingleMatch[1]);
+        if (req.method === "PATCH") {
+          const patch = UpdateChannelInputSchema.parse(await readJsonBody(req));
+          const channel = collabEngine.updateChannel(channelId, patch);
+          if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+          return sendJson(res, 200, { channel });
+        }
+        if (req.method === "DELETE") {
+          const deleted = collabEngine.deleteChannel(channelId);
+          return sendJson(res, deleted ? 200 : 404, { deleted });
+        }
       }
 
       const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|cancel)$/);

@@ -12,6 +12,7 @@ import {
   type MessageRecord,
   type SendMessageInput,
   type ToolCallSnapshot,
+  type UpdateChannelInput,
 } from "@haoagent/shared";
 import type { HubBackendBridge, HubCallerContext, HubTokenRegistry } from "@haoagent/hub-mcp";
 import type { BotMemoryStore } from "@haoagent/memory";
@@ -114,13 +115,50 @@ export class CollabEngine implements HubBackendBridge {
         now
       );
 
-    for (const botId of input.memberBotIds) {
+    for (const botId of input.memberBotIds ?? []) {
       this.db
         .prepare("INSERT OR IGNORE INTO channel_members (channel_id, bot_id, joined_at) VALUES (?, ?, ?)")
         .run(id, botId, now);
     }
 
     return this.getChannel(id)!;
+  }
+
+  updateChannel(channelId: string, patch: UpdateChannelInput): ChannelRecord | null {
+    const existing = this.getChannel(channelId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+
+    this.db
+      .prepare(
+        `UPDATE channels
+         SET name = ?, master_bot_id = ?, workspace_root = ?, max_hops = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.name ?? existing.name,
+        patch.masterBotId !== undefined ? patch.masterBotId : existing.masterBotId,
+        patch.workspaceRoot ?? existing.workspaceRoot,
+        patch.maxHops ?? existing.maxHops,
+        now,
+        channelId
+      );
+
+    if (patch.memberBotIds !== undefined) {
+      this.db.prepare("DELETE FROM channel_members WHERE channel_id = ?").run(channelId);
+      for (const botId of patch.memberBotIds) {
+        this.db
+          .prepare("INSERT OR IGNORE INTO channel_members (channel_id, bot_id, joined_at) VALUES (?, ?, ?)")
+          .run(channelId, botId, now);
+      }
+    }
+
+    return this.getChannel(channelId);
+  }
+
+  deleteChannel(channelId: string): boolean {
+    const res = this.db.prepare("DELETE FROM channels WHERE id = ?").run(channelId) as { changes?: number };
+    return Boolean(res.changes && res.changes > 0);
   }
 
   listMessages(channelId: string, limit = 100): MessageRecord[] {

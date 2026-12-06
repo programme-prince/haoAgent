@@ -8,6 +8,7 @@ import type {
   MessageRecord,
   RuntimeHealthInfo,
   UpdateBotInput,
+  UpdateChannelInput,
   WsServerEnvelope,
 } from "@haoagent/shared";
 
@@ -34,6 +35,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+export interface BotFileEntry {
+  name: string;
+  type: "file" | "dir";
+}
+
 export const api = {
   getRuntimesHealth: () => request<{ runtimes: RuntimeHealthInfo[] }>("/api/v1/runtimes/health"),
   listBots: () => request<{ bots: BotConfig[] }>("/api/v1/bots"),
@@ -57,11 +63,34 @@ export const api = {
       { method: "PUT", body: JSON.stringify({ markdown }) }
     ),
 
+  listBotFiles: (botId: string) =>
+    request<{ botId: string; dir: string; files: BotFileEntry[] }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/files`
+    ),
+  readBotFile: (botId: string, name: string) =>
+    request<{ name: string; readonly: boolean; content: string }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/files/${encodeURIComponent(name)}`
+    ),
+  writeBotFile: (botId: string, name: string, content: string) =>
+    request<{ ok: boolean; name: string }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/files/${encodeURIComponent(name)}`,
+      { method: "PUT", body: JSON.stringify({ content }) }
+    ),
+
   listChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels"),
   createChannel: (input: CreateChannelInput) =>
     request<{ channel: ChannelRecord }>("/api/v1/channels", {
       method: "POST",
       body: JSON.stringify(input),
+    }),
+  updateChannel: (channelId: string, patch: UpdateChannelInput) =>
+    request<{ channel: ChannelRecord }>(`/api/v1/channels/${encodeURIComponent(channelId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteChannel: (channelId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}`, {
+      method: "DELETE",
     }),
   listMessages: (channelId: string) =>
     request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`),

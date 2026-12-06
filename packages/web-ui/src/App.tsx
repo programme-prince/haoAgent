@@ -5,43 +5,84 @@ import type {
   ChannelRecord,
   MessageRecord,
   RuntimeHealthInfo,
-  RuntimeType,
   WsServerEnvelope,
 } from "@haoagent/shared";
 import { api, connectDaemonWs } from "./api.js";
-
-type ActiveView = "chat" | "studio";
+import { Inspector, type InspectorTab } from "./components/Inspector.js";
+import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
+import {
+  IconArrowUp,
+  IconAt,
+  IconBell,
+  IconBot,
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
+  IconFolder,
+  IconGroup,
+  IconHash,
+  IconPlug,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconSidebarLeft,
+  IconSidebarRight,
+  IconStop,
+} from "./icons.js";
 
 export function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [runtimes, setRuntimes] = useState<RuntimeHealthInfo[]>([]);
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>("");
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
-  const [activeView, setActiveView] = useState<ActiveView>("chat");
   const [draft, setDraft] = useState("");
-  const [errorBanner, setErrorBanner] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
 
-  // Bot Studio 状态
-  const [selectedBotId, setSelectedBotId] = useState<string>("");
-  const [memoryRaw, setMemoryRaw] = useState("");
-  const [newBotName, setNewBotName] = useState("");
-  const [newBotRole, setNewBotRole] = useState("");
-  const [newBotPersona, setNewBotPersona] = useState("");
-  const [newBotRuntime, setNewBotRuntime] = useState<RuntimeType>("claude-sdk");
-  const [newBotWorkspace, setNewBotWorkspace] = useState("");
+  // 布局折叠与弹窗状态
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [showInspector, setShowInspector] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
+  const [botsOpen, setBotsOpen] = useState(true);
+  const [groupsOpen, setGroupsOpen] = useState(true);
+  const [showCreateBot, setShowCreateBot] = useState(false);
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [showMentionMenu, setShowMentionMenu] = useState(false);
+  const [toast, setToast] = useState("");
+  const [daemonError, setDaemonError] = useState("");
 
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
   const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const activeChannel = useMemo(
-    () => channels.find((c) => c.id === activeChannelId) ?? null,
-    [channels, activeChannelId]
-  );
+  const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
+  const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
+
+  const showToastMsg = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2600);
+  };
+
+  const openChannelTab = (channelId: string) => {
+    setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
+    setActiveChannelId(channelId);
+  };
+
+  const closeChannelTab = (channelId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setOpenTabIds((prev) => {
+      const next = prev.filter((id) => id !== channelId);
+      if (activeChannelId === channelId) {
+        setActiveChannelId(next[next.length - 1] ?? "");
+      }
+      return next;
+    });
+  };
 
   const refreshCore = async () => {
     try {
@@ -55,17 +96,17 @@ export function App() {
       setChannels(cRes.channels);
       setRuntimes(rRes.runtimes);
       setApprovals(aRes.approvals);
-      setErrorBanner("");
-      if (!activeChannelRef.current && cRes.channels.length > 0) {
-        const defaultGroup = cRes.channels.find((c) => c.type === "group") ?? cRes.channels[0];
-        setActiveChannelId(defaultGroup.id);
-      }
-      if (!selectedBotId && bRes.bots.length > 0) {
-        setSelectedBotId(bRes.bots[0].id);
+      setDaemonError("");
+
+      // 清理已不存在的标签页
+      const validIds = new Set(cRes.channels.map((c) => c.id));
+      setOpenTabIds((prev) => prev.filter((id) => validIds.has(id)));
+      if (activeChannelRef.current && !validIds.has(activeChannelRef.current)) {
+        setActiveChannelId("");
       }
     } catch (err) {
-      setErrorBanner(
-        `无法连接 haoAgent Daemon (${err instanceof Error ? err.message : String(err)})，请确认已启动 pnpm dev:daemon`
+      setDaemonError(
+        `无法连接 haoAgent Daemon (${err instanceof Error ? err.message : String(err)})`
       );
     }
   };
@@ -120,12 +161,14 @@ export function App() {
         );
       }
     }, setWsConnected);
-
     return disconnect;
   }, []);
 
   useEffect(() => {
-    if (!activeChannelId) return;
+    if (!activeChannelId) {
+      setMessages([]);
+      return;
+    }
     api
       .listMessages(activeChannelId)
       .then((res) => setMessages(res.messages))
@@ -134,451 +177,672 @@ export function App() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
-
-  useEffect(() => {
-    if (activeView !== "studio" || !selectedBotId) return;
-    api
-      .getBotMemory(selectedBotId)
-      .then((res) => setMemoryRaw(res.raw))
-      .catch(() => {});
-  }, [activeView, selectedBotId]);
+  }, [messages.length]);
 
   const handleSend = async () => {
     const text = draft.trim();
     if (!text || !activeChannelId) return;
     setDraft("");
+    setShowMentionMenu(false);
     try {
       await api.sendMessage(activeChannelId, text);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
+      showToastMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleCreateBot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newBotName.trim() || !newBotRole.trim() || !newBotPersona.trim()) return;
-    try {
-      const res = await api.createBot({
-        name: newBotName.trim(),
-        avatar: "🤖",
-        role: newBotRole.trim(),
-        persona: newBotPersona.trim(),
-        runtimeType: newBotRuntime,
-        workspaceRoot: newBotWorkspace.trim(),
-        isMaster: false,
-        runtimeConfig: {},
-        approvalPolicy: "auto-safe",
-        extraMcpServers: [],
-      });
-      setNewBotName("");
-      setNewBotRole("");
-      setNewBotPersona("");
-      setNewBotWorkspace("");
-      setSelectedBotId(res.bot.id);
-      await refreshCore();
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleCreateGroup = async () => {
-    const name = window.prompt("新协作群聊名称：", "新项目协作群");
-    if (!name?.trim() || bots.length === 0) return;
-    const res = await api.createChannel({
-      type: "group",
-      name: name.trim(),
-      memberBotIds: bots.map((b) => b.id),
-      masterBotId: bots.find((b) => b.isMaster)?.id ?? bots[0].id,
-      workspaceRoot: "",
-      maxHops: 4,
+  const insertMention = (botId: string) => {
+    setDraft((prev) => {
+      const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
+      return `${cleaned}${cleaned && !cleaned.endsWith(" ") ? " " : ""}@${botId} `;
     });
-    await refreshCore();
-    setActiveChannelId(res.channel.id);
-    setActiveView("chat");
+    setShowMentionMenu(false);
+    textareaRef.current?.focus();
   };
 
-  const groupChannels = channels.filter((c) => c.type === "group");
+  const q = searchQuery.trim().toLowerCase();
   const dmChannels = channels.filter((c) => c.type === "dm");
+  const filteredBots = bots.filter(
+    (b) => !q || b.name.toLowerCase().includes(q) || b.role.toLowerCase().includes(q)
+  );
+  const filteredGroups = channels.filter(
+    (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
+  );
+
   const isStreaming = messages.some((m) => m.status === "streaming");
+  const activeDmBot =
+    activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
+  const activeGroupBots =
+    activeChannel?.type === "group"
+      ? activeChannel.memberBotIds
+          .map((id) => botMap.get(id))
+          .filter((b): b is BotConfig => Boolean(b))
+      : [];
+
+  const availableRuntimeNames = runtimes
+    .filter((r) => r.available && r.type !== "mock")
+    .map((r) => (r.type === "claude-sdk" ? "Claude ✓" : r.type === "codex-app" ? "Codex ✓" : `${r.type} ✓`));
 
   return (
-    <div className="layout">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-title">
-            <span className={`dot ${wsConnected ? "online" : "offline"}`} />
-            <span>haoAgent</span>
-          </div>
+    <div className="shell">
+      {/* 1. Top Title & Tabs Bar */}
+      <header className="topbar">
+        <div className="topbar-left">
           <button
-            className="btn sm"
-            onClick={() => setActiveView(activeView === "chat" ? "studio" : "chat")}
+            className={`icon-btn ${showSidebar ? "active" : ""}`}
+            onClick={() => setShowSidebar((v) => !v)}
+            title="切换左侧栏"
           >
-            {activeView === "chat" ? "Bot 管理" : "返回对话"}
+            <IconSidebarLeft size={15} />
           </button>
         </div>
 
-        <div className="sidebar-scroll">
-          <div className="section-header">
-            <span>协作群聊 ({groupChannels.length})</span>
-            <button className="btn sm" onClick={handleCreateGroup}>
-              + 新群
-            </button>
-          </div>
-          {groupChannels.map((ch) => (
-            <button
-              key={ch.id}
-              className={`nav-item ${activeView === "chat" && activeChannelId === ch.id ? "active" : ""}`}
-              onClick={() => {
-                setActiveChannelId(ch.id);
-                setActiveView("chat");
-              }}
-            >
-              <span className="nav-left">
-                <span>#</span>
-                <span className="nav-name">{ch.name}</span>
-              </span>
-              <span className="badge">{ch.memberBotIds.length} Bots</span>
-            </button>
-          ))}
-
-          <div className="section-header" style={{ marginTop: 12 }}>
-            <span>Bot 单聊 ({dmChannels.length})</span>
-          </div>
-          {dmChannels.map((ch) => {
-            const bot = botMap.get(ch.memberBotIds[0]);
+        <div className="tabs-strip">
+          {openTabIds.map((id) => {
+            const ch = channelMap.get(id);
+            if (!ch) return null;
+            const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
+            const title = dmBot?.name || ch.name;
+            const active = activeChannelId === id;
             return (
-              <button
-                key={ch.id}
-                className={`nav-item ${activeView === "chat" && activeChannelId === ch.id ? "active" : ""}`}
-                onClick={() => {
-                  setActiveChannelId(ch.id);
-                  setActiveView("chat");
+              <div
+                key={id}
+                role="tab"
+                tabIndex={0}
+                className={`tab-item ${active ? "active" : ""}`}
+                onClick={() => setActiveChannelId(id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") setActiveChannelId(id);
                 }}
               >
-                <span className="nav-left">
-                  <span>{bot?.avatar || "🤖"}</span>
-                  <span className="nav-name">{bot?.name || ch.name}</span>
+                {ch.type === "group" ? (
+                  <IconHash size={13} />
+                ) : (
+                  <span className="avatar xs">{title.slice(0, 1).toUpperCase()}</span>
+                )}
+                <span className="tab-label">{title}</span>
+                <span className="tab-close" onClick={(e) => closeChannelTab(id, e)}>
+                  <IconClose size={11} />
                 </span>
-                <span className="badge">
-                  {bot?.status === "busy" ? "运行中" : bot?.runtimeType || "bot"}
-                </span>
-              </button>
+              </div>
             );
           })}
+          <button
+            className="tab-add"
+            title="创建新 Bot"
+            onClick={() => setShowCreateBot(true)}
+          >
+            <IconPlus size={14} />
+          </button>
         </div>
 
-        <div className="sidebar-footer">
-          <div style={{ fontSize: 11, color: "var(--muted)" }}>本机智能体探测</div>
-          <div className="runtime-strip">
-            {runtimes.map((r) => (
-              <span
-                key={r.type}
-                className="badge"
-                title={r.version || r.hint || ""}
-                style={{
-                  borderColor: r.available ? "rgba(52,211,153,0.45)" : undefined,
-                  color: r.available ? "var(--green)" : "var(--muted)",
-                }}
-              >
-                {r.type} {r.available ? "✓" : "×"}
-              </span>
-            ))}
+        <div className="topbar-right">
+          <button
+            className={`icon-btn ${showInspector ? "active" : ""}`}
+            onClick={() => setShowInspector((v) => !v)}
+            title="切换右侧检查器"
+          >
+            <IconSidebarRight size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* 2. Middle 4-Column Body */}
+      <div className="workspace-body">
+        {/* Far-Left Activity Rail */}
+        <nav className="rail">
+          <div className="rail-top">
+            <button
+              className="rail-btn active"
+              title="haoAgent 工作台"
+              onClick={() => setShowSidebar(true)}
+            >
+              <IconBot size={17} />
+            </button>
+            <button
+              className="rail-btn"
+              title="新建协作群聊"
+              onClick={() => setShowCreateGroup(true)}
+            >
+              <IconGroup size={16} />
+            </button>
+            <button
+              className="rail-btn"
+              title={`待处理审批 (${approvals.length})`}
+              onClick={() => {
+                if (approvals.length === 0) showToastMsg("当前没有待处理的权限审批");
+              }}
+            >
+              <IconBell size={16} />
+              {approvals.length > 0 && <span className="rail-badge" />}
+            </button>
+            <button
+              className="rail-btn"
+              title="本机智能体与连接器"
+              onClick={() => {
+                setShowInspector(true);
+                setInspectorTab("connectors");
+              }}
+            >
+              <IconPlug size={16} />
+            </button>
           </div>
-        </div>
-      </aside>
+          <div className="rail-bottom">
+            <button
+              className="rail-btn"
+              title="Bot / 群聊设置"
+              onClick={() => {
+                setShowInspector(true);
+                setInspectorTab("overview");
+              }}
+            >
+              <IconSettings size={16} />
+            </button>
+            <span className="user-badge" title="haoAgent">
+              H
+            </span>
+          </div>
+        </nav>
 
-      <main className="main">
-        {errorBanner && (
-          <div className="approval-bar" style={{ background: "rgba(248,113,113,0.12)" }}>
-            <div className="approval-card">
-              <span>⚠️ {errorBanner}</span>
-              <button className="btn sm" onClick={() => void refreshCore()}>
-                重试连接
-              </button>
+        {/* Left Sidebar */}
+        {showSidebar && (
+          <aside className="sidebar">
+            <div className="sidebar-search-wrap">
+              <div className="sidebar-search">
+                <IconSearch size={13} />
+                <input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索"
+                />
+              </div>
             </div>
-          </div>
-        )}
 
-        {approvals.length > 0 && (
-          <div className="approval-bar">
-            {approvals.map((apr) => {
-              const bot = botMap.get(apr.botId);
-              const options = Array.isArray(apr.detail.options)
-                ? (apr.detail.options as string[])
-                : [];
-              return (
-                <div key={apr.id} className="approval-card">
-                  <div>
-                    <strong>{bot?.name || apr.botId}</strong> 请求确认：{apr.summary}
-                  </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    {options.length > 0 ? (
-                      options.map((opt) => (
-                        <button
-                          key={opt}
-                          className="btn sm primary"
-                          onClick={() => void api.decideApproval(apr.id, "allow", opt)}
-                        >
-                          {opt}
-                        </button>
-                      ))
-                    ) : (
-                      <>
-                        <button
-                          className="btn sm primary"
-                          onClick={() => void api.decideApproval(apr.id, "allow")}
-                        >
-                          允许
-                        </button>
-                        <button
-                          className="btn sm danger"
-                          onClick={() => void api.decideApproval(apr.id, "deny")}
-                        >
-                          拒绝
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {activeView === "chat" && activeChannel ? (
-          <>
-            <header className="topbar">
-              <div className="topbar-left">
-                <h2>
-                  {activeChannel.type === "group" ? "# " : ""}
-                  {activeChannel.name}
-                </h2>
-                <div className="topbar-sub">
-                  {activeChannel.type === "group"
-                    ? "协作群聊：点击成员标签可 @ 指定 Bot，不 @ 默认由主 Bot 统筹协作"
-                    : "单聊视图：与该 Bot 独立对话并使用其专属记忆"}
-                </div>
-              </div>
-              <div className="member-chips">
-                {activeChannel.memberBotIds.map((id) => {
-                  const b = botMap.get(id);
-                  if (!b) return null;
-                  return (
-                    <button
-                      key={id}
-                      className="chip"
-                      title={`点击插入 @${b.id} (${b.runtimeType})`}
-                      onClick={() => setDraft((d) => `${d}${d && !d.endsWith(" ") ? " " : ""}@${b.id} `)}
-                    >
-                      {b.avatar || "🤖"} {b.name}
-                    </button>
-                  );
-                })}
-                {isStreaming && (
+            <div className="sidebar-scroll">
+              {/* Bots Section */}
+              <div className="sec-header">
+                <button className="sec-toggle" onClick={() => setBotsOpen((v) => !v)}>
+                  <span>Bots</span>
+                  {botsOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                </button>
+                <div className="sec-actions">
                   <button
-                    className="btn sm danger"
-                    onClick={() => void api.cancelChannel(activeChannel.id)}
+                    className="icon-btn"
+                    title="创建 Bot"
+                    onClick={() => setShowCreateBot(true)}
                   >
-                    停止运行
+                    <IconPlus size={14} />
                   </button>
-                )}
-              </div>
-            </header>
-
-            <section className="timeline">
-              {messages.length === 0 && (
-                <div style={{ color: "var(--muted)", textAlign: "center", marginTop: 48 }}>
-                  开始在「{activeChannel.name}」发送第一条指令吧。所有 Bot 协作与工具调用都会实时呈现。
                 </div>
-              )}
-              {messages.map((m) => {
-                const sender = m.senderBotId ? botMap.get(m.senderBotId) : null;
-                const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
-                return (
-                  <article key={m.id} className={`msg ${m.senderType}`}>
-                    <div className="msg-meta">
-                      <span className="msg-sender">
-                        {m.senderType === "user"
-                          ? "你"
-                          : `${sender?.avatar || "🤖"} ${sender?.name || m.senderBotId}`}
-                      </span>
-                      {target && (
-                        <span className="badge">→ 委派给 {target.name}</span>
+              </div>
+
+              {botsOpen && (
+                <>
+                  {filteredBots.length === 0 ? (
+                    <div className="side-empty">
+                      <span>{bots.length === 0 ? "还没有创建任何 Bot" : "无匹配 Bot"}</span>
+                      {bots.length === 0 && (
+                        <button
+                          className="btn primary xs"
+                          onClick={() => setShowCreateBot(true)}
+                        >
+                          <IconPlus size={12} /> 创建 Bot
+                        </button>
                       )}
-                      {sender && <span className="badge">{sender.runtimeType}</span>}
-                      {m.status === "streaming" && <span className="badge">思考/输出中...</span>}
-                      {m.status === "cancelled" && <span className="badge">已中断</span>}
                     </div>
-                    {m.thought && <div className="msg-thought">💭 {m.thought}</div>}
-                    {m.toolCalls.length > 0 && (
-                      <div className="tool-list">
-                        {m.toolCalls.map((tc) => (
-                          <div key={tc.callId} className="tool-card">
-                            🔧 <strong>{tc.toolName}</strong> ({tc.status})
-                            {tc.resultPreview && (
-                              <div style={{ color: "var(--muted)", marginTop: 4 }}>
-                                {tc.resultPreview}
-                              </div>
-                            )}
+                  ) : (
+                    filteredBots.map((bot) => {
+                      const dm = dmChannels.find((c) => c.memberBotIds[0] === bot.id);
+                      const dmId = dm?.id || `ch_dm_${bot.id}`;
+                      const isActive = activeChannelId === dmId;
+                      return (
+                        <button
+                          key={bot.id}
+                          className={`bot-row ${isActive ? "active" : ""}`}
+                          onClick={() => openChannelTab(dmId)}
+                        >
+                          <span className="avatar">{bot.name.slice(0, 1).toUpperCase()}</span>
+                          <div className="bot-row-info">
+                            <div className="bot-row-top">
+                              <span className="bot-row-name">{bot.name}</span>
+                              <span className="pill-tag">
+                                {bot.status === "busy" ? "运行中" : bot.runtimeType}
+                              </span>
+                            </div>
+                            <div className="bot-row-sub">{bot.role}</div>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                    <div>{m.content || (m.status === "streaming" ? "..." : "")}</div>
-                  </article>
-                );
-              })}
-              <div ref={bottomRef} />
-            </section>
+                        </button>
+                      );
+                    })
+                  )}
+                </>
+              )}
 
-            <footer className="composer">
-              <textarea
-                placeholder={
-                  activeChannel.type === "group"
-                    ? "输入任务给主 Bot 协调，或输入 @bot_id 点名某个 Bot（Enter 发送，Shift+Enter 换行）"
-                    : "输入消息（Enter 发送，Shift+Enter 换行）"
-                }
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-              />
-              <button className="btn primary" onClick={() => void handleSend()}>
-                发送
-              </button>
-            </footer>
-          </>
-        ) : (
-          <section className="studio">
-            <form className="card" onSubmit={handleCreateBot}>
-              <h3 style={{ margin: 0 }}>创建新 Bot</h3>
-              <div className="field">
-                <label>名称</label>
-                <input
-                  value={newBotName}
-                  onChange={(e) => setNewBotName(e.target.value)}
-                  placeholder="例如：代码审查 Bot"
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>一句话职责（供其他 Bot 协作识别）</label>
-                <input
-                  value={newBotRole}
-                  onChange={(e) => setNewBotRole(e.target.value)}
-                  placeholder="例如：负责安全审查、代码规范与性能建议"
-                  required
-                />
-              </div>
-              <div className="field">
-                <label>底层本地智能体运行时</label>
-                <select
-                  value={newBotRuntime}
-                  onChange={(e) => setNewBotRuntime(e.target.value as RuntimeType)}
-                >
-                  <option value="claude-sdk">Claude Code (claude-sdk)</option>
-                  <option value="codex-app">Codex App-Server (codex-app)</option>
-                  <option value="acp">标准 ACP 协议 (acp)</option>
-                  <option value="mock">离线调试模拟器 (mock)</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>默认工作区路径（可选）</label>
-                <input
-                  value={newBotWorkspace}
-                  onChange={(e) => setNewBotWorkspace(e.target.value)}
-                  placeholder="例如：D:\Desktop\Agent\haoAgent"
-                />
-              </div>
-              <div className="field">
-                <label>独立人设（Persona）</label>
-                <textarea
-                  rows={5}
-                  value={newBotPersona}
-                  onChange={(e) => setNewBotPersona(e.target.value)}
-                  placeholder="描述该 Bot 的性格、专长与做事方式..."
-                  required
-                />
-              </div>
-              <button type="submit" className="btn primary">
-                创建 Bot
-              </button>
-            </form>
+              <div className="sec-divider" />
 
-            <div className="card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <h3 style={{ margin: 0 }}>Bot 独立记忆（MEMORY.md）</h3>
-                <select
-                  value={selectedBotId}
-                  onChange={(e) => setSelectedBotId(e.target.value)}
-                  style={{
-                    background: "var(--bg)",
-                    color: "var(--text)",
-                    border: "1px solid var(--border)",
-                    borderRadius: 6,
-                    padding: "4px 8px",
-                  }}
-                >
-                  {bots.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.runtimeType})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                每个 Bot 拥有物理隔离的 MEMORY.md，直接修改保存后自动同步 SQLite FTS5 索引。
-              </div>
-              <textarea
-                rows={14}
-                value={memoryRaw}
-                onChange={(e) => setMemoryRaw(e.target.value)}
-                style={{
-                  background: "var(--bg)",
-                  border: "1px solid var(--border)",
-                  color: "var(--text)",
-                  borderRadius: 6,
-                  padding: 10,
-                  fontFamily: "ui-monospace, Consolas, monospace",
-                  fontSize: 12,
-                }}
-              />
-              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-                {selectedBotId && (
+              {/* Collaboration Groups Section */}
+              <div className="sec-header">
+                <button className="sec-toggle" onClick={() => setGroupsOpen((v) => !v)}>
+                  <span>协作群聊</span>
+                  {groupsOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                </button>
+                <div className="sec-actions">
                   <button
-                    className="btn"
-                    onClick={async () => {
-                      const bot = botMap.get(selectedBotId);
-                      if (!bot) return;
-                      const nextRuntime: RuntimeType =
-                        bot.runtimeType === "mock" ? "claude-sdk" : "mock";
-                      await api.updateBot(bot.id, { runtimeType: nextRuntime });
-                      await refreshCore();
-                    }}
+                    className="icon-btn"
+                    title="新建协作群聊"
+                    onClick={() => setShowCreateGroup(true)}
                   >
-                    快速切换 Mock/Claude
+                    <IconPlus size={14} />
                   </button>
-                )}
-                <button
-                  className="btn primary"
-                  onClick={async () => {
-                    if (!selectedBotId) return;
-                    await api.saveBotMemoryRaw(selectedBotId, memoryRaw);
-                    window.alert("已保存并同步 FTS5 记忆索引！");
-                  }}
-                >
-                  保存 MEMORY.md
+                </div>
+              </div>
+
+              {groupsOpen && (
+                <>
+                  {filteredGroups.length === 0 ? (
+                    <div className="side-empty">
+                      <span>新建群聊，把多个 Bot 拉进来协作</span>
+                      <button
+                        className="btn xs"
+                        onClick={() => setShowCreateGroup(true)}
+                      >
+                        <IconPlus size={12} /> 新建群聊
+                      </button>
+                    </div>
+                  ) : (
+                    filteredGroups.map((ch) => {
+                      const isActive = activeChannelId === ch.id;
+                      return (
+                        <button
+                          key={ch.id}
+                          className={`bot-row ${isActive ? "active" : ""}`}
+                          onClick={() => openChannelTab(ch.id)}
+                        >
+                          <span className="avatar group">
+                            <IconHash size={14} />
+                          </span>
+                          <div className="bot-row-info">
+                            <div className="bot-row-top">
+                              <span className="bot-row-name">{ch.name}</span>
+                              <span className="pill-tag">{ch.memberBotIds.length} Bots</span>
+                            </div>
+                            <div className="bot-row-sub">
+                              {ch.memberBotIds
+                                .map((id) => botMap.get(id)?.name || id)
+                                .join(" · ")}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Center Main White Canvas */}
+        <main className="canvas">
+          {daemonError && (
+            <div className="approval-strip" style={{ background: "#fef2f2", borderColor: "#fecaca" }}>
+              <div className="approval-row">
+                <span style={{ color: "var(--red)" }}>{daemonError}</span>
+                <button className="btn xs" onClick={() => void refreshCore()}>
+                  重试连接
                 </button>
               </div>
             </div>
-          </section>
+          )}
+
+          {approvals.length > 0 && (
+            <div className="approval-strip">
+              {approvals.map((apr) => {
+                const b = botMap.get(apr.botId);
+                const opts = Array.isArray(apr.detail.options) ? (apr.detail.options as string[]) : [];
+                return (
+                  <div key={apr.id} className="approval-row">
+                    <div>
+                      <strong>{b?.name || apr.botId}</strong> 请求确认：{apr.summary}
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {opts.length > 0 ? (
+                        opts.map((opt) => (
+                          <button
+                            key={opt}
+                            className="btn primary xs"
+                            onClick={() => void api.decideApproval(apr.id, "allow", opt)}
+                          >
+                            {opt}
+                          </button>
+                        ))
+                      ) : (
+                        <>
+                          <button
+                            className="btn primary xs"
+                            onClick={() => void api.decideApproval(apr.id, "allow")}
+                          >
+                            允许
+                          </button>
+                          <button
+                            className="btn danger xs"
+                            onClick={() => void api.decideApproval(apr.id, "deny")}
+                          >
+                            拒绝
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {!activeChannel ? (
+            <div className="welcome-center">
+              <div className="avatar lg">H</div>
+              <h2 className="welcome-title">欢迎使用 haoAgent</h2>
+              <p className="welcome-sub">
+                由你自主创建专属 Bot，自由选择本机已安装的 Claude Code / Codex 等智能体作为引擎；
+                也可以随时新建协作群聊，把多个 Bot 拉进同一个频道分工配合。
+              </p>
+              <div className="welcome-actions">
+                <button className="btn primary" onClick={() => setShowCreateBot(true)}>
+                  <IconPlus size={14} /> 创建第一个 Bot
+                </button>
+                {bots.length > 0 && (
+                  <button className="btn" onClick={() => setShowCreateGroup(true)}>
+                    <IconGroup size={14} /> 新建协作群聊
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="canvas-scroll">
+                {messages.length === 0 ? (
+                  <div className="welcome-center">
+                    {activeChannel.type === "group" ? (
+                      <div className="avatar lg group">
+                        <IconHash size={24} />
+                      </div>
+                    ) : (
+                      <div className="avatar lg">
+                        {(activeDmBot?.name || activeChannel.name).slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <h2 className="welcome-title">
+                      开始与 {activeDmBot?.name || activeChannel.name} 聊天
+                    </h2>
+                    <p className="welcome-sub">
+                      {activeChannel.type === "group"
+                        ? `当前群内共 ${activeGroupBots.length} 个 Bot：${activeGroupBots.map((b) => b.name).join("、")}。直接发消息由主 Bot 统筹，或输入 @ 点名任意 Bot。`
+                        : activeDmBot?.role || "你的专属本地智能体助手"}
+                    </p>
+                    {activeChannel.type === "group" && (
+                      <div className="welcome-actions">
+                        {activeGroupBots.map((b) => (
+                          <button
+                            key={b.id}
+                            className="btn xs"
+                            onClick={() => insertMention(b.id)}
+                          >
+                            @{b.name}
+                          </button>
+                        ))}
+                        <button
+                          className="btn xs"
+                          onClick={() => {
+                            setShowInspector(true);
+                            setInspectorTab("overview");
+                          }}
+                        >
+                          <IconPlus size={12} /> 管理群成员
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="chat-stream">
+                    {messages.map((m) => {
+                      if (m.senderType === "user") {
+                        return (
+                          <div key={m.id} className="msg-row user">
+                            <div className="msg-user-bubble">{m.content}</div>
+                          </div>
+                        );
+                      }
+                      const sender = m.senderBotId ? botMap.get(m.senderBotId) : null;
+                      const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
+                      return (
+                        <div key={m.id} className="msg-row bot">
+                          <div className="msg-bot-wrap">
+                            <span className="avatar sm">
+                              {(sender?.name || "B").slice(0, 1).toUpperCase()}
+                            </span>
+                            <div className="msg-bot-body">
+                              <div className="msg-bot-head">
+                                <span className="msg-bot-name">
+                                  {sender?.name || m.senderBotId}
+                                </span>
+                                {sender && <span className="pill-tag">{sender.runtimeType}</span>}
+                                {target && <span className="pill-tag">→ @{target.name}</span>}
+                                {m.status === "streaming" && (
+                                  <span className="pill-tag">正在处理...</span>
+                                )}
+                                {m.status === "cancelled" && (
+                                  <span className="pill-tag">已停止</span>
+                                )}
+                              </div>
+                              {m.thought && <div className="thought-box">{m.thought}</div>}
+                              {m.toolCalls.length > 0 && (
+                                <div className="tool-pill-list">
+                                  {m.toolCalls.map((tc) => (
+                                    <div key={tc.callId} className="tool-pill">
+                                      <strong>{tc.toolName}</strong> · {tc.status}
+                                      {tc.resultPreview && (
+                                        <div style={{ color: "var(--muted)", marginTop: 3 }}>
+                                          {tc.resultPreview}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="msg-bot-text">
+                                {m.content || (m.status === "streaming" ? "..." : "")}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div ref={bottomRef} />
+                  </div>
+                )}
+              </div>
+
+              {/* Orca Floating Composer */}
+              <div className="composer-outer">
+                {showMentionMenu && activeChannel.type === "group" && activeGroupBots.length > 0 && (
+                  <div className="mention-menu">
+                    {activeGroupBots.map((b) => (
+                      <button
+                        key={b.id}
+                        className="mention-item"
+                        onClick={() => insertMention(b.id)}
+                      >
+                        <span className="avatar xs">{b.name.slice(0, 1).toUpperCase()}</span>
+                        <span style={{ fontWeight: 500, flex: 1 }}>{b.name}</span>
+                        <span className="pill-tag">{b.runtimeType}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="composer-card">
+                  <textarea
+                    ref={textareaRef}
+                    rows={2}
+                    placeholder="随心输入，@ 提及 bots，Enter 发送 / Shift+Enter 换行"
+                    value={draft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraft(val);
+                      if (activeChannel.type === "group" && val.endsWith("@")) {
+                        setShowMentionMenu(true);
+                      } else if (!val.includes("@")) {
+                        setShowMentionMenu(false);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setShowMentionMenu(false);
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSend();
+                      }
+                    }}
+                  />
+                  <div className="composer-toolbar">
+                    <div className="composer-left">
+                      {activeChannel.type === "group" && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="@ 提及群内 Bot"
+                          onClick={() => setShowMentionMenu((v) => !v)}
+                        >
+                          <IconAt size={15} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="composer-right">
+                      <button
+                        type="button"
+                        className="runtime-chip"
+                        title="在右侧检查器切换运行时或配置"
+                        onClick={() => {
+                          setShowInspector(true);
+                          setInspectorTab("overview");
+                        }}
+                      >
+                        {activeDmBot
+                          ? `${activeDmBot.runtimeType}${activeDmBot.runtimeConfig.model ? ` · ${activeDmBot.runtimeConfig.model}` : ""} ⌄`
+                          : `群聊 · ${activeGroupBots.length} Bots ⌄`}
+                      </button>
+                      {isStreaming ? (
+                        <button
+                          type="button"
+                          className="send-circle stop"
+                          title="停止当前运行"
+                          onClick={() => void api.cancelChannel(activeChannel.id)}
+                        >
+                          <IconStop size={11} />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="send-circle"
+                          disabled={!draft.trim()}
+                          title="发送"
+                          onClick={() => void handleSend()}
+                        >
+                          <IconArrowUp size={15} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="composer-foot">
+                  <span>
+                    <IconBot size={12} /> {activeDmBot?.name || activeChannel.name}
+                  </span>
+                  <span>
+                    <IconFolder size={12} />{" "}
+                    {activeChannel.workspaceRoot || activeDmBot?.workspaceRoot || "默认工作区"}
+                  </span>
+                </div>
+              </div>
+            </>
+          )}
+        </main>
+
+        {/* Right Inspector Panel */}
+        {showInspector && (
+          <Inspector
+            activeTab={inspectorTab}
+            onTabChange={setInspectorTab}
+            activeChannel={activeChannel}
+            bots={bots}
+            runtimes={runtimes}
+            onRefresh={refreshCore}
+            onChannelDeleted={(id) => {
+              setOpenTabIds((prev) => prev.filter((x) => x !== id));
+              if (activeChannelId === id) setActiveChannelId("");
+            }}
+            onBotDeleted={(botId) => {
+              const dmId = `ch_dm_${botId}`;
+              setOpenTabIds((prev) => prev.filter((x) => x !== dmId));
+              if (activeChannelId === dmId) setActiveChannelId("");
+            }}
+            onToast={showToastMsg}
+          />
         )}
-      </main>
+      </div>
+
+      {/* 3. Bottom Minimal Status Bar */}
+      <footer className="statusbar">
+        <div className="status-group">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span className={`status-dot ${wsConnected ? "ok" : "err"}`} />
+            {wsConnected ? "Daemon 在线 :18790" : "Daemon 未连接"}
+          </span>
+          {availableRuntimeNames.length > 0 && (
+            <span>{availableRuntimeNames.join(" · ")}</span>
+          )}
+        </div>
+        <div className="status-group">
+          <span>Bots: {bots.length}</span>
+          <span>群聊: {channels.filter((c) => c.type === "group").length}</span>
+          <span>待审批: {approvals.length}</span>
+        </div>
+      </footer>
+
+      {/* Modals */}
+      {showCreateBot && (
+        <CreateBotModal
+          runtimes={runtimes}
+          hasExistingBots={bots.length > 0}
+          onClose={() => setShowCreateBot(false)}
+          onSubmit={async (input) => {
+            const res = await api.createBot(input);
+            await refreshCore();
+            openChannelTab(`ch_dm_${res.bot.id}`);
+            showToastMsg(`已创建 Bot「${res.bot.name}」`);
+          }}
+        />
+      )}
+
+      {showCreateGroup && (
+        <CreateGroupModal
+          bots={bots}
+          onClose={() => setShowCreateGroup(false)}
+          onJumpCreateBot={() => {
+            setShowCreateGroup(false);
+            setShowCreateBot(true);
+          }}
+          onSubmit={async (input) => {
+            const res = await api.createChannel(input);
+            await refreshCore();
+            openChannelTab(res.channel.id);
+            showToastMsg(`已创建协作群聊「${res.channel.name}」`);
+          }}
+        />
+      )}
+
+      {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }

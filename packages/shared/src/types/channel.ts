@@ -20,11 +20,20 @@ export const CreateChannelInputSchema = z.object({
   type: ChannelTypeSchema,
   name: z.string().min(1).max(80),
   masterBotId: z.string().nullable().optional(),
-  memberBotIds: z.array(z.string().min(1)).min(1),
+  memberBotIds: z.array(z.string().min(1)).optional().default([]),
   workspaceRoot: z.string().optional().default(""),
   maxHops: z.number().int().min(1).max(12).optional().default(4),
 });
 export type CreateChannelInput = z.infer<typeof CreateChannelInputSchema>;
+
+export const UpdateChannelInputSchema = z.object({
+  name: z.string().min(1).max(80).optional(),
+  masterBotId: z.string().nullable().optional(),
+  memberBotIds: z.array(z.string().min(1)).optional(),
+  workspaceRoot: z.string().optional(),
+  maxHops: z.number().int().min(1).max(12).optional(),
+});
+export type UpdateChannelInput = z.infer<typeof UpdateChannelInputSchema>;
 
 export interface ToolCallSnapshot {
   callId: string;

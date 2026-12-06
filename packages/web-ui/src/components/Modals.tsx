@@ -1,0 +1,385 @@
+import React, { useState } from "react";
+import type {
+  ApprovalPolicy,
+  BotConfig,
+  CreateBotInput,
+  CreateChannelInput,
+  RuntimeHealthInfo,
+  RuntimeType,
+} from "@haoagent/shared";
+import { IconCheck, IconClose, IconPlus } from "../icons.js";
+
+const RUNTIME_META: Record<
+  RuntimeType,
+  { title: string; subtitle: string }
+> = {
+  "claude-sdk": {
+    title: "Claude Code",
+    subtitle: "驱动本机 Claude Code CLI（支持流式与 MCP 注入）",
+  },
+  "codex-app": {
+    title: "Codex",
+    subtitle: "驱动本机 Codex App-Server（双向 JSON-RPC 与审批）",
+  },
+  acp: {
+    title: "ACP 标准协议",
+    subtitle: "适配任意支持 Agent Client Protocol 的本地智能体",
+  },
+  mock: {
+    title: "Mock 调试",
+    subtitle: "内置离线模拟器，零 Token 体验界面与多 Bot 协作",
+  },
+  pty: {
+    title: "PTY 终端",
+    subtitle: "终端托管模式（桌面端扩展）",
+  },
+};
+
+export function CreateBotModal(props: {
+  runtimes: RuntimeHealthInfo[];
+  hasExistingBots: boolean;
+  onClose: () => void;
+  onSubmit: (input: CreateBotInput) => Promise<void>;
+}) {
+  const defaultRt =
+    props.runtimes.find((r) => r.available && r.type !== "mock")?.type ?? "claude-sdk";
+
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [persona, setPersona] = useState("");
+  const [runtimeType, setRuntimeType] = useState<RuntimeType>(defaultRt);
+  const [model, setModel] = useState("");
+  const [workspaceRoot, setWorkspaceRoot] = useState("");
+  const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>("auto-safe");
+  const [isMaster, setIsMaster] = useState(!props.hasExistingBots);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const healthMap = new Map(props.runtimes.map((r) => [r.type, r]));
+  const selectableRuntimes: RuntimeType[] = ["claude-sdk", "codex-app", "acp", "mock"];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return setError("请填写 Bot 名称");
+    if (!role.trim()) return setError("请填写一句话职责（供协作识别）");
+
+    setSubmitting(true);
+    setError("");
+    try {
+      await props.onSubmit({
+        name: name.trim(),
+        avatar: "",
+        role: role.trim(),
+        persona:
+          persona.trim() ||
+          `你是「${name.trim()}」，职责是：${role.trim()}。请以清晰、务实、专业的风格完成任务并维护你的专属记忆。`,
+        runtimeType,
+        runtimeConfig: model.trim() ? { model: model.trim() } : {},
+        workspaceRoot: workspaceRoot.trim(),
+        approvalPolicy,
+        isMaster,
+        extraMcpServers: [],
+      });
+      props.onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={props.onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <h3>创建 Bot</h3>
+            <p className="modal-sub">为这个 Bot 选择底层本地智能体并定义它的独立人设</p>
+          </div>
+          <button className="icon-btn" onClick={props.onClose} aria-label="关闭">
+            <IconClose />
+          </button>
+        </div>
+
+        <form className="modal-body" onSubmit={handleSubmit}>
+          {error && <div className="inline-error">{error}</div>}
+
+          <div className="form-row-2">
+            <div className="field">
+              <label>Bot 名称 *</label>
+              <input
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：haoAgent / 前端助理 / 审查员"
+              />
+            </div>
+            <div className="field">
+              <label>一句话定位 *</label>
+              <input
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                placeholder="例如：我的最高私人助理 / 负责前端 UI 实现"
+              />
+            </div>
+          </div>
+
+          <div className="field">
+            <label>选择本地智能体运行时 *</label>
+            <div className="runtime-grid">
+              {selectableRuntimes.map((rt) => {
+                const health = healthMap.get(rt);
+                const meta = RUNTIME_META[rt];
+                const selected = runtimeType === rt;
+                return (
+                  <button
+                    key={rt}
+                    type="button"
+                    className={`runtime-option ${selected ? "selected" : ""}`}
+                    onClick={() => setRuntimeType(rt)}
+                  >
+                    <div className="runtime-option-top">
+                      <span className="runtime-option-title">{meta.title}</span>
+                      <span
+                        className={`status-pill ${health?.available ? "ok" : "muted"}`}
+                      >
+                        {health?.available
+                          ? health.version?.split(" ")[0] || "已就绪"
+                          : "未检测到"}
+                      </span>
+                    </div>
+                    <div className="runtime-option-sub">{meta.subtitle}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="form-row-2">
+            <div className="field">
+              <label>默认工作区目录（可选）</label>
+              <input
+                value={workspaceRoot}
+                onChange={(e) => setWorkspaceRoot(e.target.value)}
+                placeholder="例如：D:\Desktop\Agent\haoAgent"
+              />
+            </div>
+            <div className="field">
+              <label>指定模型（可选，留空沿用 CLI 默认）</label>
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="例如：claude-sonnet-4-5 / gpt-5.2-codex"
+              />
+            </div>
+          </div>
+
+          <div className="field">
+            <label>人设说明（保存至该 Bot 专属 persona.md）</label>
+            <textarea
+              rows={3}
+              value={persona}
+              onChange={(e) => setPersona(e.target.value)}
+              placeholder="描述它的性格、分工边界、沟通风格（可留空自动按定位生成，后续随时可改）"
+            />
+          </div>
+
+          <div className="form-row-2" style={{ alignItems: "center" }}>
+            <div className="field">
+              <label>高风险操作权限策略</label>
+              <select
+                value={approvalPolicy}
+                onChange={(e) => setApprovalPolicy(e.target.value as ApprovalPolicy)}
+              >
+                <option value="auto-safe">常规编辑放行，危险操作询问</option>
+                <option value="ask-all">全部写入与命令均需确认</option>
+                <option value="full-auto">全自动放行（谨慎）</option>
+              </select>
+            </div>
+            <label className="checkbox-row" style={{ marginTop: 18 }}>
+              <input
+                type="checkbox"
+                checked={isMaster}
+                onChange={(e) => setIsMaster(e.target.checked)}
+              />
+              <span>设为默认主 Bot（群聊未 @ 时优先响应）</span>
+            </label>
+          </div>
+
+          <div className="modal-footer">
+            <button type="button" className="btn" onClick={props.onClose}>
+              取消
+            </button>
+            <button type="submit" className="btn primary" disabled={submitting}>
+              {submitting ? "创建中..." : "创建 Bot"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function CreateGroupModal(props: {
+  bots: BotConfig[];
+  onClose: () => void;
+  onJumpCreateBot: () => void;
+  onSubmit: (input: CreateChannelInput) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [workspaceRoot, setWorkspaceRoot] = useState("");
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    props.bots.slice(0, 3).map((b) => b.id)
+  );
+  const [masterBotId, setMasterBotId] = useState<string>(
+    () => props.bots.find((b) => b.isMaster)?.id ?? props.bots[0]?.id ?? ""
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const toggleBot = (botId: string) => {
+    setSelectedIds((prev) => {
+      const next = prev.includes(botId) ? prev.filter((id) => id !== botId) : [...prev, botId];
+      if (!next.includes(masterBotId)) {
+        setMasterBotId(next[0] ?? "");
+      }
+      return next;
+    });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return setError("请填写群聊名称");
+    if (selectedIds.length === 0) return setError("请至少勾选 1 个 Bot 拉入群聊");
+
+    setSubmitting(true);
+    setError("");
+    try {
+      await props.onSubmit({
+        type: "group",
+        name: name.trim(),
+        memberBotIds: selectedIds,
+        masterBotId: masterBotId || selectedIds[0],
+        workspaceRoot: workspaceRoot.trim(),
+        maxHops: 4,
+      });
+      props.onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={props.onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <h3>新建协作群聊</h3>
+            <p className="modal-sub">将你创建的多个 Bot 拉入同一个频道协同分工</p>
+          </div>
+          <button className="icon-btn" onClick={props.onClose} aria-label="关闭">
+            <IconClose />
+          </button>
+        </div>
+
+        <form className="modal-body" onSubmit={handleSubmit}>
+          {error && <div className="inline-error">{error}</div>}
+
+          <div className="form-row-2">
+            <div className="field">
+              <label>群聊名称 *</label>
+              <input
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：项目研发协作群"
+              />
+            </div>
+            <div className="field">
+              <label>共享工作区目录（可选）</label>
+              <input
+                value={workspaceRoot}
+                onChange={(e) => setWorkspaceRoot(e.target.value)}
+                placeholder="留空则沿用各 Bot 默认目录"
+              />
+            </div>
+          </div>
+
+          <div className="field">
+            <label>选择拉入群聊的 Bots（已选 {selectedIds.length} 个）</label>
+            {props.bots.length === 0 ? (
+              <div className="empty-box">
+                <p>你还没有创建任何 Bot，请先创建至少一个 Bot 再建群。</p>
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  onClick={props.onJumpCreateBot}
+                >
+                  <IconPlus size={13} /> 去创建 Bot
+                </button>
+              </div>
+            ) : (
+              <div className="bot-pick-list">
+                {props.bots.map((bot) => {
+                  const checked = selectedIds.includes(bot.id);
+                  return (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      className={`bot-pick-item ${checked ? "selected" : ""}`}
+                      onClick={() => toggleBot(bot.id)}
+                    >
+                      <span className={`check-box ${checked ? "checked" : ""}`}>
+                        {checked && <IconCheck size={11} />}
+                      </span>
+                      <span className="avatar sm">{bot.name.slice(0, 1).toUpperCase()}</span>
+                      <div className="bot-pick-meta">
+                        <div className="bot-pick-name">
+                          {bot.name}
+                          <span className="pill-tag">{bot.runtimeType}</span>
+                        </div>
+                        <div className="bot-pick-role">{bot.role}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {selectedIds.length > 0 && (
+            <div className="field">
+              <label>群聊默认主 Bot（发消息未 @ 时由它统筹分工）</label>
+              <select value={masterBotId} onChange={(e) => setMasterBotId(e.target.value)}>
+                {selectedIds.map((id) => {
+                  const b = props.bots.find((x) => x.id === id);
+                  if (!b) return null;
+                  return (
+                    <option key={id} value={id}>
+                      {b.name} ({b.runtimeType})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          )}
+
+          <div className="modal-footer">
+            <button type="button" className="btn" onClick={props.onClose}>
+              取消
+            </button>
+            <button
+              type="submit"
+              className="btn primary"
+              disabled={submitting || props.bots.length === 0}
+            >
+              {submitting ? "创建中..." : "创建群聊"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
