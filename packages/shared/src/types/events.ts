@@ -1,0 +1,71 @@
+import type { MessageRecord, ToolCallSnapshot } from "./channel.js";
+import type { RuntimeType } from "./bot.js";
+
+export type ApprovalActionType = "command" | "file_write" | "mcp_tool" | "human_input" | "other";
+export type ApprovalStatus = "pending" | "allowed" | "denied" | "expired";
+
+export interface ApprovalRecord {
+  id: string;
+  traceId: string;
+  channelId: string;
+  botId: string;
+  actionType: ApprovalActionType;
+  summary: string;
+  detail: Record<string, unknown>;
+  status: ApprovalStatus;
+  decidedBy: string;
+  decisionNote: string;
+  createdAt: string;
+  decidedAt: string;
+}
+
+export type RuntimeEvent =
+  | { type: "session_ready"; externalSessionId: string }
+  | { type: "text_delta"; text: string }
+  | { type: "thought_delta"; text: string }
+  | { type: "plan_update"; steps: Array<{ title: string; status: string }> }
+  | { type: "tool_call"; toolCall: ToolCallSnapshot }
+  | {
+      type: "approval_request";
+      approvalId: string;
+      actionType: ApprovalActionType;
+      summary: string;
+      detail: Record<string, unknown>;
+    }
+  | { type: "pty_data"; chunk: string }
+  | {
+      type: "turn_complete";
+      stopReason: "end_turn" | "cancelled" | "max_tokens" | "error";
+      finalText: string;
+    }
+  | { type: "error"; code: string; message: string };
+
+export interface RuntimeHealthInfo {
+  type: RuntimeType;
+  available: boolean;
+  version?: string;
+  binaryPath?: string;
+  hint?: string;
+}
+
+export type WsServerEvent =
+  | { type: "message.created"; message: MessageRecord }
+  | { type: "message.delta"; messageId: string; botId: string; delta: string }
+  | { type: "message.thought"; messageId: string; botId: string; delta: string }
+  | { type: "message.tool"; messageId: string; botId: string; toolCall: ToolCallSnapshot }
+  | { type: "message.done"; messageId: string; status: MessageRecord["status"]; finalContent?: string }
+  | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
+  | { type: "approval.requested"; approval: ApprovalRecord }
+  | { type: "approval.resolved"; approvalId: string; status: ApprovalStatus; decidedBy: string; decisionNote?: string };
+
+export interface WsServerEnvelope {
+  seq: number;
+  timestamp: string;
+  channelId: string;
+  traceId: string;
+  event: WsServerEvent;
+}
+
+export type WsClientMessage =
+  | { type: "subscribe"; channelIds: string[] }
+  | { type: "ping" };

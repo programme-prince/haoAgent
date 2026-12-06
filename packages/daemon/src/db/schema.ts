@@ -1,0 +1,124 @@
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require("node:sqlite") as {
+  DatabaseSync: new (location: string) => DatabaseSyncType;
+};
+
+export const DAEMON_SCHEMA_SQL = `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS bots (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    avatar              TEXT DEFAULT '',
+    role                TEXT NOT NULL,
+    persona_path        TEXT NOT NULL,
+    memory_path         TEXT NOT NULL,
+    is_master           INTEGER NOT NULL DEFAULT 0,
+    runtime_type        TEXT NOT NULL,
+    runtime_config_json TEXT NOT NULL DEFAULT '{}',
+    workspace_root      TEXT DEFAULT '',
+    approval_policy     TEXT NOT NULL DEFAULT 'auto-safe',
+    extra_mcp_json      TEXT NOT NULL DEFAULT '[]',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS channels (
+    id                  TEXT PRIMARY KEY,
+    type                TEXT NOT NULL,
+    name                TEXT NOT NULL,
+    master_bot_id       TEXT REFERENCES bots(id) ON DELETE SET NULL,
+    workspace_root      TEXT DEFAULT '',
+    max_hops            INTEGER NOT NULL DEFAULT 4,
+    archived            INTEGER NOT NULL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS channel_members (
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    bot_id              TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    joined_at           TEXT NOT NULL,
+    PRIMARY KEY (channel_id, bot_id)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id                  TEXT PRIMARY KEY,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    trace_id            TEXT NOT NULL,
+    parent_message_id   TEXT REFERENCES messages(id) ON DELETE SET NULL,
+    sender_type         TEXT NOT NULL,
+    sender_bot_id       TEXT REFERENCES bots(id) ON DELETE SET NULL,
+    target_bot_id       TEXT REFERENCES bots(id) ON DELETE SET NULL,
+    hop_depth           INTEGER NOT NULL DEFAULT 0,
+    content             TEXT NOT NULL DEFAULT '',
+    thought             TEXT DEFAULT '',
+    tool_calls_json     TEXT DEFAULT '[]',
+    attachments_json    TEXT DEFAULT '[]',
+    status              TEXT NOT NULL DEFAULT 'done',
+    source_gateway      TEXT DEFAULT 'desktop',
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_channel_time ON messages(channel_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_trace ON messages(trace_id);
+
+CREATE TABLE IF NOT EXISTS runtime_sessions (
+    id                   TEXT PRIMARY KEY,
+    bot_id               TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    channel_id           TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    runtime_type         TEXT NOT NULL,
+    external_session_id  TEXT NOT NULL,
+    cwd                  TEXT NOT NULL,
+    status               TEXT NOT NULL DEFAULT 'active',
+    last_active_at       TEXT NOT NULL,
+    created_at           TEXT NOT NULL,
+    UNIQUE (bot_id, channel_id)
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    id                  TEXT PRIMARY KEY,
+    trace_id            TEXT NOT NULL,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    bot_id              TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    action_type         TEXT NOT NULL,
+    summary             TEXT NOT NULL,
+    detail_json         TEXT NOT NULL DEFAULT '{}',
+    status              TEXT NOT NULL DEFAULT 'pending',
+    decided_by          TEXT DEFAULT '',
+    decision_note       TEXT DEFAULT '',
+    created_at          TEXT NOT NULL,
+    decided_at          TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_approvals_pending ON approvals(status, created_at);
+
+CREATE TABLE IF NOT EXISTS gateway_bindings (
+    id                  TEXT PRIMARY KEY,
+    gateway_type        TEXT NOT NULL,
+    external_chat_id    TEXT NOT NULL,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    reply_mode          TEXT NOT NULL DEFAULT 'master-summary',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    UNIQUE (gateway_type, external_chat_id)
+);
+`;
+
+export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
+  if (dbPath !== ":memory:") {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  db.exec(DAEMON_SCHEMA_SQL);
+  return db;
+}

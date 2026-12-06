@@ -1,0 +1,83 @@
+import { z } from "zod";
+
+export const ChannelTypeSchema = z.enum(["dm", "group"]);
+export type ChannelType = z.infer<typeof ChannelTypeSchema>;
+
+export interface ChannelRecord {
+  id: string;
+  type: ChannelType;
+  name: string;
+  masterBotId: string | null;
+  memberBotIds: string[];
+  workspaceRoot: string;
+  maxHops: number;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const CreateChannelInputSchema = z.object({
+  type: ChannelTypeSchema,
+  name: z.string().min(1).max(80),
+  masterBotId: z.string().nullable().optional(),
+  memberBotIds: z.array(z.string().min(1)).min(1),
+  workspaceRoot: z.string().optional().default(""),
+  maxHops: z.number().int().min(1).max(12).optional().default(4),
+});
+export type CreateChannelInput = z.infer<typeof CreateChannelInputSchema>;
+
+export interface ToolCallSnapshot {
+  callId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  status: "pending" | "running" | "completed" | "error";
+  resultPreview?: string;
+}
+
+export interface AttachmentRecord {
+  type: "image" | "file";
+  path: string;
+  name?: string;
+  mimeType?: string;
+}
+
+export type MessageStatus = "streaming" | "done" | "cancelled" | "error";
+export type SenderType = "user" | "bot" | "system";
+export type GatewaySource = "desktop" | "mobile" | "feishu" | "wechat" | "api";
+
+export interface MessageRecord {
+  id: string;
+  channelId: string;
+  traceId: string;
+  parentMessageId: string | null;
+  senderType: SenderType;
+  senderBotId: string | null;
+  targetBotId: string | null;
+  hopDepth: number;
+  content: string;
+  thought: string;
+  toolCalls: ToolCallSnapshot[];
+  attachments: AttachmentRecord[];
+  status: MessageStatus;
+  sourceGateway: GatewaySource;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const SendMessageInputSchema = z.object({
+  content: z.string().min(1),
+  mentions: z.array(z.string()).optional(),
+  attachments: z
+    .array(
+      z.object({
+        type: z.enum(["image", "file"]),
+        path: z.string().min(1),
+        name: z.string().optional(),
+        mimeType: z.string().optional(),
+      })
+    )
+    .optional()
+    .default([]),
+  sourceGateway: z.enum(["desktop", "mobile", "feishu", "wechat", "api"]).optional().default("desktop"),
+});
+export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;

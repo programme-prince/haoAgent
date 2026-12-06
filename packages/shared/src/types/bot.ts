@@ -1,0 +1,79 @@
+import { z } from "zod";
+
+export const RuntimeTypeSchema = z.enum([
+  "acp",
+  "claude-sdk",
+  "codex-app",
+  "pty",
+  "mock",
+]);
+export type RuntimeType = z.infer<typeof RuntimeTypeSchema>;
+
+export const ApprovalPolicySchema = z.enum([
+  "auto-safe",
+  "ask-all",
+  "full-auto",
+]);
+export type ApprovalPolicy = z.infer<typeof ApprovalPolicySchema>;
+
+export const McpServerConfigSchema = z.object({
+  name: z.string().min(1),
+  transport: z.enum(["http", "stdio"]),
+  url: z.string().optional(),
+  headers: z.record(z.string()).optional(),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string()).optional(),
+});
+export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
+
+export const RuntimeConfigSchema = z.object({
+  binary: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  model: z.string().optional(),
+  env: z.record(z.string()).optional(),
+});
+export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
+
+export interface BotConfig {
+  id: string;
+  name: string;
+  avatar: string;
+  role: string;
+  persona: string;
+  personaPath: string;
+  memoryPath: string;
+  isMaster: boolean;
+  runtimeType: RuntimeType;
+  runtimeConfig: RuntimeConfig;
+  workspaceRoot: string;
+  approvalPolicy: ApprovalPolicy;
+  extraMcpServers: McpServerConfig[];
+  enabled: boolean;
+  status?: "idle" | "busy";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const CreateBotInputSchema = z.object({
+  id: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9_-]{1,31}$/, "Bot ID 需为 2-32 位小写字母、数字、- 或 _")
+    .optional(),
+  name: z.string().min(1).max(64),
+  avatar: z.string().optional().default(""),
+  role: z.string().min(1).max(200),
+  persona: z.string().min(1),
+  isMaster: z.boolean().optional().default(false),
+  runtimeType: RuntimeTypeSchema.default("claude-sdk"),
+  runtimeConfig: RuntimeConfigSchema.optional().default({}),
+  workspaceRoot: z.string().optional().default(""),
+  approvalPolicy: ApprovalPolicySchema.optional().default("auto-safe"),
+  extraMcpServers: z.array(McpServerConfigSchema).optional().default([]),
+});
+export type CreateBotInput = z.infer<typeof CreateBotInputSchema>;
+
+export const UpdateBotInputSchema = CreateBotInputSchema.partial().omit({ id: true }).extend({
+  enabled: z.boolean().optional(),
+});
+export type UpdateBotInput = z.infer<typeof UpdateBotInputSchema>;

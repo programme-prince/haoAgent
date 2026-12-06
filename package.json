@@ -1,0 +1,28 @@
+{
+  "name": "haoagent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "haoAgent — 多 Bot 协同控制平面与本地智能体工作台",
+  "type": "module",
+  "packageManager": "pnpm@10.33.3",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "electron"]
+  },
+  "scripts": {
+    "dev:daemon": "pnpm --filter @haoagent/daemon dev",
+    "dev:web": "pnpm --filter @haoagent/web-ui dev",
+    "dev:desktop": "pnpm --filter @haoagent/desktop dev",
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

@@ -1,0 +1,127 @@
+import type {
+  ApprovalRecord,
+  BotConfig,
+  ChannelRecord,
+  CreateBotInput,
+  CreateChannelInput,
+  MemoryItem,
+  MessageRecord,
+  RuntimeHealthInfo,
+  UpdateBotInput,
+  WsServerEnvelope,
+} from "@haoagent/shared";
+
+const DEFAULT_API_BASE =
+  (typeof window !== "undefined" && (window as unknown as { __HAOAGENT_API__?: string }).__HAOAGENT_API__) ||
+  "http://127.0.0.1:18790";
+
+export function getApiBase(): string {
+  return DEFAULT_API_BASE.replace(/\/+$/, "");
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${getApiBase()}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export const api = {
+  getRuntimesHealth: () => request<{ runtimes: RuntimeHealthInfo[] }>("/api/v1/runtimes/health"),
+  listBots: () => request<{ bots: BotConfig[] }>("/api/v1/bots"),
+  createBot: (input: CreateBotInput) =>
+    request<{ bot: BotConfig }>("/api/v1/bots", { method: "POST", body: JSON.stringify(input) }),
+  updateBot: (botId: string, patch: UpdateBotInput) =>
+    request<{ bot: BotConfig }>(`/api/v1/bots/${encodeURIComponent(botId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteBot: (botId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/bots/${encodeURIComponent(botId)}`, { method: "DELETE" }),
+
+  getBotMemory: (botId: string) =>
+    request<{ botId: string; items: MemoryItem[]; raw: string }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/memory`
+    ),
+  saveBotMemoryRaw: (botId: string, markdown: string) =>
+    request<{ ok: boolean; synced: number }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/memory/raw`,
+      { method: "PUT", body: JSON.stringify({ markdown }) }
+    ),
+
+  listChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels"),
+  createChannel: (input: CreateChannelInput) =>
+    request<{ channel: ChannelRecord }>("/api/v1/channels", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  listMessages: (channelId: string) =>
+    request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`),
+  sendMessage: (channelId: string, content: string, mentions?: string[]) =>
+    request<{ userMessage: MessageRecord; triggeredBotIds: string[]; traceId: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/messages`,
+      { method: "POST", body: JSON.stringify({ content, mentions, sourceGateway: "desktop" }) }
+    ),
+  cancelChannel: (channelId: string) =>
+    request<{ cancelled: number }>(`/api/v1/channels/${encodeURIComponent(channelId)}/cancel`, {
+      method: "POST",
+    }),
+
+  listPendingApprovals: () => request<{ approvals: ApprovalRecord[] }>("/api/v1/approvals/pending"),
+  decideApproval: (approvalId: string, decision: "allow" | "deny", note = "") =>
+    request<{ approval: ApprovalRecord }>(
+      `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
+      { method: "POST", body: JSON.stringify({ decision, decidedBy: "desktop", note }) }
+    ),
+};
+
+export function connectDaemonWs(
+  onEnvelope: (env: WsServerEnvelope) => void,
+  onStatusChange: (connected: boolean) => void
+): () => void {
+  const wsUrl = getApiBase().replace(/^http/, "ws") + "/ws";
+  let ws: WebSocket | null = null;
+  let closed = false;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
+    if (closed) return;
+    ws = new WebSocket(wsUrl);
+    ws.onopen = () => {
+      onStatusChange(true);
+      ws?.send(JSON.stringify({ type: "subscribe", channelIds: ["*"] }));
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(String(ev.data)) as WsServerEnvelope;
+        if (data && data.event) onEnvelope(data);
+      } catch {
+        // ignore
+      }
+    };
+    ws.onclose = () => {
+      onStatusChange(false);
+      if (!closed) {
+        retryTimer = setTimeout(connect, 2000);
+      }
+    };
+    ws.onerror = () => {
+      ws?.close();
+    };
+  };
+
+  connect();
+  return () => {
+    closed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    ws?.close();
+  };
+}

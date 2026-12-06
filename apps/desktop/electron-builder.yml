@@ -1,0 +1,21 @@
+appId: com.haoagent.desktop
+productName: haoAgent
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: ../../packages/daemon/dist
+    to: daemon
+  - from: ../../packages/web-ui/dist
+    to: web-ui
+win:
+  target:
+    - nsis
+mac:
+  target:
+    - dmg
+linux:
+  target:
+    - AppImage

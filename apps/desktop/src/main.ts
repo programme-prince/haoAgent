@@ -1,0 +1,105 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { app, BrowserWindow, shell } from "electron";
+import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DAEMON_HOST = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
+const DAEMON_PORT = Number(process.env.HAOAGENT_PORT || DEFAULT_DAEMON_PORT);
+const DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
+
+let daemonProc: ChildProcess | null = null;
+let mainWindow: BrowserWindow | null = null;
+
+async function isDaemonHealthy(): Promise<boolean> {
+  try {
+    const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(1200) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureDaemonRunning(): Promise<void> {
+  if (await isDaemonHealthy()) return;
+
+  const daemonEntry = path.resolve(__dirname, "../../../packages/daemon/dist/index.js");
+  if (!fs.existsSync(daemonEntry)) {
+    console.warn(`[haoAgent Desktop] Daemon build not found at ${daemonEntry}; run pnpm build first.`);
+    return;
+  }
+
+  daemonProc = spawn(process.execPath, [daemonEntry], {
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      HAOAGENT_RUN_DAEMON: "1",
+      HAOAGENT_HOST: DAEMON_HOST,
+      HAOAGENT_PORT: String(DAEMON_PORT),
+    },
+    stdio: "inherit",
+  });
+
+  for (let i = 0; i < 30; i++) {
+    if (await isDaemonHealthy()) return;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+async function createMainWindow(): Promise<void> {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 920,
+    minHeight: 620,
+    title: "haoAgent",
+    backgroundColor: "#0c0f16",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url);
+    return { action: "deny" };
+  });
+
+  const devServerUrl = process.env.HAOAGENT_WEB_URL;
+  if (devServerUrl) {
+    await mainWindow.loadURL(devServerUrl);
+  } else {
+    const builtIndex = path.resolve(__dirname, "../../../packages/web-ui/dist/index.html");
+    if (fs.existsSync(builtIndex)) {
+      await mainWindow.loadFile(builtIndex);
+    } else {
+      await mainWindow.loadURL("http://127.0.0.1:5173");
+    }
+  }
+}
+
+app.whenReady().then(async () => {
+  await ensureDaemonRunning();
+  await createMainWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createMainWindow();
+    }
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});
+
+app.on("before-quit", () => {
+  if (daemonProc && !daemonProc.killed) {
+    daemonProc.kill();
+  }
+});
