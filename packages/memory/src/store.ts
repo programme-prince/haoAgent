@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  ForgetMemoryInput,
+  ForgetMemoryResult,
   MemoryItem,
   MemorySearchResult,
   SaveMemoryInput,
@@ -18,6 +20,7 @@ import {
   formatMemoryEntry,
   hashMemoryContent,
   parseMemoryMarkdown,
+  removeMemoryEntryFromMarkdown,
 } from "./markdown.js";
 import {
   buildFtsMatchQuery,
@@ -227,6 +230,82 @@ export class BotMemoryStore {
       .prepare("SELECT * FROM memory_items WHERE bot_id = ? ORDER BY importance DESC, updated_at DESC LIMIT ?")
       .all(botId, limit) as MemoryRow[];
     return rows.map((r) => this.rowToItem(r));
+  }
+
+  /**
+   * 遗忘/删除当前 Bot 的指定记忆：同步更新 MEMORY.md 与 SQLite/FTS5/向量索引
+   */
+  async forgetMemory(botId: string, input: ForgetMemoryInput): Promise<ForgetMemoryResult> {
+    const id = input.id?.trim();
+    const query = input.query?.trim();
+    if (!id && !query) {
+      return { removed: false, message: "请提供要遗忘的记忆 id 或检索关键词 query" };
+    }
+
+    let targetRow: MemoryRow | undefined;
+    if (id) {
+      targetRow = this.db
+        .prepare("SELECT * FROM memory_items WHERE id = ? AND bot_id = ? LIMIT 1")
+        .get(id, botId) as MemoryRow | undefined;
+      if (!targetRow) {
+        return { removed: false, message: `未找到属于当前 Bot 的记忆条目: ${id}` };
+      }
+    } else if (query) {
+      // 先尝试精确包含匹配，再走 FTS 检索
+      const allRows = this.db
+        .prepare("SELECT * FROM memory_items WHERE bot_id = ? ORDER BY updated_at DESC")
+        .all(botId) as MemoryRow[];
+      const qLower = query.toLowerCase();
+      const exactMatches = allRows.filter((r) => r.content.toLowerCase().includes(qLower));
+      let candidates: MemoryItem[] = exactMatches.map((r) => this.rowToItem(r));
+
+      if (candidates.length === 0) {
+        const searched = await this.searchMemory(botId, { query, limit: 5, category: "all" });
+        candidates = searched.map((s) => s.item);
+      }
+
+      if (candidates.length === 0) {
+        return { removed: false, message: `未找到与「${query}」匹配的记忆条目` };
+      }
+
+      if (candidates.length > 1) {
+        const exactSame = candidates.find((c) => c.content.trim().toLowerCase() === qLower);
+        if (!exactSame) {
+          return {
+            removed: false,
+            candidates: candidates.slice(0, 5),
+            message: `找到 ${candidates.length} 条相关记忆，请指定具体 id 进行精确遗忘`,
+          };
+        }
+        targetRow = allRows.find((r) => r.id === exactSame.id);
+      } else {
+        targetRow = allRows.find((r) => r.id === candidates[0].id);
+      }
+    }
+
+    if (!targetRow) {
+      return { removed: false, message: "未找到可删除的目标记忆" };
+    }
+
+    const removedItem = this.rowToItem(targetRow);
+    const filePath = this.resolveMemoryPath(botId);
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, "utf-8");
+      const { markdown, removed } = removeMemoryEntryFromMarkdown(raw, removedItem.id, removedItem.content);
+      if (removed) {
+        fs.writeFileSync(filePath, markdown, "utf-8");
+      }
+    }
+
+    this.db.prepare("DELETE FROM memory_items WHERE id = ? AND bot_id = ?").run(removedItem.id, botId);
+    this.db.prepare("DELETE FROM memory_fts WHERE memory_id = ? AND bot_id = ?").run(removedItem.id, botId);
+    this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ? AND bot_id = ?").run(removedItem.id, botId);
+
+    return {
+      removed: true,
+      removedItem,
+      message: `已遗忘记忆 ${removedItem.id}`,
+    };
   }
 
   /**

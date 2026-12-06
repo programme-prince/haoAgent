@@ -65,4 +65,41 @@ describe("BotMemoryStore", () => {
     expect(hits).toHaveLength(1);
     expect(hits[0].item.content).toContain("每周五下午五点");
   });
+
+  it("supports forgetting memory by id or query with multi-match safety and markdown sync", async () => {
+    const m1 = await store.saveMemory("bot_master", {
+      content: "发布前必须跑 pnpm typecheck 和 vitest",
+      category: "decision",
+      importance: 5,
+      tags: ["release"],
+    });
+    const m2 = await store.saveMemory("bot_master", {
+      content: "发布前需要更新版本号到 CHANGELOG",
+      category: "decision",
+      importance: 4,
+      tags: ["release"],
+    });
+
+    // 模糊关键词命中多条时返回候选，不误删
+    const multi = await store.forgetMemory("bot_master", { query: "发布前" });
+    expect(multi.removed).toBe(false);
+    expect(multi.candidates?.length).toBe(2);
+
+    // 跨 Bot 隔离：bot_other 不能删除 bot_master 的记忆
+    const cross = await store.forgetMemory("bot_other", { id: m1.id });
+    expect(cross.removed).toBe(false);
+
+    // 按精确 ID 删除 m1，同步从 MEMORY.md 与索引中移除
+    const del = await store.forgetMemory("bot_master", { id: m1.id });
+    expect(del.removed).toBe(true);
+    expect(del.removedItem?.id).toBe(m1.id);
+
+    const raw = store.readRawMarkdown("bot_master");
+    expect(raw).not.toContain("pnpm typecheck");
+    expect(raw).toContain("CHANGELOG");
+
+    const remaining = store.listMemories("bot_master");
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].id).toBe(m2.id);
+  });
 });

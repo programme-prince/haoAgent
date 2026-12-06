@@ -27,10 +27,14 @@ export const McpServerConfigSchema = z.object({
 });
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
 
+export const ReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
 export const RuntimeConfigSchema = z.object({
   binary: z.string().optional(),
   args: z.array(z.string()).optional(),
   model: z.string().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
   env: z.record(z.string()).optional(),
 });
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;

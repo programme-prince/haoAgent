@@ -5,11 +5,13 @@ import type {
   ChannelRecord,
   GlobalMcpServerRecord,
   MessageRecord,
+  OfferRecord,
   RuntimeHealthInfo,
   SystemInfoResponse,
   WsServerEnvelope,
 } from "@haoagent/shared";
 import { api, connectDaemonWs } from "./api.js";
+import { ActivityTrace } from "./components/ActivityTrace.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import {
@@ -18,6 +20,7 @@ import {
   renderTextWithMentions,
 } from "./components/MarkdownContent.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
+import { ModelPicker } from "./components/ModelPicker.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
 import {
   IconArrowDown,
@@ -62,6 +65,9 @@ export function App() {
   const [activeFileTabId, setActiveFileTabId] = useState<string>("");
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [offers, setOffers] = useState<OfferRecord[]>([]);
+  const [itemsRefreshSignal, setItemsRefreshSignal] = useState(0);
+  const [automationsRefreshSignal, setAutomationsRefreshSignal] = useState(0);
   const [draft, setDraft] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -71,9 +77,6 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
-  const [showModelPopover, setShowModelPopover] = useState(false);
-  const [modelSearch, setModelSearch] = useState("");
-  const [customModelInput, setCustomModelInput] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
   const [showCreateBot, setShowCreateBot] = useState(false);
@@ -82,7 +85,6 @@ export function App() {
   const [toast, setToast] = useState("");
   const [daemonError, setDaemonError] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [thoughtOverrides, setThoughtOverrides] = useState<Record<string, boolean>>({});
 
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
@@ -105,7 +107,6 @@ export function App() {
   const openChannelTab = (channelId: string) => {
     setShowSettings(false);
     setActiveFileTabId("");
-    setShowModelPopover(false);
     setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
     setActiveChannelId(channelId);
   };
@@ -114,7 +115,6 @@ export function App() {
     const tabId = `file:${bot.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     setShowSettings(false);
-    setShowModelPopover(false);
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
@@ -150,7 +150,6 @@ export function App() {
     const tabId = `chfile:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     setShowSettings(false);
-    setShowModelPopover(false);
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
@@ -228,13 +227,14 @@ export function App() {
 
   const refreshCore = async (forceRuntimeRefresh = false) => {
     try {
-      const [bRes, cRes, rRes, aRes, sRes, mRes] = await Promise.all([
+      const [bRes, cRes, rRes, aRes, sRes, mRes, oRes] = await Promise.all([
         api.listBots(),
         api.listChannels(),
         api.getRuntimesHealth(forceRuntimeRefresh),
         api.listPendingApprovals(),
         api.getSystemInfo(),
         api.listMcpServers(),
+        api.listOffers({ status: "pending" }),
       ]);
       setBots(bRes.bots);
       setChannels(cRes.channels);
@@ -242,6 +242,7 @@ export function App() {
       setApprovals(aRes.approvals);
       setSystemInfo(sRes);
       setMcpServers(mRes.servers);
+      setOffers(oRes.offers);
       setDaemonError("");
 
       // 清理已不存在的标签页
@@ -269,6 +270,18 @@ export function App() {
         setApprovals((prev) => [ev.approval, ...prev.filter((a) => a.id !== ev.approval.id)]);
       } else if (ev.type === "approval.resolved") {
         setApprovals((prev) => prev.filter((a) => a.id !== ev.approvalId));
+      } else if (ev.type === "offer.created") {
+        setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
+      } else if (ev.type === "offer.resolved") {
+        setOffers((prev) => prev.filter((o) => o.id !== ev.offer.id));
+        if (ev.offer.status === "accepted") {
+          void refreshCore();
+          setAutomationsRefreshSignal((n) => n + 1);
+        }
+      } else if (ev.type === "item.created" || ev.type === "item.updated" || ev.type === "item.commented") {
+        setItemsRefreshSignal((n) => n + 1);
+      } else if (ev.type === "automation.updated" || ev.type === "automation.triggered") {
+        setAutomationsRefreshSignal((n) => n + 1);
       }
 
       if (env.channelId !== activeChannelRef.current) return;
@@ -277,6 +290,8 @@ export function App() {
         setMessages((prev) =>
           prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
         );
+      } else if (ev.type === "message.suppressed") {
+        setMessages((prev) => prev.filter((m) => m.id !== ev.messageId));
       } else if (ev.type === "message.delta") {
         setMessages((prev) =>
           prev.map((m) =>
@@ -319,7 +334,6 @@ export function App() {
   useEffect(() => {
     autoFollowRef.current = true;
     setShowScrollBottom(false);
-    setThoughtOverrides({});
     if (!activeChannelId) {
       setMessages([]);
       return;
@@ -782,6 +796,71 @@ export function App() {
             </div>
           )}
 
+          {offers.length > 0 && (
+            <div className="approval-strip" style={{ background: "#eff6ff", borderColor: "#bfdbfe" }}>
+              {offers.map((ofr) => {
+                const b = botMap.get(ofr.botId);
+                const opts = Array.isArray(ofr.payload.options)
+                  ? (ofr.payload.options as string[])
+                  : [];
+                return (
+                  <div key={ofr.id} className="approval-row">
+                    <div style={{ flex: 1 }}>
+                      <strong>{b?.name || ofr.botId}</strong> 提议（{ofr.kind}）：
+                      <strong>{ofr.title}</strong>
+                      {ofr.summary && (
+                        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
+                          {ofr.summary}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {ofr.kind === "human_decision" && opts.length > 0 ? (
+                        opts.map((opt) => (
+                          <button
+                            key={opt}
+                            className="btn primary xs"
+                            onClick={async () => {
+                              await api.decideOffer(ofr.id, "accept", { selectedOption: opt });
+                              showToastMsg(`已选择：${opt}`);
+                            }}
+                          >
+                            {opt}
+                          </button>
+                        ))
+                      ) : (
+                        <button
+                          className="btn primary xs"
+                          onClick={async () => {
+                            try {
+                              await api.decideOffer(ofr.id, "accept");
+                              await refreshCore();
+                              setAutomationsRefreshSignal((n) => n + 1);
+                              showToastMsg(`已执行提议：${ofr.title}`);
+                            } catch (err) {
+                              showToastMsg(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        >
+                          一键确认执行
+                        </button>
+                      )}
+                      <button
+                        className="btn xs"
+                        onClick={async () => {
+                          await api.decideOffer(ofr.id, "reject");
+                          showToastMsg("已拒绝该提议");
+                        }}
+                      >
+                        拒绝
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {!activeChannel ? (
             <div className="welcome-center">
               <div className="avatar lg">H</div>
@@ -886,59 +965,13 @@ export function App() {
                                   <span className="pill-tag">已停止</span>
                                 )}
                               </div>
-                              {m.thought && (() => {
-                                const isThinkingActive =
-                                  m.status === "streaming" && !m.content.trim();
-                                const expanded =
-                                  thoughtOverrides[m.id] !== undefined
-                                    ? thoughtOverrides[m.id]
-                                    : isThinkingActive;
-                                return (
-                                  <div className={`thought-collapse ${expanded ? "open" : ""}`}>
-                                    <button
-                                      type="button"
-                                      className="thought-toggle-btn"
-                                      onClick={() =>
-                                        setThoughtOverrides((prev) => ({
-                                          ...prev,
-                                          [m.id]: !expanded,
-                                        }))
-                                      }
-                                    >
-                                      {expanded ? (
-                                        <IconChevronDown size={12} />
-                                      ) : (
-                                        <IconChevronRight size={12} />
-                                      )}
-                                      {isThinkingActive && <span className="thought-pulse-dot" />}
-                                      <span>
-                                        {isThinkingActive
-                                          ? "正在思考..."
-                                          : expanded
-                                            ? "思考过程（点击收起）"
-                                            : "已思考 · 点击展开思考过程"}
-                                      </span>
-                                    </button>
-                                    {expanded && (
-                                      <div className="thought-box">{m.thought}</div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
-                              {m.toolCalls.length > 0 && (
-                                <div className="tool-pill-list">
-                                  {m.toolCalls.map((tc) => (
-                                    <div key={tc.callId} className="tool-pill">
-                                      <strong>{tc.toolName}</strong> · {tc.status}
-                                      {tc.resultPreview && (
-                                        <div style={{ color: "var(--muted)", marginTop: 3 }}>
-                                          {tc.resultPreview}
-                                        </div>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
+                              <ActivityTrace
+                                messageId={m.id}
+                                status={m.status}
+                                thought={m.thought}
+                                toolCalls={m.toolCalls}
+                                hasContent={Boolean(m.content && m.content.trim())}
+                              />
                               <div className="msg-bot-text">
                                 {m.content ? (
                                   <MarkdownContent
@@ -949,6 +982,28 @@ export function App() {
                                   <span className="streaming-dots">思考中...</span>
                                 ) : null}
                               </div>
+                              {m.attachments && m.attachments.length > 0 && (
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                                  {m.attachments.map((att, idx) => (
+                                    <button
+                                      key={`${att.path}-${idx}`}
+                                      type="button"
+                                      className="btn xs"
+                                      style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+                                      title={`点击预览 ${att.path}`}
+                                      onClick={() => {
+                                        if (activeChannel.type === "group") {
+                                          void openChannelFileInCenter(activeChannel, att.path, true);
+                                        } else if (activeDmBot) {
+                                          void openFileInCenter(activeDmBot, att.path, true);
+                                        }
+                                      }}
+                                    >
+                                      <IconFile size={12} /> {att.name || att.path}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1090,186 +1145,55 @@ export function App() {
                   </div>
                   <div className="composer-toolbar">
                     <div className="composer-left">
-                      {activeChannel.type === "group" && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title="@ 提及群内 Bot"
-                          onClick={() => setShowMentionMenu((v) => !v)}
-                        >
-                          <IconAt size={15} />
-                        </button>
+                      {activeDmBot ? (
+                        <ModelPicker
+                          key={activeDmBot.id}
+                          bot={activeDmBot}
+                          runtime={runtimes.find((r) => r.type === activeDmBot.runtimeType)}
+                          onSelect={async (patch) => {
+                            await api.updateBot(activeDmBot.id, {
+                              runtimeConfig: {
+                                ...activeDmBot.runtimeConfig,
+                                model: patch.model,
+                                reasoningEffort: patch.reasoningEffort,
+                              },
+                            });
+                            await refreshCore();
+                            const modelText = patch.model || "本机 CLI 默认";
+                            const effText = patch.reasoningEffort ? ` · ${patch.reasoningEffort}` : "";
+                            showToastMsg(`已切换模型：${modelText}${effText}`);
+                          }}
+                        />
+                      ) : (
+                        <>
+                          {activeChannel.type === "group" && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="@ 提及群内 Bot"
+                              onClick={() => setShowMentionMenu((v) => !v)}
+                            >
+                              <IconAt size={15} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="runtime-chip"
+                            title="查看群聊成员与配置"
+                            onClick={() => {
+                              setShowInspector(true);
+                              setInspectorTab("overview");
+                            }}
+                          >
+                            <span className="runtime-chip-label">
+                              群聊 · {activeGroupBots.length} Bots
+                            </span>
+                            <IconChevronDown size={12} className="runtime-chip-chevron" />
+                          </button>
+                        </>
                       )}
                     </div>
-                    <div className="composer-right" style={{ position: "relative" }}>
-                      {showModelPopover && activeDmBot && (() => {
-                        const currentRt = runtimes.find((r) => r.type === activeDmBot.runtimeType);
-                        const allModels = currentRt?.models ?? [];
-                        const q = modelSearch.trim().toLowerCase();
-                        const filteredModels = q
-                          ? allModels.filter(
-                              (m) =>
-                                m.id.toLowerCase().includes(q) ||
-                                m.label.toLowerCase().includes(q) ||
-                                (m.description || "").toLowerCase().includes(q)
-                            )
-                          : allModels;
-                        const defaultModelObj = allModels.find((m) => m.isDefault);
-                        return (
-                          <div className="model-popover">
-                            <div className="model-popover-head">
-                              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                <span>选择模型</span>
-                                <span className="pill-tag">
-                                  {RUNTIME_SHORT_LABELS[activeDmBot.runtimeType] || activeDmBot.runtimeType}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                onClick={() => setShowModelPopover(false)}
-                              >
-                                <IconClose size={12} />
-                              </button>
-                            </div>
-
-                            {allModels.length > 6 && (
-                              <input
-                                className="model-search"
-                                value={modelSearch}
-                                onChange={(e) => setModelSearch(e.target.value)}
-                                placeholder={`搜索本机 ${allModels.length} 个可用模型...`}
-                              />
-                            )}
-
-                            <div className="model-list">
-                              {!q && (
-                                <button
-                                  type="button"
-                                  className={`model-item ${!activeDmBot.runtimeConfig.model ? "active" : ""}`}
-                                  onClick={async () => {
-                                    await api.updateBot(activeDmBot.id, {
-                                      runtimeConfig: { ...activeDmBot.runtimeConfig, model: undefined },
-                                    });
-                                    await refreshCore();
-                                    setShowModelPopover(false);
-                                    showToastMsg("已切换为跟随本机 CLI 默认模型");
-                                  }}
-                                >
-                                  <div className="model-item-main">
-                                    <span className="model-item-name">
-                                      跟随本机 CLI 默认
-                                      {defaultModelObj && (
-                                        <code className="model-item-id">{defaultModelObj.id}</code>
-                                      )}
-                                    </span>
-                                    <span className="model-item-desc">使用本机 CLI 配置文件的当前默认模型</span>
-                                  </div>
-                                  {!activeDmBot.runtimeConfig.model && <IconCheck size={13} />}
-                                </button>
-                              )}
-
-                              {filteredModels.length === 0 ? (
-                                <div className="overview-empty-hint" style={{ padding: "8px 6px" }}>
-                                  {allModels.length === 0
-                                    ? "未从本机 CLI 读取到模型列表，可在下方手动输入模型名。"
-                                    : "没有匹配的模型"}
-                                </div>
-                              ) : (
-                                filteredModels.map((m) => {
-                                  const active = activeDmBot.runtimeConfig.model === m.id;
-                                  return (
-                                    <button
-                                      key={m.id}
-                                      type="button"
-                                      className={`model-item ${active ? "active" : ""}`}
-                                      onClick={async () => {
-                                        await api.updateBot(activeDmBot.id, {
-                                          runtimeConfig: { ...activeDmBot.runtimeConfig, model: m.id },
-                                        });
-                                        await refreshCore();
-                                        setShowModelPopover(false);
-                                        showToastMsg(`已切换模型为 ${m.label}`);
-                                      }}
-                                    >
-                                      <div className="model-item-main">
-                                        <span className="model-item-name">
-                                          {m.label}
-                                          {m.label !== m.id && (
-                                            <code className="model-item-id">{m.id}</code>
-                                          )}
-                                        </span>
-                                        {m.description && (
-                                          <span className="model-item-desc">{m.description}</span>
-                                        )}
-                                      </div>
-                                      {active && <IconCheck size={13} />}
-                                    </button>
-                                  );
-                                })
-                              )}
-                            </div>
-
-                            <div className="model-custom-row">
-                              <input
-                                value={customModelInput}
-                                onChange={(e) => setCustomModelInput(e.target.value)}
-                                placeholder="手动输入模型 ID，回车生效..."
-                                onKeyDown={async (e) => {
-                                  if (e.key === "Enter" && customModelInput.trim()) {
-                                    e.preventDefault();
-                                    const val = customModelInput.trim();
-                                    await api.updateBot(activeDmBot.id, {
-                                      runtimeConfig: { ...activeDmBot.runtimeConfig, model: val },
-                                    });
-                                    await refreshCore();
-                                    setCustomModelInput("");
-                                    setShowModelPopover(false);
-                                    showToastMsg(`已切换模型：${val}`);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="btn primary xs"
-                                disabled={!customModelInput.trim()}
-                                onClick={async () => {
-                                  const val = customModelInput.trim();
-                                  if (!val) return;
-                                  await api.updateBot(activeDmBot.id, {
-                                    runtimeConfig: { ...activeDmBot.runtimeConfig, model: val },
-                                  });
-                                  await refreshCore();
-                                  setCustomModelInput("");
-                                  setShowModelPopover(false);
-                                  showToastMsg(`已切换模型：${val}`);
-                                }}
-                              >
-                                应用
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })()}
-
-                      <button
-                        type="button"
-                        className={`runtime-chip ${showModelPopover ? "active" : ""}`}
-                        title={activeDmBot ? "点击切换本机 CLI 可用模型" : "查看群聊成员与配置"}
-                        onClick={() => {
-                          if (activeDmBot) {
-                            setModelSearch("");
-                            setShowModelPopover((v) => !v);
-                          } else {
-                            setShowInspector(true);
-                            setInspectorTab("overview");
-                          }
-                        }}
-                      >
-                        {activeDmBot
-                          ? `${activeDmBot.runtimeConfig.model || runtimes.find((r) => r.type === activeDmBot.runtimeType)?.models?.find((m) => m.isDefault)?.id || "CLI 默认模型"} ⌄`
-                          : `群聊 · ${activeGroupBots.length} Bots ⌄`}
-                      </button>
+                    <div className="composer-right">
                       {isStreaming ? (
                         <button
                           type="button"
@@ -1295,8 +1219,26 @@ export function App() {
                 </div>
 
                 <div className="composer-foot">
-                  <span>
-                    <IconBot size={12} /> {activeDmBot?.name || activeChannel.name}
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <span>
+                      <IconBot size={12} /> {activeDmBot?.name || activeChannel.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-link"
+                      style={{ fontSize: 11.5, color: "var(--muted)" }}
+                      title="归档当前底层会话并重读最新 SOUL.md / MEMORY.md 开启干净新对话"
+                      onClick={async () => {
+                        try {
+                          await api.resetChannelSession(activeChannel.id, "用户手动开启新对话");
+                          showToastMsg("已开启新对话，下轮将载入最新人设与记忆");
+                        } catch (err) {
+                          showToastMsg(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                    >
+                      新对话
+                    </button>
                   </span>
                   <button
                     type="button"
@@ -1346,6 +1288,8 @@ export function App() {
             systemInfo={systemInfo}
             developerMode={systemInfo?.settings.developerMode ?? false}
             activeFilePath={activeFileTab?.relPath}
+            itemsRefreshSignal={itemsRefreshSignal}
+            automationsRefreshSignal={automationsRefreshSignal}
             onRefresh={refreshCore}
             onOpenSettings={(tab) => {
               setSettingsTab(tab);

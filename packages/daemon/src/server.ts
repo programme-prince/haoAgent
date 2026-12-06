@@ -4,9 +4,15 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  AnswerWorkItemInputSchema,
+  CloseWorkItemInputSchema,
+  CommentWorkItemInputSchema,
+  CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateChannelInputSchema,
   CreateGlobalMcpInputSchema,
+  CreateWorkItemInputSchema,
+  DecideOfferInputSchema,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   getBotDir,
@@ -18,20 +24,27 @@ import {
   SearchMemoryInputSchema,
   SendMessageInputSchema,
   UpdateAppSettingsInputSchema,
+  UpdateAutomationInputSchema,
   UpdateBotInputSchema,
   UpdateChannelInputSchema,
   UpdateGlobalMcpInputSchema,
+  UpdateWorkItemInputSchema,
   type BotFileNode,
+  type OfferStatus,
+  type WorkItemStatus,
   type WsClientMessage,
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
 import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
 import { RuntimeManager } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
+import { AutomationEngine } from "./core/automation-engine.js";
 import { BotRegistry } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
+import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
+import { OfferHub } from "./core/offer-hub.js";
 import { SettingsStore } from "./core/settings-store.js";
 import { openDaemonDatabase } from "./db/schema.js";
 
@@ -42,6 +55,7 @@ export interface DaemonServerOptions {
   dbPath?: string;
   seedDefaults?: boolean;
   watchMemoryFiles?: boolean;
+  startAutomationScheduler?: boolean;
 }
 
 export interface DaemonInstance {
@@ -52,6 +66,9 @@ export interface DaemonInstance {
   readonly memoryStore: BotMemoryStore;
   readonly collabEngine: CollabEngine;
   readonly approvalHub: ApprovalHub;
+  readonly workItemStore: WorkItemStore;
+  readonly offerHub: OfferHub;
+  readonly automationEngine: AutomationEngine;
   readonly tokenRegistry: HubTokenRegistry;
   readonly runtimeManager: RuntimeManager;
   readonly settingsStore: SettingsStore;
@@ -148,6 +165,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const botRegistry = new BotRegistry(db, dataDir, memoryStore);
   const runtimeManager = new RuntimeManager();
   const approvalHub = new ApprovalHub(db, eventBus);
+  const workItemStore = new WorkItemStore(db, eventBus);
+  const offerHub = new OfferHub(db, eventBus);
+  const automationEngine = new AutomationEngine(db, eventBus);
   const tokenRegistry = new HubTokenRegistry();
   const settingsStore = new SettingsStore(db);
 
@@ -162,8 +182,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     eventBus,
     () => `http://${host}:${actualPort}/mcp`,
     settingsStore,
-    dataDir
+    dataDir,
+    workItemStore,
+    offerHub,
+    automationEngine
   );
+  automationEngine.setExecutor((auto) => collabEngine.runAutomation(auto));
+  if (options.startAutomationScheduler !== false) {
+    automationEngine.start();
+  }
   const hubMcpHandler = new HubMcpHandler(collabEngine);
 
   if (options.seedDefaults === true) {
@@ -567,7 +594,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|cancel)$/);
+      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|cancel|reset-session)$/);
       if (chMsgMatch) {
         const channelId = decodeURIComponent(chMsgMatch[1]);
         const action = chMsgMatch[2];
@@ -583,6 +610,130 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (action === "cancel" && req.method === "POST") {
           const result = await collabEngine.cancelChannel(channelId);
           return sendJson(res, 200, result);
+        }
+        if (action === "reset-session" && req.method === "POST") {
+          const body = (await readJsonBody(req)) as { botId?: string; reason?: string };
+          const result = collabEngine.resetChannelSession(channelId, {
+            botId: body.botId,
+            reason: body.reason,
+            insertNotice: true,
+          });
+          return sendJson(res, 200, result);
+        }
+      }
+
+      // ── Bot Memory Forget API ──
+      const memDelMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/memory\/([^/]+)$/);
+      if (memDelMatch && req.method === "DELETE") {
+        const botId = decodeURIComponent(memDelMatch[1]);
+        const memoryId = decodeURIComponent(memDelMatch[2]);
+        const result = await memoryStore.forgetMemory(botId, { id: memoryId });
+        return sendJson(res, result.removed ? 200 : 404, result);
+      }
+
+      // ── Work Items API ──
+      if (pathname === "/api/v1/items" && req.method === "GET") {
+        const channelId = url.searchParams.get("channelId") || undefined;
+        const ownerBotId = url.searchParams.get("ownerBotId") || undefined;
+        const status = (url.searchParams.get("status") || undefined) as WorkItemStatus | undefined;
+        const includeClosed = url.searchParams.get("includeClosed") === "1";
+        const limit = Number(url.searchParams.get("limit") || 50);
+        return sendJson(res, 200, {
+          items: workItemStore.listItems({ channelId, ownerBotId, status, includeClosed, limit }),
+        });
+      }
+      if (pathname === "/api/v1/items" && req.method === "POST") {
+        const body = CreateWorkItemInputSchema.parse(await readJsonBody(req));
+        if (!body.channelId) return sendJson(res, 400, { error: "channelId is required" });
+        const item = workItemStore.createItem({
+          ...body,
+          channelId: body.channelId,
+          ownerBotId: body.ownerBotId ?? null,
+        });
+        return sendJson(res, 201, { item });
+      }
+      const itemSubMatch = pathname.match(/^\/api\/v1\/items\/([^/]+)(?:\/(comments|answer|close))?$/);
+      if (itemSubMatch) {
+        const itemId = decodeURIComponent(itemSubMatch[1]);
+        const sub = itemSubMatch[2];
+        if (!sub && req.method === "GET") {
+          const item = workItemStore.getItem(itemId, true);
+          if (!item) return sendJson(res, 404, { error: "Item not found" });
+          return sendJson(res, 200, { item });
+        }
+        if (!sub && req.method === "PATCH") {
+          const patch = UpdateWorkItemInputSchema.parse(await readJsonBody(req));
+          const item = workItemStore.updateItem(itemId, patch, { authorType: "user", authorId: "owner" });
+          return sendJson(res, 200, { item });
+        }
+        if (sub === "comments" && req.method === "POST") {
+          const input = CommentWorkItemInputSchema.parse(await readJsonBody(req));
+          const comment = workItemStore.addComment(itemId, input);
+          return sendJson(res, 201, { comment });
+        }
+        if (sub === "answer" && req.method === "POST") {
+          const input = AnswerWorkItemInputSchema.parse(await readJsonBody(req));
+          const result = collabEngine.answerWorkItem(itemId, input);
+          return sendJson(res, 200, result);
+        }
+        if (sub === "close" && req.method === "POST") {
+          const input = CloseWorkItemInputSchema.parse(await readJsonBody(req));
+          const item = workItemStore.closeItem(itemId, input, { authorType: "user", authorId: "owner" });
+          return sendJson(res, 200, { item });
+        }
+      }
+
+      // ── Offers API ──
+      if (pathname === "/api/v1/offers" && req.method === "GET") {
+        const channelId = url.searchParams.get("channelId") || undefined;
+        const status = (url.searchParams.get("status") || undefined) as OfferStatus | undefined;
+        return sendJson(res, 200, { offers: offerHub.listOffers({ channelId, status }) });
+      }
+      const offerDecideMatch = pathname.match(/^\/api\/v1\/offers\/([^/]+)\/decide$/);
+      if (offerDecideMatch && req.method === "POST") {
+        const offerId = decodeURIComponent(offerDecideMatch[1]);
+        const input = DecideOfferInputSchema.parse(await readJsonBody(req));
+        const offer = collabEngine.decideOffer(offerId, input);
+        return sendJson(res, 200, { offer });
+      }
+
+      // ── Automations API ──
+      if (pathname === "/api/v1/automations" && req.method === "GET") {
+        const botId = url.searchParams.get("botId") || undefined;
+        const channelId = url.searchParams.get("channelId") || undefined;
+        return sendJson(res, 200, { automations: automationEngine.listAutomations({ botId, channelId }) });
+      }
+      if (pathname === "/api/v1/automations" && req.method === "POST") {
+        const body = CreateAutomationInputSchema.parse(await readJsonBody(req));
+        const botId = body.botId || botRegistry.getMasterBot()?.id || "";
+        const channelId = body.channelId || (botId ? `ch_dm_${botId}` : "");
+        if (!botId || !channelId) {
+          return sendJson(res, 400, { error: "botId and channelId are required" });
+        }
+        const automation = automationEngine.createAutomation({ ...body, botId, channelId });
+        return sendJson(res, 201, { automation });
+      }
+      const autoSubMatch = pathname.match(/^\/api\/v1\/automations\/([^/]+)(?:\/(trigger|runs))?$/);
+      if (autoSubMatch) {
+        const autoId = decodeURIComponent(autoSubMatch[1]);
+        const sub = autoSubMatch[2];
+        if (!sub && req.method === "PATCH") {
+          const patch = UpdateAutomationInputSchema.parse(await readJsonBody(req));
+          const automation = automationEngine.updateAutomation(autoId, patch);
+          if (!automation) return sendJson(res, 404, { error: "Automation not found" });
+          return sendJson(res, 200, { automation });
+        }
+        if (!sub && req.method === "DELETE") {
+          const deleted = automationEngine.deleteAutomation(autoId);
+          return sendJson(res, 200, { deleted });
+        }
+        if (sub === "trigger" && req.method === "POST") {
+          const run = await automationEngine.triggerNow(autoId);
+          return sendJson(res, 200, { run });
+        }
+        if (sub === "runs" && req.method === "GET") {
+          const limit = Number(url.searchParams.get("limit") || 20);
+          return sendJson(res, 200, { runs: automationEngine.listRuns(autoId, limit) });
         }
       }
 
@@ -669,10 +820,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     memoryStore,
     collabEngine,
     approvalHub,
+    workItemStore,
+    offerHub,
+    automationEngine,
     tokenRegistry,
     runtimeManager,
     settingsStore,
     async close() {
+      automationEngine.stop();
       unsubscribeBus();
       if (watcher) await watcher.stop();
       for (const ws of wsSubs.keys()) ws.close();

@@ -116,3 +116,69 @@ export function parseMemoryMarkdown(markdown: string, fallbackNow = new Date().t
   flushCurrent();
   return entries;
 }
+
+/**
+ * 从 MEMORY.md 中精确移除指定记忆条目（同时兼容带元数据注释条目与人类手写条目）。
+ */
+export function removeMemoryEntryFromMarkdown(
+  markdown: string,
+  targetId: string,
+  targetContent?: string
+): { markdown: string; removed: boolean } {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let removed = false;
+  const normalizedTargetContent = targetContent?.trim() ?? "";
+
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+
+    // 1. 匹配带元数据注释的条目块
+    if (trimmed.startsWith("<!--") && trimmed.endsWith("-->")) {
+      const match = trimmed.match(META_COMMENT_RE);
+      if (match && match[1] === targetId) {
+        removed = true;
+        i++;
+        // 跳过紧随其后的 bullet 及其缩进续行
+        if (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+          i++;
+          while (i < lines.length && (lines[i].startsWith("  ") || lines[i].startsWith("\t"))) {
+            i++;
+          }
+        }
+        // 跳过紧随的一个多余空行
+        if (i < lines.length && lines[i].trim() === "") {
+          i++;
+        }
+        continue;
+      }
+    }
+
+    // 2. 兼容无元数据注释的手写列表项（通过 contentHash 派生的 id 或内容精确匹配）
+    if (/^[-*]\s+/.test(trimmed)) {
+      const bulletLines = [trimmed.replace(/^[-*]\s+/, "")];
+      let j = i + 1;
+      while (j < lines.length && (lines[j].startsWith("  ") || lines[j].startsWith("\t"))) {
+        bulletLines.push(lines[j].trim());
+        j++;
+      }
+      const content = bulletLines.join("\n").trim();
+      const manualId = `mem_manual_${hashMemoryContent("fact", content)}`;
+      if (manualId === targetId || (normalizedTargetContent && content === normalizedTargetContent)) {
+        removed = true;
+        i = j;
+        if (i < lines.length && lines[i].trim() === "") {
+          i++;
+        }
+        continue;
+      }
+    }
+
+    out.push(lines[i]);
+    i++;
+  }
+
+  const nextMarkdown = out.join("\n").replace(/\n{3,}/g, "\n\n");
+  return { markdown: nextMarkdown, removed };
+}

@@ -133,6 +133,89 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value_json          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS work_items (
+    id                  TEXT PRIMARY KEY,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    owner_bot_id        TEXT REFERENCES bots(id) ON DELETE SET NULL,
+    title               TEXT NOT NULL,
+    description         TEXT NOT NULL DEFAULT '',
+    done_means          TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'in_progress',
+    waiting_note        TEXT NOT NULL DEFAULT '',
+    questions_json      TEXT NOT NULL DEFAULT '[]',
+    linked_dispatches   TEXT NOT NULL DEFAULT '[]',
+    linked_urls         TEXT NOT NULL DEFAULT '[]',
+    version             INTEGER NOT NULL DEFAULT 1,
+    close_reason        TEXT NOT NULL DEFAULT '',
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    closed_at           TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_items_channel_status ON work_items(channel_id, status, updated_at);
+
+CREATE TABLE IF NOT EXISTS work_item_comments (
+    id                  TEXT PRIMARY KEY,
+    item_id             TEXT NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+    author_type         TEXT NOT NULL,
+    author_id           TEXT NOT NULL DEFAULT '',
+    content             TEXT NOT NULL,
+    attachments_json    TEXT NOT NULL DEFAULT '[]',
+    created_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_item_comments_item ON work_item_comments(item_id, created_at);
+
+CREATE TABLE IF NOT EXISTS offers (
+    id                  TEXT PRIMARY KEY,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    bot_id              TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    kind                TEXT NOT NULL,
+    title               TEXT NOT NULL,
+    summary             TEXT NOT NULL DEFAULT '',
+    payload_json        TEXT NOT NULL DEFAULT '{}',
+    status              TEXT NOT NULL DEFAULT 'pending',
+    decision_note       TEXT NOT NULL DEFAULT '',
+    result_json         TEXT NOT NULL DEFAULT '{}',
+    created_at          TEXT NOT NULL,
+    decided_at          TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_offers_channel_status ON offers(channel_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS automations (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    bot_id              TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    trigger_type        TEXT NOT NULL,
+    run_at              TEXT NOT NULL DEFAULT '',
+    interval_sec        INTEGER NOT NULL DEFAULT 0,
+    cron_expr           TEXT NOT NULL DEFAULT '',
+    event_filter_json   TEXT NOT NULL DEFAULT '{}',
+    prompt              TEXT NOT NULL,
+    mode                TEXT NOT NULL DEFAULT 'standard',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    last_run_at         TEXT NOT NULL DEFAULT '',
+    next_run_at         TEXT NOT NULL DEFAULT '',
+    run_count           INTEGER NOT NULL DEFAULT 0,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_automations_enabled_next ON automations(enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS automation_runs (
+    id                  TEXT PRIMARY KEY,
+    automation_id       TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    status              TEXT NOT NULL,
+    summary             TEXT NOT NULL DEFAULT '',
+    started_at          TEXT NOT NULL,
+    finished_at         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_automation_runs_auto ON automation_runs(automation_id, started_at);
 `;
 
 export function openDaemonDatabase(dbPath: string): DatabaseSyncType {

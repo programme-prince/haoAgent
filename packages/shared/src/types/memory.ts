@@ -39,3 +39,16 @@ export interface MemorySearchResult {
   score: number;
   matchedBy: Array<"fts" | "vector">;
 }
+
+export const ForgetMemoryInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  query: z.string().min(1).optional(),
+});
+export type ForgetMemoryInput = z.infer<typeof ForgetMemoryInputSchema>;
+
+export interface ForgetMemoryResult {
+  removed: boolean;
+  removedItem?: MemoryItem;
+  candidates?: MemoryItem[];
+  message: string;
+}

@@ -1,5 +1,8 @@
 import type { MessageRecord, ToolCallSnapshot } from "./channel.js";
-import type { RuntimeType } from "./bot.js";
+import type { ReasoningEffort, RuntimeType } from "./bot.js";
+import type { WorkItemComment, WorkItemRecord } from "./item.js";
+import type { OfferRecord } from "./offer.js";
+import type { AutomationRecord, AutomationRunRecord } from "./automation.js";
 
 export type ApprovalActionType = "command" | "file_write" | "mcp_tool" | "human_input" | "other";
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "expired";
@@ -45,6 +48,8 @@ export interface RuntimeModelOption {
   label: string;
   description?: string;
   isDefault?: boolean;
+  reasoningEfforts?: ReasoningEffort[];
+  defaultReasoningEffort?: ReasoningEffort;
 }
 
 export interface RuntimeHealthInfo {
@@ -74,9 +79,17 @@ export type WsServerEvent =
   | { type: "message.thought"; messageId: string; botId: string; delta: string }
   | { type: "message.tool"; messageId: string; botId: string; toolCall: ToolCallSnapshot }
   | { type: "message.done"; messageId: string; status: MessageRecord["status"]; finalContent?: string }
+  | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
   | { type: "approval.requested"; approval: ApprovalRecord }
-  | { type: "approval.resolved"; approvalId: string; status: ApprovalStatus; decidedBy: string; decisionNote?: string };
+  | { type: "approval.resolved"; approvalId: string; status: ApprovalStatus; decidedBy: string; decisionNote?: string }
+  | { type: "item.created"; item: WorkItemRecord }
+  | { type: "item.updated"; item: WorkItemRecord }
+  | { type: "item.commented"; itemId: string; comment: WorkItemComment }
+  | { type: "offer.created"; offer: OfferRecord }
+  | { type: "offer.resolved"; offer: OfferRecord }
+  | { type: "automation.updated"; automation: AutomationRecord }
+  | { type: "automation.triggered"; automationId: string; run: AutomationRunRecord };
 
 export interface WsServerEnvelope {
   seq: number;

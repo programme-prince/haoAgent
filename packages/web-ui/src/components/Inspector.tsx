@@ -9,6 +9,8 @@ import type {
   SystemInfoResponse,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { AutomationsPanel } from "./AutomationsPanel.js";
+import { WorkItemsPanel } from "./WorkItemsPanel.js";
 import {
   IconBrain,
   IconCheck,
@@ -24,7 +26,7 @@ import {
   IconTrash,
 } from "../icons.js";
 
-export type InspectorTab = "overview" | "connectors" | "memory" | "files";
+export type InspectorTab = "overview" | "items" | "automations" | "connectors" | "memory" | "files";
 
 const APPROVAL_LABELS: Record<BotConfig["approvalPolicy"], string> = {
   "auto-safe": "常规放行 · 危险确认",
@@ -67,6 +69,8 @@ export function Inspector(props: {
   systemInfo: SystemInfoResponse | null;
   developerMode?: boolean;
   activeFilePath?: string;
+  itemsRefreshSignal?: number;
+  automationsRefreshSignal?: number;
   onRefresh: () => Promise<void>;
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage") => void;
   onOpenChannel?: (channelId: string) => void;
@@ -282,10 +286,22 @@ export function Inspector(props: {
           <IconHome size={13} /> 概览
         </button>
         <button
+          className={`ins-tab ${props.activeTab === "items" ? "active" : ""}`}
+          onClick={() => props.onTabChange("items")}
+        >
+          <IconCheck size={13} /> 事项
+        </button>
+        <button
+          className={`ins-tab ${props.activeTab === "automations" ? "active" : ""}`}
+          onClick={() => props.onTabChange("automations")}
+        >
+          <IconRefresh size={13} /> 自动
+        </button>
+        <button
           className={`ins-tab ${props.activeTab === "connectors" ? "active" : ""}`}
           onClick={() => props.onTabChange("connectors")}
         >
-          <IconPlug size={13} /> 连接器
+          <IconPlug size={13} /> 连接
         </button>
         <button
           className={`ins-tab ${props.activeTab === "memory" ? "active" : ""}`}
@@ -630,6 +646,26 @@ export function Inspector(props: {
           </>
         )}
 
+        {/* ── 事项看板 ── */}
+        {props.activeTab === "items" && (
+          <WorkItemsPanel
+            activeChannel={props.activeChannel}
+            bots={props.bots}
+            refreshSignal={props.itemsRefreshSignal}
+            onToast={props.onToast}
+          />
+        )}
+
+        {/* ── 自动化与巡检 ── */}
+        {props.activeTab === "automations" && (
+          <AutomationsPanel
+            activeChannel={props.activeChannel}
+            bots={props.bots}
+            refreshSignal={props.automationsRefreshSignal}
+            onToast={props.onToast}
+          />
+        )}
+
         {/* ── 连接器 ── */}
         {props.activeTab === "connectors" && (
           <div className="ins-section">
@@ -736,6 +772,46 @@ export function Inspector(props: {
                     </button>
                   )}
                 </div>
+                {memoryItems.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
+                    <div className="ins-title" style={{ fontSize: 11.5 }}>
+                      已索引条目（支持单条遗忘）
+                    </div>
+                    {memoryItems.slice(0, 12).map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          border: "1px solid var(--border)",
+                          borderRadius: 8,
+                          padding: "6px 8px",
+                          display: "flex",
+                          gap: 6,
+                          alignItems: "flex-start",
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ flex: 1, lineHeight: 1.4 }}>
+                          <span className="pill-tag" style={{ marginRight: 5 }}>
+                            {item.category}
+                          </span>
+                          {item.content}
+                        </div>
+                        <button
+                          className="btn xs"
+                          title="遗忘该条记忆"
+                          onClick={async () => {
+                            if (!inspectedBotId) return;
+                            await api.forgetBotMemory(inspectedBotId, item.id);
+                            await loadMemory(inspectedBotId);
+                            props.onToast("已遗忘该条记忆");
+                          }}
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>

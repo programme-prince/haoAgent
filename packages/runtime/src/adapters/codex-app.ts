@@ -4,7 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { RuntimeEvent, RuntimeHealthInfo, RuntimeModelOption } from "@haoagent/shared";
+import type {
+  ReasoningEffort,
+  RuntimeEvent,
+  RuntimeHealthInfo,
+  RuntimeModelOption,
+} from "@haoagent/shared";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -24,17 +29,52 @@ interface CodexModelListItem {
   description?: string;
   hidden?: boolean;
   isDefault?: boolean;
+  defaultReasoningEffort?: string;
+  default_reasoning_level?: string;
+  supportedReasoningEfforts?: Array<string | { reasoningEffort?: string; effort?: string }>;
+  supported_reasoning_levels?: Array<string | { reasoningEffort?: string; effort?: string }>;
 }
 
-function readCodexConfigInfo(): { defaultModel?: string; catalogPath?: string } {
+const VALID_EFFORTS = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max"]);
+
+function normalizeEffort(raw?: string): ReasoningEffort | undefined {
+  if (!raw) return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "extra_high" || v === "extra-high") return "xhigh";
+  return VALID_EFFORTS.has(v as ReasoningEffort) ? (v as ReasoningEffort) : undefined;
+}
+
+function extractCodexEfforts(item: CodexModelListItem): ReasoningEffort[] {
+  const rawList = item.supportedReasoningEfforts ?? item.supported_reasoning_levels;
+  if (Array.isArray(rawList) && rawList.length > 0) {
+    const out: ReasoningEffort[] = [];
+    for (const entry of rawList) {
+      const val =
+        typeof entry === "string"
+          ? normalizeEffort(entry)
+          : normalizeEffort(entry?.reasoningEffort ?? entry?.effort);
+      if (val && !out.includes(val)) out.push(val);
+    }
+    if (out.length > 0) return out;
+  }
+  return ["low", "medium", "high", "xhigh"];
+}
+
+function readCodexConfigInfo(): {
+  defaultModel?: string;
+  defaultEffort?: ReasoningEffort;
+  catalogPath?: string;
+} {
   try {
     const cfgPath = path.join(os.homedir(), ".codex", "config.toml");
     if (!fs.existsSync(cfgPath)) return {};
     const raw = fs.readFileSync(cfgPath, "utf-8");
     const modelMatch = raw.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
+    const effortMatch = raw.match(/^\s*model_reasoning_effort\s*=\s*["']([^"']+)["']/m);
     const catalogMatch = raw.match(/^\s*model_catalog_json\s*=\s*["']([^"']+)["']/m);
     return {
       defaultModel: modelMatch?.[1]?.trim(),
+      defaultEffort: normalizeEffort(effortMatch?.[1]),
       catalogPath: catalogMatch?.[1]?.trim(),
     };
   } catch {
@@ -50,7 +90,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> {
-  const { defaultModel, catalogPath } = readCodexConfigInfo();
+  const { defaultModel, defaultEffort, catalogPath } = readCodexConfigInfo();
   let items: CodexModelListItem[] = [];
 
   // 1. 优先实时向本机 codex app-server 请求 model/list
@@ -92,11 +132,18 @@ async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> 
     const id = (item.model || item.id || item.slug || "").trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
+    const efforts = extractCodexEfforts(item);
+    const modelDefEffort =
+      normalizeEffort(item.defaultReasoningEffort ?? item.default_reasoning_level) ??
+      defaultEffort ??
+      "medium";
     models.push({
       id,
       label: (item.displayName || item.display_name || id).trim(),
       description: item.description?.trim(),
       isDefault: defaultModel ? id === defaultModel : Boolean(item.isDefault),
+      reasoningEfforts: efforts,
+      defaultReasoningEffort: efforts.includes(modelDefEffort) ? modelDefEffort : efforts[0],
     });
   }
 
@@ -106,6 +153,8 @@ async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> 
       label: defaultModel,
       description: "来自 ~/.codex/config.toml 默认配置",
       isDefault: true,
+      reasoningEfforts: ["low", "medium", "high", "xhigh"],
+      defaultReasoningEffort: defaultEffort ?? "medium",
     });
   }
 
@@ -218,8 +267,11 @@ class CodexAppSession implements RuntimeSession {
     if (this.externalSessionId) {
       await this.rpc.request("thread/resume", { threadId: this.externalSessionId });
     } else {
+      const effort = this.options.runtimeConfig.reasoningEffort;
+      const codexEffort = effort === "max" ? "xhigh" : effort;
       const res = await this.rpc.request<{ thread?: { id?: string } }>("thread/start", {
         model: this.options.runtimeConfig.model,
+        ...(codexEffort ? { reasoningEffort: codexEffort, effort: codexEffort } : {}),
         cwd: this.options.cwd || process.cwd(),
         ephemeral: false,
       });
@@ -238,10 +290,14 @@ class CodexAppSession implements RuntimeSession {
 
     const fullText = `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
 
+    const effort = this.options.runtimeConfig.reasoningEffort;
+    const codexEffort = effort === "max" ? "xhigh" : effort;
+
     this.rpc
       .request<{ turn?: { id?: string } }>("turn/start", {
         threadId: this.externalSessionId,
         ...(this.options.runtimeConfig.model ? { model: this.options.runtimeConfig.model } : {}),
+        ...(codexEffort ? { effort: codexEffort } : {}),
         input: [{ type: "text", text: fullText }],
       })
       .then((res) => {

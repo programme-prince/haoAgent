@@ -5,7 +5,13 @@ import path from "node:path";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { promisify } from "node:util";
-import type { RuntimeEvent, RuntimeHealthInfo, RuntimeModelOption } from "@haoagent/shared";
+import type {
+  ReasoningEffort,
+  RuntimeEvent,
+  RuntimeHealthInfo,
+  RuntimeModelOption,
+  ToolCallSnapshot,
+} from "@haoagent/shared";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -75,6 +81,13 @@ class ClaudeCodeSession implements RuntimeSession {
     if (this.options.runtimeConfig.model) {
       args.push("--model", this.options.runtimeConfig.model);
     }
+    if (this.options.runtimeConfig.reasoningEffort) {
+      const claudeEffort =
+        this.options.runtimeConfig.reasoningEffort === "xhigh"
+          ? "max"
+          : this.options.runtimeConfig.reasoningEffort;
+      args.push("--effort", claudeEffort);
+    }
     if (this.externalSessionId) {
       args.push("--resume", this.externalSessionId);
     } else if (this.options.systemPrompt) {
@@ -102,6 +115,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
     let finalText = "";
     const stderrLines: string[] = [];
+    const toolCallsById = new Map<string, ToolCallSnapshot>();
 
     const rl = readline.createInterface({ input: proc.stdout });
     rl.on("line", (line) => {
@@ -109,11 +123,17 @@ class ClaudeCodeSession implements RuntimeSession {
       if (!trimmed.startsWith("{")) return;
       try {
         const msg = JSON.parse(trimmed) as Record<string, unknown>;
-        this.handleStreamJson(msg, queue, (t) => {
-          finalText += t;
-        }, (full) => {
-          if (full && !finalText) finalText = full;
-        });
+        this.handleStreamJson(
+          msg,
+          queue,
+          toolCallsById,
+          (t) => {
+            finalText += t;
+          },
+          (full) => {
+            if (full && !finalText) finalText = full;
+          }
+        );
       } catch {
         // ignore non-json line
       }
@@ -127,6 +147,15 @@ class ClaudeCodeSession implements RuntimeSession {
 
     proc.on("close", (code, signal) => {
       this.activeProc = null;
+      const fallbackToolStatus: ToolCallSnapshot["status"] =
+        code && code !== 0 ? "error" : "completed";
+      for (const tc of toolCallsById.values()) {
+        if (tc.status === "running" || tc.status === "pending") {
+          const settled: ToolCallSnapshot = { ...tc, status: fallbackToolStatus };
+          toolCallsById.set(tc.callId, settled);
+          queue.push({ type: "tool_call", toolCall: settled });
+        }
+      }
       if (signal === "SIGTERM" || signal === "SIGINT") {
         queue.push({ type: "turn_complete", stopReason: "cancelled", finalText });
       } else if (code && code !== 0) {
@@ -159,6 +188,7 @@ class ClaudeCodeSession implements RuntimeSession {
   private handleStreamJson(
     msg: Record<string, unknown>,
     queue: AsyncEventQueue<RuntimeEvent>,
+    toolCallsById: Map<string, ToolCallSnapshot>,
     appendText: (delta: string) => void,
     setFinalFallback: (full: string) => void
   ): void {
@@ -190,17 +220,40 @@ class ClaudeCodeSession implements RuntimeSession {
       const message = (msg.message as { content?: Array<Record<string, unknown>> }) ?? {};
       for (const block of message.content ?? []) {
         if (block.type === "tool_use") {
-          queue.push({
-            type: "tool_call",
-            toolCall: {
-              callId: String(block.id || crypto.randomBytes(4).toString("hex")),
-              toolName: String(block.name || "tool"),
-              args: (block.input as Record<string, unknown>) ?? {},
-              status: "running",
-            },
-          });
+          const callId = String(block.id || crypto.randomBytes(4).toString("hex"));
+          const toolCall: ToolCallSnapshot = {
+            callId,
+            toolName: String(block.name || "tool"),
+            args: (block.input as Record<string, unknown>) ?? {},
+            status: "running",
+          };
+          toolCallsById.set(callId, toolCall);
+          queue.push({ type: "tool_call", toolCall });
         } else if (block.type === "text" && typeof block.text === "string") {
           setFinalFallback(block.text);
+        }
+      }
+      return;
+    }
+
+    if (type === "user") {
+      const message = (msg.message as { content?: Array<Record<string, unknown>> }) ?? {};
+      for (const block of message.content ?? []) {
+        if (block.type === "tool_result") {
+          const callId = String(block.tool_use_id || "");
+          if (!callId) continue;
+          const prev = toolCallsById.get(callId);
+          const isErr = Boolean(block.is_error);
+          const preview = extractToolResultPreview(block.content);
+          const updated: ToolCallSnapshot = {
+            callId,
+            toolName: prev?.toolName ?? "tool",
+            args: prev?.args ?? {},
+            status: isErr ? "error" : "completed",
+            resultPreview: preview || prev?.resultPreview,
+          };
+          toolCallsById.set(callId, updated);
+          queue.push({ type: "tool_call", toolCall: updated });
         }
       }
       return;
@@ -231,21 +284,53 @@ class ClaudeCodeSession implements RuntimeSession {
   }
 }
 
+function extractToolResultPreview(content: unknown): string {
+  if (typeof content === "string") {
+    return content.trim().slice(0, 600);
+  }
+  if (Array.isArray(content)) {
+    const texts: string[] = [];
+    for (const part of content) {
+      if (typeof part === "string") {
+        texts.push(part);
+      } else if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+        texts.push(String((part as { text: string }).text));
+      }
+    }
+    return texts.join("\n").trim().slice(0, 600);
+  }
+  if (content && typeof content === "object") {
+    try {
+      return JSON.stringify(content).slice(0, 600);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
 function readClaudeLocalModels(): RuntimeModelOption[] {
   const models: RuntimeModelOption[] = [];
   const seen = new Set<string>();
   let defaultModel = "";
+  let defaultEffort: ReasoningEffort = "medium";
+  const claudeEfforts: ReasoningEffort[] = ["low", "medium", "high", "max"];
 
   try {
     const cfgPath = path.join(os.homedir(), ".claude", "settings.json");
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as {
         model?: string;
+        effortLevel?: string;
         modelPicker?: { options?: Array<{ model?: string; label?: string; description?: string }> };
         env?: Record<string, string>;
       };
 
       defaultModel = typeof cfg.model === "string" ? cfg.model.trim() : "";
+      const rawEff = typeof cfg.effortLevel === "string" ? cfg.effortLevel.trim().toLowerCase() : "";
+      if (rawEff === "low" || rawEff === "medium" || rawEff === "high" || rawEff === "max") {
+        defaultEffort = rawEff;
+      }
 
       // 1. 优先读取本机 ~/.claude/settings.json 的 modelPicker.options
       if (Array.isArray(cfg.modelPicker?.options)) {
@@ -258,6 +343,8 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
             label: opt.label?.trim() || id,
             description: opt.description?.trim(),
             isDefault: Boolean(defaultModel && id === defaultModel),
+            reasoningEfforts: claudeEfforts,
+            defaultReasoningEffort: defaultEffort,
           });
         }
       }
@@ -278,6 +365,8 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
           label: c.id,
           description: c.desc,
           isDefault: Boolean(defaultModel && c.id === defaultModel),
+          reasoningEfforts: claudeEfforts,
+          defaultReasoningEffort: defaultEffort,
         });
       }
     }
@@ -288,9 +377,28 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
   // 3. 若本机未配置自定义 modelPicker / env，提供 Claude CLI 原生别名
   if (models.length === 0) {
     models.push(
-      { id: "sonnet", label: "sonnet", description: "Claude Code 默认 Sonnet 别名", isDefault: true },
-      { id: "opus", label: "opus", description: "Claude Code Opus 别名" },
-      { id: "haiku", label: "haiku", description: "Claude Code Haiku 别名" }
+      {
+        id: "sonnet",
+        label: "Claude Sonnet",
+        description: "Claude Code 默认 Sonnet 别名",
+        isDefault: true,
+        reasoningEfforts: claudeEfforts,
+        defaultReasoningEffort: defaultEffort,
+      },
+      {
+        id: "opus",
+        label: "Claude Opus",
+        description: "Claude Code Opus 别名",
+        reasoningEfforts: claudeEfforts,
+        defaultReasoningEffort: defaultEffort,
+      },
+      {
+        id: "haiku",
+        label: "Claude Haiku",
+        description: "Claude Code Haiku 别名",
+        reasoningEfforts: claudeEfforts,
+        defaultReasoningEffort: defaultEffort,
+      }
     );
   } else {
     models.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));

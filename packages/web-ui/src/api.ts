@@ -1,23 +1,33 @@
 import type {
   AppSettings,
   ApprovalRecord,
+  AutomationRecord,
+  AutomationRunRecord,
   BotConfig,
   BotFileNode,
   ChannelRecord,
+  CreateAutomationInput,
   CreateBotInput,
   CreateChannelInput,
   CreateGlobalMcpInput,
+  CreateWorkItemInput,
   DiscoveredMcpServersResponse,
+  ForgetMemoryResult,
   GlobalMcpServerRecord,
   MemoryItem,
   MessageRecord,
+  OfferRecord,
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
   UpdateAppSettingsInput,
+  UpdateAutomationInput,
   UpdateBotInput,
   UpdateChannelInput,
   UpdateGlobalMcpInput,
+  UpdateWorkItemInput,
+  WorkItemComment,
+  WorkItemRecord,
   WsServerEnvelope,
 } from "@haoagent/shared";
 
@@ -126,6 +136,11 @@ export const api = {
       `/api/v1/bots/${encodeURIComponent(botId)}/memory/raw`,
       { method: "PUT", body: JSON.stringify({ markdown }) }
     ),
+  forgetBotMemory: (botId: string, memoryId: string) =>
+    request<ForgetMemoryResult>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/memory/${encodeURIComponent(memoryId)}`,
+      { method: "DELETE" }
+    ),
 
   listBotFiles: (botId: string) =>
     request<{ botId: string; dir: string; tree: BotFileNode[]; files: BotFileEntry[] }>(
@@ -198,12 +213,95 @@ export const api = {
     request<{ cancelled: number }>(`/api/v1/channels/${encodeURIComponent(channelId)}/cancel`, {
       method: "POST",
     }),
+  resetChannelSession: (channelId: string, reason = "") =>
+    request<{ reset: number; channelId: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/reset-session`,
+      { method: "POST", body: JSON.stringify({ reason }) }
+    ),
 
   listPendingApprovals: () => request<{ approvals: ApprovalRecord[] }>("/api/v1/approvals/pending"),
   decideApproval: (approvalId: string, decision: "allow" | "deny", note = "") =>
     request<{ approval: ApprovalRecord }>(
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
       { method: "POST", body: JSON.stringify({ decision, decidedBy: "desktop", note }) }
+    ),
+
+  listItems: (params?: { channelId?: string; includeClosed?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.channelId) qs.set("channelId", params.channelId);
+    if (params?.includeClosed) qs.set("includeClosed", "1");
+    const q = qs.toString();
+    return request<{ items: WorkItemRecord[] }>(`/api/v1/items${q ? `?${q}` : ""}`);
+  },
+  getItem: (itemId: string) =>
+    request<{ item: WorkItemRecord }>(`/api/v1/items/${encodeURIComponent(itemId)}`),
+  createItem: (input: CreateWorkItemInput) =>
+    request<{ item: WorkItemRecord }>("/api/v1/items", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateItem: (itemId: string, patch: UpdateWorkItemInput) =>
+    request<{ item: WorkItemRecord }>(`/api/v1/items/${encodeURIComponent(itemId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  answerItem: (itemId: string, answer: string, questionId?: string) =>
+    request<{ item: WorkItemRecord; comment: WorkItemComment; allAnswered: boolean }>(
+      `/api/v1/items/${encodeURIComponent(itemId)}/answer`,
+      { method: "POST", body: JSON.stringify({ answer, questionId, wakeBot: true }) }
+    ),
+  closeItem: (itemId: string, status: "done" | "cancelled", reason = "") =>
+    request<{ item: WorkItemRecord }>(`/api/v1/items/${encodeURIComponent(itemId)}/close`, {
+      method: "POST",
+      body: JSON.stringify({ status, reason }),
+    }),
+
+  listOffers: (params?: { channelId?: string; status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.channelId) qs.set("channelId", params.channelId);
+    if (params?.status) qs.set("status", params.status);
+    const q = qs.toString();
+    return request<{ offers: OfferRecord[] }>(`/api/v1/offers${q ? `?${q}` : ""}`);
+  },
+  decideOffer: (
+    offerId: string,
+    decision: "accept" | "reject",
+    options?: { note?: string; selectedOption?: string }
+  ) =>
+    request<{ offer: OfferRecord }>(`/api/v1/offers/${encodeURIComponent(offerId)}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ decision, note: options?.note ?? "", selectedOption: options?.selectedOption }),
+    }),
+
+  listAutomations: (params?: { channelId?: string; botId?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.channelId) qs.set("channelId", params.channelId);
+    if (params?.botId) qs.set("botId", params.botId);
+    const q = qs.toString();
+    return request<{ automations: AutomationRecord[] }>(`/api/v1/automations${q ? `?${q}` : ""}`);
+  },
+  createAutomation: (input: CreateAutomationInput) =>
+    request<{ automation: AutomationRecord }>("/api/v1/automations", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateAutomation: (automationId: string, patch: UpdateAutomationInput) =>
+    request<{ automation: AutomationRecord }>(
+      `/api/v1/automations/${encodeURIComponent(automationId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) }
+    ),
+  deleteAutomation: (automationId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/automations/${encodeURIComponent(automationId)}`, {
+      method: "DELETE",
+    }),
+  triggerAutomation: (automationId: string) =>
+    request<{ run: AutomationRunRecord }>(
+      `/api/v1/automations/${encodeURIComponent(automationId)}/trigger`,
+      { method: "POST" }
+    ),
+  listAutomationRuns: (automationId: string) =>
+    request<{ runs: AutomationRunRecord[] }>(
+      `/api/v1/automations/${encodeURIComponent(automationId)}/runs`
     ),
 };
 

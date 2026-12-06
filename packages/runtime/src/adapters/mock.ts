@@ -20,7 +20,9 @@ class MockSession implements RuntimeSession {
       text: `[${this.options.botName}] 正在分析请求并检查独立记忆...`,
     };
 
-    const reply = `【${this.options.botName} (Mock)】已收到指令：「${prompt.slice(0, 120)}」。当前工作区：\`${this.options.cwd || "未设置"}\`，已挂载 ${this.options.mcpServers.length} 个 MCP 服务。`;
+    const reply = prompt.includes("[FORCE_NO_REPLY]")
+      ? "NO_REPLY"
+      : `【${this.options.botName} (Mock)】已收到指令：「${prompt.slice(0, 120)}」。当前工作区：\`${this.options.cwd || "未设置"}\`，已挂载 ${this.options.mcpServers.length} 个 MCP 服务。`;
 
     const chunks = reply.match(/.{1,12}/g) ?? [reply];
     for (const chunk of chunks) {

@@ -13,6 +13,7 @@ import {
   type UpdateBotInput,
 } from "@haoagent/shared";
 import type { BotMemoryStore } from "@haoagent/memory";
+import { syncBotSkills } from "./skills-sync.js";
 
 interface BotRow {
   id: string;
@@ -149,7 +150,7 @@ export class BotRegistry {
           `## 核心参考文件\n` +
           `- 人设与原则：\`SOUL.md\`\n` +
           `- 长期记忆索引：\`MEMORY.md\`（细分归档在 \`memory/\`）\n` +
-          `- 专属技能目录：\`skills/\`、\`.agents/skills/\`\n` +
+          `- 专属技能目录：\`skills/\`（唯一真相源，会话启动时自动同步到 \`.agents/skills/\` 与 \`.claude/skills/\`）\n` +
           `- 默认工作区：\`workspace/\`\n`,
         "utf-8"
       );
@@ -168,6 +169,7 @@ export class BotRegistry {
     }
 
     this.memoryStore.ensureMemoryFile(botId, bot.name);
+    syncBotSkills(botDir);
     this.writeBotJson(bot);
   }
 
