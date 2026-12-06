@@ -131,6 +131,13 @@ export const IconArrowUp = ({ size = 15, className }: IconProps) => (
   </svg>
 );
 
+export const IconArrowDown = ({ size = 15, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <line x1="12" y1="5" x2="12" y2="19" />
+    <polyline points="19 12 12 19 5 12" />
+  </svg>
+);
+
 export const IconStop = ({ size = 13, className }: IconProps) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className={className}>
     <rect x="5" y="5" width="14" height="14" rx="2" />

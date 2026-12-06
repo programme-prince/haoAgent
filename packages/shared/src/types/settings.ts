@@ -71,6 +71,7 @@ export interface SystemInfoResponse {
   dataDir: string;
   dbPath: string;
   botsDir: string;
+  groupsDir: string;
   hubMcpUrl: string;
   daemonUrl: string;
   settings: AppSettings;

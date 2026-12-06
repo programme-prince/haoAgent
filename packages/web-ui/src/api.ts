@@ -163,6 +163,30 @@ export const api = {
     request<{ deleted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}`, {
       method: "DELETE",
     }),
+  listChannelFiles: (channelId: string) =>
+    request<{
+      channelId: string;
+      dir: string;
+      workspaceDir: string;
+      groupDir: string;
+      tree: BotFileNode[];
+    }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files`),
+  readChannelFile: (channelId: string, relPath: string) =>
+    request<{
+      path: string;
+      name: string;
+      readonly: boolean;
+      isImage?: boolean;
+      dataUrl?: string;
+      content: string;
+    }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}`
+    ),
+  writeChannelFile: (channelId: string, relPath: string, content: string) =>
+    request<{ ok: boolean; path: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}`,
+      { method: "PUT", body: JSON.stringify({ content }) }
+    ),
   listMessages: (channelId: string) =>
     request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`),
   sendMessage: (channelId: string, content: string, mentions?: string[]) =>

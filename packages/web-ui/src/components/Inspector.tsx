@@ -71,6 +71,7 @@ export function Inspector(props: {
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage") => void;
   onOpenChannel?: (channelId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
+  onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean) => void;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
@@ -98,10 +99,16 @@ export function Inspector(props: {
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
   const [memoryCount, setMemoryCount] = useState(0);
 
-  // 文件树
+  // 文件树（群聊模式默认浏览群共享工作区，也可切到单个 Bot 目录）
+  const [fileScope, setFileScope] = useState<"group" | "bot">(isGroup ? "group" : "bot");
   const [fileTree, setFileTree] = useState<BotFileNode[]>([]);
+  const [fileDirPath, setFileDirPath] = useState("");
   const [fileFilter, setFileFilter] = useState("");
-  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({ workspace: true });
+
+  useEffect(() => {
+    setFileScope(isGroup ? "group" : "bot");
+  }, [isGroup, props.activeChannel?.id]);
 
   // 群聊快速编辑（仅展开时显示）
   const [editingGroup, setEditingGroup] = useState(false);
@@ -114,7 +121,7 @@ export function Inspector(props: {
       setGroupWorkspace(props.activeChannel.workspaceRoot);
       setEditingGroup(false);
     }
-  }, [isGroup, props.activeChannel?.id]);
+  }, [isGroup, props.activeChannel?.id, props.activeChannel?.workspaceRoot]);
 
   const loadMemory = async (botId: string) => {
     if (!botId) return;
@@ -130,24 +137,41 @@ export function Inspector(props: {
     }
   };
 
-  const loadFiles = async (botId: string) => {
-    if (!botId) return;
+  const loadFiles = async () => {
+    if (isGroup && fileScope === "group" && props.activeChannel) {
+      try {
+        const res = await api.listChannelFiles(props.activeChannel.id);
+        setFileTree(res.tree ?? []);
+        setFileDirPath(res.workspaceDir || res.dir || "");
+      } catch {
+        setFileTree([]);
+        setFileDirPath("");
+      }
+      return;
+    }
+    if (!inspectedBotId) {
+      setFileTree([]);
+      setFileDirPath("");
+      return;
+    }
     try {
-      const res = await api.listBotFiles(botId);
+      const res = await api.listBotFiles(inspectedBotId);
       setFileTree(res.tree ?? []);
+      setFileDirPath(res.dir || "");
     } catch {
       setFileTree([]);
+      setFileDirPath("");
     }
   };
 
   useEffect(() => {
     if (inspectedBotId) {
       void loadMemory(inspectedBotId);
-      if (props.activeTab === "files") {
-        void loadFiles(inspectedBotId);
-      }
     }
-  }, [props.activeTab, inspectedBotId]);
+    if (props.activeTab === "files") {
+      void loadFiles();
+    }
+  }, [props.activeTab, inspectedBotId, isGroup, fileScope, props.activeChannel?.id]);
 
   const copyText = async (text: string, label = "已复制") => {
     try {
@@ -195,12 +219,17 @@ export function Inspector(props: {
             onClick={() => {
               if (isDir) {
                 toggleDir(node.path);
+              } else if (isGroup && fileScope === "group" && props.activeChannel) {
+                props.onOpenChannelFile?.(props.activeChannel, node.path, false);
               } else if (bot) {
                 props.onOpenFile?.(bot, node.path, false);
               }
             }}
             onDoubleClick={() => {
-              if (!isDir && bot) {
+              if (isDir) return;
+              if (isGroup && fileScope === "group" && props.activeChannel) {
+                props.onOpenChannelFile?.(props.activeChannel, node.path, true);
+              } else if (bot) {
                 props.onOpenFile?.(bot, node.path, true);
               }
             }}
@@ -220,6 +249,14 @@ export function Inspector(props: {
       );
     });
   };
+
+  const groupEffectiveWorkspace =
+    isGroup && props.activeChannel
+      ? props.activeChannel.workspaceRoot ||
+        (props.systemInfo?.groupsDir
+          ? `${props.systemInfo.groupsDir}\\${props.activeChannel.id}\\workspace`
+          : "群聊共享工作区")
+      : "";
 
   const botEffectiveWorkspace = bot
     ? bot.workspaceRoot ||
@@ -300,7 +337,7 @@ export function Inspector(props: {
                       <input
                         value={groupWorkspace}
                         onChange={(e) => setGroupWorkspace(e.target.value)}
-                        placeholder="留空沿用各 Bot 默认目录"
+                        placeholder="留空自动使用该群专属工作区 (~/.haoagent/groups/<群ID>/workspace)"
                       />
                     </div>
                     <div style={{ display: "flex", gap: 6 }}>
@@ -337,9 +374,14 @@ export function Inspector(props: {
                   <div className="overview-card">
                     <div className="overview-kv">
                       <span className="overview-k">共享工作区</span>
-                      <span className="overview-v mono">
-                        {props.activeChannel.workspaceRoot || "沿用各 Bot 独立目录"}
-                      </span>
+                      <button
+                        type="button"
+                        className="overview-path-btn mono"
+                        title={`点击复制：${groupEffectiveWorkspace}`}
+                        onClick={() => void copyText(groupEffectiveWorkspace, "已复制群共享工作区路径")}
+                      >
+                        {groupEffectiveWorkspace}
+                      </button>
                     </div>
                     <div className="overview-kv">
                       <span className="overview-k">主控协调</span>
@@ -352,6 +394,36 @@ export function Inspector(props: {
                     </div>
                   </div>
                 )}
+
+                {/* 群聊核心文件与聊天归档 */}
+                <div className="overview-card">
+                  <div className="ins-row-between">
+                    <span className="ins-title" style={{ margin: 0 }}>
+                      群工作区与记录
+                    </span>
+                    <button
+                      className="btn-link"
+                      onClick={() => {
+                        setFileScope("group");
+                        props.onTabChange("files");
+                      }}
+                    >
+                      浏览文件
+                    </button>
+                  </div>
+                  <div className="overview-file-chips">
+                    {["README.md", "group.json", "transcript.jsonl"].map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        className="overview-file-chip mono"
+                        onClick={() => props.onOpenChannelFile?.(props.activeChannel!, f)}
+                      >
+                        <IconFile size={11} /> {f}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 <div className="ins-title" style={{ marginTop: 4 }}>
                   群成员（勾选拉入或移出）
@@ -672,37 +744,59 @@ export function Inspector(props: {
         {/* ── 文件树：点击文件在中间区域新开标签页 ── */}
         {props.activeTab === "files" && (
           <div className="ins-section">
-            {!bot ? (
-              <div className="ins-empty">选择一个 Bot 以浏览其完整目录结构</div>
+            {!(isGroup && fileScope === "group" && props.activeChannel) && !bot ? (
+              <div className="ins-empty">选择一个群聊或 Bot 以浏览其工作区文件</div>
             ) : (
               <>
                 <div className="ins-row-between">
                   <div className="ins-title mono" style={{ textTransform: "none", fontSize: 13 }}>
-                    {bot.id}
+                    {isGroup && fileScope === "group" && props.activeChannel
+                      ? `#${props.activeChannel.name}`
+                      : bot?.id}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    {props.bots.length > 1 && (
-                      <select
-                        className="mini-select"
-                        value={inspectedBotId}
-                        onChange={(e) => setInspectedBotId(e.target.value)}
-                      >
-                        {props.bots.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <select
+                      className="mini-select"
+                      value={isGroup && fileScope === "group" ? "__group__" : inspectedBotId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === "__group__") {
+                          setFileScope("group");
+                        } else {
+                          setFileScope("bot");
+                          setInspectedBotId(val);
+                        }
+                      }}
+                    >
+                      {isGroup && props.activeChannel && (
+                        <option value="__group__">群共享工作区</option>
+                      )}
+                      {props.bots.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          Bot: {b.name}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       className="icon-btn"
-                      onClick={() => void loadFiles(bot.id)}
+                      onClick={() => void loadFiles()}
                       title="刷新文件树"
                     >
                       <IconRefresh size={13} />
                     </button>
                   </div>
                 </div>
+                {fileDirPath && (
+                  <button
+                    type="button"
+                    className="overview-path-btn mono"
+                    style={{ textAlign: "left", marginBottom: 4 }}
+                    title={`点击复制路径：${fileDirPath}`}
+                    onClick={() => void copyText(fileDirPath, "已复制工作区路径")}
+                  >
+                    {fileDirPath}
+                  </button>
+                )}
                 <input
                   className="mini-search"
                   placeholder="搜索文件..."
@@ -712,7 +806,7 @@ export function Inspector(props: {
                 <div className="file-tree-hint">单击预览复用标签 · 编辑或双击固定新标签</div>
                 <div className="file-tree-wrap">
                   {filteredTree.length === 0 ? (
-                    <div className="ins-empty">没有匹配的文件</div>
+                    <div className="ins-empty">暂无文件</div>
                   ) : (
                     renderTreeNodes(filteredTree)
                   )}

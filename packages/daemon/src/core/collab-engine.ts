@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   DEFAULT_MAX_BOT_TURNS,
   getBotWorkspaceDir,
+  getGroupDir,
+  getGroupWorkspaceDir,
   SHARED_SYSTEM_PROMPT_BASE,
   type AttachmentRecord,
   type BotConfig,
@@ -126,7 +129,112 @@ export class CollabEngine implements HubBackendBridge {
         .run(id, botId, now);
     }
 
+    if (input.type === "group") {
+      this.ensureGroupScaffold(id);
+    }
+
     return this.getChannel(id)!;
+  }
+
+  ensureAllGroupScaffolds(): void {
+    if (!this.dataDir) return;
+    const rows = this.db
+      .prepare("SELECT id FROM channels WHERE type = 'group' AND archived = 0")
+      .all() as Array<{ id: string }>;
+    for (const row of rows) {
+      this.ensureGroupScaffold(row.id);
+    }
+  }
+
+  ensureGroupScaffold(channelId: string): void {
+    if (!this.dataDir) return;
+    const channel = this.getChannel(channelId);
+    if (!channel || channel.type !== "group") return;
+
+    const groupDir = getGroupDir(channelId, this.dataDir);
+    const defaultWs = getGroupWorkspaceDir(channelId, this.dataDir);
+    fs.mkdirSync(groupDir, { recursive: true });
+    fs.mkdirSync(defaultWs, { recursive: true });
+
+    const effectiveWs = channel.workspaceRoot || defaultWs;
+    if (effectiveWs !== defaultWs) {
+      try {
+        fs.mkdirSync(effectiveWs, { recursive: true });
+      } catch {
+        // ignore invalid custom workspace path during scaffold
+      }
+    }
+
+    const groupJsonPath = path.join(groupDir, "group.json");
+    const memberNames = channel.memberBotIds.map((id) => ({
+      id,
+      name: this.botRegistry.getBot(id)?.name ?? id,
+    }));
+    fs.writeFileSync(
+      groupJsonPath,
+      JSON.stringify(
+        {
+          id: channel.id,
+          name: channel.name,
+          masterBotId: channel.masterBotId,
+          members: memberNames,
+          workspaceRoot: effectiveWs,
+          maxHops: channel.maxHops,
+          createdAt: channel.createdAt,
+          updatedAt: channel.updatedAt,
+        },
+        null,
+        2
+      ) + "\n",
+      "utf-8"
+    );
+
+    const readmePath = path.join(groupDir, "README.md");
+    if (!fs.existsSync(readmePath)) {
+      fs.writeFileSync(
+        readmePath,
+        `# ${channel.name}\n\n` +
+          `> 协作群聊专属工作区，由 haoAgent 自动创建与维护。\n\n` +
+          `## 目录说明\n` +
+          `- \`workspace/\`：群内所有 Bot 共享的项目与产出文件目录\n` +
+          `- \`transcript.jsonl\`：结构化 JSONL 对话流水归档（主存储为 SQLite \`haoagent.db\`）\n` +
+          `- \`group.json\`：群聊成员、主控 Bot 与工作区配置\n`,
+        "utf-8"
+      );
+    }
+
+    this.syncGroupChatLog(channelId);
+  }
+
+  syncGroupChatLog(channelId: string): void {
+    if (!this.dataDir) return;
+    const channel = this.getChannel(channelId);
+    if (!channel || channel.type !== "group") return;
+
+    const groupDir = getGroupDir(channelId, this.dataDir);
+    fs.mkdirSync(groupDir, { recursive: true });
+
+    const messages = this.listMessages(channelId, 1000);
+    const lines = messages
+      .filter((msg) => !(msg.status === "streaming" && !msg.content.trim()))
+      .map((msg) =>
+        JSON.stringify({
+          id: msg.id,
+          traceId: msg.traceId,
+          senderType: msg.senderType,
+          senderBotId: msg.senderBotId,
+          targetBotId: msg.targetBotId,
+          content: msg.content,
+          status: msg.status,
+          createdAt: msg.createdAt,
+        })
+      );
+
+    fs.writeFileSync(
+      path.join(groupDir, "transcript.jsonl"),
+      lines.length > 0 ? lines.join("\n") + "\n" : "",
+      "utf-8"
+    );
   }
 
   updateChannel(channelId: string, patch: UpdateChannelInput): ChannelRecord | null {
@@ -156,6 +264,10 @@ export class CollabEngine implements HubBackendBridge {
           .prepare("INSERT OR IGNORE INTO channel_members (channel_id, bot_id, joined_at) VALUES (?, ?, ?)")
           .run(channelId, botId, now);
       }
+    }
+
+    if (existing.type === "group") {
+      this.ensureGroupScaffold(channelId);
     }
 
     return this.getChannel(channelId);
@@ -204,6 +316,10 @@ export class CollabEngine implements HubBackendBridge {
       status: "done",
       sourceGateway: input.sourceGateway ?? "desktop",
     });
+
+    if (channel.type === "group") {
+      this.syncGroupChatLog(channelId);
+    }
 
     const targetBotIds = this.resolveTargetBots(channel, input.content, input.mentions);
 
@@ -320,16 +436,26 @@ export class CollabEngine implements HubBackendBridge {
     }
     const mcpServers = Array.from(mergedMcpMap.values());
 
-    const fallbackWorkspace = this.dataDir
-      ? getBotWorkspaceDir(bot.id, this.dataDir)
-      : process.cwd();
-    const cwd =
-      params.channel.workspaceRoot ||
-      bot.workspaceRoot ||
-      appSettings?.defaultWorkspaceRoot ||
-      fallbackWorkspace;
-    if (cwd === fallbackWorkspace && this.dataDir) {
+    let cwd: string;
+    if (params.channel.type === "group") {
+      this.ensureGroupScaffold(params.channel.id);
+      const defaultGroupWs = this.dataDir
+        ? getGroupWorkspaceDir(params.channel.id, this.dataDir)
+        : process.cwd();
+      cwd = params.channel.workspaceRoot || defaultGroupWs;
       fs.mkdirSync(cwd, { recursive: true });
+    } else {
+      const fallbackWorkspace = this.dataDir
+        ? getBotWorkspaceDir(bot.id, this.dataDir)
+        : process.cwd();
+      cwd =
+        params.channel.workspaceRoot ||
+        bot.workspaceRoot ||
+        appSettings?.defaultWorkspaceRoot ||
+        fallbackWorkspace;
+      if (cwd === fallbackWorkspace && this.dataDir) {
+        fs.mkdirSync(cwd, { recursive: true });
+      }
     }
 
     const binaryOverride = appSettings?.runtimeBinaryOverrides?.[bot.runtimeType];
@@ -442,6 +568,10 @@ export class CollabEngine implements HubBackendBridge {
       status: finalStatus,
       finalContent: content,
     });
+
+    if (params.channel.type === "group") {
+      this.syncGroupChatLog(params.channel.id);
+    }
 
     return { message: updated, finalText: content };
   }
@@ -795,13 +925,16 @@ export class CollabEngine implements HubBackendBridge {
     const memberRows = this.db
       .prepare("SELECT bot_id FROM channel_members WHERE channel_id = ? ORDER BY joined_at ASC")
       .all(row.id) as Array<{ bot_id: string }>;
+    const resolvedWorkspace =
+      row.workspace_root.trim() ||
+      (row.type === "group" && this.dataDir ? getGroupWorkspaceDir(row.id, this.dataDir) : "");
     return {
       id: row.id,
       type: row.type,
       name: row.name,
       masterBotId: row.master_bot_id,
       memberBotIds: memberRows.map((m) => m.bot_id),
-      workspaceRoot: row.workspace_root,
+      workspaceRoot: resolvedWorkspace,
       maxHops: row.max_hops,
       archived: row.archived === 1,
       createdAt: row.created_at,

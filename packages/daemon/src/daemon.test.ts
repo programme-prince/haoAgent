@@ -242,4 +242,88 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(Array.isArray(body.servers)).toBe(true);
     expect(Array.isArray(body.scannedSources)).toBe(true);
   });
+
+  it("auto-creates dedicated group workspace, syncs CHAT.md, and exposes group file APIs", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "bot_grp_ws",
+      name: "群测试助手",
+      avatar: "",
+      role: "测试",
+      persona: "你是测试助手",
+      isMaster: true,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+
+    const createRes = await fetch(`${daemon.baseUrl}/api/v1/channels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "group",
+        name: "相亲相爱一家人",
+        memberBotIds: [bot.id],
+        masterBotId: bot.id,
+        workspaceRoot: "",
+        maxHops: 3,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { channel } = (await createRes.json()) as {
+      channel: { id: string; workspaceRoot: string };
+    };
+    expect(channel.workspaceRoot).toContain(path.join("groups", channel.id, "workspace"));
+    expect(fs.existsSync(channel.workspaceRoot)).toBe(true);
+
+    const filesRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/files`);
+    expect(filesRes.status).toBe(200);
+    const filesJson = (await filesRes.json()) as {
+      tree: Array<{ name: string; type: string }>;
+    };
+    const names = filesJson.tree.map((n) => n.name);
+    expect(names).toEqual(
+      expect.arrayContaining(["workspace", "transcript.jsonl", "README.md", "group.json"])
+    );
+
+    // Write a deliverable file inside group workspace/
+    const putRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${channel.id}/file?path=${encodeURIComponent("workspace/plan.md")}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: "# 群协作计划\n\n共同推进项目" }),
+      }
+    );
+    expect(putRes.status).toBe(200);
+
+    const readRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${channel.id}/file?path=${encodeURIComponent("workspace/plan.md")}`
+    );
+    expect(readRes.status).toBe(200);
+    const readJson = (await readRes.json()) as { content: string; readonly: boolean };
+    expect(readJson.readonly).toBe(false);
+    expect(readJson.content).toContain("群协作计划");
+
+    // Send a user message and confirm structured transcript.jsonl updates
+    const msgRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: "大家好，今天一起整理文档" }),
+    });
+    expect(msgRes.status).toBe(202);
+
+    const chatRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${channel.id}/file?path=transcript.jsonl`
+    );
+    expect(chatRes.status).toBe(200);
+    const chatJson = (await chatRes.json()) as { content: string; readonly: boolean };
+    expect(chatJson.readonly).toBe(true);
+    const records = chatJson.content
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { content: string });
+    expect(records.some((r) => r.content.includes("大家好，今天一起整理文档"))).toBe(true);
+  });
 });

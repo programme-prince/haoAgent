@@ -1144,6 +1144,10 @@ export function SettingsPage(props: {
                       val: props.systemInfo?.botsDir || "~/.haoagent/bots",
                     },
                     {
+                      label: "群聊共享工作区目录",
+                      val: props.systemInfo?.groupsDir || "~/.haoagent/groups",
+                    },
+                    {
                       label: "Daemon API",
                       val: props.systemInfo?.daemonUrl || "http://127.0.0.1:18790",
                     },

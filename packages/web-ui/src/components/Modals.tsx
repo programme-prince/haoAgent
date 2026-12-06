@@ -356,7 +356,7 @@ export function CreateGroupModal(props: {
               <input
                 value={workspaceRoot}
                 onChange={(e) => setWorkspaceRoot(e.target.value)}
-                placeholder="留空则沿用各 Bot 默认目录"
+                placeholder="留空自动创建该群专属共享工作区 (~/.haoagent/groups/<群ID>/workspace)"
               />
             </div>
           </div>

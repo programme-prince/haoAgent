@@ -12,9 +12,15 @@ import type {
 import { api, connectDaemonWs } from "./api.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
+import {
+  buildMentionRegex,
+  MarkdownContent,
+  renderTextWithMentions,
+} from "./components/MarkdownContent.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
 import {
+  IconArrowDown,
   IconArrowUp,
   IconAt,
   IconBell,
@@ -75,13 +81,19 @@ export function App() {
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [toast, setToast] = useState("");
   const [daemonError, setDaemonError] = useState("");
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [thoughtOverrides, setThoughtOverrides] = useState<Record<string, boolean>>({});
 
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const autoFollowRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerBackdropRef = useRef<HTMLDivElement>(null);
 
   const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  const mentionTokens = useMemo(() => bots.flatMap((b) => [b.id, b.name]), [bots]);
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
 
@@ -113,8 +125,47 @@ export function App() {
       }
       const nextTab: OpenFileTab = {
         tabId,
+        scope: "bot",
         botId: bot.id,
         botName: bot.name,
+        relPath,
+        fileName,
+        isPreview: !pin,
+        isDirty: false,
+      };
+      if (!pin) {
+        const previewIdx = prev.findIndex((t) => t.isPreview && !t.isDirty);
+        if (previewIdx !== -1) {
+          const next = [...prev];
+          next[previewIdx] = nextTab;
+          return next;
+        }
+      }
+      return [...prev, nextTab];
+    });
+    setActiveFileTabId(tabId);
+  };
+
+  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false) => {
+    const tabId = `chfile:${channel.id}:${relPath}`;
+    const fileName = relPath.split("/").pop() || relPath;
+    setShowSettings(false);
+    setShowModelPopover(false);
+    setOpenFileTabs((prev) => {
+      const existingIdx = prev.findIndex((t) => t.tabId === tabId);
+      if (existingIdx !== -1) {
+        if (pin && prev[existingIdx].isPreview) {
+          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false } : t));
+        }
+        return prev;
+      }
+      const nextTab: OpenFileTab = {
+        tabId,
+        scope: "channel",
+        botId: "",
+        botName: channel.name,
+        channelId: channel.id,
+        channelName: channel.name,
         relPath,
         fileName,
         isPreview: !pin,
@@ -259,26 +310,54 @@ export function App() {
     return disconnect;
   }, []);
 
+  const scrollToBottom = (smooth = false) => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+
   useEffect(() => {
+    autoFollowRef.current = true;
+    setShowScrollBottom(false);
+    setThoughtOverrides({});
     if (!activeChannelId) {
       setMessages([]);
       return;
     }
     api
       .listMessages(activeChannelId)
-      .then((res) => setMessages(res.messages))
+      .then((res) => {
+        setMessages(res.messages);
+        requestAnimationFrame(() => scrollToBottom(false));
+      })
       .catch(() => {});
   }, [activeChannelId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+    if (!autoFollowRef.current) return;
+    requestAnimationFrame(() => {
+      if (autoFollowRef.current) {
+        scrollToBottom(false);
+      }
+    });
+  }, [messages]);
+
+  const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distFromBottom <= 72;
+    autoFollowRef.current = nearBottom;
+    setShowScrollBottom(!nearBottom);
+  };
 
   const handleSend = async () => {
     const text = draft.trim();
     if (!text || !activeChannelId) return;
     setDraft("");
     setShowMentionMenu(false);
+    autoFollowRef.current = true;
+    setShowScrollBottom(false);
+    requestAnimationFrame(() => scrollToBottom(true));
     try {
       await api.sendMessage(activeChannelId, text);
     } catch (err) {
@@ -724,7 +803,11 @@ export function App() {
             </div>
           ) : (
             <>
-              <div className="canvas-scroll">
+              <div
+                ref={chatScrollRef}
+                className="canvas-scroll"
+                onScroll={handleChatScroll}
+              >
                 {messages.length === 0 ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
@@ -773,7 +856,9 @@ export function App() {
                       if (m.senderType === "user") {
                         return (
                           <div key={m.id} className="msg-row user">
-                            <div className="msg-user-bubble">{m.content}</div>
+                            <div className="msg-user-bubble">
+                              {renderTextWithMentions(m.content, mentionTokens, "pill")}
+                            </div>
                           </div>
                         );
                       }
@@ -791,7 +876,9 @@ export function App() {
                                   {sender?.name || m.senderBotId}
                                 </span>
                                 {sender && <span className="pill-tag">{sender.runtimeType}</span>}
-                                {target && <span className="pill-tag">→ @{target.name}</span>}
+                                {target && (
+                                  <span className="mention-tag">→ @{target.name}</span>
+                                )}
                                 {m.status === "streaming" && (
                                   <span className="pill-tag">正在处理...</span>
                                 )}
@@ -799,7 +886,45 @@ export function App() {
                                   <span className="pill-tag">已停止</span>
                                 )}
                               </div>
-                              {m.thought && <div className="thought-box">{m.thought}</div>}
+                              {m.thought && (() => {
+                                const isThinkingActive =
+                                  m.status === "streaming" && !m.content.trim();
+                                const expanded =
+                                  thoughtOverrides[m.id] !== undefined
+                                    ? thoughtOverrides[m.id]
+                                    : isThinkingActive;
+                                return (
+                                  <div className={`thought-collapse ${expanded ? "open" : ""}`}>
+                                    <button
+                                      type="button"
+                                      className="thought-toggle-btn"
+                                      onClick={() =>
+                                        setThoughtOverrides((prev) => ({
+                                          ...prev,
+                                          [m.id]: !expanded,
+                                        }))
+                                      }
+                                    >
+                                      {expanded ? (
+                                        <IconChevronDown size={12} />
+                                      ) : (
+                                        <IconChevronRight size={12} />
+                                      )}
+                                      {isThinkingActive && <span className="thought-pulse-dot" />}
+                                      <span>
+                                        {isThinkingActive
+                                          ? "正在思考..."
+                                          : expanded
+                                            ? "思考过程（点击收起）"
+                                            : "已思考 · 点击展开思考过程"}
+                                      </span>
+                                    </button>
+                                    {expanded && (
+                                      <div className="thought-box">{m.thought}</div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                               {m.toolCalls.length > 0 && (
                                 <div className="tool-pill-list">
                                   {m.toolCalls.map((tc) => (
@@ -815,7 +940,14 @@ export function App() {
                                 </div>
                               )}
                               <div className="msg-bot-text">
-                                {m.content || (m.status === "streaming" ? "..." : "")}
+                                {m.content ? (
+                                  <MarkdownContent
+                                    content={m.content}
+                                    mentionTokens={mentionTokens}
+                                  />
+                                ) : m.status === "streaming" ? (
+                                  <span className="streaming-dots">思考中...</span>
+                                ) : null}
                               </div>
                             </div>
                           </div>
@@ -829,6 +961,21 @@ export function App() {
 
               {/* Orca Floating Composer */}
               <div className="composer-outer">
+                {showScrollBottom && messages.length > 0 && (
+                  <button
+                    type="button"
+                    className="scroll-bottom-btn"
+                    title="回到底部"
+                    onClick={() => {
+                      autoFollowRef.current = true;
+                      setShowScrollBottom(false);
+                      scrollToBottom(true);
+                    }}
+                  >
+                    <IconArrowDown size={15} />
+                  </button>
+                )}
+
                 {showMentionMenu && activeChannel.type === "group" && activeGroupBots.length > 0 && (
                   <div className="mention-menu">
                     {activeGroupBots.map((b) => (
@@ -846,28 +993,101 @@ export function App() {
                 )}
 
                 <div className="composer-card">
-                  <textarea
-                    ref={textareaRef}
-                    rows={2}
-                    placeholder="随心输入，@ 提及 bots，Enter 发送 / Shift+Enter 换行"
-                    value={draft}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDraft(val);
-                      if (activeChannel.type === "group" && val.endsWith("@")) {
-                        setShowMentionMenu(true);
-                      } else if (!val.includes("@")) {
-                        setShowMentionMenu(false);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") setShowMentionMenu(false);
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleSend();
-                      }
-                    }}
-                  />
+                  <div className="composer-input-wrap">
+                    <div
+                      ref={composerBackdropRef}
+                      className="composer-backdrop"
+                      aria-hidden="true"
+                    >
+                      {draft ? (
+                        <>
+                          {renderTextWithMentions(draft, mentionTokens, "inline")}
+                          {draft.endsWith("\n") ? "\u200b" : null}
+                        </>
+                      ) : null}
+                    </div>
+                    <textarea
+                      ref={textareaRef}
+                      rows={2}
+                      placeholder="随心输入，@ 提及 bots，Enter 发送 / Shift+Enter 换行"
+                      value={draft}
+                      onScroll={(e) => {
+                        if (composerBackdropRef.current) {
+                          composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                        }
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraft(val);
+                        if (composerBackdropRef.current) {
+                          composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
+                        }
+                        if (activeChannel.type === "group" && val.endsWith("@")) {
+                          setShowMentionMenu(true);
+                        } else if (!val.includes("@")) {
+                          setShowMentionMenu(false);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setShowMentionMenu(false);
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSend();
+                          return;
+                        }
+                        if (
+                          (e.key === "Backspace" || e.key === "Delete") &&
+                          !e.ctrlKey &&
+                          !e.metaKey &&
+                          !e.altKey
+                        ) {
+                          const el = e.currentTarget;
+                          const selStart = el.selectionStart;
+                          const selEnd = el.selectionEnd;
+                          if (selStart === selEnd) {
+                            const regex = buildMentionRegex(mentionTokens);
+                            if (regex) {
+                              let match: RegExpExecArray | null;
+                              while ((match = regex.exec(draft)) !== null) {
+                                const mStart = match.index;
+                                const mEnd = match.index + match[0].length;
+                                const hasTrailSpace = draft[mEnd] === " ";
+                                if (e.key === "Backspace") {
+                                  if (
+                                    (selStart > mStart && selStart <= mEnd) ||
+                                    (hasTrailSpace && selStart === mEnd + 1)
+                                  ) {
+                                    e.preventDefault();
+                                    const cutEnd =
+                                      hasTrailSpace && selStart === mEnd + 1 ? mEnd + 1 : mEnd;
+                                    const nextDraft = draft.slice(0, mStart) + draft.slice(cutEnd);
+                                    setDraft(nextDraft);
+                                    if (!nextDraft.includes("@")) setShowMentionMenu(false);
+                                    requestAnimationFrame(() => {
+                                      el.setSelectionRange(mStart, mStart);
+                                    });
+                                    return;
+                                  }
+                                } else if (e.key === "Delete") {
+                                  if (selStart >= mStart && selStart < mEnd) {
+                                    e.preventDefault();
+                                    const cutEnd = hasTrailSpace ? mEnd + 1 : mEnd;
+                                    const nextDraft = draft.slice(0, mStart) + draft.slice(cutEnd);
+                                    setDraft(nextDraft);
+                                    if (!nextDraft.includes("@")) setShowMentionMenu(false);
+                                    requestAnimationFrame(() => {
+                                      el.setSelectionRange(mStart, mStart);
+                                    });
+                                    return;
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }}
+                    />
+                  </div>
                   <div className="composer-toolbar">
                     <div className="composer-left">
                       {activeChannel.type === "group" && (
@@ -1078,15 +1298,33 @@ export function App() {
                   <span>
                     <IconBot size={12} /> {activeDmBot?.name || activeChannel.name}
                   </span>
-                  <span>
+                  <button
+                    type="button"
+                    className="btn-link mono"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      fontSize: 11.5,
+                      color: "var(--muted)",
+                      padding: "1px 4px",
+                    }}
+                    title="点击查看工作区文件"
+                    onClick={() => {
+                      setShowInspector(true);
+                      setInspectorTab("files");
+                    }}
+                  >
                     <IconFolder size={12} />{" "}
                     {activeChannel.workspaceRoot ||
-                      activeDmBot?.workspaceRoot ||
-                      systemInfo?.settings.defaultWorkspaceRoot ||
-                      (activeDmBot && systemInfo?.botsDir
-                        ? `${systemInfo.botsDir}\\${activeDmBot.id}\\workspace`
-                        : "独立默认工作区")}
-                  </span>
+                      (activeChannel.type === "group" && systemInfo?.groupsDir
+                        ? `${systemInfo.groupsDir}\\${activeChannel.id}\\workspace`
+                        : activeDmBot?.workspaceRoot ||
+                          systemInfo?.settings.defaultWorkspaceRoot ||
+                          (activeDmBot && systemInfo?.botsDir
+                            ? `${systemInfo.botsDir}\\${activeDmBot.id}\\workspace`
+                            : "独立默认工作区"))}
+                  </button>
                 </div>
               </div>
             </>
@@ -1115,9 +1353,12 @@ export function App() {
             }}
             onOpenChannel={openChannelTab}
             onOpenFile={openFileInCenter}
+            onOpenChannelFile={openChannelFileInCenter}
             onChannelDeleted={(id) => {
               setOpenTabIds((prev) => prev.filter((x) => x !== id));
+              setOpenFileTabs((prev) => prev.filter((t) => t.channelId !== id));
               if (activeChannelId === id) setActiveChannelId("");
+              if (activeFileTab?.channelId === id) setActiveFileTabId("");
             }}
             onBotDeleted={(botId) => {
               const dmId = `ch_dm_${botId}`;

@@ -18,6 +18,18 @@ export function getBotWorkspaceDir(botId: string, dataDir = getDataDir()): strin
   return path.join(getBotDir(botId, dataDir), "workspace");
 }
 
+export function getGroupsDir(dataDir = getDataDir()): string {
+  return path.join(dataDir, "groups");
+}
+
+export function getGroupDir(channelId: string, dataDir = getDataDir()): string {
+  return path.join(getGroupsDir(dataDir), channelId);
+}
+
+export function getGroupWorkspaceDir(channelId: string, dataDir = getDataDir()): string {
+  return path.join(getGroupDir(channelId, dataDir), "workspace");
+}
+
 /**
  * 将名称转为合法的目录/ID slug（小写字母、数字、-、_）
  */
@@ -45,4 +57,5 @@ export const SHARED_SYSTEM_PROMPT_BASE = `你是运行在 haoAgent 多 Bot 协�
 2. **避免冗余递归**：仅在确实需要其他 Bot 的专长时发起协作；不要无意义地来回踢皮球。收到清晰结果后及时总结并交付。
 3. **维护专属记忆**：你的记忆与其他 Bot 完全隔离。遇到长期有效的用户偏好、项目决策、关键事实或踩坑经验时，主动调用 \`save_memory\` 记录；当上下文缺失或用户提及过往约定时，主动调用 \`search_memory\` 检索。
 4. **遇歧义先澄清**：存在互斥方案且选错代价高时，调用 \`request_human_input\` 向用户弹出结构化选项卡片，不要盲目猜测。
-5. **诚实严谨**：工具报错或结果为空时如实说明原因，不编造文件路径、接口或数据。默认使用简洁清晰的中文回复。`;
+5. **诚实严谨**：工具报错或结果为空时如实说明原因，不编造文件路径、接口或数据。默认使用简洁清晰的中文回复。
+6. **富文本与公式排版**：当前桌面端聊天窗口原生支持完整的 GFM Markdown、代码块语法高亮与 KaTeX LaTeX 数学公式（行内用 \`$...$\`，独立块级公式用 \`$$...$$\`）。输出数学公式时请直接使用标准 LaTeX 语法，不要降级为纯文本或放进普通代码块。`;

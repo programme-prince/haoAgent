@@ -11,6 +11,9 @@ import {
   DEFAULT_DAEMON_PORT,
   getBotDir,
   getDataDir,
+  getGroupDir,
+  getGroupsDir,
+  getGroupWorkspaceDir,
   RuntimeTypeSchema,
   SearchMemoryInputSchema,
   SendMessageInputSchema,
@@ -166,6 +169,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   if (options.seedDefaults === true) {
     botRegistry.seedDefaultsIfEmpty();
   }
+  collabEngine.ensureAllGroupScaffolds();
 
   let watcher: MemoryFileWatcher | null = null;
   if (options.watchMemoryFiles !== false) {
@@ -221,6 +225,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           dataDir,
           dbPath,
           botsDir: path.join(dataDir, "bots"),
+          groupsDir: getGroupsDir(dataDir),
           hubMcpUrl: `http://${host}:${actualPort}/mcp`,
           daemonUrl: `http://${host}:${actualPort}`,
           settings: settingsStore.getSettings(),
@@ -470,6 +475,95 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (req.method === "DELETE") {
           const deleted = collabEngine.deleteChannel(channelId);
           return sendJson(res, deleted ? 200 : 404, { deleted });
+        }
+      }
+
+      // ── 群聊专属工作区文件树浏览与文件读写 API ──
+      const chFilesMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/files$/);
+      if (chFilesMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(chFilesMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        if (channel.type === "group") {
+          collabEngine.ensureGroupScaffold(channelId);
+        }
+        const groupDir = getGroupDir(channelId, dataDir);
+        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
+        const useCustomDir =
+          Boolean(channel.workspaceRoot) &&
+          path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+        const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
+        const tree = buildFileTree(browseDir);
+        return sendJson(res, 200, {
+          channelId,
+          dir: browseDir,
+          workspaceDir: channel.workspaceRoot || defaultWs,
+          groupDir,
+          tree,
+        });
+      }
+
+      const chFileQueryMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file$/);
+      if (chFileQueryMatch) {
+        const channelId = decodeURIComponent(chFileQueryMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        if (channel.type === "group") {
+          collabEngine.ensureGroupScaffold(channelId);
+        }
+        const relPath = url.searchParams.get("path") || "";
+        const groupDir = getGroupDir(channelId, dataDir);
+        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
+        const useCustomDir =
+          Boolean(channel.workspaceRoot) &&
+          path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+        const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
+        const fullPath = resolveSafeBotPath(browseDir, relPath);
+        if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
+
+        const normRel = relPath.replace(/\\/g, "/");
+        const isManagedReadonly =
+          !useCustomDir && (normRel === "group.json" || normRel === "transcript.jsonl");
+
+        if (req.method === "GET") {
+          if (!fs.existsSync(fullPath)) {
+            return sendJson(res, 404, { error: `File not found: ${relPath}` });
+          }
+          const stat = fs.statSync(fullPath);
+          if (stat.isDirectory()) {
+            return sendJson(res, 400, { error: "Target path is a directory" });
+          }
+          const mime = getImageMime(fullPath);
+          if (mime) {
+            const b64 = fs.readFileSync(fullPath).toString("base64");
+            return sendJson(res, 200, {
+              path: relPath,
+              name: path.basename(fullPath),
+              readonly: true,
+              isImage: true,
+              dataUrl: `data:${mime};base64,${b64}`,
+              content: "",
+            });
+          }
+          const content = fs.readFileSync(fullPath, "utf-8");
+          return sendJson(res, 200, {
+            path: relPath,
+            name: path.basename(fullPath),
+            readonly: isManagedReadonly,
+            isImage: false,
+            content,
+          });
+        }
+
+        if (req.method === "PUT") {
+          if (isManagedReadonly) {
+            return sendJson(res, 400, { error: `${normRel} 由系统自动同步维护，不支持手动覆盖` });
+          }
+          const body = (await readJsonBody(req)) as { content?: string };
+          const text = String(body.content ?? "");
+          fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+          fs.writeFileSync(fullPath, text, "utf-8");
+          return sendJson(res, 200, { ok: true, path: normRel });
         }
       }
 
