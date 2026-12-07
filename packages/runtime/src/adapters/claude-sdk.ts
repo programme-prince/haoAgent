@@ -77,6 +77,7 @@ class ClaudeCodeSession implements RuntimeSession {
     let finalText = "";
     let finalFallback = "";
     let resultSeen = false;
+    const thoughtState = { hasEmitted: false, needSeparator: false };
     const toolCalls = new Map<string, ToolCallSnapshot>();
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
       new Promise<PermissionResult>((resolve) => {
@@ -128,8 +129,14 @@ class ClaudeCodeSession implements RuntimeSession {
             throw new Error("Claude Code 未恢复预期的原生会话");
           }
         }
-        this.handleStreamJson(message as unknown as Record<string, unknown>, queue, toolCalls,
-          (text) => { finalText += text; }, (text) => { if (text) finalFallback = text; });
+        this.handleStreamJson(
+          message as unknown as Record<string, unknown>,
+          queue,
+          toolCalls,
+          thoughtState,
+          (text) => { finalText += text; },
+          (text) => { if (text) finalFallback = text; }
+        );
         if (message.type === "result") {
           resultSeen = true;
           const errors = "errors" in message ? message.errors.join("; ") : "result" in message ? message.result : "";
@@ -173,6 +180,7 @@ class ClaudeCodeSession implements RuntimeSession {
     msg: Record<string, unknown>,
     queue: AsyncEventQueue<RuntimeEvent>,
     toolCallsById: Map<string, ToolCallSnapshot>,
+    thoughtState: { hasEmitted: boolean; needSeparator: boolean },
     appendText: (delta: string) => void,
     setFinalFallback: (full: string) => void
   ): void {
@@ -186,6 +194,13 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "stream_event") {
       const ev = (msg.event as Record<string, unknown>) ?? {};
+      if (ev.type === "content_block_start") {
+        const block = (ev.content_block as Record<string, unknown>) ?? {};
+        if (block.type === "thinking" && thoughtState.hasEmitted) {
+          thoughtState.needSeparator = true;
+        }
+        return;
+      }
       const delta = (ev.delta as Record<string, unknown>) ?? {};
       if (ev.type === "content_block_delta" && delta.type === "text_delta" && typeof delta.text === "string") {
         appendText(delta.text);
@@ -195,7 +210,12 @@ class ClaudeCodeSession implements RuntimeSession {
         delta.type === "thinking_delta" &&
         typeof delta.thinking === "string"
       ) {
-        queue.push({ type: "thought_delta", text: delta.thinking });
+        if (delta.thinking) {
+          const text = thoughtState.needSeparator ? `\n\n${delta.thinking}` : delta.thinking;
+          thoughtState.needSeparator = false;
+          thoughtState.hasEmitted = true;
+          queue.push({ type: "thought_delta", text });
+        }
       }
       return;
     }

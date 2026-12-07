@@ -329,3 +329,20 @@ export const IconCopy = ({ size = 14, className }: IconProps) => (
     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
   </svg>
 );
+
+export const IconReply = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polyline points="9 14 4 9 9 4" />
+    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+  </svg>
+);
+
+export const IconGitFork = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="7" cy="6" r="2.2" />
+    <circle cx="17" cy="6" r="2.2" />
+    <circle cx="12" cy="18" r="2.2" />
+    <path d="M7 8.2v1.6a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3V8.2" />
+    <line x1="12" y1="12.8" x2="12" y2="15.8" />
+  </svg>
+);

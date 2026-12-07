@@ -24,6 +24,7 @@ import {
   renderTextWithMentions,
 } from "./components/MarkdownContent.js";
 import { BotAvatar } from "./components/BotAvatar.js";
+import { MessageJumpRail } from "./components/MessageJumpRail.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { ModelPicker } from "./components/ModelPicker.js";
@@ -47,15 +48,18 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconClose,
+  IconCopy,
   IconExternalLink,
   IconFile,
   IconFolder,
+  IconGitFork,
   IconGithub,
   IconGroup,
   IconHash,
   IconPaperclip,
   IconPlus,
   IconRefresh,
+  IconReply,
   IconSearch,
   IconSettings,
   IconSidebarLeft,
@@ -70,6 +74,28 @@ type WorkspaceView = "chat" | "items" | "automations" | "skills";
 
 interface PendingAttachment extends AttachmentRecord {
   previewUrl?: string;
+}
+
+interface ReplyTarget {
+  messageId: string;
+  senderName: string;
+  senderBotId?: string | null;
+  preview: string;
+}
+
+function formatMessageTimestamp(iso?: string): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${month}月${day}日 ${hh}:${mm}`;
+  }
+  return `${date.getFullYear()}年${month}月${day}日 ${hh}:${mm}`;
 }
 
 const GITHUB_PROJECT_URL = "https://github.com/programme-prince/haoAgent";
@@ -153,12 +179,18 @@ export function App() {
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, PendingAttachment[]>>({});
+  const [replyTargets, setReplyTargets] = useState<Record<string, ReplyTarget | null>>({});
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [forkingMessageId, setForkingMessageId] = useState<string | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [activeJumpMsgId, setActiveJumpMsgId] = useState<string>("");
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [toast, setToast] = useState("");
   const [daemonError, setDaemonError] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const channelAttachments = pendingAttachments[activeChannelId] ?? [];
+  const activeReplyTarget = replyTargets[activeChannelId] ?? null;
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
   const showSidebarRef = useRef(showSidebar);
@@ -167,6 +199,7 @@ export function App() {
   showSettingsRef.current = showSettings;
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const autoFollowRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -554,12 +587,61 @@ export function App() {
     });
   }, [messageRows, activeChannelId]);
 
+  const userMessages = useMemo(
+    () => messages.filter((m) => m.senderType === "user"),
+    [messages]
+  );
+
+  const syncActiveJumpMessage = (el?: HTMLDivElement | null) => {
+    const container = el ?? chatScrollRef.current;
+    if (!container || userMessages.length === 0) {
+      setActiveJumpMsgId((prev) => (prev === "" ? prev : ""));
+      return;
+    }
+    const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distFromBottom <= 48) {
+      const lastId = userMessages[userMessages.length - 1].id;
+      setActiveJumpMsgId((prev) => (prev === lastId ? prev : lastId));
+      return;
+    }
+    const containerTop = container.getBoundingClientRect().top;
+    const anchorOffset = Math.min(180, container.clientHeight * 0.35);
+    let currentId = userMessages[0].id;
+    for (const msg of userMessages) {
+      const node = container.querySelector(`[data-msg-id="${msg.id}"]`) as HTMLElement | null;
+      if (!node) continue;
+      const relTop = node.getBoundingClientRect().top - containerTop;
+      if (relTop <= anchorOffset) {
+        currentId = msg.id;
+      } else {
+        break;
+      }
+    }
+    setActiveJumpMsgId((prev) => (prev === currentId ? prev : currentId));
+  };
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => syncActiveJumpMessage());
+    return () => cancelAnimationFrame(id);
+  }, [activeChannelId, userMessages.length]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    };
+  }, []);
+
   const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distFromBottom <= 72;
-    autoFollowRef.current = nearBottom;
-    setShowScrollBottom(!nearBottom);
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const nearBottom = distFromBottom <= 72;
+      autoFollowRef.current = nearBottom;
+      setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
+      syncActiveJumpMessage(el);
+    });
   };
 
   const handleUploadFiles = async (fileList: FileList | null) => {
@@ -623,10 +705,14 @@ export function App() {
   const handleSend = async () => {
     const text = draft.trim();
     const attached = pendingAttachments[activeChannelId] ?? [];
+    const replyTarget = replyTargets[activeChannelId] ?? null;
     if ((!text && attached.length === 0) || !activeChannelId || activeChannel?.session?.busy) return;
-    const finalContent =
+    const baseContent =
       text ||
       `请查看我上传的 ${attached.length} 个文件：${attached.map((a) => a.name || a.path).join("、")}`;
+    const finalContent = replyTarget
+      ? `> 引用 ${replyTarget.senderName}：${replyTarget.preview}\n\n${baseContent}`
+      : baseContent;
     const sendAttachments: AttachmentRecord[] = attached.map(({ type, path, name, mimeType }) => ({
       type,
       path,
@@ -635,6 +721,9 @@ export function App() {
     }));
     setDraft("");
     setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: [] }));
+    if (replyTarget) {
+      setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
+    }
     setShowMentionMenu(false);
     autoFollowRef.current = true;
     setShowScrollBottom(false);
@@ -646,8 +735,89 @@ export function App() {
       if (attached.length > 0) {
         setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: attached }));
       }
+      if (replyTarget) {
+        setReplyTargets((prev) => ({ ...prev, [activeChannelId]: replyTarget }));
+      }
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const handleCopyMessage = async (message: MessageRecord) => {
+    const text = message.content?.trim() || "";
+    if (!text) {
+      showToastMsg("该消息没有可复制的文本内容");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMessageId(message.id);
+      setTimeout(() => {
+        setCopiedMessageId((cur) => (cur === message.id ? null : cur));
+      }, 1800);
+      showToastMsg("已复制消息内容");
+    } catch {
+      showToastMsg("复制失败，请手动选中复制");
+    }
+  };
+
+  const handleQuoteMessage = (message: MessageRecord, senderName: string) => {
+    if (!activeChannelId) return;
+    const normalized = (message.content || "").replace(/\s+/g, " ").trim();
+    const preview = normalized.length > 160 ? `${normalized.slice(0, 160)}…` : normalized || "(附件消息)";
+    setReplyTargets((prev) => ({
+      ...prev,
+      [activeChannelId]: {
+        messageId: message.id,
+        senderName,
+        senderBotId: message.senderBotId,
+        preview,
+      },
+    }));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const handleForkFromMessage = async (message: MessageRecord) => {
+    if (!activeChannel || forkingMessageId) return;
+    setForkingMessageId(message.id);
+    try {
+      const res = await api.forkChannelSession(activeChannel.id, message.id);
+      setChannels((current) => [res.channel, ...current.filter((item) => item.id !== res.channel.id)]);
+      if (res.channel.type === "dm" && res.channel.memberBotIds[0]) {
+        expandBot(res.channel.memberBotIds[0]);
+      }
+      openChannelTab(res.channel.id);
+      showToastMsg(`已从此处分支创建「${res.channel.name}」（保留 ${res.copiedCount} 条上下文）`);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setForkingMessageId(null);
+    }
+  };
+
+  const jumpToMessageById = (targetId: string) => {
+    const container = chatScrollRef.current;
+    if (!container) return;
+    const el = container.querySelector(`[data-msg-id="${targetId}"]`) as HTMLElement | null;
+    if (!el) return;
+    autoFollowRef.current = false;
+    setActiveJumpMsgId(targetId);
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    setHighlightedMessageId(targetId);
+    setTimeout(() => {
+      setHighlightedMessageId((cur) => (cur === targetId ? null : cur));
+    }, 1400);
+  };
+
+  const handleJumpToPrompt = (messageIndex: number, fallbackMessageId: string) => {
+    let targetId = fallbackMessageId;
+    for (let i = messageIndex - 1; i >= 0; i--) {
+      if (messages[i].senderType === "user") {
+        targetId = messages[i].id;
+        break;
+      }
+    }
+    jumpToMessageById(targetId);
   };
 
   const insertMention = (botId: string) => {
@@ -1635,11 +1805,12 @@ export function App() {
             </div>
           ) : (
             <>
-              <div
-                ref={chatScrollRef}
-                className="canvas-scroll"
-                onScroll={handleChatScroll}
-              >
+              <div className="chat-stage">
+                <div
+                  ref={chatScrollRef}
+                  className="canvas-scroll"
+                  onScroll={handleChatScroll}
+                >
                 {messages.length === 0 ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
@@ -1682,10 +1853,14 @@ export function App() {
                   </div>
                 ) : (
                   <div className="chat-stream">
-                    {messages.map((m) => {
+                    {messages.map((m, msgIndex) => {
                       if (m.senderType === "user") {
                         return (
-                          <div key={m.id} className="msg-row user">
+                          <div
+                            key={m.id}
+                            data-msg-id={m.id}
+                            className={`msg-row user ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
+                          >
                             <div className="msg-user-bubble">
                               <div>{renderTextWithMentions(m.content, mentionTokens, "pill")}</div>
                               {m.attachments && m.attachments.length > 0 && (
@@ -1711,13 +1886,46 @@ export function App() {
                                 </div>
                               )}
                             </div>
+                            <div className="msg-actions-bar user-bar">
+                              <span
+                                className="msg-timestamp"
+                                title={m.createdAt ? new Date(m.createdAt).toLocaleString() : ""}
+                              >
+                                {formatMessageTimestamp(m.createdAt)}
+                              </span>
+                              <button
+                                type="button"
+                                className={`msg-action-btn ${copiedMessageId === m.id ? "copied" : ""}`}
+                                title={copiedMessageId === m.id ? "已复制" : "复制"}
+                                aria-label="复制消息"
+                                onClick={() => void handleCopyMessage(m)}
+                              >
+                                {copiedMessageId === m.id ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                              </button>
+                              <button
+                                type="button"
+                                className="msg-action-btn"
+                                title="引用回复"
+                                aria-label="引用回复"
+                                onClick={() => handleQuoteMessage(m, "你")}
+                              >
+                                <IconReply size={13} />
+                              </button>
+                            </div>
                           </div>
                         );
                       }
                       const sender = m.senderBotId ? botMap.get(m.senderBotId) : null;
                       const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
+                      const hasPrevUserMsg = messages
+                        .slice(0, msgIndex)
+                        .some((prev) => prev.senderType === "user");
                       return (
-                        <div key={m.id} className="msg-row bot">
+                        <div
+                          key={m.id}
+                          data-msg-id={m.id}
+                          className={`msg-row bot ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
+                        >
                           <div className="msg-bot-wrap">
                             <BotAvatar value={sender?.avatar} size="sm" />
                             <div className="msg-bot-body">
@@ -1775,6 +1983,63 @@ export function App() {
                                   ))}
                                 </div>
                               )}
+                              {m.status !== "streaming" && (
+                                <div className="msg-actions-bar">
+                                  <button
+                                    type="button"
+                                    className={`msg-action-btn ${copiedMessageId === m.id ? "copied" : ""}`}
+                                    title={copiedMessageId === m.id ? "已复制" : "复制回复"}
+                                    aria-label="复制回复"
+                                    onClick={() => void handleCopyMessage(m)}
+                                  >
+                                    {copiedMessageId === m.id ? (
+                                      <IconCheck size={14} />
+                                    ) : (
+                                      <IconCopy size={14} />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="msg-action-btn"
+                                    title="引用回复"
+                                    aria-label="引用回复"
+                                    onClick={() =>
+                                      handleQuoteMessage(m, sender?.name || m.senderBotId || "助手")
+                                    }
+                                  >
+                                    <IconReply size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="msg-action-btn"
+                                    title="从此处分支新建会话"
+                                    aria-label="从此处分支新建会话"
+                                    disabled={forkingMessageId !== null}
+                                    onClick={() => void handleForkFromMessage(m)}
+                                  >
+                                    <IconGitFork size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="msg-action-btn"
+                                    title={hasPrevUserMsg ? "回到对应提问" : "回到本条顶部"}
+                                    aria-label={hasPrevUserMsg ? "回到对应提问" : "回到本条顶部"}
+                                    onClick={() => handleJumpToPrompt(msgIndex, m.id)}
+                                  >
+                                    <IconArrowUp size={14} />
+                                  </button>
+                                  <span
+                                    className="msg-timestamp"
+                                    title={
+                                      m.updatedAt || m.createdAt
+                                        ? new Date(m.updatedAt || m.createdAt).toLocaleString()
+                                        : ""
+                                    }
+                                  >
+                                    {formatMessageTimestamp(m.updatedAt || m.createdAt)}
+                                  </span>
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1782,6 +2047,14 @@ export function App() {
                     })}
                     <div ref={bottomRef} />
                   </div>
+                )}
+                </div>
+                {userMessages.length > 0 && (
+                  <MessageJumpRail
+                    userMessages={userMessages}
+                    activeMessageId={activeJumpMsgId}
+                    onJump={jumpToMessageById}
+                  />
                 )}
               </div>
 
@@ -1830,6 +2103,28 @@ export function App() {
                       e.target.value = "";
                     }}
                   />
+                  {activeReplyTarget && (
+                    <div className="composer-reply-bar">
+                      <IconReply size={13} className="composer-reply-icon" />
+                      <span className="composer-reply-sender">
+                        引用 {activeReplyTarget.senderName}：
+                      </span>
+                      <span className="composer-reply-preview" title={activeReplyTarget.preview}>
+                        {activeReplyTarget.preview}
+                      </span>
+                      <button
+                        type="button"
+                        className="composer-reply-close"
+                        aria-label="取消引用"
+                        title="取消引用"
+                        onClick={() =>
+                          setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }))
+                        }
+                      >
+                        <IconClose size={12} />
+                      </button>
+                    </div>
+                  )}
                   {channelAttachments.length > 0 && (
                     <div className="composer-attachments">
                       {channelAttachments.map((att, idx) => (
@@ -1890,7 +2185,13 @@ export function App() {
                         }
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Escape") setShowMentionMenu(false);
+                        if (e.key === "Escape") {
+                          if (showMentionMenu) {
+                            setShowMentionMenu(false);
+                          } else if (activeReplyTarget) {
+                            setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
+                          }
+                        }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
                           void handleSend();

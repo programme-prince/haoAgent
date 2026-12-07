@@ -102,7 +102,7 @@ export const HUB_MCP_TOOLS = [
   {
     name: "send_to_bot",
     description:
-      "向另一个 Bot 发送消息或委派任务。耗时任务建议传 wait_reply=false（配合 notify_on_complete=true），立即返回后等待对方完成回调唤醒，并可传 item_id 关联工作项。",
+      "向另一个 Bot 发送消息或委派任务。耗时任务建议传 wait_reply=false（配合 notify_on_complete=true），立即返回后等待对方完成回调唤醒，并可传 item_id 关联工作项。注意：如果你本人是被 send_to_bot 唤醒的被委派方，直接输出回复正文即可自动返回给调用方，切勿再反向调用 send_to_bot 回复调用方。",
     inputSchema: {
       type: "object",
       required: ["target_bot_id", "message"],

@@ -691,7 +691,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 201, { attachments });
       }
 
-      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|cancel|reset-session)$/);
+      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|cancel|reset-session|fork)$/);
       if (chMsgMatch) {
         const channelId = decodeURIComponent(chMsgMatch[1]);
         const action = chMsgMatch[2];
@@ -716,6 +716,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             insertNotice: true,
           });
           return sendJson(res, 200, result);
+        }
+        if (action === "fork" && req.method === "POST") {
+          const body = (await readJsonBody(req)) as { upToMessageId?: string; name?: string };
+          const result = collabEngine.forkChannelSession(channelId, {
+            upToMessageId: body.upToMessageId,
+            name: body.name,
+          });
+          return sendJson(res, 201, result);
         }
       }
 

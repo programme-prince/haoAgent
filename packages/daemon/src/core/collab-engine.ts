@@ -169,6 +169,110 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  forkChannelSession(
+    channelId: string,
+    options?: { upToMessageId?: string; name?: string }
+  ): { channel: ChannelRecord; copiedCount: number } {
+    const source = this.getChannel(channelId);
+    if (!source) throw new Error(`Channel not found: ${channelId}`);
+
+    let sourceRows: MessageRow[];
+    if (options?.upToMessageId) {
+      const targetExists = this.db
+        .prepare("SELECT id FROM messages WHERE channel_id = ? AND id = ?")
+        .get(channelId, options.upToMessageId);
+      if (!targetExists) {
+        throw new Error(`Message not found in channel: ${options.upToMessageId}`);
+      }
+      sourceRows = this.db
+        .prepare("SELECT * FROM messages WHERE channel_id = ? AND id <= ? ORDER BY id ASC")
+        .all(channelId, options.upToMessageId) as unknown as MessageRow[];
+    } else {
+      sourceRows = this.db
+        .prepare("SELECT * FROM messages WHERE channel_id = ? ORDER BY id ASC")
+        .all(channelId) as unknown as MessageRow[];
+    }
+
+    this.db.exec("BEGIN");
+    try {
+      let newChannel: ChannelRecord;
+      if (source.type === "dm") {
+        const botId = source.memberBotIds[0];
+        const bot = botId ? this.botRegistry.getBot(botId) : null;
+        if (!bot?.enabled) throw new Error("Bot 不可用");
+        const runtimeType = source.session?.runtimeType ?? bot.runtimeType;
+        const label =
+          runtimeType === "codex-app"
+            ? "Codex"
+            : runtimeType === "claude-sdk"
+              ? "Claude Code"
+              : bot.name;
+        const existingCount = this.listChannels().filter(
+          (ch) =>
+            ch.type === "dm" &&
+            ch.memberBotIds[0] === botId &&
+            ch.id !== `ch_dm_${botId}`
+        ).length;
+        const branchName = options?.name?.trim() || `${label} 分支 ${existingCount + 1}`;
+        newChannel = this.createChannel({
+          type: "dm",
+          name: branchName,
+          masterBotId: botId,
+          memberBotIds: [botId],
+          workspaceRoot: source.workspaceRoot,
+          maxHops: source.maxHops,
+        });
+        this.db
+          .prepare(
+            "INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy) VALUES (?, ?, ?)"
+          )
+          .run(newChannel.id, runtimeType, source.session?.approvalPolicy ?? null);
+      } else {
+        const branchName = options?.name?.trim() || `${source.name} · 分支`;
+        newChannel = this.createChannel({
+          type: "group",
+          name: branchName,
+          masterBotId: source.masterBotId,
+          memberBotIds: source.memberBotIds,
+          workspaceRoot: source.workspaceRoot,
+          maxHops: source.maxHops,
+        });
+      }
+
+      const insertStmt = this.db.prepare(
+        `INSERT INTO messages
+         (id, channel_id, trace_id, parent_message_id, sender_type, sender_bot_id, target_bot_id, hop_depth, content, thought, tool_calls_json, attachments_json, status, source_gateway, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const row of sourceRows) {
+        insertStmt.run(
+          makeSortableId("msg"),
+          newChannel.id,
+          row.trace_id,
+          null,
+          row.sender_type,
+          row.sender_bot_id,
+          row.target_bot_id,
+          row.hop_depth,
+          row.content,
+          row.thought,
+          row.tool_calls_json,
+          row.attachments_json,
+          row.status === "streaming" ? "done" : row.status,
+          row.source_gateway,
+          row.created_at,
+          row.updated_at
+        );
+      }
+
+      this.db.exec("COMMIT");
+      return { channel: this.getChannel(newChannel.id)!, copiedCount: sourceRows.length };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   async updateSessionPermissions(channelId: string, policy: ApprovalPolicy): Promise<ChannelRecord> {
     const channel = this.getChannel(channelId);
     if (!channel?.session) throw new Error("只能为 Bot 私聊设置会话权限");
@@ -735,7 +839,7 @@ export class CollabEngine implements HubBackendBridge {
     }
     this.traceTurnCounts.set(params.traceId, usedTurns + 1);
 
-    const botMessage = this.insertMessage({
+    let botMessage = this.insertMessage({
       channelId: params.channel.id,
       traceId: params.traceId,
       parentMessageId: params.parentMessageId,
@@ -750,6 +854,41 @@ export class CollabEngine implements HubBackendBridge {
       status: "streaming",
       sourceGateway: params.sourceGateway ?? "desktop",
     });
+
+    const hasNewerChannelMessage = (messageId: string): boolean => {
+      const row = this.db
+        .prepare("SELECT 1 FROM messages WHERE channel_id = ? AND id > ? LIMIT 1")
+        .get(params.channel.id, messageId);
+      return Boolean(row);
+    };
+
+    const repositionBotMessageToTail = (status: MessageRecord["status"]): MessageRecord => {
+      const oldId = botMessage.id;
+      const fresh = this.insertMessage({
+        channelId: botMessage.channelId,
+        traceId: botMessage.traceId,
+        parentMessageId: botMessage.parentMessageId,
+        senderType: botMessage.senderType,
+        senderBotId: botMessage.senderBotId,
+        targetBotId: botMessage.targetBotId,
+        hopDepth: botMessage.hopDepth,
+        content,
+        thought,
+        toolCalls: Array.from(toolCallsMap.values()),
+        attachments: botMessage.attachments,
+        status,
+        sourceGateway: botMessage.sourceGateway,
+      });
+      this.db.prepare("DELETE FROM messages WHERE id = ?").run(oldId);
+      this.eventBus.emit(params.channel.id, params.traceId, {
+        type: "message.suppressed",
+        messageId: oldId,
+        botId: bot.id,
+        reason: "repositioned",
+      });
+      botMessage = fresh;
+      return fresh;
+    };
 
     const systemPrompt = await this.assembleSystemPrompt(bot, params.channel, params.prompt, params.hopDepth);
     if (this.dataDir) {
@@ -844,6 +983,96 @@ export class CollabEngine implements HubBackendBridge {
       this.trackSession(params.channel.id, session);
 
       let turnPrompt = params.prompt;
+      const cutoffId = params.parentMessageId ?? botMessage.id;
+      const formatContextRows = (
+        rows: Array<{ sender_type: string; sender_bot_id: string | null; content: string }>,
+        maxBudget: number,
+        maxPerMsg: number
+      ): string[] => {
+        let budget = maxBudget;
+        const lines: string[] = [];
+        for (const row of rows) {
+          const senderBot = row.sender_bot_id ? this.botRegistry.getBot(row.sender_bot_id) : null;
+          const who =
+            row.sender_type === "user"
+              ? "用户"
+              : senderBot?.name || row.sender_bot_id || "助手";
+          const snippet =
+            row.content.length > maxPerMsg ? `${row.content.slice(0, maxPerMsg)}…` : row.content;
+          const entry = `[${who}]: ${snippet}`;
+          if (budget - entry.length < 0 && lines.length > 0) break;
+          budget -= entry.length;
+          lines.push(entry);
+        }
+        return lines;
+      };
+
+      if (!existingSession) {
+        const priorRows = this.db
+          .prepare(
+            `SELECT sender_type, sender_bot_id, content FROM (
+               SELECT id, sender_type, sender_bot_id, content
+               FROM messages
+               WHERE channel_id = ? AND id < ? AND status = 'done' AND content != ''
+               ORDER BY id DESC LIMIT 20
+             ) ORDER BY id ASC`
+          )
+          .all(params.channel.id, cutoffId) as Array<{
+          sender_type: string;
+          sender_bot_id: string | null;
+          content: string;
+        }>;
+        const lines = formatContextRows(priorRows, 10000, 1200);
+        if (lines.length > 0) {
+          const header =
+            params.channel.type === "group"
+              ? "[以下为当前群聊最近的对话上下文，请在此基础上继续响应最新消息]"
+              : "[以下为本会话继承的历史对话上下文，请在此基础上继续响应用户最新消息]";
+          turnPrompt = `${header}\n<<<\n${lines.join("\n\n")}\n>>>\n\n${turnPrompt}`;
+        }
+      } else if (params.channel.type === "group") {
+        // 群聊增量上下文补齐：注入自该 Bot 上次发言以来群内新增的对话，避免遗漏中间讨论
+        const lastOwn = this.db
+          .prepare(
+            `SELECT id FROM messages
+             WHERE channel_id = ? AND sender_bot_id = ? AND id < ? AND status = 'done'
+             ORDER BY id DESC LIMIT 1`
+          )
+          .get(params.channel.id, bot.id, cutoffId) as { id: string } | undefined;
+        const missedRows = lastOwn
+          ? (this.db
+              .prepare(
+                `SELECT sender_type, sender_bot_id, content FROM (
+                   SELECT id, sender_type, sender_bot_id, content
+                   FROM messages
+                   WHERE channel_id = ? AND id > ? AND id < ? AND status = 'done' AND content != ''
+                   ORDER BY id DESC LIMIT 20
+                 ) ORDER BY id ASC`
+              )
+              .all(params.channel.id, lastOwn.id, cutoffId) as Array<{
+              sender_type: string;
+              sender_bot_id: string | null;
+              content: string;
+            }>)
+          : (this.db
+              .prepare(
+                `SELECT sender_type, sender_bot_id, content FROM (
+                   SELECT id, sender_type, sender_bot_id, content
+                   FROM messages
+                   WHERE channel_id = ? AND id < ? AND status = 'done' AND content != ''
+                   ORDER BY id DESC LIMIT 20
+                 ) ORDER BY id ASC`
+              )
+              .all(params.channel.id, cutoffId) as Array<{
+              sender_type: string;
+              sender_bot_id: string | null;
+              content: string;
+            }>);
+        const lines = formatContextRows(missedRows, 8000, 1000);
+        if (lines.length > 0) {
+          turnPrompt = `[自你上次发言以来，群内新增的对话记录（供同步上下文，并非重复指令）]\n<<<\n${lines.join("\n\n")}\n>>>\n\n${turnPrompt}`;
+        }
+      }
       if (params.attachments && params.attachments.length > 0) {
         const attachmentLines = params.attachments.map((att) => {
           let resolvedAbs = att.path;
@@ -870,6 +1099,9 @@ export class CollabEngine implements HubBackendBridge {
         if (ev.type === "session_ready" && ev.externalSessionId) {
           this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
         } else if (ev.type === "text_delta") {
+          if (!content && ev.text.trim() && hasNewerChannelMessage(botMessage.id)) {
+            repositionBotMessageToTail("streaming");
+          }
           content += ev.text;
           this.eventBus.emit(params.channel.id, params.traceId, {
             type: "message.delta",
@@ -977,16 +1209,18 @@ export class CollabEngine implements HubBackendBridge {
       };
     }
 
-    const updated = this.updateMessage(botMessage.id, {
-      content,
-      thought,
-      toolCalls: Array.from(toolCallsMap.values()),
-      status: finalStatus,
-    });
+    const updated = hasNewerChannelMessage(botMessage.id)
+      ? repositionBotMessageToTail(finalStatus)
+      : this.updateMessage(botMessage.id, {
+          content,
+          thought,
+          toolCalls: Array.from(toolCallsMap.values()),
+          status: finalStatus,
+        });
 
     this.eventBus.emit(params.channel.id, params.traceId, {
       type: "message.done",
-      messageId: botMessage.id,
+      messageId: updated.id,
       status: finalStatus,
       finalContent: content,
     });
@@ -1086,6 +1320,13 @@ export class CollabEngine implements HubBackendBridge {
       throw new Error(`目标 Bot 不存在或未启用: ${params.targetBotId}`);
     }
 
+    const targetTurnKey = JSON.stringify([channel.id, target.id]);
+    if (this.activeTurns.has(targetTurnKey)) {
+      throw new Error(
+        `目标 Bot「${target.name}」在当前会话已有活动轮次（若对方正在等待你的回复，直接输出回复正文即可，无需再调用 send_to_bot 回发）`
+      );
+    }
+
     const dispatchId = makeSortableId("dsp");
     if (params.itemId && this.workItemStore) {
       this.workItemStore.linkDispatch(params.itemId, dispatchId);
@@ -1112,7 +1353,10 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const itemHint = params.itemId ? `\n（关联工作项 ID: ${params.itemId}）` : "";
-    const promptForTarget = `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}：\n\n${params.message}`;
+    const replyInstruction = params.waitReply
+      ? "\n\n（重要：对方正在同步等待你的回复，你的最终输出正文会自动作为 reply_text 返回给对方。请直接回答对方的问题本身，不要再调用 send_to_bot 反向发消息给调用方。）"
+      : "\n\n（说明：这是一条异步协作消息，完成后系统会自动将你的最终输出回报给调用方。请直接输出回复正文即可，不要再调用 send_to_bot 反向发消息给调用方。）";
+    const promptForTarget = `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}：\n\n${params.message}${replyInstruction}`;
 
     const startTime = Date.now();
     const runPromise = this.runBotTurn({

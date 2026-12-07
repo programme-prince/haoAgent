@@ -257,6 +257,11 @@ export const api = {
       `/api/v1/channels/${encodeURIComponent(channelId)}/reset-session`,
       { method: "POST", body: JSON.stringify({ reason }) }
     ),
+  forkChannelSession: (channelId: string, upToMessageId?: string, name?: string) =>
+    request<{ channel: ChannelRecord; copiedCount: number }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/fork`,
+      { method: "POST", body: JSON.stringify({ upToMessageId, name }) }
+    ),
 
   listPendingApprovals: () => request<{ approvals: ApprovalRecord[] }>("/api/v1/approvals/pending"),
   decideApproval: (approvalId: string, decision: "allow" | "deny", note = "") =>

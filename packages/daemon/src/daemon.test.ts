@@ -394,4 +394,229 @@ describe("haoAgent Daemon end-to-end", () => {
       .map((line) => JSON.parse(line) as { content: string });
     expect(records.some((r) => r.content.includes("大家好，今天一起整理文档"))).toBe(true);
   });
+
+  it("forks a DM session up to a specific message without mutating original history", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "bot_fork_test",
+      name: "分支测试助手",
+      avatar: "",
+      role: "测试",
+      persona: "你是测试助手",
+      isMaster: false,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+
+    const dmId = `ch_dm_${bot.id}`;
+    const waitIdle = async () => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const ch = daemon.collabEngine.getChannel(dmId);
+        const msgs = daemon.collabEngine.listMessages(dmId);
+        if (!ch?.session?.busy && msgs.every((m) => m.status !== "streaming")) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error("Timed out waiting for DM session to become idle");
+    };
+
+    await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "第一轮提问",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    await waitIdle();
+    const afterFirst = daemon.collabEngine.listMessages(dmId);
+    expect(afterFirst.length).toBeGreaterThanOrEqual(2);
+    const forkPointId = afterFirst[afterFirst.length - 1].id;
+
+    await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "第二轮提问",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    await waitIdle();
+    const afterSecond = daemon.collabEngine.listMessages(dmId);
+    expect(afterSecond.length).toBeGreaterThan(afterFirst.length);
+
+    const forkRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${dmId}/fork`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ upToMessageId: forkPointId }),
+    });
+    expect(forkRes.status).toBe(201);
+    const forkBody = (await forkRes.json()) as {
+      channel: { id: string; type: string; memberBotIds: string[] };
+      copiedCount: number;
+    };
+    expect(forkBody.channel.id).not.toBe(dmId);
+    expect(forkBody.channel.type).toBe("dm");
+    expect(forkBody.channel.memberBotIds).toEqual([bot.id]);
+    expect(forkBody.copiedCount).toBe(afterFirst.length);
+
+    const forkedMessages = daemon.collabEngine.listMessages(forkBody.channel.id);
+    expect(forkedMessages).toHaveLength(afterFirst.length);
+    expect(forkedMessages.some((m) => m.content.includes("第一轮提问"))).toBe(true);
+    expect(forkedMessages.some((m) => m.content.includes("第二轮提问"))).toBe(false);
+    // Original channel stays intact
+    expect(daemon.collabEngine.listMessages(dmId)).toHaveLength(afterSecond.length);
+  });
+
+  it("rejects sendToBot to a busy bot without inserting orphan mirrored messages", async () => {
+    const botA = daemon.botRegistry.createBot({
+      id: "bot_busy_a",
+      name: "忙测A",
+      avatar: "",
+      role: "测试",
+      persona: "你是测试助手A",
+      isMaster: false,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const botB = daemon.botRegistry.createBot({
+      id: "bot_busy_b",
+      name: "忙测B",
+      avatar: "",
+      role: "测试",
+      persona: "你是测试助手B",
+      isMaster: false,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const dmA = `ch_dm_${botA.id}`;
+
+    // Start a real turn on botA so botA is actively busy in dmA
+    await daemon.collabEngine.handleUserMessage(dmA, {
+      content: "测试并发防护",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+
+    const beforeCount = daemon.collabEngine.listMessages(dmA).length;
+    await expect(
+      daemon.collabEngine.sendToBot(
+        {
+          botId: botB.id,
+          channelId: dmA,
+          traceId: "trc_busy_guard",
+          hopDepth: 1,
+        },
+        {
+          targetBotId: botA.id,
+          message: "不应产生孤儿镜像消息",
+          waitReply: true,
+          notifyOnComplete: true,
+          timeoutSec: 30,
+          mirrorToChannel: true,
+        }
+      )
+    ).rejects.toThrow("已有活动轮次");
+
+    // Verify no orphan dispatch message was inserted into dmA
+    const afterMessages = daemon.collabEngine.listMessages(dmA);
+    expect(afterMessages.length).toBe(beforeCount);
+    expect(afterMessages.some((m) => m.content.includes("不应产生孤儿镜像消息"))).toBe(false);
+
+    // Wait for botA's turn to settle cleanly before teardown
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const ch = daemon.collabEngine.getChannel(dmA);
+      if (!ch?.session?.busy) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  });
+
+  it("injects incremental missed group messages when an existing bot is mentioned again", async () => {
+    const botA = daemon.botRegistry.createBot({
+      id: "bot_grp_a",
+      name: "群成员A",
+      avatar: "",
+      role: "架构",
+      persona: "你是A",
+      isMaster: true,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const botB = daemon.botRegistry.createBot({
+      id: "bot_grp_b",
+      name: "群成员B",
+      avatar: "",
+      role: "前端",
+      persona: "你是B",
+      isMaster: false,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const group = daemon.collabEngine.createChannel({
+      type: "group",
+      name: "增量上下文测试群",
+      masterBotId: botA.id,
+      memberBotIds: [botA.id, botB.id],
+      workspaceRoot: "",
+      maxHops: 4,
+    });
+
+    const waitGroupIdle = async (expectedMinMessages: number) => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const msgs = daemon.collabEngine.listMessages(group.id);
+        if (msgs.length >= expectedMinMessages && msgs.every((m) => m.status !== "streaming")) {
+          return msgs;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error("Timed out waiting for group messages");
+    };
+
+    // 1. First turn: mention botA (creates runtime_sessions entry for botA)
+    await daemon.collabEngine.handleUserMessage(group.id, {
+      content: "@bot_grp_a 先打个招呼",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    const after1 = await waitGroupIdle(2);
+
+    // 2. Second turn: talk to botB while botA is silent
+    await daemon.collabEngine.handleUserMessage(group.id, {
+      content: "@bot_grp_b 决定改用深蓝色主题",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    const after2 = await waitGroupIdle(after1.length + 2);
+
+    // 3. Third turn: mention botA again -> should receive missed messages since its last reply
+    await daemon.collabEngine.handleUserMessage(group.id, {
+      content: "@bot_grp_a 你觉得怎么样",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    const after3 = await waitGroupIdle(after2.length + 2);
+    const botAThirdReply = [...after3].reverse().find((m) => m.senderBotId === botA.id);
+    expect(botAThirdReply?.content).toContain("自你上次发言以来，群内新增的对话记录");
+    expect(botAThirdReply?.content).toContain("决定改用深蓝色主题");
+
+    // 4. Fourth turn: immediately mention botA again with zero missed messages -> no catch-up header
+    await daemon.collabEngine.handleUserMessage(group.id, {
+      content: "@bot_grp_a 好的谢谢",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    const after4 = await waitGroupIdle(after3.length + 2);
+    const botAFourthReply = [...after4].reverse().find((m) => m.senderBotId === botA.id);
+    expect(botAFourthReply?.content).not.toContain("自你上次发言以来，群内新增的对话记录");
+  });
 });
