@@ -4034,6 +4034,16 @@ body,
   font-weight: 500;
 }
 
+.cli-latest-badge {
+  font-size: 11px;
+  color: #15803d;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-weight: 500;
+}
+
 .cli-row-sub {
   margin-top: 3px;
   font-size: 12px;
@@ -4657,15 +4667,331 @@ body,
   }
 }
 
-/* Direct session navigation and SVG avatar choices */
-.bot-section-heading { display: flex; align-items: center; gap: 2px; }
-.bot-section-heading .bot-row { flex: 1; min-width: 0; }
-.session-add { flex-shrink: 0; margin-right: 3px; }
-.bot-session-row { width: calc(100% - 38px); margin-left: 34px; min-height: 28px; padding: 3px 8px; display: flex; align-items: center; gap: 7px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); text-align: left; cursor: pointer; }
-.bot-session-row > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-session-row:hover, .bot-session-row.active { color: var(--text); background: var(--hover, #e9eaee); }
-.session-create-actions { display: flex; gap: 4px; margin: 4px 4px 4px 34px; }
-.session-busy-dot { width: 6px; height: 6px; margin-left: auto; flex: 0 0 6px; background: #436eda; border-radius: 50%; }
+/* Direct session navigation, collapsible bot sessions, and right-click context menu */
+.bot-session-list {
+  margin-bottom: 3px;
+}
+
+.bot-session-list.paused .bot-card {
+  opacity: 0.68;
+}
+
+.bot-card {
+  position: relative;
+  border-radius: 9px;
+  padding: 7px 8px;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
+  user-select: none;
+}
+
+.bot-card:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.bot-row.context-open,
+.bot-session-row.context-open {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+.bot-card.has-active-child:not(.active) {
+  background: rgba(230, 232, 237, 0.58);
+}
+
+.bot-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+}
+
+.bot-avatar-status.busy {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--blue);
+  border: 1.5px solid var(--bg-workspace-chrome);
+}
+
+.bot-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+  min-height: 18px;
+}
+
+.bot-row-bottom .bot-row-sub {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+}
+
+.bot-state-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.bot-state-pill.busy {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.bot-state-pill.paused {
+  background: #f1f5f9;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
+}
+
+.bot-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.bot-ctrl-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  height: 20px;
+  min-width: 20px;
+  padding: 0 3px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.bot-ctrl-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text);
+}
+
+.bot-add-session-btn {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bot-card:hover .bot-add-session-btn,
+.bot-card:focus-within .bot-add-session-btn,
+.bot-card.active .bot-add-session-btn,
+.bot-add-session-btn.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.bot-add-session-btn.open {
+  background: rgba(15, 23, 42, 0.09);
+  color: var(--text);
+}
+
+.bot-collapse-btn.is-collapsed {
+  padding: 0 5px;
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--text-2);
+}
+
+.bot-collapse-btn.is-collapsed:hover {
+  background: rgba(15, 23, 42, 0.1);
+}
+
+.bot-session-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.session-create-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 4px 6px 20px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--border);
+}
+
+.session-create-label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.bot-sessions-tree {
+  margin: 2px 2px 4px 20px;
+  padding-left: 10px;
+  border-left: 1.5px solid #e1e4eb;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bot-session-row {
+  width: 100%;
+  min-height: 29px;
+  padding: 4px 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.bot-session-icon {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.bot-session-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-session-rt {
+  font-size: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.bot-session-row:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.bot-session-row.active {
+  color: var(--text);
+  font-weight: 500;
+  background: var(--bg-active);
+}
+
+.bot-session-row.active .bot-session-icon {
+  color: var(--text);
+}
+
+.session-busy-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  flex: 0 0 6px;
+  background: #436eda;
+  border-radius: 50%;
+}
+
+/* ── Sidebar Right-Click Context Menu ── */
+@keyframes ctxMenuIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.sidebar-context-menu {
+  position: fixed;
+  z-index: 220;
+  min-width: 188px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: ctxMenuIn 0.1s ease-out;
+}
+
+.sidebar-context-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 450;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.sidebar-context-item:hover {
+  background: #f3f4f6;
+}
+
+.sidebar-context-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.sidebar-context-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-context-item.danger {
+  color: var(--red);
+}
+
+.sidebar-context-item.danger .sidebar-context-icon {
+  color: var(--red);
+}
+
+.sidebar-context-item.danger:hover {
+  background: #fef2f2;
+}
+
+.sidebar-context-divider {
+  height: 1px;
+  background: #eef0f4;
+  margin: 4px 6px;
+}
+
+.compact-modal {
+  max-width: 400px;
+}
+
+.compact-modal-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
 .avatar.bot-avatar {
   overflow: hidden;
 }

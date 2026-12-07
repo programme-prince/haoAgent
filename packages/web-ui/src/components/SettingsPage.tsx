@@ -122,6 +122,12 @@ export function SettingsPage(props: {
   }, [props.systemInfo]);
 
   useEffect(() => {
+    if (props.initialBotId) {
+      setSelectedBotId(props.initialBotId);
+    }
+  }, [props.initialBotId]);
+
+  useEffect(() => {
     if (!selectedBotId && props.bots.length > 0) {
       setSelectedBotId(props.bots[0].id);
     } else if (selectedBotId && !props.bots.some((b) => b.id === selectedBotId)) {
@@ -390,6 +396,9 @@ export function SettingsPage(props: {
               {installed && rt.hasUpdate && rt.latestVersion && (
                 <span className="cli-update-badge">有新版本 v{rt.latestVersion}</span>
               )}
+              {installed && !rt.hasUpdate && rt.latestVersion && (
+                <span className="cli-latest-badge">已是最新</span>
+              )}
             </div>
             <div className="cli-row-sub mono" title={installed ? rt.binaryPath : rt.description}>
               {installed
@@ -401,10 +410,10 @@ export function SettingsPage(props: {
           <div className="cli-row-actions">
             {installed ? (
               <>
-                {rt.canUpdate !== false && rt.installCommand && (
+                {rt.canUpdate !== false && rt.installCommand && (rt.hasUpdate || isUpdating) && (
                   <button
                     type="button"
-                    className={`btn sm ${rt.hasUpdate ? "primary" : ""}`}
+                    className="btn sm primary"
                     disabled={busyRuntime !== null}
                     onClick={() => void handleRuntimeInstallOrUpdate(rt, "update")}
                   >
@@ -487,6 +496,16 @@ export function SettingsPage(props: {
                   >
                     重新检测
                   </button>
+                  {installed && rt.canUpdate !== false && rt.installCommand && !rt.hasUpdate && (
+                    <button
+                      type="button"
+                      className="row-dropdown-item"
+                      disabled={busyRuntime !== null}
+                      onClick={() => void handleRuntimeInstallOrUpdate(rt, "update")}
+                    >
+                      重新安装最新版
+                    </button>
+                  )}
                 </div>
               )}
             </div>

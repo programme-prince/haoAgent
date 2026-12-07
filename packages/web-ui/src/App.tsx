@@ -28,6 +28,11 @@ import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { ModelPicker } from "./components/ModelPicker.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
+import {
+  SidebarContextMenu,
+  type SidebarContextMenuState,
+  type SidebarContextTarget,
+} from "./components/SidebarContextMenu.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
 import {
@@ -36,6 +41,7 @@ import {
   IconAt,
   IconBell,
   IconBot,
+  IconChat,
   IconCheck,
   IconCheckSquare,
   IconChevronDown,
@@ -118,6 +124,30 @@ export function App() {
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
+  const [collapsedBotIds, setCollapsedBotIds] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("haoagent:collapsedBots");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [sidebarContextMenu, setSidebarContextMenu] = useState<SidebarContextMenuState | null>(null);
+  const [renameDialog, setRenameDialog] = useState<{
+    kind: "bot" | "channel";
+    id: string;
+    title: string;
+    value: string;
+  } | null>(null);
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState<{
+    kind: "bot" | "channel";
+    id: string;
+    title: string;
+    description: string;
+    name: string;
+  } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [showCreateBot, setShowCreateBot] = useState(false);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
@@ -131,6 +161,11 @@ export function App() {
   const channelAttachments = pendingAttachments[activeChannelId] ?? [];
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
+  const showSidebarRef = useRef(showSidebar);
+  showSidebarRef.current = showSidebar;
+  const showSettingsRef = useRef(showSettings);
+  showSettingsRef.current = showSettings;
+  const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const autoFollowRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -139,6 +174,47 @@ export function App() {
   const tabsRef = useRef<HTMLDivElement>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+
+  const openSettings = (tab?: SettingsTab, botId?: string) => {
+    if (tab) setSettingsTab(tab);
+    if (botId !== undefined) setSettingsBotId(botId);
+    if (!showSettingsRef.current) {
+      sidebarBeforeSettingsRef.current = showSidebarRef.current;
+      setShowSidebar(false);
+      setShowSettings(true);
+    }
+  };
+
+  const closeSettings = () => {
+    if (!showSettingsRef.current) return;
+    setShowSettings(false);
+    const shouldRestore = sidebarBeforeSettingsRef.current ?? true;
+    sidebarBeforeSettingsRef.current = null;
+    if (shouldRestore) {
+      setShowSidebar(true);
+    }
+  };
+
+  const toggleSettings = () => {
+    if (showSettingsRef.current) closeSettings();
+    else openSettings();
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("haoagent:collapsedBots", JSON.stringify(collapsedBotIds));
+    } catch {
+      // ignore storage errors
+    }
+  }, [collapsedBotIds]);
+
+  const toggleBotCollapsed = (botId: string) => {
+    setCollapsedBotIds((prev) => ({ ...prev, [botId]: !prev[botId] }));
+  };
+
+  const expandBot = (botId: string) => {
+    setCollapsedBotIds((prev) => (prev[botId] ? { ...prev, [botId]: false } : prev));
+  };
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -156,7 +232,7 @@ export function App() {
         setShowSidebar((v) => !v);
       } else if (key === "," && !e.shiftKey) {
         e.preventDefault();
-        setShowSettings((v) => !v);
+        toggleSettings();
       } else if (!isEditing && key === "n" && e.shiftKey) {
         e.preventDefault();
         setShowCreateGroup(true);
@@ -165,7 +241,7 @@ export function App() {
         setShowCreateBot(true);
       } else if (!isEditing && key === "k" && !e.shiftKey) {
         e.preventDefault();
-        setShowSettings(false);
+        closeSettings();
         setWorkspaceView((v) => (v === "skills" ? "chat" : "skills"));
       }
     };
@@ -212,7 +288,7 @@ export function App() {
   };
 
   const openChannelTab = (channelId: string) => {
-    setShowSettings(false);
+    closeSettings();
     setWorkspaceView("chat");
     setActiveFileTabId("");
     setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
@@ -224,7 +300,7 @@ export function App() {
   const openFileInCenter = (bot: BotConfig, relPath: string, pin = false) => {
     const tabId = `file:${bot.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
-    setShowSettings(false);
+    closeSettings();
     setWorkspaceView("chat");
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
@@ -260,7 +336,7 @@ export function App() {
   const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false) => {
     const tabId = `chfile:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
-    setShowSettings(false);
+    closeSettings();
     setWorkspaceView("chat");
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
@@ -585,9 +661,16 @@ export function App() {
 
   const q = searchQuery.trim().toLowerCase();
   const dmChannels = channels.filter((c) => c.type === "dm");
-  const filteredBots = bots.filter(
-    (b) => !q || b.name.toLowerCase().includes(q) || b.role.toLowerCase().includes(q)
-  );
+  const filteredBots = bots.filter((b) => {
+    if (!q) return true;
+    if (b.name.toLowerCase().includes(q) || b.role.toLowerCase().includes(q)) return true;
+    return dmChannels.some(
+      (ch) =>
+        ch.id !== `ch_dm_${b.id}` &&
+        ch.memberBotIds[0] === b.id &&
+        ch.name.toLowerCase().includes(q)
+    );
+  });
   const filteredGroups = channels.filter(
     (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
   );
@@ -603,11 +686,126 @@ export function App() {
       const { channel } = await api.createBotSession(botId, { runtimeType });
       setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
       setSessionCreator(null);
+      expandBot(botId);
       openChannelTab(channel.id);
     } catch (error) {
       showToastMsg(error instanceof Error ? error.message : String(error));
     } finally {
       setCreatingSession(false);
+    }
+  };
+
+  const cleanupDeletedBotTabs = (botId: string) => {
+    const botChannelIds = new Set([
+      `ch_dm_${botId}`,
+      ...channels
+        .filter((c) => c.type === "dm" && c.memberBotIds[0] === botId)
+        .map((c) => c.id),
+    ]);
+    setOpenTabIds((prev) => prev.filter((x) => !botChannelIds.has(x)));
+    setOpenFileTabs((prev) => prev.filter((t) => t.botId !== botId));
+    if (botChannelIds.has(activeChannelId)) setActiveChannelId("");
+    if (activeFileTab?.botId === botId) setActiveFileTabId("");
+  };
+
+  const cleanupDeletedChannelTabs = (channelId: string) => {
+    setOpenTabIds((prev) => prev.filter((x) => x !== channelId));
+    setOpenFileTabs((prev) => prev.filter((t) => t.channelId !== channelId));
+    if (activeChannelId === channelId) setActiveChannelId("");
+    if (activeFileTab?.channelId === channelId) setActiveFileTabId("");
+  };
+
+  const copyPathToClipboard = async (pathText: string) => {
+    if (!pathText) {
+      showToastMsg("当前暂无可复制的工作区路径");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(pathText);
+      showToastMsg("已复制路径到剪贴板");
+    } catch {
+      showToastMsg("复制失败，请手动复制");
+    }
+  };
+
+  const resolveBotWorkspacePath = (bot: BotConfig) =>
+    bot.workspaceRoot ||
+    systemInfo?.settings.defaultWorkspaceRoot ||
+    (systemInfo?.botsDir ? `${systemInfo.botsDir}\\${bot.id}\\workspace` : "");
+
+  const resolveChannelWorkspacePath = (channel: ChannelRecord) =>
+    channel.workspaceRoot ||
+    (systemInfo?.groupsDir ? `${systemInfo.groupsDir}\\${channel.id}\\workspace` : "");
+
+  const openSidebarContextMenu = (e: React.MouseEvent, target: SidebarContextTarget) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSidebarContextMenu({ x: e.clientX, y: e.clientY, target });
+  };
+
+  const handleToggleBotEnabled = async (bot: BotConfig) => {
+    try {
+      await api.updateBot(bot.id, { enabled: !bot.enabled });
+      await refreshCore();
+      showToastMsg(bot.enabled ? `已暂停 Bot「${bot.name}」` : `已恢复 Bot「${bot.name}」`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleResetChannelContext = async (channelId: string, label: string) => {
+    try {
+      await api.resetChannelSession(channelId, "user_context_menu");
+      showToastMsg(`已重置「${label}」的上下文会话`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSubmitRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameDialog) return;
+    const trimmed = renameDialog.value.trim();
+    if (!trimmed) {
+      showToastMsg("名称不能为空");
+      return;
+    }
+    setRenameSaving(true);
+    try {
+      if (renameDialog.kind === "bot") {
+        await api.updateBot(renameDialog.id, { name: trimmed });
+      } else {
+        await api.updateChannel(renameDialog.id, { name: trimmed });
+      }
+      await refreshCore();
+      setRenameDialog(null);
+      showToastMsg(`已重命名为「${trimmed}」`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRenameSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteDialog) return;
+    setDeleteBusy(true);
+    try {
+      if (deleteDialog.kind === "bot") {
+        await api.deleteBot(deleteDialog.id);
+        cleanupDeletedBotTabs(deleteDialog.id);
+        showToastMsg(`已删除 Bot「${deleteDialog.name}」`);
+      } else {
+        await api.deleteChannel(deleteDialog.id);
+        cleanupDeletedChannelTabs(deleteDialog.id);
+        showToastMsg(`已删除「${deleteDialog.name}」`);
+      }
+      await refreshCore();
+      setDeleteDialog(null);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleteBusy(false);
     }
   };
   const activeGroupBots =
@@ -671,7 +869,7 @@ export function App() {
                   aria-pressed={active}
                   title={`${ft.botId}/${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}`}
                   onClick={() => {
-                    setShowSettings(false);
+                    closeSettings();
                     setWorkspaceView("chat");
                     setActiveFileTabId(ft.tabId);
                   }}
@@ -714,7 +912,7 @@ export function App() {
               className={`rail-btn ${!showSettings && workspaceView === "chat" ? "active" : ""}`}
               title="对话工作台"
               onClick={() => {
-                setShowSettings(false);
+                closeSettings();
                 setWorkspaceView("chat");
                 setShowSidebar(true);
               }}
@@ -725,7 +923,7 @@ export function App() {
               className={`rail-btn ${!showSettings && workspaceView === "items" ? "active" : ""}`}
               title="工作事项看板"
               onClick={() => {
-                setShowSettings(false);
+                closeSettings();
                 setWorkspaceView((v) => (v === "items" ? "chat" : "items"));
               }}
             >
@@ -735,7 +933,7 @@ export function App() {
               className={`rail-btn ${!showSettings && workspaceView === "automations" ? "active" : ""}`}
               title="自动化与定时巡检"
               onClick={() => {
-                setShowSettings(false);
+                closeSettings();
                 setWorkspaceView((v) => (v === "automations" ? "chat" : "automations"));
               }}
             >
@@ -745,7 +943,7 @@ export function App() {
               className={`rail-btn ${!showSettings && workspaceView === "skills" ? "active" : ""}`}
               title="本机技能库（Skills）"
               onClick={() => {
-                setShowSettings(false);
+                closeSettings();
                 setWorkspaceView((v) => (v === "skills" ? "chat" : "skills"));
               }}
             >
@@ -791,7 +989,7 @@ export function App() {
                     className="user-menu-item"
                     onClick={() => {
                       setShowUserMenu(false);
-                      setShowSettings(true);
+                      openSettings();
                     }}
                   >
                     <IconSettings size={15} />
@@ -858,7 +1056,12 @@ export function App() {
               </div>
             </div>
 
-            <div className="sidebar-scroll">
+            <div
+              className="sidebar-scroll"
+              onScroll={() => {
+                if (sidebarContextMenu) setSidebarContextMenu(null);
+              }}
+            >
               {/* Bots Section */}
               <div className="sec-header">
                 <button className="sec-toggle" onClick={() => setBotsOpen((v) => !v)}>
@@ -893,42 +1096,184 @@ export function App() {
                   ) : (
                     filteredBots.map((bot) => {
                       const dmId = `ch_dm_${bot.id}`;
-                      const sessions = dmChannels.filter((channel) => channel.id !== dmId && channel.memberBotIds[0] === bot.id);
+                      const sessions = dmChannels.filter(
+                        (channel) => channel.id !== dmId && channel.memberBotIds[0] === bot.id
+                      );
+                      const botDirectMatch =
+                        !q ||
+                        bot.name.toLowerCase().includes(q) ||
+                        bot.role.toLowerCase().includes(q);
+                      const visibleSessions =
+                        q && !botDirectMatch
+                          ? sessions.filter((s) => s.name.toLowerCase().includes(q))
+                          : sessions;
                       const isActive = activeChannelId === dmId;
+                      const isCollapsed = Boolean(collapsedBotIds[bot.id]) && !q;
+                      const hasActiveSubSession = sessions.some((s) => s.id === activeChannelId);
+                      const hasBusySubSession = sessions.some((s) => s.session?.busy);
+                      const isContextOpen =
+                        sidebarContextMenu?.target.kind === "bot" &&
+                        sidebarContextMenu.target.bot.id === bot.id;
+
                       return (
-                        <div key={bot.id} className="bot-session-list">
-                        <div className="bot-section-heading">
-                        <button
-                          className={`bot-row ${isActive ? "active" : ""}`}
-                          onClick={() => openChannelTab(dmId)}
+                        <div
+                          key={bot.id}
+                          className={`bot-session-list ${isCollapsed ? "collapsed" : ""} ${!bot.enabled ? "paused" : ""}`}
                         >
-                          <BotAvatar value={bot.avatar} />
-                          <div className="bot-row-info">
-                            <div className="bot-row-top">
-                              <span className="bot-row-name">{bot.name}</span>
-                              <span className="pill-tag">
-                                {bot.status === "busy" ? "运行中" : bot.runtimeType}
-                              </span>
+                          <div
+                            role="button"
+                            tabIndex={0}
+                            className={`bot-row bot-card ${isActive ? "active" : ""} ${hasActiveSubSession && isCollapsed ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""}`}
+                            onClick={() => openChannelTab(dmId)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openChannelTab(dmId);
+                              }
+                            }}
+                            onContextMenu={(e) =>
+                              openSidebarContextMenu(e, {
+                                kind: "bot",
+                                bot,
+                                sessionsCount: sessions.length,
+                                collapsed: isCollapsed,
+                              })
+                            }
+                          >
+                            <div className="bot-avatar-wrap">
+                              <BotAvatar value={bot.avatar} />
+                              {(bot.status === "busy" || hasBusySubSession) && (
+                                <span className="bot-avatar-status busy" title="运行中" />
+                              )}
                             </div>
-                            <div className="bot-row-sub">{bot.role}</div>
+                            <div className="bot-row-info">
+                              <div className="bot-row-top">
+                                <span className="bot-row-name">{bot.name}</span>
+                                {!bot.enabled ? (
+                                  <span className="bot-state-pill paused">已暂停</span>
+                                ) : bot.status === "busy" ? (
+                                  <span className="bot-state-pill busy">运行中</span>
+                                ) : (
+                                  <span className="pill-tag">{bot.runtimeType}</span>
+                                )}
+                              </div>
+                              <div className="bot-row-bottom">
+                                <span className="bot-row-sub">{bot.role}</span>
+                                <div
+                                  className="bot-row-controls"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    className={`bot-ctrl-btn bot-add-session-btn ${sessionCreator === bot.id ? "open" : ""}`}
+                                    aria-label={`为 ${bot.name} 新建会话`}
+                                    title="新建会话"
+                                    aria-expanded={sessionCreator === bot.id}
+                                    onClick={() =>
+                                      setSessionCreator((current) =>
+                                        current === bot.id ? null : bot.id
+                                      )
+                                    }
+                                  >
+                                    <IconPlus size={13} />
+                                  </button>
+                                  {sessions.length > 0 && (
+                                    <button
+                                      type="button"
+                                      className={`bot-ctrl-btn bot-collapse-btn ${isCollapsed ? "is-collapsed" : ""}`}
+                                      aria-label={
+                                        isCollapsed
+                                          ? `展开 ${bot.name} 的 ${sessions.length} 个其他会话`
+                                          : `收起 ${bot.name} 的其他会话`
+                                      }
+                                      title={
+                                        isCollapsed
+                                          ? `展开其他会话 (${sessions.length})`
+                                          : "收起其他会话"
+                                      }
+                                      aria-expanded={!isCollapsed}
+                                      onClick={() => toggleBotCollapsed(bot.id)}
+                                    >
+                                      {isCollapsed && (
+                                        <span className="bot-session-count">
+                                          {sessions.length}
+                                        </span>
+                                      )}
+                                      {isCollapsed ? (
+                                        <IconChevronRight size={13} />
+                                      ) : (
+                                        <IconChevronDown size={13} />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
                           </div>
-                        </button>
-                        <button className="icon-btn session-add" aria-label={`为 ${bot.name} 新建会话`}
-                          title="新建会话" aria-expanded={sessionCreator === bot.id}
-                          onClick={() => setSessionCreator((current) => current === bot.id ? null : bot.id)}>
-                          <IconPlus size={14} />
-                        </button>
-                        </div>
-                        {sessionCreator === bot.id && <div className="session-create-actions" aria-label="选择会话代理">
-                          <button className="btn xs" disabled={creatingSession} onClick={() => void createSession(bot.id, "codex-app")}>Codex</button>
-                          <button className="btn xs" disabled={creatingSession} onClick={() => void createSession(bot.id, "claude-sdk")}>Claude Code</button>
-                        </div>}
-                        {sessions.map((channel) => <button key={channel.id}
-                          className={`bot-session-row ${channel.id === activeChannelId ? "active" : ""}`}
-                          aria-pressed={channel.id === activeChannelId} onClick={() => openChannelTab(channel.id)}>
-                          <IconBot size={12} /> <span>{channel.name}</span>
-                          {channel.session?.busy && <span className="session-busy-dot" title="运行中" />}
-                        </button>)}
+
+                          {sessionCreator === bot.id && (
+                            <div className="session-create-actions" aria-label="选择会话代理">
+                              <span className="session-create-label">新建会话</span>
+                              <button
+                                type="button"
+                                className="btn xs"
+                                disabled={creatingSession}
+                                onClick={() => void createSession(bot.id, "codex-app")}
+                              >
+                                Codex
+                              </button>
+                              <button
+                                type="button"
+                                className="btn xs"
+                                disabled={creatingSession}
+                                onClick={() => void createSession(bot.id, "claude-sdk")}
+                              >
+                                Claude Code
+                              </button>
+                            </div>
+                          )}
+
+                          {visibleSessions.length > 0 && !isCollapsed && (
+                            <div className="bot-sessions-tree">
+                              {visibleSessions.map((channel) => {
+                                const sessionContextOpen =
+                                  sidebarContextMenu?.target.kind === "session" &&
+                                  sidebarContextMenu.target.channel.id === channel.id;
+                                const sessionRtLabel =
+                                  channel.session?.runtimeType === "codex-app"
+                                    ? "Codex"
+                                    : channel.session?.runtimeType === "claude-sdk"
+                                      ? "Claude"
+                                      : "";
+                                return (
+                                  <button
+                                    key={channel.id}
+                                    type="button"
+                                    className={`bot-session-row ${channel.id === activeChannelId ? "active" : ""} ${sessionContextOpen ? "context-open" : ""}`}
+                                    aria-pressed={channel.id === activeChannelId}
+                                    onClick={() => openChannelTab(channel.id)}
+                                    onContextMenu={(e) =>
+                                      openSidebarContextMenu(e, {
+                                        kind: "session",
+                                        channel,
+                                        bot,
+                                      })
+                                    }
+                                  >
+                                    <IconChat size={12} className="bot-session-icon" />
+                                    <span className="bot-session-name">{channel.name}</span>
+                                    {channel.session?.busy ? (
+                                      <span className="session-busy-dot" title="运行中" />
+                                    ) : (
+                                      sessionRtLabel && (
+                                        <span className="bot-session-rt">{sessionRtLabel}</span>
+                                      )
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       );
                     })
@@ -970,11 +1315,17 @@ export function App() {
                   ) : (
                     filteredGroups.map((ch) => {
                       const isActive = activeChannelId === ch.id;
+                      const isGroupContextOpen =
+                        sidebarContextMenu?.target.kind === "group" &&
+                        sidebarContextMenu.target.channel.id === ch.id;
                       return (
                         <button
                           key={ch.id}
-                          className={`bot-row ${isActive ? "active" : ""}`}
+                          className={`bot-row ${isActive ? "active" : ""} ${isGroupContextOpen ? "context-open" : ""}`}
                           onClick={() => openChannelTab(ch.id)}
+                          onContextMenu={(e) =>
+                            openSidebarContextMenu(e, { kind: "group", channel: ch })
+                          }
                         >
                           <span className="avatar group">
                             <IconHash size={14} />
@@ -1007,20 +1358,14 @@ export function App() {
               activeTab={settingsTab}
               initialBotId={settingsBotId}
               onTabChange={setSettingsTab}
-              onClose={() => setShowSettings(false)}
+              onClose={closeSettings}
               systemInfo={systemInfo}
               runtimes={runtimes}
               mcpServers={mcpServers}
               bots={bots}
               onRefresh={refreshCore}
               onOpenCreateBot={() => setShowCreateBot(true)}
-              onBotDeleted={(botId) => {
-                const dmId = `ch_dm_${botId}`;
-                setOpenTabIds((prev) => prev.filter((x) => x !== dmId));
-                setOpenFileTabs((prev) => prev.filter((t) => t.botId !== botId));
-                if (activeChannelId === dmId) setActiveChannelId("");
-                if (activeFileTab?.botId === botId) setActiveFileTabId("");
-              }}
+              onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
             />
           ) : workspaceView === "skills" ? (
@@ -1792,26 +2137,13 @@ export function App() {
             automationsRefreshSignal={automationsRefreshSignal}
             onRefresh={refreshCore}
             onOpenSettings={(tab, botId) => {
-              setSettingsBotId(botId || "");
-              setSettingsTab(tab);
-              setShowSettings(true);
+              openSettings(tab, botId || "");
             }}
             onOpenChannel={openChannelTab}
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
-            onChannelDeleted={(id) => {
-              setOpenTabIds((prev) => prev.filter((x) => x !== id));
-              setOpenFileTabs((prev) => prev.filter((t) => t.channelId !== id));
-              if (activeChannelId === id) setActiveChannelId("");
-              if (activeFileTab?.channelId === id) setActiveFileTabId("");
-            }}
-            onBotDeleted={(botId) => {
-              const dmId = `ch_dm_${botId}`;
-              setOpenTabIds((prev) => prev.filter((x) => x !== dmId));
-              setOpenFileTabs((prev) => prev.filter((t) => t.botId !== botId));
-              if (activeChannelId === dmId) setActiveChannelId("");
-              if (activeFileTab?.botId === botId) setActiveFileTabId("");
-            }}
+            onChannelDeleted={cleanupDeletedChannelTabs}
+            onBotDeleted={cleanupDeletedBotTabs}
             onToast={showToastMsg}
           />
         )}
@@ -1867,6 +2199,156 @@ export function App() {
             showToastMsg(`已创建协作群聊「${res.channel.name}」`);
           }}
         />
+      )}
+
+      <SidebarContextMenu
+        menu={sidebarContextMenu}
+        onClose={() => setSidebarContextMenu(null)}
+        onRenameBot={(bot) =>
+          setRenameDialog({
+            kind: "bot",
+            id: bot.id,
+            title: "重命名 Bot",
+            value: bot.name,
+          })
+        }
+        onCreateSession={(bot) => {
+          expandBot(bot.id);
+          setSessionCreator(bot.id);
+        }}
+        onOpenBotSettings={(bot) => openSettings("bots", bot.id)}
+        onToggleBotEnabled={(bot) => void handleToggleBotEnabled(bot)}
+        onToggleBotCollapsed={(bot) => toggleBotCollapsed(bot.id)}
+        onCopyBotPath={(bot) => void copyPathToClipboard(resolveBotWorkspacePath(bot))}
+        onResetChannel={(channelId, label) => void handleResetChannelContext(channelId, label)}
+        onDeleteBot={(bot) =>
+          setDeleteDialog({
+            kind: "bot",
+            id: bot.id,
+            name: bot.name,
+            title: `删除 Bot「${bot.name}」`,
+            description: "删除后将移除该 Bot 及其所有私聊会话记录，此操作不可撤销。",
+          })
+        }
+        onRenameChannel={(channel) =>
+          setRenameDialog({
+            kind: "channel",
+            id: channel.id,
+            title: channel.type === "group" ? "重命名群聊" : "重命名会话",
+            value: channel.name,
+          })
+        }
+        onCopyChannelPath={(channel) =>
+          void copyPathToClipboard(resolveChannelWorkspacePath(channel))
+        }
+        onDeleteChannel={(channel) =>
+          setDeleteDialog({
+            kind: "channel",
+            id: channel.id,
+            name: channel.name,
+            title: channel.type === "group" ? `删除群聊「${channel.name}」` : `删除会话「${channel.name}」`,
+            description:
+              channel.type === "group"
+                ? "删除后将移除该协作群聊及其消息记录，此操作不可撤销。"
+                : "删除后将移除该会话及其消息历史，此操作不可撤销。",
+          })
+        }
+      />
+
+      {renameDialog && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !renameSaving && setRenameDialog(null)}
+        >
+          <div className="modal compact-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{renameDialog.title}</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={renameSaving}
+                onClick={() => setRenameDialog(null)}
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSubmitRename(e)}>
+              <div className="modal-body">
+                <div className="field">
+                  <label>新名称</label>
+                  <input
+                    autoFocus
+                    maxLength={80}
+                    value={renameDialog.value}
+                    onChange={(e) =>
+                      setRenameDialog((cur) => (cur ? { ...cur, value: e.target.value } : null))
+                    }
+                    placeholder="输入名称..."
+                  />
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={renameSaving}
+                    onClick={() => setRenameDialog(null)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn primary"
+                    disabled={renameSaving || !renameDialog.value.trim()}
+                  >
+                    {renameSaving ? "保存中..." : "保存"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {deleteDialog && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !deleteBusy && setDeleteDialog(null)}
+        >
+          <div className="modal compact-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{deleteDialog.title}</h3>
+              <button
+                type="button"
+                className="icon-btn"
+                disabled={deleteBusy}
+                onClick={() => setDeleteDialog(null)}
+              >
+                <IconClose size={14} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="compact-modal-desc">{deleteDialog.description}</p>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={deleteBusy}
+                  onClick={() => setDeleteDialog(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn danger"
+                  disabled={deleteBusy}
+                  onClick={() => void handleConfirmDelete()}
+                >
+                  {deleteBusy ? "删除中..." : "确认删除"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && <div className="toast">{toast}</div>}

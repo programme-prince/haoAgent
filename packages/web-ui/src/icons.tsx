@@ -302,3 +302,30 @@ export const IconShieldZap = ({ size = 14, className }: IconProps) => (
     <path d="M12.8 7.5 9.6 12.4h2.5l-.9 4.1 3.2-4.9h-2.5l.9-4.1z" fill="currentColor" stroke="none" />
   </svg>
 );
+
+export const IconEdit = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+  </svg>
+);
+
+export const IconPause = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+  </svg>
+);
+
+export const IconPlay = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polygon points="6 4 20 12 6 20 6 4" />
+  </svg>
+);
+
+export const IconCopy = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <rect x="9" y="9" width="13" height="13" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+);
