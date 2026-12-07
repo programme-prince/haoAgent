@@ -153,6 +153,16 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
   return score;
 }
 
+function formatWorkDuration(start: string, end: string): string {
+  const ms = Date.parse(end) - Date.parse(start);
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return "耗时不到 1 秒";
+  const seconds = Math.floor(ms / 1000);
+  const parts = [seconds >= 3600 && `${Math.floor(seconds / 3600)} 小时`,
+    seconds >= 60 && `${Math.floor(seconds / 60) % 60} 分`, `${seconds % 60} 秒`];
+  return `耗时 ${parts.filter(Boolean).join(" ")}`;
+}
+
 export function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse | null>(null);
@@ -167,7 +177,7 @@ export function App() {
   const [messageRows, setMessages] = useState<MessageRecord[]>([]);
   const messages = messageRows.filter((message) => message.channelId === activeChannelId);
   const [sessionCreator, setSessionCreator] = useState<string | null>(null);
-  const [childCreatorId, setChildCreatorId] = useState<string | null>(null);
+
   const [creatingSession, setCreatingSession] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [offers, setOffers] = useState<OfferRecord[]>([]);
@@ -192,6 +202,12 @@ export function App() {
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
+  const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem("haoagent:collapsedRoots") || "{}") || {}; } catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem("haoagent:collapsedRoots", JSON.stringify(collapsedRoots)); } catch { /* optional persistence */ }
+  }, [collapsedRoots]);
   const [collapsedBotIds, setCollapsedBotIds] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem("haoagent:collapsedBots");
@@ -693,6 +709,7 @@ export function App() {
               ? {
                   ...m,
                   status: ev.status,
+                  updatedAt: ev.finishedAt ?? env.timestamp,
                   content: ev.finalContent ?? m.content,
                   blocks: ev.blocks && ev.blocks.length > 0 ? ev.blocks : m.blocks,
                 }
@@ -1070,7 +1087,7 @@ export function App() {
       const { channel } = await api.createBotSession(botId, { runtimeType, parentSessionId });
       setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
       setSessionCreator(null);
-      setChildCreatorId(null);
+      if (parentSessionId) setCollapsedRoots(prev => ({ ...prev, [parentSessionId]: false }));
       setShowNewSessionMenu(false);
       expandBot(botId);
       openChannelTab(channel.id);
@@ -1473,7 +1490,6 @@ export function App() {
                     <span className="user-badge">H</span>
                     <div className="user-menu-brand">
                       <strong>haoAgent</strong>
-                      <span>本地多 Bot 协同工作台</span>
                     </div>
                   </div>
                   <div className="user-menu-sep" />
@@ -1614,7 +1630,7 @@ export function App() {
                       const visibleSessions = [
                         ...(children.get(dmId) ?? []),
                         ...sessions.filter(c => c.session?.primary && (matched.has(c.id) || children.has(c.id)))
-                          .flatMap(root => [root, ...(children.get(root.id) ?? [])]),
+                          .flatMap(root => [root, ...(collapsedRoots[root.id] && !q ? [] : children.get(root.id) ?? [])]),
                       ];
                       const isActive = activeChannelId === dmId;
                       const isCollapsed = Boolean(collapsedBotIds[bot.id]) && !q;
@@ -1663,7 +1679,7 @@ export function App() {
                                 ) : bot.status === "busy" ? (
                                   <span className="bot-state-pill busy">运行中</span>
                                 ) : (
-                                  <span className="pill-tag">{bot.runtimeType}</span>
+                                  null
                                 )}
                               </div>
                               <div className="bot-row-bottom">
@@ -1767,8 +1783,15 @@ export function App() {
                                   .filter(Boolean)
                                   .join(" · ");
                                 return (
+                                  <div className="session-tree-entry" key={channel.id}>
+                                    {channel.session?.primary && children.has(channel.id) && !q && (
+                                      <button type="button" className="session-disclosure" aria-expanded={!collapsedRoots[channel.id]}
+                                        aria-label={`${collapsedRoots[channel.id] ? "展开" : "收起"}「${channel.name}」的分会话`}
+                                        onClick={() => setCollapsedRoots(prev => ({ ...prev, [channel.id]: !prev[channel.id] }))}>
+                                        {collapsedRoots[channel.id] ? <IconChevronRight size={13} /> : <IconChevronDown size={13} />}
+                                      </button>
+                                    )}
                                   <button
-                                    key={channel.id}
                                     type="button"
                                     className={`bot-session-row ${channel.id === activeChannelId ? "active" : ""} ${sessionContextOpen ? "context-open" : ""}`}
                                     aria-pressed={channel.id === activeChannelId}
@@ -1797,6 +1820,7 @@ export function App() {
                                       )
                                     )}
                                   </button>
+                                  </div>
                                 );
                               })}
                             </div>
@@ -2290,7 +2314,7 @@ export function App() {
                                 <span className="msg-bot-name">
                                   {sender?.name || m.senderBotId}
                                 </span>
-                                {sender && <span className="pill-tag">{sender.runtimeType}</span>}
+                                {m.status !== "streaming" && <span className="msg-work-duration">{formatWorkDuration(m.createdAt, m.updatedAt)}</span>}
                                 {target && (
                                   <span className="mention-tag">→ @{target.name}</span>
                                 )}
@@ -2434,7 +2458,7 @@ export function App() {
                       >
                         <BotAvatar value={b.avatar} size="xs" />
                         <span style={{ fontWeight: 500, flex: 1 }}>{b.name}</span>
-                        <span className="pill-tag">{b.runtimeType}</span>
+
                       </button>
                     ))}
                   </div>
@@ -2772,105 +2796,18 @@ export function App() {
                         modelId={activeChannel.session?.model || activeDmBot?.runtimeConfig.model}
                         runtimeType={activeRuntime || activeDmBot?.runtimeType}
                       />
-                      {isStreaming ? (
-                        <>
-                          <button
-                            type="button"
-                            className="send-circle"
-                            disabled={!draft.trim() && channelAttachments.length === 0}
-                            title="发送（加入排队，当前轮次完成后自动执行）"
-                            aria-label="发送并排队"
-                            onClick={() => void handleSend("queue")}
-                          >
-                            <IconArrowUp size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            className="send-circle stop"
-                            title="停止当前运行"
-                            aria-label="停止当前运行"
-                            onClick={() => void api.cancelChannel(activeChannel.id)}
-                          >
-                            <IconStop size={11} />
-                          </button>
-                        </>
+                      {isStreaming && !draft.trim() && !channelAttachments.length ? (
+                        <button type="button" className="send-circle stop" title="停止当前运行" aria-label="停止当前运行"
+                          onClick={() => void api.cancelChannel(activeChannel.id)}><IconStop size={11} /></button>
                       ) : (
-                        <button
-                          type="button"
-                          className="send-circle"
-                          disabled={!draft.trim() && channelAttachments.length === 0}
-                          title="发送"
-                          onClick={() => void handleSend("normal")}
-                        >
-                          <IconArrowUp size={15} />
-                        </button>
+                        <button type="button" className="send-circle" disabled={!draft.trim() && !channelAttachments.length}
+                          title={isStreaming ? "发送并排队" : "发送"} aria-label={isStreaming ? "发送并排队" : "发送"}
+                          onClick={() => void handleSend(isStreaming ? "queue" : "normal")}><IconArrowUp size={15} /></button>
                       )}
                     </div>
                   </div>
                 </div>
 
-                <div className="composer-foot">
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                    <span>
-                      <IconBot size={12} /> {activeChannel.name}{activeChannel.session && (activeChannel.session.primary ? " · 主会话" : " · 分会话")}
-                    </span>
-                    {!!activeChannel.session?.pendingTasks && <span>等待 {activeChannel.session.pendingTasks} 个分会话回报</span>}
-                    {activeDmBot ? activeChannel.session?.primary && <>
-                      <button type="button" className="btn-link" aria-expanded={childCreatorId === activeChannel.id}
-                        onClick={() => setChildCreatorId(id => id === activeChannel.id ? null : activeChannel.id)}>
-                        新建分会话
-                      </button>
-                      {childCreatorId === activeChannel.id && (["codex-app", "claude-sdk"] as const).map(runtime => (
-                        <button key={runtime} type="button" className="btn xs" disabled={creatingSession}
-                          onClick={() => void createSession(activeDmBot.id, runtime, activeChannel.id)}>
-                          {runtime === "codex-app" ? "Codex" : "Claude Code"}
-                        </button>
-                      ))}
-                    </> : <button
-                      type="button"
-                      className="btn-link"
-                      style={{ fontSize: 11.5, color: "var(--muted)" }}
-                      title="归档当前底层会话并重读最新 SOUL.md / MEMORY.md 开启干净新对话"
-                      onClick={async () => {
-                        try {
-                          await api.resetChannelSession(activeChannel.id, "用户手动开启新对话");
-                          showToastMsg("已开启新对话，下轮将载入最新人设与记忆");
-                        } catch (err) {
-                          showToastMsg(err instanceof Error ? err.message : String(err));
-                        }
-                      }}
-                    >
-                      新对话
-                    </button>}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn-link mono"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 5,
-                      fontSize: 11.5,
-                      color: "var(--muted)",
-                      padding: "1px 4px",
-                    }}
-                    title="点击查看工作区文件"
-                    onClick={() => {
-                      setShowInspector(true);
-                      setInspectorTab("files");
-                    }}
-                  >
-                    <IconFolder size={12} />{" "}
-                    {activeChannel.workspaceRoot ||
-                      (activeChannel.type === "group" && systemInfo?.groupsDir
-                        ? `${systemInfo.groupsDir}\\${activeChannel.id}\\workspace`
-                        : activeDmBot?.workspaceRoot ||
-                          systemInfo?.settings.defaultWorkspaceRoot ||
-                          (activeDmBot && systemInfo?.botsDir
-                            ? `${systemInfo.botsDir}\\${activeDmBot.id}\\workspace`
-                            : "独立默认工作区"))}
-                  </button>
-                </div>
               </div>
             </>
           )}
@@ -2970,6 +2907,7 @@ export function App() {
             value: bot.name,
           })
         }
+        onCreateChild={(botId, parentId, rt) => void createSession(botId, rt, parentId)}
         onCreateSession={(bot) => {
           expandBot(bot.id);
           setSessionCreator(bot.id);

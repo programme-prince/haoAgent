@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import type { ApprovalPolicy, ChannelRecord, RuntimeHealthInfo } from "@haoagent/shared";
 import {
   IconCheck,
-  IconChevronDown,
   IconShieldAsk,
   IconShieldSafe,
   IconShieldZap,
@@ -123,9 +122,6 @@ export function SessionPermissions({
         onClick={() => setOpen((v) => !v)}
       >
         <ActiveIcon size={14} className="perm-trigger-icon" />
-        <span className="perm-trigger-label">{active.shortLabel}</span>
-        {session.busy && <span className="perm-busy-dot" title="变更下轮生效" />}
-        <IconChevronDown size={11} className={`perm-trigger-chevron ${open ? "open" : ""}`} />
       </button>
 
       {open && (

@@ -50,6 +50,7 @@ export function SidebarContextMenu(props: {
   menu: SidebarContextMenuState | null;
   onClose: () => void;
   onRenameBot: (bot: BotConfig) => void;
+  onCreateChild: (botId: string, parentId: string, runtime: "codex-app" | "claude-sdk") => void;
   onCreateSession: (bot: BotConfig) => void;
   onOpenBotSettings: (bot: BotConfig) => void;
   onToggleBotEnabled: (bot: BotConfig) => void;
@@ -105,6 +106,12 @@ export function SidebarContextMenu(props: {
   const rows: MenuRow[] = [];
   const target = menu.target;
 
+  const addChildActions = (botId: string, parentId: string) => {
+    for (const runtime of ["codex-app", "claude-sdk"] as const) {
+      rows.push({ key: `child-${runtime}`, label: `新建${runtime === "codex-app" ? " Codex" : " Claude Code"} 分会话`,
+        icon: <IconPlus size={14} />, onClick: () => props.onCreateChild(botId, parentId, runtime) });
+    }
+  };
   if (target.kind === "bot") {
     const { bot, sessionsCount, collapsed } = target;
     rows.push(
@@ -135,6 +142,7 @@ export function SidebarContextMenu(props: {
       { type: "divider", key: "div-1" }
     );
 
+    addChildActions(bot.id, `ch_dm_${bot.id}`);
     if (sessionsCount > 0) {
       rows.push({
         key: "toggle-sessions",
@@ -168,6 +176,7 @@ export function SidebarContextMenu(props: {
     );
   } else if (target.kind === "session") {
     const { channel } = target;
+    if (channel.session?.primary) addChildActions(channel.memberBotIds[0], channel.id);
     rows.push(
       {
         key: "rename-session",

@@ -1284,7 +1284,7 @@ export class CollabEngine implements HubBackendBridge {
         attachments: botMessage.attachments,
         status,
         sourceGateway: botMessage.sourceGateway,
-      });
+      }, botMessage.createdAt);
       this.liveStreamingMessages.delete(oldId);
       if (status === "streaming") {
         this.liveStreamingMessages.set(fresh.id, {
@@ -1717,6 +1717,7 @@ export class CollabEngine implements HubBackendBridge {
     this.eventBus.emit(params.channel.id, params.traceId, {
       type: "message.done",
       messageId: updated.id,
+      finishedAt: updated.updatedAt,
       status: finalStatus,
       finalContent: content,
       blocks: finalBlocks,
@@ -2873,7 +2874,7 @@ export class CollabEngine implements HubBackendBridge {
     return parts.join("\n\n");
   }
 
-  private insertMessage(params: Omit<MessageRecord, "id" | "createdAt" | "updatedAt">): MessageRecord {
+  private insertMessage(params: Omit<MessageRecord, "id" | "createdAt" | "updatedAt">, originalStart?: string): MessageRecord {
     const id = makeSortableId("msg");
     const now = new Date().toISOString();
 
@@ -2899,7 +2900,7 @@ export class CollabEngine implements HubBackendBridge {
         JSON.stringify(params.attachments),
         params.status,
         params.sourceGateway,
-        now,
+        originalStart ?? now,
         now
       );
 
@@ -2907,7 +2908,7 @@ export class CollabEngine implements HubBackendBridge {
       .prepare("UPDATE channels SET updated_at = ? WHERE id = ?")
       .run(now, params.channelId);
 
-    const record: MessageRecord = { ...params, id, createdAt: now, updatedAt: now };
+    const record: MessageRecord = { ...params, id, createdAt: originalStart ?? now, updatedAt: now };
     this.eventBus.emit(params.channelId, params.traceId, {
       type: "message.created",
       message: record,
