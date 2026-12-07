@@ -29,6 +29,166 @@ describe("haoAgent Daemon end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("holds HTTP task results while a coordinator is busy, reports blockers once, and delivers on idle", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "outbox", name: "outbox", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const parent = engine.getChannel(`ch_dm_${bot.id}`)!;
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let token = "";
+    let workerRelease!: () => void;
+    const workerHold = new Promise<void>(resolve => { workerRelease = resolve; });
+    const mock = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_rt, options) => ({
+      id: options.channelId,
+      async *sendTurn(prompt) {
+        if (prompt === "hold") { token = options.runtimeConfig.env!.HAOAGENT_DISPATCH_AUTH; await hold; }
+        if (options.channelId !== parent.id) {
+          yield { type: "tool_call", toolCall: { callId: "read", toolName: "Read", args: { file_path: "/tmp/review.ts" }, status: "running" } };
+          await workerHold;
+        }
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "review complete" };
+      }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
+    }));
+    const turn = engine.runBotTurn({ botId: bot.id, channel: parent, prompt: "hold", traceId: "hold", parentMessageId: null, hopDepth: 0 });
+    try {
+      await vi.waitFor(() => expect(token).not.toBe(""));
+      const url = `${daemon.baseUrl}/api/v1/channels/${parent.id}/dispatch-subsession`;
+      const post = (credential: string) => fetch(url, { method: "POST", headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "review", task: "check change", runtimeType: "claude-sdk" }) });
+      expect((await post("invalid")).status).toBe(403);
+      const res = await post(token);
+      expect(res.status).toBe(202);
+      const task = await res.json();
+      await vi.waitFor(() => expect(engine.getChannel(task.session_id)?.session?.taskProgress?.activity).toContain("review.ts"));
+      const ctx = { channelId: task.session_id, traceId: task.task_id, botId: bot.id, hopDepth: 1, issuedAt: Date.now() };
+      await engine.reportSubsessionBlocker(ctx, "confirmed blocker");
+      await engine.reportSubsessionBlocker(ctx, "repeat");
+      workerRelease();
+      await vi.waitFor(() => expect(engine.getChannel(task.session_id)?.session?.taskProgress?.state).toBe("done"));
+      expect(engine.getChannel(parent.id)?.session?.pendingTasks).toBe(1);
+      expect(mock.mock.calls.filter(([, options]) => options.channelId === parent.id)).toHaveLength(1);
+      release();
+      await turn;
+      await vi.waitFor(() => expect(engine.getChannel(parent.id)?.session?.pendingTasks).toBe(0));
+      expect(mock.mock.calls.filter(([, options]) => options.channelId === parent.id)).toHaveLength(2);
+      expect(engine.listMessages(parent.id).filter(m => m.senderType === "system")).toHaveLength(2);
+    } finally { release(); workerRelease(); await turn; }
+  });
+
+  it("keeps a failed task receipt pending until a later parent turn", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "retry-receipt", name: "retry-receipt", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const parent = engine.getChannel(`ch_dm_${bot.id}`)!;
+    const child = engine.createBotSession(bot.id, { parentSessionId: parent.id, runtimeType: "claude-sdk" });
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, state, delivery, result, updated_at)
+        VALUES ('task_retry', ?, ?, 'review', 'done', 'pending', 'review complete', '')`).run(parent.id, child.id);
+    } finally { db.close(); }
+    const turns = vi.spyOn(engine, "runBotTurn");
+    const wakeAttempts = () => turns.mock.calls.filter(([params]) => params.traceId === "wake_task_retry").length;
+    let failFirstTurn = true;
+    const mock = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_rt, options) => ({
+      id: options.channelId,
+      async *sendTurn() {
+        if (failFirstTurn) {
+          failFirstTurn = false;
+          throw new Error("runtime unavailable");
+        }
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "received" };
+      }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
+    }));
+    try {
+      engine.resumePendingForBot(bot.id);
+      await vi.waitFor(() => expect(engine.listMessages(parent.id).some(m => m.traceId === "wake_task_retry" && m.status === "error")).toBe(true));
+      expect(engine.getChannel(parent.id)?.session?.pendingTasks).toBe(1);
+      expect(wakeAttempts()).toBe(1);
+      await engine.runBotTurn({ botId: bot.id, channel: parent, traceId: "parent-followup", prompt: "continue", parentMessageId: null, hopDepth: 0 });
+      await vi.waitFor(() => expect(engine.getChannel(parent.id)?.session?.pendingTasks).toBe(0));
+      expect(wakeAttempts()).toBe(2);
+      expect(engine.listMessages(parent.id).filter(m => m.senderType === "system")).toHaveLength(1);
+    } finally {
+      mock.mockRestore();
+      turns.mockRestore();
+    }
+  });
+
+  it("recovers a pending task receipt after restart and deduplicates a completed wake", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "recover", name: "recover", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const parent = `ch_dm_${bot.id}`;
+    const child = daemon.collabEngine.createBotSession(bot.id, { parentSessionId: parent, runtimeType: "claude-sdk" });
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    const restart = async (seed: (db: DatabaseSyncType) => void) => {
+      await daemon.close();
+      const db = new DatabaseSync(dbPath);
+      try { seed(db); } finally { db.close(); }
+      daemon = await startDaemonServer({ port: 0, dataDir: tmpDir, dbPath, seedDefaults: false, watchMemoryFiles: false });
+      await vi.waitFor(() => expect(daemon.collabEngine.getChannel(parent)?.session?.pendingTasks).toBe(0));
+    };
+    await restart(db => { db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, state, delivery, result, updated_at)
+      VALUES ('task_restart', ?, ?, 'review', 'done', 'pending', 'review complete', '')`).run(parent, child.id); });
+    const received = daemon.collabEngine.listMessages(parent).map(m => m.id);
+    expect(received).toHaveLength(2);
+    await restart(db => { db.exec("UPDATE subsession_tasks SET delivery = 'sending'"); });
+    expect(daemon.collabEngine.listMessages(parent).map(m => m.id)).toEqual(received);
+  });
+
+  it("defaults manually created subsessions to ask-all even under a full-auto parent", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "manual-child", name: "manual-child", avatar: "", role: "", persona: "",
+      runtimeType: "codex-app", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const parent = await daemon.collabEngine.updateSessionPermissions(`ch_dm_${bot.id}`, "full-auto");
+    const res = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/sessions`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runtimeType: "claude-sdk", parentSessionId: parent.id }),
+    });
+    expect(res.status).toBe(201);
+    expect((await res.json()).channel.session).toMatchObject({ parentSessionId: parent.id, approvalPolicy: "ask-all" });
+  });
+
+  it("reads Claude context across compaction, subsequent requests and session resets", async () => {
+    const cwd = path.join(tmpDir, "工作区");
+    const bot = daemon.botRegistry.createBot({
+      id: "meter", name: "Meter", runtimeType: "claude-sdk", workspaceRoot: cwd,
+      runtimeConfig: { env: { CLAUDE_CONFIG_DIR: tmpDir } },
+      approvalPolicy: "ask-all", extraMcpServers: [], isMaster: false, avatar: "", role: "", persona: "",
+    });
+    const channelId = `ch_dm_${bot.id}`;
+    const sessionId = "11223344-1234-4321-aaaa-112233445566";
+    const dir = path.join(tmpDir, "projects", cwd.replace(/[^a-z0-9]/gi, "-"));
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${sessionId}.jsonl`);
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      db.prepare(`INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at)
+        VALUES ('active', ?, ?, 'claude-sdk', ?, ?, '', '')`).run(bot.id, channelId, sessionId, cwd);
+    } finally { db.close(); }
+    const read = async () => {
+      const res = await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/context-usage`);
+      expect(res.status).toBe(200);
+      return (await res.json()).usage;
+    };
+    const line = (entry: object) => JSON.stringify({ sessionId, ...entry }) + "\n";
+    const assistant = { type: "assistant", requestedModel: "routing[1m]", message: {
+      usage: { input_tokens: 430, cache_read_input_tokens: 86500, cache_creation_input_tokens: 28, output_tokens: 866 },
+    } };
+    fs.writeFileSync(file, line(assistant));
+    expect(await read()).toEqual({ tokens: 87824, window: 1000000, lastCompaction: null });
+    const boundary = line({ type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "auto", postTokens: 10276 } });
+    fs.appendFileSync(file, boundary.slice(0, -3));
+    expect((await read()).tokens).toBe(87824);
+    fs.appendFileSync(file, boundary.slice(-3) + line({ ...assistant, isSidechain: true }));
+    expect(await read()).toMatchObject({ tokens: 10276, lastCompaction: { automatic: true, tokens: 10276 } });
+    fs.appendFileSync(file, line({ type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "auto" } }));
+    expect((await read()).tokens).toBeNull();
+    fs.appendFileSync(file, line({ ...assistant, requestedModel: "other" }));
+    expect(await read()).toMatchObject({ tokens: 87824, window: null });
+    daemon.collabEngine.resetChannelSession(channelId);
+    expect(await read()).toBeNull();
+  });
+
   it("retains legacy primary chats and isolates provider state and active turns per direct conversation", async () => {
     const dbPath = path.join(tmpDir, "haoagent.db");
     const bot = daemon.botRegistry.createBot({
@@ -43,11 +203,14 @@ describe("haoAgent Daemon end-to-end", () => {
       VALUES ('legacy-message', ?, 'legacy-trace', 'user', 'legacy history', 'done', '2025-01-01', '2025-01-01')`).run(primaryId);
     legacy.prepare(`INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at)
       VALUES ('legacy-session', ?, ?, 'codex-app', 'legacy-native', ?, '2025-01-01', '2025-01-01')`).run(bot.id, primaryId, tmpDir);
+    const oldChild = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: primaryId });
+    legacy.exec("ALTER TABLE channels DROP COLUMN parent_session_id");
     legacy.exec("DROP TABLE dm_session_settings");
     legacy.close();
     await daemon.close();
     daemon = await startDaemonServer({ port: 0, dataDir: tmpDir, dbPath, seedDefaults: false, watchMemoryFiles: false });
     const engine = daemon.collabEngine;
+    expect(engine.getChannel(oldChild.id)?.session).toMatchObject({ primary: false, parentSessionId: primaryId });
     const a = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
     const b = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
     const c = engine.createBotSession(bot.id, { runtimeType: "claude-sdk" });
@@ -87,7 +250,7 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(mock.mock.calls.find(([, options]) => options.channelId === c.id)?.[1].resumeExternalSessionId).toBeUndefined();
     expect(mock.mock.calls.find(([, options]) => options.channelId === primaryId)?.[1].resumeExternalSessionId).toBe("legacy-native");
     expect(mock.mock.calls.at(-1)?.[1]).toMatchObject({
-      approvalPolicy: "full-auto", cwd: path.join(tmpDir, "bots", bot.id), resumeExternalSessionId: `native-${a.id}`,
+      approvalPolicy: "full-auto", cwd: path.join(tmpDir, "bots", bot.id, "workspace"), resumeExternalSessionId: `native-${a.id}`,
     });
     expect(engine.listMessages(b.id).map((message) => message.content)).toEqual(["codex-app:b-only"]);
     expect(engine.listMessages(c.id).map((message) => message.content)).toEqual(["claude-sdk:c-only"]);
@@ -678,7 +841,7 @@ describe("haoAgent Daemon end-to-end", () => {
     });
 
     // 1. Default-named subsession should auto-rename on first user message
-    const sub = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const sub = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: primaryId });
     expect(sub.name).toMatch(/^Codex 会话 \d+$/);
     await daemon.collabEngine.handleUserMessage(sub.id, {
       content: "帮我重构用户登录鉴权模块，顺便补一下单元测试",
@@ -787,6 +950,29 @@ describe("haoAgent Daemon end-to-end", () => {
       model: "gpt-6.2-sol",
       reasoning_effort: "xhigh",
     });
+
+    // A second coordinator uses the public creation route, with its own workers and callbacks.
+    const response = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/sessions`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtimeType: "claude-sdk" }),
+    });
+    expect(response.status).toBe(201);
+    const second = (await response.json()).channel;
+    expect(second.session.primary).toBe(true);
+    const secondCtx = { ...primaryCtx, channelId: second.id };
+    const job = { title: "review", task: "review", waitResult: false, notifyOnComplete: true, timeoutSec: 30 };
+    const own = await daemon.collabEngine.dispatchSubsession(secondCtx, job);
+    expect(daemon.collabEngine.getChannel(String(own.session_id))?.session).toMatchObject({
+      primary: false, parentSessionId: second.id, runtimeType: "claude-sdk",
+    });
+    await vi.waitFor(() => expect(daemon.collabEngine.listMessages(second.id).some(m => m.status === "done" && m.senderType === "bot")).toBe(true));
+    expect(daemon.collabEngine.listMessages(primaryId)).toHaveLength(0);
+    expect((await daemon.collabEngine.listSubsessions(secondCtx, { includeLastReply: true })).subsessions).toEqual([
+      expect.objectContaining({ session_id: own.session_id }),
+    ]);
+    await expect(daemon.collabEngine.dispatchSubsession(secondCtx, { ...job, sessionId: String(d1.session_id) })).rejects.toThrow("当前主会话");
+    expect((await daemon.collabEngine.waitSubsessions(secondCtx, { sessionIds: [String(d1.session_id)], timeoutSec: 30 })).results)
+      .toEqual([expect.objectContaining({ status: "error" })]);
+    expect(() => daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: String(own.session_id) })).toThrow();
 
     // 4. Subsession cannot recursively dispatch new subsessions
     await expect(

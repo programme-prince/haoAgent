@@ -10,6 +10,7 @@ import {
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateBotSessionInputSchema,
+  DispatchTaskSchema,
   UpdateSessionConfigInputSchema,
   UpdateSessionPermissionsInputSchema,
   CreateChannelInputSchema,
@@ -360,12 +361,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
+      const dispatchMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/dispatch-subsession$/);
+      if (dispatchMatch && req.method === "POST") {
+        const channel = collabEngine.getChannel(decodeURIComponent(dispatchMatch[1]));
+        if (!channel?.session?.primary) return sendJson(res, 400, { error: "请选择派发任务的主会话" });
+        const caller = collabEngine.dispatchCaller(req.headers.authorization);
+        if (!caller || caller.channelId !== channel.id) return sendJson(res, 403, { error: "需要当前主会话的凭据" });
+        const input = DispatchTaskSchema.parse(await readJsonBody(req));
+        const result = await collabEngine.dispatchSubsession(caller, { ...input, waitResult: false, notifyOnComplete: true, timeoutSec: 600 });
+        return sendJson(res, 202, result);
+      }
       const botSessionsMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/sessions$/);
       if (botSessionsMatch && req.method === "POST") {
         const botId = decodeURIComponent(botSessionsMatch[1]);
         const input = CreateBotSessionInputSchema.parse(await readJsonBody(req));
         const existingEmpty = input.reuseEmpty
-          ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType)
+          ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId)
           : null;
         const channel = existingEmpty ?? collabEngine.createBotSession(botId, input);
         return sendJson(res, existingEmpty ? 200 : 201, {
@@ -397,6 +408,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (req.method === "PATCH") {
           const patch = UpdateBotInputSchema.parse(await readJsonBody(req));
           const bot = botRegistry.updateBot(botId, patch);
+          if (bot && patch.enabled) collabEngine.resumePendingForBot(botId);
           if (!bot) return sendJson(res, 404, { error: "Bot not found" });
           return sendJson(res, 200, { bot });
         }
@@ -720,10 +732,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|queue|cancel|reset-session|fork)$/);
+      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|queue|cancel|reset-session|fork|context-usage)$/);
       if (chMsgMatch) {
         const channelId = decodeURIComponent(chMsgMatch[1]);
         const action = chMsgMatch[2];
+        if (action === "context-usage" && req.method === "GET") {
+          return sendJson(res, 200, { usage: await collabEngine.getClaudeContext(channelId) });
+        }
         if (action === "messages" && req.method === "GET") {
           const limit = Number(url.searchParams.get("limit") || 100);
           return sendJson(res, 200, { messages: collabEngine.listMessages(channelId, limit) });
@@ -945,6 +960,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     });
   });
 
+  collabEngine.recoverSubsessionTasks();
   return {
     get port() {
       return actualPort;
@@ -965,6 +981,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore,
     async close() {
       automationEngine.stop();
+      await collabEngine.stopTaskDelivery();
       unsubscribeBus();
       if (watcher) await watcher.stop();
       for (const ws of wsSubs.keys()) ws.close();

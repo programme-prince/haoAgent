@@ -1,5 +1,6 @@
-import React, { useMemo } from "react";
-import type { MessageRecord } from "@haoagent/shared";
+import React, { useEffect, useMemo, useState } from "react";
+import { api } from "../api.js";
+import type { ClaudeContextUsage, MessageRecord } from "@haoagent/shared";
 
 function estimateTextTokens(text: string): number {
   if (!text) return 0;
@@ -38,11 +39,51 @@ function formatTokenCount(n: number): string {
   return String(n);
 }
 
-export function ContextMeter(props: {
+interface MeterProps {
   messages: MessageRecord[];
   modelId?: string;
   runtimeType?: string;
-}) {
+  channelId: string;
+  busy: boolean;
+}
+
+export function ContextMeter(props: MeterProps) {
+  return props.runtimeType === "claude-sdk" ? <ClaudeMeter {...props} /> : <EstimatedMeter {...props} />;
+}
+
+function ClaudeMeter({ channelId, busy, messages }: MeterProps) {
+  const [usage, setUsage] = useState<ClaudeContextUsage | null>(null);
+  const lastNotice = messages.reduce((id, m) => m.senderType === "system" ? m.id : id, "");
+  useEffect(() => {
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const result = await api.getClaudeContext(channelId);
+        if (current) setUsage(result.usage);
+      } catch {
+        if (current) setUsage(null);
+      } finally {
+        if (current && busy) timer = setTimeout(refresh, 2500);
+      }
+    };
+    void refresh();
+    return () => { current = false; clearTimeout(timer); };
+  }, [channelId, busy, lastNotice]);
+
+  const tokens = usage?.tokens;
+  const limit = usage?.window;
+  const ratio = tokens != null && limit ? tokens / limit : null;
+  return <MeterView ratio={ratio} label={ratio != null ? `${Math.round(ratio * 100)}%` : tokens != null ? formatTokenCount(tokens) : "—"}
+    title="Claude 会话上下文">
+    <div className="ctx-tip-row"><span>最近占用</span><span className="mono">{tokens != null ? `${tokens.toLocaleString()} tokens` : "等待运行时用量"}</span></div>
+    {limit != null && <div className="ctx-tip-row"><span>模型标记窗口</span><span>{formatTokenCount(limit)}</span></div>}
+    <div className="ctx-tip-row"><span>消息 / 工具调用</span><span>{messages.length} 条 · {messages.reduce((sum, m) => sum + (m.toolCalls?.length ?? 0), 0)} 次</span></div>
+    {usage?.lastCompaction && <div className="ctx-tip-row"><span>{usage.lastCompaction.automatic ? "上次自动压缩后" : "上次压缩后"}</span><span>{usage.lastCompaction.tokens != null ? `${usage.lastCompaction.tokens.toLocaleString()} tokens` : "未报告"}</span></div>}
+  </MeterView>;
+}
+
+function EstimatedMeter(props: MeterProps) {
   const stats = useMemo(() => {
     let msgTokens = 0;
     let toolCount = 0;
@@ -69,50 +110,18 @@ export function ContextMeter(props: {
     const limit = getContextLimit(props.modelId, props.runtimeType);
     const ratio = Math.min(1, total / limit);
     const percent = Math.max(props.messages.length > 0 ? 1 : 0, Math.round(ratio * 100));
-    const tone: "ok" | "warn" | "high" = percent >= 85 ? "high" : percent >= 65 ? "warn" : "ok";
     return {
       total,
       limit,
       ratio,
       percent,
-      tone,
       messageCount: props.messages.length,
       toolCount,
       attachmentCount,
     };
   }, [props.messages, props.modelId, props.runtimeType]);
 
-  const r = 6.2;
-  const circ = 2 * Math.PI * r;
-  const dashOffset = circ * (1 - Math.max(0.03, stats.ratio));
-
-  return (
-    <div className={`ctx-meter tone-${stats.tone}`} tabIndex={0} aria-label={`上下文已用约 ${stats.percent}%`}>
-      <svg className="ctx-ring" width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
-        <circle className="ctx-ring-track" cx="9" cy="9" r={r} />
-        <circle
-          className="ctx-ring-fill"
-          cx="9"
-          cy="9"
-          r={r}
-          strokeDasharray={circ}
-          strokeDashoffset={dashOffset}
-          transform="rotate(-90 9 9)"
-        />
-      </svg>
-      <span className="ctx-pct">{stats.percent}%</span>
-
-      <div className="ctx-tooltip" role="tooltip">
-        <div className="ctx-tip-head">
-          <span>会话上下文估算</span>
-          <strong>{stats.percent}%</strong>
-        </div>
-        <div className="ctx-tip-bar">
-          <div
-            className={`ctx-tip-bar-fill tone-${stats.tone}`}
-            style={{ width: `${Math.min(100, Math.max(2, stats.percent))}%` }}
-          />
-        </div>
+  return <MeterView title="会话上下文估算" ratio={stats.ratio} label={`${stats.percent}%`}>
         <div className="ctx-tip-row">
           <span>估算已用 / 窗口</span>
           <span className="mono">
@@ -134,6 +143,27 @@ export function ContextMeter(props: {
         {stats.percent >= 70 && (
           <div className="ctx-tip-hint">上下文偏长，可随时开启「新建会话 / 新对话」释放空间</div>
         )}
+  </MeterView>;
+}
+
+function MeterView({ ratio, label, title, children }: {
+  ratio: number | null; label: string; title: string; children: React.ReactNode;
+}) {
+  const percent = Math.min(100, Math.round((ratio ?? 0) * 100));
+  const tone = percent >= 85 ? "high" : percent >= 65 ? "warn" : "ok";
+  const circ = 2 * Math.PI * 6.2;
+  return (
+    <div className={`ctx-meter tone-${tone}`} tabIndex={0} aria-label={`${title} ${label}`}>
+      <svg className="ctx-ring" width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
+        <circle className="ctx-ring-track" cx="9" cy="9" r="6.2" />
+        {ratio != null && <circle className="ctx-ring-fill" cx="9" cy="9" r="6.2" strokeDasharray={circ}
+          strokeDashoffset={circ * (1 - Math.min(1, ratio))} transform="rotate(-90 9 9)" />}
+      </svg>
+      <span className="ctx-pct">{label}</span>
+      <div className="ctx-tooltip" role="tooltip">
+        <div className="ctx-tip-head"><span>{title}</span><strong>{label}</strong></div>
+        {ratio != null && <div className="ctx-tip-bar"><div className={`ctx-tip-bar-fill tone-${tone}`} style={{ width: `${percent}%` }} /></div>}
+        {children}
       </div>
     </div>
   );

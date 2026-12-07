@@ -67,6 +67,7 @@ export interface HubBackendBridge {
       timeoutSec: number;
     }
   ): Promise<Record<string, unknown>>;
+  reportSubsessionBlocker(ctx: HubCallerContext, summary: string): Promise<Record<string, unknown>>;
   waitSubsessions(
     ctx: HubCallerContext,
     params: {
@@ -189,7 +190,7 @@ export const HUB_MCP_TOOLS = [
         },
         wait_result: {
           type: "boolean",
-          default: true,
+          default: false,
           description: "true 直接等待并返回该分会话结果；false 立即返回 session_id 以便并行派发多个分会话",
         },
         notify_on_complete: {
@@ -200,6 +201,11 @@ export const HUB_MCP_TOOLS = [
         timeout_sec: { type: "integer", default: 600, description: "等待超时秒数（默认 600）" },
       },
     },
+  },
+  {
+    name: "report_subsession_blocker",
+    description: "分会话发现已核实的阻断项时，先向主会话报告一次，再继续审查。",
+    inputSchema: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
   },
   {
     name: "wait_subsessions",
@@ -221,7 +227,7 @@ export const HUB_MCP_TOOLS = [
   {
     name: "list_subsessions",
     description:
-      "列出当前 Bot 下的所有分会话（名称、引擎类型、是否运行中、最新回复摘要），便于主会话掌握进展或继续复用分会话。",
+      "列出当前主会话下的分会话（名称、引擎类型、是否运行中、最新回复摘要），便于主会话掌握进展或继续复用分会话。",
     inputSchema: {
       type: "object",
       properties: {
@@ -722,11 +728,12 @@ export class HubMcpHandler {
           sessionId: typeof args.session_id === "string" ? args.session_id.trim() || undefined : undefined,
           workspaceRoot:
             typeof args.workspace_root === "string" ? args.workspace_root.trim() || undefined : undefined,
-          waitResult: args.wait_result !== false,
+          waitResult: args.wait_result === true,
           notifyOnComplete: args.notify_on_complete !== false,
           timeoutSec: Math.max(15, Math.min(1800, Number(args.timeout_sec) || 600)),
         });
       }
+      case "report_subsession_blocker": return this.bridge.reportSubsessionBlocker(ctx, String(args.summary ?? ""));
       case "wait_subsessions": {
         const sessionIds = Array.isArray(args.session_ids)
           ? args.session_ids.map((id) => String(id || "").trim()).filter(Boolean)

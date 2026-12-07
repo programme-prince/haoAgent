@@ -86,6 +86,20 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
     UNIQUE (bot_id, channel_id)
 );
 
+CREATE TABLE IF NOT EXISTS subsession_tasks (
+    id TEXT PRIMARY KEY,
+    parent_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    child_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'running',
+    delivery TEXT NOT NULL,
+    result TEXT NOT NULL DEFAULT '',
+    activity TEXT NOT NULL DEFAULT '已派发',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subtask_parent ON subsession_tasks(parent_id, delivery, state);
+CREATE INDEX IF NOT EXISTS idx_subtask_child ON subsession_tasks(child_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS dm_session_settings (
     channel_id       TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
     runtime_type     TEXT,
@@ -233,6 +247,17 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   const db = new DatabaseSync(dbPath);
   db.exec(DAEMON_SCHEMA_SQL);
+  // Older installations had exactly one coordinator per bot. Backfill only once.
+  const channelCols = db.prepare("PRAGMA table_info(channels)").all();
+  if (!channelCols.some(column => column.name === "parent_session_id")) {
+    db.exec(`BEGIN IMMEDIATE;
+      ALTER TABLE channels ADD COLUMN parent_session_id TEXT REFERENCES channels(id) ON DELETE SET NULL;
+      UPDATE channels AS child SET parent_session_id = (
+        SELECT home.id FROM channel_members member JOIN channels home ON home.id = 'ch_dm_' || member.bot_id
+        WHERE member.channel_id = child.id AND home.id <> child.id ORDER BY member.joined_at LIMIT 1
+      ) WHERE child.type = 'dm';
+      COMMIT;`);
+  }
   // Safe incremental migration for existing dm_session_settings tables
   const sessionCols = (
     db.prepare("PRAGMA table_info(dm_session_settings)").all() as Array<{ name: string }>

@@ -10,12 +10,19 @@ import {
 export const CreateBotSessionInputSchema = z.object({
   runtimeType: z.enum(["codex-app", "claude-sdk"]),
   name: z.string().trim().min(1).max(80).optional(),
+  parentSessionId: z.string().min(1).optional(),
   reuseEmpty: z.boolean().optional(),
   model: z.string().trim().max(120).optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   approvalPolicy: ApprovalPolicySchema.optional(),
 });
 export type CreateBotSessionInput = z.infer<typeof CreateBotSessionInputSchema>;
+export const DispatchTaskSchema = CreateBotSessionInputSchema.pick({ model: true, reasoningEffort: true, approvalPolicy: true }).extend({
+  title: z.string().trim().min(1).max(200), task: z.string().trim().min(1),
+  runtimeType: CreateBotSessionInputSchema.shape.runtimeType.optional(), sessionId: z.string().min(1).optional(),
+  workspaceRoot: z.string().optional(),
+}).strict();
+export interface SubsessionProgress { activity: string; updatedAt: string; state: string }
 export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });
 export const UpdateSessionConfigInputSchema = z.object({
   runtimeType: z.enum(["codex-app", "claude-sdk"]).optional(),
@@ -27,6 +34,13 @@ export type UpdateSessionConfigInput = z.infer<typeof UpdateSessionConfigInputSc
 
 export const ChannelTypeSchema = z.enum(["dm", "group"]);
 export type ChannelType = z.infer<typeof ChannelTypeSchema>;
+
+export interface ClaudeContextUsage {
+  tokens: number | null;
+  /** Window declared by the recorded model tag, if available. */
+  window: number | null;
+  lastCompaction: { automatic: boolean; tokens: number | null } | null;
+}
 
 export interface ChannelRecord {
   id: string;
@@ -43,6 +57,9 @@ export interface ChannelRecord {
     model?: string;
     reasoningEffort?: ReasoningEffort;
     primary: boolean;
+    parentSessionId?: string;
+    taskProgress?: SubsessionProgress;
+    pendingTasks?: number;
     busy: boolean;
   };
   archived: boolean;

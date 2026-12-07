@@ -6885,3 +6885,5 @@ body,
 
 .composer-foot > span { flex-shrink: 0; }
 .composer-foot button.mono { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
+
+.task-activity { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 10px; font-weight: normal; color: var(--muted); }

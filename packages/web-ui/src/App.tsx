@@ -167,6 +167,7 @@ export function App() {
   const [messageRows, setMessages] = useState<MessageRecord[]>([]);
   const messages = messageRows.filter((message) => message.channelId === activeChannelId);
   const [sessionCreator, setSessionCreator] = useState<string | null>(null);
+  const [childCreatorId, setChildCreatorId] = useState<string | null>(null);
   const [creatingSession, setCreatingSession] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [offers, setOffers] = useState<OfferRecord[]>([]);
@@ -569,7 +570,7 @@ export function App() {
           ev.channel,
           ...previous.filter((item) => item.id !== ev.channel.id),
         ]);
-        if (ev.channel.type === "dm" && !ev.channel.session?.primary && ev.channel.memberBotIds[0]) {
+        if (ev.channel.type === "dm" && ev.channel.memberBotIds[0]) {
           const ownerBotId = ev.channel.memberBotIds[0];
           setCollapsedBotIds((prev) => {
             if (!prev[ownerBotId]) return prev;
@@ -1063,26 +1064,16 @@ export function App() {
   const activeDmBot =
     activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const activeRuntime = activeChannel?.session?.runtimeType;
-  const createSession = async (botId: string, runtimeType: "codex-app" | "claude-sdk") => {
+  const createSession = async (botId: string, runtimeType: "codex-app" | "claude-sdk", parentSessionId?: string) => {
     setCreatingSession(true);
     try {
-      const { channel, reused } = await api.createBotSession(botId, {
-        runtimeType,
-        reuseEmpty: true,
-      });
+      const { channel } = await api.createBotSession(botId, { runtimeType, parentSessionId });
       setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
       setSessionCreator(null);
+      setChildCreatorId(null);
       setShowNewSessionMenu(false);
-      if (!channel.session?.primary) expandBot(botId);
+      expandBot(botId);
       openChannelTab(channel.id);
-      if (reused) {
-        const botName = botMap.get(botId)?.name || botId;
-        showToastMsg(
-          channel.id === activeChannelId
-            ? `当前已是「${botName}」的空白会话，直接输入即可`
-            : `已切换到「${botName}」现有的空白会话`
-        );
-      }
       requestAnimationFrame(() => textareaRef.current?.focus());
     } catch (error) {
       showToastMsg(error instanceof Error ? error.message : String(error));
@@ -1252,7 +1243,7 @@ export function App() {
             const ch = channelMap.get(id);
             if (!ch) return null;
             const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
-            const title = dmBot && !ch.session?.primary ? `${dmBot.name} · ${ch.name}` : dmBot?.name || ch.name;
+            const title = dmBot && ch.id !== `ch_dm_${dmBot.id}` ? `${dmBot.name} · ${ch.name}` : dmBot?.name || ch.name;
             const active = !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
             return (
               <div key={id} className={`tab-item ${active ? "active" : ""}`}>
@@ -1297,7 +1288,7 @@ export function App() {
             type="button"
             className={`chrome-button tab-add ${showNewSessionMenu ? "open" : ""}`}
             aria-label="新建会话"
-            title="新建会话（选择智能体）"
+            title="新建主会话（选择智能体）"
             aria-expanded={showNewSessionMenu}
             aria-haspopup="menu"
             onClick={() => setShowNewSessionMenu((v) => !v)}
@@ -1316,7 +1307,7 @@ export function App() {
               }
             >
               <div className="new-session-popover-head">
-                <div className="new-session-popover-title">新建会话</div>
+                <div className="new-session-popover-title">新建主会话</div>
                 <div className="new-session-popover-sub">选择智能体开启独立对话</div>
               </div>
               {enabledBots.length === 0 ? (
@@ -1606,10 +1597,25 @@ export function App() {
                         !q ||
                         bot.name.toLowerCase().includes(q) ||
                         bot.role.toLowerCase().includes(q);
-                      const visibleSessions =
+                      const matchingSessions =
                         q && !botDirectMatch
                           ? sessions.filter((s) => s.name.toLowerCase().includes(q))
                           : sessions;
+                      const matched = new Set(matchingSessions.map(c => c.id));
+                      const children = new Map<string, ChannelRecord[]>();
+                      for (const child of sessions) {
+                        const parentId = child.session?.parentSessionId;
+                        if (parentId && (matched.has(child.id) || matched.has(parentId))) {
+                          const siblings = children.get(parentId) ?? [];
+                          siblings.push(child);
+                          children.set(parentId, siblings);
+                        }
+                      }
+                      const visibleSessions = [
+                        ...(children.get(dmId) ?? []),
+                        ...sessions.filter(c => c.session?.primary && (matched.has(c.id) || children.has(c.id)))
+                          .flatMap(root => [root, ...(children.get(root.id) ?? [])]),
+                      ];
                       const isActive = activeChannelId === dmId;
                       const isCollapsed = Boolean(collapsedBotIds[bot.id]) && !q;
                       const hasActiveSubSession = sessions.some((s) => s.id === activeChannelId);
@@ -1670,7 +1676,7 @@ export function App() {
                                     type="button"
                                     className={`bot-ctrl-btn bot-add-session-btn ${sessionCreator === bot.id ? "open" : ""}`}
                                     aria-label={`为 ${bot.name} 新建会话`}
-                                    title="新建会话"
+                                    title="新建主会话"
                                     aria-expanded={sessionCreator === bot.id}
                                     onClick={() =>
                                       setSessionCreator((current) =>
@@ -1716,7 +1722,7 @@ export function App() {
 
                           {sessionCreator === bot.id && (
                             <div className="session-create-actions" aria-label="选择会话代理">
-                              <span className="session-create-label">新建会话</span>
+                              <span className="session-create-label">新建主会话</span>
                               <button
                                 type="button"
                                 className="btn xs"
@@ -1748,7 +1754,11 @@ export function App() {
                                     : channel.session?.runtimeType === "claude-sdk"
                                       ? "Claude"
                                       : "";
+                                const progress = channel.session?.taskProgress;
+                                const stateLabel = progress?.state === "done" ? "已完成" : progress?.state === "error" ? "失败" : progress?.state === "cancelled" ? "已中断" : "运行中";
+                                const progressLabel = progress ? `${stateLabel} · ${progress.activity} · ${new Date(progress.updatedAt).toLocaleTimeString()}` : "";
                                 const sessionTooltip = [
+                                  progressLabel,
                                   channel.name,
                                   sessionRtLabel ? `引擎: ${sessionRtLabel}` : "",
                                   channel.session?.model ? `模型: ${channel.session.model}` : "",
@@ -1762,6 +1772,7 @@ export function App() {
                                     type="button"
                                     className={`bot-session-row ${channel.id === activeChannelId ? "active" : ""} ${sessionContextOpen ? "context-open" : ""}`}
                                     aria-pressed={channel.id === activeChannelId}
+                                    style={channel.session?.parentSessionId && channel.session.parentSessionId !== dmId ? { paddingLeft: 26 } : undefined}
                                     title={sessionTooltip}
                                     onClick={() => openChannelTab(channel.id)}
                                     onContextMenu={(e) =>
@@ -1773,7 +1784,11 @@ export function App() {
                                     }
                                   >
                                     <IconChat size={12} className="bot-session-icon" />
-                                    <span className="bot-session-name">{channel.name}</span>
+                                    <span className="bot-session-name">{channel.name}
+                                      {progressLabel && <small className="task-activity">{progressLabel}</small>}
+                                      {!!channel.session?.pendingTasks && <small className="task-activity">等待 {channel.session.pendingTasks} 个分会话回报</small>}
+                                    </span>
+                                    <span className="bot-session-rt">{channel.session?.primary ? "主" : "分"}</span>
                                     {channel.session?.busy ? (
                                       <span className="session-busy-dot" title="运行中" />
                                     ) : (
@@ -2715,8 +2730,8 @@ export function App() {
                               current.map((item) => (item.id === channel.id ? channel : item))
                             );
                             if (
-                              activeChannel.session?.primary &&
-                              activeChannel.session.runtimeType === activeDmBot.runtimeType
+                              activeChannel.id === `ch_dm_${activeDmBot.id}` &&
+                              activeChannel.session?.runtimeType === activeDmBot.runtimeType
                             ) {
                               await api.updateBot(activeDmBot.id, {
                                 runtimeConfig: {
@@ -2729,7 +2744,7 @@ export function App() {
                             }
                             const modelText = patch.model || "本机 CLI 默认";
                             const effText = patch.reasoningEffort ? ` · ${patch.reasoningEffort}` : "";
-                            const scopeText = activeChannel.session?.primary ? "" : "（仅当前分会话）";
+                            const scopeText = activeChannel.id === `ch_dm_${activeDmBot.id}` ? "" : "（仅当前会话）";
                             showToastMsg(`已切换模型：${modelText}${effText}${scopeText}`);
                           }}
                         />
@@ -2750,6 +2765,9 @@ export function App() {
                         </button>
                       ) : null}
                       <ContextMeter
+                        key={activeChannel.id}
+                        channelId={activeChannel.id}
+                        busy={isStreaming}
                         messages={messages}
                         modelId={activeChannel.session?.model || activeDmBot?.runtimeConfig.model}
                         runtimeType={activeRuntime || activeDmBot?.runtimeType}
@@ -2794,13 +2812,21 @@ export function App() {
                 <div className="composer-foot">
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                     <span>
-                      <IconBot size={12} /> {activeChannel.session?.primary ? activeDmBot?.name || activeChannel.name : activeChannel.name}
+                      <IconBot size={12} /> {activeChannel.name}{activeChannel.session && (activeChannel.session.primary ? " · 主会话" : " · 分会话")}
                     </span>
-                    {activeDmBot ? <button type="button" className="btn-link" onClick={() => {
-                      setShowSidebar(true);
-                      setBotsOpen(true);
-                      setSessionCreator(activeDmBot.id);
-                    }}>新建会话</button> : <button
+                    {!!activeChannel.session?.pendingTasks && <span>等待 {activeChannel.session.pendingTasks} 个分会话回报</span>}
+                    {activeDmBot ? activeChannel.session?.primary && <>
+                      <button type="button" className="btn-link" aria-expanded={childCreatorId === activeChannel.id}
+                        onClick={() => setChildCreatorId(id => id === activeChannel.id ? null : activeChannel.id)}>
+                        新建分会话
+                      </button>
+                      {childCreatorId === activeChannel.id && (["codex-app", "claude-sdk"] as const).map(runtime => (
+                        <button key={runtime} type="button" className="btn xs" disabled={creatingSession}
+                          onClick={() => void createSession(activeDmBot.id, runtime, activeChannel.id)}>
+                          {runtime === "codex-app" ? "Codex" : "Claude Code"}
+                        </button>
+                      ))}
+                    </> : <button
                       type="button"
                       className="btn-link"
                       style={{ fontSize: 11.5, color: "var(--muted)" }}

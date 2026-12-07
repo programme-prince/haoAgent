@@ -7,6 +7,7 @@ import type {
   BotConfig,
   BotFileNode,
   ChannelRecord,
+  ClaudeContextUsage,
   CreateAutomationInput,
   CreateBotInput,
   CreateBotSessionInput,
@@ -244,6 +245,8 @@ export const api = {
       `/api/v1/channels/${encodeURIComponent(channelId)}/upload`,
       { method: "POST", body: JSON.stringify({ files }) }
     ),
+  getClaudeContext: (channelId: string) =>
+    request<{ usage: ClaudeContextUsage | null }>(`/api/v1/channels/${encodeURIComponent(channelId)}/context-usage`),
   listMessages: (channelId: string) =>
     request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`),
   sendMessage: (
