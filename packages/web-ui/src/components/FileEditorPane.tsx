@@ -1,7 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
+import hljs from "highlight.js/lib/common";
+import dockerfileLang from "highlight.js/lib/languages/dockerfile";
+import powershellLang from "highlight.js/lib/languages/powershell";
 import { api } from "../api.js";
-import { IconCheck, IconClose, IconFile, IconRefresh } from "../icons.js";
+import { IconCheck, IconClose, IconCopy, IconFile, IconRefresh } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+
+if (!hljs.getLanguage("powershell")) {
+  hljs.registerLanguage("powershell", powershellLang);
+}
+if (!hljs.getLanguage("dockerfile")) {
+  hljs.registerLanguage("dockerfile", dockerfileLang);
+}
 
 export interface OpenFileTab {
   tabId: string;
@@ -16,6 +26,131 @@ export interface OpenFileTab {
   isDirty?: boolean;
 }
 
+interface LanguageMeta {
+  hljsLang: string;
+  label: string;
+}
+
+const EXT_LANG_MAP: Record<string, LanguageMeta> = {
+  json: { hljsLang: "json", label: "JSON" },
+  jsonc: { hljsLang: "json", label: "JSONC" },
+  jsonl: { hljsLang: "json", label: "JSONL" },
+  ts: { hljsLang: "typescript", label: "TypeScript" },
+  mts: { hljsLang: "typescript", label: "TypeScript" },
+  cts: { hljsLang: "typescript", label: "TypeScript" },
+  tsx: { hljsLang: "typescript", label: "TSX" },
+  js: { hljsLang: "javascript", label: "JavaScript" },
+  mjs: { hljsLang: "javascript", label: "JavaScript" },
+  cjs: { hljsLang: "javascript", label: "JavaScript" },
+  jsx: { hljsLang: "javascript", label: "JSX" },
+  py: { hljsLang: "python", label: "Python" },
+  pyw: { hljsLang: "python", label: "Python" },
+  css: { hljsLang: "css", label: "CSS" },
+  scss: { hljsLang: "scss", label: "SCSS" },
+  sass: { hljsLang: "scss", label: "Sass" },
+  less: { hljsLang: "less", label: "Less" },
+  html: { hljsLang: "xml", label: "HTML" },
+  htm: { hljsLang: "xml", label: "HTML" },
+  vue: { hljsLang: "xml", label: "Vue" },
+  svelte: { hljsLang: "xml", label: "Svelte" },
+  xml: { hljsLang: "xml", label: "XML" },
+  svg: { hljsLang: "xml", label: "SVG" },
+  yaml: { hljsLang: "yaml", label: "YAML" },
+  yml: { hljsLang: "yaml", label: "YAML" },
+  toml: { hljsLang: "ini", label: "TOML" },
+  ini: { hljsLang: "ini", label: "INI" },
+  cfg: { hljsLang: "ini", label: "Config" },
+  conf: { hljsLang: "ini", label: "Config" },
+  env: { hljsLang: "ini", label: "ENV" },
+  properties: { hljsLang: "ini", label: "Properties" },
+  sh: { hljsLang: "bash", label: "Shell" },
+  bash: { hljsLang: "bash", label: "Bash" },
+  zsh: { hljsLang: "bash", label: "Zsh" },
+  ps1: { hljsLang: "powershell", label: "PowerShell" },
+  psm1: { hljsLang: "powershell", label: "PowerShell" },
+  bat: { hljsLang: "bash", label: "Batch" },
+  cmd: { hljsLang: "bash", label: "CMD" },
+  sql: { hljsLang: "sql", label: "SQL" },
+  go: { hljsLang: "go", label: "Go" },
+  rs: { hljsLang: "rust", label: "Rust" },
+  java: { hljsLang: "java", label: "Java" },
+  kt: { hljsLang: "kotlin", label: "Kotlin" },
+  kts: { hljsLang: "kotlin", label: "Kotlin" },
+  c: { hljsLang: "c", label: "C" },
+  h: { hljsLang: "c", label: "C Header" },
+  cpp: { hljsLang: "cpp", label: "C++" },
+  cc: { hljsLang: "cpp", label: "C++" },
+  cxx: { hljsLang: "cpp", label: "C++" },
+  hpp: { hljsLang: "cpp", label: "C++" },
+  cs: { hljsLang: "csharp", label: "C#" },
+  php: { hljsLang: "php", label: "PHP" },
+  rb: { hljsLang: "ruby", label: "Ruby" },
+  swift: { hljsLang: "swift", label: "Swift" },
+  lua: { hljsLang: "lua", label: "Lua" },
+  r: { hljsLang: "r", label: "R" },
+  graphql: { hljsLang: "graphql", label: "GraphQL" },
+  gql: { hljsLang: "graphql", label: "GraphQL" },
+  diff: { hljsLang: "diff", label: "Diff" },
+  patch: { hljsLang: "diff", label: "Patch" },
+  md: { hljsLang: "markdown", label: "Markdown" },
+  markdown: { hljsLang: "markdown", label: "Markdown" },
+  txt: { hljsLang: "plaintext", label: "纯文本" },
+  log: { hljsLang: "plaintext", label: "日志" },
+};
+
+function detectLanguage(fileName: string): LanguageMeta {
+  const lower = fileName.toLowerCase();
+  if (lower === "dockerfile" || lower.startsWith("dockerfile.")) {
+    return { hljsLang: "dockerfile", label: "Dockerfile" };
+  }
+  if (lower === "makefile" || lower === "gnumakefile") {
+    return { hljsLang: "makefile", label: "Makefile" };
+  }
+  if (lower === ".env" || lower.startsWith(".env.")) {
+    return { hljsLang: "ini", label: "ENV" };
+  }
+  if (lower.endsWith("rc") && (lower.includes("json") || lower === ".prettierrc" || lower === ".eslintrc")) {
+    return { hljsLang: "json", label: "JSON" };
+  }
+  const dotIdx = lower.lastIndexOf(".");
+  if (dotIdx > 0 && dotIdx < lower.length - 1) {
+    const ext = lower.slice(dotIdx + 1);
+    if (EXT_LANG_MAP[ext]) return EXT_LANG_MAP[ext];
+  }
+  return { hljsLang: "plaintext", label: "纯文本" };
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function splitHighlightedHtmlByLines(html: string): string[] {
+  const rawLines = html.split(/\r?\n/);
+  const openTags: string[] = [];
+  const tagRegex = /<(\/?)span\b[^>]*>/g;
+
+  return rawLines.map((line) => {
+    const prefix = openTags.join("");
+    tagRegex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tagRegex.exec(line)) !== null) {
+      if (match[1] === "/") {
+        openTags.pop();
+      } else {
+        openTags.push(match[0]);
+      }
+    }
+    const suffix = "</span>".repeat(openTags.length);
+    return `${prefix}${line}${suffix}`;
+  });
+}
+
+const MAX_HIGHLIGHT_CHARS = 250_000;
+
 export function FileEditorPane(props: {
   tab: OpenFileTab;
   onClose: () => void;
@@ -27,11 +162,11 @@ export function FileEditorPane(props: {
   const lowerName = props.tab.fileName.toLowerCase();
   const isMarkdown = lowerName.endsWith(".md") || lowerName.endsWith(".markdown");
   const isJson = lowerName.endsWith(".json");
-  const supportsPreview = isMarkdown || isJson;
+  const langMeta = useMemo(() => detectLanguage(props.tab.fileName), [props.tab.fileName]);
 
-  const [viewMode, setViewMode] = useState<"preview" | "edit">(
-    supportsPreview ? "preview" : "edit"
-  );
+  const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
+  const [wordWrap, setWordWrap] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
   const [readonly, setReadonly] = useState(false);
@@ -61,7 +196,7 @@ export function FileEditorPane(props: {
       setReadonly(res.readonly);
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
-      setViewMode(res.readonly || isMarkdown || isJson ? "preview" : "edit");
+      setViewMode("preview");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -100,7 +235,7 @@ export function FileEditorPane(props: {
     }
   };
 
-  const formattedJson = useMemo(() => {
+  const displayCode = useMemo(() => {
     if (!isJson) return content;
     try {
       return JSON.stringify(JSON.parse(content), null, 2);
@@ -108,6 +243,35 @@ export function FileEditorPane(props: {
       return content;
     }
   }, [isJson, content]);
+
+  const highlightedLines = useMemo(() => {
+    if (isMarkdown || isImage) return [];
+    const normalized = displayCode.replace(/\r\n/g, "\n");
+    if (!normalized) return [];
+
+    if (normalized.length > MAX_HIGHLIGHT_CHARS || langMeta.hljsLang === "plaintext") {
+      return normalized.split("\n").map((line) => escapeHtml(line));
+    }
+
+    try {
+      const html = hljs.getLanguage(langMeta.hljsLang)
+        ? hljs.highlight(normalized, { language: langMeta.hljsLang, ignoreIllegals: true }).value
+        : escapeHtml(normalized);
+      return splitHighlightedHtmlByLines(html);
+    } catch {
+      return normalized.split("\n").map((line) => escapeHtml(line));
+    }
+  }, [displayCode, isMarkdown, isImage, langMeta.hljsLang]);
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(displayCode);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      props.onToast("复制失败，请手动复制");
+    }
+  };
 
   return (
     <div
@@ -134,7 +298,7 @@ export function FileEditorPane(props: {
           {readonly && <span className="pill-tag">只读</span>}
         </div>
         <div className="file-pane-actions">
-          {!isImage && supportsPreview && !readonly && (
+          {!isImage && !readonly && (
             <div className="mode-segmented">
               <button
                 type="button"
@@ -195,9 +359,66 @@ export function FileEditorPane(props: {
             </div>
           )}
         </div>
-      ) : viewMode === "preview" && isJson ? (
-        <div className="file-pane-scroll">
-          <pre className="json-preview mono">{formattedJson}</pre>
+      ) : viewMode === "preview" ? (
+        <div className="code-preview-container">
+          <div className="code-preview-toolbar">
+            <div className="code-preview-meta">
+              <span className="code-preview-lang">{langMeta.label}</span>
+              <span className="code-preview-stat">{highlightedLines.length} 行</span>
+              {!readonly && <span className="code-preview-hint">双击内容可切换编辑</span>}
+            </div>
+            <div className="code-preview-tools">
+              <button
+                type="button"
+                className={`code-tool-btn ${wordWrap ? "active" : ""}`}
+                onClick={() => setWordWrap((v) => !v)}
+                title="切换自动换行"
+              >
+                自动换行
+              </button>
+              <button
+                type="button"
+                className={`code-tool-btn ${copiedCode ? "copied" : ""}`}
+                onClick={() => void handleCopyCode()}
+                title="复制文件内容"
+              >
+                {copiedCode ? (
+                  <>
+                    <IconCheck size={12} /> 已复制
+                  </>
+                ) : (
+                  <>
+                    <IconCopy size={12} /> 复制
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`code-preview-scroll ${wordWrap ? "wrap" : ""}`}
+            onDoubleClick={() => {
+              if (!readonly) setViewMode("edit");
+            }}
+          >
+            {highlightedLines.length === 0 ? (
+              <div className="code-preview-empty">（空文件）</div>
+            ) : (
+              <div className={`code-lines hljs language-${langMeta.hljsLang}`}>
+                {highlightedLines.map((lineHtml, idx) => (
+                  <div key={idx} className="code-line">
+                    <span className="code-line-no" aria-hidden="true">
+                      {idx + 1}
+                    </span>
+                    <span
+                      className="code-line-content"
+                      dangerouslySetInnerHTML={{ __html: lineHtml || "\u200b" }}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <textarea

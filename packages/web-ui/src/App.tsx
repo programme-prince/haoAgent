@@ -178,6 +178,8 @@ export function App() {
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showNewSessionMenu, setShowNewSessionMenu] = useState(false);
+  const [newSessionMenuPos, setNewSessionMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, PendingAttachment[]>>({});
   const [replyTargets, setReplyTargets] = useState<Record<string, ReplyTarget | null>>({});
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
@@ -207,6 +209,7 @@ export function App() {
   const tabsRef = useRef<HTMLDivElement>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const newSessionMenuRef = useRef<HTMLDivElement>(null);
 
   const openSettings = (tab?: SettingsTab, botId?: string) => {
     if (tab) setSettingsTab(tab);
@@ -299,6 +302,35 @@ export function App() {
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [showUserMenu]);
+
+  useEffect(() => {
+    if (!showNewSessionMenu) return;
+    const updatePosition = () => {
+      const el = newSessionMenuRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const menuWidth = 328;
+      const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12));
+      setNewSessionMenuPos({ top: rect.bottom + 6, left });
+    };
+    updatePosition();
+    const onMouseDown = (e: MouseEvent) => {
+      if (newSessionMenuRef.current && !newSessionMenuRef.current.contains(e.target as Node)) {
+        setShowNewSessionMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowNewSessionMenu(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [showNewSessionMenu]);
 
   useEffect(() => {
     const strip = tabsRef.current;
@@ -856,6 +888,7 @@ export function App() {
       const { channel } = await api.createBotSession(botId, { runtimeType });
       setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
       setSessionCreator(null);
+      setShowNewSessionMenu(false);
       expandBot(botId);
       openChannelTab(channel.id);
     } catch (error) {
@@ -985,6 +1018,16 @@ export function App() {
           .filter((b): b is BotConfig => Boolean(b))
       : [];
 
+  const enabledBots = bots.filter((b) => b.enabled !== false);
+  const defaultSessionRuntimeForBot = (bot: BotConfig): "codex-app" | "claude-sdk" => {
+    if (bot.runtimeType === "claude-sdk") return "claude-sdk";
+    if (bot.runtimeType === "codex-app") return "codex-app";
+    const claudeAvail = runtimes.some((r) => r.type === "claude-sdk" && r.available);
+    const codexAvail = runtimes.some((r) => r.type === "codex-app" && r.available);
+    if (claudeAvail && !codexAvail) return "claude-sdk";
+    return "codex-app";
+  };
+
   const availableRuntimeNames = runtimes
     .filter((r) => r.available && r.type !== "mock")
     .map((r) => (r.type === "claude-sdk" ? "Claude ✓" : r.type === "codex-app" ? "Codex ✓" : `${r.type} ✓`));
@@ -1056,9 +1099,106 @@ export function App() {
             );
           })}
         </div>
-        <button className="chrome-button tab-add" aria-label="创建新 Bot" title="创建新 Bot" onClick={() => setShowCreateBot(true)}>
-          <IconPlus size={15} />
-        </button>
+        <div className="tab-add-anchor" ref={newSessionMenuRef}>
+          <button
+            type="button"
+            className={`chrome-button tab-add ${showNewSessionMenu ? "open" : ""}`}
+            aria-label="新建会话"
+            title="新建会话（选择智能体）"
+            aria-expanded={showNewSessionMenu}
+            aria-haspopup="menu"
+            onClick={() => setShowNewSessionMenu((v) => !v)}
+          >
+            <IconPlus size={15} />
+          </button>
+          {showNewSessionMenu && (
+            <div
+              className="new-session-popover"
+              role="menu"
+              aria-label="新建会话"
+              style={
+                newSessionMenuPos
+                  ? { top: newSessionMenuPos.top, left: newSessionMenuPos.left }
+                  : undefined
+              }
+            >
+              <div className="new-session-popover-head">
+                <div className="new-session-popover-title">新建会话</div>
+                <div className="new-session-popover-sub">选择智能体开启独立对话</div>
+              </div>
+              {enabledBots.length === 0 ? (
+                <div className="new-session-popover-empty">
+                  <span>暂无可用智能体</span>
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    onClick={() => {
+                      setShowNewSessionMenu(false);
+                      setShowCreateBot(true);
+                    }}
+                  >
+                    <IconPlus size={13} /> 创建新 Bot
+                  </button>
+                </div>
+              ) : (
+                <div className="new-session-bot-list">
+                  {enabledBots.map((bot) => {
+                    const defaultRt = defaultSessionRuntimeForBot(bot);
+                    return (
+                      <div key={bot.id} className="new-session-bot-row">
+                        <button
+                          type="button"
+                          className="new-session-bot-main"
+                          disabled={creatingSession}
+                          title={`使用默认引擎 (${defaultRt === "claude-sdk" ? "Claude Code" : "Codex"}) 为 ${bot.name} 新建会话`}
+                          onClick={() => void createSession(bot.id, defaultRt)}
+                        >
+                          <BotAvatar value={bot.avatar} size="sm" />
+                          <div className="new-session-bot-info">
+                            <span className="new-session-bot-name">{bot.name}</span>
+                            <span className="new-session-bot-role">{bot.role}</span>
+                          </div>
+                        </button>
+                        <div className="new-session-rt-pills" role="group" aria-label={`为 ${bot.name} 选择引擎`}>
+                          <button
+                            type="button"
+                            className={`new-session-rt-btn ${defaultRt === "codex-app" ? "is-default" : ""}`}
+                            disabled={creatingSession}
+                            title={`使用 Codex 为 ${bot.name} 新建会话`}
+                            onClick={() => void createSession(bot.id, "codex-app")}
+                          >
+                            Codex
+                          </button>
+                          <button
+                            type="button"
+                            className={`new-session-rt-btn ${defaultRt === "claude-sdk" ? "is-default" : ""}`}
+                            disabled={creatingSession}
+                            title={`使用 Claude Code 为 ${bot.name} 新建会话`}
+                            onClick={() => void createSession(bot.id, "claude-sdk")}
+                          >
+                            Claude
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="new-session-popover-foot">
+                <button
+                  type="button"
+                  className="new-session-foot-btn"
+                  onClick={() => {
+                    setShowNewSessionMenu(false);
+                    setShowCreateBot(true);
+                  }}
+                >
+                  <IconPlus size={12} /> 新建智能体 (Bot)
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
         <div className="topbar-drag-space" />
         {!showSettings && workspaceView === "chat" && (
           <button

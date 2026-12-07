@@ -25,11 +25,59 @@ function pickStr(args: Record<string, unknown>, keys: string[]): string {
   return "";
 }
 
+function unwrapShellCommand(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+
+  let inner = trimmed;
+  const psMatch = trimmed.match(
+    /^["']?(?:[A-Za-z]:\\[^"']*\\)?(?:powershell|pwsh)(?:\.exe)?["']?\s+(?:-[A-Za-z]+\s+)*-(?:Command|EncodedCommand|c)\s+([\s\S]+)$/i
+  );
+  if (psMatch) {
+    inner = psMatch[1].trim();
+  } else {
+    const cmdMatch = trimmed.match(
+      /^["']?(?:[A-Za-z]:\\[^"']*\\)?cmd(?:\.exe)?["']?\s+\/[cCkK]\s+([\s\S]+)$/i
+    );
+    if (cmdMatch) {
+      inner = cmdMatch[1].trim();
+    } else {
+      const shMatch = trimmed.match(
+        /^["']?(?:\/[\w./-]*\/)?(?:bash|zsh|sh)["']?\s+-[a-z]*c\s+([\s\S]+)$/i
+      );
+      if (shMatch) inner = shMatch[1].trim();
+    }
+  }
+
+  if (
+    inner.length >= 2 &&
+    ((inner.startsWith('"') && inner.endsWith('"')) ||
+      (inner.startsWith("'") && inner.endsWith("'")))
+  ) {
+    inner = inner.slice(1, -1).trim();
+  }
+
+  return inner.replace(/\s+/g, " ");
+}
+
+function looksLikeShellCommand(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (/^["']?(?:[A-Za-z]:\\[^"']*\\)?(?:powershell|pwsh|cmd)(?:\.exe)?["']?\s+/i.test(t)) {
+    return true;
+  }
+  if (/^["']?(?:\/[\w./-]*\/)?(?:bash|zsh|sh)["']?\s+-[a-z]*c\s+/i.test(t)) {
+    return true;
+  }
+  return false;
+}
+
 function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
-  const rawName = tc.toolName || "tool";
+  const rawName = (tc.toolName || "tool").trim();
   const shortName = rawName.replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "");
   const lower = shortName.toLowerCase();
   const args = tc.args ?? {};
+  const itemType = typeof args.type === "string" ? args.type.toLowerCase() : "";
 
   // 文件读取
   if (lower === "read" || lower === "read_file" || lower === "view_file") {
@@ -42,18 +90,27 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
     return { verb: "编辑", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
   }
-  if (lower === "write" || lower === "write_file" || lower === "filechange") {
+  if (lower === "write" || lower === "write_file" || lower === "filechange" || itemType === "filechange") {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
     return { verb: "写入", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
   }
 
-  // 终端命令
-  if (lower === "bash" || lower === "commandexecution" || lower === "run_command" || lower === "shell") {
-    const cmd = pickStr(args, ["command", "cmd", "CommandLine"]);
-    const preview = cmd.replace(/\s+/g, " ");
+  // 终端命令（兼容 Codex 将完整命令写入 toolName 的历史记录）
+  if (
+    lower === "bash" ||
+    lower === "commandexecution" ||
+    lower === "run_command" ||
+    lower === "shell" ||
+    lower === "powershell" ||
+    itemType === "commandexecution" ||
+    looksLikeShellCommand(rawName)
+  ) {
+    const cmd = pickStr(args, ["command", "cmd", "CommandLine"]) || (looksLikeShellCommand(rawName) ? rawName : "");
+    const unwrapped = unwrapShellCommand(cmd);
+    const preview = unwrapped || cmd.replace(/\s+/g, " ");
     return {
       verb: "运行命令",
-      target: preview ? (preview.length > 56 ? `${preview.slice(0, 56)}…` : preview) : "终端命令",
+      target: preview ? (preview.length > 96 ? `${preview.slice(0, 96)}…` : preview) : "终端命令",
       fullTarget: cmd || undefined,
       category: "cmd",
     };
@@ -113,12 +170,21 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     };
   }
 
-  // 通用兜底：提取第一个有意义的字符串参数
+  // 通用兜底：提取第一个有意义的字符串参数，避免超长 toolName 撑破布局
   const firstVal = Object.values(args).find((v) => typeof v === "string" && v.trim()) as string | undefined;
+  if (shortName.length > 36 && /\s/.test(shortName)) {
+    const compact = shortName.replace(/\s+/g, " ");
+    return {
+      verb: "执行操作",
+      target: compact.length > 96 ? `${compact.slice(0, 96)}…` : compact,
+      fullTarget: shortName,
+      category: "other",
+    };
+  }
   return {
-    verb: shortName,
-    target: firstVal ? (firstVal.length > 48 ? `${firstVal.slice(0, 48)}…` : firstVal) : "",
-    fullTarget: firstVal,
+    verb: shortName.length > 36 ? `${shortName.slice(0, 36)}…` : shortName,
+    target: firstVal ? (firstVal.length > 64 ? `${firstVal.slice(0, 64)}…` : firstVal) : "",
+    fullTarget: firstVal || (shortName.length > 36 ? shortName : undefined),
     category: "other",
   };
 }
@@ -239,7 +305,8 @@ export function ActivityTrace(props: {
               {steps.map(({ tc, info, effectiveStatus }) => {
                 const isStepOpen = Boolean(expandedCallIds[tc.callId]);
                 const hasArgs = tc.args && Object.keys(tc.args).length > 0;
-                const hasDetails = hasArgs || Boolean(tc.resultPreview);
+                const hasFullCommand = info.category === "cmd" && Boolean(info.fullTarget);
+                const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasFullCommand;
                 return (
                   <div key={tc.callId} className={`activity-step ${effectiveStatus}`}>
                     <button
@@ -268,9 +335,17 @@ export function ActivityTrace(props: {
 
                     {isStepOpen && hasDetails && (
                       <div className="activity-step-detail">
+                        {hasFullCommand && (
+                          <div className="activity-detail-block">
+                            <div className="activity-detail-label">完整命令</div>
+                            <pre className="activity-detail-pre">{info.fullTarget}</pre>
+                          </div>
+                        )}
                         {hasArgs && (
                           <div className="activity-detail-block">
-                            <div className="activity-detail-label">参数 ({tc.toolName})</div>
+                            <div className="activity-detail-label">
+                              参数 ({info.category === "cmd" ? "commandExecution" : tc.toolName})
+                            </div>
                             <pre className="activity-detail-pre">
                               {JSON.stringify(tc.args, null, 2)}
                             </pre>

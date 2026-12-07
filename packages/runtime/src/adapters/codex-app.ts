@@ -220,7 +220,10 @@ class CodexAppSession implements RuntimeSession {
             type: "tool_call",
             toolCall: {
               callId: String(item.id || crypto.randomBytes(4).toString("hex")),
-              toolName: String(item.tool || item.command || itemType),
+              toolName:
+                itemType === "mcpToolCall"
+                  ? String(item.tool || itemType)
+                  : itemType,
               args: item,
               status: method === "item/completed" ? "completed" : "running",
               resultPreview:

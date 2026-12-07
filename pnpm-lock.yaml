@@ -91,6 +91,9 @@ importers:
       '@haoagent/shared':
         specifier: workspace:*
         version: link:../shared
+      highlight.js:
+        specifier: ^11.11.2
+        version: 11.11.2
       katex:
         specifier: ^0.16.22
         version: 0.16.47
