@@ -24,8 +24,6 @@
 
 * {
   box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
 }
 
 *::-webkit-scrollbar {
@@ -1750,10 +1748,20 @@ body,
   max-width: calc(100% - 7px);
 }
 
+.activity-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .activity-thought {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  padding: 2px 0;
 }
 
 .activity-section-label {
@@ -1765,15 +1773,13 @@ body,
 
 .activity-thought-text {
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.62;
   color: var(--muted);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 220px;
   overflow-y: auto;
   padding-right: 4px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.14) transparent;
 }
 
 .activity-steps {
@@ -3298,8 +3304,6 @@ body,
   max-height: 248px;
   overflow-y: auto;
   padding-right: 2px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
 }
 
 .model-list::-webkit-scrollbar {
@@ -3636,8 +3640,6 @@ body,
   max-height: 268px;
   overflow-y: auto;
   padding: 0 4px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(15, 23, 42, 0.14) transparent;
 }
 
 .ag-model-list::-webkit-scrollbar {

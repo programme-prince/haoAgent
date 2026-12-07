@@ -51,6 +51,8 @@ export interface ToolCallSnapshot {
   args: Record<string, unknown>;
   status: "pending" | "running" | "completed" | "error";
   resultPreview?: string;
+  /** Offset in MessageRecord.thought when this tool call started, used for interleaved timeline rendering. */
+  thoughtOffset?: number;
 }
 
 export interface AttachmentRecord {

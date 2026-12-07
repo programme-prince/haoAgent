@@ -564,8 +564,22 @@ export function App() {
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id !== ev.messageId) return m;
-            const others = m.toolCalls.filter((t) => t.callId !== ev.toolCall.callId);
-            return { ...m, toolCalls: [...others, ev.toolCall] };
+            const idx = m.toolCalls.findIndex((t) => t.callId === ev.toolCall.callId);
+            if (idx >= 0) {
+              const next = [...m.toolCalls];
+              const existing = next[idx];
+              next[idx] = {
+                ...existing,
+                ...ev.toolCall,
+                thoughtOffset: existing.thoughtOffset ?? ev.toolCall.thoughtOffset,
+              };
+              return { ...m, toolCalls: next };
+            }
+            const withOffset =
+              typeof ev.toolCall.thoughtOffset === "number"
+                ? ev.toolCall
+                : { ...ev.toolCall, thoughtOffset: m.thought.length };
+            return { ...m, toolCalls: [...m.toolCalls, withOffset] };
           })
         );
       } else if (ev.type === "message.done") {

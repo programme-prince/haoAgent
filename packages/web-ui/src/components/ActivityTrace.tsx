@@ -261,6 +261,55 @@ export function ActivityTrace(props: {
     });
   }, [props.toolCalls, isStreaming, props.status]);
 
+  type TimelineEntry =
+    | { kind: "thought"; key: string; text: string; showLabel?: boolean }
+    | { kind: "tool"; key: string; step: (typeof steps)[number] };
+
+  const timeline = useMemo<TimelineEntry[]>(() => {
+    const rawThought = props.thought || "";
+    const entries: TimelineEntry[] = [];
+
+    if (steps.length === 0) {
+      if (rawThought.trim()) {
+        entries.push({ kind: "thought", key: "th-only", text: rawThought.trim(), showLabel: true });
+      }
+      return entries;
+    }
+
+    const hasOffsets = steps.some((s) => typeof s.tc.thoughtOffset === "number");
+    if (!hasOffsets) {
+      if (rawThought.trim()) {
+        entries.push({ kind: "thought", key: "th-legacy", text: rawThought.trim(), showLabel: true });
+      }
+      for (const step of steps) {
+        entries.push({ kind: "tool", key: step.tc.callId, step });
+      }
+      return entries;
+    }
+
+    let cursor = 0;
+    steps.forEach((step, idx) => {
+      const rawOffset = step.tc.thoughtOffset;
+      const offset =
+        typeof rawOffset === "number"
+          ? Math.max(cursor, Math.min(rawOffset, rawThought.length))
+          : cursor;
+      const seg = rawThought.slice(cursor, offset).trim();
+      if (seg) {
+        entries.push({ kind: "thought", key: `th-${idx}`, text: seg });
+      }
+      entries.push({ kind: "tool", key: step.tc.callId, step });
+      cursor = offset;
+    });
+
+    const tail = rawThought.slice(cursor).trim();
+    if (tail) {
+      entries.push({ kind: "thought", key: "th-tail", text: tail });
+    }
+
+    return entries;
+  }, [props.thought, steps]);
+
   if (!hasThought && steps.length === 0) return null;
 
   const open = manualOpen !== undefined ? manualOpen : isLiveWorking;
@@ -293,77 +342,77 @@ export function ActivityTrace(props: {
 
       {open && (
         <div className="activity-body">
-          {hasThought && (
-            <div className="activity-thought">
-              <div className="activity-section-label">思考过程</div>
-              <div className="activity-thought-text">{props.thought}</div>
-            </div>
-          )}
-
-          {steps.length > 0 && (
-            <div className="activity-steps">
-              {steps.map(({ tc, info, effectiveStatus }) => {
-                const isStepOpen = Boolean(expandedCallIds[tc.callId]);
-                const hasArgs = tc.args && Object.keys(tc.args).length > 0;
-                const hasFullCommand = info.category === "cmd" && Boolean(info.fullTarget);
-                const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasFullCommand;
+          <div className="activity-timeline">
+            {timeline.map((entry) => {
+              if (entry.kind === "thought") {
                 return (
-                  <div key={tc.callId} className={`activity-step ${effectiveStatus}`}>
-                    <button
-                      type="button"
-                      className={`activity-step-row ${hasDetails ? "clickable" : ""}`}
-                      onClick={() => hasDetails && toggleCallDetail(tc.callId)}
-                      title={info.fullTarget || tc.toolName}
-                    >
-                      <span className={`activity-step-icon ${effectiveStatus}`}>
-                        {effectiveStatus === "completed" ? (
-                          <IconCheck size={11} />
-                        ) : effectiveStatus === "error" ? (
-                          <IconClose size={10} />
-                        ) : (
-                          <span className="activity-spinner" />
-                        )}
-                      </span>
-                      <span className="activity-step-verb">{info.verb}</span>
-                      {info.target && <code className="activity-step-target">{info.target}</code>}
-                      {hasDetails && (
-                        <span className="activity-step-expand">
-                          {isStepOpen ? "收起" : "详情"}
-                        </span>
-                      )}
-                    </button>
-
-                    {isStepOpen && hasDetails && (
-                      <div className="activity-step-detail">
-                        {hasFullCommand && (
-                          <div className="activity-detail-block">
-                            <div className="activity-detail-label">完整命令</div>
-                            <pre className="activity-detail-pre">{info.fullTarget}</pre>
-                          </div>
-                        )}
-                        {hasArgs && (
-                          <div className="activity-detail-block">
-                            <div className="activity-detail-label">
-                              参数 ({info.category === "cmd" ? "commandExecution" : tc.toolName})
-                            </div>
-                            <pre className="activity-detail-pre">
-                              {JSON.stringify(tc.args, null, 2)}
-                            </pre>
-                          </div>
-                        )}
-                        {tc.resultPreview && (
-                          <div className="activity-detail-block">
-                            <div className="activity-detail-label">返回预览</div>
-                            <pre className="activity-detail-pre">{tc.resultPreview}</pre>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                  <div key={entry.key} className="activity-thought">
+                    {entry.showLabel && <div className="activity-section-label">思考过程</div>}
+                    <div className="activity-thought-text">{entry.text}</div>
                   </div>
                 );
-              })}
-            </div>
-          )}
+              }
+              const { tc, info, effectiveStatus } = entry.step;
+              const isStepOpen = Boolean(expandedCallIds[tc.callId]);
+              const hasArgs = tc.args && Object.keys(tc.args).length > 0;
+              const hasFullCommand = info.category === "cmd" && Boolean(info.fullTarget);
+              const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasFullCommand;
+              return (
+                <div key={entry.key} className={`activity-step ${effectiveStatus}`}>
+                  <button
+                    type="button"
+                    className={`activity-step-row ${hasDetails ? "clickable" : ""}`}
+                    onClick={() => hasDetails && toggleCallDetail(tc.callId)}
+                    title={info.fullTarget || tc.toolName}
+                  >
+                    <span className={`activity-step-icon ${effectiveStatus}`}>
+                      {effectiveStatus === "completed" ? (
+                        <IconCheck size={11} />
+                      ) : effectiveStatus === "error" ? (
+                        <IconClose size={10} />
+                      ) : (
+                        <span className="activity-spinner" />
+                      )}
+                    </span>
+                    <span className="activity-step-verb">{info.verb}</span>
+                    {info.target && <code className="activity-step-target">{info.target}</code>}
+                    {hasDetails && (
+                      <span className="activity-step-expand">
+                        {isStepOpen ? "收起" : "详情"}
+                      </span>
+                    )}
+                  </button>
+
+                  {isStepOpen && hasDetails && (
+                    <div className="activity-step-detail">
+                      {hasFullCommand && (
+                        <div className="activity-detail-block">
+                          <div className="activity-detail-label">完整命令</div>
+                          <pre className="activity-detail-pre">{info.fullTarget}</pre>
+                        </div>
+                      )}
+                      {hasArgs && (
+                        <div className="activity-detail-block">
+                          <div className="activity-detail-label">
+                            参数 ({info.category === "cmd" ? "commandExecution" : tc.toolName})
+                          </div>
+                          <pre className="activity-detail-pre">
+                            {JSON.stringify(tc.args, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+                      {tc.resultPreview && (
+                        <div className="activity-detail-block">
+                          <div className="activity-detail-label">返回预览</div>
+                          <pre className="activity-detail-pre">{tc.resultPreview}</pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

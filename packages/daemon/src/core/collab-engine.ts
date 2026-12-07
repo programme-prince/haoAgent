@@ -1127,6 +1127,7 @@ export class CollabEngine implements HubBackendBridge {
                 ? ev.toolCall.args
                 : prev?.args ?? {},
             resultPreview: ev.toolCall.resultPreview ?? prev?.resultPreview,
+            thoughtOffset: prev?.thoughtOffset ?? ev.toolCall.thoughtOffset ?? thought.length,
           };
           toolCallsMap.set(merged.callId, merged);
           this.eventBus.emit(params.channel.id, params.traceId, {
