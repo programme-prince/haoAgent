@@ -6,6 +6,7 @@ export const OfferKindSchema = z.enum([
   "add_mcp_server",
   "create_automation",
   "human_decision",
+  "draft_issue",
 ]);
 export type OfferKind = z.infer<typeof OfferKindSchema>;
 

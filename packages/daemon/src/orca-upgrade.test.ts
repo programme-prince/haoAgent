@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getBotDir } from "@haoagent/shared";
+import { CreateBotInputSchema, getBotDir } from "@haoagent/shared";
 import { computeNextCronTime } from "./core/automation-engine.js";
 import { syncBotSkills } from "./core/skills-sync.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
@@ -54,6 +54,18 @@ describe("haoAgent Orca-inspired full upgrade", () => {
   afterEach(async () => {
     await daemon.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("keeps bot-drafted GitHub issues local until the user reviews the offer", async () => {
+    const bot = daemon.botRegistry.createBot(CreateBotInputSchema.parse({
+      id: "feedback_bot", name: "反馈", role: "测试", persona: "测试", runtimeType: "mock",
+    }));
+    const channelId = `ch_dm_${bot.id}`;
+    const token = daemon.tokenRegistry.issue({ botId: bot.id, channelId, traceId: "feedback", hopDepth: 0 });
+    const draft = { kind: "draft_issue", title: "排队消息重复", payload: { body: "点击一次后出现两条消息" } };
+    const response = await callHubTool(daemon.baseUrl, token, "propose_action", draft);
+    expect(response.isError).toBeFalsy();
+    expect(daemon.offerHub.listOffers({ channelId, status: "pending" })).toMatchObject([draft]);
   });
 
   it("syncs bot skills/ to .claude/skills and .agents/skills and cleans dangling links", () => {

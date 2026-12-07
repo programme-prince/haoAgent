@@ -13,6 +13,20 @@ const SOURCE_LABELS: Record<SourceFilter, string> = {
   builtin: "内置技能",
 };
 
+function skillKey(skill: LocalSkillInfo): string {
+  return skill.name.trim().normalize("NFC").toLowerCase();
+}
+
+function uniqueSkills(skills: LocalSkillInfo[]): LocalSkillInfo[] {
+  const seen = new Set<string>();
+  return skills.filter((skill) => {
+    const key = skillKey(skill);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function SkillsPage(props: {
   bots: BotConfig[];
   onClose?: () => void;
@@ -24,7 +38,7 @@ export function SkillsPage(props: {
   const [syncing, setSyncing] = useState(false);
   const [filter, setFilter] = useState<SourceFilter>("all");
   const [search, setSearch] = useState("");
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedKey, setSelectedKey] = useState("");
   const [content, setContent] = useState("");
   const [loadingContent, setLoadingContent] = useState(false);
   const [rawMode, setRawMode] = useState(false);
@@ -36,9 +50,10 @@ export function SkillsPage(props: {
       const res = await api.listLocalSkills();
       setSkills(res.skills);
       setScannedSources(res.scannedSources);
-      setSelectedId((prev) =>
-        prev && res.skills.some((s) => s.id === prev) ? prev : res.skills[0]?.id ?? ""
-      );
+      setSelectedKey((prev) => {
+        if (res.skills.some((s) => skillKey(s) === prev)) return prev;
+        return res.skills.length ? skillKey(res.skills[0]) : "";
+      });
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : "加载本机 Skills 失败");
     } finally {
@@ -52,7 +67,7 @@ export function SkillsPage(props: {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return skills.filter((s) => {
+    return uniqueSkills(skills.filter((s) => {
       if (filter !== "all" && s.sourceType !== filter) return false;
       if (!q) return true;
       return (
@@ -60,12 +75,12 @@ export function SkillsPage(props: {
         s.description.toLowerCase().includes(q) ||
         s.source.toLowerCase().includes(q)
       );
-    });
+    }));
   }, [skills, filter, search]);
 
   const selected = useMemo(
-    () => filtered.find((s) => s.id === selectedId) ?? filtered[0] ?? null,
-    [filtered, selectedId]
+    () => filtered.find((s) => skillKey(s) === selectedKey) ?? filtered[0] ?? null,
+    [filtered, selectedKey]
   );
 
   useEffect(() => {
@@ -125,10 +140,10 @@ export function SkillsPage(props: {
 
   const counts = useMemo(
     () => ({
-      all: skills.length,
-      bot: skills.filter((s) => s.sourceType === "bot").length,
-      global: skills.filter((s) => s.sourceType === "global").length,
-      builtin: skills.filter((s) => s.sourceType === "builtin").length,
+      all: uniqueSkills(skills).length,
+      bot: uniqueSkills(skills.filter((s) => s.sourceType === "bot")).length,
+      global: uniqueSkills(skills.filter((s) => s.sourceType === "global")).length,
+      builtin: uniqueSkills(skills.filter((s) => s.sourceType === "builtin")).length,
     }),
     [skills]
   );
@@ -205,13 +220,14 @@ export function SkillsPage(props: {
             </div>
           ) : (
             filtered.map((skill) => {
-              const isSelected = selected?.id === skill.id;
+              const key = skillKey(skill);
+              const isSelected = selected === skill;
               return (
                 <button
-                  key={skill.id}
+                  key={key}
                   type="button"
                   className={`skill-card ${isSelected ? "active" : ""}`}
-                  onClick={() => setSelectedId(skill.id)}
+                  onClick={() => setSelectedKey(key)}
                 >
                   <div className="skill-card-top">
                     <span className="skill-card-name">{skill.name}</span>

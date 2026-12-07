@@ -37,6 +37,8 @@ import {
   type SidebarContextTarget,
 } from "./components/SidebarContextMenu.js";
 import { SkillsPage } from "./components/SkillsPage.js";
+import { suggestContinuation } from "./composer-completion.js";
+import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
 import {
   IconArrowDown,
@@ -100,7 +102,7 @@ function formatMessageTimestamp(iso?: string): string {
   return `${date.getFullYear()}年${month}月${day}日 ${hh}:${mm}`;
 }
 
-const GITHUB_PROJECT_URL = "https://github.com/programme-prince/haoAgent";
+
 const X_PROFILE_URL = "https://x.com/Haooah2003";
 
 const RUNTIME_SHORT_LABELS: Record<string, string> = {
@@ -235,6 +237,12 @@ export function App() {
   const [showCreateBot, setShowCreateBot] = useState(false);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
+  const [feedback, setFeedback] = useState<FeedbackDraft | null>(null);
+  const [atDraftEnd, setAtDraftEnd] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [hideSuggestion, setHideSuggestion] = useState(false);
+  const completion = atDraftEnd && !composing && !hideSuggestion && !showMentionMenu
+    ? suggestContinuation(draft, messages) : "";
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNewSessionMenu, setShowNewSessionMenu] = useState(false);
   const [newSessionMenuPos, setNewSessionMenuPos] = useState<{ top: number; left: number } | null>(null);
@@ -1505,6 +1513,10 @@ export function App() {
                     <IconSettings size={15} />
                     <span className="user-menu-item-text">设置</span>
                   </button>
+                  <button type="button" role="menuitem" className="user-menu-item" onClick={() => {
+                    setShowUserMenu(false);
+                    setFeedback({ title: "", body: `### 复现步骤\n\n\n### 实际结果\n\n\n### 预期结果\n\n${systemInfo?.version ? `\nhaoAgent ${systemInfo.version}` : ""}` });
+                  }}><IconChat size={15} />反馈 haoAgent 问题</button>
                   <a
                     role="menuitem"
                     className="user-menu-item"
@@ -2055,7 +2067,11 @@ export function App() {
                       )}
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {ofr.kind === "human_decision" && opts.length > 0 ? (
+                      {ofr.kind === "draft_issue" ? (
+                        <button className="btn primary xs" onClick={() => setFeedback({
+                          offerId: ofr.id, title: ofr.title, body: String(ofr.payload.body || ofr.summary),
+                        })}>编辑反馈草稿</button>
+                      ) : ofr.kind === "human_decision" && opts.length > 0 ? (
                         opts.map((opt) => (
                           <button
                             key={opt}
@@ -2595,6 +2611,7 @@ export function App() {
                       {draft ? (
                         <>
                           {renderTextWithMentions(draft, mentionTokens, "inline")}
+                          {completion && <span className="composer-completion">{completion} <kbd>Tab</kbd></span>}
                           {draft.endsWith("\n") ? "\u200b" : null}
                         </>
                       ) : null}
@@ -2608,6 +2625,13 @@ export function App() {
                           : "随心输入，@ 提及 bots，Enter 发送 / Shift+Enter 换行"
                       }
                       value={draft}
+                      aria-label="消息输入框"
+                      aria-description={completion ? `Tab 补全：${completion}` : undefined}
+                      onFocus={e => setAtDraftEnd(e.target.selectionStart === draft.length && e.target.selectionEnd === draft.length)}
+                      onBlur={() => { setAtDraftEnd(false); setComposing(false); }}
+                      onSelect={e => { const el = e.currentTarget; setAtDraftEnd(el.selectionStart === el.value.length && el.selectionEnd === el.value.length); }}
+                      onCompositionStart={() => setComposing(true)}
+                      onCompositionEnd={() => setComposing(false)}
                       onScroll={(e) => {
                         if (composerBackdropRef.current) {
                           composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -2615,6 +2639,8 @@ export function App() {
                       }}
                       onChange={(e) => {
                         const val = e.target.value;
+                        setHideSuggestion(false);
+                        setAtDraftEnd(e.target.selectionStart === val.length && e.target.selectionEnd === val.length);
                         setDraft(val);
                         if (composerBackdropRef.current) {
                           composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -2626,7 +2652,16 @@ export function App() {
                         }
                       }}
                       onKeyDown={(e) => {
+                        if (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                        if (e.key === "Tab" && completion && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
+                            e.currentTarget.selectionStart === draft.length && e.currentTarget.selectionEnd === draft.length) {
+                          e.preventDefault();
+                          setDraft(draft + completion);
+                          setHideSuggestion(true);
+                          return;
+                        }
                         if (e.key === "Escape") {
+                          if (completion) { setHideSuggestion(true); return; }
                           if (showMentionMenu) {
                             setShowMentionMenu(false);
                           } else if (activeReplyTarget) {
@@ -3047,6 +3082,13 @@ export function App() {
         </div>
       )}
 
+      {feedback && <FeedbackDialog initial={feedback} onClose={() => setFeedback(null)} onOpen={() => {
+        if (!feedback.offerId) return;
+        const id = feedback.offerId;
+        setFeedback({ ...feedback, offerId: undefined });
+        void api.decideOffer(id, "accept", { note: "用户已打开 GitHub 填写页，提交状态未知" })
+          .catch(err => showToastMsg(`反馈卡片状态更新失败：${String(err)}`));
+      }} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

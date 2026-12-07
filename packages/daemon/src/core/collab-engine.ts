@@ -1109,6 +1109,8 @@ export class CollabEngine implements HubBackendBridge {
         channelId: parsed.channelId || offer.channelId,
       });
       result = { automationId: createdAuto.id, name: createdAuto.name, nextRunAt: createdAuto.nextRunAt };
+    } else if (offer.kind === "draft_issue") {
+      result = { submissionStatus: "unverified" };
     } else if (offer.kind === "human_decision") {
       result = {
         selectedOption: input.selectedOption ?? "",

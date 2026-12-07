@@ -1,0 +1,28 @@
+import type { MessageRecord } from "@haoagent/shared";
+
+// Use only visible messages from the open channel, including when its runtime is busy.
+export function suggestContinuation(draft: string, messages: readonly MessageRecord[]): string {
+  if (draft.trim().length < 2 || draft.length > 160 || /[\n@]/.test(draft)) return "";
+  const recent = messages.slice(-12).reverse().filter(m => m.status === "done");
+  const candidates: string[] = [];
+  const reply = recent.find(m => m.senderType === "bot")?.content.slice(-1500) ?? "";
+  const fix = reply.match(/(?:已(?:经)?(?:修复|解决|修好)了?)[：:\s]*(.{2,50}?)(?:[。！\n，]|$)/);
+  if (fix) candidates.push(`帮我验证一下${fix[1]}是否已解决`);
+  const next = reply.match(/(?:下一步(?:可以|建议)?|我可以(?:继续)?)[：:\s]*(.{2,60}?)(?:[。！？\n]|$)/);
+  if (next) candidates.push(`帮我${next[1]}`, `继续${next[1]}`);
+  if (/报错|异常|故障|无法|失败/.test(reply)) candidates.push("帮我把这个问题整理成 haoAgent 反馈草稿");
+  for (const message of recent) {
+    if (message.senderType === "user") {
+      candidates.push(message.content.split("\n", 1)[0].trim());
+    } else if (message.senderType === "bot" && draft.trim().length >= 3) {
+      const visible = message.content.slice(-1500);
+      const index = visible.lastIndexOf(draft);
+      if (index >= 0) {
+        const suffix = visible.slice(index + draft.length).match(/^[^\n。！？；`]{1,80}/)?.[0];
+        if (suffix) candidates.push(draft + suffix);
+      }
+    }
+  }
+  const candidate = candidates.find(text => text.startsWith(draft) && text.length > draft.length && text.length <= 160);
+  return candidate?.slice(draft.length) ?? "";
+}

@@ -171,6 +171,7 @@ class CodexAppSession implements RuntimeSession {
   externalSessionId?: string;
 
   private readonly rpc: StdioJsonRpcClient;
+  private readonly hubConfig?: Record<string, unknown>;
   private activeQueue: AsyncEventQueue<RuntimeEvent> | null = null;
   private activeTurnId: string | null = null;
   private cancelled = false;
@@ -183,9 +184,14 @@ class CodexAppSession implements RuntimeSession {
   constructor(private readonly options: StartSessionOptions) {
     const binary = options.runtimeConfig.binary || "codex";
     const args = options.runtimeConfig.args?.length ? options.runtimeConfig.args : ["app-server"];
+    const hub = options.mcpServers.find(server => server.name === "haoagent-hub" && server.transport === "http");
+    const token = hub?.headers?.Authorization?.match(/^Bearer (.+)$/)?.[1];
+    if (hub?.url && token) {
+      this.hubConfig = { mcp_servers: { [hub.name]: { url: hub.url, bearer_token_env_var: "HAOAGENT_HUB_TOKEN" } } };
+    }
     this.rpc = new StdioJsonRpcClient(binary, args, {
       cwd: options.cwd || process.cwd(),
-      env: options.runtimeConfig.env,
+      env: token ? { ...options.runtimeConfig.env, HAOAGENT_HUB_TOKEN: token } : options.runtimeConfig.env,
     });
     this.externalSessionId = options.resumeExternalSessionId;
   }
@@ -294,6 +300,7 @@ class CodexAppSession implements RuntimeSession {
       model: this.options.runtimeConfig.model,
       cwd: this.options.cwd,
       approvalPolicy, approvalsReviewer, sandbox,
+      config: this.hubConfig,
     });
     const sandboxType = full ? "dangerFullAccess" : "workspaceWrite";
     if (res.approvalPolicy !== approvalPolicy || res.sandbox?.type !== sandboxType ||

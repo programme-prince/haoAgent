@@ -353,14 +353,14 @@ export const HUB_MCP_TOOLS = [
   {
     name: "propose_action",
     description:
-      "向用户呈现可视化确认卡片（Offer Card），用户一键确认后由 Daemon 执行。支持 create_bot / create_group / add_mcp_server / create_automation / human_decision。",
+      "向用户呈现可视化确认卡片（Offer Card），用户一键确认后由 Daemon 执行。支持 create_bot / create_group / add_mcp_server / create_automation / human_decision / draft_issue（将 haoAgent 产品反馈整理为可编辑 GitHub Issue 草稿，title 为问题标题，payload.body 为正文）。",
     inputSchema: {
       type: "object",
       required: ["kind", "title"],
       properties: {
         kind: {
           type: "string",
-          enum: ["create_bot", "create_group", "add_mcp_server", "create_automation", "human_decision"],
+          enum: ["create_bot", "create_group", "add_mcp_server", "create_automation", "human_decision", "draft_issue"],
         },
         title: { type: "string", description: "卡片标题（自然语言，一目了然）" },
         summary: { type: "string", description: "向用户解释提议背景与影响" },
