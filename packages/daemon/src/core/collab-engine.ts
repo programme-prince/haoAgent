@@ -147,9 +147,39 @@ export class CollabEngine implements HubBackendBridge {
     return row ? this.rowToChannel(row) : null;
   }
 
+  findReusableEmptyBotSession(
+    botId: string,
+    runtimeType: "codex-app" | "claude-sdk"
+  ): ChannelRecord | null {
+    const candidates = this.listChannels().filter(
+      (channel) =>
+        channel.type === "dm" &&
+        !channel.archived &&
+        channel.memberBotIds[0] === botId &&
+        channel.session?.runtimeType === runtimeType &&
+        !channel.session?.busy
+    );
+    const sorted = [...candidates].sort((a, b) => {
+      const aPrimary = a.session?.primary ? 1 : 0;
+      const bPrimary = b.session?.primary ? 1 : 0;
+      if (aPrimary !== bPrimary) return aPrimary - bPrimary;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+    const countStmt = this.db.prepare("SELECT COUNT(*) as cnt FROM messages WHERE channel_id = ?");
+    for (const ch of sorted) {
+      const row = countStmt.get(ch.id) as { cnt: number } | undefined;
+      if ((row?.cnt ?? 0) === 0) return ch;
+    }
+    return null;
+  }
+
   createBotSession(botId: string, input: CreateBotSessionInput): ChannelRecord {
     const bot = this.botRegistry.getBot(botId);
     if (!bot?.enabled) throw new Error("Bot 不可用");
+    if (input.reuseEmpty) {
+      const existing = this.findReusableEmptyBotSession(botId, input.runtimeType);
+      if (existing) return existing;
+    }
     this.db.exec("BEGIN");
     try {
       const label = input.runtimeType === "codex-app" ? "Codex" : "Claude Code";

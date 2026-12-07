@@ -899,12 +899,24 @@ export function App() {
   const createSession = async (botId: string, runtimeType: "codex-app" | "claude-sdk") => {
     setCreatingSession(true);
     try {
-      const { channel } = await api.createBotSession(botId, { runtimeType });
+      const { channel, reused } = await api.createBotSession(botId, {
+        runtimeType,
+        reuseEmpty: true,
+      });
       setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
       setSessionCreator(null);
       setShowNewSessionMenu(false);
-      expandBot(botId);
+      if (!channel.session?.primary) expandBot(botId);
       openChannelTab(channel.id);
+      if (reused) {
+        const botName = botMap.get(botId)?.name || botId;
+        showToastMsg(
+          channel.id === activeChannelId
+            ? `当前已是「${botName}」的空白会话，直接输入即可`
+            : `已切换到「${botName}」现有的空白会话`
+        );
+      }
+      requestAnimationFrame(() => textareaRef.current?.focus());
     } catch (error) {
       showToastMsg(error instanceof Error ? error.message : String(error));
     } finally {

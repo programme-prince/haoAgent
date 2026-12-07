@@ -92,6 +92,15 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(engine.listMessages(b.id).map((message) => message.content)).toEqual(["codex-app:b-only"]);
     expect(engine.listMessages(c.id).map((message) => message.content)).toEqual(["claude-sdk:c-only"]);
     expect(engine.listMessages(primaryId).some((message) => message.content === "legacy history")).toBe(true);
+
+    // reuseEmpty: true should reuse an existing empty session instead of creating duplicates
+    const emptyCodex = engine.createBotSession(bot.id, { runtimeType: "codex-app", reuseEmpty: true });
+    const reusedCodex = engine.createBotSession(bot.id, { runtimeType: "codex-app", reuseEmpty: true });
+    expect(reusedCodex.id).toBe(emptyCodex.id);
+    // Different runtime still creates its own empty session and reuses that one on repeat
+    const emptyClaude = engine.createBotSession(bot.id, { runtimeType: "claude-sdk", reuseEmpty: true });
+    expect(emptyClaude.id).not.toBe(emptyCodex.id);
+    expect(engine.createBotSession(bot.id, { runtimeType: "claude-sdk", reuseEmpty: true }).id).toBe(emptyClaude.id);
   });
 
   it("supports multi-bot group collaboration, Hub MCP delegation, and isolated bot memory", async () => {

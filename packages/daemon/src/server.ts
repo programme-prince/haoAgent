@@ -361,9 +361,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       const botSessionsMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/sessions$/);
       if (botSessionsMatch && req.method === "POST") {
+        const botId = decodeURIComponent(botSessionsMatch[1]);
         const input = CreateBotSessionInputSchema.parse(await readJsonBody(req));
-        const channel = collabEngine.createBotSession(decodeURIComponent(botSessionsMatch[1]), input);
-        return sendJson(res, 201, { channel });
+        const existingEmpty = input.reuseEmpty
+          ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType)
+          : null;
+        const channel = existingEmpty ?? collabEngine.createBotSession(botId, input);
+        return sendJson(res, existingEmpty ? 200 : 201, {
+          channel,
+          reused: Boolean(existingEmpty),
+        });
       }
       const permissionMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/permissions$/);
       if (permissionMatch && req.method === "PATCH") {

@@ -4,6 +4,7 @@ import { ApprovalPolicySchema, type ApprovalPolicy, type RuntimeType } from "./b
 export const CreateBotSessionInputSchema = z.object({
   runtimeType: z.enum(["codex-app", "claude-sdk"]),
   name: z.string().trim().min(1).max(80).optional(),
+  reuseEmpty: z.boolean().optional(),
 });
 export type CreateBotSessionInput = z.infer<typeof CreateBotSessionInputSchema>;
 export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });

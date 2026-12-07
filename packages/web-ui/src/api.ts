@@ -179,9 +179,13 @@ export const api = {
     ),
 
   createBotSession: (botId: string, input: CreateBotSessionInput) =>
-    request<{ channel: ChannelRecord }>(`/api/v1/bots/${encodeURIComponent(botId)}/sessions`, {
-      method: "POST", body: JSON.stringify(input),
-    }),
+    request<{ channel: ChannelRecord; reused?: boolean }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/sessions`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    ),
   updateSessionPermissions: (id: string, approvalPolicy: ApprovalPolicy) =>
     request<{ channel: ChannelRecord }>(`/api/v1/channels/${encodeURIComponent(id)}/permissions`, {
       method: "PATCH", body: JSON.stringify({ approvalPolicy }),
