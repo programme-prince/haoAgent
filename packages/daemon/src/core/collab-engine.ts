@@ -843,7 +843,30 @@ export class CollabEngine implements HubBackendBridge {
       signal.throwIfAborted();
       this.trackSession(params.channel.id, session);
 
-      for await (const ev of session.sendTurn(params.prompt, params.attachments)) {
+      let turnPrompt = params.prompt;
+      if (params.attachments && params.attachments.length > 0) {
+        const attachmentLines = params.attachments.map((att) => {
+          let resolvedAbs = att.path;
+          if (!path.isAbsolute(att.path) && this.dataDir) {
+            if (params.channel.type === "group") {
+              const defaultGroupWs = getGroupWorkspaceDir(params.channel.id, this.dataDir);
+              const useCustomDir =
+                Boolean(params.channel.workspaceRoot) &&
+                path.resolve(params.channel.workspaceRoot) !== path.resolve(defaultGroupWs);
+              const baseDir = useCustomDir
+                ? params.channel.workspaceRoot
+                : getGroupDir(params.channel.id, this.dataDir);
+              resolvedAbs = path.resolve(baseDir, att.path);
+            } else {
+              resolvedAbs = path.resolve(getBotDir(bot.id, this.dataDir), att.path);
+            }
+          }
+          return `- ${att.name || path.basename(att.path)} (${att.type}): ${resolvedAbs}`;
+        });
+        turnPrompt = `${turnPrompt}\n\n[用户附带文件，可直接读取处理]\n${attachmentLines.join("\n")}`;
+      }
+
+      for await (const ev of session.sendTurn(turnPrompt, params.attachments)) {
         if (ev.type === "session_ready" && ev.externalSessionId) {
           this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
         } else if (ev.type === "text_delta") {

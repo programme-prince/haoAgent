@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApprovalRecord,
+  AttachmentRecord,
   BotConfig,
   ChannelRecord,
   GlobalMcpServerRecord,
@@ -13,6 +14,8 @@ import type {
 import { api, connectDaemonWs } from "./api.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ActivityTrace } from "./components/ActivityTrace.js";
+import { AutomationsPanel } from "./components/AutomationsPanel.js";
+import { ContextMeter } from "./components/ContextMeter.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import {
@@ -25,6 +28,8 @@ import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { ModelPicker } from "./components/ModelPicker.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
+import { SkillsPage } from "./components/SkillsPage.js";
+import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
 import {
   IconArrowDown,
   IconArrowUp,
@@ -32,21 +37,37 @@ import {
   IconBell,
   IconBot,
   IconCheck,
+  IconCheckSquare,
   IconChevronDown,
   IconChevronRight,
   IconClose,
+  IconExternalLink,
   IconFile,
   IconFolder,
+  IconGithub,
   IconGroup,
   IconHash,
-  IconPlug,
+  IconPaperclip,
   IconPlus,
+  IconRefresh,
   IconSearch,
   IconSettings,
   IconSidebarLeft,
   IconSidebarRight,
+  IconSparkles,
   IconStop,
+  IconXSocial,
+  IconZap,
 } from "./icons.js";
+
+type WorkspaceView = "chat" | "items" | "automations" | "skills";
+
+interface PendingAttachment extends AttachmentRecord {
+  previewUrl?: string;
+}
+
+const GITHUB_PROJECT_URL = "https://github.com/programme-prince/haoAgent";
+const X_PROFILE_URL = "https://x.com/Haooah2003";
 
 const RUNTIME_SHORT_LABELS: Record<string, string> = {
   "claude-sdk": "Claude Code",
@@ -88,6 +109,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
 
   // 布局折叠与弹窗状态
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("chat");
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
@@ -99,10 +121,14 @@ export function App() {
   const [showCreateBot, setShowCreateBot] = useState(false);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<Record<string, PendingAttachment[]>>({});
+  const [uploadingFiles, setUploadingFiles] = useState(false);
   const [toast, setToast] = useState("");
   const [daemonError, setDaemonError] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
+  const channelAttachments = pendingAttachments[activeChannelId] ?? [];
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -111,6 +137,59 @@ export function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerBackdropRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
+  const fileUploadRef = useRef<HTMLInputElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        Boolean(target?.isContentEditable);
+
+      const key = e.key.toLowerCase();
+      if (key === "b" && !e.shiftKey) {
+        e.preventDefault();
+        setShowSidebar((v) => !v);
+      } else if (key === "," && !e.shiftKey) {
+        e.preventDefault();
+        setShowSettings((v) => !v);
+      } else if (!isEditing && key === "n" && e.shiftKey) {
+        e.preventDefault();
+        setShowCreateGroup(true);
+      } else if (!isEditing && key === "n" && !e.shiftKey) {
+        e.preventDefault();
+        setShowCreateBot(true);
+      } else if (!isEditing && key === "k" && !e.shiftKey) {
+        e.preventDefault();
+        setShowSettings(false);
+        setWorkspaceView((v) => (v === "skills" ? "chat" : "skills"));
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown);
+    return () => window.removeEventListener("keydown", onGlobalKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!showUserMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setShowUserMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowUserMenu(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [showUserMenu]);
 
   useEffect(() => {
     const strip = tabsRef.current;
@@ -134,6 +213,7 @@ export function App() {
 
   const openChannelTab = (channelId: string) => {
     setShowSettings(false);
+    setWorkspaceView("chat");
     setActiveFileTabId("");
     setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
     activeChannelRef.current = channelId;
@@ -145,6 +225,7 @@ export function App() {
     const tabId = `file:${bot.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     setShowSettings(false);
+    setWorkspaceView("chat");
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
@@ -180,6 +261,7 @@ export function App() {
     const tabId = `chfile:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     setShowSettings(false);
+    setWorkspaceView("chat");
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
@@ -404,18 +486,90 @@ export function App() {
     setShowScrollBottom(!nearBottom);
   };
 
+  const handleUploadFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || !activeChannelId) return;
+    const files = Array.from(fileList);
+    setUploadingFiles(true);
+    try {
+      const payload: { name: string; dataBase64: string; mimeType?: string }[] = [];
+      const localPreviews = new Map<string, string>();
+      for (const file of files) {
+        if (file.size > 25 * 1024 * 1024) {
+          showToastMsg(`文件「${file.name}」超过 25MB 限制`);
+          continue;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error(`读取文件「${file.name}」失败`));
+          reader.readAsDataURL(file);
+        });
+        if (file.type.startsWith("image/")) {
+          localPreviews.set(file.name, dataUrl);
+        }
+        payload.push({ name: file.name, dataBase64: dataUrl, mimeType: file.type || undefined });
+      }
+      if (payload.length === 0) return;
+      const res = await api.uploadChannelFiles(activeChannelId, payload);
+      const uploaded: PendingAttachment[] = res.attachments.map((att) => ({
+        ...att,
+        previewUrl: att.name ? localPreviews.get(att.name) : undefined,
+      }));
+      setPendingAttachments((prev) => ({
+        ...prev,
+        [activeChannelId]: [...(prev[activeChannelId] ?? []), ...uploaded],
+      }));
+      showToastMsg(`已附带 ${uploaded.length} 个文件`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : "上传文件失败");
+    } finally {
+      setUploadingFiles(false);
+    }
+  };
+
+  const removePendingAttachment = (idx: number) => {
+    if (!activeChannelId) return;
+    setPendingAttachments((prev) => ({
+      ...prev,
+      [activeChannelId]: (prev[activeChannelId] ?? []).filter((_, i) => i !== idx),
+    }));
+  };
+
+  const handleRelaunch = async () => {
+    setShowUserMenu(false);
+    if (window.__HAOAGENT_RUN_MENU_COMMAND__) {
+      await window.__HAOAGENT_RUN_MENU_COMMAND__("relaunch");
+    } else {
+      window.location.reload();
+    }
+  };
+
   const handleSend = async () => {
     const text = draft.trim();
-    if (!text || !activeChannelId || activeChannel?.session?.busy) return;
+    const attached = pendingAttachments[activeChannelId] ?? [];
+    if ((!text && attached.length === 0) || !activeChannelId || activeChannel?.session?.busy) return;
+    const finalContent =
+      text ||
+      `请查看我上传的 ${attached.length} 个文件：${attached.map((a) => a.name || a.path).join("、")}`;
+    const sendAttachments: AttachmentRecord[] = attached.map(({ type, path, name, mimeType }) => ({
+      type,
+      path,
+      name,
+      mimeType,
+    }));
     setDraft("");
+    setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: [] }));
     setShowMentionMenu(false);
     autoFollowRef.current = true;
     setShowScrollBottom(false);
     requestAnimationFrame(() => scrollToBottom(true));
     try {
-      await api.sendMessage(activeChannelId, text);
+      await api.sendMessage(activeChannelId, finalContent, undefined, sendAttachments);
     } catch (err) {
       setDraft((current) => current || text);
+      if (attached.length > 0) {
+        setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: attached }));
+      }
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
   };
@@ -476,7 +630,7 @@ export function App() {
             onCreateBot={() => setShowCreateBot(true)}
             onCreateGroup={() => setShowCreateGroup(true)}
             onToggleSidebar={() => setShowSidebar((v) => !v)}
-            onToggleInspector={showSettings ? undefined : () => setShowInspector((v) => !v)}
+            onToggleInspector={showSettings || workspaceView !== "chat" ? undefined : () => setShowInspector((v) => !v)}
           />
           <button
             className="chrome-button sidebar-toggle"
@@ -495,7 +649,7 @@ export function App() {
             if (!ch) return null;
             const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
             const title = dmBot && !ch.session?.primary ? `${dmBot.name} · ${ch.name}` : dmBot?.name || ch.name;
-            const active = !showSettings && !activeFileTabId && activeChannelId === id;
+            const active = !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
             return (
               <div key={id} className={`tab-item ${active ? "active" : ""}`}>
                 <button className="tab-select" aria-pressed={active} title={title} onClick={() => openChannelTab(id)}>
@@ -509,7 +663,7 @@ export function App() {
             );
           })}
           {openFileTabs.map((ft) => {
-            const active = !showSettings && activeFileTabId === ft.tabId;
+            const active = !showSettings && workspaceView === "chat" && activeFileTabId === ft.tabId;
             return (
               <div key={ft.tabId} className={`tab-item file-tab ${ft.isPreview ? "preview" : ""} ${active ? "active" : ""}`}>
                 <button
@@ -518,6 +672,7 @@ export function App() {
                   title={`${ft.botId}/${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}`}
                   onClick={() => {
                     setShowSettings(false);
+                    setWorkspaceView("chat");
                     setActiveFileTabId(ft.tabId);
                   }}
                   onDoubleClick={() => pinFileTab(ft.tabId)}
@@ -537,7 +692,7 @@ export function App() {
           <IconPlus size={15} />
         </button>
         <div className="topbar-drag-space" />
-        {!showSettings && (
+        {!showSettings && workspaceView === "chat" && (
           <button
             className="chrome-button inspector-toggle"
             onClick={() => setShowInspector((v) => !v)}
@@ -556,21 +711,45 @@ export function App() {
         <nav className="rail">
           <div className="rail-top">
             <button
-              className={`rail-btn ${!showSettings ? "active" : ""}`}
-              title="haoAgent 工作台"
+              className={`rail-btn ${!showSettings && workspaceView === "chat" ? "active" : ""}`}
+              title="对话工作台"
               onClick={() => {
                 setShowSettings(false);
+                setWorkspaceView("chat");
                 setShowSidebar(true);
               }}
             >
               <IconBot size={17} />
             </button>
             <button
-              className="rail-btn"
-              title="新建协作群聊"
-              onClick={() => setShowCreateGroup(true)}
+              className={`rail-btn ${!showSettings && workspaceView === "items" ? "active" : ""}`}
+              title="工作事项看板"
+              onClick={() => {
+                setShowSettings(false);
+                setWorkspaceView((v) => (v === "items" ? "chat" : "items"));
+              }}
             >
-              <IconGroup size={16} />
+              <IconCheckSquare size={16} />
+            </button>
+            <button
+              className={`rail-btn ${!showSettings && workspaceView === "automations" ? "active" : ""}`}
+              title="自动化与定时巡检"
+              onClick={() => {
+                setShowSettings(false);
+                setWorkspaceView((v) => (v === "automations" ? "chat" : "automations"));
+              }}
+            >
+              <IconZap size={16} />
+            </button>
+            <button
+              className={`rail-btn ${!showSettings && workspaceView === "skills" ? "active" : ""}`}
+              title="本机技能库（Skills）"
+              onClick={() => {
+                setShowSettings(false);
+                setWorkspaceView((v) => (v === "skills" ? "chat" : "skills"));
+              }}
+            >
+              <IconSparkles size={16} />
             </button>
             <button
               className="rail-btn"
@@ -583,28 +762,84 @@ export function App() {
               <IconBell size={16} />
               {approvals.length > 0 && <span className="rail-badge" />}
             </button>
-            <button
-              className={`rail-btn ${showSettings && (settingsTab === "runtimes" || settingsTab === "mcp") ? "active" : ""}`}
-              title="本机智能体与 MCP 服务器"
-              onClick={() => {
-                setSettingsTab("runtimes");
-                setShowSettings(true);
-              }}
-            >
-              <IconPlug size={16} />
-            </button>
           </div>
           <div className="rail-bottom">
-            <button
-              className={`rail-btn ${showSettings ? "active" : ""}`}
-              title="设置（智能体 / MCP / Bots / 路径）"
-              onClick={() => setShowSettings((v) => !v)}
-            >
-              <IconSettings size={16} />
-            </button>
-            <span className="user-badge" title="haoAgent">
-              H
-            </span>
+            <div className="user-menu-anchor" ref={userMenuRef}>
+              <button
+                type="button"
+                className={`user-badge user-badge-btn ${showUserMenu || showSettings ? "open" : ""}`}
+                title="haoAgent 菜单（设置 / GitHub / X / 重启）"
+                aria-expanded={showUserMenu}
+                aria-haspopup="menu"
+                onClick={() => setShowUserMenu((v) => !v)}
+              >
+                H
+              </button>
+              {showUserMenu && (
+                <div className="user-menu-popover" role="menu" aria-label="haoAgent 快捷菜单">
+                  <div className="user-menu-header">
+                    <span className="user-badge">H</span>
+                    <div className="user-menu-brand">
+                      <strong>haoAgent</strong>
+                      <span>本地多 Bot 协同工作台</span>
+                    </div>
+                  </div>
+                  <div className="user-menu-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="user-menu-item"
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      setShowSettings(true);
+                    }}
+                  >
+                    <IconSettings size={15} />
+                    <span className="user-menu-item-text">设置</span>
+                  </button>
+                  <a
+                    role="menuitem"
+                    className="user-menu-item"
+                    href={GITHUB_PROJECT_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => setShowUserMenu(false)}
+                  >
+                    <IconGithub size={15} />
+                    <span className="user-menu-item-text">
+                      <span>GitHub 项目主页</span>
+                      <span className="user-menu-sub">programme-prince/haoAgent</span>
+                    </span>
+                    <IconExternalLink size={12} className="user-menu-ext" />
+                  </a>
+                  <a
+                    role="menuitem"
+                    className="user-menu-item"
+                    href={X_PROFILE_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => setShowUserMenu(false)}
+                  >
+                    <IconXSocial size={14} />
+                    <span className="user-menu-item-text">
+                      <span>X 主页</span>
+                      <span className="user-menu-sub">@Haooah2003</span>
+                    </span>
+                    <IconExternalLink size={12} className="user-menu-ext" />
+                  </a>
+                  <div className="user-menu-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="user-menu-item danger"
+                    onClick={() => void handleRelaunch()}
+                  >
+                    <IconRefresh size={15} />
+                    <span className="user-menu-item-text">重启 haoAgent</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </nav>
 
@@ -788,6 +1023,57 @@ export function App() {
               }}
               onToast={showToastMsg}
             />
+          ) : workspaceView === "skills" ? (
+            <SkillsPage
+              bots={bots}
+              onClose={() => setWorkspaceView("chat")}
+              onToast={showToastMsg}
+            />
+          ) : workspaceView === "items" ? (
+            <div className="hub-view">
+              <div className="hub-view-head">
+                <div className="hub-view-title-group">
+                  <div className="hub-view-icon">
+                    <IconCheckSquare size={18} />
+                  </div>
+                  <div>
+                    <h2>工作事项看板</h2>
+                    <p>集中跟踪所有会话的任务进展、待拍板问题与验收闭环</p>
+                  </div>
+                </div>
+              </div>
+              <div className="hub-view-scroll">
+                <WorkItemsPanel
+                  activeChannel={activeChannel}
+                  bots={bots}
+                  refreshSignal={itemsRefreshSignal}
+                  showAllByDefault
+                  onToast={showToastMsg}
+                />
+              </div>
+            </div>
+          ) : workspaceView === "automations" ? (
+            <div className="hub-view">
+              <div className="hub-view-head">
+                <div className="hub-view-title-group">
+                  <div className="hub-view-icon">
+                    <IconZap size={18} />
+                  </div>
+                  <div>
+                    <h2>自动化与定时巡检</h2>
+                    <p>统一管理跨会话定时任务、间隔巡检与 Cron 触发器</p>
+                  </div>
+                </div>
+              </div>
+              <div className="hub-view-scroll">
+                <AutomationsPanel
+                  activeChannel={activeChannel}
+                  bots={bots}
+                  refreshSignal={automationsRefreshSignal}
+                  onToast={showToastMsg}
+                />
+              </div>
+            </div>
           ) : activeFileTab ? (
             <FileEditorPane
               tab={activeFileTab}
@@ -920,22 +1206,86 @@ export function App() {
           )}
 
           {!activeChannel ? (
-            <div className="welcome-center">
-              <div className="avatar lg">H</div>
-              <h2 className="welcome-title">欢迎使用 haoAgent</h2>
-              <p className="welcome-sub">
-                由你自主创建专属 Bot，自由选择本机已安装的 Claude Code / Codex 等智能体作为引擎；
-                也可以随时新建协作群聊，把多个 Bot 拉进同一个频道分工配合。
-              </p>
-              <div className="welcome-actions">
-                <button className="btn primary" onClick={() => setShowCreateBot(true)}>
-                  <IconPlus size={14} /> 创建第一个 Bot
-                </button>
-                {bots.length > 0 && (
-                  <button className="btn" onClick={() => setShowCreateGroup(true)}>
-                    <IconGroup size={14} /> 新建协作群聊
+            <div className="empty-workspace-stage">
+              <div className="empty-workspace-spacer" />
+              <div className="empty-workspace-hero">
+                <div className="empty-app-tile" aria-hidden="true">
+                  <svg viewBox="0 0 28 24" width="34" height="30" fill="#ffffff">
+                    <path d="M5 19.7 11 4.3l2.1.6-3.6 9.3c3-4.5 6.1-5.9 8.6-5.5 2.1.3 3.3 2 2.1 5.1l-1.3 3.3c-.4 1.1.1 1.5.9 1.4.9-.1 2-.7 3.3-1.9l.8 1.2c-1.5 1.7-3.5 2.9-5.5 3-2.2.1-3.1-1.2-2.2-3.6l1.5-4c.6-1.6.2-2.3-.8-2.3-2.7-.1-6.1 3.5-9.8 9.6z" />
+                    <circle cx="12.2" cy="4.3" r="1.7" />
+                    <circle cx="23.2" cy="17" r="1.6" />
+                  </svg>
+                </div>
+                <h1 className="empty-brand-title">haoAgent</h1>
+                <p className="empty-brand-sub">从侧边栏中选择一个 Bot 或协作群聊开始</p>
+
+                <div className="empty-actions">
+                  <button
+                    type="button"
+                    className="empty-action-btn"
+                    onClick={() => setShowCreateBot(true)}
+                  >
+                    <IconBot size={15} />
+                    <span>创建 Bot</span>
                   </button>
-                )}
+                  <button
+                    type="button"
+                    className="empty-action-btn"
+                    onClick={() => setShowCreateGroup(true)}
+                  >
+                    <IconGroup size={15} />
+                    <span>新建协作群聊</span>
+                  </button>
+                </div>
+
+                <div className="empty-shortcuts" aria-label="快捷键">
+                  <div className="empty-shortcut-row">
+                    <span>创建 Bot</span>
+                    <span className="empty-shortcut-keys">
+                      <kbd>Ctrl</kbd>
+                      <span className="kbd-plus">+</span>
+                      <kbd>N</kbd>
+                    </span>
+                  </div>
+                  <div className="empty-shortcut-row">
+                    <span>新建协作群聊</span>
+                    <span className="empty-shortcut-keys">
+                      <kbd>Ctrl</kbd>
+                      <span className="kbd-plus">+</span>
+                      <kbd>⇧</kbd>
+                      <span className="kbd-plus">+</span>
+                      <kbd>N</kbd>
+                    </span>
+                  </div>
+                  <div className="empty-shortcut-row">
+                    <span>打开本机技能库</span>
+                    <span className="empty-shortcut-keys">
+                      <kbd>Ctrl</kbd>
+                      <span className="kbd-plus">+</span>
+                      <kbd>K</kbd>
+                    </span>
+                  </div>
+                  <div className="empty-shortcut-row">
+                    <span>切换左侧栏</span>
+                    <span className="empty-shortcut-keys">
+                      <kbd>Ctrl</kbd>
+                      <span className="kbd-plus">+</span>
+                      <kbd>B</kbd>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="empty-workspace-spacer" />
+              <div className="empty-workspace-footer">
+                <a
+                  href={GITHUB_PROJECT_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="empty-github-pill"
+                >
+                  <IconExternalLink size={14} />
+                  <span>打开 GitHub</span>
+                </a>
               </div>
             </div>
           ) : (
@@ -992,7 +1342,29 @@ export function App() {
                         return (
                           <div key={m.id} className="msg-row user">
                             <div className="msg-user-bubble">
-                              {renderTextWithMentions(m.content, mentionTokens, "pill")}
+                              <div>{renderTextWithMentions(m.content, mentionTokens, "pill")}</div>
+                              {m.attachments && m.attachments.length > 0 && (
+                                <div className="msg-user-attachments">
+                                  {m.attachments.map((att, idx) => (
+                                    <button
+                                      key={`${att.path}-${idx}`}
+                                      type="button"
+                                      className="msg-att-chip"
+                                      title={`点击预览 ${att.path}`}
+                                      onClick={() => {
+                                        if (activeChannel.type === "group") {
+                                          void openChannelFileInCenter(activeChannel, att.path, true);
+                                        } else if (activeDmBot) {
+                                          void openFileInCenter(activeDmBot, att.path, true);
+                                        }
+                                      }}
+                                    >
+                                      <IconPaperclip size={11} />
+                                      <span>{att.name || att.path}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
@@ -1102,6 +1474,41 @@ export function App() {
                 )}
 
                 <div className="composer-card">
+                  <input
+                    ref={fileUploadRef}
+                    type="file"
+                    multiple
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const list = e.target.files;
+                      void handleUploadFiles(list);
+                      e.target.value = "";
+                    }}
+                  />
+                  {channelAttachments.length > 0 && (
+                    <div className="composer-attachments">
+                      {channelAttachments.map((att, idx) => (
+                        <div key={`${att.path}-${idx}`} className="composer-att-chip">
+                          {att.previewUrl ? (
+                            <img src={att.previewUrl} alt="" className="composer-att-thumb" />
+                          ) : (
+                            <IconFile size={13} className="composer-att-icon" />
+                          )}
+                          <span className="composer-att-name" title={att.name || att.path}>
+                            {att.name || att.path}
+                          </span>
+                          <button
+                            type="button"
+                            className="composer-att-remove"
+                            aria-label={`移除 ${att.name || att.path}`}
+                            onClick={() => removePendingAttachment(idx)}
+                          >
+                            <IconClose size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="composer-input-wrap">
                     <div
                       ref={composerBackdropRef}
@@ -1199,10 +1606,54 @@ export function App() {
                   </div>
                   <div className="composer-toolbar">
                     <div className="composer-left">
+                      <button
+                        type="button"
+                        className="composer-attach-btn"
+                        title={uploadingFiles ? "正在上传..." : "上传文件或图片到当前工作区"}
+                        aria-label="上传文件"
+                        disabled={uploadingFiles}
+                        onClick={() => fileUploadRef.current?.click()}
+                      >
+                        <IconPlus size={16} />
+                      </button>
+                      {activeChannel.session && (
+                        <SessionPermissions
+                          key={activeChannel.id}
+                          session={activeChannel.session}
+                          runtime={runtimes.find((item) => item.type === activeRuntime)}
+                          onError={showToastMsg}
+                          onSelect={async (policy) => {
+                            const { channel } = await api.updateSessionPermissions(activeChannel.id, policy);
+                            setChannels((current) =>
+                              current.map((item) =>
+                                item.id === channel.id && item.session && channel.session
+                                  ? {
+                                      ...item,
+                                      session: { ...item.session, approvalPolicy: channel.session.approvalPolicy },
+                                    }
+                                  : item
+                              )
+                            );
+                          }}
+                        />
+                      )}
+                      {activeChannel.type === "group" && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="@ 提及群内 Bot"
+                          onClick={() => setShowMentionMenu((v) => !v)}
+                        >
+                          <IconAt size={15} />
+                        </button>
+                      )}
+                    </div>
+                    <div className="composer-right">
                       {activeDmBot && activeRuntime === activeDmBot.runtimeType ? (
                         <ModelPicker
                           key={activeDmBot.id}
                           bot={activeDmBot}
+                          align="right"
                           runtime={runtimes.find((r) => r.type === activeDmBot.runtimeType)}
                           onSelect={async (patch) => {
                             await api.updateBot(activeDmBot.id, {
@@ -1218,43 +1669,27 @@ export function App() {
                             showToastMsg(`已切换模型：${modelText}${effText}`);
                           }}
                         />
-                      ) : (
-                        <>
-                          {activeChannel.type === "group" && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="@ 提及群内 Bot"
-                              onClick={() => setShowMentionMenu((v) => !v)}
-                            >
-                              <IconAt size={15} />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="runtime-chip"
-                            title="查看群聊成员与配置"
-                            onClick={() => {
-                              setShowInspector(true);
-                              setInspectorTab("overview");
-                            }}
-                          >
-                            <span className="runtime-chip-label">
-                              群聊 · {activeGroupBots.length} Bots
-                            </span>
-                            <IconChevronDown size={12} className="runtime-chip-chevron" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                    <div className="composer-right">
-                      {activeChannel.session && <SessionPermissions key={activeChannel.id}
-                        session={activeChannel.session} runtime={runtimes.find((item) => item.type === activeRuntime)}
-                        onError={showToastMsg} onSelect={async (policy) => {
-                          const { channel } = await api.updateSessionPermissions(activeChannel.id, policy);
-                          setChannels((current) => current.map((item) => item.id === channel.id && item.session && channel.session
-                            ? { ...item, session: { ...item.session, approvalPolicy: channel.session.approvalPolicy } } : item));
-                        }} />}
+                      ) : activeChannel.type === "group" ? (
+                        <button
+                          type="button"
+                          className="runtime-chip"
+                          title="查看群聊成员与配置"
+                          onClick={() => {
+                            setShowInspector(true);
+                            setInspectorTab("overview");
+                          }}
+                        >
+                          <span className="runtime-chip-label">
+                            群聊 · {activeGroupBots.length} Bots
+                          </span>
+                          <IconChevronDown size={12} className="runtime-chip-chevron" />
+                        </button>
+                      ) : null}
+                      <ContextMeter
+                        messages={messages}
+                        modelId={activeDmBot?.runtimeConfig.model}
+                        runtimeType={activeRuntime || activeDmBot?.runtimeType}
+                      />
                       {isStreaming ? (
                         <button
                           type="button"
@@ -1268,7 +1703,7 @@ export function App() {
                         <button
                           type="button"
                           className="send-circle"
-                          disabled={!draft.trim()}
+                          disabled={!draft.trim() && channelAttachments.length === 0}
                           title="发送"
                           onClick={() => void handleSend()}
                         >
@@ -1341,7 +1776,7 @@ export function App() {
         </main>
 
         {/* Right Inspector Panel */}
-        {showInspector && !showSettings && (
+        {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}

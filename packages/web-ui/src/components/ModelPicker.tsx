@@ -95,6 +95,7 @@ function getEffortsForModel(model: RuntimeModelOption | undefined, runtimeType: 
 export function ModelPicker(props: {
   bot: BotConfig;
   runtime?: RuntimeHealthInfo;
+  align?: "left" | "right";
   onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort }) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -178,7 +179,7 @@ export function ModelPicker(props: {
   const displayEffortLabel = EFFORT_META[activeEffort]?.label ?? activeEffort;
 
   return (
-    <div className="ag-model-picker" ref={rootRef}>
+    <div className={`ag-model-picker align-${props.align ?? "right"}`} ref={rootRef}>
       {open && (
         <div
           className="ag-model-popover"

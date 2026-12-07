@@ -63,6 +63,23 @@ export interface BotFileNode {
   children?: BotFileNode[];
 }
 
+export interface LocalSkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
+  sourceType: "global" | "bot" | "builtin";
+  botId?: string;
+  dirPath: string;
+  skillFilePath: string;
+  updatedAt: string;
+}
+
+export interface LocalSkillsResponse {
+  skills: LocalSkillInfo[];
+  scannedSources: string[];
+}
+
 export interface SystemInfoResponse {
   name: string;
   version: string;

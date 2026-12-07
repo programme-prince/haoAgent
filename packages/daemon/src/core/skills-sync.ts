@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import type { LocalSkillInfo, LocalSkillsResponse } from "@haoagent/shared";
 
 export interface SkillsSyncReport {
   sourceCount: number;
@@ -104,4 +106,144 @@ export function syncBotSkills(botDir: string): SkillsSyncReport {
   }
 
   return { sourceCount: skillDirs.size, linked, cleaned };
+}
+
+function parseSkillFrontmatter(raw: string, fallbackName: string): { name: string; description: string } {
+  let name = fallbackName;
+  let description = "";
+  const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (fmMatch) {
+    const body = fmMatch[1];
+    const nameMatch = body.match(/^name:\s*["']?(.+?)["']?\s*$/m);
+    const descMatch = body.match(/^description:\s*["']?(.+?)["']?\s*$/m);
+    if (nameMatch?.[1]) name = nameMatch[1].trim();
+    if (descMatch?.[1]) description = descMatch[1].trim();
+  }
+  if (!description) {
+    const stripped = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+    const lines = stripped.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    if (lines[0]) description = lines[0].slice(0, 180);
+  }
+  return { name, description };
+}
+
+interface SkillRootSpec {
+  dir: string;
+  source: string;
+  sourceType: "global" | "bot" | "builtin";
+  botId?: string;
+}
+
+function getSkillRootSpecs(botsDir?: string): SkillRootSpec[] {
+  const home = os.homedir();
+  const roots: SkillRootSpec[] = [
+    { dir: path.join(home, ".agents", "skills"), source: "~/.agents/skills", sourceType: "global" },
+    { dir: path.join(home, ".claude", "skills"), source: "~/.claude/skills", sourceType: "global" },
+    { dir: path.join(home, ".codex", "skills"), source: "~/.codex/skills", sourceType: "global" },
+    { dir: path.join(home, ".cursor", "skills"), source: "~/.cursor/skills", sourceType: "global" },
+    { dir: path.join(home, ".gemini", "antigravity", "skills"), source: "~/.gemini/antigravity/skills", sourceType: "global" },
+    { dir: path.join(home, ".gemini", "antigravity", "builtin", "skills"), source: "Antigravity 内置技能", sourceType: "builtin" },
+  ];
+
+  if (botsDir && fs.existsSync(botsDir)) {
+    try {
+      const botEntries = fs.readdirSync(botsDir, { withFileTypes: true });
+      for (const entry of botEntries) {
+        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        roots.push({
+          dir: path.join(botsDir, entry.name, "skills"),
+          source: `Bot @${entry.name}`,
+          sourceType: "bot",
+          botId: entry.name,
+        });
+      }
+    } catch {
+      // ignore bot scan failures
+    }
+  }
+  return roots;
+}
+
+export function discoverLocalSkills(botsDir?: string): LocalSkillsResponse {
+  const roots = getSkillRootSpecs(botsDir);
+  const skills: LocalSkillInfo[] = [];
+  const scannedSources: string[] = [];
+  const seenSkillFiles = new Set<string>();
+
+  for (const spec of roots) {
+    if (!fs.existsSync(spec.dir)) continue;
+    scannedSources.push(spec.source);
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(spec.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const skillDir = path.join(spec.dir, entry.name);
+      let isDir = entry.isDirectory();
+      if (!isDir && entry.isSymbolicLink()) {
+        try {
+          isDir = fs.statSync(skillDir).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (!isDir) continue;
+
+      const skillFile = path.join(skillDir, "SKILL.md");
+      if (!fs.existsSync(skillFile)) continue;
+
+      let realSkillFile = skillFile;
+      try {
+        realSkillFile = fs.realpathSync(skillFile);
+      } catch {
+        // fallback to logical path
+      }
+      const dedupeKey = `${spec.sourceType}:${spec.botId ?? ""}:${realSkillFile.toLowerCase()}`;
+      if (seenSkillFiles.has(dedupeKey)) continue;
+      seenSkillFiles.add(dedupeKey);
+
+      try {
+        const raw = fs.readFileSync(skillFile, "utf-8");
+        const stat = fs.statSync(skillFile);
+        const { name, description } = parseSkillFrontmatter(raw, entry.name);
+        skills.push({
+          id: `${spec.sourceType}:${spec.botId ?? "global"}:${entry.name}`,
+          name,
+          description,
+          source: spec.source,
+          sourceType: spec.sourceType,
+          botId: spec.botId,
+          dirPath: skillDir,
+          skillFilePath: skillFile,
+          updatedAt: stat.mtime.toISOString(),
+        });
+      } catch {
+        // skip unreadable skill file
+      }
+    }
+  }
+
+  skills.sort((a, b) => {
+    const order = { bot: 0, global: 1, builtin: 2 };
+    if (order[a.sourceType] !== order[b.sourceType]) return order[a.sourceType] - order[b.sourceType];
+    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  });
+
+  return { skills, scannedSources };
+}
+
+export function readLocalSkillContent(skillFilePath: string, botsDir?: string): { path: string; content: string } | null {
+  if (!skillFilePath) return null;
+  const resolved = path.resolve(skillFilePath);
+  const roots = getSkillRootSpecs(botsDir);
+  const allowed = roots.some((spec) => {
+    const rootAbs = path.resolve(spec.dir);
+    return resolved.startsWith(rootAbs + path.sep) && path.basename(resolved).toLowerCase() === "skill.md";
+  });
+  if (!allowed || !fs.existsSync(resolved)) return null;
+  return { path: resolved, content: fs.readFileSync(resolved, "utf-8") };
 }

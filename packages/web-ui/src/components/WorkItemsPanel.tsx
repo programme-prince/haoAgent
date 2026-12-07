@@ -14,10 +14,12 @@ export function WorkItemsPanel(props: {
   activeChannel: ChannelRecord | null;
   bots: BotConfig[];
   refreshSignal?: number;
+  showAllByDefault?: boolean;
   onToast: (msg: string) => void;
 }) {
   const [items, setItems] = useState<WorkItemRecord[]>([]);
   const [includeClosed, setIncludeClosed] = useState(false);
+  const [scopeAll, setScopeAll] = useState(Boolean(props.showAllByDefault));
   const [showCreate, setShowCreate] = useState(false);
   const [title, setTitle] = useState("");
   const [doneMeans, setDoneMeans] = useState("");
@@ -27,7 +29,7 @@ export function WorkItemsPanel(props: {
   const load = async () => {
     try {
       const res = await api.listItems({
-        channelId: props.activeChannel?.id,
+        channelId: scopeAll ? undefined : props.activeChannel?.id,
         includeClosed,
       });
       setItems(res.items);
@@ -38,7 +40,7 @@ export function WorkItemsPanel(props: {
 
   useEffect(() => {
     void load();
-  }, [props.activeChannel?.id, includeClosed, props.refreshSignal]);
+  }, [props.activeChannel?.id, scopeAll, includeClosed, props.refreshSignal]);
 
   const handleCreate = async () => {
     if (!props.activeChannel || !title.trim()) return;
@@ -96,7 +98,27 @@ export function WorkItemsPanel(props: {
     <div className="ins-section">
       <div className="ins-row-between">
         <div className="ins-title">工作项看板 ({items.length})</div>
-        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {props.activeChannel && (
+            <div className="skills-filter-pills" style={{ gap: 4 }}>
+              <button
+                type="button"
+                className={`skills-pill ${scopeAll ? "active" : ""}`}
+                style={{ padding: "3px 8px", fontSize: 11.5 }}
+                onClick={() => setScopeAll(true)}
+              >
+                全部会话
+              </button>
+              <button
+                type="button"
+                className={`skills-pill ${!scopeAll ? "active" : ""}`}
+                style={{ padding: "3px 8px", fontSize: 11.5 }}
+                onClick={() => setScopeAll(false)}
+              >
+                当前会话
+              </button>
+            </div>
+          )}
           <label style={{ fontSize: 11.5, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}>
             <input
               type="checkbox"

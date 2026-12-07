@@ -48,6 +48,7 @@ import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { OfferHub } from "./core/offer-hub.js";
 import { SettingsStore } from "./core/settings-store.js";
+import { discoverLocalSkills, readLocalSkillContent, syncBotSkills } from "./core/skills-sync.js";
 import { openDaemonDatabase } from "./db/schema.js";
 
 export interface DaemonServerOptions {
@@ -290,6 +291,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const result = await runtimeManager.installOrUpdate(rtType, overrides[rtType]);
         sendJson(res, 200, result);
         return;
+      }
+
+      // ── 本机 Skills 发现与内容查看 API ──
+      if (pathname === "/api/v1/skills" && req.method === "GET") {
+        const botsDir = path.join(dataDir, "bots");
+        return sendJson(res, 200, discoverLocalSkills(botsDir));
+      }
+      if (pathname === "/api/v1/skills/content" && req.method === "GET") {
+        const skillPath = url.searchParams.get("path") || "";
+        const botsDir = path.join(dataDir, "bots");
+        const result = readLocalSkillContent(skillPath, botsDir);
+        if (!result) return sendJson(res, 404, { error: "Skill file not found or not allowed" });
+        return sendJson(res, 200, result);
+      }
+      const botSkillsSyncMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/skills\/sync$/);
+      if (botSkillsSyncMatch && req.method === "POST") {
+        const botId = decodeURIComponent(botSkillsSyncMatch[1]);
+        const bot = botRegistry.getBot(botId);
+        if (!bot) return sendJson(res, 404, { error: "Bot not found" });
+        const report = syncBotSkills(getBotDir(botId, dataDir));
+        return sendJson(res, 200, { ok: true, report });
       }
 
       // ── 全局 MCP 服务器管理 API ──
@@ -607,6 +629,66 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           fs.writeFileSync(fullPath, text, "utf-8");
           return sendJson(res, 200, { ok: true, path: normRel });
         }
+      }
+
+      // ── 会话文件上传 API ──
+      const chUploadMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/upload$/);
+      if (chUploadMatch && req.method === "POST") {
+        const channelId = decodeURIComponent(chUploadMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+
+        const body = (await readJsonBody(req)) as {
+          files?: { name?: string; dataBase64?: string; mimeType?: string }[];
+        };
+        const files = Array.isArray(body.files) ? body.files : [];
+        if (files.length === 0) return sendJson(res, 400, { error: "No files provided" });
+
+        let targetDir: string;
+        let relPrefix: string;
+        if (channel.type === "group") {
+          collabEngine.ensureGroupScaffold(channelId);
+          const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
+          const useCustomDir =
+            Boolean(channel.workspaceRoot) &&
+            path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+          targetDir = path.join(useCustomDir ? channel.workspaceRoot : defaultWs, "uploads");
+          relPrefix = useCustomDir ? "uploads" : "workspace/uploads";
+        } else {
+          const botId = channel.memberBotIds[0];
+          if (!botId) return sendJson(res, 400, { error: "Direct channel has no bot" });
+          botRegistry.ensureBotScaffold(botId);
+          const botDir = getBotDir(botId, dataDir);
+          targetDir = path.join(botDir, "workspace", "uploads");
+          relPrefix = "workspace/uploads";
+        }
+        fs.mkdirSync(targetDir, { recursive: true });
+
+        const attachments: { type: "image" | "file"; path: string; name: string; mimeType?: string }[] = [];
+        const stamp = Date.now().toString(36);
+        for (let i = 0; i < files.length; i++) {
+          const item = files[i];
+          const rawName = path.basename(String(item.name || `upload-${i + 1}`));
+          const safeName = rawName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 120) || `upload-${i + 1}`;
+          const finalName = fs.existsSync(path.join(targetDir, safeName))
+            ? `${path.parse(safeName).name}-${stamp}${path.parse(safeName).ext}`
+            : safeName;
+          const b64 = String(item.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
+          const buf = Buffer.from(b64, "base64");
+          if (buf.length > 25 * 1024 * 1024) {
+            return sendJson(res, 413, { error: `文件「${rawName}」超过 25MB 限制` });
+          }
+          fs.writeFileSync(path.join(targetDir, finalName), buf);
+          const mime = item.mimeType || getImageMime(finalName) || undefined;
+          const isImg = Boolean(mime?.startsWith("image/")) || Boolean(getImageMime(finalName));
+          attachments.push({
+            type: isImg ? "image" : "file",
+            path: `${relPrefix}/${finalName}`,
+            name: rawName,
+            mimeType: mime,
+          });
+        }
+        return sendJson(res, 201, { attachments });
       }
 
       const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|cancel|reset-session)$/);

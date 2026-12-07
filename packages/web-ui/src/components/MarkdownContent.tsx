@@ -109,14 +109,25 @@ export function normalizeLatexDelimiters(markdown: string): string {
     }
 
     const trimmed = line.trim();
+    const singleLineDisplay = trimmed.match(/^\\\[([\s\S]+)\\\]$/);
+    if (singleLineDisplay) {
+      out.push("");
+      out.push("$$");
+      out.push(singleLineDisplay[1].trim());
+      out.push("$$");
+      out.push("");
+      continue;
+    }
     if (trimmed === "\\[") {
       inDisplayBracket = true;
+      out.push("");
       out.push("$$");
       continue;
     }
     if (inDisplayBracket && trimmed === "\\]") {
       inDisplayBracket = false;
       out.push("$$");
+      out.push("");
       continue;
     }
     if (inDisplayBracket) {

@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   ApprovalRecord,
+  AttachmentRecord,
   AutomationRecord,
   AutomationRunRecord,
   BotConfig,
@@ -16,6 +17,7 @@ import type {
   DiscoveredMcpServersResponse,
   ForgetMemoryResult,
   GlobalMcpServerRecord,
+  LocalSkillsResponse,
   MemoryItem,
   MessageRecord,
   OfferRecord,
@@ -99,6 +101,17 @@ export const api = {
     request<RuntimeLoginResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/login`, {
       method: "POST",
     }),
+
+  listLocalSkills: () => request<LocalSkillsResponse>("/api/v1/skills"),
+  readLocalSkillContent: (skillPath: string) =>
+    request<{ path: string; content: string }>(
+      `/api/v1/skills/content?path=${encodeURIComponent(skillPath)}`
+    ),
+  syncBotSkills: (botId: string) =>
+    request<{ ok: boolean; report: { sourceCount: number; linked: number; cleaned: number } }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/skills/sync`,
+      { method: "POST" }
+    ),
 
   listDiscoveredMcpServers: () =>
     request<DiscoveredMcpServersResponse>("/api/v1/mcp-servers/discovered"),
@@ -212,12 +225,28 @@ export const api = {
       `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}`,
       { method: "PUT", body: JSON.stringify({ content }) }
     ),
+  uploadChannelFiles: (
+    channelId: string,
+    files: { name: string; dataBase64: string; mimeType?: string }[]
+  ) =>
+    request<{ attachments: AttachmentRecord[] }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/upload`,
+      { method: "POST", body: JSON.stringify({ files }) }
+    ),
   listMessages: (channelId: string) =>
     request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`),
-  sendMessage: (channelId: string, content: string, mentions?: string[]) =>
+  sendMessage: (
+    channelId: string,
+    content: string,
+    mentions?: string[],
+    attachments?: AttachmentRecord[]
+  ) =>
     request<{ userMessage: MessageRecord; triggeredBotIds: string[]; traceId: string }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/messages`,
-      { method: "POST", body: JSON.stringify({ content, mentions, sourceGateway: "desktop" }) }
+      {
+        method: "POST",
+        body: JSON.stringify({ content, mentions, attachments: attachments ?? [], sourceGateway: "desktop" }),
+      }
     ),
   cancelChannel: (channelId: string) =>
     request<{ cancelled: number }>(`/api/v1/channels/${encodeURIComponent(channelId)}/cancel`, {

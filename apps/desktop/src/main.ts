@@ -79,9 +79,25 @@ async function createMainWindow(): Promise<void> {
   if (process.platform === "win32") mainWindow.setMenuBarVisibility(false);
 
   mainWindow.once("ready-to-show", () => {
+    console.log("[haoAgent Desktop] Window ready-to-show");
     mainWindow?.show();
     mainWindow?.focus();
   });
+
+  mainWindow.webContents.on("did-fail-load", (_ev, code, desc, url) => {
+    console.error(`[haoAgent Desktop] did-fail-load (${code}): ${desc} @ ${url}`);
+  });
+  mainWindow.webContents.on("console-message", (_ev, level, message) => {
+    if (level >= 2) console.error(`[haoAgent Renderer] ${message}`);
+  });
+
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      console.log("[haoAgent Desktop] Fallback show window");
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  }, 2500);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);

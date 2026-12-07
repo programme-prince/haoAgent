@@ -10,8 +10,6 @@ import type {
   SystemInfoResponse,
 } from "@haoagent/shared";
 import { api } from "../api.js";
-import { AutomationsPanel } from "./AutomationsPanel.js";
-import { WorkItemsPanel } from "./WorkItemsPanel.js";
 import {
   IconBrain,
   IconCheck,
@@ -21,13 +19,12 @@ import {
   IconFolder,
   IconHash,
   IconHome,
-  IconPlug,
   IconRefresh,
   IconSettings,
   IconTrash,
 } from "../icons.js";
 
-export type InspectorTab = "overview" | "items" | "automations" | "connectors" | "memory" | "files";
+export type InspectorTab = "overview" | "memory" | "files";
 
 const APPROVAL_LABELS: Record<BotConfig["approvalPolicy"], string> = {
   "auto-safe": "常规放行 · 危险确认",
@@ -286,24 +283,6 @@ export function Inspector(props: {
           onClick={() => props.onTabChange("overview")}
         >
           <IconHome size={13} /> 概览
-        </button>
-        <button
-          className={`ins-tab ${props.activeTab === "items" ? "active" : ""}`}
-          onClick={() => props.onTabChange("items")}
-        >
-          <IconCheck size={13} /> 事项
-        </button>
-        <button
-          className={`ins-tab ${props.activeTab === "automations" ? "active" : ""}`}
-          onClick={() => props.onTabChange("automations")}
-        >
-          <IconRefresh size={13} /> 自动
-        </button>
-        <button
-          className={`ins-tab ${props.activeTab === "connectors" ? "active" : ""}`}
-          onClick={() => props.onTabChange("connectors")}
-        >
-          <IconPlug size={13} /> 连接
         </button>
         <button
           className={`ins-tab ${props.activeTab === "memory" ? "active" : ""}`}
@@ -645,82 +624,6 @@ export function Inspector(props: {
               <div className="ins-empty">选中一个 Bot 或协作群聊查看运行概览</div>
             )}
           </>
-        )}
-
-        {/* ── 事项看板 ── */}
-        {props.activeTab === "items" && (
-          <WorkItemsPanel
-            activeChannel={props.activeChannel}
-            bots={props.bots}
-            refreshSignal={props.itemsRefreshSignal}
-            onToast={props.onToast}
-          />
-        )}
-
-        {/* ── 自动化与巡检 ── */}
-        {props.activeTab === "automations" && (
-          <AutomationsPanel
-            activeChannel={props.activeChannel}
-            bots={props.bots}
-            refreshSignal={props.automationsRefreshSignal}
-            onToast={props.onToast}
-          />
-        )}
-
-        {/* ── 连接器 ── */}
-        {props.activeTab === "connectors" && (
-          <div className="ins-section">
-            <div className="ins-row-between">
-              <div className="ins-title">本机智能体 CLI 探测</div>
-              <button className="icon-btn" onClick={() => void props.onRefresh()} title="重新探测">
-                <IconRefresh size={13} />
-              </button>
-            </div>
-            {props.runtimes
-              .filter((r) => props.developerMode || (!r.isDebug && r.type !== "mock"))
-              .map((r) => (
-                <div key={r.type} className="connector-card">
-                  <div className="ins-row-between">
-                    <span className="connector-name">{r.displayName || r.type}</span>
-                    <span className={`status-pill ${r.available ? "ok" : "muted"}`}>
-                      {r.available ? "已连接" : "未安装"}
-                    </span>
-                  </div>
-                  <div className="connector-sub">
-                    {r.available ? r.version || r.binaryPath : r.hint}
-                  </div>
-                </div>
-              ))}
-            {props.onOpenSettings && (
-              <button
-                className="btn sm"
-                style={{ width: "100%", marginTop: 4 }}
-                onClick={() => props.onOpenSettings?.("runtimes")}
-              >
-                打开完整智能体与 MCP 设置
-              </button>
-            )}
-            <div className="ins-divider" />
-            <div className="ins-title">MCP 服务</div>
-            <div className="connector-card">
-              <div className="ins-row-between">
-                <span className="connector-name">haoagent-hub</span>
-                <span className="status-pill ok">自动注入</span>
-              </div>
-              <div className="connector-sub">
-                list_bots / send_to_bot / post_to_channel / search_memory / save_memory
-              </div>
-            </div>
-            {enabledGlobalMcps.map((srv) => (
-              <div key={srv.id} className="connector-card">
-                <div className="ins-row-between">
-                  <span className="connector-name">{srv.name}</span>
-                  <span className="status-pill ok">{srv.transport}</span>
-                </div>
-                <div className="connector-sub">{srv.description || srv.command || srv.url}</div>
-              </div>
-            ))}
-          </div>
         )}
 
         {/* ── 记忆 ── */}

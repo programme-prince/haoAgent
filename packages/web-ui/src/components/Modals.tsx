@@ -63,7 +63,7 @@ export function CreateBotModal(props: {
   const [runtimeType, setRuntimeType] = useState<RuntimeType>(defaultRt);
   const [model, setModel] = useState("");
   const [workspaceRoot, setWorkspaceRoot] = useState("");
-  const [avatar, setAvatar] = useState("relay");
+  const [avatar, setAvatar] = useState("cat");
   const [isMaster, setIsMaster] = useState(!props.hasExistingBots);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
