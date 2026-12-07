@@ -1,3 +1,4 @@
+import { BotAvatar } from "./BotAvatar.js";
 import React, { useEffect, useMemo, useState } from "react";
 import type {
   BotConfig,
@@ -72,7 +73,7 @@ export function Inspector(props: {
   itemsRefreshSignal?: number;
   automationsRefreshSignal?: number;
   onRefresh: () => Promise<void>;
-  onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage") => void;
+  onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage", botId?: string) => void;
   onOpenChannel?: (channelId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean) => void;
@@ -262,8 +263,9 @@ export function Inspector(props: {
           : "群聊共享工作区")
       : "";
 
+  const dmSession = props.activeChannel?.session;
   const botEffectiveWorkspace = bot
-    ? bot.workspaceRoot ||
+    ? props.activeChannel?.workspaceRoot || bot.workspaceRoot ||
       props.systemInfo?.settings.defaultWorkspaceRoot ||
       (props.systemInfo?.botsDir
         ? `${props.systemInfo.botsDir}\\${bot.id}\\workspace`
@@ -457,7 +459,7 @@ export function Inspector(props: {
                         <span className={`check-box ${inGroup ? "checked" : ""}`}>
                           {inGroup && <IconCheck size={11} />}
                         </span>
-                        <span className="avatar xs">{b.name.slice(0, 1).toUpperCase()}</span>
+                        <BotAvatar value={b.avatar} size="xs" />
                         <span className="member-toggle-name">{b.name}</span>
                         <span className="pill-tag">
                           {b.runtimeConfig.model || RUNTIME_LABELS[b.runtimeType] || b.runtimeType}
@@ -471,9 +473,7 @@ export function Inspector(props: {
               <div className="ins-section">
                 {/* 身份摘要卡 */}
                 <div className="overview-hero">
-                  <span className="avatar" style={{ width: 38, height: 38, fontSize: 15 }}>
-                    {bot.name.slice(0, 1).toUpperCase()}
-                  </span>
+                  <BotAvatar value={bot.avatar} />
                   <div className="overview-hero-meta">
                     <div className="overview-hero-name">
                       <span>{bot.name}</span>
@@ -486,7 +486,7 @@ export function Inspector(props: {
                   <button
                     className="icon-btn"
                     title="在设置页编辑此 Bot"
-                    onClick={() => props.onOpenSettings?.("bots")}
+                    onClick={() => props.onOpenSettings?.("bots", bot.id)}
                   >
                     <IconSettings size={14} />
                   </button>
@@ -499,19 +499,20 @@ export function Inspector(props: {
                   <div className="overview-kv">
                     <span className="overview-k">智能体</span>
                     <span className="overview-v">
-                      {RUNTIME_LABELS[bot.runtimeType] || bot.runtimeType}
+                      {RUNTIME_LABELS[dmSession?.runtimeType ?? bot.runtimeType] || dmSession?.runtimeType || bot.runtimeType}
                     </span>
                   </div>
                   <div className="overview-kv">
                     <span className="overview-k">当前模型</span>
                     <span className="overview-v mono">
-                      {bot.runtimeConfig.model || "CLI 默认"}
+                      {(!dmSession || dmSession.runtimeType === bot.runtimeType) && bot.runtimeConfig.model || "CLI 默认"}
                     </span>
                   </div>
                   <div className="overview-kv">
                     <span className="overview-k">权限策略</span>
                     <span className="overview-v">
-                      {APPROVAL_LABELS[bot.approvalPolicy] || bot.approvalPolicy}
+                      {dmSession ? ({ "ask-all": "请求批准", "auto-safe": "替我批准", "full-auto": "完全权限" }[dmSession.approvalPolicy])
+                        : APPROVAL_LABELS[bot.approvalPolicy]}
                     </span>
                   </div>
                   <div className="overview-kv">
@@ -635,7 +636,7 @@ export function Inspector(props: {
                 <button
                   className="btn sm"
                   style={{ width: "100%" }}
-                  onClick={() => props.onOpenSettings?.("bots")}
+                  onClick={() => props.onOpenSettings?.("bots", bot.id)}
                 >
                   <IconSettings size={13} /> 在设置中编辑 Bot 配置
                 </button>

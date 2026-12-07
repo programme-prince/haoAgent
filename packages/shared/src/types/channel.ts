@@ -1,4 +1,12 @@
 import { z } from "zod";
+import { ApprovalPolicySchema, type ApprovalPolicy, type RuntimeType } from "./bot.js";
+
+export const CreateBotSessionInputSchema = z.object({
+  runtimeType: z.enum(["codex-app", "claude-sdk"]),
+  name: z.string().trim().min(1).max(80).optional(),
+});
+export type CreateBotSessionInput = z.infer<typeof CreateBotSessionInputSchema>;
+export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });
 
 export const ChannelTypeSchema = z.enum(["dm", "group"]);
 export type ChannelType = z.infer<typeof ChannelTypeSchema>;
@@ -11,6 +19,8 @@ export interface ChannelRecord {
   memberBotIds: string[];
   workspaceRoot: string;
   maxHops: number;
+  /** Direct chats use the channel ID as the application session ID. */
+  session?: { runtimeType: RuntimeType; approvalPolicy: ApprovalPolicy; primary: boolean; busy: boolean };
   archived: boolean;
   createdAt: string;
   updatedAt: string;

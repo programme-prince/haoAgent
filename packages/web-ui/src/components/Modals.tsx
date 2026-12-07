@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import type {
-  ApprovalPolicy,
   BotConfig,
   CreateBotInput,
   CreateChannelInput,
@@ -8,6 +7,7 @@ import type {
   RuntimeType,
 } from "@haoagent/shared";
 import { IconCheck, IconClose, IconPlus } from "../icons.js";
+import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 
 const RUNTIME_META: Record<
   RuntimeType,
@@ -63,7 +63,7 @@ export function CreateBotModal(props: {
   const [runtimeType, setRuntimeType] = useState<RuntimeType>(defaultRt);
   const [model, setModel] = useState("");
   const [workspaceRoot, setWorkspaceRoot] = useState("");
-  const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>("auto-safe");
+  const [avatar, setAvatar] = useState("relay");
   const [isMaster, setIsMaster] = useState(!props.hasExistingBots);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -99,7 +99,7 @@ export function CreateBotModal(props: {
       await props.onSubmit({
         id: cleanId,
         name: name.trim(),
-        avatar: "",
+        avatar,
         role: role.trim(),
         persona:
           persona.trim() ||
@@ -107,7 +107,7 @@ export function CreateBotModal(props: {
         runtimeType,
         runtimeConfig: model.trim() ? { model: model.trim() } : {},
         workspaceRoot: workspaceRoot.trim(),
-        approvalPolicy,
+        approvalPolicy: "ask-all",
         isMaster,
         extraMcpServers: [],
       });
@@ -161,6 +161,7 @@ export function CreateBotModal(props: {
             </div>
           </div>
 
+          <AvatarPicker value={avatar} onChange={setAvatar} />
           <div className="field">
             <label>一句话定位 *</label>
             <input
@@ -239,17 +240,6 @@ export function CreateBotModal(props: {
           </div>
 
           <div className="form-row-2" style={{ alignItems: "center" }}>
-            <div className="field">
-              <label>高风险操作权限策略</label>
-              <select
-                value={approvalPolicy}
-                onChange={(e) => setApprovalPolicy(e.target.value as ApprovalPolicy)}
-              >
-                <option value="auto-safe">常规编辑放行，危险操作询问</option>
-                <option value="ask-all">全部写入与命令均需确认</option>
-                <option value="full-auto">全自动放行（谨慎）</option>
-              </select>
-            </div>
             <label className="checkbox-row" style={{ marginTop: 18 }}>
               <input
                 type="checkbox"
@@ -388,7 +378,7 @@ export function CreateGroupModal(props: {
                       <span className={`check-box ${checked ? "checked" : ""}`}>
                         {checked && <IconCheck size={11} />}
                       </span>
-                      <span className="avatar sm">{bot.name.slice(0, 1).toUpperCase()}</span>
+                      <BotAvatar value={bot.avatar} size="sm" />
                       <div className="bot-pick-meta">
                         <div className="bot-pick-name">
                           {bot.name}

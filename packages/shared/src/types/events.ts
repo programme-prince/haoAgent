@@ -53,6 +53,7 @@ export interface RuntimeModelOption {
 }
 
 export interface RuntimeHealthInfo {
+  automaticApproval?: { available: boolean; reason?: string };
   type: RuntimeType;
   available: boolean;
   displayName?: string;
@@ -81,6 +82,7 @@ export type WsServerEvent =
   | { type: "message.done"; messageId: string; status: MessageRecord["status"]; finalContent?: string }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
+  | { type: "session.busy"; busy: boolean }
   | { type: "approval.requested"; approval: ApprovalRecord }
   | { type: "approval.resolved"; approvalId: string; status: ApprovalStatus; decidedBy: string; decisionNote?: string }
   | { type: "item.created"; item: WorkItemRecord }

@@ -20,6 +20,8 @@ import {
   MarkdownContent,
   renderTextWithMentions,
 } from "./components/MarkdownContent.js";
+import { BotAvatar } from "./components/BotAvatar.js";
+import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { ModelPicker } from "./components/ModelPicker.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
@@ -70,12 +72,19 @@ export function App() {
   const [activeChannelId, setActiveChannelId] = useState<string>("");
   const [openFileTabs, setOpenFileTabs] = useState<OpenFileTab[]>([]);
   const [activeFileTabId, setActiveFileTabId] = useState<string>("");
-  const [messages, setMessages] = useState<MessageRecord[]>([]);
+  const [messageRows, setMessages] = useState<MessageRecord[]>([]);
+  const messages = messageRows.filter((message) => message.channelId === activeChannelId);
+  const [sessionCreator, setSessionCreator] = useState<string | null>(null);
+  const [creatingSession, setCreatingSession] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [itemsRefreshSignal, setItemsRefreshSignal] = useState(0);
   const [automationsRefreshSignal, setAutomationsRefreshSignal] = useState(0);
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draft = drafts[activeChannelId] || "";
+  const setDraft = (value: string | ((prior: string) => string)) => setDrafts((previous) => ({
+    ...previous, [activeChannelId]: typeof value === "function" ? value(previous[activeChannelId] || "") : value,
+  }));
   const [searchQuery, setSearchQuery] = useState("");
 
   // 布局折叠与弹窗状态
@@ -84,6 +93,7 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
+  const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
   const [showCreateBot, setShowCreateBot] = useState(false);
@@ -126,6 +136,8 @@ export function App() {
     setShowSettings(false);
     setActiveFileTabId("");
     setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
+    activeChannelRef.current = channelId;
+    setShowMentionMenu(false);
     setActiveChannelId(channelId);
   };
 
@@ -284,6 +296,9 @@ export function App() {
         setBots((prev) =>
           prev.map((b) => (b.id === ev.botId ? { ...b, status: ev.status } : b))
         );
+      } else if (ev.type === "session.busy") {
+        setChannels((previous) => previous.map((channel) => channel.id === env.channelId && channel.session
+          ? { ...channel, session: { ...channel.session, busy: ev.busy } } : channel));
       } else if (ev.type === "approval.requested") {
         setApprovals((prev) => [ev.approval, ...prev.filter((a) => a.id !== ev.approval.id)]);
       } else if (ev.type === "approval.resolved") {
@@ -356,13 +371,20 @@ export function App() {
       setMessages([]);
       return;
     }
-    api
-      .listMessages(activeChannelId)
-      .then((res) => {
-        setMessages(res.messages);
+    let current = true;
+    api.listMessages(activeChannelId).then((res) => {
+        if (!current || activeChannelRef.current !== activeChannelId) return;
+        setMessages((previous) => {
+          const snapshot = new Map(res.messages.map((message) => [message.id, message]));
+          for (const message of previous.filter((item) => item.channelId === activeChannelId)) {
+            if (!snapshot.has(message.id) || snapshot.get(message.id)?.status === "streaming") snapshot.set(message.id, message);
+          }
+          return [...snapshot.values()].sort((a, b) => a.id.localeCompare(b.id));
+        });
         requestAnimationFrame(() => scrollToBottom(false));
       })
       .catch(() => {});
+    return () => { current = false; };
   }, [activeChannelId]);
 
   useEffect(() => {
@@ -372,7 +394,7 @@ export function App() {
         scrollToBottom(false);
       }
     });
-  }, [messages]);
+  }, [messageRows, activeChannelId]);
 
   const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -384,7 +406,7 @@ export function App() {
 
   const handleSend = async () => {
     const text = draft.trim();
-    if (!text || !activeChannelId) return;
+    if (!text || !activeChannelId || activeChannel?.session?.busy) return;
     setDraft("");
     setShowMentionMenu(false);
     autoFollowRef.current = true;
@@ -393,6 +415,7 @@ export function App() {
     try {
       await api.sendMessage(activeChannelId, text);
     } catch (err) {
+      setDraft((current) => current || text);
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
   };
@@ -415,9 +438,24 @@ export function App() {
     (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
   );
 
-  const isStreaming = messages.some((m) => m.status === "streaming");
+  const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming");
+  const activeApprovals = approvals.filter((approval) => approval.channelId === activeChannelId);
   const activeDmBot =
     activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
+  const activeRuntime = activeChannel?.session?.runtimeType;
+  const createSession = async (botId: string, runtimeType: "codex-app" | "claude-sdk") => {
+    setCreatingSession(true);
+    try {
+      const { channel } = await api.createBotSession(botId, { runtimeType });
+      setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
+      setSessionCreator(null);
+      openChannelTab(channel.id);
+    } catch (error) {
+      showToastMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCreatingSession(false);
+    }
+  };
   const activeGroupBots =
     activeChannel?.type === "group"
       ? activeChannel.memberBotIds
@@ -456,7 +494,7 @@ export function App() {
             const ch = channelMap.get(id);
             if (!ch) return null;
             const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
-            const title = dmBot?.name || ch.name;
+            const title = dmBot && !ch.session?.primary ? `${dmBot.name} · ${ch.name}` : dmBot?.name || ch.name;
             const active = !showSettings && !activeFileTabId && activeChannelId === id;
             return (
               <div key={id} className={`tab-item ${active ? "active" : ""}`}>
@@ -539,6 +577,7 @@ export function App() {
               title={`待处理审批 (${approvals.length})`}
               onClick={() => {
                 if (approvals.length === 0) showToastMsg("当前没有待处理的权限审批");
+                else openChannelTab(approvals[0].channelId);
               }}
             >
               <IconBell size={16} />
@@ -618,16 +657,17 @@ export function App() {
                     </div>
                   ) : (
                     filteredBots.map((bot) => {
-                      const dm = dmChannels.find((c) => c.memberBotIds[0] === bot.id);
-                      const dmId = dm?.id || `ch_dm_${bot.id}`;
+                      const dmId = `ch_dm_${bot.id}`;
+                      const sessions = dmChannels.filter((channel) => channel.id !== dmId && channel.memberBotIds[0] === bot.id);
                       const isActive = activeChannelId === dmId;
                       return (
+                        <div key={bot.id} className="bot-session-list">
+                        <div className="bot-section-heading">
                         <button
-                          key={bot.id}
                           className={`bot-row ${isActive ? "active" : ""}`}
                           onClick={() => openChannelTab(dmId)}
                         >
-                          <span className="avatar">{bot.name.slice(0, 1).toUpperCase()}</span>
+                          <BotAvatar value={bot.avatar} />
                           <div className="bot-row-info">
                             <div className="bot-row-top">
                               <span className="bot-row-name">{bot.name}</span>
@@ -638,6 +678,23 @@ export function App() {
                             <div className="bot-row-sub">{bot.role}</div>
                           </div>
                         </button>
+                        <button className="icon-btn session-add" aria-label={`为 ${bot.name} 新建会话`}
+                          title="新建会话" aria-expanded={sessionCreator === bot.id}
+                          onClick={() => setSessionCreator((current) => current === bot.id ? null : bot.id)}>
+                          <IconPlus size={14} />
+                        </button>
+                        </div>
+                        {sessionCreator === bot.id && <div className="session-create-actions" aria-label="选择会话代理">
+                          <button className="btn xs" disabled={creatingSession} onClick={() => void createSession(bot.id, "codex-app")}>Codex</button>
+                          <button className="btn xs" disabled={creatingSession} onClick={() => void createSession(bot.id, "claude-sdk")}>Claude Code</button>
+                        </div>}
+                        {sessions.map((channel) => <button key={channel.id}
+                          className={`bot-session-row ${channel.id === activeChannelId ? "active" : ""}`}
+                          aria-pressed={channel.id === activeChannelId} onClick={() => openChannelTab(channel.id)}>
+                          <IconBot size={12} /> <span>{channel.name}</span>
+                          {channel.session?.busy && <span className="session-busy-dot" title="运行中" />}
+                        </button>)}
+                        </div>
                       );
                     })
                   )}
@@ -713,6 +770,7 @@ export function App() {
           {showSettings ? (
             <SettingsPage
               activeTab={settingsTab}
+              initialBotId={settingsBotId}
               onTabChange={setSettingsTab}
               onClose={() => setShowSettings(false)}
               systemInfo={systemInfo}
@@ -752,9 +810,9 @@ export function App() {
             </div>
           )}
 
-          {approvals.length > 0 && (
+          {activeApprovals.length > 0 && (
             <div className="approval-strip">
-              {approvals.map((apr) => {
+              {activeApprovals.map((apr) => {
                 const b = botMap.get(apr.botId);
                 const opts = Array.isArray(apr.detail.options) ? (apr.detail.options as string[]) : [];
                 return (
@@ -894,9 +952,7 @@ export function App() {
                         <IconHash size={24} />
                       </div>
                     ) : (
-                      <div className="avatar lg">
-                        {(activeDmBot?.name || activeChannel.name).slice(0, 1).toUpperCase()}
-                      </div>
+                      <BotAvatar value={activeDmBot?.avatar} size="lg" />
                     )}
                     <h2 className="welcome-title">
                       开始与 {activeDmBot?.name || activeChannel.name} 聊天
@@ -946,9 +1002,7 @@ export function App() {
                       return (
                         <div key={m.id} className="msg-row bot">
                           <div className="msg-bot-wrap">
-                            <span className="avatar sm">
-                              {(sender?.name || "B").slice(0, 1).toUpperCase()}
-                            </span>
+                            <BotAvatar value={sender?.avatar} size="sm" />
                             <div className="msg-bot-body">
                               <div className="msg-bot-head">
                                 <span className="msg-bot-name">
@@ -1039,7 +1093,7 @@ export function App() {
                         className="mention-item"
                         onClick={() => insertMention(b.id)}
                       >
-                        <span className="avatar xs">{b.name.slice(0, 1).toUpperCase()}</span>
+                        <BotAvatar value={b.avatar} size="xs" />
                         <span style={{ fontWeight: 500, flex: 1 }}>{b.name}</span>
                         <span className="pill-tag">{b.runtimeType}</span>
                       </button>
@@ -1145,7 +1199,7 @@ export function App() {
                   </div>
                   <div className="composer-toolbar">
                     <div className="composer-left">
-                      {activeDmBot ? (
+                      {activeDmBot && activeRuntime === activeDmBot.runtimeType ? (
                         <ModelPicker
                           key={activeDmBot.id}
                           bot={activeDmBot}
@@ -1194,6 +1248,13 @@ export function App() {
                       )}
                     </div>
                     <div className="composer-right">
+                      {activeChannel.session && <SessionPermissions key={activeChannel.id}
+                        session={activeChannel.session} runtime={runtimes.find((item) => item.type === activeRuntime)}
+                        onError={showToastMsg} onSelect={async (policy) => {
+                          const { channel } = await api.updateSessionPermissions(activeChannel.id, policy);
+                          setChannels((current) => current.map((item) => item.id === channel.id && item.session && channel.session
+                            ? { ...item, session: { ...item.session, approvalPolicy: channel.session.approvalPolicy } } : item));
+                        }} />}
                       {isStreaming ? (
                         <button
                           type="button"
@@ -1221,9 +1282,13 @@ export function App() {
                 <div className="composer-foot">
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                     <span>
-                      <IconBot size={12} /> {activeDmBot?.name || activeChannel.name}
+                      <IconBot size={12} /> {activeChannel.session?.primary ? activeDmBot?.name || activeChannel.name : activeChannel.name}
                     </span>
-                    <button
+                    {activeDmBot ? <button type="button" className="btn-link" onClick={() => {
+                      setShowSidebar(true);
+                      setBotsOpen(true);
+                      setSessionCreator(activeDmBot.id);
+                    }}>新建会话</button> : <button
                       type="button"
                       className="btn-link"
                       style={{ fontSize: 11.5, color: "var(--muted)" }}
@@ -1238,7 +1303,7 @@ export function App() {
                       }}
                     >
                       新对话
-                    </button>
+                    </button>}
                   </span>
                   <button
                     type="button"
@@ -1291,7 +1356,8 @@ export function App() {
             itemsRefreshSignal={itemsRefreshSignal}
             automationsRefreshSignal={automationsRefreshSignal}
             onRefresh={refreshCore}
-            onOpenSettings={(tab) => {
+            onOpenSettings={(tab, botId) => {
+              setSettingsBotId(botId || "");
               setSettingsTab(tab);
               setShowSettings(true);
             }}

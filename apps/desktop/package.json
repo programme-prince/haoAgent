@@ -7,12 +7,15 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsc -p tsconfig.json && electron .",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests --dir src",
+    "build:icon": "electron scripts/build-icon.mjs",
+    "pack:win": "node scripts/pack-win.mjs"
   },
   "dependencies": {
     "@haoagent/shared": "workspace:*"
   },
   "devDependencies": {
-    "electron": "^35.0.0"
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
   }
 }

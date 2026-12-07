@@ -82,6 +82,10 @@ export class RuntimeManager {
     this.adapters.set(adapter.type, adapter);
   }
 
+  checkHealth(type: RuntimeType, binaryOverride?: string): Promise<RuntimeHealthInfo> {
+    return this.getAdapter(type).checkHealth(binaryOverride);
+  }
+
   getAdapter(type: RuntimeType): AgentRuntimeAdapter {
     const adapter = this.adapters.get(type);
     if (!adapter) {

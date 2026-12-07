@@ -11,6 +11,10 @@ const DAEMON_HOST = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
 const DAEMON_PORT = Number(process.env.HAOAGENT_PORT || DEFAULT_DAEMON_PORT);
 const DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
 
+const APP_ICON = app.isPackaged
+  ? path.join(process.resourcesPath, "haoagent.ico")
+  : path.resolve(__dirname, "../assets/haoagent.ico");
+
 let daemonProc: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
 
@@ -26,7 +30,8 @@ async function isDaemonHealthy(): Promise<boolean> {
 async function ensureDaemonRunning(): Promise<void> {
   if (await isDaemonHealthy()) return;
 
-  const daemonEntry = path.resolve(__dirname, "../../../packages/daemon/dist/index.js");
+  const daemonEntry = app.isPackaged ? path.join(process.resourcesPath, "daemon", "dist", "index.js")
+    : path.resolve(__dirname, "../../../packages/daemon/dist/index.js");
   if (!fs.existsSync(daemonEntry)) {
     console.warn(`[haoAgent Desktop] Daemon build not found at ${daemonEntry}; run pnpm build first.`);
     return;
@@ -57,6 +62,7 @@ async function createMainWindow(): Promise<void> {
     minHeight: 620,
     show: false,
     title: "haoAgent",
+    ...(process.platform === "win32" && { icon: APP_ICON }),
     backgroundColor: "#f7f7f8",
     ...(process.platform === "win32" && {
       titleBarStyle: "hidden",
@@ -82,7 +88,8 @@ async function createMainWindow(): Promise<void> {
     return { action: "deny" };
   });
 
-  const builtIndex = path.resolve(__dirname, "../../../packages/web-ui/dist/index.html");
+  const builtIndex = app.isPackaged ? path.join(process.resourcesPath, "web-ui", "index.html")
+    : path.resolve(__dirname, "../../../packages/web-ui/dist/index.html");
   const entryUrl = new URL(process.env.HAOAGENT_WEB_URL || (
     fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
   ));
@@ -91,6 +98,7 @@ async function createMainWindow(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === "win32") app.setAppUserModelId("com.haoagent.desktop");
   configureAboutPanel();
   await ensureDaemonRunning();
   await createMainWindow();

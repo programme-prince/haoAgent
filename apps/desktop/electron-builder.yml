@@ -6,11 +6,16 @@ files:
   - dist/**/*
   - package.json
 extraResources:
-  - from: ../../packages/daemon/dist
+  - from: assets/haoagent.ico
+    to: haoagent.ico
+  - from: ${env.HAOAGENT_DAEMON_STAGE}
     to: daemon
+  - from: ${env.HAOAGENT_DAEMON_STAGE}/node_modules
+    to: daemon/node_modules
   - from: ../../packages/web-ui/dist
     to: web-ui
 win:
+  icon: assets/haoagent.ico
   target:
     - nsis
 mac:

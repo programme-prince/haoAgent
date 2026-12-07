@@ -1,3 +1,4 @@
+import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   ApprovalPolicy,
@@ -56,6 +57,7 @@ function formatShortVersion(version?: string): string {
 
 export function SettingsPage(props: {
   activeTab: SettingsTab;
+  initialBotId?: string;
   onTabChange: (tab: SettingsTab) => void;
   onClose: () => void;
   systemInfo: SystemInfoResponse | null;
@@ -98,8 +100,9 @@ export function SettingsPage(props: {
   } | null>(null);
 
   // ── Bots management state ──
-  const [selectedBotId, setSelectedBotId] = useState<string>("");
+  const [selectedBotId, setSelectedBotId] = useState(props.initialBotId || "");
   const [botName, setBotName] = useState("");
+  const [botAvatar, setBotAvatar] = useState("");
   const [botRole, setBotRole] = useState("");
   const [botRuntime, setBotRuntime] = useState<RuntimeType>("claude-sdk");
   const [botModel, setBotModel] = useState("");
@@ -131,6 +134,7 @@ export function SettingsPage(props: {
   useEffect(() => {
     if (!selectedBot) return;
     setBotName(selectedBot.name);
+    setBotAvatar(selectedBot.avatar);
     setBotRole(selectedBot.role);
     setBotRuntime(selectedBot.runtimeType);
     setBotModel(selectedBot.runtimeConfig.model ?? "");
@@ -891,7 +895,7 @@ export function SettingsPage(props: {
                         className={`bot-settings-item ${selectedBotId === b.id ? "active" : ""}`}
                         onClick={() => setSelectedBotId(b.id)}
                       >
-                        <span className="avatar sm">{b.name.slice(0, 1).toUpperCase()}</span>
+                        <BotAvatar value={b.avatar} size="sm" />
                         <div className="bot-settings-item-meta">
                           <div className="bot-settings-item-name">
                             <span>{b.name}</span>
@@ -966,18 +970,19 @@ export function SettingsPage(props: {
                           />
                         </div>
                         <div className="field">
-                          <label>高风险权限审批策略</label>
+                          <label>群聊代理权限</label>
                           <select
                             value={botApproval}
                             onChange={(e) => setBotApproval(e.target.value as ApprovalPolicy)}
                           >
-                            <option value="auto-safe">常规放行，危险操作询问</option>
+                            <option value="auto-safe">原生自动审查</option>
                             <option value="ask-all">全部写入与命令均需确认</option>
                             <option value="full-auto">全自动放行（谨慎）</option>
                           </select>
                         </div>
                       </div>
 
+                      <AvatarPicker value={botAvatar} onChange={setBotAvatar} />
                       <div className="field">
                         <label>人设说明（保存至 SOUL.md）</label>
                         <textarea
@@ -1060,6 +1065,7 @@ export function SettingsPage(props: {
                             try {
                               await api.updateBot(selectedBot.id, {
                                 name: botName.trim() || selectedBot.name,
+                                avatar: botAvatar,
                                 role: botRole.trim() || selectedBot.role,
                                 persona: botPersona,
                                 runtimeType: botRuntime,

@@ -85,6 +85,12 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
     UNIQUE (bot_id, channel_id)
 );
 
+CREATE TABLE IF NOT EXISTS dm_session_settings (
+    channel_id       TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    runtime_type     TEXT,
+    approval_policy  TEXT NOT NULL DEFAULT 'ask-all'
+);
+
 CREATE TABLE IF NOT EXISTS approvals (
     id                  TEXT PRIMARY KEY,
     trace_id            TEXT NOT NULL,

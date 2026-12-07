@@ -30,10 +30,14 @@ export class ApprovalHub {
   constructor(
     private readonly db: DatabaseSync,
     private readonly bus: DaemonEventBus
-  ) {}
+  ) {
+    this.db.prepare("UPDATE approvals SET status = 'expired', decided_by = 'system', decided_at = ? WHERE status = 'pending'")
+      .run(new Date().toISOString());
+  }
 
   requestApproval(params: {
     id?: string;
+    signal?: AbortSignal;
     traceId: string;
     channelId: string;
     botId: string;
@@ -83,17 +87,22 @@ export class ApprovalHub {
 
     const timeoutMs = (params.timeoutSec ?? 600) * 1000;
     const promise = new Promise<ApprovalResolution>((resolve) => {
-      const timer = setTimeout(() => {
-        if (!this.waiters.has(id)) return;
+      const expire = (note: string) => {
+        const waiter = this.waiters.get(id);
+        if (!waiter) return;
         this.waiters.delete(id);
-        this.markResolved(id, "expired", "system", "审批超时");
-        resolve({ status: "expired", decidedBy: "system", decisionNote: "审批超时" });
-      }, timeoutMs);
-
+        this.markResolved(id, "expired", "system", note);
+        waiter({ status: "expired", decidedBy: "system", decisionNote: note });
+      };
+      const onAbort = () => expire("轮次已结束");
+      const timer = setTimeout(() => expire("审批超时"), timeoutMs);
       this.waiters.set(id, (res) => {
         clearTimeout(timer);
+        params.signal?.removeEventListener("abort", onAbort);
         resolve(res);
       });
+      if (params.signal?.aborted) onAbort();
+      else params.signal?.addEventListener("abort", onAbort, { once: true });
     });
 
     return { record, promise };

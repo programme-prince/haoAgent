@@ -173,6 +173,7 @@ class CodexAppSession implements RuntimeSession {
   private readonly rpc: StdioJsonRpcClient;
   private activeQueue: AsyncEventQueue<RuntimeEvent> | null = null;
   private activeTurnId: string | null = null;
+  private cancelled = false;
   private accumulatedText = "";
   private readonly pendingApprovals = new Map<
     string,
@@ -192,9 +193,15 @@ class CodexAppSession implements RuntimeSession {
   async init(): Promise<void> {
     this.rpc.start();
 
+    this.rpc.onExit((error) => {
+      this.activeQueue?.push({ type: "error", code: "CODEX_EXIT", message: error.message });
+      this.activeQueue?.end();
+    });
     this.rpc.onNotification((method, params) => {
       const queue = this.activeQueue;
-      if (!queue) return;
+      if (!queue || (params.threadId && params.threadId !== this.externalSessionId) ||
+        (this.activeTurnId && params.turnId && params.turnId !== this.activeTurnId)) return;
+      if (method === "turn/started") this.activeTurnId = (params.turn as { id?: string })?.id ?? null;
 
       if (method === "item/agentMessage/delta") {
         const delta = String(params.delta || "");
@@ -225,9 +232,11 @@ class CodexAppSession implements RuntimeSession {
         }
       } else if (method === "turn/completed") {
         this.activeTurnId = null;
+        const turn = params.turn as { status?: string; error?: { message?: string } };
+        if (turn?.error?.message) queue.push({ type: "error", code: "CODEX_TURN_ERROR", message: turn.error.message });
         queue.push({
           type: "turn_complete",
-          stopReason: "end_turn",
+          stopReason: this.cancelled || turn?.status === "interrupted" ? "cancelled" : turn?.status === "failed" ? "error" : "end_turn",
           finalText: this.accumulatedText,
         });
         queue.end();
@@ -237,16 +246,18 @@ class CodexAppSession implements RuntimeSession {
     this.rpc.onServerRequest(async (_reqId, method, params) => {
       if (
         method === "item/commandExecution/requestApproval" ||
-        method === "item/fileChange/requestApproval"
+        method === "item/fileChange/requestApproval" ||
+        method === "item/permissions/requestApproval"
       ) {
-        if (this.options.approvalPolicy === "full-auto") {
-          return { decision: "accept" };
+        const permissionRequest = method === "item/permissions/requestApproval";
+        if (!this.activeQueue || this.cancelled || params.threadId !== this.externalSessionId) {
+          return permissionRequest ? { permissions: {}, scope: "turn" } : { decision: "deny" };
         }
         const approvalId = `apr_${crypto.randomBytes(6).toString("hex")}`;
         this.activeQueue?.push({
           type: "approval_request",
           approvalId,
-          actionType: method.includes("command") ? "command" : "file_write",
+          actionType: method.includes("command") ? "command" : permissionRequest ? "other" : "file_write",
           summary: String(params.command || params.reason || method),
           detail: params,
         });
@@ -254,29 +265,43 @@ class CodexAppSession implements RuntimeSession {
         const res = await new Promise<{ decision: "allow" | "deny"; reason?: string }>((resolve) => {
           this.pendingApprovals.set(approvalId, resolve);
         });
-        return { decision: res.decision === "allow" ? "accept" : "deny" };
+        const allowed = res.decision === "allow" && !this.cancelled;
+        if (permissionRequest) return { permissions: allowed ? params.permissions : {}, scope: "turn" };
+        return { decision: allowed ? "accept" : "deny" };
       }
-      return {};
+      throw new Error(`Unsupported Codex server request: ${method}`);
     });
 
     await this.rpc.request("initialize", {
       clientInfo: { name: "haoAgent", version: "0.1.0" },
+      capabilities: { experimentalApi: true },
     });
     this.rpc.notify("initialized", {});
 
-    if (this.externalSessionId) {
-      await this.rpc.request("thread/resume", { threadId: this.externalSessionId });
-    } else {
-      const effort = this.options.runtimeConfig.reasoningEffort;
-      const codexEffort = effort === "max" ? "xhigh" : effort;
-      const res = await this.rpc.request<{ thread?: { id?: string } }>("thread/start", {
-        model: this.options.runtimeConfig.model,
-        ...(codexEffort ? { reasoningEffort: codexEffort, effort: codexEffort } : {}),
-        cwd: this.options.cwd || process.cwd(),
-        ephemeral: false,
-      });
-      this.externalSessionId = res.thread?.id;
+    const policy = this.options.approvalPolicy;
+    const full = policy === "full-auto";
+    const automatic = policy === "auto-safe";
+    const approvalPolicy = full ? "never" : "on-request";
+    const approvalsReviewer = automatic ? "auto_review" : "user";
+    const sandbox = full ? "danger-full-access" : "workspace-write";
+    const res = await this.rpc.request<{
+      thread?: { id?: string }; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
+    }>(this.externalSessionId ? "thread/resume" : "thread/start", {
+      ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: false }),
+      model: this.options.runtimeConfig.model,
+      cwd: this.options.cwd,
+      approvalPolicy, approvalsReviewer, sandbox,
+    });
+    const sandboxType = full ? "dangerFullAccess" : "workspaceWrite";
+    if (res.approvalPolicy !== approvalPolicy || res.sandbox?.type !== sandboxType ||
+        (automatic ? !["auto_review", "guardian_subagent"].includes(res.approvalsReviewer ?? "") :
+          Boolean(res.approvalsReviewer && res.approvalsReviewer !== "user"))) {
+      throw new Error("Codex 未采用所选原生审批或沙箱设置，请检查本机 CLI 版本与管理员策略");
     }
+    if (!res.thread?.id || (this.externalSessionId && this.externalSessionId !== res.thread.id)) {
+      throw new Error("Codex 未返回预期的原生线程 ID");
+    }
+    this.externalSessionId = res.thread.id;
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
@@ -302,6 +327,7 @@ class CodexAppSession implements RuntimeSession {
       })
       .then((res) => {
         this.activeTurnId = res.turn?.id ?? null;
+        if (this.cancelled) void this.interrupt();
       })
       .catch((err: unknown) => {
         queue.push({
@@ -333,6 +359,13 @@ class CodexAppSession implements RuntimeSession {
   }
 
   async cancelTurn(): Promise<void> {
+    this.cancelled = true;
+    for (const resolve of this.pendingApprovals.values()) resolve({ decision: "deny" });
+    this.pendingApprovals.clear();
+    await this.interrupt();
+  }
+
+  private async interrupt(): Promise<void> {
     if (this.externalSessionId && this.activeTurnId) {
       await this.rpc
         .request("turn/interrupt", {
@@ -381,7 +414,11 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
         // fallback to bin
       }
       const models = await fetchCodexLiveModels(bin);
-      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath, models };
+      const parts = stdout.match(/(\d+)\.(\d+)\.(\d+)/);
+      const automatic = Boolean(parts && (Number(parts[1]) > 0 || Number(parts[2]) >= 174));
+      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath, models,
+        automaticApproval: automatic ? { available: true } : { available: false,
+          reason: "此 Codex 版本未验证原生自动审查，请更新到 0.174.0 或更新版本" } };
     } catch {
       return {
         ...meta,

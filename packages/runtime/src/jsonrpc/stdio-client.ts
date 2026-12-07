@@ -39,6 +39,7 @@ export class StdioJsonRpcClient {
     number | string,
     { resolve: (val: unknown) => void; reject: (err: Error) => void }
   >();
+  private exitHandler?: (error: Error) => void;
   private readonly notificationHandlers: NotificationHandler[] = [];
   private serverRequestHandler: ServerRequestHandler | null = null;
   private readonly stderrLines: string[] = [];
@@ -76,15 +77,24 @@ export class StdioJsonRpcClient {
       if (this.stderrLines.length > 50) this.stderrLines.shift();
     });
 
-    this.proc.on("exit", (code) => {
-      const tail = this.stderrLines.slice(-5).join("\n");
-      const err = new Error(`JSON-RPC process exited (code=${code ?? "null"})${tail ? `: ${tail}` : ""}`);
-      for (const [, p] of this.pending) {
-        p.reject(err);
-      }
+    const proc = this.proc;
+    const onFailure = (err: Error) => {
+      if (this.proc !== proc) return;
+      for (const request of this.pending.values()) request.reject(err);
       this.pending.clear();
       this.proc = null;
+      this.exitHandler?.(err);
+    };
+    proc.on("error", onFailure);
+    proc.on("exit", (code) => {
+      const tail = this.stderrLines.slice(-5).join("\n");
+      const err = new Error(`JSON-RPC process exited (code=${code ?? "null"})${tail ? `: ${tail}` : ""}`);
+      onFailure(err);
     });
+  }
+
+  onExit(handler: (error: Error) => void): void {
+    this.exitHandler = handler;
   }
 
   onNotification(handler: NotificationHandler): void {
@@ -136,6 +146,9 @@ export class StdioJsonRpcClient {
     if (!this.proc) return;
     const proc = this.proc;
     this.proc = null;
+    for (const request of this.pending.values()) request.reject(new Error("JSON-RPC client closed"));
+    this.pending.clear();
+    proc.stdin.end();
     proc.kill();
   }
 

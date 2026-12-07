@@ -9,6 +9,8 @@ import {
   CommentWorkItemInputSchema,
   CreateAutomationInputSchema,
   CreateBotInputSchema,
+  CreateBotSessionInputSchema,
+  UpdateSessionPermissionsInputSchema,
   CreateChannelInputSchema,
   CreateGlobalMcpInputSchema,
   CreateWorkItemInputSchema,
@@ -333,6 +335,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const bot = botRegistry.createBot(body);
         sendJson(res, 201, { bot });
         return;
+      }
+
+      const botSessionsMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/sessions$/);
+      if (botSessionsMatch && req.method === "POST") {
+        const input = CreateBotSessionInputSchema.parse(await readJsonBody(req));
+        const channel = collabEngine.createBotSession(decodeURIComponent(botSessionsMatch[1]), input);
+        return sendJson(res, 201, { channel });
+      }
+      const permissionMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/permissions$/);
+      if (permissionMatch && req.method === "PATCH") {
+        const input = UpdateSessionPermissionsInputSchema.parse(await readJsonBody(req));
+        const channel = await collabEngine.updateSessionPermissions(decodeURIComponent(permissionMatch[1]), input.approvalPolicy);
+        return sendJson(res, 200, { channel });
       }
 
       const botMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)$/);

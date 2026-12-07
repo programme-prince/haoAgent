@@ -8,6 +8,8 @@ import type {
   ChannelRecord,
   CreateAutomationInput,
   CreateBotInput,
+  CreateBotSessionInput,
+  ApprovalPolicy,
   CreateChannelInput,
   CreateGlobalMcpInput,
   CreateWorkItemInput,
@@ -163,6 +165,14 @@ export const api = {
       { method: "PUT", body: JSON.stringify({ content }) }
     ),
 
+  createBotSession: (botId: string, input: CreateBotSessionInput) =>
+    request<{ channel: ChannelRecord }>(`/api/v1/bots/${encodeURIComponent(botId)}/sessions`, {
+      method: "POST", body: JSON.stringify(input),
+    }),
+  updateSessionPermissions: (id: string, approvalPolicy: ApprovalPolicy) =>
+    request<{ channel: ChannelRecord }>(`/api/v1/channels/${encodeURIComponent(id)}/permissions`, {
+      method: "PATCH", body: JSON.stringify({ approvalPolicy }),
+    }),
   listChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels"),
   createChannel: (input: CreateChannelInput) =>
     request<{ channel: ChannelRecord }>("/api/v1/channels", {

@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
+import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 import { parseMcpServerInput } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
@@ -24,6 +27,71 @@ describe("haoAgent Daemon end-to-end", () => {
   afterEach(async () => {
     await daemon.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("retains legacy primary chats and isolates provider state and active turns per direct conversation", async () => {
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    const bot = daemon.botRegistry.createBot({
+      id: "session-bot", name: "Session Bot", avatar: "orbit", role: "test", persona: "test",
+      runtimeType: "codex-app", runtimeConfig: {}, approvalPolicy: "full-auto", workspaceRoot: "",
+      extraMcpServers: [], isMaster: false,
+    });
+    const primaryId = `ch_dm_${bot.id}`;
+    const legacy = new DatabaseSync(dbPath);
+    legacy.prepare(`INSERT INTO messages
+      (id, channel_id, trace_id, sender_type, content, status, created_at, updated_at)
+      VALUES ('legacy-message', ?, 'legacy-trace', 'user', 'legacy history', 'done', '2025-01-01', '2025-01-01')`).run(primaryId);
+    legacy.prepare(`INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at)
+      VALUES ('legacy-session', ?, ?, 'codex-app', 'legacy-native', ?, '2025-01-01', '2025-01-01')`).run(bot.id, primaryId, tmpDir);
+    legacy.exec("DROP TABLE dm_session_settings");
+    legacy.close();
+    await daemon.close();
+    daemon = await startDaemonServer({ port: 0, dataDir: tmpDir, dbPath, seedDefaults: false, watchMemoryFiles: false });
+    const engine = daemon.collabEngine;
+    const a = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const b = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const c = engine.createBotSession(bot.id, { runtimeType: "claude-sdk" });
+    expect(new Set([primaryId, a.id, b.id, c.id]).size).toBe(4);
+    expect(engine.getChannel(primaryId)?.session).toMatchObject({ primary: true, approvalPolicy: "ask-all" });
+    expect(engine.listMessages(primaryId).map((message) => message.content)).toEqual(["legacy history"]);
+    expect([a, b, c].map((session) => engine.listMessages(session.id))).toEqual([[], [], []]);
+
+    const gates = new Map<string, () => void>();
+    const mock = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (runtimeType, options) => ({
+      id: options.channelId,
+      async *sendTurn(prompt) {
+        yield { type: "session_ready", externalSessionId: options.resumeExternalSessionId || `native-${options.channelId}` };
+        if (prompt === "hold") await new Promise<void>((resolve) => gates.set(options.channelId, resolve));
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: `${runtimeType}:${prompt}` };
+      },
+      async resolveApproval() {},
+      async cancelTurn() { gates.get(options.channelId)?.(); },
+      async close() {},
+    }));
+    const run = (channel: typeof a, prompt: string) => engine.runBotTurn({
+      botId: bot.id, channel, prompt, traceId: `trace-${channel.id}-${prompt}`, parentMessageId: null, hopDepth: 0,
+    });
+    const aFirst = run(a, "hold");
+    await vi.waitFor(() => expect(gates.has(a.id)).toBe(true));
+    await expect(run(a, "overlap")).rejects.toThrow("活动轮次");
+    await engine.updateSessionPermissions(a.id, "full-auto");
+    expect(mock.mock.calls[0][1].approvalPolicy).toBe("ask-all");
+    await Promise.all([run(b, "b-only"), run(c, "c-only"), run(engine.getChannel(primaryId)!, "legacy-turn")]);
+    expect(engine.getChannel(a.id)?.session?.busy).toBe(true);
+    expect(engine.getChannel(b.id)?.session?.busy).toBe(false);
+    expect(daemon.botRegistry.getBot(bot.id)?.status).toBe("busy");
+    gates.get(a.id)?.();
+    await aFirst;
+    await run(a, "a-resumed");
+    expect(mock.mock.calls.find(([, options]) => options.channelId === b.id)?.[1].resumeExternalSessionId).toBeUndefined();
+    expect(mock.mock.calls.find(([, options]) => options.channelId === c.id)?.[1].resumeExternalSessionId).toBeUndefined();
+    expect(mock.mock.calls.find(([, options]) => options.channelId === primaryId)?.[1].resumeExternalSessionId).toBe("legacy-native");
+    expect(mock.mock.calls.at(-1)?.[1]).toMatchObject({
+      approvalPolicy: "full-auto", cwd: path.join(tmpDir, "bots", bot.id), resumeExternalSessionId: `native-${a.id}`,
+    });
+    expect(engine.listMessages(b.id).map((message) => message.content)).toEqual(["codex-app:b-only"]);
+    expect(engine.listMessages(c.id).map((message) => message.content)).toEqual(["claude-sdk:c-only"]);
+    expect(engine.listMessages(primaryId).some((message) => message.content === "legacy history")).toBe(true);
   });
 
   it("supports multi-bot group collaboration, Hub MCP delegation, and isolated bot memory", async () => {

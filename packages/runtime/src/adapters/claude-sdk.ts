@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import readline from "node:readline";
+import { execFile } from "node:child_process";
+import { query, type Options, type PermissionResult, type Query } from "@anthropic-ai/claude-agent-sdk";
 import { promisify } from "node:util";
 import type {
   ReasoningEffort,
@@ -21,168 +21,152 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-/**
- * Claude Code 适配器：
- * 通过本机已登录的 Claude Code CLI 无头流式协议（--output-format stream-json）驱动，
- * 原生注入 --mcp-config（含 haoagent-hub MCP）、--append-system-prompt 与 --resume 续聊。
- */
+async function resolveClaudeExecutable(bin: string): Promise<string> {
+  if (process.platform !== "win32") return bin;
+  const located = fs.existsSync(bin) ? bin :
+    (await execFileAsync("where.exe", [bin], { timeout: 3000 })).stdout.trim().split(/\r?\n/)[0];
+  if (/\.exe$/i.test(located)) return located;
+  const npmNative = path.join(path.dirname(located), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+  if (fs.existsSync(npmNative)) return npmNative;
+  throw new Error("Claude Agent SDK 需要 claude.exe，请在设置中指定本机原生可执行文件");
+}
+
+async function probeClaudeAutomatic(binary: string): Promise<NonNullable<RuntimeHealthInfo["automaticApproval"]>> {
+  const { stdout } = await execFileAsync(binary, ["--help"], { timeout: 5000 });
+  const modes = stdout.match(/--permission-mode <mode>[\s\S]*?(?=\n  --|$)/)?.[0];
+  if (!modes?.includes('"auto"')) return { available: false, reason: "本机 Claude Code 不支持 auto 模式" };
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "settings.json"), "utf8"));
+    if (config.permissions?.disableAutoMode === "disable" || config.disableAutoMode === "disable") {
+      return { available: false, reason: "本机 Claude Code 设置禁用了 auto 模式" };
+    }
+  } catch { /* A missing settings file does not disable the capability. */ }
+  return { available: true };
+}
+
+/** Uses the Agent SDK control stream for actual native permission requests. */
 class ClaudeCodeSession implements RuntimeSession {
   readonly id = `claude_${crypto.randomBytes(6).toString("hex")}`;
   externalSessionId?: string;
+  private activeQuery?: Query;
+  private readonly controller = new AbortController();
+  private readonly pendingApprovals = new Map<string, (allow: boolean, reason?: string) => void>();
 
-  private activeProc: ChildProcessWithoutNullStreams | null = null;
-  private mcpConfigPath: string | null = null;
-
-  constructor(private readonly options: StartSessionOptions) {
+  constructor(private readonly options: StartSessionOptions, private readonly binary: string) {
     this.externalSessionId = options.resumeExternalSessionId;
-  }
-
-  private ensureMcpConfigFile(): string | null {
-    if (this.options.mcpServers.length === 0) return null;
-    if (this.mcpConfigPath && fs.existsSync(this.mcpConfigPath)) {
-      return this.mcpConfigPath;
-    }
-
-    const mcpServersMap: Record<string, Record<string, unknown>> = {};
-    for (const srv of this.options.mcpServers) {
-      if (srv.transport === "http" && srv.url) {
-        mcpServersMap[srv.name] = {
-          type: "http",
-          url: srv.url,
-          headers: srv.headers ?? {},
-        };
-      } else if (srv.command) {
-        mcpServersMap[srv.name] = {
-          type: "stdio",
-          command: srv.command,
-          args: srv.args ?? [],
-          env: srv.env ?? {},
-        };
-      }
-    }
-
-    const tmpFile = path.join(os.tmpdir(), `haoagent-mcp-${this.id}.json`);
-    fs.writeFileSync(tmpFile, JSON.stringify({ mcpServers: mcpServersMap }, null, 2), "utf-8");
-    this.mcpConfigPath = tmpFile;
-    return tmpFile;
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
     const queue = new AsyncEventQueue<RuntimeEvent>();
-    const binary = this.options.runtimeConfig.binary || "claude";
-    const args: string[] = [
-      "-p",
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      "--include-partial-messages",
-    ];
+    void this.run(prompt, queue);
+    return queue;
+  }
 
-    if (this.options.runtimeConfig.model) {
-      args.push("--model", this.options.runtimeConfig.model);
-    }
-    if (this.options.runtimeConfig.reasoningEffort) {
-      const claudeEffort =
-        this.options.runtimeConfig.reasoningEffort === "xhigh"
-          ? "max"
-          : this.options.runtimeConfig.reasoningEffort;
-      args.push("--effort", claudeEffort);
-    }
-    if (this.externalSessionId) {
-      args.push("--resume", this.externalSessionId);
-    } else if (this.options.systemPrompt) {
-      args.push("--append-system-prompt", this.options.systemPrompt);
-    }
-
-    const mcpPath = this.ensureMcpConfigFile();
-    if (mcpPath) {
-      args.push("--mcp-config", mcpPath);
-    }
-
-    if (this.options.approvalPolicy === "full-auto") {
-      args.push("--permission-mode", "bypassPermissions");
-    } else if (this.options.approvalPolicy === "auto-safe") {
-      args.push("--permission-mode", "acceptEdits");
-    }
-
-    const proc = spawn(binary, args, {
-      cwd: this.options.cwd || process.cwd(),
-      env: { ...process.env, ...this.options.runtimeConfig.env },
-      shell: process.platform === "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    this.activeProc = proc;
-
-    let finalText = "";
-    const stderrLines: string[] = [];
-    const toolCallsById = new Map<string, ToolCallSnapshot>();
-
-    const rl = readline.createInterface({ input: proc.stdout });
-    rl.on("line", (line) => {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("{")) return;
-      try {
-        const msg = JSON.parse(trimmed) as Record<string, unknown>;
-        this.handleStreamJson(
-          msg,
-          queue,
-          toolCallsById,
-          (t) => {
-            finalText += t;
-          },
-          (full) => {
-            if (full && !finalText) finalText = full;
-          }
-        );
-      } catch {
-        // ignore non-json line
+  private async run(prompt: string, queue: AsyncEventQueue<RuntimeEvent>): Promise<void> {
+    const policy = this.options.approvalPolicy;
+    // Claude Code 2.1.337 calls its CLI default mode "manual". The SDK API calls it "default".
+    const mode = policy === "full-auto" ? "bypassPermissions" : policy === "auto-safe" ? "auto" : "default";
+    const mcpServers: NonNullable<Options["mcpServers"]> = {};
+    for (const server of this.options.mcpServers) {
+      if (server.transport === "http" && server.url) {
+        mcpServers[server.name] = { type: "http", url: server.url, headers: server.headers };
+      } else if (server.command) {
+        mcpServers[server.name] = { command: server.command, args: server.args, env: server.env };
       }
-    });
-
-    const errRl = readline.createInterface({ input: proc.stderr });
-    errRl.on("line", (l) => {
-      stderrLines.push(l);
-      if (stderrLines.length > 30) stderrLines.shift();
-    });
-
-    proc.on("close", (code, signal) => {
-      this.activeProc = null;
-      const fallbackToolStatus: ToolCallSnapshot["status"] =
-        code && code !== 0 ? "error" : "completed";
-      for (const tc of toolCallsById.values()) {
-        if (tc.status === "running" || tc.status === "pending") {
-          const settled: ToolCallSnapshot = { ...tc, status: fallbackToolStatus };
-          toolCallsById.set(tc.callId, settled);
-          queue.push({ type: "tool_call", toolCall: settled });
+    }
+    let finalText = "";
+    let finalFallback = "";
+    let resultSeen = false;
+    const toolCalls = new Map<string, ToolCallSnapshot>();
+    const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
+      new Promise<PermissionResult>((resolve) => {
+        const approvalId = `apr_${crypto.randomBytes(12).toString("hex")}`;
+        const onAbort = () => settle(false, "轮次已结束");
+        const settle = (allow: boolean, reason?: string) => {
+          this.pendingApprovals.delete(approvalId);
+          context.signal.removeEventListener("abort", onAbort);
+          resolve(allow && !this.controller.signal.aborted && !context.signal.aborted
+            ? { behavior: "allow", updatedInput: input }
+            : { behavior: "deny", message: reason || "用户拒绝了本次操作" });
+        };
+        if (context.signal.aborted || this.controller.signal.aborted) return settle(false);
+        this.pendingApprovals.set(approvalId, settle);
+        context.signal.addEventListener("abort", onAbort, { once: true });
+        queue.push({
+          type: "approval_request", approvalId,
+          actionType: /^(Bash|PowerShell)$/.test(toolName) ? "command" : /^(Write|Edit|NotebookEdit)$/.test(toolName)
+            ? "file_write" : toolName.startsWith("mcp__") ? "mcp_tool" : "other",
+          summary: `${toolName}${typeof input.command === "string" ? `: ${input.command}` : ""}`,
+          detail: { toolName, input, reason: context.decisionReason },
+        });
+      });
+    try {
+      const options: Options = {
+        cwd: this.options.cwd,
+        env: { ...process.env, ...this.options.runtimeConfig.env },
+        pathToClaudeCodeExecutable: this.binary,
+        abortController: this.controller,
+        ...(this.externalSessionId ? { resume: this.externalSessionId } : {}),
+        systemPrompt: { type: "preset", preset: "claude_code", append: this.options.systemPrompt },
+        model: this.options.runtimeConfig.model,
+        effort: this.options.runtimeConfig.reasoningEffort,
+        permissionMode: mode,
+        allowDangerouslySkipPermissions: mode === "bypassPermissions",
+        permissionPrompts: "host",
+        canUseTool: pushApproval,
+        includePartialMessages: true,
+        mcpServers,
+      };
+      this.activeQuery = query({ prompt, options });
+      for await (const message of this.activeQuery) {
+        if (message.type === "system" && (message.subtype === "init" || message.subtype === "status")) {
+          const applied = message.permissionMode as string | undefined;
+          if (applied && applied !== mode && !(mode === "default" && applied === "manual")) {
+            throw new Error(`Claude Code 未采用所选权限模式（${applied}），请检查版本、模型或管理员设置`);
+          }
+          if (this.externalSessionId && message.session_id !== this.externalSessionId) {
+            throw new Error("Claude Code 未恢复预期的原生会话");
+          }
+        }
+        this.handleStreamJson(message as unknown as Record<string, unknown>, queue, toolCalls,
+          (text) => { finalText += text; }, (text) => { if (text) finalFallback = text; });
+        if (message.type === "result") {
+          resultSeen = true;
+          const errors = "errors" in message ? message.errors.join("; ") : "result" in message ? message.result : "";
+          if (message.is_error) throw new Error(errors || "Claude Code 执行失败");
+          if (mode === "auto" && message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
+            throw new Error("Claude Code 自动审查未能给出判定，相关操作已由代理拦截");
+          }
+          break;
         }
       }
-      if (signal === "SIGTERM" || signal === "SIGINT") {
-        queue.push({ type: "turn_complete", stopReason: "cancelled", finalText });
-      } else if (code && code !== 0) {
-        queue.push({
-          type: "error",
-          code: "CLAUDE_EXIT_ERROR",
-          message: stderrLines.slice(-6).join("\n") || `Claude Code 退出码 ${code}`,
-        });
-        queue.push({ type: "turn_complete", stopReason: "error", finalText });
-      } else {
-        queue.push({ type: "turn_complete", stopReason: "end_turn", finalText });
-      }
+      if (!resultSeen && !this.controller.signal.aborted) throw new Error("Claude Code 未返回执行结果");
+      queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "end_turn",
+        finalText: finalText || finalFallback });
+    } catch (error) {
+      if (!this.controller.signal.aborted) queue.push({ type: "error", code: "CLAUDE_TURN_ERROR",
+        message: error instanceof Error ? error.message : String(error) });
+      queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "error",
+        finalText: finalText || finalFallback });
+    } finally {
+      this.activeQuery?.close();
+      this.activeQuery = undefined;
       queue.end();
-    });
+    }
+  }
 
-    proc.on("error", (err) => {
-      this.activeProc = null;
-      queue.push({ type: "error", code: "CLAUDE_SPAWN_ERROR", message: err.message });
-      queue.push({ type: "turn_complete", stopReason: "error", finalText });
-      queue.end();
-    });
+  async resolveApproval(id: string, decision: "allow" | "deny", reason?: string): Promise<void> {
+    this.pendingApprovals.get(id)?.(decision === "allow", reason);
+  }
 
-    // 通过 stdin 投喂 prompt，避免 Windows 命令行长度和特殊字符转义限制
-    proc.stdin.write(prompt);
-    proc.stdin.end();
+  async cancelTurn(): Promise<void> {
+    this.controller.abort();
+    for (const settle of this.pendingApprovals.values()) settle(false);
+    this.activeQuery?.close();
+  }
 
-    return queue;
+  async close(): Promise<void> {
+    await this.cancelTurn();
   }
 
   private handleStreamJson(
@@ -264,24 +248,7 @@ class ClaudeCodeSession implements RuntimeSession {
     }
   }
 
-  async resolveApproval(): Promise<void> {
-    // 无头 CLI 模式走 permission-mode；后续接入 SDK canUseTool 时通过此处唤醒审批
-  }
 
-  async cancelTurn(): Promise<void> {
-    if (this.activeProc) {
-      this.activeProc.kill("SIGTERM");
-      this.activeProc = null;
-    }
-  }
-
-  async close(): Promise<void> {
-    await this.cancelTurn();
-    if (this.mcpConfigPath && fs.existsSync(this.mcpConfigPath)) {
-      fs.rmSync(this.mcpConfigPath, { force: true });
-      this.mcpConfigPath = null;
-    }
-  }
 }
 
 function extractToolResultPreview(content: unknown): string {
@@ -423,24 +390,10 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
       isDebug: false,
     };
     try {
-      const { stdout } = await execFileAsync(bin, ["--version"], {
-        shell: process.platform === "win32",
-        timeout: 5000,
-      });
-      let resolvedPath = bin;
-      try {
-        const locateCmd = process.platform === "win32" ? "where" : "which";
-        const loc = await execFileAsync(locateCmd, [bin], {
-          shell: process.platform === "win32",
-          timeout: 3000,
-        });
-        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) resolvedPath = firstLine.trim();
-      } catch {
-        // fallback to bin
-      }
-      const models = readClaudeLocalModels();
-      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath, models };
+      const executable = await resolveClaudeExecutable(bin);
+      const { stdout } = await execFileAsync(executable, ["--version"], { timeout: 5000 });
+      return { ...meta, available: true, version: stdout.trim(), binaryPath: executable,
+        models: readClaudeLocalModels(), automaticApproval: await probeClaudeAutomatic(executable) };
     } catch {
       return {
         ...meta,
@@ -452,6 +405,11 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
   }
 
   async createSession(options: StartSessionOptions): Promise<RuntimeSession> {
-    return new ClaudeCodeSession(options);
+    const binary = await resolveClaudeExecutable(options.runtimeConfig.binary || "claude");
+    if (options.approvalPolicy === "auto-safe") {
+      const support = await probeClaudeAutomatic(binary);
+      if (!support.available) throw new Error(support.reason);
+    }
+    return new ClaudeCodeSession(options, binary);
   }
 }

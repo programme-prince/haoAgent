@@ -15,6 +15,8 @@ import {
   getGroupWorkspaceDir,
   SHARED_SYSTEM_PROMPT_BASE,
   type AnswerWorkItemInput,
+  type ApprovalPolicy,
+  type CreateBotSessionInput,
   type AttachmentRecord,
   type AutomationRecord,
   type BotConfig,
@@ -93,7 +95,22 @@ function makeSortableId(prefix: string): string {
   return `${prefix}_${ts}_${rand}`;
 }
 
+interface BotTurnParams {
+  botId: string;
+  channel: ChannelRecord;
+  traceId: string;
+  hopDepth: number;
+  prompt: string;
+  parentMessageId: string | null;
+  targetBotId?: string | null;
+  attachments?: AttachmentRecord[];
+  sourceGateway?: GatewaySource;
+}
+
+type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean };
+
 export class CollabEngine implements HubBackendBridge {
+  private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController }>();
   private readonly activeSessions = new Map<string, Set<RuntimeSession>>();
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
@@ -128,6 +145,49 @@ export class CollabEngine implements HubBackendBridge {
       .prepare("SELECT * FROM channels WHERE id = ?")
       .get(channelId) as ChannelRow | undefined;
     return row ? this.rowToChannel(row) : null;
+  }
+
+  createBotSession(botId: string, input: CreateBotSessionInput): ChannelRecord {
+    const bot = this.botRegistry.getBot(botId);
+    if (!bot?.enabled) throw new Error("Bot 不可用");
+    this.db.exec("BEGIN");
+    try {
+      const label = input.runtimeType === "codex-app" ? "Codex" : "Claude Code";
+      const count = this.listChannels().filter((channel) => channel.type === "dm" &&
+        channel.memberBotIds[0] === botId && channel.session?.runtimeType === input.runtimeType).length;
+      const channel = this.createChannel({
+        type: "dm", name: input.name ?? `${label} 会话 ${count + 1}`,
+        masterBotId: botId, memberBotIds: [botId], workspaceRoot: "", maxHops: 4,
+      });
+      this.db.prepare("INSERT INTO dm_session_settings (channel_id, runtime_type) VALUES (?, ?)")
+        .run(channel.id, input.runtimeType);
+      this.db.exec("COMMIT");
+      return this.getChannel(channel.id)!;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async updateSessionPermissions(channelId: string, policy: ApprovalPolicy): Promise<ChannelRecord> {
+    const channel = this.getChannel(channelId);
+    if (!channel?.session) throw new Error("只能为 Bot 私聊设置会话权限");
+    if (policy === "auto-safe") {
+      const bot = this.botRegistry.getBot(channel.memberBotIds[0]);
+      const type = channel.session.runtimeType;
+      const override = (bot?.runtimeType === type ? bot.runtimeConfig.binary : undefined) ||
+        this.settingsStore?.getSettings().runtimeBinaryOverrides?.[type];
+      const supported = await this.runtimeManager.checkHealth(type, override);
+      if (!supported.automaticApproval?.available) {
+        throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
+      }
+    }
+    if (policy === "full-auto" && !["codex-app", "claude-sdk"].includes(channel.session.runtimeType)) {
+      throw new Error("此代理不支持完全权限");
+    }
+    this.db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, ?)
+      ON CONFLICT(channel_id) DO UPDATE SET approval_policy = excluded.approval_policy`).run(channelId, policy);
+    return this.getChannel(channelId)!;
   }
 
   createChannel(input: CreateChannelInput): ChannelRecord {
@@ -331,6 +391,7 @@ export class CollabEngine implements HubBackendBridge {
     const channel = this.getChannel(channelId);
     if (!channel) throw new Error(`Channel not found: ${channelId}`);
 
+    if (channel.session?.busy) throw new Error("此会话正在运行，请等待或停止当前轮次");
     const traceId = makeSortableId("trc");
     this.traceTurnCounts.set(traceId, 0);
 
@@ -367,15 +428,17 @@ export class CollabEngine implements HubBackendBridge {
         parentMessageId: userMessage.id,
         attachments: input.attachments,
         sourceGateway: input.sourceGateway ?? "desktop",
-      });
+      }).catch((error) => console.error("Bot turn failed", error));
     }
 
     return { userMessage, triggeredBotIds: targetBotIds, traceId };
   }
 
   async cancelChannel(channelId: string): Promise<{ cancelled: number }> {
+    const turns = [...this.activeTurns.values()].filter((turn) => turn.channelId === channelId);
+    for (const turn of turns) turn.controller.abort();
     const set = this.activeSessions.get(channelId);
-    if (!set || set.size === 0) return { cancelled: 0 };
+    if (!set || set.size === 0) return { cancelled: turns.length };
     let cancelled = 0;
     for (const session of Array.from(set)) {
       await session.cancelTurn().catch(() => {});
@@ -628,17 +691,35 @@ export class CollabEngine implements HubBackendBridge {
 
   // ── 核心 Bot 执行单轮任务 ───────────────────────────────────────
 
-  async runBotTurn(params: {
-    botId: string;
-    channel: ChannelRecord;
-    traceId: string;
-    hopDepth: number;
-    prompt: string;
-    parentMessageId: string | null;
-    targetBotId?: string | null;
-    attachments?: AttachmentRecord[];
-    sourceGateway?: GatewaySource;
-  }): Promise<{ message: MessageRecord; finalText: string; suppressed?: boolean }> {
+  async runBotTurn(params: BotTurnParams): Promise<BotTurnResult> {
+    const channel = this.getChannel(params.channel.id);
+    if (!channel) throw new Error("会话不存在");
+    const key = JSON.stringify([channel.id, params.botId]);
+    if (this.activeTurns.has(key)) throw new Error("此代理在该会话已有活动轮次");
+    const controller = new AbortController();
+    this.activeTurns.set(key, { botId: params.botId, channelId: channel.id, controller });
+    this.botRegistry.setBusy(params.botId, true);
+    this.emitTurnState(channel.id, params.botId, params.traceId, true);
+    try {
+      return await this.executeBotTurn({ ...params, channel }, controller.signal);
+    } finally {
+      this.activeTurns.delete(key);
+      this.botRegistry.setBusy(params.botId, [...this.activeTurns.values()].some((turn) => turn.botId === params.botId));
+      this.emitTurnState(channel.id, params.botId, params.traceId, false);
+    }
+  }
+
+  private emitTurnState(channelId: string, botId: string, traceId: string, busy: boolean): void {
+    this.eventBus.emit(channelId, traceId, { type: "session.busy", busy: busy || this.isSessionBusy(channelId) });
+    const status = this.botRegistry.isBusy(botId) ? "busy" : "idle";
+    this.eventBus.emit(channelId, traceId, { type: "bot.status", botId, status, activeChannelId: channelId });
+  }
+
+  private isSessionBusy(channelId: string): boolean {
+    return [...this.activeTurns.values()].some((turn) => turn.channelId === channelId);
+  }
+
+  private async executeBotTurn(params: BotTurnParams, signal: AbortSignal): Promise<BotTurnResult> {
     const bot = this.botRegistry.getBot(params.botId);
     if (!bot || !bot.enabled) {
       throw new Error(`Bot unavailable: ${params.botId}`);
@@ -670,14 +751,6 @@ export class CollabEngine implements HubBackendBridge {
       sourceGateway: params.sourceGateway ?? "desktop",
     });
 
-    this.botRegistry.setBusy(bot.id, true);
-    this.eventBus.emit(params.channel.id, params.traceId, {
-      type: "bot.status",
-      botId: bot.id,
-      status: "busy",
-      activeChannelId: params.channel.id,
-    });
-
     const systemPrompt = await this.assembleSystemPrompt(bot, params.channel, params.prompt, params.hopDepth);
     if (this.dataDir) {
       try {
@@ -700,11 +773,12 @@ export class CollabEngine implements HubBackendBridge {
       headers: { Authorization: `Bearer ${hubToken}` },
     };
 
+    const runtimeType = params.channel.session?.runtimeType ?? bot.runtimeType;
     const existingSession = this.db
       .prepare(
-        "SELECT external_session_id FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
+        "SELECT external_session_id, cwd FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
       )
-      .get(bot.id, params.channel.id, bot.runtimeType) as { external_session_id: string } | undefined;
+      .get(bot.id, params.channel.id, runtimeType) as { external_session_id: string; cwd: string } | undefined;
 
     const appSettings = this.settingsStore?.getSettings();
     const globalMcps = this.settingsStore?.listEnabledMcpConfigs() ?? [];
@@ -730,21 +804,21 @@ export class CollabEngine implements HubBackendBridge {
       const fallbackWorkspace = this.dataDir
         ? getBotWorkspaceDir(bot.id, this.dataDir)
         : process.cwd();
-      cwd =
-        params.channel.workspaceRoot ||
+      // A resumed native session keeps its original cwd (Claude indexes by cwd).
+      cwd = existingSession?.cwd || (params.channel.session && !params.channel.session.primary && this.dataDir
+        ? getBotDir(bot.id, this.dataDir)
+        : params.channel.workspaceRoot ||
         bot.workspaceRoot ||
         appSettings?.defaultWorkspaceRoot ||
-        fallbackWorkspace;
+        fallbackWorkspace);
       if (cwd === fallbackWorkspace && this.dataDir) {
         fs.mkdirSync(cwd, { recursive: true });
       }
     }
 
-    const binaryOverride = appSettings?.runtimeBinaryOverrides?.[bot.runtimeType];
-    const effectiveRuntimeConfig = {
-      ...bot.runtimeConfig,
-      ...(bot.runtimeConfig.binary || !binaryOverride ? {} : { binary: binaryOverride }),
-    };
+    const runtimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
+    const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];
+    const effectiveRuntimeConfig = { ...runtimeConfig, binary: runtimeConfig.binary || binaryOverride };
 
     let session: RuntimeSession | null = null;
     let content = "";
@@ -753,7 +827,8 @@ export class CollabEngine implements HubBackendBridge {
     let finalStatus: MessageRecord["status"] = "done";
 
     try {
-      session = await this.runtimeManager.createSession(bot.runtimeType, {
+      signal.throwIfAborted();
+      session = await this.runtimeManager.createSession(runtimeType, {
         botId: bot.id,
         botName: bot.name,
         channelId: params.channel.id,
@@ -762,14 +837,15 @@ export class CollabEngine implements HubBackendBridge {
         mcpServers,
         resumeExternalSessionId: existingSession?.external_session_id,
         runtimeConfig: effectiveRuntimeConfig,
-        approvalPolicy: bot.approvalPolicy,
+        approvalPolicy: params.channel.session?.approvalPolicy ?? bot.approvalPolicy,
       });
 
+      signal.throwIfAborted();
       this.trackSession(params.channel.id, session);
 
       for await (const ev of session.sendTurn(params.prompt, params.attachments)) {
         if (ev.type === "session_ready" && ev.externalSessionId) {
-          this.saveRuntimeSession(bot.id, params.channel.id, bot.runtimeType, ev.externalSessionId, cwd);
+          this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
         } else if (ev.type === "text_delta") {
           content += ev.text;
           this.eventBus.emit(params.channel.id, params.traceId, {
@@ -813,6 +889,7 @@ export class CollabEngine implements HubBackendBridge {
             actionType: ev.actionType,
             summary: ev.summary,
             detail: ev.detail,
+            signal,
           });
           const res = await promise;
           await session.resolveApproval(
@@ -830,21 +907,16 @@ export class CollabEngine implements HubBackendBridge {
         }
       }
     } catch (err) {
-      finalStatus = "error";
+      finalStatus = signal.aborted ? "cancelled" : "error";
       const msg = err instanceof Error ? err.message : String(err);
-      content = content ? `${content}\n\n⚠️ 执行失败: ${msg}` : `⚠️ 执行失败: ${msg}`;
+      if (!signal.aborted) content = content ? `${content}\n\n⚠️ 执行失败: ${msg}` : `⚠️ 执行失败: ${msg}`;
     } finally {
       this.tokenRegistry.revoke(hubToken);
       if (session) {
         this.untrackSession(params.channel.id, session);
         await session.close().catch(() => {});
       }
-      this.botRegistry.setBusy(bot.id, false);
-      this.eventBus.emit(params.channel.id, params.traceId, {
-        type: "bot.status",
-        botId: bot.id,
-        status: "idle",
-      });
+      if (signal.aborted) finalStatus = "cancelled";
     }
 
     // 收口任何残留为 running/pending 的工具调用状态，避免消息完成后 UI 仍显示 running
@@ -1649,23 +1721,39 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   private untrackSession(channelId: string, session: RuntimeSession): void {
-    this.activeSessions.get(channelId)?.delete(session);
+    const sessions = this.activeSessions.get(channelId);
+    sessions?.delete(session);
+    if (sessions?.size === 0) this.activeSessions.delete(channelId);
   }
 
   private rowToChannel(row: ChannelRow): ChannelRecord {
     const memberRows = this.db
       .prepare("SELECT bot_id FROM channel_members WHERE channel_id = ? ORDER BY joined_at ASC")
       .all(row.id) as Array<{ bot_id: string }>;
-    const resolvedWorkspace =
-      row.workspace_root.trim() ||
-      (row.type === "group" && this.dataDir ? getGroupWorkspaceDir(row.id, this.dataDir) : "");
+    const botId = memberRows[0]?.bot_id;
+    const settings = row.type === "dm" && botId ? this.db.prepare(`
+      SELECT d.runtime_type, d.approval_policy, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, b.runtime_type AS bot_runtime
+      FROM bots b LEFT JOIN dm_session_settings d ON d.channel_id = ?
+      LEFT JOIN runtime_sessions r ON r.channel_id = ? AND r.bot_id = b.id AND r.status = 'active'
+      WHERE b.id = ?`).get(row.id, row.id, botId) as {
+        runtime_type: BotConfig["runtimeType"] | null; approval_policy: ApprovalPolicy | null;
+        saved_runtime: BotConfig["runtimeType"] | null; saved_cwd: string | null; bot_runtime: BotConfig["runtimeType"];
+      } | undefined : undefined;
     return {
       id: row.id,
       type: row.type,
+      ...(settings && { session: {
+        runtimeType: settings.runtime_type ?? settings.saved_runtime ?? settings.bot_runtime,
+        approvalPolicy: settings.approval_policy ?? "ask-all",
+        primary: row.id === `ch_dm_${botId}`,
+        busy: this.isSessionBusy(row.id),
+      } }),
       name: row.name,
       masterBotId: row.master_bot_id,
       memberBotIds: memberRows.map((m) => m.bot_id),
-      workspaceRoot: resolvedWorkspace,
+      workspaceRoot: settings?.saved_cwd || row.workspace_root.trim() || (this.dataDir && row.type === "group"
+        ? getGroupWorkspaceDir(row.id, this.dataDir) : this.dataDir && settings?.runtime_type && botId
+          ? getBotDir(botId, this.dataDir) : ""),
       maxHops: row.max_hops,
       archived: row.archived === 1,
       createdAt: row.created_at,
