@@ -10,6 +10,7 @@ import {
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateBotSessionInputSchema,
+  UpdateSessionConfigInputSchema,
   UpdateSessionPermissionsInputSchema,
   CreateChannelInputSchema,
   CreateGlobalMcpInputSchema,
@@ -378,6 +379,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channel = await collabEngine.updateSessionPermissions(decodeURIComponent(permissionMatch[1]), input.approvalPolicy);
         return sendJson(res, 200, { channel });
       }
+      const sessionConfigMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/session$/);
+      if (sessionConfigMatch && req.method === "PATCH") {
+        const input = UpdateSessionConfigInputSchema.parse(await readJsonBody(req));
+        const channel = await collabEngine.updateSessionConfig(decodeURIComponent(sessionConfigMatch[1]), input);
+        return sendJson(res, 200, { channel });
+      }
 
       const botMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)$/);
       if (botMatch) {
@@ -698,7 +705,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 201, { attachments });
       }
 
-      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|cancel|reset-session|fork)$/);
+      const chQueueItemMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/queue\/([^/]+)(\/steer)?$/);
+      if (chQueueItemMatch) {
+        const channelId = decodeURIComponent(chQueueItemMatch[1]);
+        const queueId = decodeURIComponent(chQueueItemMatch[2]);
+        const isSteer = Boolean(chQueueItemMatch[3]);
+        if (!isSteer && req.method === "DELETE") {
+          const result = collabEngine.removeQueuedMessage(channelId, queueId);
+          return sendJson(res, 200, result);
+        }
+        if (isSteer && req.method === "POST") {
+          const result = await collabEngine.steerQueuedMessage(channelId, queueId);
+          return sendJson(res, 202, result);
+        }
+      }
+
+      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|queue|cancel|reset-session|fork)$/);
       if (chMsgMatch) {
         const channelId = decodeURIComponent(chMsgMatch[1]);
         const action = chMsgMatch[2];
@@ -710,6 +732,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const body = SendMessageInputSchema.parse(await readJsonBody(req));
           const result = await collabEngine.handleUserMessage(channelId, body);
           return sendJson(res, 202, result);
+        }
+        if (action === "queue" && req.method === "GET") {
+          return sendJson(res, 200, { queue: collabEngine.listChannelQueue(channelId) });
         }
         if (action === "cancel" && req.method === "POST") {
           const result = await collabEngine.cancelChannel(channelId);

@@ -6,14 +6,16 @@ import type {
   ChannelRecord,
   GlobalMcpServerRecord,
   MessageRecord,
+  MessageTimelineBlock,
   OfferRecord,
+  QueuedMessageRecord,
   RuntimeHealthInfo,
   SystemInfoResponse,
   WsServerEnvelope,
 } from "@haoagent/shared";
 import { api, connectDaemonWs } from "./api.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
-import { ActivityTrace } from "./components/ActivityTrace.js";
+import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
@@ -114,6 +116,43 @@ declare global {
   }
 }
 
+function appendMessageBlock(
+  blocks: MessageTimelineBlock[] | undefined,
+  kind: "thought" | "text",
+  delta: string
+): MessageTimelineBlock[] {
+  const next = blocks ? [...blocks] : [];
+  if (!delta) return next;
+  const last = next[next.length - 1];
+  if (last && last.type === kind) {
+    next[next.length - 1] = { ...last, text: last.text + delta };
+  } else {
+    next.push({ type: kind, text: delta });
+  }
+  return next;
+}
+
+function ensureToolMessageBlock(
+  blocks: MessageTimelineBlock[] | undefined,
+  callId: string
+): MessageTimelineBlock[] {
+  const next = blocks ? [...blocks] : [];
+  if (!next.some((b) => b.type === "tool" && b.callId === callId)) {
+    next.push({ type: "tool", callId });
+  }
+  return next;
+}
+
+function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number {
+  if (!blocks || blocks.length === 0) return 0;
+  let score = 0;
+  for (const b of blocks) {
+    if (b.type === "tool") score += 20;
+    else score += b.text.length;
+  }
+  return score;
+}
+
 export function App() {
   const [wsConnected, setWsConnected] = useState(false);
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse | null>(null);
@@ -131,6 +170,8 @@ export function App() {
   const [creatingSession, setCreatingSession] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [offers, setOffers] = useState<OfferRecord[]>([]);
+  const [channelQueues, setChannelQueues] = useState<Record<string, QueuedMessageRecord[]>>({});
+  const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
   const [itemsRefreshSignal, setItemsRefreshSignal] = useState(0);
   const [automationsRefreshSignal, setAutomationsRefreshSignal] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -193,6 +234,7 @@ export function App() {
 
   const channelAttachments = pendingAttachments[activeChannelId] ?? [];
   const activeReplyTarget = replyTargets[activeChannelId] ?? null;
+  const activeQueue = channelQueues[activeChannelId] ?? [];
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
   const showSidebarRef = useRef(showSidebar);
@@ -522,6 +564,40 @@ export function App() {
       } else if (ev.type === "session.busy") {
         setChannels((previous) => previous.map((channel) => channel.id === env.channelId && channel.session
           ? { ...channel, session: { ...channel.session, busy: ev.busy } } : channel));
+      } else if (ev.type === "channel.created") {
+        setChannels((previous) => [
+          ev.channel,
+          ...previous.filter((item) => item.id !== ev.channel.id),
+        ]);
+        if (ev.channel.type === "dm" && !ev.channel.session?.primary && ev.channel.memberBotIds[0]) {
+          const ownerBotId = ev.channel.memberBotIds[0];
+          setCollapsedBotIds((prev) => {
+            if (!prev[ownerBotId]) return prev;
+            const next = { ...prev };
+            delete next[ownerBotId];
+            return next;
+          });
+        }
+      } else if (ev.type === "channel.updated") {
+        setChannels((previous) => {
+          const exists = previous.some((item) => item.id === ev.channel.id);
+          if (!exists) return [ev.channel, ...previous];
+          return previous.map((item) =>
+            item.id === ev.channel.id
+              ? {
+                  ...ev.channel,
+                  session: ev.channel.session
+                    ? {
+                        ...ev.channel.session,
+                        busy: item.session?.busy ?? ev.channel.session.busy,
+                      }
+                    : ev.channel.session,
+                }
+              : item
+          );
+        });
+      } else if (ev.type === "queue.updated") {
+        setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
       } else if (ev.type === "approval.requested") {
         setApprovals((prev) => [ev.approval, ...prev.filter((a) => a.id !== ev.approval.id)]);
       } else if (ev.type === "approval.resolved") {
@@ -550,14 +626,33 @@ export function App() {
         setMessages((prev) => prev.filter((m) => m.id !== ev.messageId));
       } else if (ev.type === "message.delta") {
         setMessages((prev) =>
-          prev.map((m) =>
-            m.id === ev.messageId ? { ...m, content: m.content + ev.delta } : m
-          )
+          prev.map((m) => {
+            if (m.id !== ev.messageId) return m;
+            const prevBlocks = m.blocks;
+            const lastBlock = prevBlocks?.[prevBlocks.length - 1];
+            const needsBreak =
+              Boolean(lastBlock && lastBlock.type !== "text") &&
+              m.content.trim().length > 0 &&
+              !m.content.endsWith("\n") &&
+              !ev.delta.startsWith("\n") &&
+              ev.delta.trim().length > 0;
+            return {
+              ...m,
+              content: m.content + (needsBreak ? `\n\n${ev.delta}` : ev.delta),
+              blocks: appendMessageBlock(prevBlocks, "text", ev.delta),
+            };
+          })
         );
       } else if (ev.type === "message.thought") {
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === ev.messageId ? { ...m, thought: m.thought + ev.delta } : m
+            m.id === ev.messageId
+              ? {
+                  ...m,
+                  thought: m.thought + ev.delta,
+                  blocks: appendMessageBlock(m.blocks, "thought", ev.delta),
+                }
+              : m
           )
         );
       } else if (ev.type === "message.tool") {
@@ -573,20 +668,33 @@ export function App() {
                 ...ev.toolCall,
                 thoughtOffset: existing.thoughtOffset ?? ev.toolCall.thoughtOffset,
               };
-              return { ...m, toolCalls: next };
+              return {
+                ...m,
+                toolCalls: next,
+                blocks: ensureToolMessageBlock(m.blocks, ev.toolCall.callId),
+              };
             }
             const withOffset =
               typeof ev.toolCall.thoughtOffset === "number"
                 ? ev.toolCall
                 : { ...ev.toolCall, thoughtOffset: m.thought.length };
-            return { ...m, toolCalls: [...m.toolCalls, withOffset] };
+            return {
+              ...m,
+              toolCalls: [...m.toolCalls, withOffset],
+              blocks: ensureToolMessageBlock(m.blocks, ev.toolCall.callId),
+            };
           })
         );
       } else if (ev.type === "message.done") {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === ev.messageId
-              ? { ...m, status: ev.status, content: ev.finalContent ?? m.content }
+              ? {
+                  ...m,
+                  status: ev.status,
+                  content: ev.finalContent ?? m.content,
+                  blocks: ev.blocks && ev.blocks.length > 0 ? ev.blocks : m.blocks,
+                }
               : m
           )
         );
@@ -609,16 +717,57 @@ export function App() {
       return;
     }
     let current = true;
-    api.listMessages(activeChannelId).then((res) => {
+    api
+      .listMessages(activeChannelId)
+      .then((res) => {
         if (!current || activeChannelRef.current !== activeChannelId) return;
         setMessages((previous) => {
           const snapshot = new Map(res.messages.map((message) => [message.id, message]));
-          for (const message of previous.filter((item) => item.channelId === activeChannelId)) {
-            if (!snapshot.has(message.id) || snapshot.get(message.id)?.status === "streaming") snapshot.set(message.id, message);
+          for (const localMsg of previous.filter((item) => item.channelId === activeChannelId)) {
+            const serverMsg = snapshot.get(localMsg.id);
+            if (!serverMsg) {
+              snapshot.set(localMsg.id, localMsg);
+            } else if (serverMsg.status === "streaming" && localMsg.status === "streaming") {
+              // 合并服务端实时快照与拉取期间到达的增量事件，保留更完整的一份
+              const mergedTools = new Map(serverMsg.toolCalls.map((tc) => [tc.callId, tc]));
+              for (const ltc of localMsg.toolCalls) {
+                const stc = mergedTools.get(ltc.callId);
+                if (!stc) {
+                  mergedTools.set(ltc.callId, ltc);
+                } else {
+                  mergedTools.set(ltc.callId, {
+                    ...stc,
+                    ...ltc,
+                    args:
+                      ltc.args && Object.keys(ltc.args).length > 0 ? ltc.args : stc.args,
+                    resultPreview: ltc.resultPreview ?? stc.resultPreview,
+                    thoughtOffset: stc.thoughtOffset ?? ltc.thoughtOffset,
+                  });
+                }
+              }
+              const mergedBlocks =
+                blocksCompleteness(localMsg.blocks) > blocksCompleteness(serverMsg.blocks)
+                  ? localMsg.blocks
+                  : serverMsg.blocks ?? localMsg.blocks;
+              snapshot.set(localMsg.id, {
+                ...serverMsg,
+                content: localMsg.content.length > serverMsg.content.length ? localMsg.content : serverMsg.content,
+                thought: localMsg.thought.length > serverMsg.thought.length ? localMsg.thought : serverMsg.thought,
+                toolCalls: Array.from(mergedTools.values()),
+                ...(mergedBlocks && mergedBlocks.length > 0 ? { blocks: mergedBlocks } : {}),
+              });
+            }
           }
           return [...snapshot.values()].sort((a, b) => a.id.localeCompare(b.id));
         });
         requestAnimationFrame(() => scrollToBottom(false));
+      })
+      .catch(() => {});
+    api
+      .listChannelQueue(activeChannelId)
+      .then((res) => {
+        if (!current || activeChannelRef.current !== activeChannelId) return;
+        setChannelQueues((prev) => ({ ...prev, [activeChannelId]: res.queue }));
       })
       .catch(() => {});
     return () => { current = false; };
@@ -748,11 +897,13 @@ export function App() {
     }
   };
 
-  const handleSend = async () => {
+  const handleSend = async (explicitMode?: "normal" | "queue" | "steer") => {
     const text = draft.trim();
     const attached = pendingAttachments[activeChannelId] ?? [];
     const replyTarget = replyTargets[activeChannelId] ?? null;
-    if ((!text && attached.length === 0) || !activeChannelId || activeChannel?.session?.busy) return;
+    if ((!text && attached.length === 0) || !activeChannelId) return;
+    const mode: "normal" | "queue" | "steer" =
+      explicitMode ?? (isStreaming ? "queue" : "normal");
     const baseContent =
       text ||
       `请查看我上传的 ${attached.length} 个文件：${attached.map((a) => a.name || a.path).join("、")}`;
@@ -775,7 +926,20 @@ export function App() {
     setShowScrollBottom(false);
     requestAnimationFrame(() => scrollToBottom(true));
     try {
-      await api.sendMessage(activeChannelId, finalContent, undefined, sendAttachments);
+      const res = await api.sendMessage(activeChannelId, finalContent, undefined, sendAttachments, mode);
+      if (res.queued) {
+        if (res.queueItem) {
+          const added = res.queueItem;
+          setChannelQueues((prev) => {
+            const list = prev[activeChannelId] ?? [];
+            if (list.some((item) => item.id === added.id)) return prev;
+            return { ...prev, [activeChannelId]: [...list, added] };
+          });
+        }
+        showToastMsg(`已加入排队（第 ${res.queueLength ?? 1} 条），点击上方「发送」可立即介入`);
+      } else if (mode === "steer") {
+        showToastMsg("已打断当前轮次并立即介入");
+      }
     } catch (err) {
       setDraft((current) => current || text);
       if (attached.length > 0) {
@@ -789,7 +953,10 @@ export function App() {
   };
 
   const handleCopyMessage = async (message: MessageRecord) => {
-    const text = message.content?.trim() || "";
+    const text =
+      message.senderType === "bot"
+        ? extractFinalReplyText(message)
+        : message.content?.trim() || "";
     if (!text) {
       showToastMsg("该消息没有可复制的文本内容");
       return;
@@ -1581,12 +1748,21 @@ export function App() {
                                     : channel.session?.runtimeType === "claude-sdk"
                                       ? "Claude"
                                       : "";
+                                const sessionTooltip = [
+                                  channel.name,
+                                  sessionRtLabel ? `引擎: ${sessionRtLabel}` : "",
+                                  channel.session?.model ? `模型: ${channel.session.model}` : "",
+                                  channel.session?.reasoningEffort ? `推理: ${channel.session.reasoningEffort}` : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ");
                                 return (
                                   <button
                                     key={channel.id}
                                     type="button"
                                     className={`bot-session-row ${channel.id === activeChannelId ? "active" : ""} ${sessionContextOpen ? "context-open" : ""}`}
                                     aria-pressed={channel.id === activeChannelId}
+                                    title={sessionTooltip}
                                     onClick={() => openChannelTab(channel.id)}
                                     onContextMenu={(e) =>
                                       openSidebarContextMenu(e, {
@@ -2110,23 +2286,15 @@ export function App() {
                                   <span className="pill-tag">已停止</span>
                                 )}
                               </div>
-                              <ActivityTrace
+                              <MessageTimeline
                                 messageId={m.id}
                                 status={m.status}
+                                content={m.content}
                                 thought={m.thought}
                                 toolCalls={m.toolCalls}
-                                hasContent={Boolean(m.content && m.content.trim())}
+                                blocks={m.blocks}
+                                mentionTokens={mentionTokens}
                               />
-                              <div className="msg-bot-text">
-                                {m.content ? (
-                                  <MarkdownContent
-                                    content={m.content}
-                                    mentionTokens={mentionTokens}
-                                  />
-                                ) : m.status === "streaming" ? (
-                                  <span className="streaming-dots">思考中...</span>
-                                ) : null}
-                              </div>
                               {m.attachments && m.attachments.length > 0 && (
                                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
                                   {m.attachments.map((att, idx) => (
@@ -2257,6 +2425,70 @@ export function App() {
                   </div>
                 )}
 
+                {activeQueue.length > 0 && (
+                  <div className="composer-queue-bar" aria-label="排队消息">
+                    <div className="composer-queue-head">
+                      <span>排队中 ({activeQueue.length})</span>
+                      <span className="composer-queue-hint">当前轮次完成后自动发送 · 点击「发送」立即介入</span>
+                    </div>
+                    <div className="composer-queue-list">
+                      {activeQueue.map((item, idx) => {
+                        const isSteeringThis = steeringQueueId === item.id;
+                        return (
+                          <div key={item.id} className="composer-queue-item">
+                            <span className="composer-queue-idx">#{idx + 1}</span>
+                            <span className="composer-queue-text" title={item.content}>
+                              {item.content.replace(/\s+/g, " ").trim()}
+                            </span>
+                            {item.attachments && item.attachments.length > 0 && (
+                              <span className="composer-queue-att" title={`${item.attachments.length} 个附件`}>
+                                <IconPaperclip size={11} />
+                                {item.attachments.length}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className="composer-queue-steer"
+                              disabled={steeringQueueId !== null}
+                              title="打断当前轮次并立即发送介入"
+                              onClick={async () => {
+                                setSteeringQueueId(item.id);
+                                try {
+                                  await api.steerQueuedMessage(activeChannelId, item.id);
+                                  showToastMsg("已打断当前轮次并立即介入");
+                                } catch (err) {
+                                  showToastMsg(err instanceof Error ? err.message : String(err));
+                                } finally {
+                                  setSteeringQueueId((curr) => (curr === item.id ? null : curr));
+                                }
+                              }}
+                            >
+                              <IconArrowUp size={11} />
+                              <span>{isSteeringThis ? "介入中..." : "发送"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="composer-queue-remove"
+                              aria-label="取消排队"
+                              title="移出队列"
+                              disabled={isSteeringThis}
+                              onClick={async () => {
+                                try {
+                                  await api.removeQueuedMessage(activeChannelId, item.id);
+                                } catch (err) {
+                                  showToastMsg(err instanceof Error ? err.message : String(err));
+                                }
+                              }}
+                            >
+                              <IconClose size={12} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="composer-card">
                   <input
                     ref={fileUploadRef}
@@ -2331,7 +2563,11 @@ export function App() {
                     <textarea
                       ref={textareaRef}
                       rows={2}
-                      placeholder="随心输入，@ 提及 bots，Enter 发送 / Shift+Enter 换行"
+                      placeholder={
+                        isStreaming
+                          ? "会话运行中：发送将默认排队，可在上方排队条点击「发送」立即介入（Shift+Enter 换行）"
+                          : "随心输入，@ 提及 bots，Enter 发送 / Shift+Enter 换行"
+                      }
                       value={draft}
                       onScroll={(e) => {
                         if (composerBackdropRef.current) {
@@ -2360,7 +2596,7 @@ export function App() {
                         }
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
-                          void handleSend();
+                          void handleSend(isStreaming ? "queue" : "normal");
                           return;
                         }
                         if (
@@ -2461,24 +2697,40 @@ export function App() {
                       )}
                     </div>
                     <div className="composer-right">
-                      {activeDmBot && activeRuntime === activeDmBot.runtimeType ? (
+                      {activeDmBot && activeChannel.session ? (
                         <ModelPicker
-                          key={activeDmBot.id}
+                          key={`${activeChannel.id}:${activeChannel.session.runtimeType}`}
                           bot={activeDmBot}
+                          runtimeType={activeChannel.session.runtimeType}
+                          selectedModel={activeChannel.session.model}
+                          selectedEffort={activeChannel.session.reasoningEffort}
                           align="right"
-                          runtime={runtimes.find((r) => r.type === activeDmBot.runtimeType)}
+                          runtime={runtimes.find((r) => r.type === activeChannel.session?.runtimeType)}
                           onSelect={async (patch) => {
-                            await api.updateBot(activeDmBot.id, {
-                              runtimeConfig: {
-                                ...activeDmBot.runtimeConfig,
-                                model: patch.model,
-                                reasoningEffort: patch.reasoningEffort,
-                              },
+                            const { channel } = await api.updateSessionConfig(activeChannel.id, {
+                              model: patch.model ?? null,
+                              reasoningEffort: patch.reasoningEffort ?? null,
                             });
-                            await refreshCore();
+                            setChannels((current) =>
+                              current.map((item) => (item.id === channel.id ? channel : item))
+                            );
+                            if (
+                              activeChannel.session?.primary &&
+                              activeChannel.session.runtimeType === activeDmBot.runtimeType
+                            ) {
+                              await api.updateBot(activeDmBot.id, {
+                                runtimeConfig: {
+                                  ...activeDmBot.runtimeConfig,
+                                  model: patch.model,
+                                  reasoningEffort: patch.reasoningEffort,
+                                },
+                              });
+                              await refreshCore();
+                            }
                             const modelText = patch.model || "本机 CLI 默认";
                             const effText = patch.reasoningEffort ? ` · ${patch.reasoningEffort}` : "";
-                            showToastMsg(`已切换模型：${modelText}${effText}`);
+                            const scopeText = activeChannel.session?.primary ? "" : "（仅当前分会话）";
+                            showToastMsg(`已切换模型：${modelText}${effText}${scopeText}`);
                           }}
                         />
                       ) : activeChannel.type === "group" ? (
@@ -2499,25 +2751,38 @@ export function App() {
                       ) : null}
                       <ContextMeter
                         messages={messages}
-                        modelId={activeDmBot?.runtimeConfig.model}
+                        modelId={activeChannel.session?.model || activeDmBot?.runtimeConfig.model}
                         runtimeType={activeRuntime || activeDmBot?.runtimeType}
                       />
                       {isStreaming ? (
-                        <button
-                          type="button"
-                          className="send-circle stop"
-                          title="停止当前运行"
-                          onClick={() => void api.cancelChannel(activeChannel.id)}
-                        >
-                          <IconStop size={11} />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="send-circle"
+                            disabled={!draft.trim() && channelAttachments.length === 0}
+                            title="发送（加入排队，当前轮次完成后自动执行）"
+                            aria-label="发送并排队"
+                            onClick={() => void handleSend("queue")}
+                          >
+                            <IconArrowUp size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="send-circle stop"
+                            title="停止当前运行"
+                            aria-label="停止当前运行"
+                            onClick={() => void api.cancelChannel(activeChannel.id)}
+                          >
+                            <IconStop size={11} />
+                          </button>
+                        </>
                       ) : (
                         <button
                           type="button"
                           className="send-circle"
                           disabled={!draft.trim() && channelAttachments.length === 0}
                           title="发送"
-                          onClick={() => void handleSend()}
+                          onClick={() => void handleSend("normal")}
                         >
                           <IconArrowUp size={15} />
                         </button>

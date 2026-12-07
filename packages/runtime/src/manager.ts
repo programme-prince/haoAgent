@@ -70,6 +70,7 @@ function psSingleQuote(str: string): string {
 export class RuntimeManager {
   private readonly adapters = new Map<RuntimeType, AgentRuntimeAdapter>();
   private readonly latestVersionCache = new Map<string, { version: string | null; checkedAt: number }>();
+  private readonly lastHealthCache = new Map<RuntimeType, RuntimeHealthInfo>();
 
   constructor() {
     this.register(new ClaudeSdkAdapter());
@@ -82,8 +83,14 @@ export class RuntimeManager {
     this.adapters.set(adapter.type, adapter);
   }
 
-  checkHealth(type: RuntimeType, binaryOverride?: string): Promise<RuntimeHealthInfo> {
-    return this.getAdapter(type).checkHealth(binaryOverride);
+  async checkHealth(type: RuntimeType, binaryOverride?: string): Promise<RuntimeHealthInfo> {
+    const info = await this.getAdapter(type).checkHealth(binaryOverride);
+    this.lastHealthCache.set(type, info);
+    return info;
+  }
+
+  getCachedHealth(): RuntimeHealthInfo[] {
+    return Array.from(this.lastHealthCache.values());
   }
 
   getAdapter(type: RuntimeType): AgentRuntimeAdapter {
@@ -142,7 +149,7 @@ export class RuntimeManager {
         }
       }
 
-      return {
+      const result: RuntimeHealthInfo = {
         ...info,
         latestVersion,
         hasUpdate,
@@ -150,6 +157,8 @@ export class RuntimeManager {
         canUpdate,
         canLogin,
       };
+      this.lastHealthCache.set(a.type, result);
+      return result;
     });
     return Promise.all(checks);
   }

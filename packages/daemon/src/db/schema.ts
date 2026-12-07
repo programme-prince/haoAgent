@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content             TEXT NOT NULL DEFAULT '',
     thought             TEXT DEFAULT '',
     tool_calls_json     TEXT DEFAULT '[]',
+    blocks_json         TEXT DEFAULT '[]',
     attachments_json    TEXT DEFAULT '[]',
     status              TEXT NOT NULL DEFAULT 'done',
     source_gateway      TEXT DEFAULT 'desktop',
@@ -88,7 +89,9 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
 CREATE TABLE IF NOT EXISTS dm_session_settings (
     channel_id       TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
     runtime_type     TEXT,
-    approval_policy  TEXT NOT NULL DEFAULT 'ask-all'
+    approval_policy  TEXT NOT NULL DEFAULT 'ask-all',
+    model            TEXT,
+    reasoning_effort TEXT
 );
 
 CREATE TABLE IF NOT EXISTS approvals (
@@ -230,5 +233,21 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   const db = new DatabaseSync(dbPath);
   db.exec(DAEMON_SCHEMA_SQL);
+  // Safe incremental migration for existing dm_session_settings tables
+  const sessionCols = (
+    db.prepare("PRAGMA table_info(dm_session_settings)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!sessionCols.includes("model")) {
+    db.exec("ALTER TABLE dm_session_settings ADD COLUMN model TEXT");
+  }
+  if (!sessionCols.includes("reasoning_effort")) {
+    db.exec("ALTER TABLE dm_session_settings ADD COLUMN reasoning_effort TEXT");
+  }
+  const messageCols = (
+    db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!messageCols.includes("blocks_json")) {
+    db.exec("ALTER TABLE messages ADD COLUMN blocks_json TEXT DEFAULT '[]'");
+  }
   return db;
 }

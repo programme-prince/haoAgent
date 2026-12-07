@@ -1,4 +1,5 @@
 import type {
+  ApprovalPolicy,
   AutomationRecord,
   BotConfig,
   ChannelRecord,
@@ -12,6 +13,7 @@ import type {
   MemorySearchResult,
   MessageRecord,
   OfferRecord,
+  ReasoningEffort,
   SaveMemoryInput,
   SearchMemoryInput,
   UpdateAutomationInput,
@@ -48,6 +50,33 @@ export interface HubBackendBridge {
       mirrorToChannel: boolean;
       itemId?: string;
     }
+  ): Promise<Record<string, unknown>>;
+  dispatchSubsession(
+    ctx: HubCallerContext,
+    params: {
+      title: string;
+      task: string;
+      runtimeType?: "codex-app" | "claude-sdk";
+      model?: string;
+      reasoningEffort?: ReasoningEffort;
+      approvalPolicy?: ApprovalPolicy;
+      sessionId?: string;
+      workspaceRoot?: string;
+      waitResult: boolean;
+      notifyOnComplete: boolean;
+      timeoutSec: number;
+    }
+  ): Promise<Record<string, unknown>>;
+  waitSubsessions(
+    ctx: HubCallerContext,
+    params: {
+      sessionIds: string[];
+      timeoutSec: number;
+    }
+  ): Promise<Record<string, unknown>>;
+  listSubsessions(
+    ctx: HubCallerContext,
+    params: { includeLastReply: boolean }
   ): Promise<Record<string, unknown>>;
   postToChannel(
     ctx: HubCallerContext,
@@ -118,6 +147,85 @@ export const HUB_MCP_TOOLS = [
         timeout_sec: { type: "integer", default: 300 },
         mirror_to_channel: { type: "boolean", default: true },
         item_id: { type: "string", description: "可选：关联的工作项 ID，自动记录派活追踪" },
+      },
+    },
+  },
+  {
+    name: "dispatch_subsession",
+    description:
+      "【仅主会话可用】在当前 Bot 下新建（或复用）一个分会话并派发独立子任务，可自由指定引擎（codex-app / claude-sdk）、模型（model）、思考强度（reasoning_effort）和权限（approval_policy）。适合分工协作：例如先派强模型高推理分会话做方案/Plan，再派快速/经济模型分会话写代码实现，最后再派强模型分会话做代码验收，结果自动返回主会话继续推进。",
+    inputSchema: {
+      type: "object",
+      required: ["title", "task"],
+      properties: {
+        title: { type: "string", description: "简洁明确的分会话/子任务标题（将显示在侧栏分会话列表）" },
+        task: { type: "string", description: "完整清晰的子任务说明、涉及路径、验收标准与汇报要求" },
+        runtime_type: {
+          type: "string",
+          enum: ["codex-app", "claude-sdk"],
+          description: "可选：指定该分会话使用的底层引擎（codex-app 或 claude-sdk）；不传则跟随当前 Bot 默认引擎",
+        },
+        model: {
+          type: "string",
+          description: "可选：指定该分会话使用的模型 ID（可从系统提示中的可用模型列表或 list_subsessions 获取；不传则使用对应引擎默认模型）",
+        },
+        reasoning_effort: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "可选：指定该分会话的思考强度（如规划/验收用 high/xhigh/max，简单实现用 low/medium）",
+        },
+        approval_policy: {
+          type: "string",
+          enum: ["ask-all", "auto-safe", "full-auto"],
+          description: "可选：覆盖该分会话的执行权限（如只读规划/验收用 auto-safe，代码实现用 full-auto）；不传则继承主会话权限",
+        },
+        session_id: {
+          type: "string",
+          description: "可选：传入已有分会话的 session_id 以在同一分会话上下文内继续追问/派发（也可同时更新其 model / reasoning_effort / approval_policy）",
+        },
+        workspace_root: {
+          type: "string",
+          description: "可选：该分会话的工作目录；默认继承主会话当前工作目录",
+        },
+        wait_result: {
+          type: "boolean",
+          default: true,
+          description: "true 直接等待并返回该分会话结果；false 立即返回 session_id 以便并行派发多个分会话",
+        },
+        notify_on_complete: {
+          type: "boolean",
+          default: true,
+          description: "wait_result=false 且未被 wait_subsessions 消费时，分会话完成后是否自动把结果回调给主会话",
+        },
+        timeout_sec: { type: "integer", default: 600, description: "等待超时秒数（默认 600）" },
+      },
+    },
+  },
+  {
+    name: "wait_subsessions",
+    description:
+      "【仅主会话可用】并行等待一个或多个由 dispatch_subsession(wait_result=false) 派发的分会话完成，并一次性汇总返回它们的执行状态与最终结果，供主会话继续后续工作。",
+    inputSchema: {
+      type: "object",
+      required: ["session_ids"],
+      properties: {
+        session_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "要等待的分会话 ID 列表",
+        },
+        timeout_sec: { type: "integer", default: 600, description: "等待超时秒数（默认 600）" },
+      },
+    },
+  },
+  {
+    name: "list_subsessions",
+    description:
+      "列出当前 Bot 下的所有分会话（名称、引擎类型、是否运行中、最新回复摘要），便于主会话掌握进展或继续复用分会话。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        include_last_reply: { type: "boolean", default: true },
       },
     },
   },
@@ -582,6 +690,58 @@ export class HubMcpHandler {
           timeoutSec: Number(args.timeout_sec) || 300,
           mirrorToChannel: args.mirror_to_channel !== false,
           itemId: typeof args.item_id === "string" ? args.item_id.trim() || undefined : undefined,
+        });
+      }
+      case "dispatch_subsession": {
+        const title = String(args.title || "").trim();
+        const task = String(args.task || "").trim();
+        if (!title || !task) {
+          throw new Error("title and task are required");
+        }
+        const rtRaw = typeof args.runtime_type === "string" ? args.runtime_type.trim() : "";
+        const runtimeType =
+          rtRaw === "codex-app" || rtRaw === "claude-sdk" ? rtRaw : undefined;
+        const model = typeof args.model === "string" ? args.model.trim() || undefined : undefined;
+        const effRaw = typeof args.reasoning_effort === "string" ? args.reasoning_effort.trim() : "";
+        const reasoningEffort =
+          effRaw === "low" || effRaw === "medium" || effRaw === "high" || effRaw === "xhigh" || effRaw === "max"
+            ? (effRaw as ReasoningEffort)
+            : undefined;
+        const polRaw = typeof args.approval_policy === "string" ? args.approval_policy.trim() : "";
+        const approvalPolicy =
+          polRaw === "ask-all" || polRaw === "auto-safe" || polRaw === "full-auto"
+            ? (polRaw as ApprovalPolicy)
+            : undefined;
+        return this.bridge.dispatchSubsession(ctx, {
+          title,
+          task,
+          runtimeType,
+          model,
+          reasoningEffort,
+          approvalPolicy,
+          sessionId: typeof args.session_id === "string" ? args.session_id.trim() || undefined : undefined,
+          workspaceRoot:
+            typeof args.workspace_root === "string" ? args.workspace_root.trim() || undefined : undefined,
+          waitResult: args.wait_result !== false,
+          notifyOnComplete: args.notify_on_complete !== false,
+          timeoutSec: Math.max(15, Math.min(1800, Number(args.timeout_sec) || 600)),
+        });
+      }
+      case "wait_subsessions": {
+        const sessionIds = Array.isArray(args.session_ids)
+          ? args.session_ids.map((id) => String(id || "").trim()).filter(Boolean)
+          : [];
+        if (sessionIds.length === 0) {
+          throw new Error("session_ids must be a non-empty array");
+        }
+        return this.bridge.waitSubsessions(ctx, {
+          sessionIds,
+          timeoutSec: Math.max(15, Math.min(1800, Number(args.timeout_sec) || 600)),
+        });
+      }
+      case "list_subsessions": {
+        return this.bridge.listSubsessions(ctx, {
+          includeLastReply: args.include_last_reply !== false,
         });
       }
       case "post_to_channel": {

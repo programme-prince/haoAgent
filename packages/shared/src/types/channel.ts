@@ -1,13 +1,29 @@
 import { z } from "zod";
-import { ApprovalPolicySchema, type ApprovalPolicy, type RuntimeType } from "./bot.js";
+import {
+  ApprovalPolicySchema,
+  ReasoningEffortSchema,
+  type ApprovalPolicy,
+  type ReasoningEffort,
+  type RuntimeType,
+} from "./bot.js";
 
 export const CreateBotSessionInputSchema = z.object({
   runtimeType: z.enum(["codex-app", "claude-sdk"]),
   name: z.string().trim().min(1).max(80).optional(),
   reuseEmpty: z.boolean().optional(),
+  model: z.string().trim().max(120).optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  approvalPolicy: ApprovalPolicySchema.optional(),
 });
 export type CreateBotSessionInput = z.infer<typeof CreateBotSessionInputSchema>;
 export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });
+export const UpdateSessionConfigInputSchema = z.object({
+  runtimeType: z.enum(["codex-app", "claude-sdk"]).optional(),
+  model: z.string().trim().max(120).nullable().optional(),
+  reasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  approvalPolicy: ApprovalPolicySchema.optional(),
+});
+export type UpdateSessionConfigInput = z.infer<typeof UpdateSessionConfigInputSchema>;
 
 export const ChannelTypeSchema = z.enum(["dm", "group"]);
 export type ChannelType = z.infer<typeof ChannelTypeSchema>;
@@ -21,7 +37,14 @@ export interface ChannelRecord {
   workspaceRoot: string;
   maxHops: number;
   /** Direct chats use the channel ID as the application session ID. */
-  session?: { runtimeType: RuntimeType; approvalPolicy: ApprovalPolicy; primary: boolean; busy: boolean };
+  session?: {
+    runtimeType: RuntimeType;
+    approvalPolicy: ApprovalPolicy;
+    model?: string;
+    reasoningEffort?: ReasoningEffort;
+    primary: boolean;
+    busy: boolean;
+  };
   archived: boolean;
   createdAt: string;
   updatedAt: string;
@@ -56,6 +79,11 @@ export interface ToolCallSnapshot {
   thoughtOffset?: number;
 }
 
+export type MessageTimelineBlock =
+  | { type: "thought"; text: string }
+  | { type: "text"; text: string }
+  | { type: "tool"; callId: string };
+
 export interface AttachmentRecord {
   type: "image" | "file";
   path: string;
@@ -79,11 +107,23 @@ export interface MessageRecord {
   content: string;
   thought: string;
   toolCalls: ToolCallSnapshot[];
+  /** Chronological timeline of thought, text, and tool call blocks emitted during the turn. */
+  blocks?: MessageTimelineBlock[];
   attachments: AttachmentRecord[];
   status: MessageStatus;
   sourceGateway: GatewaySource;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface QueuedMessageRecord {
+  id: string;
+  channelId: string;
+  content: string;
+  mentions?: string[];
+  attachments: AttachmentRecord[];
+  sourceGateway?: GatewaySource;
+  createdAt: string;
 }
 
 export const SendMessageInputSchema = z.object({
@@ -101,5 +141,6 @@ export const SendMessageInputSchema = z.object({
     .optional()
     .default([]),
   sourceGateway: z.enum(["desktop", "mobile", "feishu", "wechat", "api"]).optional().default("desktop"),
+  mode: z.enum(["normal", "queue", "steer"]).optional().default("normal"),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;

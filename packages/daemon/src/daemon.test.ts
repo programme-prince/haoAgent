@@ -628,4 +628,436 @@ describe("haoAgent Daemon end-to-end", () => {
     const botAFourthReply = [...after4].reverse().find((m) => m.senderBotId === botA.id);
     expect(botAFourthReply?.content).not.toContain("自你上次发言以来，群内新增的对话记录");
   });
+
+  it("auto-renames default subsessions on first message and orchestrates multi-engine subsessions from primary", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "orch_bot",
+      name: "总控助手",
+      avatar: "cat",
+      role: "全栈编排",
+      persona: "你是主会话协调者",
+      runtimeType: "codex-app",
+      runtimeConfig: {},
+      approvalPolicy: "full-auto",
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: true,
+    });
+    const primaryId = `ch_dm_${bot.id}`;
+
+    const capturedStarts: Array<{
+      runtimeType: string;
+      channelId: string;
+      model?: string;
+      reasoningEffort?: string;
+      approvalPolicy?: string;
+    }> = [];
+
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (runtimeType, options) => {
+      capturedStarts.push({
+        runtimeType,
+        channelId: options.channelId,
+        model: options.runtimeConfig.model,
+        reasoningEffort: options.runtimeConfig.reasoningEffort,
+        approvalPolicy: options.approvalPolicy,
+      });
+      return {
+        id: options.channelId,
+        async *sendTurn(prompt) {
+          yield { type: "session_ready", externalSessionId: `ext-${options.channelId}` };
+          yield {
+            type: "turn_complete",
+            stopReason: "end_turn",
+            finalText: `[${runtimeType}@${options.cwd}|${options.runtimeConfig.model ?? "default"}|${options.runtimeConfig.reasoningEffort ?? "default"}] done: ${prompt.slice(0, 40)}`,
+          };
+        },
+        async resolveApproval() {},
+        async cancelTurn() {},
+        async close() {},
+      };
+    });
+
+    // 1. Default-named subsession should auto-rename on first user message
+    const sub = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    expect(sub.name).toMatch(/^Codex 会话 \d+$/);
+    await daemon.collabEngine.handleUserMessage(sub.id, {
+      content: "帮我重构用户登录鉴权模块，顺便补一下单元测试",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    const renamed = daemon.collabEngine.getChannel(sub.id)!;
+    expect(renamed.name).toBe("帮我重构用户登录鉴权模块，顺便补一下单元测试");
+    await vi.waitFor(() => expect(daemon.collabEngine.getChannel(sub.id)?.session?.busy).toBe(false));
+
+    // 2. Primary session dispatches parallel Codex (strong model + xhigh) + Claude Code (fast model + low) subsessions
+    await daemon.collabEngine.updateSessionPermissions(primaryId, "full-auto");
+    const primaryCtx = { botId: bot.id, channelId: primaryId, traceId: "trc_orch", hopDepth: 0 };
+    const d1 = await daemon.collabEngine.dispatchSubsession(primaryCtx, {
+      title: "架构方案 Plan",
+      task: "先构建登录模块实现方案",
+      runtimeType: "codex-app",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "xhigh",
+      approvalPolicy: "ask-all",
+      waitResult: false,
+      notifyOnComplete: false,
+      timeoutSec: 60,
+    });
+    const d2 = await daemon.collabEngine.dispatchSubsession(primaryCtx, {
+      title: "快速代码实现",
+      task: "按方案实现前端页面",
+      runtimeType: "claude-sdk",
+      model: "claude-haiku-4-5",
+      reasoningEffort: "low",
+      approvalPolicy: "full-auto",
+      waitResult: false,
+      notifyOnComplete: false,
+      timeoutSec: 60,
+    });
+    expect(d1.status).toBe("dispatched");
+    expect(d2.status).toBe("dispatched");
+    expect(d1).toMatchObject({
+      runtime_type: "codex-app",
+      model: "gpt-6.2-sol",
+      reasoning_effort: "xhigh",
+      approval_policy: "ask-all",
+    });
+    expect(d2).toMatchObject({
+      runtime_type: "claude-sdk",
+      model: "claude-haiku-4-5",
+      reasoning_effort: "low",
+      approval_policy: "full-auto",
+    });
+
+    const waited = (await daemon.collabEngine.waitSubsessions(primaryCtx, {
+      sessionIds: [String(d1.session_id), String(d2.session_id)],
+      timeoutSec: 60,
+    })) as { results: Array<{ session_id: string; runtime_type: string; status: string; reply_text: string }> };
+
+    expect(waited.results).toHaveLength(2);
+    expect(waited.results[0]).toMatchObject({
+      session_id: d1.session_id,
+      runtime_type: "codex-app",
+      status: "completed",
+    });
+    expect(waited.results[0].reply_text).toContain(`[codex-app@${tmpDir}|gpt-6.2-sol|xhigh]`);
+    expect(waited.results[1]).toMatchObject({
+      session_id: d2.session_id,
+      runtime_type: "claude-sdk",
+      status: "completed",
+    });
+    expect(waited.results[1].reply_text).toContain(`[claude-sdk@${tmpDir}|claude-haiku-4-5|low]`);
+    expect(capturedStarts.find((s) => s.channelId === d1.session_id)).toMatchObject({
+      runtimeType: "codex-app",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "xhigh",
+      approvalPolicy: "ask-all",
+    });
+    expect(capturedStarts.find((s) => s.channelId === d2.session_id)).toMatchObject({
+      runtimeType: "claude-sdk",
+      model: "claude-haiku-4-5",
+      reasoningEffort: "low",
+      approvalPolicy: "full-auto",
+    });
+
+    // Updating a subsession's model/effort independently does not mutate the primary bot config
+    const updatedD2 = await daemon.collabEngine.updateSessionConfig(String(d2.session_id), {
+      model: "claude-opus-4-6",
+      reasoningEffort: "max",
+    });
+    expect(updatedD2.session).toMatchObject({
+      runtimeType: "claude-sdk",
+      model: "claude-opus-4-6",
+      reasoningEffort: "max",
+    });
+    expect(daemon.botRegistry.getBot(bot.id)?.runtimeConfig.model).toBeUndefined();
+
+    // 3. listSubsessions exposes all created subsessions with their model/effort/policy
+    const listed = (await daemon.collabEngine.listSubsessions(primaryCtx, {
+      includeLastReply: true,
+    })) as {
+      is_primary_session: boolean;
+      subsessions: Array<{ session_id: string; title: string; model: string | null; reasoning_effort: string | null }>;
+    };
+    expect(listed.is_primary_session).toBe(true);
+    expect(listed.subsessions.map((s) => s.title)).toEqual(
+      expect.arrayContaining(["架构方案 Plan", "快速代码实现"])
+    );
+    expect(listed.subsessions.find((s) => s.session_id === d1.session_id)).toMatchObject({
+      model: "gpt-6.2-sol",
+      reasoning_effort: "xhigh",
+    });
+
+    // 4. Subsession cannot recursively dispatch new subsessions
+    await expect(
+      daemon.collabEngine.dispatchSubsession(
+        { botId: bot.id, channelId: String(d1.session_id), traceId: "trc_nested", hopDepth: 1 },
+        {
+          title: "禁止嵌套",
+          task: "should fail",
+          waitResult: true,
+          notifyOnComplete: false,
+          timeoutSec: 30,
+        }
+      )
+    ).rejects.toThrow("只有 Bot 的主会话可以创建并派发分会话");
+
+    // 5. Subsession approvalPolicy is clamped to caller primary session ceiling (no privilege escalation)
+    await daemon.collabEngine.updateSessionPermissions(primaryId, "ask-all");
+    const clamped = await daemon.collabEngine.dispatchSubsession(primaryCtx, {
+      title: "权限降级校验",
+      task: "verify clamp",
+      runtimeType: "claude-sdk",
+      approvalPolicy: "full-auto",
+      waitResult: true,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    expect(clamped).toMatchObject({ approval_policy: "ask-all" });
+  });
+
+  it("preserves live thought/toolCalls across listMessages reloads and supports queue + steer while busy", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "stream_bot",
+      name: "流式测试",
+      avatar: "cat",
+      role: "测试",
+      persona: "测试助手",
+      runtimeType: "codex-app",
+      runtimeConfig: {},
+      approvalPolicy: "full-auto",
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+    });
+    const dmId = `ch_dm_${bot.id}`;
+
+    const turnGates: Array<{ release: () => void; cancelled: boolean }> = [];
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_runtimeType, options) => {
+      const gate = { release: () => {}, cancelled: false };
+      let resolveGate!: () => void;
+      const gatePromise = new Promise<void>((resolve) => {
+        resolveGate = resolve;
+      });
+      gate.release = resolveGate;
+      turnGates.push(gate);
+      return {
+        id: options.channelId,
+        async *sendTurn(prompt) {
+          yield { type: "session_ready", externalSessionId: `ext-${options.channelId}` };
+          yield { type: "thought_delta", text: `思考:${prompt}` };
+          yield {
+            type: "tool_call",
+            toolCall: {
+              callId: `tc-${turnGates.length}`,
+              toolName: "commandExecution",
+              args: { command: "git status" },
+              status: "running",
+            },
+          };
+          yield { type: "text_delta", text: `进行中:${prompt}` };
+          await gatePromise;
+          if (gate.cancelled) {
+            yield { type: "turn_complete", stopReason: "cancelled", finalText: "" };
+            return;
+          }
+          yield {
+            type: "tool_call",
+            toolCall: {
+              callId: `tc-${turnGates.length}`,
+              toolName: "commandExecution",
+              args: { command: "git status" },
+              status: "completed",
+            },
+          };
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: `完成:${prompt}` };
+        },
+        async resolveApproval() {},
+        async cancelTurn() {
+          gate.cancelled = true;
+          gate.release();
+        },
+        async close() {},
+      };
+    });
+
+    // 1. Start turn 1 and verify listMessages returns live thought + toolCalls + content mid-stream
+    await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "第一轮任务",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "normal",
+    });
+    await vi.waitFor(() => {
+      const liveMsgs = daemon.collabEngine.listMessages(dmId);
+      const streaming = liveMsgs.find((m) => m.senderType === "bot" && m.status === "streaming");
+      expect(streaming?.thought).toBe("思考:第一轮任务");
+      expect(streaming?.toolCalls).toHaveLength(1);
+      expect(streaming?.toolCalls[0].thoughtOffset).toBe("思考:第一轮任务".length);
+      expect(streaming?.content).toBe("进行中:第一轮任务");
+    });
+
+    // 2. While busy, queue a second message -> should enqueue without error
+    const qRes = await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "排队任务二",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "queue",
+    });
+    expect(qRes.queued).toBe(true);
+    expect(daemon.collabEngine.listChannelQueue(dmId)).toHaveLength(1);
+
+    // Release turn 1 -> turn 2 should auto-drain and start running
+    turnGates[0].release();
+    await vi.waitFor(() => expect(turnGates.length).toBeGreaterThanOrEqual(2));
+    expect(daemon.collabEngine.listChannelQueue(dmId)).toHaveLength(0);
+
+    // 3. While turn 2 is running, steer with message 3 -> cancels turn 2 and starts turn 3 immediately
+    const steerRes = await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "立即介入任务三",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "steer",
+    });
+    expect(steerRes.queued).toBeUndefined();
+    expect(turnGates[1].cancelled).toBe(true);
+    await vi.waitFor(() => expect(turnGates.length).toBeGreaterThanOrEqual(3));
+
+    turnGates[2].release();
+    await vi.waitFor(() => expect(daemon.collabEngine.getChannel(dmId)?.session?.busy).toBe(false));
+    const finalMsgs = daemon.collabEngine.listMessages(dmId);
+    expect(finalMsgs.some((m) => m.senderType === "bot" && m.content.includes("进行中:立即介入任务三"))).toBe(true);
+  });
+
+  it("records chronological thought/text/tool blocks and preserves queued order when steering a queued item", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "timeline-bot",
+      name: "TimelineBot",
+      avatar: "orbit",
+      role: "测试",
+      persona: "测试助手",
+      runtimeType: "claude-sdk",
+      runtimeConfig: {},
+      approvalPolicy: "full-auto",
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+    });
+    const dmId = `ch_dm_${bot.id}`;
+
+    const executedPrompts: string[] = [];
+    const gates: Array<{ release: () => void; cancelled: boolean }> = [];
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_runtimeType, options) => {
+      const gate = { release: () => {}, cancelled: false };
+      const wait = new Promise<void>((resolve) => {
+        gate.release = resolve;
+      });
+      gates.push(gate);
+      return {
+        id: options.channelId,
+        async *sendTurn(prompt) {
+          executedPrompts.push(prompt);
+          yield { type: "session_ready", externalSessionId: `ext-${options.channelId}` };
+          yield { type: "thought_delta", text: "第一步思考" };
+          yield { type: "text_delta", text: "先看看工作区状态。" };
+          yield {
+            type: "tool_call",
+            toolCall: {
+              callId: `tc-${gates.length}-1`,
+              toolName: "Bash",
+              args: { command: "git status" },
+              status: "running",
+            },
+          };
+          yield {
+            type: "tool_call",
+            toolCall: {
+              callId: `tc-${gates.length}-1`,
+              toolName: "Bash",
+              args: { command: "git status" },
+              status: "completed",
+              resultPreview: "clean",
+            },
+          };
+          yield { type: "thought_delta", text: "第二步思考" };
+          yield { type: "text_delta", text: "最终结论：一切正常。" };
+          await wait;
+          if (gate.cancelled) {
+            yield { type: "turn_complete", stopReason: "cancelled", finalText: "" };
+            return;
+          }
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: "" };
+        },
+        async resolveApproval() {},
+        async cancelTurn() {
+          gate.cancelled = true;
+          gate.release();
+        },
+        async close() {},
+      };
+    });
+
+    await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "主任务",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "normal",
+    });
+
+    await vi.waitFor(() => {
+      const streaming = daemon.collabEngine
+        .listMessages(dmId)
+        .find((m) => m.senderType === "bot" && m.status === "streaming");
+      expect(streaming?.blocks).toEqual([
+        { type: "thought", text: "第一步思考" },
+        { type: "text", text: "先看看工作区状态。" },
+        { type: "tool", callId: "tc-1-1" },
+        { type: "thought", text: "第二步思考" },
+        { type: "text", text: "最终结论：一切正常。" },
+      ]);
+      expect(streaming?.content).toBe("先看看工作区状态。\n\n最终结论：一切正常。");
+    });
+
+    // Queue two messages, then steer the SECOND one -> must preempt immediately without draining the first first
+    const q1 = await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "排队第一条",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "queue",
+    });
+    const q2 = await daemon.collabEngine.handleUserMessage(dmId, {
+      content: "排队第二条（立即介入）",
+      attachments: [],
+      sourceGateway: "desktop",
+      mode: "queue",
+    });
+    expect(q1.queued).toBe(true);
+    expect(q2.queued).toBe(true);
+    expect(daemon.collabEngine.listChannelQueue(dmId)).toHaveLength(2);
+
+    await daemon.collabEngine.steerQueuedMessage(dmId, q2.queueItem!.id);
+    await vi.waitFor(() => expect(executedPrompts.length).toBeGreaterThanOrEqual(2));
+    expect(executedPrompts[1]).toContain("排队第二条（立即介入）");
+    expect(daemon.collabEngine.listChannelQueue(dmId).map((i) => i.content)).toEqual(["排队第一条"]);
+
+    // Release steered turn -> remaining queued item #1 drains automatically
+    gates[1].release();
+    await vi.waitFor(() => expect(executedPrompts.length).toBeGreaterThanOrEqual(3));
+    expect(executedPrompts[2]).toContain("排队第一条");
+    gates[2].release();
+    await vi.waitFor(() => expect(daemon.collabEngine.getChannel(dmId)?.session?.busy).toBe(false));
+
+    // Verify persisted blocks after completion
+    const completedBotMsgs = daemon.collabEngine
+      .listMessages(dmId)
+      .filter((m) => m.senderType === "bot" && m.status === "done");
+    expect(completedBotMsgs.length).toBeGreaterThanOrEqual(2);
+    expect(completedBotMsgs[0].blocks).toEqual([
+      { type: "thought", text: "第一步思考" },
+      { type: "text", text: "先看看工作区状态。" },
+      { type: "tool", callId: "tc-2-1" },
+      { type: "thought", text: "第二步思考" },
+      { type: "text", text: "最终结论：一切正常。" },
+    ]);
+  });
 });

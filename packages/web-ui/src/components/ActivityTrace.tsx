@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from "react";
-import type { MessageStatus, ToolCallSnapshot } from "@haoagent/shared";
+import type {
+  MessageRecord,
+  MessageStatus,
+  MessageTimelineBlock,
+  ToolCallSnapshot,
+} from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconChevronRight, IconClose } from "../icons.js";
+import { MarkdownContent } from "./MarkdownContent.js";
 
 interface FormattedToolStep {
   verb: string;
@@ -8,6 +14,17 @@ interface FormattedToolStep {
   fullTarget?: string;
   category: "read" | "write" | "cmd" | "search" | "memory" | "collab" | "other";
 }
+
+interface ResolvedToolStep {
+  tc: ToolCallSnapshot;
+  info: FormattedToolStep;
+  effectiveStatus: ToolCallSnapshot["status"];
+}
+
+type TimelineItem =
+  | { kind: "thought"; key: string; text: string }
+  | { kind: "text"; key: string; text: string }
+  | { kind: "tool"; key: string; step: ResolvedToolStep };
 
 function basenameOf(rawPath: string): string {
   const cleaned = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -79,13 +96,11 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   const args = tc.args ?? {};
   const itemType = typeof args.type === "string" ? args.type.toLowerCase() : "";
 
-  // 文件读取
   if (lower === "read" || lower === "read_file" || lower === "view_file") {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
     return { verb: "读取", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "read" };
   }
 
-  // 文件编辑 / 写入
   if (lower === "edit" || lower === "multiedit" || lower === "edit_file" || lower === "replace_file_content") {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
     return { verb: "编辑", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
@@ -95,7 +110,6 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     return { verb: "写入", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
   }
 
-  // 终端命令（兼容 Codex 将完整命令写入 toolName 的历史记录）
   if (
     lower === "bash" ||
     lower === "commandexecution" ||
@@ -116,7 +130,6 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     };
   }
 
-  // 目录 / 搜索
   if (lower === "ls" || lower === "list_dir" || lower === "listdir") {
     const p = pickStr(args, ["path", "dir", "directory"]);
     return { verb: "查看目录", target: p ? basenameOf(p) : ".", fullTarget: p || undefined, category: "read" };
@@ -128,7 +141,6 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     return { verb: "搜索", target: label, fullTarget: pat || p || undefined, category: "search" };
   }
 
-  // 网页检索
   if (lower === "websearch" || lower === "search_web") {
     const q = pickStr(args, ["query", "q"]);
     return { verb: "检索网页", target: q ? q.slice(0, 48) : "网络信息", fullTarget: q || undefined, category: "search" };
@@ -138,13 +150,15 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     return { verb: "抓取网页", target: u ? u.slice(0, 52) : "URL", fullTarget: u || undefined, category: "read" };
   }
 
-  // haoAgent Hub MCP 工具语义化
   const hubMap: Record<string, { verb: string; keys: string[]; cat: FormattedToolStep["category"] }> = {
     search_memory: { verb: "检索记忆", keys: ["query"], cat: "memory" },
     save_memory: { verb: "保存记忆", keys: ["content"], cat: "memory" },
     forget_memory: { verb: "遗忘记忆", keys: ["query", "id"], cat: "memory" },
     list_bots: { verb: "查看协作 Bot", keys: [], cat: "collab" },
     send_to_bot: { verb: "委派给", keys: ["target_bot_id", "message"], cat: "collab" },
+    dispatch_subsession: { verb: "派发分会话", keys: ["title", "runtime_type"], cat: "collab" },
+    wait_subsessions: { verb: "回收分会话结果", keys: [], cat: "collab" },
+    list_subsessions: { verb: "查看分会话列表", keys: [], cat: "read" },
     post_to_channel: { verb: "发布频道消息", keys: ["content"], cat: "collab" },
     get_channel_context: { verb: "读取频道上下文", keys: [], cat: "read" },
     list_channels: { verb: "查看活跃频道", keys: [], cat: "read" },
@@ -170,7 +184,6 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     };
   }
 
-  // 通用兜底：提取第一个有意义的字符串参数，避免超长 toolName 撑破布局
   const firstVal = Object.values(args).find((v) => typeof v === "string" && v.trim()) as string | undefined;
   if (shortName.length > 36 && /\s/.test(shortName)) {
     const compact = shortName.replace(/\s+/g, " ");
@@ -189,24 +202,9 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   };
 }
 
-function buildCompactSummary(
-  hasThought: boolean,
-  steps: Array<{ tc: ToolCallSnapshot; info: FormattedToolStep; effectiveStatus: ToolCallSnapshot["status"] }>,
-  isStreaming: boolean,
-  hasContent: boolean
-): string {
-  const activeStep = [...steps].reverse().find((s) => s.effectiveStatus === "running" || s.effectiveStatus === "pending");
-
-  if (isStreaming && !hasContent) {
-    if (activeStep) {
-      return `正在${activeStep.info.verb}${activeStep.info.target ? ` ${activeStep.info.target}` : ""}…`;
-    }
-    if (hasThought) return "正在思考…";
-    if (steps.length > 0) return `正在执行第 ${steps.length} 步操作…`;
-  }
-
+function buildCompactSummary(hasThought: boolean, steps: ResolvedToolStep[]): string {
   if (steps.length === 0) {
-    return isStreaming ? "正在思考…" : "已查看思考过程";
+    return "已查看思考过程";
   }
 
   const counts = { read: 0, write: 0, cmd: 0, search: 0, other: 0 };
@@ -230,23 +228,43 @@ function buildCompactSummary(
   return `${prefix}执行了 ${steps.length} 步操作${detail}`;
 }
 
-export function ActivityTrace(props: {
+/** Extract the final visible reply text for clipboard copy (falling back to full content). */
+export function extractFinalReplyText(message: MessageRecord): string {
+  const blocks = message.blocks;
+  if (blocks && blocks.length > 0) {
+    let lastNonTextIdx = -1;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i].type === "thought" || blocks[i].type === "tool") {
+        lastNonTextIdx = i;
+        break;
+      }
+    }
+    const trailing = blocks
+      .slice(lastNonTextIdx + 1)
+      .filter((b): b is { type: "text"; text: string } => b.type === "text" && Boolean(b.text.trim()))
+      .map((b) => b.text.trim())
+      .join("\n\n");
+    if (trailing) return trailing;
+  }
+  return message.content?.trim() || "";
+}
+
+export function MessageTimeline(props: {
   messageId: string;
   status: MessageStatus;
+  content: string;
   thought: string;
   toolCalls: ToolCallSnapshot[];
-  hasContent: boolean;
+  blocks?: MessageTimelineBlock[];
+  mentionTokens: string[];
 }) {
-  const hasThought = Boolean(props.thought && props.thought.trim());
   const isStreaming = props.status === "streaming";
-  const isLiveWorking = isStreaming && !props.hasContent;
-
   const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
+  const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
 
-  const steps = useMemo(() => {
+  const steps = useMemo<ResolvedToolStep[]>(() => {
     return props.toolCalls.map((tc) => {
-      // 如果整条消息已经结束，自动把历史遗留的 running/pending 收口展示，不再误导用户
       const effectiveStatus: ToolCallSnapshot["status"] =
         !isStreaming && (tc.status === "running" || tc.status === "pending")
           ? props.status === "error" || props.status === "cancelled"
@@ -261,160 +279,273 @@ export function ActivityTrace(props: {
     });
   }, [props.toolCalls, isStreaming, props.status]);
 
-  type TimelineEntry =
-    | { kind: "thought"; key: string; text: string; showLabel?: boolean }
-    | { kind: "tool"; key: string; step: (typeof steps)[number] };
+  const items = useMemo<TimelineItem[]>(() => {
+    const result: TimelineItem[] = [];
+    const stepById = new Map(steps.map((s) => [s.tc.callId, s]));
 
-  const timeline = useMemo<TimelineEntry[]>(() => {
+    if (props.blocks && props.blocks.length > 0) {
+      const emittedCalls = new Set<string>();
+      props.blocks.forEach((block, idx) => {
+        if (block.type === "thought") {
+          const text = block.text.trim();
+          if (text) result.push({ kind: "thought", key: `b-th-${idx}`, text });
+        } else if (block.type === "text") {
+          if (block.text.trim()) {
+            result.push({ kind: "text", key: `b-tx-${idx}`, text: block.text });
+          }
+        } else if (block.type === "tool") {
+          const step = stepById.get(block.callId);
+          if (step && !emittedCalls.has(block.callId)) {
+            emittedCalls.add(block.callId);
+            result.push({ kind: "tool", key: `b-tc-${block.callId}`, step });
+          }
+        }
+      });
+      for (const step of steps) {
+        if (!emittedCalls.has(step.tc.callId)) {
+          result.push({ kind: "tool", key: `b-tc-extra-${step.tc.callId}`, step });
+        }
+      }
+      return result;
+    }
+
+    // Legacy fallback: reconstruct timeline from thought + thoughtOffset + toolCalls + content
     const rawThought = props.thought || "";
-    const entries: TimelineEntry[] = [];
-
     if (steps.length === 0) {
       if (rawThought.trim()) {
-        entries.push({ kind: "thought", key: "th-only", text: rawThought.trim(), showLabel: true });
+        result.push({ kind: "thought", key: "th-only", text: rawThought.trim() });
       }
-      return entries;
+    } else {
+      const hasOffsets = steps.some((s) => typeof s.tc.thoughtOffset === "number");
+      if (!hasOffsets) {
+        if (rawThought.trim()) {
+          result.push({ kind: "thought", key: "th-legacy", text: rawThought.trim() });
+        }
+        for (const step of steps) {
+          result.push({ kind: "tool", key: step.tc.callId, step });
+        }
+      } else {
+        let cursor = 0;
+        steps.forEach((step, idx) => {
+          const rawOffset = step.tc.thoughtOffset;
+          const offset =
+            typeof rawOffset === "number"
+              ? Math.max(cursor, Math.min(rawOffset, rawThought.length))
+              : cursor;
+          const seg = rawThought.slice(cursor, offset).trim();
+          if (seg) {
+            result.push({ kind: "thought", key: `th-${idx}`, text: seg });
+          }
+          result.push({ kind: "tool", key: step.tc.callId, step });
+          cursor = offset;
+        });
+        const tail = rawThought.slice(cursor).trim();
+        if (tail) {
+          result.push({ kind: "thought", key: "th-tail", text: tail });
+        }
+      }
     }
 
-    const hasOffsets = steps.some((s) => typeof s.tc.thoughtOffset === "number");
-    if (!hasOffsets) {
-      if (rawThought.trim()) {
-        entries.push({ kind: "thought", key: "th-legacy", text: rawThought.trim(), showLabel: true });
-      }
-      for (const step of steps) {
-        entries.push({ kind: "tool", key: step.tc.callId, step });
-      }
-      return entries;
+    if (props.content && props.content.trim()) {
+      result.push({ kind: "text", key: "legacy-content", text: props.content });
     }
-
-    let cursor = 0;
-    steps.forEach((step, idx) => {
-      const rawOffset = step.tc.thoughtOffset;
-      const offset =
-        typeof rawOffset === "number"
-          ? Math.max(cursor, Math.min(rawOffset, rawThought.length))
-          : cursor;
-      const seg = rawThought.slice(cursor, offset).trim();
-      if (seg) {
-        entries.push({ kind: "thought", key: `th-${idx}`, text: seg });
-      }
-      entries.push({ kind: "tool", key: step.tc.callId, step });
-      cursor = offset;
-    });
-
-    const tail = rawThought.slice(cursor).trim();
-    if (tail) {
-      entries.push({ kind: "thought", key: "th-tail", text: tail });
-    }
-
-    return entries;
-  }, [props.thought, steps]);
-
-  if (!hasThought && steps.length === 0) return null;
-
-  const open = manualOpen !== undefined ? manualOpen : isLiveWorking;
-  const summaryText = buildCompactSummary(hasThought, steps, isStreaming, props.hasContent);
-  const hasAnyError = steps.some((s) => s.effectiveStatus === "error");
+    return result;
+  }, [props.blocks, props.thought, props.content, steps]);
 
   const toggleCallDetail = (callId: string) => {
     setExpandedCallIds((prev) => ({ ...prev, [callId]: !prev[callId] }));
   };
 
-  return (
-    <div className={`activity-trace ${open ? "open" : ""}`}>
-      <button
-        type="button"
-        className="activity-summary-btn"
-        onClick={() => setManualOpen(!open)}
-      >
-        <span className="activity-chevron">
-          {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-        </span>
-        {isLiveWorking ? (
-          <span className="activity-live-dot" />
-        ) : hasAnyError ? (
-          <span className="activity-status-dot err" />
-        ) : (
-          <span className="activity-status-dot ok" />
-        )}
-        <span className="activity-summary-text">{summaryText}</span>
-      </button>
+  const toggleThoughtItem = (key: string, currentOpen: boolean) => {
+    setThoughtOpenOverrides((prev) => ({ ...prev, [key]: !currentOpen }));
+  };
 
-      {open && (
-        <div className="activity-body">
-          <div className="activity-timeline">
-            {timeline.map((entry) => {
-              if (entry.kind === "thought") {
-                return (
-                  <div key={entry.key} className="activity-thought">
-                    {entry.showLabel && <div className="activity-section-label">思考过程</div>}
-                    <div className="activity-thought-text">{entry.text}</div>
-                  </div>
-                );
-              }
-              const { tc, info, effectiveStatus } = entry.step;
-              const isStepOpen = Boolean(expandedCallIds[tc.callId]);
-              const hasArgs = tc.args && Object.keys(tc.args).length > 0;
-              const hasFullCommand = info.category === "cmd" && Boolean(info.fullTarget);
-              const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasFullCommand;
-              return (
-                <div key={entry.key} className={`activity-step ${effectiveStatus}`}>
-                  <button
-                    type="button"
-                    className={`activity-step-row ${hasDetails ? "clickable" : ""}`}
-                    onClick={() => hasDetails && toggleCallDetail(tc.callId)}
-                    title={info.fullTarget || tc.toolName}
-                  >
-                    <span className={`activity-step-icon ${effectiveStatus}`}>
-                      {effectiveStatus === "completed" ? (
-                        <IconCheck size={11} />
-                      ) : effectiveStatus === "error" ? (
-                        <IconClose size={10} />
-                      ) : (
-                        <span className="activity-spinner" />
-                      )}
-                    </span>
-                    <span className="activity-step-verb">{info.verb}</span>
-                    {info.target && <code className="activity-step-target">{info.target}</code>}
-                    {hasDetails && (
-                      <span className="activity-step-expand">
-                        {isStepOpen ? "收起" : "详情"}
-                      </span>
-                    )}
-                  </button>
+  const renderToolItem = (step: ResolvedToolStep, key: string) => {
+    const { tc, info, effectiveStatus } = step;
+    const isStepOpen = Boolean(expandedCallIds[tc.callId]);
+    const hasArgs = tc.args && Object.keys(tc.args).length > 0;
+    const hasFullCommand = info.category === "cmd" && Boolean(info.fullTarget);
+    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasFullCommand;
+    return (
+      <div key={key} className={`activity-step ${effectiveStatus}`}>
+        <button
+          type="button"
+          className={`activity-step-row ${hasDetails ? "clickable" : ""}`}
+          onClick={() => hasDetails && toggleCallDetail(tc.callId)}
+          title={info.fullTarget || tc.toolName}
+        >
+          <span className={`activity-step-icon ${effectiveStatus}`}>
+            {effectiveStatus === "completed" ? (
+              <IconCheck size={11} />
+            ) : effectiveStatus === "error" ? (
+              <IconClose size={10} />
+            ) : (
+              <span className="activity-spinner" />
+            )}
+          </span>
+          <span className="activity-step-verb">{info.verb}</span>
+          {info.target && <code className="activity-step-target">{info.target}</code>}
+          {hasDetails && (
+            <span className="activity-step-expand">{isStepOpen ? "收起" : "详情"}</span>
+          )}
+        </button>
 
-                  {isStepOpen && hasDetails && (
-                    <div className="activity-step-detail">
-                      {hasFullCommand && (
-                        <div className="activity-detail-block">
-                          <div className="activity-detail-label">完整命令</div>
-                          <pre className="activity-detail-pre">{info.fullTarget}</pre>
-                        </div>
-                      )}
-                      {hasArgs && (
-                        <div className="activity-detail-block">
-                          <div className="activity-detail-label">
-                            参数 ({info.category === "cmd" ? "commandExecution" : tc.toolName})
-                          </div>
-                          <pre className="activity-detail-pre">
-                            {JSON.stringify(tc.args, null, 2)}
-                          </pre>
-                        </div>
-                      )}
-                      {tc.resultPreview && (
-                        <div className="activity-detail-block">
-                          <div className="activity-detail-label">返回预览</div>
-                          <pre className="activity-detail-pre">{tc.resultPreview}</pre>
-                        </div>
-                      )}
-                    </div>
-                  )}
+        {isStepOpen && hasDetails && (
+          <div className="activity-step-detail">
+            {hasFullCommand && (
+              <div className="activity-detail-block">
+                <div className="activity-detail-label">完整命令</div>
+                <pre className="activity-detail-pre">{info.fullTarget}</pre>
+              </div>
+            )}
+            {hasArgs && (
+              <div className="activity-detail-block">
+                <div className="activity-detail-label">
+                  参数 ({info.category === "cmd" ? "commandExecution" : tc.toolName})
                 </div>
-              );
-            })}
+                <pre className="activity-detail-pre">{JSON.stringify(tc.args, null, 2)}</pre>
+              </div>
+            )}
+            {tc.resultPreview && (
+              <div className="activity-detail-block">
+                <div className="activity-detail-label">返回预览</div>
+                <pre className="activity-detail-pre">{tc.resultPreview}</pre>
+              </div>
+            )}
           </div>
+        )}
+      </div>
+    );
+  };
+
+  // While streaming: render each thought, tool call, and intermediate LLM text step-by-step in exact order
+  if (isStreaming) {
+    if (items.length === 0) {
+      return (
+        <div className="msg-bot-text">
+          <span className="streaming-dots">思考中...</span>
+        </div>
+      );
+    }
+    return (
+      <div className="msg-timeline-live">
+        {items.map((item, idx) => {
+          const isLast = idx === items.length - 1;
+          if (item.kind === "thought") {
+            const isOpen = thoughtOpenOverrides[item.key] ?? isLast;
+            return (
+              <div
+                key={item.key}
+                className={`timeline-thought-step ${isLast ? "live" : ""} ${isOpen ? "open" : "collapsed"}`}
+              >
+                <button
+                  type="button"
+                  className="timeline-thought-toggle"
+                  onClick={() => toggleThoughtItem(item.key, isOpen)}
+                >
+                  <span className="activity-chevron">
+                    {isOpen ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+                  </span>
+                  {isLast && <span className="activity-live-dot" />}
+                  <span>{isLast ? "正在思考" : "已思考"}</span>
+                </button>
+                {isOpen && <div className="activity-thought-text">{item.text}</div>}
+              </div>
+            );
+          }
+          if (item.kind === "tool") {
+            return renderToolItem(item.step, item.key);
+          }
+          return (
+            <div key={item.key} className="msg-bot-text timeline-text-step">
+              <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} />
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  // After turn completes: split into collapsible process steps + always-visible final reply
+  let lastNonTextIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === "thought" || items[i].kind === "tool") {
+      lastNonTextIdx = i;
+      break;
+    }
+  }
+  const processItems = lastNonTextIdx >= 0 ? items.slice(0, lastNonTextIdx + 1) : [];
+  const finalItems = lastNonTextIdx >= 0 ? items.slice(lastNonTextIdx + 1) : items;
+
+  const hasProcessThought = processItems.some((i) => i.kind === "thought");
+  const processSteps = processItems
+    .filter((i): i is { kind: "tool"; key: string; step: ResolvedToolStep } => i.kind === "tool")
+    .map((i) => i.step);
+  const hasAnyError = processSteps.some((s) => s.effectiveStatus === "error");
+  const hasIntermediateText = processItems.some((i) => i.kind === "text");
+  const defaultOpen = finalItems.length === 0 && hasIntermediateText;
+  const open = manualOpen !== undefined ? manualOpen : defaultOpen;
+  const summaryText = buildCompactSummary(hasProcessThought, processSteps);
+
+  return (
+    <>
+      {processItems.length > 0 && (
+        <div className={`activity-trace ${open ? "open" : ""}`}>
+          <button
+            type="button"
+            className="activity-summary-btn"
+            onClick={() => setManualOpen(!open)}
+          >
+            <span className="activity-chevron">
+              {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+            </span>
+            {hasAnyError ? (
+              <span className="activity-status-dot err" />
+            ) : (
+              <span className="activity-status-dot ok" />
+            )}
+            <span className="activity-summary-text">{summaryText}</span>
+          </button>
+
+          {open && (
+            <div className="activity-body">
+              <div className="activity-timeline">
+                {processItems.map((item) => {
+                  if (item.kind === "thought") {
+                    return (
+                      <div key={item.key} className="activity-thought">
+                        <div className="activity-thought-text">{item.text}</div>
+                      </div>
+                    );
+                  }
+                  if (item.kind === "tool") {
+                    return renderToolItem(item.step, item.key);
+                  }
+                  return (
+                    <div key={item.key} className="activity-intermediate-text msg-bot-text">
+                      <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
-    </div>
+
+      {finalItems.length > 0 && (
+        <div className="msg-bot-text">
+          {finalItems.map((item) =>
+            item.kind === "text" ? (
+              <MarkdownContent
+                key={item.key}
+                content={item.text}
+                mentionTokens={props.mentionTokens}
+              />
+            ) : null
+          )}
+        </div>
+      )}
+    </>
   );
 }

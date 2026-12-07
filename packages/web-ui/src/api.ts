@@ -21,6 +21,7 @@ import type {
   MemoryItem,
   MessageRecord,
   OfferRecord,
+  QueuedMessageRecord,
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
@@ -29,6 +30,7 @@ import type {
   UpdateBotInput,
   UpdateChannelInput,
   UpdateGlobalMcpInput,
+  UpdateSessionConfigInput,
   UpdateWorkItemInput,
   WorkItemComment,
   WorkItemRecord,
@@ -190,6 +192,11 @@ export const api = {
     request<{ channel: ChannelRecord }>(`/api/v1/channels/${encodeURIComponent(id)}/permissions`, {
       method: "PATCH", body: JSON.stringify({ approvalPolicy }),
     }),
+  updateSessionConfig: (id: string, patch: UpdateSessionConfigInput) =>
+    request<{ channel: ChannelRecord }>(`/api/v1/channels/${encodeURIComponent(id)}/session`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
   listChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels"),
   createChannel: (input: CreateChannelInput) =>
     request<{ channel: ChannelRecord }>("/api/v1/channels", {
@@ -243,14 +250,39 @@ export const api = {
     channelId: string,
     content: string,
     mentions?: string[],
-    attachments?: AttachmentRecord[]
+    attachments?: AttachmentRecord[],
+    mode: "normal" | "queue" | "steer" = "normal"
   ) =>
-    request<{ userMessage: MessageRecord; triggeredBotIds: string[]; traceId: string }>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/messages`,
-      {
-        method: "POST",
-        body: JSON.stringify({ content, mentions, attachments: attachments ?? [], sourceGateway: "desktop" }),
-      }
+    request<{
+      userMessage?: MessageRecord;
+      triggeredBotIds: string[];
+      traceId: string;
+      queued?: boolean;
+      queueItem?: QueuedMessageRecord;
+      queueLength?: number;
+    }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({
+        content,
+        mentions,
+        attachments: attachments ?? [],
+        sourceGateway: "desktop",
+        mode,
+      }),
+    }),
+  listChannelQueue: (channelId: string) =>
+    request<{ queue: QueuedMessageRecord[] }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/queue`
+    ),
+  removeQueuedMessage: (channelId: string, queueId: string) =>
+    request<{ removed: boolean; queue: QueuedMessageRecord[] }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/queue/${encodeURIComponent(queueId)}`,
+      { method: "DELETE" }
+    ),
+  steerQueuedMessage: (channelId: string, queueId: string) =>
+    request<{ userMessage?: MessageRecord; triggeredBotIds: string[]; traceId: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/queue/${encodeURIComponent(queueId)}/steer`,
+      { method: "POST" }
     ),
   cancelChannel: (channelId: string) =>
     request<{ cancelled: number }>(`/api/v1/channels/${encodeURIComponent(channelId)}/cancel`, {

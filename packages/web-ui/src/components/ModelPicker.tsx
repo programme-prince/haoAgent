@@ -4,6 +4,7 @@ import type {
   ReasoningEffort,
   RuntimeHealthInfo,
   RuntimeModelOption,
+  RuntimeType,
 } from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconChevronRight, IconSearch } from "../icons.js";
 
@@ -144,6 +145,9 @@ function getEffortsForModel(model: RuntimeModelOption | undefined, runtimeType: 
 
 export function ModelPicker(props: {
   bot: BotConfig;
+  runtimeType?: RuntimeType;
+  selectedModel?: string;
+  selectedEffort?: ReasoningEffort;
   runtime?: RuntimeHealthInfo;
   align?: "left" | "right";
   onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort }) => Promise<void>;
@@ -155,20 +159,24 @@ export function ModelPicker(props: {
   const [customInput, setCustomInput] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
 
+  const effectiveRuntimeType = props.runtimeType ?? props.bot.runtimeType;
+  const configuredModel = props.runtimeType ? props.selectedModel : props.bot.runtimeConfig.model;
+  const configuredEffort = props.runtimeType ? props.selectedEffort : props.bot.runtimeConfig.reasoningEffort;
+
   const allModels = props.runtime?.models ?? [];
   const defaultModel = useMemo(
     () => allModels.find((m) => m.isDefault) ?? allModels[0],
     [allModels]
   );
 
-  const activeModelId = props.bot.runtimeConfig.model || defaultModel?.id || "";
+  const activeModelId = configuredModel || defaultModel?.id || "";
   const activeModelObj = useMemo(
     () => allModels.find((m) => m.id === activeModelId) ?? defaultModel,
     [allModels, activeModelId, defaultModel]
   );
 
   const activeEffort: ReasoningEffort =
-    props.bot.runtimeConfig.reasoningEffort ||
+    configuredEffort ||
     activeModelObj?.defaultReasoningEffort ||
     "medium";
 
@@ -222,7 +230,7 @@ export function ModelPicker(props: {
     setCustomInput("");
     setShowCustom(false);
     setOpen(false);
-    await props.onSelect({ model: val, reasoningEffort: props.bot.runtimeConfig.reasoningEffort });
+    await props.onSelect({ model: val, reasoningEffort: configuredEffort });
   };
 
   const displayLabel = activeModelObj?.label || activeModelId || "CLI 默认模型";
@@ -240,7 +248,7 @@ export function ModelPicker(props: {
           <div className="ag-model-head">
             <span>模型</span>
             <span className="ag-model-rt-tag">
-              {RUNTIME_LABELS[props.bot.runtimeType] || props.bot.runtimeType}
+              {RUNTIME_LABELS[effectiveRuntimeType] || effectiveRuntimeType}
             </span>
           </div>
 
@@ -292,7 +300,7 @@ export function ModelPicker(props: {
                         }
                       }}
                     >
-                      <ModelBrandIcon modelId={m.id} modelLabel={m.label} runtimeType={props.bot.runtimeType} size={16} />
+                      <ModelBrandIcon modelId={m.id} modelLabel={m.label} runtimeType={effectiveRuntimeType} size={16} />
                       <span className="ag-model-row-name">{m.label}</span>
                       <span className="ag-model-row-effort">{rowEffortLabel}</span>
                       {(m.isDefault || cleanDesc) && (
@@ -326,7 +334,7 @@ export function ModelPicker(props: {
                 <span className="ag-effort-model">{hoveredModelObj.label}</span>
               </div>
               <div className="ag-effort-list">
-                {getEffortsForModel(hoveredModelObj, props.bot.runtimeType).map((level) => {
+                {getEffortsForModel(hoveredModelObj, effectiveRuntimeType).map((level) => {
                   const meta = EFFORT_META[level];
                   const isCurrentPair = activeModelId === hoveredModelObj.id && activeEffort === level;
                   return (
@@ -350,7 +358,7 @@ export function ModelPicker(props: {
 
           {/* 底部极简分割动作区（仿 Antigravity 底部） */}
           <div className="ag-model-footer">
-            {props.bot.runtimeConfig.model && (
+            {configuredModel && (
               <button
                 type="button"
                 className="ag-model-foot-row"
@@ -405,7 +413,7 @@ export function ModelPicker(props: {
         title="点击切换模型与思考强度"
         onClick={() => setOpen((v) => !v)}
       >
-        <ModelBrandIcon modelId={activeModelId} modelLabel={activeModelObj?.label} runtimeType={props.bot.runtimeType} size={15} />
+        <ModelBrandIcon modelId={activeModelId} modelLabel={activeModelObj?.label} runtimeType={effectiveRuntimeType} size={15} />
         <span className="ag-trigger-name">{displayLabel}</span>
         <span className="ag-trigger-effort">{displayEffortLabel}</span>
         <IconChevronDown size={12} className={`ag-trigger-chevron ${open ? "open" : ""}`} />

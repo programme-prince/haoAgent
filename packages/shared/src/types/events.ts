@@ -1,4 +1,4 @@
-import type { MessageRecord, ToolCallSnapshot } from "./channel.js";
+import type { ChannelRecord, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, ToolCallSnapshot } from "./channel.js";
 import type { ReasoningEffort, RuntimeType } from "./bot.js";
 import type { WorkItemComment, WorkItemRecord } from "./item.js";
 import type { OfferRecord } from "./offer.js";
@@ -79,10 +79,13 @@ export type WsServerEvent =
   | { type: "message.delta"; messageId: string; botId: string; delta: string }
   | { type: "message.thought"; messageId: string; botId: string; delta: string }
   | { type: "message.tool"; messageId: string; botId: string; toolCall: ToolCallSnapshot }
-  | { type: "message.done"; messageId: string; status: MessageRecord["status"]; finalContent?: string }
+  | { type: "message.done"; messageId: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[] }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
   | { type: "session.busy"; busy: boolean }
+  | { type: "channel.created"; channel: ChannelRecord }
+  | { type: "channel.updated"; channel: ChannelRecord }
+  | { type: "queue.updated"; queue: QueuedMessageRecord[] }
   | { type: "approval.requested"; approval: ApprovalRecord }
   | { type: "approval.resolved"; approvalId: string; status: ApprovalStatus; decidedBy: string; decisionNote?: string }
   | { type: "item.created"; item: WorkItemRecord }
