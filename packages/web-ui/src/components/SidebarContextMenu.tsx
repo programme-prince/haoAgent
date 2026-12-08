@@ -146,7 +146,7 @@ export function SidebarContextMenu(props: {
     if (sessionsCount > 0) {
       rows.push({
         key: "toggle-sessions",
-        label: collapsed ? `展开其他会话 (${sessionsCount})` : "收起其他会话",
+        label: collapsed ? `展开会话 (${sessionsCount})` : "收起会话",
         icon: collapsed ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />,
         onClick: () => props.onToggleBotCollapsed(bot),
       });
@@ -176,29 +176,40 @@ export function SidebarContextMenu(props: {
     );
   } else if (target.kind === "session") {
     const { channel } = target;
-    if (channel.session?.primary) addChildActions(channel.memberBotIds[0], channel.id);
-    rows.push(
-      {
+    const isHomeSession = channel.id === `ch_dm_${channel.memberBotIds[0]}`;
+    if (channel.session?.primary || isHomeSession) {
+      addChildActions(channel.memberBotIds[0], channel.id);
+    }
+    if (!isHomeSession) {
+      rows.push({
         key: "rename-session",
         label: "重命名会话",
         icon: <IconEdit size={14} />,
         onClick: () => props.onRenameChannel(channel),
-      },
-      {
-        key: "reset-session",
-        label: "重置会话上下文",
-        icon: <IconRefresh size={14} />,
-        onClick: () => props.onResetChannel(channel.id, channel.name),
-      },
-      { type: "divider", key: "div-1" },
-      {
-        key: "delete-session",
-        label: "删除会话",
-        icon: <IconTrash size={14} />,
-        danger: true,
-        onClick: () => props.onDeleteChannel(channel),
-      }
-    );
+      });
+    }
+    rows.push({
+      key: "reset-session",
+      label: isHomeSession ? "重置默认主会话上下文" : "重置会话上下文",
+      icon: <IconRefresh size={14} />,
+      onClick: () =>
+        props.onResetChannel(
+          channel.id,
+          isHomeSession ? target.bot?.name || channel.name : channel.name
+        ),
+    });
+    if (!isHomeSession) {
+      rows.push(
+        { type: "divider", key: "div-1" },
+        {
+          key: "delete-session",
+          label: "删除会话",
+          icon: <IconTrash size={14} />,
+          danger: true,
+          onClick: () => props.onDeleteChannel(channel),
+        }
+      );
+    }
   } else {
     const { channel } = target;
     rows.push(
