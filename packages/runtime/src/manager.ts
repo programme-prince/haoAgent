@@ -3,9 +3,12 @@ import crypto from "node:crypto";
 import { promisify } from "node:util";
 import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
+import { AntigravityAdapter } from "./adapters/antigravity.js";
 import { ClaudeSdkAdapter } from "./adapters/claude-sdk.js";
 import { CodexAppServerAdapter } from "./adapters/codex-app.js";
 import { MockRuntimeAdapter } from "./adapters/mock.js";
+import { OpenCodeAdapter } from "./adapters/opencode.js";
+import { PiAdapter } from "./adapters/pi.js";
 import type { AgentRuntimeAdapter, RuntimeSession, StartSessionOptions } from "./interface.js";
 
 const execFileAsync = promisify(execFile);
@@ -13,12 +16,29 @@ const execFileAsync = promisify(execFile);
 const NPM_PACKAGES: Partial<Record<RuntimeType, string>> = {
   "claude-sdk": "@anthropic-ai/claude-code",
   "codex-app": "@openai/codex",
+  opencode: "@opencode/cli",
+  pi: "@earendil-works/pi-coding-agent",
   acp: "@agentclientprotocol/claude-agent-acp",
 };
 
-const LOGIN_SPECS: Partial<Record<RuntimeType, { defaultBin: string; args: string[]; title: string }>> = {
+const SCRIPT_INSTALLERS: Partial<
+  Record<RuntimeType, { win32: string; unix: string; packageLabel: string }>
+> = {
+  antigravity: {
+    win32: "irm https://antigravity.google/cli/install.ps1 | iex",
+    unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    packageLabel: "antigravity-cli",
+  },
+};
+
+const LOGIN_SPECS: Partial<
+  Record<RuntimeType, { defaultBin: string; args: string[]; title: string; preferTerminal?: boolean }>
+> = {
   "claude-sdk": { defaultBin: "claude", args: ["auth", "login"], title: "Claude Code 登录" },
   "codex-app": { defaultBin: "codex", args: ["login"], title: "OpenAI Codex 登录" },
+  antigravity: { defaultBin: "agy", args: ["login"], title: "Antigravity CLI 登录" },
+  opencode: { defaultBin: "opencode", args: ["auth", "login"], title: "OpenCode CLI 登录" },
+  pi: { defaultBin: "pi", args: [], title: "Pi CLI 登录", preferTerminal: true },
 };
 
 const LATEST_VERSION_TTL_MS = 5 * 60 * 1000;
@@ -171,6 +191,9 @@ export class RuntimeManager {
   constructor() {
     this.register(new ClaudeSdkAdapter());
     this.register(new CodexAppServerAdapter());
+    this.register(new AntigravityAdapter());
+    this.register(new OpenCodeAdapter());
+    this.register(new PiAdapter());
     this.register(new AcpAdapter());
     this.register(new MockRuntimeAdapter());
   }
@@ -231,8 +254,9 @@ export class RuntimeManager {
     const checks = Array.from(this.adapters.values()).map(async (a) => {
       const info = await a.checkHealth(binaryOverrides?.[a.type]);
       const pkgName = NPM_PACKAGES[a.type];
-      const canInstall = Boolean(pkgName);
-      const canUpdate = Boolean(pkgName);
+      const scriptSpec = SCRIPT_INSTALLERS[a.type];
+      const canInstall = Boolean(pkgName || scriptSpec);
+      const canUpdate = Boolean(pkgName || scriptSpec);
       const canLogin = Boolean(LOGIN_SPECS[a.type]);
 
       let latestVersion: string | undefined;
@@ -263,6 +287,46 @@ export class RuntimeManager {
     type: RuntimeType,
     binaryOverride?: string
   ): Promise<RuntimeInstallResult> {
+    const scriptSpec = SCRIPT_INSTALLERS[type];
+    if (scriptSpec) {
+      const isWin = process.platform === "win32";
+      const command = isWin
+        ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "${scriptSpec.win32}"`
+        : scriptSpec.unix;
+      let output = "";
+      let ok = true;
+      try {
+        const res = isWin
+          ? await execFileAsync(
+              "powershell.exe",
+              ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", scriptSpec.win32],
+              { timeout: 180_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }
+            )
+          : await execFileAsync("bash", ["-c", scriptSpec.unix], {
+              timeout: 180_000,
+              maxBuffer: 4 * 1024 * 1024,
+            });
+        output = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
+      } catch (err) {
+        ok = false;
+        const e = err as { stdout?: string; stderr?: string; message?: string };
+        output = [e.stdout, e.stderr, e.message].filter(Boolean).join("\n").trim();
+      }
+      const refreshed = await this.checkAllHealth(
+        binaryOverride ? { [type]: binaryOverride } : undefined,
+        { forceRefresh: true }
+      );
+      const runtime =
+        refreshed.find((r) => r.type === type) ?? (await this.getAdapter(type).checkHealth(binaryOverride));
+      return {
+        ok: ok && runtime.available,
+        packageName: scriptSpec.packageLabel,
+        command,
+        output,
+        runtime,
+      };
+    }
+
     const pkgName = NPM_PACKAGES[type];
     if (!pkgName) {
       throw new Error(`该智能体类型 (${type}) 不支持自动安装/更新`);
@@ -388,7 +452,8 @@ export class RuntimeManager {
     if (!spec) {
       throw new Error(`该智能体类型 (${type}) 不需要单独执行 CLI 登录`);
     }
-    const mode: RuntimeLoginMode = options?.mode ?? "link";
+    const mode: RuntimeLoginMode =
+      options?.mode ?? (spec.preferTerminal ? "terminal" : "link");
     const resolvedBin =
       binaryOverride?.trim() ||
       this.lastHealthCache.get(type)?.binaryPath?.trim() ||

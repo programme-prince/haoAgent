@@ -8,9 +8,8 @@ import type {
 import {
   IconChevronDown,
   IconChevronRight,
-  IconClaude,
-  IconCodex,
   IconSubSession,
+  RuntimeBrandIcon,
 } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
@@ -130,17 +129,22 @@ export function parseSystemSubsessionNotice(
 }
 
 function renderRuntimeIcon(runtimeType?: RuntimeType) {
-  if (runtimeType === "claude-sdk") {
+  if (
+    runtimeType === "claude-sdk" ||
+    runtimeType === "codex-app" ||
+    runtimeType === "antigravity" ||
+    runtimeType === "opencode" ||
+    runtimeType === "pi"
+  ) {
+    const cls =
+      runtimeType === "claude-sdk"
+        ? "claude"
+        : runtimeType === "codex-app"
+          ? "codex"
+          : "generic";
     return (
-      <span className="subsession-card-icon claude" aria-hidden="true">
-        <IconClaude size={15} />
-      </span>
-    );
-  }
-  if (runtimeType === "codex-app") {
-    return (
-      <span className="subsession-card-icon codex" aria-hidden="true">
-        <IconCodex size={15} />
+      <span className={`subsession-card-icon ${cls}`} aria-hidden="true">
+        <RuntimeBrandIcon type={runtimeType} size={15} />
       </span>
     );
   }

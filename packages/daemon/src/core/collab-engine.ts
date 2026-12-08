@@ -30,6 +30,7 @@ import {
   type DecideOfferInput,
   type ForgetMemoryInput,
   type GatewaySource,
+  type InteractiveRuntimeType,
   type McpServerConfig,
   type MessageRecord,
   type MessageTimelineBlock,
@@ -152,10 +153,32 @@ interface BotTurnParams {
 
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean };
 
+const INTERACTIVE_RUNTIME_SET = new Set<InteractiveRuntimeType>([
+  "codex-app",
+  "claude-sdk",
+  "antigravity",
+  "opencode",
+  "pi",
+]);
+
+const RUNTIME_DISPLAY_LABELS: Record<string, string> = {
+  "claude-sdk": "Claude Code",
+  "codex-app": "Codex",
+  antigravity: "Antigravity CLI",
+  opencode: "OpenCode CLI",
+  pi: "Pi",
+  acp: "ACP",
+  mock: "Mock",
+};
+
+function isInteractiveRuntime(rt: string | undefined): rt is InteractiveRuntimeType {
+  return Boolean(rt && INTERACTIVE_RUNTIME_SET.has(rt as InteractiveRuntimeType));
+}
+
 interface SubsessionRunRecord {
   sessionId: string;
   title: string;
-  runtimeType: "codex-app" | "claude-sdk";
+  runtimeType: InteractiveRuntimeType;
   botId: string;
   primaryChannelId: string;
   startedAt: number;
@@ -276,7 +299,7 @@ export class CollabEngine implements HubBackendBridge {
 
   findReusableEmptyBotSession(
     botId: string,
-    runtimeType: "codex-app" | "claude-sdk",
+    runtimeType: InteractiveRuntimeType,
     parentSessionId?: string
   ): ChannelRecord | null {
     const candidates = this.listChannels().filter(
@@ -315,7 +338,7 @@ export class CollabEngine implements HubBackendBridge {
     }
     this.db.exec("BEGIN");
     try {
-      const label = input.runtimeType === "codex-app" ? "Codex" : "Claude Code";
+      const label = RUNTIME_DISPLAY_LABELS[input.runtimeType] ?? input.runtimeType;
       const count = this.listChannels().filter((channel) => channel.type === "dm" &&
         channel.memberBotIds[0] === botId && channel.session?.runtimeType === input.runtimeType).length;
       const channel = this.createChannel({
@@ -381,12 +404,7 @@ export class CollabEngine implements HubBackendBridge {
         const bot = botId ? this.botRegistry.getBot(botId) : null;
         if (!bot?.enabled) throw new Error("Bot 不可用");
         const runtimeType = source.session?.runtimeType ?? bot.runtimeType;
-        const label =
-          runtimeType === "codex-app"
-            ? "Codex"
-            : runtimeType === "claude-sdk"
-              ? "Claude Code"
-              : bot.name;
+        const label = RUNTIME_DISPLAY_LABELS[runtimeType] ?? bot.name;
         const existingCount = this.listChannels().filter(
           (ch) =>
             ch.type === "dm" &&
@@ -477,7 +495,7 @@ export class CollabEngine implements HubBackendBridge {
         throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
       }
     }
-    if (policy === "full-auto" && !["codex-app", "claude-sdk"].includes(channel.session.runtimeType)) {
+    if (policy === "full-auto" && !["codex-app", "claude-sdk", "antigravity", "opencode", "pi"].includes(channel.session.runtimeType)) {
       throw new Error("此代理不支持完全权限");
     }
     this.db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, ?)
@@ -516,7 +534,7 @@ export class CollabEngine implements HubBackendBridge {
           throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
         }
       }
-      if (nextPolicy === "full-auto" && !["codex-app", "claude-sdk"].includes(nextRuntime)) {
+      if (nextPolicy === "full-auto" && !["codex-app", "claude-sdk", "antigravity", "opencode", "pi"].includes(nextRuntime)) {
         throw new Error("此代理不支持完全权限");
       }
     }
@@ -2142,7 +2160,7 @@ export class CollabEngine implements HubBackendBridge {
     params: {
       title: string;
       task: string;
-      runtimeType?: "codex-app" | "claude-sdk";
+      runtimeType?: InteractiveRuntimeType;
       model?: string;
       reasoningEffort?: ReasoningEffort;
       approvalPolicy?: ApprovalPolicy;
@@ -2165,10 +2183,11 @@ export class CollabEngine implements HubBackendBridge {
       throw new Error(`Bot 不可用: ${ctx.botId}`);
     }
 
-    const fallbackRuntime: "codex-app" | "claude-sdk" =
-      callerChannel.session.runtimeType === "claude-sdk" ? "claude-sdk" : "codex-app";
+    const fallbackRuntime: InteractiveRuntimeType = isInteractiveRuntime(callerChannel.session.runtimeType)
+      ? callerChannel.session.runtimeType
+      : "codex-app";
     let targetChannel: ChannelRecord;
-    let effectiveRuntime: "codex-app" | "claude-sdk";
+    let effectiveRuntime: InteractiveRuntimeType;
     const requestedPolicy = clampApprovalPolicy(
       params.approvalPolicy,
       callerChannel.session.approvalPolicy
@@ -2209,8 +2228,9 @@ export class CollabEngine implements HubBackendBridge {
       } else {
         targetChannel = existing;
       }
-      effectiveRuntime =
-        targetChannel.session?.runtimeType === "claude-sdk" ? "claude-sdk" : "codex-app";
+      effectiveRuntime = isInteractiveRuntime(targetChannel.session?.runtimeType)
+        ? targetChannel.session!.runtimeType as InteractiveRuntimeType
+        : "codex-app";
     } else {
       effectiveRuntime = params.runtimeType ?? fallbackRuntime;
       const appSettings = this.settingsStore?.getSettings();
@@ -2466,7 +2486,7 @@ export class CollabEngine implements HubBackendBridge {
 
     const availableRuntimes = this.runtimeManager
       .getCachedHealth()
-      .filter((r) => r.available && (r.type === "codex-app" || r.type === "claude-sdk"))
+      .filter((r) => r.available && isInteractiveRuntime(r.type))
       .map((r) => ({
         runtime_type: r.type,
         models: (r.models ?? []).slice(0, 20).map((m) => ({
@@ -2967,7 +2987,7 @@ export class CollabEngine implements HubBackendBridge {
     } else if (channel.type === "dm" && channel.session?.primary) {
       const cachedRuntimes = this.runtimeManager
         .getCachedHealth()
-        .filter((r) => r.available && (r.type === "codex-app" || r.type === "claude-sdk"));
+        .filter((r) => r.available && isInteractiveRuntime(r.type));
       const modelCatalogLines = cachedRuntimes.map((r) => {
         const modelsStr = (r.models ?? [])
           .slice(0, 10)

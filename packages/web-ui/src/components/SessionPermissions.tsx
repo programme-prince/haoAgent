@@ -59,6 +59,12 @@ export function SessionPermissions({
   const [confirmFull, setConfirmFull] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
+  const supportsFullAuto =
+    session.runtimeType === "codex-app" ||
+    session.runtimeType === "claude-sdk" ||
+    session.runtimeType === "antigravity" ||
+    session.runtimeType === "opencode" ||
+    session.runtimeType === "pi";
   const native = session.runtimeType === "codex-app" || session.runtimeType === "claude-sdk";
   const autoReason = native
     ? runtime?.automaticApproval?.reason ||
@@ -138,7 +144,7 @@ export function SessionPermissions({
               const disabledReason =
                 choice.id === "auto-safe"
                   ? autoReason
-                  : choice.id === "full-auto" && !native
+                  : choice.id === "full-auto" && !supportsFullAuto
                     ? "此代理不支持完全权限"
                     : undefined;
               const isDisabled = Boolean(disabledReason) || saving;

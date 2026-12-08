@@ -2,10 +2,13 @@ import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   ApprovalPolicy,
+  AutomationRecord,
   BotConfig,
   CreateGlobalMcpInput,
   DiscoveredMcpServer,
   GlobalMcpServerRecord,
+  LocalSkillInfo,
+  MemoryItem,
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
@@ -13,43 +16,93 @@ import type {
 import { api, type RuntimeLoginMode, type RuntimeLoginResult } from "../api.js";
 import {
   IconBot,
+  IconBrain,
   IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
+  IconClock,
   IconClose,
   IconCopy,
+  IconEdit,
   IconExternalLink,
   IconFolder,
   IconLink,
   IconMoreHorizontal,
   IconPlug,
   IconPlus,
+  IconPulse,
   IconRefresh,
   IconSettings,
+  IconShieldAsk,
+  IconShieldSafe,
+  IconShieldZap,
+  IconSmile,
+  IconSparkles,
   IconTerminal,
   IconTrash,
   IconWrench,
+  IconZap,
+  RuntimeBrandIcon,
 } from "../icons.js";
+import { InspectorSelectRow, type InspectorSelectOption } from "./InspectorSelect.js";
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
 
 export type SettingsTab = "runtimes" | "mcp" | "bots" | "storage";
+
+const RUNTIME_DISPLAY_NAMES: Record<string, string> = {
+  "claude-sdk": "Claude Code",
+  "codex-app": "Codex",
+  antigravity: "Antigravity CLI",
+  opencode: "OpenCode CLI",
+  pi: "Pi",
+  acp: "ACP 智能体",
+  mock: "Mock 模拟器",
+};
+
+const APPROVAL_LABELS: Record<ApprovalPolicy, string> = {
+  "ask-all": "请求批准",
+  "auto-safe": "替我批准",
+  "full-auto": "完全权限",
+};
+
+function formatPlatformHost(platform?: string): string {
+  if (!platform) return "本地主机";
+  if (platform === "win32") return "本地 Windows";
+  if (platform === "darwin") return "本地 macOS";
+  if (platform === "linux") return "本地 Linux";
+  return `本地 ${platform}`;
+}
+
+function formatAutomationSchedule(auto: AutomationRecord): string {
+  if (auto.triggerType === "cron" && auto.cronExpr) return `Cron: ${auto.cronExpr}`;
+  if (auto.triggerType === "interval" && auto.intervalSec > 0) {
+    if (auto.intervalSec >= 3600 && auto.intervalSec % 3600 === 0) {
+      return `每 ${auto.intervalSec / 3600} 小时`;
+    }
+    if (auto.intervalSec >= 60 && auto.intervalSec % 60 === 0) {
+      return `每 ${auto.intervalSec / 60} 分钟`;
+    }
+    return `每 ${auto.intervalSec} 秒`;
+  }
+  if (auto.triggerType === "once" && auto.runAt) {
+    return `单次 · ${new Date(auto.runAt).toLocaleString()}`;
+  }
+  return auto.mode === "look_around" ? "智能巡视" : "定时任务";
+}
+
+function compactPathLabel(fullPath: string): string {
+  if (!fullPath) return "独立默认工作区";
+  const normalized = fullPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 2) return fullPath;
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+}
 
 function formatChineseList(items: string[]): string {
   if (items.length === 0) return "";
   if (items.length === 1) return items[0];
   if (items.length === 2) return `${items[0]} 和 ${items[1]}`;
   return `${items.slice(0, -1).join("、")} 和 ${items[items.length - 1]}`;
-}
-
-function getRuntimeAccent(type: RuntimeType): { label: string; bg: string; fg: string } {
-  switch (type) {
-    case "claude-sdk":
-      return { label: "C", bg: "#fff1eb", fg: "#d95f2b" };
-    case "codex-app":
-      return { label: "O", bg: "#f3f4f6", fg: "#111827" };
-    case "acp":
-      return { label: "A", bg: "#f0fdfa", fg: "#0f766e" };
-    default:
-      return { label: "M", bg: "#f3f4f6", fg: "#6b7280" };
-  }
 }
 
 function formatShortVersion(version?: string): string {
@@ -69,6 +122,8 @@ export function SettingsPage(props: {
   bots: BotConfig[];
   onRefresh: (forceRuntimeRefresh?: boolean) => Promise<void>;
   onOpenCreateBot: () => void;
+  onOpenSkills?: () => void;
+  onOpenAutomations?: () => void;
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
 }) {
@@ -106,19 +161,27 @@ export function SettingsPage(props: {
     expandDetails?: boolean;
   } | null>(null);
 
-  // ── Bots management state ──
-  const [selectedBotId, setSelectedBotId] = useState(props.initialBotId || "");
+  // ── Bots management state (List -> Detail drill-down) ──
+  const [selectedBotId, setSelectedBotId] = useState<string>(props.initialBotId || "");
   const [botName, setBotName] = useState("");
   const [botAvatar, setBotAvatar] = useState("");
   const [botRole, setBotRole] = useState("");
-  const [botRuntime, setBotRuntime] = useState<RuntimeType>("claude-sdk");
   const [botModel, setBotModel] = useState("");
   const [botWorkspace, setBotWorkspace] = useState("");
-  const [botApproval, setBotApproval] = useState<ApprovalPolicy>("auto-safe");
   const [botPersona, setBotPersona] = useState("");
-  const [botIsMaster, setBotIsMaster] = useState(false);
-  const [botEnabled, setBotEnabled] = useState(true);
   const [botSaving, setBotSaving] = useState(false);
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [editingModel, setEditingModel] = useState(false);
+  const [editingWorkspace, setEditingWorkspace] = useState(false);
+  const [migrateWorkspaceFiles, setMigrateWorkspaceFiles] = useState(false);
+  const [resetSessionOnWorkspaceChange, setResetSessionOnWorkspaceChange] = useState(true);
+  const [editingSoul, setEditingSoul] = useState(false);
+  const [showMemoryPreview, setShowMemoryPreview] = useState(false);
+  const [showLocalPaths, setShowLocalPaths] = useState(false);
+  const [confirmDeleteBot, setConfirmDeleteBot] = useState(false);
+  const [botAutomations, setBotAutomations] = useState<AutomationRecord[]>([]);
+  const [botMemories, setBotMemories] = useState<MemoryItem[]>([]);
+  const [localSkills, setLocalSkills] = useState<LocalSkillInfo[]>([]);
 
   // ── Storage / General settings state ──
   const [defaultWsDraft, setDefaultWsDraft] = useState("");
@@ -135,28 +198,67 @@ export function SettingsPage(props: {
   }, [props.initialBotId]);
 
   useEffect(() => {
-    if (!selectedBotId && props.bots.length > 0) {
-      setSelectedBotId(props.bots[0].id);
-    } else if (selectedBotId && !props.bots.some((b) => b.id === selectedBotId)) {
-      setSelectedBotId(props.bots[0]?.id ?? "");
+    if (selectedBotId && !props.bots.some((b) => b.id === selectedBotId)) {
+      setSelectedBotId("");
     }
   }, [props.bots, selectedBotId]);
 
   const selectedBot = props.bots.find((b) => b.id === selectedBotId) ?? null;
 
   useEffect(() => {
+    setEditingProfile(false);
+    setEditingModel(false);
+    setEditingWorkspace(false);
+    setMigrateWorkspaceFiles(false);
+    setResetSessionOnWorkspaceChange(true);
+    setEditingSoul(false);
+    setShowMemoryPreview(false);
+    setShowLocalPaths(false);
+    setConfirmDeleteBot(false);
     if (!selectedBot) return;
     setBotName(selectedBot.name);
     setBotAvatar(selectedBot.avatar);
     setBotRole(selectedBot.role);
-    setBotRuntime(selectedBot.runtimeType);
     setBotModel(selectedBot.runtimeConfig.model ?? "");
     setBotWorkspace(selectedBot.workspaceRoot);
-    setBotApproval(selectedBot.approvalPolicy);
     setBotPersona(selectedBot.persona);
-    setBotIsMaster(selectedBot.isMaster);
-    setBotEnabled(selectedBot.enabled);
-  }, [selectedBot]);
+  }, [selectedBot?.id, selectedBot?.updatedAt]);
+
+  useEffect(() => {
+    if (props.activeTab !== "bots" || !selectedBot) return;
+    let alive = true;
+    const botId = selectedBot.id;
+    Promise.all([
+      api.listAutomations({ botId }).catch(() => ({ automations: [] as AutomationRecord[] })),
+      api.getBotMemory(botId).catch(() => ({ botId, items: [] as MemoryItem[], raw: "" })),
+      api.listLocalSkills().catch(() => ({ skills: [] as LocalSkillInfo[], scannedSources: [] })),
+    ]).then(([autoRes, memRes, skillRes]) => {
+      if (!alive) return;
+      setBotAutomations(autoRes.automations);
+      setBotMemories(memRes.items);
+      setLocalSkills(skillRes.skills);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [props.activeTab, selectedBot?.id]);
+
+  const patchSelectedBot = async (
+    patch: Parameters<typeof api.updateBot>[1],
+    toastMsg: string
+  ) => {
+    if (!selectedBot) return;
+    setBotSaving(true);
+    try {
+      await api.updateBot(selectedBot.id, patch);
+      await props.onRefresh();
+      props.onToast(toastMsg);
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setBotSaving(false);
+    }
+  };
 
   const loadDiscoveredMcps = useCallback(async () => {
     try {
@@ -488,7 +590,6 @@ export function SettingsPage(props: {
   }, [discoveredMcps, discoveredSources]);
 
   const renderRuntimeRow = (rt: RuntimeHealthInfo, installed: boolean) => {
-    const accent = getRuntimeAccent(rt.type);
     const isBusy = busyRuntime?.type === rt.type;
     const isUpdating = isBusy && busyRuntime?.action === "update";
     const isInstalling = isBusy && busyRuntime?.action === "install";
@@ -500,14 +601,8 @@ export function SettingsPage(props: {
     return (
       <div key={rt.type} className="cli-row-wrap">
         <div className={`cli-row ${installed ? "" : "muted-row"}`}>
-          <div
-            className="cli-row-icon"
-            style={{
-              background: installed ? accent.bg : "#f3f4f6",
-              color: installed ? accent.fg : "#9ca3af",
-            }}
-          >
-            <span>{accent.label}</span>
+          <div className={`cli-row-icon ${installed ? "is-installed" : "is-installable"}`}>
+            <RuntimeBrandIcon type={rt.type} size={20} />
           </div>
 
           <div className="cli-row-info">
@@ -1185,231 +1280,920 @@ export function SettingsPage(props: {
           )}
 
           {/* ── Tab 3: Bots 设置 ── */}
-          {props.activeTab === "bots" && (
-            <div className="settings-section">
-              <div className="settings-section-head">
-                <div>
-                  <h3>Bots 设置</h3>
-                  <p>集中管理每个 Bot 的底层智能体、工作区目录、权限策略、人设与独立记忆路径。</p>
-                </div>
-                <button className="btn primary sm" onClick={props.onOpenCreateBot}>
-                  <IconPlus size={13} /> 创建新 Bot
-                </button>
-              </div>
+          {props.activeTab === "bots" && (() => {
+            const runtimeHealthMap = new Map(props.runtimes.map((r) => [r.type, r]));
+            const enabledGlobalMcpCount = props.mcpServers.filter((s) => s.enabled).length;
 
-              {props.bots.length === 0 ? (
-                <div className="empty-box">
-                  还没有任何 Bot。点击右上角「创建新 Bot」创建你的第一个智能体成员。
-                </div>
-              ) : (
-                <div className="bot-settings-layout">
-                  <div className="bot-settings-list">
-                    {props.bots.map((b) => (
-                      <button
-                        key={b.id}
-                        type="button"
-                        className={`bot-settings-item ${selectedBotId === b.id ? "active" : ""}`}
-                        onClick={() => setSelectedBotId(b.id)}
-                      >
-                        <BotAvatar value={b.avatar} size="sm" />
-                        <div className="bot-settings-item-meta">
-                          <div className="bot-settings-item-name">
-                            <span>{b.name}</span>
-                            {b.isMaster && <span className="pill-tag">主</span>}
-                          </div>
-                          <div className="bot-settings-item-sub">
-                            {b.runtimeType} {!b.enabled ? "· 已停用" : ""}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
+            if (!selectedBot) {
+              return (
+                <div className="settings-section bots-settings-section">
+                  <div className="bot-host-bar">
+                    <div className="bot-host-meta">
+                      <IconTerminal size={15} />
+                      <span className="bot-host-name">
+                        {formatPlatformHost(props.systemInfo?.platform)}
+                      </span>
+                      {props.systemInfo?.botsDir && (
+                        <span className="bot-host-sub mono" title={props.systemInfo.botsDir}>
+                          · {compactPathLabel(props.systemInfo.botsDir)}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn primary sm"
+                      onClick={props.onOpenCreateBot}
+                    >
+                      <IconPlus size={13} /> 创建新 Bot
+                    </button>
                   </div>
 
-                  {selectedBot && (
-                    <div className="settings-card bot-settings-detail">
+                  <div className="bot-group-heading-row">
+                    <span className="bot-group-heading">Bots</span>
+                    <span className="cli-count-pill">{props.bots.length}</span>
+                  </div>
+
+                  {props.bots.length === 0 ? (
+                    <div className="empty-box">
+                      还没有任何 Bot。点击右上角「创建新 Bot」创建你的第一个智能体成员。
+                    </div>
+                  ) : (
+                    <div className="bot-ios-card">
+                      {props.bots.map((b) => {
+                        const rtLabel = RUNTIME_DISPLAY_NAMES[b.runtimeType] || b.runtimeType;
+                        return (
+                          <button
+                            key={b.id}
+                            type="button"
+                            className="bot-list-row"
+                            onClick={() => setSelectedBotId(b.id)}
+                          >
+                            <BotAvatar value={b.avatar} size="md" />
+                            <div className="bot-list-row-body">
+                              <div className="bot-list-row-title">
+                                <span>{b.name}</span>
+                                {b.isMaster && <span className="pill-tag">主</span>}
+                              </div>
+                              <div className="bot-list-row-sub">
+                                <span className="bot-list-rt-inline">
+                                  <RuntimeBrandIcon type={b.runtimeType} size={12} />
+                                  <span>{rtLabel}</span>
+                                </span>
+                                <span>·</span>
+                                <span className={b.enabled ? "" : "is-disabled-text"}>
+                                  {b.enabled ? "已启用" : "已停用"}
+                                </span>
+                                {b.role && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="bot-list-role-clip">{b.role}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            <IconChevronRight size={15} className="bot-row-chevron" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            const selectedRuntimeHealth = runtimeHealthMap.get(selectedBot.runtimeType);
+            const selectedRuntimeModels = selectedRuntimeHealth?.models ?? [];
+            const runtimeChoices: InspectorSelectOption[] = [
+              "claude-sdk",
+              "codex-app",
+              "antigravity",
+              "opencode",
+              "pi",
+              "acp",
+              ...(developerMode || selectedBot.runtimeType === "mock" ? ["mock"] : []),
+            ].map((rt) => {
+              const health = runtimeHealthMap.get(rt as RuntimeType);
+              return {
+                value: rt,
+                label: RUNTIME_DISPLAY_NAMES[rt] || rt,
+                sublabel: health?.description || rt,
+                badge: health?.available ? "已安装" : "未安装",
+                icon: <RuntimeBrandIcon type={rt} size={14} />,
+              };
+            });
+
+            const modelChoices: InspectorSelectOption[] = [
+              {
+                value: "",
+                label: "CLI 默认",
+                sublabel: "跟随本机 CLI 默认模型配置",
+              },
+              ...selectedRuntimeModels.map((m) => ({
+                value: m.id,
+                label: m.label || m.id,
+                sublabel: m.description && m.description !== m.id ? m.description : m.id,
+                badge: m.isDefault ? "默认" : undefined,
+              })),
+            ];
+
+            const approvalChoices: InspectorSelectOption[] = [
+              {
+                value: "ask-all",
+                label: "请求批准",
+                sublabel: "写入文件或执行命令前弹窗征询确认",
+                icon: <IconShieldAsk size={14} />,
+              },
+              {
+                value: "auto-safe",
+                label: "替我批准",
+                sublabel: "由代理原生安全审查自动放行安全操作",
+                icon: <IconShieldSafe size={14} />,
+              },
+              {
+                value: "full-auto",
+                label: "完全权限",
+                sublabel: "免确认直接修改文件与运行命令",
+                icon: <IconShieldZap size={14} />,
+              },
+            ];
+
+            const effectiveWorkspace =
+              selectedBot.workspaceRoot ||
+              props.systemInfo?.settings.defaultWorkspaceRoot ||
+              (props.systemInfo?.botsDir
+                ? `${props.systemInfo.botsDir}\\${selectedBot.id}\\workspace`
+                : "");
+
+            const botSkillsCount = localSkills.filter(
+              (s) => s.sourceType !== "bot" || s.botId === selectedBot.id
+            ).length;
+            const totalConnectors = enabledGlobalMcpCount + (selectedBot.extraMcpServers?.length ?? 0);
+
+            return (
+              <div className="settings-section bots-settings-section">
+                {/* Top Breadcrumb Bar: < Bots / 设置 */}
+                <div className="bot-detail-breadcrumb">
+                  <button
+                    type="button"
+                    className="bot-detail-back-btn"
+                    onClick={() => setSelectedBotId("")}
+                  >
+                    <IconChevronLeft size={15} />
+                    <span>{selectedBot.name}</span>
+                  </button>
+                  <span className="bot-detail-sep">/</span>
+                  <span className="bot-detail-crumb-cur">设置</span>
+                </div>
+
+                {/* Identity Hero Card */}
+                <div className="bot-ios-card">
+                  <div className="bot-detail-hero-row">
+                    <BotAvatar value={selectedBot.avatar} size="md" />
+                    <div className="bot-detail-hero-meta">
+                      <div className="bot-detail-hero-name">
+                        <span>{selectedBot.name}</span>
+                        {selectedBot.isMaster && <span className="pill-tag">主 Bot</span>}
+                      </div>
+                      <div className="bot-detail-hero-sub">
+                        <span className="mono">@{selectedBot.id}</span>
+                        {selectedBot.role && (
+                          <>
+                            <span>·</span>
+                            <span>{selectedBot.role}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => setEditingProfile((v) => !v)}
+                    >
+                      <IconEdit size={13} />
+                      <span>{editingProfile ? "收起资料" : "编辑资料"}</span>
+                    </button>
+                  </div>
+
+                  {editingProfile && (
+                    <div className="bot-detail-drawer">
                       <div className="form-row-2">
                         <div className="field">
-                          <label>显示名称（目录 ID: @{selectedBot.id}）</label>
-                          <input value={botName} onChange={(e) => setBotName(e.target.value)} />
+                          <label>显示名称</label>
+                          <input
+                            value={botName}
+                            onChange={(e) => setBotName(e.target.value)}
+                            placeholder="Bot 名称"
+                          />
                         </div>
                         <div className="field">
                           <label>一句话职责定位</label>
-                          <input value={botRole} onChange={(e) => setBotRole(e.target.value)} />
-                        </div>
-                      </div>
-
-                      <div className="form-row-2">
-                        <div className="field">
-                          <label>底层本地智能体</label>
-                          <select
-                            value={botRuntime}
-                            onChange={(e) => setBotRuntime(e.target.value as RuntimeType)}
-                          >
-                            <option value="claude-sdk">Claude Code (claude-sdk)</option>
-                            <option value="codex-app">OpenAI Codex (codex-app)</option>
-                            <option value="acp">ACP 标准协议 (acp)</option>
-                            {(developerMode || botRuntime === "mock") && (
-                              <option value="mock">Mock 调试模拟器 (mock)</option>
-                            )}
-                          </select>
-                        </div>
-                        <div className="field">
-                          <label>指定模型（可选）</label>
                           <input
-                            list="settings-bot-model-list"
-                            value={botModel}
-                            onChange={(e) => setBotModel(e.target.value)}
-                            placeholder="留空沿用 CLI 默认，或下拉选择 / 手动输入"
-                          />
-                          <datalist id="settings-bot-model-list">
-                            {(props.runtimes.find((r) => r.type === botRuntime)?.models ?? []).map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.label}
-                              </option>
-                            ))}
-                          </datalist>
-                        </div>
-                      </div>
-
-                      <div className="form-row-2">
-                        <div className="field">
-                          <label>工作区目录</label>
-                          <input
-                            value={botWorkspace}
-                            onChange={(e) => setBotWorkspace(e.target.value)}
-                            placeholder={
-                              props.systemInfo?.settings.defaultWorkspaceRoot ||
-                              (props.systemInfo?.botsDir
-                                ? `${props.systemInfo.botsDir}\\${selectedBot.id}\\workspace`
-                                : "留空使用该 Bot 独立默认工作区")
-                            }
+                            value={botRole}
+                            onChange={(e) => setBotRole(e.target.value)}
+                            placeholder="例如：代码架构师 / 全栈开发助手"
                           />
                         </div>
-                        <div className="field">
-                          <label>群聊代理权限</label>
-                          <select
-                            value={botApproval}
-                            onChange={(e) => setBotApproval(e.target.value as ApprovalPolicy)}
-                          >
-                            <option value="auto-safe">原生自动审查</option>
-                            <option value="ask-all">全部写入与命令均需确认</option>
-                            <option value="full-auto">全自动放行（谨慎）</option>
-                          </select>
-                        </div>
                       </div>
-
                       <AvatarPicker value={botAvatar} onChange={setBotAvatar} />
-                      <div className="field">
-                        <label>人设说明（保存至 SOUL.md）</label>
-                        <textarea
-                          rows={4}
-                          value={botPersona}
-                          onChange={(e) => setBotPersona(e.target.value)}
-                        />
-                      </div>
-
-                      <div className="bot-settings-flags">
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={botIsMaster}
-                            onChange={(e) => setBotIsMaster(e.target.checked)}
-                          />
-                          <span>设为默认主 Bot</span>
-                        </label>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={botEnabled}
-                            onChange={(e) => setBotEnabled(e.target.checked)}
-                          />
-                          <span>启用此 Bot</span>
-                        </label>
-                      </div>
-
-                      <div className="bot-paths-box">
-                        <div className="path-row">
-                          <span className="path-label">人设文件</span>
-                          <code className="path-val">{selectedBot.personaPath}</code>
-                          <button
-                            className="btn-link"
-                            onClick={() => void copyText(selectedBot.personaPath, "已复制人设路径")}
-                          >
-                            复制
-                          </button>
-                        </div>
-                        <div className="path-row">
-                          <span className="path-label">记忆文件</span>
-                          <code className="path-val">{selectedBot.memoryPath}</code>
-                          <button
-                            className="btn-link"
-                            onClick={() => void copyText(selectedBot.memoryPath, "已复制记忆路径")}
-                          >
-                            复制
-                          </button>
-                        </div>
-                        <div className="path-row">
-                          <span className="path-label">实际工作区</span>
-                          <code className="path-val">
-                            {selectedBot.workspaceRoot ||
-                              props.systemInfo?.settings.defaultWorkspaceRoot ||
-                              (props.systemInfo?.botsDir
-                                ? `${props.systemInfo.botsDir}\\${selectedBot.id}\\workspace`
-                                : "独立默认工作区")}
-                          </code>
-                        </div>
-                      </div>
-
-                      <div className="mcp-form-actions">
+                      <div className="bot-detail-drawer-actions">
                         <button
-                          className="btn danger sm"
-                          onClick={async () => {
-                            const id = selectedBot.id;
-                            await api.deleteBot(id);
-                            props.onBotDeleted(id);
-                            await props.onRefresh();
-                            props.onToast(`已删除 Bot「${selectedBot.name}」`);
+                          type="button"
+                          className="btn sm"
+                          onClick={() => {
+                            setBotName(selectedBot.name);
+                            setBotRole(selectedBot.role);
+                            setBotAvatar(selectedBot.avatar);
+                            setEditingProfile(false);
                           }}
                         >
-                          <IconTrash size={13} /> 删除 Bot
+                          取消
                         </button>
                         <button
+                          type="button"
                           className="btn primary sm"
                           disabled={botSaving}
                           onClick={async () => {
-                            setBotSaving(true);
-                            try {
-                              await api.updateBot(selectedBot.id, {
+                            await patchSelectedBot(
+                              {
                                 name: botName.trim() || selectedBot.name,
-                                avatar: botAvatar,
                                 role: botRole.trim() || selectedBot.role,
-                                persona: botPersona,
-                                runtimeType: botRuntime,
-                                runtimeConfig: {
-                                  ...selectedBot.runtimeConfig,
-                                  model: botModel.trim() || undefined,
-                                },
-                                workspaceRoot: botWorkspace.trim(),
-                                approvalPolicy: botApproval,
-                                isMaster: botIsMaster,
-                                enabled: botEnabled,
-                              });
-                              await props.onRefresh();
-                              props.onToast("Bot 设置已保存");
-                            } finally {
-                              setBotSaving(false);
-                            }
+                                avatar: botAvatar,
+                              },
+                              "Bot 资料已更新"
+                            );
+                            setEditingProfile(false);
                           }}
                         >
-                          <IconCheck size={13} /> {botSaving ? "保存中..." : "保存更改"}
+                          <IconCheck size={13} /> 保存资料
                         </button>
                       </div>
                     </div>
                   )}
                 </div>
-              )}
-            </div>
-          )}
+
+                {/* Group 1: 智能体 */}
+                <div className="bot-detail-group">
+                  <div className="bot-group-heading">智能体</div>
+                  <div className="bot-ios-card">
+                    <InspectorSelectRow
+                      icon={<IconBot size={15} />}
+                      label="智能体"
+                      value={selectedBot.runtimeType}
+                      displayIcon={<RuntimeBrandIcon type={selectedBot.runtimeType} size={14} />}
+                      displayValue={
+                        RUNTIME_DISPLAY_NAMES[selectedBot.runtimeType] || selectedBot.runtimeType
+                      }
+                      options={runtimeChoices}
+                      popoverTitle="选择底层智能体 CLI"
+                      popoverWidth={300}
+                      disabled={botSaving}
+                      onChange={(val) =>
+                        void patchSelectedBot(
+                          { runtimeType: val as RuntimeType },
+                          `已切换智能体为 ${RUNTIME_DISPLAY_NAMES[val] || val}`
+                        )
+                      }
+                    />
+
+                    {selectedRuntimeModels.length > 0 && !editingModel ? (
+                      <InspectorSelectRow
+                        icon={<IconSparkles size={15} />}
+                        label="模型"
+                        value={selectedBot.runtimeConfig.model ?? ""}
+                        displayValue={
+                          selectedRuntimeModels.find(
+                            (m) => m.id === selectedBot.runtimeConfig.model
+                          )?.label ||
+                          selectedBot.runtimeConfig.model ||
+                          "CLI 默认"
+                        }
+                        options={modelChoices}
+                        popoverTitle="选择默认模型"
+                        popoverWidth={300}
+                        searchable={selectedRuntimeModels.length >= 6}
+                        searchPlaceholder="搜索模型..."
+                        disabled={botSaving}
+                        footerAction={{
+                          label: "手动输入模型 ID...",
+                          onClick: () => setEditingModel(true),
+                        }}
+                        onChange={(val) =>
+                          void patchSelectedBot(
+                            {
+                              runtimeConfig: {
+                                ...selectedBot.runtimeConfig,
+                                model: val.trim() || undefined,
+                              },
+                            },
+                            val.trim() ? `默认模型已设为 ${val.trim()}` : "已恢复 CLI 默认模型"
+                          )
+                        }
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className="bot-ios-row"
+                        onClick={() => setEditingModel((v) => !v)}
+                      >
+                        <span className="bot-ios-row-icon">
+                          <IconSparkles size={15} />
+                        </span>
+                        <span className="bot-ios-row-label">模型</span>
+                        <span className="bot-ios-row-val mono">
+                          {selectedBot.runtimeConfig.model || "CLI 默认"}
+                        </span>
+                        <IconChevronRight size={14} className="bot-row-chevron" />
+                      </button>
+                    )}
+
+                    {editingModel && (
+                      <div className="bot-detail-drawer">
+                        <div className="cli-drawer-label">
+                          指定模型 ID（留空则沿用本机 CLI 默认模型）
+                        </div>
+                        <div className="override-row" style={{ marginTop: 6 }}>
+                          <input
+                            value={botModel}
+                            onChange={(e) => setBotModel(e.target.value)}
+                            placeholder="例如：claude-sonnet-4-5 / gpt-5.4"
+                          />
+                          <button
+                            type="button"
+                            className="btn primary sm"
+                            disabled={botSaving}
+                            onClick={async () => {
+                              await patchSelectedBot(
+                                {
+                                  runtimeConfig: {
+                                    ...selectedBot.runtimeConfig,
+                                    model: botModel.trim() || undefined,
+                                  },
+                                },
+                                botModel.trim() ? "默认模型已保存" : "已恢复 CLI 默认模型"
+                              );
+                              setEditingModel(false);
+                            }}
+                          >
+                            保存
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={() => {
+                              setBotModel(selectedBot.runtimeConfig.model ?? "");
+                              setEditingModel(false);
+                            }}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <InspectorSelectRow
+                      icon={<IconShieldSafe size={15} />}
+                      label="权限"
+                      value={selectedBot.approvalPolicy}
+                      displayValue={APPROVAL_LABELS[selectedBot.approvalPolicy]}
+                      options={approvalChoices}
+                      popoverTitle="默认权限策略"
+                      popoverWidth={290}
+                      disabled={botSaving}
+                      onChange={(val) =>
+                        void patchSelectedBot(
+                          { approvalPolicy: val as ApprovalPolicy },
+                          `权限策略已设为「${APPROVAL_LABELS[val as ApprovalPolicy]}」`
+                        )
+                      }
+                    />
+
+                    <div className="bot-ios-row static">
+                      <span className="bot-ios-row-icon">
+                        <IconTerminal size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">电脑</span>
+                      <span className="bot-ios-row-val">
+                        {formatPlatformHost(props.systemInfo?.platform)}
+                      </span>
+                    </div>
+
+                    <div className="bot-ios-row static">
+                      <span className="bot-ios-row-icon">
+                        <IconCheck size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">设为默认主 Bot</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={selectedBot.isMaster}
+                        aria-label="设为默认主 Bot"
+                        disabled={botSaving}
+                        className={`switch-btn ${selectedBot.isMaster ? "on" : ""}`}
+                        onClick={() =>
+                          void patchSelectedBot(
+                            { isMaster: !selectedBot.isMaster },
+                            !selectedBot.isMaster ? "已设为默认主 Bot" : "已取消默认主 Bot"
+                          )
+                        }
+                      >
+                        <span className="switch-knob" />
+                      </button>
+                    </div>
+
+                    <div className="bot-ios-row static">
+                      <span className="bot-ios-row-icon">
+                        <IconPulse size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">已启用</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={selectedBot.enabled}
+                        aria-label="启用或停用此 Bot"
+                        disabled={botSaving}
+                        className={`switch-btn ${selectedBot.enabled ? "on" : ""}`}
+                        onClick={() =>
+                          void patchSelectedBot(
+                            { enabled: !selectedBot.enabled },
+                            selectedBot.enabled ? "已停用此 Bot" : "已启用此 Bot"
+                          )
+                        }
+                      >
+                        <span className="switch-knob" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Group 2: 工作区（Project） */}
+                <div className="bot-detail-group">
+                  <div className="bot-group-heading">工作区</div>
+                  <div className="bot-ios-card">
+                    <button
+                      type="button"
+                      className="bot-ios-row multiline"
+                      onClick={() => setEditingWorkspace((v) => !v)}
+                    >
+                      <span className="bot-ios-row-icon">
+                        <IconFolder size={15} />
+                      </span>
+                      <span className="bot-ios-row-text">
+                        <span className="bot-ios-row-label">绑定工作区目录</span>
+                        <span className="bot-ios-row-desc">
+                          可选。留空则使用该 Bot 独立隔离的工作区目录。
+                        </span>
+                      </span>
+                      <span
+                        className="bot-ios-pill-val mono"
+                        title={effectiveWorkspace || "独立默认工作区"}
+                      >
+                        {selectedBot.workspaceRoot
+                          ? compactPathLabel(selectedBot.workspaceRoot)
+                          : "独立默认"}
+                      </span>
+                      <IconChevronRight size={14} className="bot-row-chevron" />
+                    </button>
+
+                    {editingWorkspace && (
+                      <div className="bot-detail-drawer">
+                        <div className="cli-drawer-label">
+                          本地项目目录路径（留空则自动使用独立目录；人设、记忆与聊天记录不受影响）
+                        </div>
+                        <div className="override-row" style={{ marginTop: 6 }}>
+                          <input
+                            value={botWorkspace}
+                            onChange={(e) => setBotWorkspace(e.target.value)}
+                            placeholder={
+                              effectiveWorkspace || "例如：D:\\Desktop\\MyProject"
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="btn primary sm"
+                            disabled={botSaving}
+                            onClick={async () => {
+                              setBotSaving(true);
+                              try {
+                                const res = await api.updateBotWorkspace(selectedBot.id, {
+                                  workspaceRoot: botWorkspace.trim(),
+                                  migrateFiles: migrateWorkspaceFiles,
+                                  resetActiveSession: resetSessionOnWorkspaceChange,
+                                });
+                                await props.onRefresh();
+                                const details: string[] = [];
+                                if (res.migration) {
+                                  const skipPart =
+                                    res.migration.skipped > 0
+                                      ? `，跳过 ${res.migration.skipped} 个同名文件`
+                                      : "";
+                                  details.push(`已复制 ${res.migration.copied} 个文件${skipPart}`);
+                                }
+                                if (res.sessionReset) {
+                                  details.push("已重置主会话");
+                                }
+                                const baseMsg = botWorkspace.trim()
+                                  ? "已绑定工作区目录"
+                                  : "已恢复独立默认工作区";
+                                props.onToast(
+                                  details.length > 0
+                                    ? `${baseMsg}（${details.join("；")}）`
+                                    : baseMsg
+                                );
+                                setEditingWorkspace(false);
+                                setMigrateWorkspaceFiles(false);
+                              } catch (err) {
+                                props.onToast(err instanceof Error ? err.message : "保存工作区失败");
+                              } finally {
+                                setBotSaving(false);
+                              }
+                            }}
+                          >
+                            {botSaving ? "处理中..." : "保存"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            disabled={botSaving}
+                            onClick={() => {
+                              setBotWorkspace(selectedBot.workspaceRoot);
+                              setMigrateWorkspaceFiles(false);
+                              setEditingWorkspace(false);
+                            }}
+                          >
+                            取消
+                          </button>
+                        </div>
+
+                        <div className="bot-ws-options">
+                          <label className="bot-ws-check-row">
+                            <input
+                              type="checkbox"
+                              checked={migrateWorkspaceFiles}
+                              onChange={(e) => setMigrateWorkspaceFiles(e.target.checked)}
+                            />
+                            <span className="bot-ws-check-body">
+                              <span className="bot-ws-check-title">
+                                同时复制旧工作区文件到新目录
+                              </span>
+                              <span className="bot-ws-check-hint">
+                                仅复制目标目录中不存在的文件，不覆盖同名文件、不删除原目录，自动跳过 .git / node_modules
+                              </span>
+                            </span>
+                          </label>
+
+                          <label className="bot-ws-check-row">
+                            <input
+                              type="checkbox"
+                              checked={resetSessionOnWorkspaceChange}
+                              onChange={(e) => setResetSessionOnWorkspaceChange(e.target.checked)}
+                            />
+                            <span className="bot-ws-check-body">
+                              <span className="bot-ws-check-title">
+                                保存后重置当前主会话，使新工作区立即生效
+                              </span>
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Group 3: 计划与自动化 */}
+                <div className="bot-detail-group">
+                  <div className="bot-group-heading">计划</div>
+                  <div className="bot-ios-card">
+                    {botAutomations.map((auto) => (
+                      <div key={auto.id} className="bot-ios-row static multiline">
+                        <span className="bot-ios-row-icon">
+                          <IconClock size={15} />
+                        </span>
+                        <span className="bot-ios-row-text">
+                          <span className="bot-ios-row-label">{auto.name}</span>
+                          <span className="bot-ios-row-desc mono">
+                            {formatAutomationSchedule(auto)}
+                            {auto.nextRunAt ? ` · 下次运行 ${new Date(auto.nextRunAt).toLocaleString()}` : ""}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={auto.enabled}
+                          aria-label={`切换计划任务 ${auto.name}`}
+                          className={`switch-btn ${auto.enabled ? "on" : ""}`}
+                          onClick={async () => {
+                            try {
+                              const { automation } = await api.updateAutomation(auto.id, {
+                                enabled: !auto.enabled,
+                              });
+                              setBotAutomations((prev) =>
+                                prev.map((item) => (item.id === auto.id ? automation : item))
+                              );
+                              props.onToast(
+                                automation.enabled
+                                  ? `已开启计划「${auto.name}」`
+                                  : `已暂停计划「${auto.name}」`
+                              );
+                            } catch (err) {
+                              props.onToast(err instanceof Error ? err.message : "更新计划失败");
+                            }
+                          }}
+                        >
+                          <span className="switch-knob" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="bot-ios-row"
+                      onClick={() => props.onOpenAutomations?.()}
+                    >
+                      <span className="bot-ios-row-icon">
+                        <IconZap size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">
+                        {botAutomations.length > 0 ? "管理全部自动化与巡检" : "定时巡视与自动化"}
+                      </span>
+                      <span className="bot-ios-row-val">
+                        {botAutomations.length > 0
+                          ? `${botAutomations.filter((a) => a.enabled).length}/${botAutomations.length} 已开启`
+                          : "未配置"}
+                      </span>
+                      <IconChevronRight size={14} className="bot-row-chevron" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Group 4: 灵魂与记忆 */}
+                <div className="bot-detail-group">
+                  <div className="bot-group-heading">灵魂与记忆</div>
+                  <div className="bot-ios-card">
+                    <button
+                      type="button"
+                      className="bot-ios-row"
+                      onClick={() => setEditingSoul((v) => !v)}
+                    >
+                      <span className="bot-ios-row-icon">
+                        <IconSmile size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">灵魂</span>
+                      <span className="bot-ios-row-val mono">SOUL.md</span>
+                      <IconChevronRight size={14} className="bot-row-chevron" />
+                    </button>
+
+                    {editingSoul && (
+                      <div className="bot-detail-drawer">
+                        <div className="cli-drawer-label">
+                          人设与行为准则（写入该 Bot 的 SOUL.md）
+                        </div>
+                        <textarea
+                          className="bot-soul-textarea"
+                          rows={6}
+                          value={botPersona}
+                          onChange={(e) => setBotPersona(e.target.value)}
+                        />
+                        <div className="bot-detail-drawer-actions">
+                          <button
+                            type="button"
+                            className="btn-link"
+                            onClick={() =>
+                              void copyText(selectedBot.personaPath, "已复制 SOUL.md 路径")
+                            }
+                          >
+                            复制文件路径
+                          </button>
+                          <div style={{ display: "flex", gap: 8 }}>
+                            <button
+                              type="button"
+                              className="btn sm"
+                              onClick={() => {
+                                setBotPersona(selectedBot.persona);
+                                setEditingSoul(false);
+                              }}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              className="btn primary sm"
+                              disabled={botSaving}
+                              onClick={async () => {
+                                await patchSelectedBot({ persona: botPersona }, "SOUL.md 已保存");
+                                setEditingSoul(false);
+                              }}
+                            >
+                              <IconCheck size={13} /> 保存灵魂
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      className="bot-ios-row"
+                      onClick={() => setShowMemoryPreview((v) => !v)}
+                    >
+                      <span className="bot-ios-row-icon">
+                        <IconBrain size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">记忆</span>
+                      <span className="bot-ios-row-val">
+                        {botMemories.length > 0 ? `${botMemories.length} 条记录` : "1 个文件"}
+                      </span>
+                      <IconChevronRight size={14} className="bot-row-chevron" />
+                    </button>
+
+                    {showMemoryPreview && (
+                      <div className="bot-detail-drawer">
+                        <div className="path-row" style={{ marginBottom: 8 }}>
+                          <span className="path-label">MEMORY.md</span>
+                          <code className="path-val">{selectedBot.memoryPath}</code>
+                          <button
+                            type="button"
+                            className="btn-link"
+                            onClick={() =>
+                              void copyText(selectedBot.memoryPath, "已复制记忆文件路径")
+                            }
+                          >
+                            复制
+                          </button>
+                        </div>
+                        {botMemories.length === 0 ? (
+                          <div className="bot-memory-empty">
+                            暂无结构化长期记忆，Bot 在对话中会自动沉淀偏好与经验。
+                          </div>
+                        ) : (
+                          <div className="bot-memory-list">
+                            {botMemories.slice(0, 6).map((item) => (
+                              <div key={item.id} className="bot-memory-item">
+                                <span className="pill-tag">{item.category}</span>
+                                <span className="bot-memory-text">{item.content}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Group 5: 访问权限与扩展 */}
+                <div className="bot-detail-group">
+                  <div className="bot-group-heading">访问权限</div>
+                  <div className="bot-ios-card">
+                    <button
+                      type="button"
+                      className="bot-ios-row"
+                      onClick={() => props.onTabChange("mcp")}
+                    >
+                      <span className="bot-ios-row-icon">
+                        <IconPlug size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">连接器（MCP）</span>
+                      <span className="bot-ios-row-val">
+                        {totalConnectors > 0 ? `${totalConnectors}` : "无"}
+                      </span>
+                      <IconChevronRight size={14} className="bot-row-chevron" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="bot-ios-row"
+                      onClick={() => props.onOpenSkills?.()}
+                    >
+                      <span className="bot-ios-row-icon">
+                        <IconWrench size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">技能</span>
+                      <span className="bot-ios-row-val">
+                        {botSkillsCount > 0 ? `${botSkillsCount}` : "无"}
+                      </span>
+                      <IconChevronRight size={14} className="bot-row-chevron" />
+                    </button>
+
+                    <button
+                      type="button"
+                      className="bot-ios-row"
+                      onClick={() => setShowLocalPaths((v) => !v)}
+                    >
+                      <span className="bot-ios-row-icon">
+                        <IconFolder size={15} />
+                      </span>
+                      <span className="bot-ios-row-label">本地文件与路径</span>
+                      <span className="bot-ios-row-val">
+                        {showLocalPaths ? "收起" : "查看"}
+                      </span>
+                      <IconChevronRight size={14} className="bot-row-chevron" />
+                    </button>
+
+                    {showLocalPaths && (
+                      <div className="bot-detail-drawer">
+                        <div className="bot-paths-box" style={{ marginTop: 0 }}>
+                          <div className="path-row">
+                            <span className="path-label">人设文件</span>
+                            <code className="path-val">{selectedBot.personaPath}</code>
+                            <button
+                              type="button"
+                              className="btn-link"
+                              onClick={() =>
+                                void copyText(selectedBot.personaPath, "已复制人设路径")
+                              }
+                            >
+                              复制
+                            </button>
+                          </div>
+                          <div className="path-row">
+                            <span className="path-label">记忆文件</span>
+                            <code className="path-val">{selectedBot.memoryPath}</code>
+                            <button
+                              type="button"
+                              className="btn-link"
+                              onClick={() =>
+                                void copyText(selectedBot.memoryPath, "已复制记忆路径")
+                              }
+                            >
+                              复制
+                            </button>
+                          </div>
+                          <div className="path-row">
+                            <span className="path-label">实际工作区</span>
+                            <code className="path-val">
+                              {effectiveWorkspace || "独立默认工作区"}
+                            </code>
+                            {effectiveWorkspace && (
+                              <button
+                                type="button"
+                                className="btn-link"
+                                onClick={() =>
+                                  void copyText(effectiveWorkspace, "已复制工作区路径")
+                                }
+                              >
+                                复制
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Bottom Danger Action */}
+                <div className="bot-detail-danger-zone">
+                  {!confirmDeleteBot ? (
+                    <button
+                      type="button"
+                      className="bot-detail-delete-btn"
+                      disabled={botSaving}
+                      onClick={() => setConfirmDeleteBot(true)}
+                    >
+                      <IconTrash size={15} />
+                      <span>删除 Bot...</span>
+                    </button>
+                  ) : (
+                    <div className="bot-delete-confirm-bar">
+                      <span className="bot-delete-confirm-text">
+                        确认永久删除 Bot「{selectedBot.name}」？此操作不可撤销。
+                      </span>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={botSaving}
+                          onClick={() => setConfirmDeleteBot(false)}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className="btn danger sm"
+                          disabled={botSaving}
+                          onClick={async () => {
+                            setBotSaving(true);
+                            try {
+                              const id = selectedBot.id;
+                              const name = selectedBot.name;
+                              await api.deleteBot(id);
+                              setSelectedBotId("");
+                              props.onBotDeleted(id);
+                              await props.onRefresh();
+                              props.onToast(`已删除 Bot「${name}」`);
+                            } finally {
+                              setBotSaving(false);
+                              setConfirmDeleteBot(false);
+                            }
+                          }}
+                        >
+                          确认删除
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* ── Tab 4: 存储与路径 ── */}
           {props.activeTab === "storage" && (

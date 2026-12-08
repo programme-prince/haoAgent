@@ -4,10 +4,22 @@ export const RuntimeTypeSchema = z.enum([
   "acp",
   "claude-sdk",
   "codex-app",
+  "antigravity",
+  "opencode",
+  "pi",
   "pty",
   "mock",
 ]);
 export type RuntimeType = z.infer<typeof RuntimeTypeSchema>;
+
+export const InteractiveRuntimeTypeSchema = z.enum([
+  "codex-app",
+  "claude-sdk",
+  "antigravity",
+  "opencode",
+  "pi",
+]);
+export type InteractiveRuntimeType = z.infer<typeof InteractiveRuntimeTypeSchema>;
 
 export const ApprovalPolicySchema = z.enum([
   "auto-safe",

@@ -20,6 +20,7 @@ import {
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   getBotDir,
+  getBotWorkspaceDir,
   getDataDir,
   getGroupDir,
   getGroupsDir,
@@ -43,7 +44,7 @@ import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
 import { RuntimeManager } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import { AutomationEngine } from "./core/automation-engine.js";
-import { BotRegistry } from "./core/bot-registry.js";
+import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { WorkItemStore } from "./core/item-store.js";
@@ -416,6 +417,57 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const input = UpdateSessionConfigInputSchema.parse(await readJsonBody(req));
         const channel = await collabEngine.updateSessionConfig(decodeURIComponent(sessionConfigMatch[1]), input);
         return sendJson(res, 200, { channel });
+      }
+
+      const botWorkspaceMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/workspace$/);
+      if (botWorkspaceMatch && req.method === "POST") {
+        const botId = decodeURIComponent(botWorkspaceMatch[1]);
+        const existing = botRegistry.getBot(botId);
+        if (!existing) return sendJson(res, 404, { error: "Bot not found" });
+        const body = (await readJsonBody(req)) as {
+          workspaceRoot?: unknown;
+          migrateFiles?: unknown;
+          resetActiveSession?: unknown;
+        };
+        const nextWorkspaceRoot =
+          typeof body.workspaceRoot === "string" ? body.workspaceRoot.trim() : "";
+        const migrateFiles = body.migrateFiles === true;
+        const resetActiveSession = body.resetActiveSession === true;
+
+        const defaultGlobalWs = settingsStore.getSettings().defaultWorkspaceRoot;
+        const fallbackBotWs = getBotWorkspaceDir(botId, dataDir);
+        const oldEffectiveWs = existing.workspaceRoot || defaultGlobalWs || fallbackBotWs;
+        const newEffectiveWs = nextWorkspaceRoot || defaultGlobalWs || fallbackBotWs;
+        const workspaceChanged =
+          path.resolve(oldEffectiveWs).toLowerCase() !==
+          path.resolve(newEffectiveWs).toLowerCase();
+
+        let migration: { copied: number; skipped: number; skippedDirs: string[] } | undefined;
+        if (migrateFiles && workspaceChanged) {
+          migration = copyWorkspaceFiles(oldEffectiveWs, newEffectiveWs);
+        }
+
+        const updated = botRegistry.updateBot(botId, { workspaceRoot: nextWorkspaceRoot });
+        if (!updated) return sendJson(res, 404, { error: "Bot not found" });
+
+        let sessionReset = false;
+        if (resetActiveSession && workspaceChanged) {
+          const dmChannelId = `ch_dm_${botId}`;
+          if (collabEngine.getChannel(dmChannelId)) {
+            collabEngine.resetChannelSession(dmChannelId, {
+              reason: "工作区目录已切换",
+            });
+            sessionReset = true;
+          }
+        }
+
+        return sendJson(res, 200, {
+          bot: updated,
+          oldWorkspace: oldEffectiveWs,
+          newWorkspace: newEffectiveWs,
+          migration,
+          sessionReset,
+        });
       }
 
       const botMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)$/);

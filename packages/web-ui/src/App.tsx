@@ -97,6 +97,7 @@ import {
   IconSubSession,
   IconXSocial,
   IconZap,
+  RuntimeBrandIcon,
 } from "./icons.js";
 
 type WorkspaceView = "chat" | "items" | "automations" | "skills";
@@ -133,6 +134,9 @@ const X_PROFILE_URL = "https://x.com/Haooah2003";
 const RUNTIME_SHORT_LABELS: Record<string, string> = {
   "claude-sdk": "Claude Code",
   "codex-app": "Codex",
+  antigravity: "Antigravity CLI",
+  opencode: "OpenCode CLI",
+  pi: "Pi",
   acp: "ACP",
   mock: "Mock",
 };
@@ -1723,7 +1727,7 @@ export function App() {
 
   const availableRuntimeNames = runtimes
     .filter((r) => r.available && r.type !== "mock")
-    .map((r) => (r.type === "claude-sdk" ? "Claude ✓" : r.type === "codex-app" ? "Codex ✓" : `${r.type} ✓`));
+    .map((r) => `${RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type} ✓`);
 
   return (
     <div className={`shell${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}>
@@ -2324,11 +2328,9 @@ export function App() {
                           sidebarContextMenu?.target.kind === "session" &&
                           sidebarContextMenu.target.channel.id === channel.id;
                         const sessionRtLabel =
-                          channel.session?.runtimeType === "codex-app"
-                            ? "Codex"
-                            : channel.session?.runtimeType === "claude-sdk"
-                              ? "Claude"
-                              : "";
+                          (channel.session?.runtimeType &&
+                            RUNTIME_SHORT_LABELS[channel.session.runtimeType]) ||
+                          "";
                         const progress = channel.session?.taskProgress;
                         const stateLabel =
                           progress?.state === "done"
@@ -2423,23 +2425,22 @@ export function App() {
                               {channel.session?.busy && (
                                 <span className="session-busy-dot" title="运行中" />
                               )}
-                              {channel.session?.runtimeType === "claude-sdk" ? (
-                                <span
-                                  className="session-rt-logo claude"
-                                  title="Claude Code"
-                                  aria-label="Claude Code"
-                                >
-                                  <IconClaude size={13} />
-                                </span>
-                              ) : channel.session?.runtimeType === "codex-app" ? (
-                                <span
-                                  className="session-rt-logo codex"
-                                  title="Codex"
-                                  aria-label="Codex"
-                                >
-                                  <IconCodex size={13} />
-                                </span>
-                              ) : null}
+                              {channel.session?.runtimeType &&
+                                channel.session.runtimeType !== "mock" && (
+                                  <span
+                                    className={`session-rt-logo ${
+                                      channel.session.runtimeType === "claude-sdk"
+                                        ? "claude"
+                                        : channel.session.runtimeType === "codex-app"
+                                          ? "codex"
+                                          : ""
+                                    }`}
+                                    title={RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}
+                                    aria-label={RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}
+                                  >
+                                    <RuntimeBrandIcon type={channel.session.runtimeType} size={13} />
+                                  </span>
+                                )}
                             </div>
                           </div>
                         );
@@ -2716,6 +2717,14 @@ export function App() {
               bots={bots}
               onRefresh={refreshCore}
               onOpenCreateBot={() => setShowCreateBot(true)}
+              onOpenSkills={() => {
+                setShowSettings(false);
+                setWorkspaceView("skills");
+              }}
+              onOpenAutomations={() => {
+                setShowSettings(false);
+                setWorkspaceView("automations");
+              }}
               onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
             />
@@ -3006,11 +3015,7 @@ export function App() {
                     parentChannel.name.trim() === parentBot!.name.trim();
                   const parentLabel = isHomeParent ? "默认主会话" : parentChannel.name;
                   const subRtLabel =
-                    activeChannel.session.runtimeType === "claude-sdk"
-                      ? "Claude"
-                      : activeChannel.session.runtimeType === "codex-app"
-                        ? "Codex"
-                        : "";
+                    RUNTIME_SHORT_LABELS[activeChannel.session.runtimeType] || "";
                   const subProgress = activeChannel.session.taskProgress;
                   const subStatusLabel = activeChannel.session.busy
                     ? "运行中"

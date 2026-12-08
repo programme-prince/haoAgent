@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractDeviceCode, extractLoginUrl, stripAnsi } from "./manager.js";
+import { extractDeviceCode, extractLoginUrl, RuntimeManager, stripAnsi } from "./manager.js";
 
 describe("runtime login URL & device code extractors", () => {
   it("strips ANSI color escapes and extracts Claude Code OAuth URL", () => {
@@ -40,5 +40,39 @@ describe("runtime login URL & device code extractors", () => {
 
   it("ignores bare localhost URLs when no external auth URL is present", () => {
     expect(extractLoginUrl("Listening on http://localhost:1455/callback")).toBeUndefined();
+  });
+});
+
+describe("RuntimeManager registered CLI adapters", () => {
+  it("registers Antigravity CLI, OpenCode CLI, and Pi alongside Claude Code and Codex", async () => {
+    const manager = new RuntimeManager();
+    for (const rt of ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp", "mock"] as const) {
+      expect(manager.getAdapter(rt).type).toBe(rt);
+    }
+
+    const fakeMissing = "__haoagent_nonexistent_cli_binary__";
+    const health = await manager.checkAllHealth(
+      {
+        antigravity: fakeMissing,
+        opencode: fakeMissing,
+        pi: fakeMissing,
+      },
+      { checkUpdates: false }
+    );
+
+    const byType = new Map(health.map((item) => [item.type, item]));
+    for (const [type, expectedName] of [
+      ["antigravity", "Antigravity CLI"],
+      ["opencode", "OpenCode CLI"],
+      ["pi", "Pi"],
+    ] as const) {
+      const info = byType.get(type);
+      expect(info).toBeDefined();
+      expect(info?.displayName).toBe(expectedName);
+      expect(info?.available).toBe(false);
+      expect(info?.canInstall).toBe(true);
+      expect(info?.installCommand).toBeTruthy();
+      expect(info?.isDebug).toBe(false);
+    }
   });
 });

@@ -55,11 +55,15 @@ import {
   IconTrash,
   IconWrench,
   IconZap,
+  RuntimeBrandIcon,
 } from "../icons.js";
 
 const RUNTIME_LABELS: Record<string, string> = {
   "claude-sdk": "Claude Code",
   "codex-app": "Codex",
+  antigravity: "Antigravity CLI",
+  opencode: "OpenCode CLI",
+  pi: "Pi",
   acp: "ACP 智能体",
   mock: "Mock 模拟器",
 };
@@ -1343,19 +1347,37 @@ export function InspectorBotSettingsSubview(props: {
       value: "claude-sdk",
       label: "Claude Code",
       sublabel: "Anthropic Claude Code CLI",
-      icon: <IconClaude size={14} />,
+      icon: <RuntimeBrandIcon type="claude-sdk" size={14} />,
     },
     {
       value: "codex-app",
       label: "Codex",
       sublabel: "OpenAI Codex App Server",
-      icon: <IconCodex size={14} />,
+      icon: <RuntimeBrandIcon type="codex-app" size={14} />,
+    },
+    {
+      value: "antigravity",
+      label: "Antigravity CLI",
+      sublabel: "Google Antigravity 终端智能体（agy）",
+      icon: <RuntimeBrandIcon type="antigravity" size={14} />,
+    },
+    {
+      value: "opencode",
+      label: "OpenCode CLI",
+      sublabel: "开源多模型终端智能体（opencode）",
+      icon: <RuntimeBrandIcon type="opencode" size={14} />,
+    },
+    {
+      value: "pi",
+      label: "Pi",
+      sublabel: "极简终端编程智能体（pi.dev）",
+      icon: <RuntimeBrandIcon type="pi" size={14} />,
     },
     {
       value: "acp",
       label: "ACP 智能体",
       sublabel: "自定义 ACP 兼容代理",
-      icon: <IconBot size={14} />,
+      icon: <RuntimeBrandIcon type="acp" size={14} />,
     },
   ];
 
@@ -1410,14 +1432,7 @@ export function InspectorBotSettingsSubview(props: {
     return found ? found.label : cur;
   }, [props.bot.runtimeConfig.model, modelSelectOptions]);
 
-  const runtimeIcon =
-    activeRuntime === "claude-sdk" ? (
-      <IconClaude size={13} />
-    ) : activeRuntime === "codex-app" ? (
-      <IconCodex size={13} />
-    ) : (
-      <IconBot size={13} />
-    );
+  const runtimeIcon = <RuntimeBrandIcon type={activeRuntime} size={14} />;
 
   const patchBot = async (
     patch: Parameters<typeof api.updateBot>[1],
@@ -1441,7 +1456,11 @@ export function InspectorBotSettingsSubview(props: {
       await api.updateBot(props.bot.id, { runtimeType: nextRuntime });
       if (
         props.activeChannel?.type === "dm" &&
-        (nextRuntime === "claude-sdk" || nextRuntime === "codex-app")
+        (nextRuntime === "claude-sdk" ||
+          nextRuntime === "codex-app" ||
+          nextRuntime === "antigravity" ||
+          nextRuntime === "opencode" ||
+          nextRuntime === "pi")
       ) {
         await api.updateSessionConfig(props.activeChannel.id, {
           runtimeType: nextRuntime,

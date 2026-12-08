@@ -1369,4 +1369,73 @@ describe("haoAgent Daemon end-to-end", () => {
       { type: "text", text: "最终结论：一切正常。" },
     ]);
   });
+
+  it("supports optional non-destructive workspace migration and rejects nested paths", async () => {
+    const newWs = path.join(tmpDir, "target-workspace");
+    const bot = daemon.botRegistry.createBot({
+      id: "migrator",
+      name: "Migrator",
+      role: "测试工作区迁移",
+      persona: "测试用 Bot",
+      runtimeType: "mock",
+      avatar: "cat",
+      isMaster: false,
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "ask-all",
+      extraMcpServers: [],
+    });
+
+    const oldWs = path.join(tmpDir, "bots", bot.id, "workspace");
+    fs.mkdirSync(path.join(oldWs, "notes"), { recursive: true });
+    fs.mkdirSync(path.join(oldWs, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(oldWs, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(oldWs, "notes", "plan.md"), "old plan", "utf-8");
+    fs.writeFileSync(path.join(oldWs, "shared.txt"), "from old", "utf-8");
+    fs.writeFileSync(path.join(oldWs, ".git", "HEAD"), "ref: refs/heads/main", "utf-8");
+    fs.writeFileSync(path.join(oldWs, "node_modules", "pkg", "index.js"), "module.exports={}", "utf-8");
+
+    fs.mkdirSync(newWs, { recursive: true });
+    fs.writeFileSync(path.join(newWs, "shared.txt"), "keep existing", "utf-8");
+
+    const base = `http://127.0.0.1:${daemon.port}`;
+    const res = await fetch(`${base}/api/v1/bots/${bot.id}/workspace`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workspaceRoot: newWs,
+        migrateFiles: true,
+        resetActiveSession: true,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      bot: { workspaceRoot: string };
+      migration: { copied: number; skipped: number; skippedDirs: string[] };
+      sessionReset: boolean;
+    };
+    expect(body.bot.workspaceRoot).toBe(newWs);
+    expect(body.migration.copied).toBe(1);
+    expect(body.migration.skipped).toBe(1);
+    expect(body.migration.skippedDirs).toEqual(expect.arrayContaining([".git", "node_modules"]));
+    expect(body.sessionReset).toBe(true);
+    expect(fs.readFileSync(path.join(newWs, "notes", "plan.md"), "utf-8")).toBe("old plan");
+    expect(fs.readFileSync(path.join(newWs, "shared.txt"), "utf-8")).toBe("keep existing");
+    expect(fs.existsSync(path.join(newWs, ".git"))).toBe(false);
+    expect(fs.existsSync(path.join(newWs, "node_modules"))).toBe(false);
+    // Original files remain untouched
+    expect(fs.readFileSync(path.join(oldWs, "notes", "plan.md"), "utf-8")).toBe("old plan");
+
+    // Nested path must be rejected safely without mutating bot config
+    const nestedRes = await fetch(`${base}/api/v1/bots/${bot.id}/workspace`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workspaceRoot: path.join(newWs, "subdir"),
+        migrateFiles: true,
+      }),
+    });
+    expect(nestedRes.status).toBe(400);
+    expect(daemon.botRegistry.getBot(bot.id)?.workspaceRoot).toBe(newWs);
+  });
 });

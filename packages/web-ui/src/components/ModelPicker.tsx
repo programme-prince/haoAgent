@@ -19,6 +19,9 @@ const EFFORT_META: Record<ReasoningEffort, { label: string; desc: string }> = {
 const RUNTIME_LABELS: Record<string, string> = {
   "claude-sdk": "Claude Code",
   "codex-app": "Codex",
+  antigravity: "Antigravity CLI",
+  opencode: "OpenCode CLI",
+  pi: "Pi",
   acp: "ACP",
   mock: "Mock",
 };

@@ -161,6 +161,20 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+  updateBotWorkspace: (
+    botId: string,
+    input: { workspaceRoot: string; migrateFiles?: boolean; resetActiveSession?: boolean }
+  ) =>
+    request<{
+      bot: BotConfig;
+      oldWorkspace: string;
+      newWorkspace: string;
+      migration?: { copied: number; skipped: number; skippedDirs: string[] };
+      sessionReset: boolean;
+    }>(`/api/v1/bots/${encodeURIComponent(botId)}/workspace`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
   deleteBot: (botId: string) =>
     request<{ deleted: boolean }>(`/api/v1/bots/${encodeURIComponent(botId)}`, { method: "DELETE" }),
 

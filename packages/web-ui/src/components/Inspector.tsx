@@ -53,6 +53,9 @@ type OpenPopover = null | "filter" | "more" | "fileScope" | "fileMore";
 const RUNTIME_SHORT: Record<string, string> = {
   "claude-sdk": "Claude Code",
   "codex-app": "Codex",
+  antigravity: "Antigravity CLI",
+  opencode: "OpenCode CLI",
+  pi: "Pi",
   acp: "ACP",
   mock: "Mock",
 };

@@ -9,6 +9,7 @@ import type {
   CreateWorkItemInput,
   ForgetMemoryInput,
   ForgetMemoryResult,
+  InteractiveRuntimeType,
   MemoryItem,
   MemorySearchResult,
   MessageRecord,
@@ -56,7 +57,7 @@ export interface HubBackendBridge {
     params: {
       title: string;
       task: string;
-      runtimeType?: "codex-app" | "claude-sdk";
+      runtimeType?: InteractiveRuntimeType;
       model?: string;
       reasoningEffort?: ReasoningEffort;
       approvalPolicy?: ApprovalPolicy;
@@ -705,8 +706,14 @@ export class HubMcpHandler {
           throw new Error("title and task are required");
         }
         const rtRaw = typeof args.runtime_type === "string" ? args.runtime_type.trim() : "";
-        const runtimeType =
-          rtRaw === "codex-app" || rtRaw === "claude-sdk" ? rtRaw : undefined;
+        const runtimeType: InteractiveRuntimeType | undefined =
+          rtRaw === "codex-app" ||
+          rtRaw === "claude-sdk" ||
+          rtRaw === "antigravity" ||
+          rtRaw === "opencode" ||
+          rtRaw === "pi"
+            ? rtRaw
+            : undefined;
         const model = typeof args.model === "string" ? args.model.trim() || undefined : undefined;
         const effRaw = typeof args.reasoning_effort === "string" ? args.reasoning_effort.trim() : "";
         const reasoningEffort =

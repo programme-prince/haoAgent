@@ -6,7 +6,7 @@ import type {
   RuntimeHealthInfo,
   RuntimeType,
 } from "@haoagent/shared";
-import { IconCheck, IconClose, IconPlus } from "../icons.js";
+import { IconCheck, IconClose, IconPlus, RuntimeBrandIcon } from "../icons.js";
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 
 const RUNTIME_META: Record<
@@ -20,6 +20,18 @@ const RUNTIME_META: Record<
   "codex-app": {
     title: "Codex",
     subtitle: "驱动本机 Codex App-Server（双向 JSON-RPC 与审批）",
+  },
+  antigravity: {
+    title: "Antigravity CLI",
+    subtitle: "驱动 Google Antigravity 终端智能体（agy）",
+  },
+  opencode: {
+    title: "OpenCode CLI",
+    subtitle: "驱动开源 OpenCode 终端智能体（支持多模型供应商）",
+  },
+  pi: {
+    title: "Pi",
+    subtitle: "驱动极简终端编程智能体（pi.dev JSON / RPC 模式）",
   },
   acp: {
     title: "ACP 标准协议",
@@ -71,8 +83,8 @@ export function CreateBotModal(props: {
   const healthMap = new Map(props.runtimes.map((r) => [r.type, r]));
   const selectedModels = healthMap.get(runtimeType)?.models ?? [];
   const selectableRuntimes: RuntimeType[] = props.developerMode
-    ? ["claude-sdk", "codex-app", "acp", "mock"]
-    : ["claude-sdk", "codex-app", "acp"];
+    ? ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp", "mock"]
+    : ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp"];
 
   const handleNameChange = (val: string) => {
     setName(val);
@@ -186,7 +198,10 @@ export function CreateBotModal(props: {
                     onClick={() => setRuntimeType(rt)}
                   >
                     <div className="runtime-option-top">
-                      <span className="runtime-option-title">{meta.title}</span>
+                      <span className="runtime-option-title" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <RuntimeBrandIcon type={rt} size={15} />
+                        <span>{meta.title}</span>
+                      </span>
                       <span
                         className={`status-pill ${health?.available ? "ok" : "muted"}`}
                       >

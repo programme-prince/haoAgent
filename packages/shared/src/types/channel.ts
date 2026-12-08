@@ -1,14 +1,16 @@
 import { z } from "zod";
 import {
   ApprovalPolicySchema,
+  InteractiveRuntimeTypeSchema,
   ReasoningEffortSchema,
   type ApprovalPolicy,
+  type InteractiveRuntimeType,
   type ReasoningEffort,
   type RuntimeType,
 } from "./bot.js";
 
 export const CreateBotSessionInputSchema = z.object({
-  runtimeType: z.enum(["codex-app", "claude-sdk"]),
+  runtimeType: InteractiveRuntimeTypeSchema,
   name: z.string().trim().min(1).max(80).optional(),
   parentSessionId: z.string().min(1).optional(),
   reuseEmpty: z.boolean().optional(),
@@ -25,7 +27,7 @@ export const DispatchTaskSchema = CreateBotSessionInputSchema.pick({ model: true
 export interface SubsessionProgress { activity: string; updatedAt: string; state: string }
 export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });
 export const UpdateSessionConfigInputSchema = z.object({
-  runtimeType: z.enum(["codex-app", "claude-sdk"]).optional(),
+  runtimeType: InteractiveRuntimeTypeSchema.optional(),
   model: z.string().trim().max(120).nullable().optional(),
   reasoningEffort: ReasoningEffortSchema.nullable().optional(),
   approvalPolicy: ApprovalPolicySchema.optional(),

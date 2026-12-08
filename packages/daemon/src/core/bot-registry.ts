@@ -33,6 +33,90 @@ interface BotRow {
   updated_at: string;
 }
 
+const MIGRATION_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".pnpm-store",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "dist",
+  "build",
+  ".next",
+]);
+
+export interface WorkspaceMigrationResult {
+  copied: number;
+  skipped: number;
+  skippedDirs: string[];
+}
+
+function isSameOrSubPath(parentPath: string, candidatePath: string): boolean {
+  const rel = path.relative(parentPath, candidatePath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * 安全复制旧工作区文件到新目录：
+ * - 仅复制，不删除源目录文件
+ * - 遇到目标目录同名文件时跳过，不覆盖
+ * - 自动跳过 .git / node_modules 等大型或版本控制目录，并拒绝父子嵌套路径
+ */
+export function copyWorkspaceFiles(
+  sourceDir: string,
+  targetDir: string
+): WorkspaceMigrationResult {
+  const srcRoot = path.resolve(sourceDir);
+  const dstRoot = path.resolve(targetDir);
+  if (srcRoot.toLowerCase() === dstRoot.toLowerCase()) {
+    return { copied: 0, skipped: 0, skippedDirs: [] };
+  }
+  if (isSameOrSubPath(srcRoot, dstRoot) || isSameOrSubPath(dstRoot, srcRoot)) {
+    throw new Error(
+      "新工作区与旧工作区存在包含关系，为避免循环复制已取消迁移；请取消勾选「复制旧工作区文件」后保存"
+    );
+  }
+  if (!fs.existsSync(srcRoot)) {
+    return { copied: 0, skipped: 0, skippedDirs: [] };
+  }
+  const stat = fs.statSync(srcRoot);
+  if (!stat.isDirectory()) {
+    return { copied: 0, skipped: 0, skippedDirs: [] };
+  }
+
+  fs.mkdirSync(dstRoot, { recursive: true });
+  let copied = 0;
+  let skipped = 0;
+  const skippedDirsSet = new Set<string>();
+
+  const walk = (curSrc: string, curDst: string) => {
+    const entries = fs.readdirSync(curSrc, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const srcPath = path.join(curSrc, entry.name);
+      const dstPath = path.join(curDst, entry.name);
+      if (entry.isDirectory()) {
+        if (MIGRATION_SKIP_DIRS.has(entry.name)) {
+          skippedDirsSet.add(entry.name);
+          continue;
+        }
+        fs.mkdirSync(dstPath, { recursive: true });
+        walk(srcPath, dstPath);
+      } else if (entry.isFile()) {
+        if (fs.existsSync(dstPath)) {
+          skipped++;
+        } else {
+          fs.copyFileSync(srcPath, dstPath, fs.constants.COPYFILE_EXCL);
+          copied++;
+        }
+      }
+    }
+  };
+
+  walk(srcRoot, dstRoot);
+  return { copied, skipped, skippedDirs: Array.from(skippedDirsSet) };
+}
+
 export class BotRegistry {
   private readonly busyBots = new Set<string>();
 
