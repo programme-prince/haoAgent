@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import { IconUpload } from "../icons.js";
+import { IconGroup, IconUpload } from "../icons.js";
 
 const animalDesigns = {
   cat: {
@@ -324,6 +324,86 @@ export function BotAvatar({
       <svg viewBox="0 0 32 32" fill="none">
         {design.art}
       </svg>
+    </span>
+  );
+}
+
+export interface GroupAvatarMember {
+  id?: string;
+  avatar?: string;
+  name?: string;
+}
+
+function splitGroupAvatarRows<T>(items: T[]): { cols: number; rows: T[][] } {
+  const count = items.length;
+  if (count <= 2) return { cols: Math.max(count, 1), rows: [items] };
+  if (count === 3) return { cols: 2, rows: [items.slice(0, 1), items.slice(1, 3)] };
+  if (count === 4) return { cols: 2, rows: [items.slice(0, 2), items.slice(2, 4)] };
+  const topCount = count % 3 === 0 ? 3 : count % 3;
+  const rows: T[][] = [items.slice(0, topCount)];
+  for (let i = topCount; i < count; i += 3) {
+    rows.push(items.slice(i, i + 3));
+  }
+  return { cols: 3, rows };
+}
+
+export function GroupAvatar({
+  members,
+  size = "md",
+}: {
+  members: GroupAvatarMember[];
+  size?: "xs" | "sm" | "md" | "lg";
+}) {
+  const maxTiles = size === "xs" ? 4 : 9;
+  const visible = members.slice(0, maxTiles);
+
+  if (visible.length === 0) {
+    const iconSize = size === "lg" ? 24 : size === "sm" ? 13 : size === "xs" ? 11 : 15;
+    return (
+      <span className={`avatar group group-avatar-empty ${size}`} aria-hidden="true">
+        <IconGroup size={iconSize} />
+      </span>
+    );
+  }
+
+  if (visible.length === 1) {
+    return <BotAvatar value={visible[0].avatar} size={size} />;
+  }
+
+  const { cols, rows } = splitGroupAvatarRows(visible);
+
+  return (
+    <span
+      className={`avatar group-avatar ${size} cols-${cols}`}
+      style={{ "--ga-cols": cols } as React.CSSProperties}
+      aria-hidden="true"
+    >
+      {rows.map((row, rowIdx) => (
+        <span className="group-avatar-row" key={rowIdx}>
+          {row.map((member, tileIdx) => {
+            const key = member.id ? `${member.id}-${rowIdx}-${tileIdx}` : `${rowIdx}-${tileIdx}`;
+            if (isCustomAvatarUrl(member.avatar)) {
+              return (
+                <span className="group-avatar-tile custom-img" key={key}>
+                  <img src={member.avatar} alt="" draggable={false} />
+                </span>
+              );
+            }
+            const design = animalDesigns[resolveAnimalId(member.avatar)];
+            return (
+              <span
+                className="group-avatar-tile"
+                key={key}
+                style={{ background: design.bg }}
+              >
+                <svg viewBox="0 0 32 32" fill="none">
+                  {design.art}
+                </svg>
+              </span>
+            );
+          })}
+        </span>
+      ))}
     </span>
   );
 }

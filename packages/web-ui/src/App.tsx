@@ -25,7 +25,8 @@ import {
   MarkdownContent,
   renderTextWithMentions,
 } from "./components/MarkdownContent.js";
-import { BotAvatar } from "./components/BotAvatar.js";
+import { BotAvatar, GroupAvatar } from "./components/BotAvatar.js";
+import { Collapsible } from "./components/Collapsible.js";
 import { MessageJumpRail } from "./components/MessageJumpRail.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
@@ -59,9 +60,9 @@ import {
   IconGitFork,
   IconGithub,
   IconGroup,
-  IconHash,
   IconPaperclip,
   IconPlus,
+  IconPrimarySession,
   IconRefresh,
   IconReply,
   IconSearch,
@@ -70,6 +71,7 @@ import {
   IconSidebarRight,
   IconSparkles,
   IconStop,
+  IconSubSession,
   IconXSocial,
   IconZap,
 } from "./icons.js";
@@ -1268,12 +1270,20 @@ export function App() {
             const ch = channelMap.get(id);
             if (!ch) return null;
             const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
+            const groupMembers =
+              ch.type === "group"
+                ? ch.memberBotIds.map((botId) => botMap.get(botId) ?? { id: botId, name: botId })
+                : [];
             const title = dmBot && ch.id !== `ch_dm_${dmBot.id}` ? `${dmBot.name} · ${ch.name}` : dmBot?.name || ch.name;
             const active = !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
             return (
               <div key={id} className={`tab-item ${active ? "active" : ""}`}>
                 <button className="tab-select" aria-pressed={active} title={title} onClick={() => openChannelTab(id)}>
-                  {ch.type === "group" ? <IconHash size={14} /> : <IconBot size={14} />}
+                  {ch.type === "group" ? (
+                    <GroupAvatar members={groupMembers} size="xs" />
+                  ) : (
+                    <IconBot size={14} />
+                  )}
                   <span className="tab-label">{title}</span>
                 </button>
                 <button className="tab-close" aria-label={`关闭 ${title}`} onClick={(e) => closeChannelTab(id, e)}>
@@ -1568,13 +1578,23 @@ export function App() {
           <aside className="sidebar">
             <div className="sidebar-search-wrap">
               <div className="sidebar-search">
-                <IconSearch size={16} />
+                <IconSearch size={14} />
                 <input
                   aria-label="搜索侧栏"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索"
+                  placeholder="搜索 Bot、会话或群聊"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="sidebar-search-clear"
+                    aria-label="清除搜索"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1586,14 +1606,25 @@ export function App() {
             >
               {/* Bots Section */}
               <div className="sec-header">
-                <button className="sec-toggle" onClick={() => setBotsOpen((v) => !v)}>
+                <button
+                  type="button"
+                  className="sec-toggle"
+                  aria-expanded={botsOpen}
+                  onClick={() => setBotsOpen((v) => !v)}
+                >
+                  <IconChevronRight
+                    size={12}
+                    className={`disclosure-chevron ${botsOpen ? "open" : ""}`}
+                  />
                   <span>Bots</span>
-                  {botsOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                  <span className="sec-count">{filteredBots.length}</span>
                 </button>
                 <div className="sec-actions">
                   <button
-                    className="icon-btn"
+                    type="button"
+                    className="sec-add-btn"
                     title="创建 Bot"
+                    aria-label="创建 Bot"
                     onClick={() => setShowCreateBot(true)}
                   >
                     <IconPlus size={14} />
@@ -1601,8 +1632,8 @@ export function App() {
                 </div>
               </div>
 
-              {botsOpen && (
-                <>
+              <Collapsible open={botsOpen} className="sec-collapsible">
+                <div className="sec-list">
                   {filteredBots.length === 0 ? (
                     <div className="side-empty">
                       <span>{bots.length === 0 ? "还没有创建任何 Bot" : "无匹配 Bot"}</span>
@@ -1618,9 +1649,11 @@ export function App() {
                   ) : (
                     filteredBots.map((bot) => {
                       const dmId = `ch_dm_${bot.id}`;
+                      const dmChannel = channelMap.get(dmId) ?? null;
                       const sessions = dmChannels.filter(
                         (channel) => channel.id !== dmId && channel.memberBotIds[0] === bot.id
                       );
+                      const totalSessionsCount = sessions.length + (dmChannel ? 1 : 0);
                       const botDirectMatch =
                         !q ||
                         bot.name.toLowerCase().includes(q) ||
@@ -1629,7 +1662,7 @@ export function App() {
                         q && !botDirectMatch
                           ? sessions.filter((s) => s.name.toLowerCase().includes(q))
                           : sessions;
-                      const matched = new Set(matchingSessions.map(c => c.id));
+                      const matched = new Set(matchingSessions.map((c) => c.id));
                       const children = new Map<string, ChannelRecord[]>();
                       for (const child of sessions) {
                         const parentId = child.session?.parentSessionId;
@@ -1639,18 +1672,162 @@ export function App() {
                           children.set(parentId, siblings);
                         }
                       }
-                      const visibleSessions = [
-                        ...(children.get(dmId) ?? []),
-                        ...sessions.filter(c => c.session?.primary && (matched.has(c.id) || children.has(c.id)))
-                          .flatMap(root => [root, ...(collapsedRoots[root.id] && !q ? [] : children.get(root.id) ?? [])]),
+                      const dmChildren = children.get(dmId) ?? [];
+                      const showDmRoot =
+                        sessions.length > 0 &&
+                        Boolean(dmChannel) &&
+                        (!q ||
+                          botDirectMatch ||
+                          dmChildren.length > 0 ||
+                          Boolean(dmChannel?.name.toLowerCase().includes(q)) ||
+                          "默认主会话".includes(q));
+                      const primaryRoots = [
+                        ...(showDmRoot && dmChannel ? [dmChannel] : []),
+                        ...sessions.filter(
+                          (c) => c.session?.primary && (matched.has(c.id) || children.has(c.id))
+                        ),
                       ];
+                      const orphanDmChildren = !showDmRoot && !dmChannel ? dmChildren : [];
+                      const hasVisibleSessions =
+                        primaryRoots.length > 0 || orphanDmChildren.length > 0;
                       const isActive = activeChannelId === dmId;
                       const isCollapsed = Boolean(collapsedBotIds[bot.id]) && !q;
                       const hasActiveSubSession = sessions.some((s) => s.id === activeChannelId);
+                      const hasAnyActiveSession = isActive || hasActiveSubSession;
                       const hasBusySubSession = sessions.some((s) => s.session?.busy);
                       const isContextOpen =
                         sidebarContextMenu?.target.kind === "bot" &&
                         sidebarContextMenu.target.bot.id === bot.id;
+
+                      const renderSessionRow = (
+                        channel: ChannelRecord,
+                        opts?: {
+                          isHome?: boolean;
+                          nested?: boolean;
+                          childCount?: number;
+                          isRootCollapsed?: boolean;
+                          hasActiveDescendant?: boolean;
+                          onToggleRoot?: () => void;
+                        }
+                      ) => {
+                        const isPrimary = Boolean(opts?.isHome || channel.session?.primary);
+                        const displayName =
+                          opts?.isHome && channel.name.trim() === bot.name.trim()
+                            ? "默认主会话"
+                            : channel.name;
+                        const sessionContextOpen =
+                          sidebarContextMenu?.target.kind === "session" &&
+                          sidebarContextMenu.target.channel.id === channel.id;
+                        const sessionRtLabel =
+                          channel.session?.runtimeType === "codex-app"
+                            ? "Codex"
+                            : channel.session?.runtimeType === "claude-sdk"
+                              ? "Claude"
+                              : "";
+                        const progress = channel.session?.taskProgress;
+                        const stateLabel =
+                          progress?.state === "done"
+                            ? "已完成"
+                            : progress?.state === "error"
+                              ? "失败"
+                              : progress?.state === "cancelled"
+                                ? "已中断"
+                                : "运行中";
+                        const progressLabel = progress
+                          ? `${stateLabel} · ${progress.activity} · ${new Date(progress.updatedAt).toLocaleTimeString()}`
+                          : "";
+                        const sessionTooltip = [
+                          opts?.isHome ? "默认主会话" : isPrimary ? "主会话" : "分会话",
+                          progressLabel,
+                          displayName,
+                          sessionRtLabel ? `引擎: ${sessionRtLabel}` : "",
+                          channel.session?.model ? `模型: ${channel.session.model}` : "",
+                          channel.session?.reasoningEffort
+                            ? `推理: ${channel.session.reasoningEffort}`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ");
+
+                        return (
+                          <div
+                            key={channel.id}
+                            role="button"
+                            tabIndex={0}
+                            className={`bot-session-row ${isPrimary ? "is-primary" : "is-sub"} ${opts?.nested ? "is-nested" : ""} ${channel.id === activeChannelId ? "active" : ""} ${opts?.hasActiveDescendant && opts?.isRootCollapsed ? "has-active-child" : ""} ${sessionContextOpen ? "context-open" : ""}`}
+                            aria-pressed={channel.id === activeChannelId}
+                            title={sessionTooltip}
+                            onClick={() => openChannelTab(channel.id)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openChannelTab(channel.id);
+                              }
+                            }}
+                            onContextMenu={(e) =>
+                              openSidebarContextMenu(e, {
+                                kind: "session",
+                                channel,
+                                bot,
+                              })
+                            }
+                          >
+                            <span
+                              className={`session-type-icon ${isPrimary ? "primary" : "sub"}`}
+                              aria-hidden="true"
+                            >
+                              {isPrimary ? (
+                                <IconPrimarySession size={12} />
+                              ) : (
+                                <IconSubSession size={12} />
+                              )}
+                            </span>
+                            <span className="bot-session-name">
+                              <span className="bot-session-title">{displayName}</span>
+                              {progressLabel && (
+                                <small className="task-activity">{progressLabel}</small>
+                              )}
+                              {!!channel.session?.pendingTasks && (
+                                <small className="task-activity">
+                                  等待 {channel.session.pendingTasks} 个分会话回报
+                                </small>
+                              )}
+                            </span>
+                            <div
+                              className="bot-session-meta"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {opts?.childCount && opts.childCount > 0 && !q && opts.onToggleRoot ? (
+                                <button
+                                  type="button"
+                                  className={`session-disclosure ${opts.isRootCollapsed ? "is-collapsed" : ""} ${opts.hasActiveDescendant && opts.isRootCollapsed ? "has-active" : ""}`}
+                                  aria-expanded={!opts.isRootCollapsed}
+                                  aria-label={`${opts.isRootCollapsed ? "展开" : "收起"}「${displayName}」的 ${opts.childCount} 个分会话`}
+                                  title={`${opts.isRootCollapsed ? "展开" : "收起"}分会话 (${opts.childCount})`}
+                                  onClick={opts.onToggleRoot}
+                                >
+                                  <span>{opts.childCount}</span>
+                                  <IconChevronRight
+                                    size={11}
+                                    className={`disclosure-chevron ${!opts.isRootCollapsed ? "open" : ""}`}
+                                  />
+                                </button>
+                              ) : null}
+                              {channel.session?.busy ? (
+                                <span className="session-busy-dot" title="运行中" />
+                              ) : (
+                                sessionRtLabel && (
+                                  <span
+                                    className={`session-rt-pill ${channel.session?.runtimeType === "claude-sdk" ? "claude" : "codex"}`}
+                                  >
+                                    {sessionRtLabel}
+                                  </span>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        );
+                      };
 
                       return (
                         <div
@@ -1660,7 +1837,7 @@ export function App() {
                           <div
                             role="button"
                             tabIndex={0}
-                            className={`bot-row bot-card ${isActive ? "active" : ""} ${hasActiveSubSession && isCollapsed ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""}`}
+                            className={`bot-row bot-card ${isActive && (!showDmRoot || isCollapsed) ? "active" : ""} ${hasAnyActiveSession && isCollapsed && !(isActive && !showDmRoot) ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""}`}
                             onClick={() => openChannelTab(dmId)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " ") {
@@ -1672,7 +1849,7 @@ export function App() {
                               openSidebarContextMenu(e, {
                                 kind: "bot",
                                 bot,
-                                sessionsCount: sessions.length,
+                                sessionsCount: sessions.length > 0 ? totalSessionsCount : 0,
                                 collapsed: isCollapsed,
                               })
                             }
@@ -1690,172 +1867,157 @@ export function App() {
                                   <span className="bot-state-pill paused">已暂停</span>
                                 ) : bot.status === "busy" ? (
                                   <span className="bot-state-pill busy">运行中</span>
-                                ) : (
-                                  null
-                                )}
+                                ) : null}
                               </div>
-                              <div className="bot-row-bottom">
-                                <span className="bot-row-sub">{bot.role}</span>
-                                <div
-                                  className="bot-row-controls"
-                                  onClick={(e) => e.stopPropagation()}
+                              <div className="bot-row-sub">{bot.role}</div>
+                            </div>
+                            <div
+                              className="bot-row-controls"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                className={`bot-ctrl-btn bot-add-session-btn ${sessionCreator === bot.id ? "open" : ""}`}
+                                aria-label={`为 ${bot.name} 新建会话`}
+                                title="新建主会话"
+                                aria-expanded={sessionCreator === bot.id}
+                                onClick={() =>
+                                  setSessionCreator((current) =>
+                                    current === bot.id ? null : bot.id
+                                  )
+                                }
+                              >
+                                <IconPlus size={13} />
+                              </button>
+                              {sessions.length > 0 && (
+                                <button
+                                  type="button"
+                                  className={`bot-ctrl-btn bot-collapse-btn ${isCollapsed ? "is-collapsed" : "is-expanded"} ${hasAnyActiveSession && isCollapsed ? "has-active" : ""}`}
+                                  aria-label={
+                                    isCollapsed
+                                      ? `展开 ${bot.name} 的 ${totalSessionsCount} 个会话`
+                                      : `收起 ${bot.name} 的会话`
+                                  }
+                                  title={
+                                    isCollapsed
+                                      ? `展开会话 (${totalSessionsCount})`
+                                      : `收起会话 (${totalSessionsCount})`
+                                  }
+                                  aria-expanded={!isCollapsed}
+                                  onClick={() => toggleBotCollapsed(bot.id)}
                                 >
-                                  <button
-                                    type="button"
-                                    className={`bot-ctrl-btn bot-add-session-btn ${sessionCreator === bot.id ? "open" : ""}`}
-                                    aria-label={`为 ${bot.name} 新建会话`}
-                                    title="新建主会话"
-                                    aria-expanded={sessionCreator === bot.id}
-                                    onClick={() =>
-                                      setSessionCreator((current) =>
-                                        current === bot.id ? null : bot.id
-                                      )
-                                    }
-                                  >
-                                    <IconPlus size={13} />
-                                  </button>
-                                  {sessions.length > 0 && (
-                                    <button
-                                      type="button"
-                                      className={`bot-ctrl-btn bot-collapse-btn ${isCollapsed ? "is-collapsed" : ""}`}
-                                      aria-label={
-                                        isCollapsed
-                                          ? `展开 ${bot.name} 的 ${sessions.length} 个其他会话`
-                                          : `收起 ${bot.name} 的其他会话`
-                                      }
-                                      title={
-                                        isCollapsed
-                                          ? `展开其他会话 (${sessions.length})`
-                                          : "收起其他会话"
-                                      }
-                                      aria-expanded={!isCollapsed}
-                                      onClick={() => toggleBotCollapsed(bot.id)}
-                                    >
-                                      {isCollapsed && (
-                                        <span className="bot-session-count">
-                                          {sessions.length}
-                                        </span>
-                                      )}
-                                      {isCollapsed ? (
-                                        <IconChevronRight size={13} />
-                                      ) : (
-                                        <IconChevronDown size={13} />
-                                      )}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
+                                  <span className="bot-session-count">{totalSessionsCount}</span>
+                                  <IconChevronRight
+                                    size={12}
+                                    className={`disclosure-chevron ${!isCollapsed ? "open" : ""}`}
+                                  />
+                                </button>
+                              )}
                             </div>
                           </div>
 
-                          {sessionCreator === bot.id && (
+                          <Collapsible
+                            open={sessionCreator === bot.id}
+                            className="session-create-collapse"
+                          >
                             <div className="session-create-actions" aria-label="选择会话代理">
                               <span className="session-create-label">新建主会话</span>
-                              <button
-                                type="button"
-                                className="btn xs"
-                                disabled={creatingSession}
-                                onClick={() => void createSession(bot.id, "codex-app")}
-                              >
-                                Codex
-                              </button>
-                              <button
-                                type="button"
-                                className="btn xs"
-                                disabled={creatingSession}
-                                onClick={() => void createSession(bot.id, "claude-sdk")}
-                              >
-                                Claude Code
-                              </button>
+                              <div className="session-create-btns">
+                                <button
+                                  type="button"
+                                  className="btn xs"
+                                  disabled={creatingSession}
+                                  onClick={() => void createSession(bot.id, "codex-app")}
+                                >
+                                  Codex
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn xs"
+                                  disabled={creatingSession}
+                                  onClick={() => void createSession(bot.id, "claude-sdk")}
+                                >
+                                  Claude Code
+                                </button>
+                              </div>
                             </div>
-                          )}
+                          </Collapsible>
 
-                          {visibleSessions.length > 0 && !isCollapsed && (
-                            <div className="bot-sessions-tree">
-                              {visibleSessions.map((channel) => {
-                                const sessionContextOpen =
-                                  sidebarContextMenu?.target.kind === "session" &&
-                                  sidebarContextMenu.target.channel.id === channel.id;
-                                const sessionRtLabel =
-                                  channel.session?.runtimeType === "codex-app"
-                                    ? "Codex"
-                                    : channel.session?.runtimeType === "claude-sdk"
-                                      ? "Claude"
-                                      : "";
-                                const progress = channel.session?.taskProgress;
-                                const stateLabel = progress?.state === "done" ? "已完成" : progress?.state === "error" ? "失败" : progress?.state === "cancelled" ? "已中断" : "运行中";
-                                const progressLabel = progress ? `${stateLabel} · ${progress.activity} · ${new Date(progress.updatedAt).toLocaleTimeString()}` : "";
-                                const sessionTooltip = [
-                                  progressLabel,
-                                  channel.name,
-                                  sessionRtLabel ? `引擎: ${sessionRtLabel}` : "",
-                                  channel.session?.model ? `模型: ${channel.session.model}` : "",
-                                  channel.session?.reasoningEffort ? `推理: ${channel.session.reasoningEffort}` : "",
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ");
-                                return (
-                                  <div className="session-tree-entry" key={channel.id}>
-                                    {channel.session?.primary && children.has(channel.id) && !q && (
-                                      <button type="button" className="session-disclosure" aria-expanded={!collapsedRoots[channel.id]}
-                                        aria-label={`${collapsedRoots[channel.id] ? "展开" : "收起"}「${channel.name}」的分会话`}
-                                        onClick={() => setCollapsedRoots(prev => ({ ...prev, [channel.id]: !prev[channel.id] }))}>
-                                        {collapsedRoots[channel.id] ? <IconChevronRight size={13} /> : <IconChevronDown size={13} />}
-                                      </button>
-                                    )}
-                                  <button
-                                    type="button"
-                                    className={`bot-session-row ${channel.id === activeChannelId ? "active" : ""} ${sessionContextOpen ? "context-open" : ""}`}
-                                    aria-pressed={channel.id === activeChannelId}
-                                    style={channel.session?.parentSessionId && channel.session.parentSessionId !== dmId ? { paddingLeft: 26 } : undefined}
-                                    title={sessionTooltip}
-                                    onClick={() => openChannelTab(channel.id)}
-                                    onContextMenu={(e) =>
-                                      openSidebarContextMenu(e, {
-                                        kind: "session",
-                                        channel,
-                                        bot,
-                                      })
-                                    }
-                                  >
-                                    <IconChat size={12} className="bot-session-icon" />
-                                    <span className="bot-session-name">{channel.name}
-                                      {progressLabel && <small className="task-activity">{progressLabel}</small>}
-                                      {!!channel.session?.pendingTasks && <small className="task-activity">等待 {channel.session.pendingTasks} 个分会话回报</small>}
-                                    </span>
-                                    <span className="bot-session-rt">{channel.session?.primary ? "主" : "分"}</span>
-                                    {channel.session?.busy ? (
-                                      <span className="session-busy-dot" title="运行中" />
-                                    ) : (
-                                      sessionRtLabel && (
-                                        <span className="bot-session-rt">{sessionRtLabel}</span>
-                                      )
-                                    )}
-                                  </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
+                          {hasVisibleSessions && (
+                            <Collapsible
+                              open={!isCollapsed}
+                              className="bot-sessions-collapse"
+                            >
+                              <div className="bot-sessions-tree">
+                                {primaryRoots.map((root) => {
+                                  const isHome = root.id === dmId;
+                                  const rootChildren = children.get(root.id) ?? [];
+                                  const isRootCollapsed = Boolean(collapsedRoots[root.id]) && !q;
+                                  const hasActiveDescendant = rootChildren.some(
+                                    (c) => c.id === activeChannelId
+                                  );
+                                  return (
+                                    <div key={root.id} className="session-root-group">
+                                      {renderSessionRow(root, {
+                                        isHome,
+                                        childCount: rootChildren.length,
+                                        isRootCollapsed,
+                                        hasActiveDescendant,
+                                        onToggleRoot: () =>
+                                          setCollapsedRoots((prev) => ({
+                                            ...prev,
+                                            [root.id]: !prev[root.id],
+                                          })),
+                                      })}
+                                      {rootChildren.length > 0 && (
+                                        <Collapsible
+                                          open={!isRootCollapsed}
+                                          className="session-children-collapse"
+                                        >
+                                          <div className="session-children-tree">
+                                            {rootChildren.map((child) =>
+                                              renderSessionRow(child, { nested: true })
+                                            )}
+                                          </div>
+                                        </Collapsible>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                {orphanDmChildren.map((channel) => renderSessionRow(channel))}
+                              </div>
+                            </Collapsible>
                           )}
                         </div>
                       );
                     })
                   )}
-                </>
-              )}
+                </div>
+              </Collapsible>
 
               <div className="sec-divider" />
 
               {/* Collaboration Groups Section */}
               <div className="sec-header">
-                <button className="sec-toggle" onClick={() => setGroupsOpen((v) => !v)}>
+                <button
+                  type="button"
+                  className="sec-toggle"
+                  aria-expanded={groupsOpen}
+                  onClick={() => setGroupsOpen((v) => !v)}
+                >
+                  <IconChevronRight
+                    size={12}
+                    className={`disclosure-chevron ${groupsOpen ? "open" : ""}`}
+                  />
                   <span>协作群聊</span>
-                  {groupsOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                  <span className="sec-count">{filteredGroups.length}</span>
                 </button>
                 <div className="sec-actions">
                   <button
-                    className="icon-btn"
+                    type="button"
+                    className="sec-add-btn"
                     title="新建协作群聊"
+                    aria-label="新建协作群聊"
                     onClick={() => setShowCreateGroup(true)}
                   >
                     <IconPlus size={14} />
@@ -1863,8 +2025,8 @@ export function App() {
                 </div>
               </div>
 
-              {groupsOpen && (
-                <>
+              <Collapsible open={groupsOpen} className="sec-collapsible">
+                <div className="sec-list">
                   {filteredGroups.length === 0 ? (
                     <div className="side-empty">
                       <span>新建群聊，把多个 Bot 拉进来协作</span>
@@ -1881,35 +2043,37 @@ export function App() {
                       const isGroupContextOpen =
                         sidebarContextMenu?.target.kind === "group" &&
                         sidebarContextMenu.target.channel.id === ch.id;
+                      const memberBots = ch.memberBotIds.map(
+                        (id) => botMap.get(id) ?? { id, name: id }
+                      );
                       return (
                         <button
                           key={ch.id}
-                          className={`bot-row ${isActive ? "active" : ""} ${isGroupContextOpen ? "context-open" : ""}`}
+                          type="button"
+                          className={`bot-row group-card ${isActive ? "active" : ""} ${isGroupContextOpen ? "context-open" : ""}`}
                           onClick={() => openChannelTab(ch.id)}
                           onContextMenu={(e) =>
                             openSidebarContextMenu(e, { kind: "group", channel: ch })
                           }
                         >
-                          <span className="avatar group">
-                            <IconHash size={14} />
-                          </span>
+                          <GroupAvatar members={memberBots} size="md" />
                           <div className="bot-row-info">
                             <div className="bot-row-top">
                               <span className="bot-row-name">{ch.name}</span>
-                              <span className="pill-tag">{ch.memberBotIds.length} Bots</span>
                             </div>
                             <div className="bot-row-sub">
-                              {ch.memberBotIds
-                                .map((id) => botMap.get(id)?.name || id)
-                                .join(" · ")}
+                              {memberBots.map((m) => m.name || m.id).join(" · ")}
                             </div>
                           </div>
+                          <span className="group-member-count">
+                            {ch.memberBotIds.length} Bots
+                          </span>
                         </button>
                       );
                     })
                   )}
-                </>
-              )}
+                </div>
+              </Collapsible>
             </div>
           </aside>
         )}
@@ -2211,9 +2375,7 @@ export function App() {
                 {messages.length === 0 ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
-                      <div className="avatar lg group">
-                        <IconHash size={24} />
-                      </div>
+                      <GroupAvatar members={activeGroupBots} size="lg" />
                     ) : (
                       <BotAvatar value={activeDmBot?.avatar} size="lg" />
                     )}

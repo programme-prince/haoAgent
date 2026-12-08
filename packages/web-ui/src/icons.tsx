@@ -88,6 +88,22 @@ export const IconChat = ({ size = 15, className }: IconProps) => (
   </svg>
 );
 
+export const IconPrimarySession = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M20.5 13.8a3 3 0 0 1-3 3H8.2L4 20V6.5a3 3 0 0 1 3-3h10.5a3 3 0 0 1 3 3z" />
+    <line x1="8.5" y1="8.8" x2="15.5" y2="8.8" />
+    <line x1="8.5" y1="12.2" x2="13" y2="12.2" />
+  </svg>
+);
+
+export const IconSubSession = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="6.5" cy="5.5" r="2" />
+    <path d="M6.5 7.5v4.8a4 4 0 0 0 4 4H18" />
+    <polyline points="15 13.3 18 16.3 15 19.3" />
+  </svg>
+);
+
 export const IconHome = ({ size = 14, className }: IconProps) => (
   <svg {...base(size)} className={className}>
     <path d="M3 10.5 12 3l9 7.5" />

@@ -1,4 +1,4 @@
-import { BotAvatar } from "./BotAvatar.js";
+import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import React, { useEffect, useMemo, useState } from "react";
 import type {
   BotConfig,
@@ -17,7 +17,6 @@ import {
   IconChevronRight,
   IconFile,
   IconFolder,
-  IconHash,
   IconHome,
   IconRefresh,
   IconSettings,
@@ -305,9 +304,12 @@ export function Inspector(props: {
             {isGroup && props.activeChannel ? (
               <div className="ins-section">
                 <div className="overview-hero">
-                  <span className="avatar group" style={{ width: 36, height: 36 }}>
-                    <IconHash size={17} />
-                  </span>
+                  <GroupAvatar
+                    members={props.activeChannel.memberBotIds.map(
+                      (id) => botMap.get(id) ?? { id, name: id }
+                    )}
+                    size="md"
+                  />
                   <div className="overview-hero-meta">
                     <div className="overview-hero-name">{props.activeChannel.name}</div>
                     <div className="overview-hero-id">
@@ -604,7 +606,12 @@ export function Inspector(props: {
                           className="overview-group-row"
                           onClick={() => props.onOpenChannel?.(g.id)}
                         >
-                          <IconHash size={12} />
+                          <GroupAvatar
+                            members={g.memberBotIds.map(
+                              (id) => botMap.get(id) ?? { id, name: id }
+                            )}
+                            size="xs"
+                          />
                           <span>{g.name}</span>
                         </button>
                       ))}
