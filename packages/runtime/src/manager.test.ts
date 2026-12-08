@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeHealthInfo } from "@haoagent/shared";
+import { runInstallCommand } from "./installer.js";
 import { extractDeviceCode, extractLoginUrl, RuntimeManager, stripAnsi } from "./manager.js";
 
 describe("runtime login URL & device code extractors", () => {
@@ -40,6 +45,193 @@ describe("runtime login URL & device code extractors", () => {
 
   it("ignores bare localhost URLs when no external auth URL is present", () => {
     expect(extractLoginUrl("Listening on http://localhost:1455/callback")).toBeUndefined();
+  });
+});
+
+describe("RuntimeManager CLI install/update", () => {
+  const isWin = process.platform === "win32";
+  let root: string;
+  let prefix: string;
+  let npmLog: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "haoagent-cli-"));
+    prefix = path.join(root, "existing npm & tools %PATH%");
+    npmLog = path.join(root, "npm.log");
+    const otherNode = path.join(root, "other-node");
+    await mkdir(otherNode);
+    const npmScript = path.join(otherNode, "npm.cjs");
+    await writeFile(npmScript, `
+      const fs = require("node:fs");
+      const log = process.env.HAOAGENT_TEST_NPM_LOG;
+      const retry = !fs.existsSync(log) && process.env.HAOAGENT_TEST_FAIL_ONCE === "1";
+      fs.appendFileSync(log, JSON.stringify(process.argv.slice(2)) + "\\n");
+      if (retry) {
+        console.error("simulated npm failure");
+        process.exit(23);
+      }
+    `);
+    await writeFile(path.join(otherNode, isWin ? "npm.cmd" : "npm"), isWin
+      ? '@echo off\r\n"%HAOAGENT_TEST_NODE%" "%HAOAGENT_TEST_NPM_SCRIPT%" %*\r\n'
+      : '#!/bin/sh\nexec "$HAOAGENT_TEST_NODE" "$HAOAGENT_TEST_NPM_SCRIPT" "$@"\n',
+      { mode: 0o755 });
+    vi.stubEnv("PATH", otherNode + path.delimiter + process.env.PATH);
+    vi.stubEnv("HAOAGENT_TEST_NODE", process.execPath);
+    vi.stubEnv("HAOAGENT_TEST_NPM_SCRIPT", npmScript);
+    vi.stubEnv("HAOAGENT_TEST_NPM_LOG", npmLog);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ version: "2.0.0" }))));
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(root, { force: true, recursive: true });
+  });
+
+  async function fakeNpmInstall(packageName: string, bin: string) {
+    const modules = isWin ? "node_modules" : path.join("lib", "node_modules");
+    const executable = path.join(prefix, modules, packageName, "bin", isWin ? `${bin}.exe` : bin);
+    await mkdir(path.dirname(executable), { recursive: true });
+    await writeFile(executable, "", { mode: 0o755 });
+    if (isWin) {
+      const shim = path.join(prefix, bin);
+      const contents = path.join("node_modules", packageName, "bin", `${bin}.exe`);
+      await writeFile(shim, contents);
+      await writeFile(shim + ".cmd", contents);
+      return { shim, executable };
+    }
+    const shim = path.join(prefix, "bin", bin);
+    await mkdir(path.dirname(shim), { recursive: true });
+    await symlink(path.relative(path.dirname(shim), executable), shim);
+    return { shim, executable };
+  }
+
+  function withHealth(type: RuntimeHealthInfo["type"], ...checks: Omit<RuntimeHealthInfo, "type">[]) {
+    const manager = new RuntimeManager();
+    const health = vi.spyOn(manager.getAdapter(type), "checkHealth");
+    for (const check of checks) health.mockResolvedValueOnce({ type, ...check });
+    return manager;
+  }
+
+  async function npmCalls() {
+    return (await readFile(npmLog, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  }
+
+  it("updates the detected global prefix using npm from another PATH entry and keeps both attempts", async () => {
+    vi.stubEnv("HAOAGENT_TEST_FAIL_ONCE", "1");
+    const { shim } = await fakeNpmInstall("@openai/codex", "codex");
+    const manager = withHealth("codex-app",
+      { available: true, binaryPath: shim, version: "1.0.0" },
+      { available: true, binaryPath: shim, version: "2.0.0" },
+    );
+    const [result, duplicate] = await Promise.all([
+      manager.installOrUpdate("codex-app"),
+      manager.installOrUpdate("codex-app"),
+    ]);
+    const args = ["install", "-g", "@openai/codex@latest", "--prefix", prefix];
+    expect(await npmCalls()).toEqual([args, args]);
+    expect(duplicate).toBe(result);
+    expect(result).toMatchObject({ ok: true, runtime: { binaryPath: shim, version: "2.0.0" } });
+    expect(result.output).toMatch(/第 1\/2 次尝试 · exitCode=23 · signal=— · 耗时 \d+ ms/);
+    expect(result.output).toContain("simulated npm failure");
+    expect(result.output).toMatch(/第 2\/2 次尝试 · exitCode=0/);
+  });
+
+  it("finds the global prefix when Claude health returns the executable inside its npm package", async () => {
+    const { executable } = await fakeNpmInstall("@anthropic-ai/claude-code", "claude");
+    const manager = withHealth("claude-sdk",
+      { available: true, binaryPath: executable, version: "1.0.0" },
+      { available: true, binaryPath: executable, version: "2.0.0" },
+    );
+    const result = await manager.installOrUpdate("claude-sdk", executable);
+    expect(await npmCalls()).toEqual([["install", "-g", "@anthropic-ai/claude-code@latest", "--prefix", prefix]]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("reports both paths and the stale version when the post-install probe resolves a different binary", async () => {
+    const { shim } = await fakeNpmInstall("@openai/codex", "codex");
+    const other = path.join(root, "other-node", "codex");
+    await writeFile(other, "");
+    const manager = withHealth("codex-app",
+      { available: true, binaryPath: shim, version: "1.0.0" },
+      { available: true, binaryPath: other, version: "1.0.0" },
+    );
+    const result = await manager.installOrUpdate("codex-app");
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain(`更新前：${shim}\n更新后：${other}`);
+    expect(result.output).toContain("当前检测到的 CLI 仍为 1.0.0");
+  });
+
+  it("keeps npm's default prefix for a fresh install", async () => {
+    const manager = withHealth("codex-app",
+      { available: false },
+      { available: true, binaryPath: path.join(prefix, "codex"), version: "2.0.0" },
+    );
+    vi.stubEnv("PATH", path.join(root, "other-node") + (isWin ? `;${process.env.SystemRoot}\\System32` : ":/usr/bin:/bin"));
+    const result = await manager.installOrUpdate("codex-app");
+    expect(await npmCalls()).toEqual([["install", "-g", "@openai/codex@latest"]]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("repairs an npm installation when its shim resolves but the version check fails", async () => {
+    const { shim } = await fakeNpmInstall("@openai/codex", "codex");
+    vi.stubEnv("PATH", path.dirname(shim) + path.delimiter + process.env.PATH);
+    const manager = withHealth("codex-app",
+      { available: false },
+      { available: true, binaryPath: shim, version: "2.0.0" },
+    );
+    const result = await manager.installOrUpdate("codex-app");
+    expect(result.ok, result.output).toBe(true);
+    expect(await npmCalls()).toEqual([["install", "-g", "@openai/codex@latest", "--prefix", prefix]]);
+  });
+
+  it("does not create an npm copy when the detected binary belongs to another installer", async () => {
+    const binaryPath = path.join(root, isWin ? "codex.exe" : "codex");
+    await writeFile(binaryPath, "");
+    const manager = withHealth("codex-app", { available: true, binaryPath });
+    const result = await manager.installOrUpdate("codex-app");
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("请使用原安装方式更新");
+    await expect(readFile(npmLog)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reports metadata for both attempts when the installer exits without output", async () => {
+    const result = await runInstallCommand({
+      command: "silent installer",
+      file: process.execPath,
+      args: ["-e", isWin ? "process.exit(19)" : "process.kill(process.pid, 'SIGTERM')"],
+    });
+    expect(result.ok).toBe(false);
+    const status = isWin ? "exitCode=19 · signal=—" : "exitCode=— · signal=SIGTERM";
+    expect(result.output).toContain(`第 1/2 次尝试 · ${status}`);
+    expect(result.output).toContain(`第 2/2 次尝试 · ${status}`);
+  });
+
+  it("terminates a timed-out installer before retrying", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const resultPromise = runInstallCommand({
+        command: "slow installer",
+        file: process.execPath,
+        args: ["-e", `
+          const fs = require("node:fs");
+          const log = process.env.HAOAGENT_TEST_NPM_LOG;
+          if (fs.existsSync(log)) process.exit(0);
+          fs.writeFileSync(log, String(process.pid));
+          setInterval(() => {}, 1000);
+        `],
+      });
+      await vi.waitFor(async () => expect(await readFile(npmLog, "utf8")).toMatch(/^\d+$/));
+      await vi.advanceTimersByTimeAsync(360_000);
+      const result = await resultPromise;
+      const firstPid = Number(await readFile(npmLog, "utf8"));
+      expect(() => process.kill(firstPid, 0)).toThrow();
+      expect(result.ok).toBe(true);
+      expect(result.output).toContain("超时（360 秒）");
+      expect(result.output).toContain("第 2/2 次尝试 · exitCode=0");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

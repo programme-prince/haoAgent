@@ -136,7 +136,7 @@ export function SettingsPage(props: {
     action: "install" | "update" | "login";
   } | null>(null);
   const [actionLogs, setActionLogs] = useState<
-    Record<string, { ok: boolean; text: string; visible: boolean }>
+    Record<string, { action: "install" | "update"; ok: boolean; text: string; visible: boolean }>
   >({});
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState<RuntimeType | null>(null);
   const [expandedPathRuntime, setExpandedPathRuntime] = useState<RuntimeType | null>(null);
@@ -326,6 +326,7 @@ export function SettingsPage(props: {
       setActionLogs((prev) => ({
         ...prev,
         [rt.type]: {
+          action,
           ok: res.ok,
           text: res.output || (res.ok ? "执行完成" : "执行失败"),
           visible: !res.ok,
@@ -335,13 +336,13 @@ export function SettingsPage(props: {
       const name = rt.displayName || rt.type;
       if (res.ok) {
         const ver = res.runtime.version ? ` (${formatShortVersion(res.runtime.version)})` : "";
-        props.onToast(action === "update" ? `${name} 已更新至最新版${ver}` : `${name} 安装完成${ver}`);
+        props.onToast(action === "update" ? `${name} 更新完成${ver}` : `${name} 安装完成${ver}`);
       } else {
-        props.onToast(`${name} ${action === "update" ? "更新" : "安装"}未完成，请展开日志查看原因`);
+        props.onToast(`${name} ${action === "update" ? "更新" : "安装"}未完成，请查看执行日志`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setActionLogs((prev) => ({ ...prev, [rt.type]: { ok: false, text: msg, visible: true } }));
+      setActionLogs((prev) => ({ ...prev, [rt.type]: { action, ok: false, text: msg, visible: true } }));
       props.onToast(msg);
     } finally {
       setBusyRuntime(null);
@@ -937,18 +938,31 @@ export function SettingsPage(props: {
           <div className="cli-row-log-wrap">
             <div className="cli-row-log-head">
               <span>{log.ok ? "执行输出" : "执行失败日志"}</span>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() =>
-                  setActionLogs((prev) => ({
-                    ...prev,
-                    [rt.type]: { ...log, visible: false },
-                  }))
-                }
-              >
-                <IconClose size={12} />
-              </button>
+              <div className="cli-row-actions">
+                {!log.ok && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busyRuntime !== null}
+                    onClick={() => void handleRuntimeInstallOrUpdate(rt, log.action)}
+                  >
+                    {isUpdating || isInstalling ? "执行中..." : "重试"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="关闭执行日志"
+                  onClick={() =>
+                    setActionLogs((prev) => ({
+                      ...prev,
+                      [rt.type]: { ...log, visible: false },
+                    }))
+                  }
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
             </div>
             <pre className={`install-log ${log.ok ? "ok" : "err"}`} style={{ marginTop: 6 }}>
               {log.text}

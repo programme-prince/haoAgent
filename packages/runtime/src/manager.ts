@@ -1,6 +1,5 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
-import { promisify } from "node:util";
 import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
 import { AntigravityAdapter } from "./adapters/antigravity.js";
@@ -10,15 +9,20 @@ import { MockRuntimeAdapter } from "./adapters/mock.js";
 import { OpenCodeAdapter } from "./adapters/opencode.js";
 import { PiAdapter } from "./adapters/pi.js";
 import type { AgentRuntimeAdapter, RuntimeSession, StartSessionOptions } from "./interface.js";
+import {
+  findInstalledBinary,
+  findNpmPrefix,
+  npmInstallCommand,
+  runInstallCommand,
+  type InstallCommand,
+} from "./installer.js";
 
-const execFileAsync = promisify(execFile);
-
-const NPM_PACKAGES: Partial<Record<RuntimeType, string>> = {
-  "claude-sdk": "@anthropic-ai/claude-code",
-  "codex-app": "@openai/codex",
-  opencode: "@opencode/cli",
-  pi: "@earendil-works/pi-coding-agent",
-  acp: "@agentclientprotocol/claude-agent-acp",
+const NPM_INSTALLERS: Partial<Record<RuntimeType, { packageName: string; bin: string }>> = {
+  "claude-sdk": { packageName: "@anthropic-ai/claude-code", bin: "claude" },
+  "codex-app": { packageName: "@openai/codex", bin: "codex" },
+  opencode: { packageName: "@opencode/cli", bin: "opencode" },
+  pi: { packageName: "@earendil-works/pi-coding-agent", bin: "pi" },
+  acp: { packageName: "@agentclientprotocol/claude-agent-acp", bin: "claude-agent-acp" },
 };
 
 const SCRIPT_INSTALLERS: Partial<
@@ -186,6 +190,7 @@ export class RuntimeManager {
   private readonly adapters = new Map<RuntimeType, AgentRuntimeAdapter>();
   private readonly latestVersionCache = new Map<string, { version: string | null; checkedAt: number }>();
   private readonly lastHealthCache = new Map<RuntimeType, RuntimeHealthInfo>();
+  private readonly activeInstalls = new Map<RuntimeType, Promise<RuntimeInstallResult>>();
   private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
 
   constructor() {
@@ -244,155 +249,113 @@ export class RuntimeManager {
     }
   }
 
+  private async checkHealthWithUpdates(
+    type: RuntimeType,
+    binaryOverride?: string,
+    options?: { checkUpdates?: boolean; forceRefresh?: boolean }
+  ): Promise<RuntimeHealthInfo> {
+    const info = await this.getAdapter(type).checkHealth(binaryOverride);
+    const pkgName = NPM_INSTALLERS[type]?.packageName;
+    const canInstall = Boolean(pkgName || SCRIPT_INSTALLERS[type]);
+    const latestVersion = options?.checkUpdates !== false && info.available && pkgName
+      ? (await this.getLatestNpmVersion(pkgName, options?.forceRefresh)) ?? undefined
+      : undefined;
+    const result: RuntimeHealthInfo = {
+      ...info,
+      latestVersion,
+      hasUpdate: isNewerSemver(info.version, latestVersion),
+      canInstall,
+      canUpdate: canInstall,
+      canLogin: Boolean(LOGIN_SPECS[type]),
+    };
+    this.lastHealthCache.set(type, result);
+    return result;
+  }
+
   async checkAllHealth(
     binaryOverrides?: Record<string, string>,
     options?: { checkUpdates?: boolean; forceRefresh?: boolean }
   ): Promise<RuntimeHealthInfo[]> {
-    const checkUpdates = options?.checkUpdates !== false;
-    const forceRefresh = Boolean(options?.forceRefresh);
-
-    const checks = Array.from(this.adapters.values()).map(async (a) => {
-      const info = await a.checkHealth(binaryOverrides?.[a.type]);
-      const pkgName = NPM_PACKAGES[a.type];
-      const scriptSpec = SCRIPT_INSTALLERS[a.type];
-      const canInstall = Boolean(pkgName || scriptSpec);
-      const canUpdate = Boolean(pkgName || scriptSpec);
-      const canLogin = Boolean(LOGIN_SPECS[a.type]);
-
-      let latestVersion: string | undefined;
-      let hasUpdate = false;
-      if (checkUpdates && info.available && pkgName) {
-        const latest = await this.getLatestNpmVersion(pkgName, forceRefresh);
-        if (latest) {
-          latestVersion = latest;
-          hasUpdate = isNewerSemver(info.version, latest);
-        }
-      }
-
-      const result: RuntimeHealthInfo = {
-        ...info,
-        latestVersion,
-        hasUpdate,
-        canInstall,
-        canUpdate,
-        canLogin,
-      };
-      this.lastHealthCache.set(a.type, result);
-      return result;
-    });
-    return Promise.all(checks);
+    return Promise.all(Array.from(this.adapters.keys(), (type) =>
+      this.checkHealthWithUpdates(type, binaryOverrides?.[type], options)));
   }
 
-  async installOrUpdate(
-    type: RuntimeType,
-    binaryOverride?: string
-  ): Promise<RuntimeInstallResult> {
-    const scriptSpec = SCRIPT_INSTALLERS[type];
-    if (scriptSpec) {
-      const isWin = process.platform === "win32";
-      const command = isWin
-        ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "${scriptSpec.win32}"`
-        : scriptSpec.unix;
-      let output = "";
-      let ok = true;
-      try {
-        const res = isWin
-          ? await execFileAsync(
-              "powershell.exe",
-              ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", scriptSpec.win32],
-              { timeout: 180_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }
-            )
-          : await execFileAsync("bash", ["-c", scriptSpec.unix], {
-              timeout: 180_000,
-              maxBuffer: 4 * 1024 * 1024,
-            });
-        output = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
-      } catch (err) {
-        ok = false;
-        const e = err as { stdout?: string; stderr?: string; message?: string };
-        output = [e.stdout, e.stderr, e.message].filter(Boolean).join("\n").trim();
+  async installOrUpdate(type: RuntimeType, binaryOverride?: string): Promise<RuntimeInstallResult> {
+    const active = this.activeInstalls.get(type);
+    if (active) return active;
+    const install = this.performInstall(type, binaryOverride).finally(() => this.activeInstalls.delete(type));
+    this.activeInstalls.set(type, install);
+    return install;
+  }
+
+  private async performInstall(type: RuntimeType, binaryOverride?: string): Promise<RuntimeInstallResult> {
+    const script = SCRIPT_INSTALLERS[type];
+    const npm = NPM_INSTALLERS[type];
+    if (!script && !npm) throw new Error(`该智能体类型 (${type}) 不支持自动安装/更新`);
+
+    const before = await this.getAdapter(type).checkHealth(binaryOverride);
+    const isWin = process.platform === "win32";
+    const packageName = npm ? `${npm.packageName}@latest` : script!.packageLabel;
+    const beforePath = npm
+      ? await findInstalledBinary(before.binaryPath, binaryOverride?.trim() || npm.bin)
+      : before.binaryPath;
+    let plan: InstallCommand;
+    let usesNpm = false;
+    if (npm) {
+      const prefix = beforePath && await findNpmPrefix(beforePath, npm.packageName, npm.bin);
+      const nativeClaude = type === "claude-sdk" && before.available && beforePath && !prefix &&
+        !/[/\\]node_modules[/\\]/i.test(beforePath) && (!isWin || /\.exe$/i.test(beforePath));
+      if (nativeClaude) {
+        plan = { command: `${quoteForShell(beforePath)} update`, file: beforePath, args: ["update"] };
+      } else if (!prefix && (beforePath || before.available || binaryOverride?.trim())) {
+        return {
+          ok: false,
+          packageName,
+          command: "",
+          output: `无法确认 CLI 路径 ${beforePath || before.binaryPath || binaryOverride?.trim() || npm.bin} 所属的 npm 全局目录。请使用原安装方式更新，或在设置中指定由 npm 安装的 CLI 路径后重试。`,
+          runtime: before,
+        };
+      } else {
+        plan = npmInstallCommand(packageName, prefix || undefined);
+        usesNpm = true;
       }
-      const refreshed = await this.checkAllHealth(
-        binaryOverride ? { [type]: binaryOverride } : undefined,
-        { forceRefresh: true }
-      );
-      const runtime =
-        refreshed.find((r) => r.type === type) ?? (await this.getAdapter(type).checkHealth(binaryOverride));
-      return {
-        ok: ok && runtime.available,
-        packageName: scriptSpec.packageLabel,
-        command,
-        output,
-        runtime,
-      };
+    } else {
+      plan = isWin ? {
+        command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "${script!.win32}"`,
+        file: "powershell.exe",
+        args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script!.win32],
+      } : { command: script!.unix, file: "bash", args: ["-o", "pipefail", "-c", script!.unix] };
     }
 
-    const pkgName = NPM_PACKAGES[type];
-    if (!pkgName) {
-      throw new Error(`该智能体类型 (${type}) 不支持自动安装/更新`);
+    const result = await runInstallCommand(plan);
+    const runtime = await this.checkHealthWithUpdates(type, binaryOverride, { forceRefresh: true });
+    const afterPath = npm && runtime.available
+      ? await findInstalledBinary(runtime.binaryPath, binaryOverride?.trim() || npm.bin)
+      : runtime.binaryPath;
+    const pathChanged = Boolean(beforePath && afterPath &&
+      (isWin ? beforePath.toLowerCase() !== afterPath.toLowerCase() : beforePath !== afterPath));
+    const diagnostics = [result.output];
+    if (!runtime.available) {
+      diagnostics.push(`安装命令结束后未检测到可用的 CLI。${runtime.hint || ""}`);
     }
-    const pkgLatest = `${pkgName}@latest`;
-    this.latestVersionCache.delete(pkgName);
-
-    // 对本机已通过原生二进制安装的 Claude Code，优先尝试 `claude update`
-    if (type === "claude-sdk") {
-      const before = await this.getAdapter(type).checkHealth(binaryOverride);
-      const binPath = (before.binaryPath || "").toLowerCase();
-      const looksNativeClaude =
-        before.available &&
-        Boolean(binPath) &&
-        !binPath.includes("node_modules") &&
-        !binPath.endsWith(".cmd") &&
-        !binPath.endsWith(".ps1");
-
-      if (looksNativeClaude) {
-        const bin = binaryOverride?.trim() || before.binaryPath || "claude";
-        try {
-          const res = await execFileAsync(bin, ["update"], {
-            shell: process.platform === "win32",
-            timeout: 180_000,
-            maxBuffer: 4 * 1024 * 1024,
-          });
-          const output = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
-          const runtime = (await this.checkAllHealth(
-            binaryOverride ? { [type]: binaryOverride } : undefined,
-            { forceRefresh: true }
-          )).find((r) => r.type === type)!;
-          return {
-            ok: runtime.available,
-            packageName: pkgLatest,
-            command: `${bin} update`,
-            output: output || "已完成更新",
-            runtime,
-          };
-        } catch {
-          // fallback to npm install -g
-        }
-      }
+    if (pathChanged) {
+      diagnostics.push(`CLI 路径发生变化，请检查 PATH 顺序或自定义可执行路径。\n更新前：${beforePath}\n更新后：${afterPath}`);
     }
-
-    const command = `npm install -g ${pkgLatest}`;
-    let output = "";
-    let ok = true;
-    try {
-      const res = await execFileAsync("npm", ["install", "-g", pkgLatest], {
-        shell: process.platform === "win32",
-        timeout: 180_000,
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      output = [res.stdout, res.stderr].filter(Boolean).join("\n").trim();
-    } catch (err) {
-      ok = false;
-      const e = err as { stdout?: string; stderr?: string; message?: string };
-      output = [e.stdout, e.stderr, e.message].filter(Boolean).join("\n").trim();
+    const pathUnverified = Boolean(result.ok && runtime.available && beforePath && !afterPath);
+    if (pathUnverified) {
+      diagnostics.push(`无法确认更新后的 CLI 路径。更新前：${beforePath}`);
     }
-
-    const refreshed = await this.checkAllHealth(
-      binaryOverride ? { [type]: binaryOverride } : undefined,
-      { forceRefresh: true }
-    );
-    const runtime = refreshed.find((r) => r.type === type) ?? (await this.getAdapter(type).checkHealth(binaryOverride));
-    return { ok: ok && runtime.available, packageName: pkgLatest, command, output, runtime };
+    const versionStillBehind = result.ok && usesNpm && runtime.hasUpdate;
+    if (versionStillBehind) {
+      diagnostics.push(`当前检测到的 CLI 仍为 ${runtime.version}（${afterPath || runtime.binaryPath || npm?.bin}），npm 最新版为 ${runtime.latestVersion}。`);
+    }
+    return {
+      ok: result.ok && runtime.available && !pathChanged && !pathUnverified && !versionStillBehind,
+      packageName,
+      command: plan.command,
+      output: diagnostics.join("\n\n"),
+      runtime,
+    };
   }
 
   private formatLoginResult(session: ActiveLoginSession): RuntimeLoginResult {
