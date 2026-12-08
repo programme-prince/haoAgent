@@ -15,7 +15,7 @@
     "@haoagent/shared": "workspace:*"
   },
   "devDependencies": {
-    "electron": "^35.0.0",
+    "electron": "^42.11.16",
     "electron-builder": "^26.18.0"
   }
 }
