@@ -72,7 +72,43 @@ describe("haoAgent Daemon end-to-end", () => {
       await turn;
       await vi.waitFor(() => expect(engine.getChannel(parent.id)?.session?.pendingTasks).toBe(0));
       expect(mock.mock.calls.filter(([, options]) => options.channelId === parent.id)).toHaveLength(2);
-      expect(engine.listMessages(parent.id).filter(m => m.senderType === "system")).toHaveLength(2);
+      const parentMessages = engine.listMessages(parent.id);
+      const systemMessages = parentMessages.filter(m => m.senderType === "system");
+      expect(systemMessages).toHaveLength(2);
+      expect(systemMessages[0]?.blocks).toEqual([
+        expect.objectContaining({
+          type: "subsession",
+          kind: "blocker",
+          sessionId: task.session_id,
+          title: "review",
+          runtimeType: "claude-sdk",
+          summary: "confirmed blocker",
+        }),
+      ]);
+      expect(systemMessages[1]?.blocks).toEqual([
+        expect.objectContaining({
+          type: "subsession",
+          kind: "report",
+          sessionId: task.session_id,
+          title: "review",
+          runtimeType: "claude-sdk",
+          state: "done",
+          summary: "review complete",
+        }),
+      ]);
+      const dispatchBotMsg = parentMessages.find(m => m.senderType === "bot" && m.traceId === "hold");
+      expect(dispatchBotMsg?.blocks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: "subsession",
+            kind: "dispatched",
+            sessionId: task.session_id,
+            title: "review",
+            runtimeType: "claude-sdk",
+            summary: "check change",
+          }),
+        ])
+      );
     } finally { release(); workerRelease(); await turn; }
   });
 

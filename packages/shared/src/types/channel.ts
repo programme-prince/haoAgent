@@ -96,10 +96,24 @@ export interface ToolCallSnapshot {
   thoughtOffset?: number;
 }
 
+export type SubsessionEventKind = "dispatched" | "reused" | "report" | "blocker";
+
+export interface SubsessionTimelineBlock {
+  type: "subsession";
+  kind: SubsessionEventKind;
+  sessionId: string;
+  taskId?: string;
+  title: string;
+  runtimeType?: RuntimeType;
+  state?: string;
+  summary?: string;
+}
+
 export type MessageTimelineBlock =
   | { type: "thought"; text: string }
   | { type: "text"; text: string }
-  | { type: "tool"; callId: string };
+  | { type: "tool"; callId: string }
+  | SubsessionTimelineBlock;
 
 export interface AttachmentRecord {
   type: "image" | "file";

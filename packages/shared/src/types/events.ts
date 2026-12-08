@@ -79,6 +79,7 @@ export type WsServerEvent =
   | { type: "message.delta"; messageId: string; botId: string; delta: string }
   | { type: "message.thought"; messageId: string; botId: string; delta: string }
   | { type: "message.tool"; messageId: string; botId: string; toolCall: ToolCallSnapshot }
+  | { type: "message.block"; messageId: string; botId: string; block: MessageTimelineBlock }
   | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[] }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }

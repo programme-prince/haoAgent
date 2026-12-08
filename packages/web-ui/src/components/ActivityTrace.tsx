@@ -1,12 +1,16 @@
 import React, { useMemo, useState } from "react";
 import type {
+  ChannelRecord,
   MessageRecord,
   MessageStatus,
   MessageTimelineBlock,
+  RuntimeType,
+  SubsessionTimelineBlock,
   ToolCallSnapshot,
 } from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconChevronRight, IconClose } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+import { SubsessionCard } from "./SubsessionCard.js";
 
 interface FormattedToolStep {
   verb: string;
@@ -24,7 +28,47 @@ interface ResolvedToolStep {
 type TimelineItem =
   | { kind: "thought"; key: string; text: string }
   | { kind: "text"; key: string; text: string }
-  | { kind: "tool"; key: string; step: ResolvedToolStep };
+  | { kind: "tool"; key: string; step: ResolvedToolStep }
+  | { kind: "subsession"; key: string; block: SubsessionTimelineBlock };
+
+function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineBlock | null {
+  const shortName = (tc.toolName || "").replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "").toLowerCase();
+  if (shortName !== "dispatch_subsession") return null;
+  const preview = tc.resultPreview || "";
+  let sessionId = "";
+  let title = pickStr(tc.args ?? {}, ["title"]);
+  let runtimeType: RuntimeType | undefined;
+  let taskId: string | undefined;
+
+  try {
+    const parsed = JSON.parse(preview) as Record<string, unknown>;
+    if (typeof parsed.session_id === "string") sessionId = parsed.session_id;
+    if (typeof parsed.title === "string" && parsed.title.trim()) title = parsed.title.trim();
+    if (parsed.runtime_type === "codex-app" || parsed.runtime_type === "claude-sdk") {
+      runtimeType = parsed.runtime_type;
+    }
+    if (typeof parsed.task_id === "string") taskId = parsed.task_id;
+  } catch {
+    const idMatch = preview.match(/\b(ch_dm_[A-Za-z0-9_]+)\b/);
+    if (idMatch) sessionId = idMatch[1];
+  }
+
+  if (!sessionId) return null;
+  const rawRt = pickStr(tc.args ?? {}, ["runtime_type", "runtimeType"]);
+  if (!runtimeType && (rawRt === "codex-app" || rawRt === "claude-sdk")) {
+    runtimeType = rawRt;
+  }
+  const taskSnippet = pickStr(tc.args ?? {}, ["task"]).replace(/\s+/g, " ");
+  return {
+    type: "subsession",
+    kind: pickStr(tc.args ?? {}, ["session_id", "sessionId"]) ? "reused" : "dispatched",
+    sessionId,
+    taskId,
+    title: title || "分会话任务",
+    runtimeType,
+    summary: taskSnippet.length > 120 ? `${taskSnippet.slice(0, 120)}…` : taskSnippet || undefined,
+  };
+}
 
 function basenameOf(rawPath: string): string {
   const cleaned = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -234,7 +278,7 @@ export function extractFinalReplyText(message: MessageRecord): string {
   if (blocks && blocks.length > 0) {
     let lastNonTextIdx = -1;
     for (let i = blocks.length - 1; i >= 0; i--) {
-      if (blocks[i].type === "thought" || blocks[i].type === "tool") {
+      if (blocks[i].type === "thought" || blocks[i].type === "tool" || blocks[i].type === "subsession") {
         lastNonTextIdx = i;
         break;
       }
@@ -257,6 +301,8 @@ export function MessageTimeline(props: {
   toolCalls: ToolCallSnapshot[];
   blocks?: MessageTimelineBlock[];
   mentionTokens: string[];
+  channelMap?: Map<string, ChannelRecord>;
+  onJumpToSession?: (sessionId: string) => void;
 }) {
   const isStreaming = props.status === "streaming";
   const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
@@ -285,6 +331,7 @@ export function MessageTimeline(props: {
 
     if (props.blocks && props.blocks.length > 0) {
       const emittedCalls = new Set<string>();
+      const hasExplicitSubsession = props.blocks.some((b) => b.type === "subsession");
       props.blocks.forEach((block, idx) => {
         if (block.type === "thought") {
           const text = block.text.trim();
@@ -298,12 +345,30 @@ export function MessageTimeline(props: {
           if (step && !emittedCalls.has(block.callId)) {
             emittedCalls.add(block.callId);
             result.push({ kind: "tool", key: `b-tc-${block.callId}`, step });
+            if (!hasExplicitSubsession) {
+              const legacySub = extractLegacySubsessionBlock(step.tc);
+              if (legacySub) {
+                result.push({ kind: "subsession", key: `b-sub-legacy-${block.callId}`, block: legacySub });
+              }
+            }
           }
+        } else if (block.type === "subsession") {
+          result.push({
+            kind: "subsession",
+            key: `b-sub-${block.taskId || block.sessionId}-${idx}`,
+            block,
+          });
         }
       });
       for (const step of steps) {
         if (!emittedCalls.has(step.tc.callId)) {
           result.push({ kind: "tool", key: `b-tc-extra-${step.tc.callId}`, step });
+          if (!hasExplicitSubsession) {
+            const legacySub = extractLegacySubsessionBlock(step.tc);
+            if (legacySub) {
+              result.push({ kind: "subsession", key: `b-sub-extra-${step.tc.callId}`, block: legacySub });
+            }
+          }
         }
       }
       return result;
@@ -456,6 +521,17 @@ export function MessageTimeline(props: {
           if (item.kind === "tool") {
             return renderToolItem(item.step, item.key);
           }
+          if (item.kind === "subsession") {
+            return (
+              <SubsessionCard
+                key={item.key}
+                block={item.block}
+                targetChannel={props.channelMap?.get(item.block.sessionId)}
+                mentionTokens={props.mentionTokens}
+                onJumpToSession={props.onJumpToSession}
+              />
+            );
+          }
           return (
             <div key={item.key} className="msg-bot-text timeline-text-step">
               <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} />
@@ -466,16 +542,22 @@ export function MessageTimeline(props: {
     );
   }
 
-  // After turn completes: split into collapsible process steps + always-visible final reply
-  let lastNonTextIdx = -1;
+  // After turn completes: split into collapsible process steps + always-visible subsession cards & final reply.
+  // Subsession cards are explicitly excluded from the collapsible trace so they are never hidden inside thinking steps.
+  let lastProcessIdx = -1;
   for (let i = items.length - 1; i >= 0; i--) {
     if (items[i].kind === "thought" || items[i].kind === "tool") {
-      lastNonTextIdx = i;
+      lastProcessIdx = i;
       break;
     }
   }
-  const processItems = lastNonTextIdx >= 0 ? items.slice(0, lastNonTextIdx + 1) : [];
-  const finalItems = lastNonTextIdx >= 0 ? items.slice(lastNonTextIdx + 1) : items;
+  const rawProcessItems = lastProcessIdx >= 0 ? items.slice(0, lastProcessIdx + 1) : [];
+  const processItems = rawProcessItems.filter((item) => item.kind !== "subsession");
+  const pinnedSubsessions = rawProcessItems.filter(
+    (item): item is { kind: "subsession"; key: string; block: SubsessionTimelineBlock } =>
+      item.kind === "subsession"
+  );
+  const finalItems = lastProcessIdx >= 0 ? items.slice(lastProcessIdx + 1) : items;
 
   const hasProcessThought = processItems.some((i) => i.kind === "thought");
   const processSteps = processItems
@@ -483,7 +565,7 @@ export function MessageTimeline(props: {
     .map((i) => i.step);
   const hasAnyError = processSteps.some((s) => s.effectiveStatus === "error");
   const hasIntermediateText = processItems.some((i) => i.kind === "text");
-  const defaultOpen = finalItems.length === 0 && hasIntermediateText;
+  const defaultOpen = finalItems.length === 0 && pinnedSubsessions.length === 0 && hasIntermediateText;
   const open = manualOpen !== undefined ? manualOpen : defaultOpen;
   const summaryText = buildCompactSummary(hasProcessThought, processSteps);
 
@@ -533,17 +615,46 @@ export function MessageTimeline(props: {
         </div>
       )}
 
+      {pinnedSubsessions.length > 0 && (
+        <div className="subsession-card-list">
+          {pinnedSubsessions.map((item) => (
+            <SubsessionCard
+              key={item.key}
+              block={item.block}
+              targetChannel={props.channelMap?.get(item.block.sessionId)}
+              mentionTokens={props.mentionTokens}
+              onJumpToSession={props.onJumpToSession}
+            />
+          ))}
+        </div>
+      )}
+
       {finalItems.length > 0 && (
         <div className="msg-bot-text">
-          {finalItems.map((item) =>
-            item.kind === "text" ? (
-              <MarkdownContent
-                key={item.key}
-                content={item.text}
-                mentionTokens={props.mentionTokens}
-              />
-            ) : null
-          )}
+          {finalItems.map((item) => {
+            if (item.kind === "text") {
+              return (
+                <MarkdownContent
+                  key={item.key}
+                  content={item.text}
+                  mentionTokens={props.mentionTokens}
+                />
+              );
+            }
+            if (item.kind === "subsession") {
+              return (
+                <div key={item.key} className="subsession-card-inline">
+                  <SubsessionCard
+                    block={item.block}
+                    targetChannel={props.channelMap?.get(item.block.sessionId)}
+                    mentionTokens={props.mentionTokens}
+                    onJumpToSession={props.onJumpToSession}
+                  />
+                </div>
+              );
+            }
+            return null;
+          })}
         </div>
       )}
     </>

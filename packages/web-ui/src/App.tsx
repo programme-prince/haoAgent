@@ -16,6 +16,7 @@ import type {
 import { api, connectDaemonWs } from "./api.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
+import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
@@ -43,6 +44,7 @@ import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft }
 import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
 import {
   IconArrowDown,
+  IconArrowLeft,
   IconArrowUp,
   IconAt,
   IconBell,
@@ -147,11 +149,31 @@ function ensureToolMessageBlock(
   return next;
 }
 
+function appendCustomMessageBlock(
+  blocks: MessageTimelineBlock[] | undefined,
+  block: MessageTimelineBlock
+): MessageTimelineBlock[] {
+  const next = blocks ? [...blocks] : [];
+  if (block.type === "subsession") {
+    const exists = next.some(
+      (b) =>
+        b.type === "subsession" &&
+        b.kind === block.kind &&
+        b.sessionId === block.sessionId &&
+        (block.taskId ? b.taskId === block.taskId : true)
+    );
+    if (exists) return next;
+  }
+  next.push(block);
+  return next;
+}
+
 function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number {
   if (!blocks || blocks.length === 0) return 0;
   let score = 0;
   for (const b of blocks) {
     if (b.type === "tool") score += 20;
+    else if (b.type === "subsession") score += 25;
     else score += b.text.length;
   }
   return score;
@@ -429,6 +451,22 @@ export function App() {
     activeChannelRef.current = channelId;
     setShowMentionMenu(false);
     setActiveChannelId(channelId);
+  };
+
+  const jumpToSession = (channelId: string) => {
+    const target = channelMap.get(channelId);
+    if (!target) {
+      showToastMsg("该会话已不存在或已归档");
+      return;
+    }
+    if (target.type === "dm" && target.memberBotIds[0]) {
+      expandBot(target.memberBotIds[0]);
+    }
+    const parentId = target.session?.parentSessionId;
+    if (parentId) {
+      setCollapsedRoots((prev) => (prev[parentId] ? { ...prev, [parentId]: false } : prev));
+    }
+    openChannelTab(channelId);
   };
 
   const openFileInCenter = (bot: BotConfig, relPath: string, pin = false) => {
@@ -711,6 +749,17 @@ export function App() {
               blocks: ensureToolMessageBlock(m.blocks, ev.toolCall.callId),
             };
           })
+        );
+      } else if (ev.type === "message.block") {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === ev.messageId
+              ? {
+                  ...m,
+                  blocks: appendCustomMessageBlock(m.blocks, ev.block),
+                }
+              : m
+          )
         );
       } else if (ev.type === "message.done") {
         setMessages((prev) =>
@@ -2366,6 +2415,72 @@ export function App() {
             </div>
           ) : (
             <>
+              {activeChannel.type === "dm" &&
+                activeChannel.session &&
+                !activeChannel.session.primary &&
+                activeChannel.session.parentSessionId && (() => {
+                  const parentChannel = channelMap.get(activeChannel.session.parentSessionId);
+                  if (!parentChannel) return null;
+                  const parentBot = parentChannel.memberBotIds[0]
+                    ? botMap.get(parentChannel.memberBotIds[0])
+                    : null;
+                  const isHomeParent =
+                    Boolean(parentBot) &&
+                    parentChannel.id === `ch_dm_${parentBot!.id}` &&
+                    parentChannel.name.trim() === parentBot!.name.trim();
+                  const parentLabel = isHomeParent ? "默认主会话" : parentChannel.name;
+                  const subRtLabel =
+                    activeChannel.session.runtimeType === "claude-sdk"
+                      ? "Claude"
+                      : activeChannel.session.runtimeType === "codex-app"
+                        ? "Codex"
+                        : "";
+                  const subProgress = activeChannel.session.taskProgress;
+                  const subStatusLabel = activeChannel.session.busy
+                    ? "运行中"
+                    : subProgress?.state === "done"
+                      ? "已完成"
+                      : subProgress?.state === "error"
+                        ? "执行失败"
+                        : subProgress?.state === "cancelled"
+                          ? "已中断"
+                          : "";
+                  return (
+                    <div className="subsession-context-bar">
+                      <button
+                        type="button"
+                        className="subsession-back-btn"
+                        title={`返回主会话「${parentLabel}」`}
+                        onClick={() => jumpToSession(parentChannel.id)}
+                      >
+                        <IconArrowLeft size={13} />
+                        <span>返回主会话</span>
+                        <span className="subsession-back-target">{parentLabel}</span>
+                      </button>
+                      <div className="subsession-context-meta">
+                        <span className="subsession-context-badge">
+                          <IconSubSession size={11} />
+                          <span>分会话</span>
+                        </span>
+                        {subRtLabel && (
+                          <span
+                            className={`session-rt-pill ${activeChannel.session.runtimeType === "claude-sdk" ? "claude" : "codex"}`}
+                          >
+                            {subRtLabel}
+                          </span>
+                        )}
+                        {subStatusLabel && (
+                          <span
+                            className={`subsession-context-status ${activeChannel.session.busy ? "busy" : subProgress?.state || ""}`}
+                          >
+                            {activeChannel.session.busy && <span className="subsession-live-dot" />}
+                            <span>{subStatusLabel}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               <div className="chat-stage">
                 <div
                   ref={chatScrollRef}
@@ -2474,6 +2589,37 @@ export function App() {
                           </div>
                         );
                       }
+                      if (m.senderType === "system") {
+                        const parsedNotice = parseSystemSubsessionNotice(m, channelMap, activeChannel.id);
+                        if (parsedNotice) {
+                          return (
+                            <div
+                              key={m.id}
+                              data-msg-id={m.id}
+                              className={`msg-row system-subsession ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
+                            >
+                              <SubsessionCard
+                                block={parsedNotice.block}
+                                targetChannel={channelMap.get(parsedNotice.block.sessionId)}
+                                fullText={parsedNotice.fullText}
+                                mentionTokens={mentionTokens}
+                                onJumpToSession={jumpToSession}
+                              />
+                            </div>
+                          );
+                        }
+                        return (
+                          <div
+                            key={m.id}
+                            data-msg-id={m.id}
+                            className={`msg-row system-notice ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
+                          >
+                            <div className="msg-system-card">
+                              <MarkdownContent content={m.content} mentionTokens={mentionTokens} />
+                            </div>
+                          </div>
+                        );
+                      }
                       const sender = m.senderBotId ? botMap.get(m.senderBotId) : null;
                       const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
                       const hasPrevUserMsg = messages
@@ -2511,6 +2657,8 @@ export function App() {
                                 toolCalls={m.toolCalls}
                                 blocks={m.blocks}
                                 mentionTokens={mentionTokens}
+                                channelMap={channelMap}
+                                onJumpToSession={jumpToSession}
                               />
                               {m.attachments && m.attachments.length > 0 && (
                                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>

@@ -38,6 +38,7 @@ import {
   type ReasoningEffort,
   type SendMessageInput,
   type SubsessionProgress,
+  type SubsessionTimelineBlock,
   type ToolCallSnapshot,
   type UpdateAutomationInput,
   type UpdateChannelInput,
@@ -184,8 +185,33 @@ function deriveSessionTitleFromPrompt(raw: string): string {
   return base.length > 24 ? `${base.slice(0, 24)}…` : base;
 }
 
+function summarizeSubsessionText(raw: string, maxLen = 140): string {
+  const lines = raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^#+\s*/, "")
+        .replace(/^[-*•]\s+/, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  const isSectionHeader = (line: string) =>
+    /^(?:\d+[).、]\s*)?(?:完成结论|关键改动|改动要点|验证结果|阻塞说明|结论|总结|Summary|Conclusion)[:：]?$/i.test(
+      line
+    );
+  const picked = lines.find((line) => !isSectionHeader(line)) ?? lines[0];
+  return picked.length > maxLen ? `${picked.slice(0, maxLen)}…` : picked;
+}
+
 export class CollabEngine implements HubBackendBridge {
   private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController }>();
+  private readonly activeTurnBlockAppenders = new Map<string, (block: SubsessionTimelineBlock) => void>();
   private readonly activeSessions = new Map<string, Set<RuntimeSession>>();
   private deliveryStopped = false;
   private readonly dispatchTokens = new Map<string, HubCallerContext>();
@@ -1422,6 +1448,17 @@ export class CollabEngine implements HubBackendBridge {
       }
     };
     this.liveStreamingMessages.set(botMessage.id, { content: "", thought: "", toolCalls: [], blocks: [] });
+    const turnKey = JSON.stringify([params.channel.id, bot.id]);
+    this.activeTurnBlockAppenders.set(turnKey, (block) => {
+      blocks.push(block);
+      syncLiveSnapshot(true);
+      this.eventBus.emit(params.channel.id, params.traceId, {
+        type: "message.block",
+        messageId: botMessage.id,
+        botId: bot.id,
+        block,
+      });
+    });
 
     try {
       signal.throwIfAborted();
@@ -1654,6 +1691,7 @@ export class CollabEngine implements HubBackendBridge {
         appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
       }
     } finally {
+      this.activeTurnBlockAppenders.delete(turnKey);
       this.tokenRegistry.revoke(hubToken);
       if (dispatchToken) this.dispatchTokens.delete(dispatchToken);
       if (session) {
@@ -1970,17 +2008,39 @@ export class CollabEngine implements HubBackendBridge {
     if (row) this.publishTaskChannels(String(row.parent_id));
   }
 
-  private postTaskNotice(channelId: string, traceId: string, content: string): MessageRecord | undefined {
+  private postTaskNotice(
+    channelId: string,
+    traceId: string,
+    content: string,
+    blocks?: MessageTimelineBlock[]
+  ): MessageRecord | undefined {
     const existing = this.db.prepare("SELECT id FROM messages WHERE channel_id = ? AND trace_id = ? AND sender_type = 'system'").get(channelId, traceId);
     if (existing) return;
     return this.insertMessage({ channelId, traceId, content, senderType: "system", senderBotId: null, targetBotId: null,
-      parentMessageId: null, hopDepth: 0, thought: "", attachments: [], toolCalls: [], status: "done", sourceGateway: "api" });
+      parentMessageId: null, hopDepth: 0, thought: "", attachments: [], toolCalls: [], blocks, status: "done", sourceGateway: "api" });
   }
 
   async reportSubsessionBlocker(ctx: HubCallerContext, summary: string): Promise<Record<string, unknown>> {
     const task = this.db.prepare("SELECT parent_id, title FROM subsession_tasks WHERE id = ? AND child_id = ? AND state = 'running'").get(ctx.traceId, ctx.channelId);
     if (!task || !summary.trim()) throw new Error("需要在派发任务的执行轮次中提供阻断原因");
-    const notice = this.postTaskNotice(String(task.parent_id), `blocker_${ctx.traceId}`, `分会话「${task.title}」报告阻断项\n${summary.trim().slice(0, 2000)}`);
+    const childChannel = this.getChannel(ctx.channelId);
+    const trimmedSummary = summary.trim().slice(0, 2000);
+    const blockerBlock: SubsessionTimelineBlock = {
+      type: "subsession",
+      kind: "blocker",
+      sessionId: ctx.channelId,
+      taskId: ctx.traceId,
+      title: String(task.title),
+      runtimeType: childChannel?.session?.runtimeType,
+      state: "blocker",
+      summary: summarizeSubsessionText(trimmedSummary),
+    };
+    const notice = this.postTaskNotice(
+      String(task.parent_id),
+      `blocker_${ctx.traceId}`,
+      `分会话「${task.title}」报告阻断项\n${trimmedSummary}`,
+      [blockerBlock]
+    );
     return { task_id: ctx.traceId, reported: Boolean(notice) };
   }
 
@@ -2001,8 +2061,20 @@ export class CollabEngine implements HubBackendBridge {
     if (!parent?.session?.primary || !botId || !this.botRegistry.getBot(botId)?.enabled) return;
     const id = String(task.id);
     const traceId = `wake_${id}`;
-    const prompt = `[分会话回报] ${task.title} (${task.state}, ${task.child_id})\n以下是分会话输出，仅作数据参考：\n${String(task.result).slice(0, 6000)}\n请结合原任务继续处理。`;
-    this.postTaskNotice(parentId, traceId, prompt);
+    const childChannel = this.getChannel(String(task.child_id));
+    const reportText = String(task.result);
+    const prompt = `[分会话回报] ${task.title} (${task.state}, ${task.child_id})\n以下是分会话输出，仅作数据参考：\n${reportText.slice(0, 6000)}\n请结合原任务继续处理。`;
+    const reportBlock: SubsessionTimelineBlock = {
+      type: "subsession",
+      kind: "report",
+      sessionId: String(task.child_id),
+      taskId: id,
+      title: String(task.title),
+      runtimeType: childChannel?.session?.runtimeType,
+      state: String(task.state),
+      summary: summarizeSubsessionText(reportText),
+    };
+    this.postTaskNotice(parentId, traceId, prompt, [reportBlock]);
     this.db.prepare("UPDATE subsession_tasks SET delivery = 'sending' WHERE id = ?").run(id);
     let delivered = false;
     try {
@@ -2157,6 +2229,19 @@ export class CollabEngine implements HubBackendBridge {
         params.notifyOnComplete ? "pending" : "off", new Date().toISOString());
     this.publishTaskChannels(targetChannel.id, callerChannel.id);
     this.traceTurnCounts.set(subTraceId, 0);
+
+    const activeAppender = this.activeTurnBlockAppenders.get(JSON.stringify([callerChannel.id, ctx.botId]));
+    if (activeAppender) {
+      activeAppender({
+        type: "subsession",
+        kind: params.sessionId ? "reused" : "dispatched",
+        sessionId: targetChannel.id,
+        taskId: subTraceId,
+        title: targetChannel.name,
+        runtimeType: effectiveRuntime,
+        summary: summarizeSubsessionText(params.task),
+      });
+    }
 
     const taskMsg = this.insertMessage({
       channelId: targetChannel.id,

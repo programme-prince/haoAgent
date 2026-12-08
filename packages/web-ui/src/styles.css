@@ -9062,3 +9062,386 @@ body,
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* ── Subsession Jump Cards & Context Header ───────────────── */
+
+.subsession-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 20px;
+  background: #fafbfc;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  min-height: 38px;
+}
+
+.subsession-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 72%;
+  padding: 4px 10px 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #ffffff;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.subsession-back-btn:hover {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+.subsession-back-target {
+  color: var(--muted);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 5px;
+  border-left: 1px solid rgba(15, 23, 42, 0.1);
+}
+
+.subsession-context-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.subsession-context-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.08);
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+.subsession-context-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.subsession-context-status.busy {
+  color: var(--blue);
+  font-weight: 500;
+}
+
+.subsession-context-status.done {
+  color: #15803d;
+}
+
+.subsession-context-status.error {
+  color: var(--red);
+}
+
+.subsession-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.subsession-card-inline {
+  margin: 8px 0;
+}
+
+.msg-row.system-subsession {
+  padding-left: 38px;
+}
+
+.msg-row.system-notice {
+  padding-left: 38px;
+}
+
+.msg-system-card {
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.subsession-card {
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #fafbfc;
+  border-radius: 10px;
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.subsession-card.clickable:hover {
+  border-color: rgba(15, 23, 42, 0.18);
+  background: #f4f6fa;
+}
+
+.subsession-card.blocker {
+  border-color: rgba(217, 119, 6, 0.28);
+  background: #fffbeb;
+}
+
+.subsession-card.blocker.clickable:hover {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: #fef3c7;
+}
+
+.subsession-card.error {
+  border-color: rgba(220, 38, 38, 0.24);
+  background: #fef2f2;
+}
+
+.subsession-card.error.clickable:hover {
+  border-color: rgba(220, 38, 38, 0.38);
+  background: #fee2e2;
+}
+
+.subsession-card-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.subsession-card.clickable .subsession-card-row {
+  cursor: pointer;
+}
+
+.subsession-card-row:focus-visible {
+  outline: 2px solid rgba(37, 99, 235, 0.35);
+  outline-offset: -2px;
+}
+
+.subsession-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.subsession-card-icon.claude {
+  background: rgba(217, 119, 87, 0.1);
+}
+
+.subsession-card-icon.codex {
+  background: rgba(24, 24, 27, 0.06);
+}
+
+.subsession-card-icon.generic {
+  background: rgba(124, 58, 237, 0.1);
+  color: #7c3aed;
+}
+
+.subsession-card-action {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.subsession-card-action.dispatch {
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+}
+
+.subsession-card-action.report {
+  background: rgba(22, 163, 74, 0.1);
+  color: #15803d;
+}
+
+.subsession-card-action.blocker {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+
+.subsession-card-action.error {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+.subsession-card-action.warn {
+  background: rgba(100, 116, 139, 0.14);
+  color: #475569;
+}
+
+.subsession-card-title {
+  font-weight: 600;
+  color: var(--text);
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subsession-card-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subsession-card-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.subsession-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  max-width: 150px;
+}
+
+.subsession-live-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subsession-live-pill.busy {
+  background: rgba(37, 99, 235, 0.09);
+  color: #1d4ed8;
+}
+
+.subsession-live-pill.done {
+  background: rgba(22, 163, 74, 0.09);
+  color: #15803d;
+}
+
+.subsession-live-pill.err {
+  background: rgba(220, 38, 38, 0.1);
+  color: #b91c1c;
+}
+
+.subsession-live-pill.muted {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--muted);
+}
+
+.subsession-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue);
+  flex-shrink: 0;
+  animation: thought-pulse 1.2s ease-in-out infinite;
+}
+
+.subsession-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.subsession-expand-btn:hover {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.22);
+  color: var(--text);
+}
+
+.subsession-jump-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: #94a3b8;
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+
+.subsession-card.clickable:hover .subsession-jump-chevron {
+  color: var(--text);
+  transform: translateX(2px);
+}
+
+.subsession-missing-tag {
+  font-size: 10.5px;
+  color: var(--muted);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.05);
+}
+
+.subsession-card-body {
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  background: #ffffff;
+  padding: 12px 14px 10px;
+}
+
+.subsession-card-markdown {
+  font-size: 13px;
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.subsession-card-body-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(15, 23, 42, 0.08);
+}
+
+.subsession-card-foot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  color: var(--blue);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.subsession-card-foot-link:hover {
+  background: rgba(37, 99, 235, 0.08);
+}
