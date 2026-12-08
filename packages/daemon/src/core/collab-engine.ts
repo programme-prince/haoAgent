@@ -65,6 +65,20 @@ import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
 import { syncBotSkills } from "./skills-sync.js";
 
+const MENTION_ALL_TOKENS = new Set(["all", "everyone", "所有人", "全体成员"]);
+const MENTION_ALL_REGEX = /(?<![A-Za-z0-9_])@(?:所有人|全体成员|(?:all|everyone)(?![A-Za-z0-9_-]))/i;
+
+function isMentionAllToken(token: string): boolean {
+  return MENTION_ALL_TOKENS.has(token.trim().toLowerCase());
+}
+
+function hasMentionAll(content: string, explicitMentions?: string[]): boolean {
+  if (explicitMentions?.some((m) => isMentionAllToken(m))) {
+    return true;
+  }
+  return MENTION_ALL_REGEX.test(content);
+}
+
 interface ChannelRow {
   parent_session_id: string | null;
   id: string;
@@ -2478,13 +2492,33 @@ export class CollabEngine implements HubBackendBridge {
     const channel = this.getChannel(ctx.channelId);
     if (!channel) throw new Error(`Channel not found: ${ctx.channelId}`);
 
+    const expandedMentions: string[] = [];
+    const seenMentions = new Set<string>();
+    const addTarget = (botId: string) => {
+      if (botId === ctx.botId || seenMentions.has(botId)) return;
+      const bot = this.botRegistry.getBot(botId);
+      if (!bot || !bot.enabled) return;
+      seenMentions.add(botId);
+      expandedMentions.push(botId);
+    };
+
+    for (const rawMention of params.mentions) {
+      if (channel.type === "group" && isMentionAllToken(rawMention)) {
+        for (const memberId of channel.memberBotIds) {
+          addTarget(memberId);
+        }
+      } else {
+        addTarget(rawMention);
+      }
+    }
+
     const msg = this.insertMessage({
       channelId: channel.id,
       traceId: ctx.traceId,
       parentMessageId: null,
       senderType: "bot",
       senderBotId: ctx.botId,
-      targetBotId: params.mentions[0] ?? null,
+      targetBotId: expandedMentions[0] ?? null,
       hopDepth: ctx.hopDepth,
       content: params.content,
       thought: "",
@@ -2495,10 +2529,8 @@ export class CollabEngine implements HubBackendBridge {
     });
 
     const woken: string[] = [];
-    if (params.mentions.length > 0 && ctx.hopDepth + 1 <= channel.maxHops) {
-      for (const targetId of params.mentions) {
-        if (targetId === ctx.botId) continue;
-        if (!this.botRegistry.getBot(targetId)) continue;
+    if (expandedMentions.length > 0 && ctx.hopDepth + 1 <= channel.maxHops) {
+      for (const targetId of expandedMentions) {
         woken.push(targetId);
         void this.runBotTurn({
           botId: targetId,
@@ -2797,6 +2829,17 @@ export class CollabEngine implements HubBackendBridge {
 
     const memberSet = new Set(channel.memberBotIds);
     const chosen = new Set<string>();
+
+    // 支持 @所有人 / @all 一次性唤醒群内全部已启用的成员 Bot
+    if (hasMentionAll(content, explicitMentions)) {
+      for (const memberId of channel.memberBotIds) {
+        const bot = this.botRegistry.getBot(memberId);
+        if (bot && bot.enabled) {
+          chosen.add(memberId);
+        }
+      }
+      return Array.from(chosen);
+    }
 
     if (explicitMentions?.length) {
       for (const id of explicitMentions) {

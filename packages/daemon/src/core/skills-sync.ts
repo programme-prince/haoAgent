@@ -108,21 +108,96 @@ export function syncBotSkills(botDir: string): SkillsSyncReport {
   return { sourceCount: skillDirs.size, linked, cleaned };
 }
 
-function parseSkillFrontmatter(raw: string, fallbackName: string): { name: string; description: string } {
+function stripYamlQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed
+      .slice(1, -1)
+      .replace(/\\"/g, '"')
+      .replace(/\\n/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  return trimmed;
+}
+
+function extractFrontmatterField(body: string, fieldName: string): string {
+  const lines = body.split(/\r?\n/);
+  const keyRe = new RegExp(`^${fieldName}\\s*:(.*)$`);
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(keyRe);
+    if (!match) continue;
+
+    const rest = (match[1] ?? "").trim();
+    const isBlockScalar = /^[>|][+-]?\d*$/.test(rest);
+
+    if (isBlockScalar || rest === "") {
+      const collected: string[] = [];
+      let baseIndent: number | null = null;
+      for (let j = i + 1; j < lines.length; j++) {
+        const nextLine = lines[j];
+        if (!nextLine.trim()) {
+          if (collected.length > 0) collected.push("");
+          continue;
+        }
+        const indent = nextLine.match(/^(\s*)/)?.[1].length ?? 0;
+        if (indent === 0) break;
+        if (baseIndent === null) baseIndent = indent;
+        if (indent < baseIndent) break;
+        collected.push(nextLine.slice(Math.min(indent, baseIndent)).trim());
+      }
+      const joined = collected
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (joined) return stripYamlQuotes(joined);
+      return "";
+    }
+
+    // Single-line scalar, potentially followed by indented continuation lines
+    const parts = [rest];
+    for (let j = i + 1; j < lines.length; j++) {
+      const nextLine = lines[j];
+      if (!nextLine.trim()) break;
+      if (!/^\s+/.test(nextLine)) break;
+      parts.push(nextLine.trim());
+    }
+    return stripYamlQuotes(parts.join(" "));
+  }
+  return "";
+}
+
+export function parseSkillFrontmatter(raw: string, fallbackName: string): { name: string; description: string } {
   let name = fallbackName;
   let description = "";
   const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (fmMatch) {
     const body = fmMatch[1];
-    const nameMatch = body.match(/^name:\s*["']?(.+?)["']?\s*$/m);
-    const descMatch = body.match(/^description:\s*["']?(.+?)["']?\s*$/m);
-    if (nameMatch?.[1]) name = nameMatch[1].trim();
-    if (descMatch?.[1]) description = descMatch[1].trim();
+    const parsedName = extractFrontmatterField(body, "name");
+    const parsedDesc = extractFrontmatterField(body, "description");
+    if (parsedName) name = parsedName;
+    if (parsedDesc && !/^[>|][+-]?\d*$/.test(parsedDesc)) {
+      description = parsedDesc;
+    }
   }
   if (!description) {
     const stripped = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
-    const lines = stripped.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-    if (lines[0]) description = lines[0].slice(0, 180);
+    const lines = stripped
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#") && !/^[-*_]{3,}$/.test(l) && !l.startsWith("```"));
+    if (lines[0]) {
+      description = lines[0]
+        .replace(/^>\s*/, "")
+        .replace(/[*_`]/g, "")
+        .trim()
+        .slice(0, 200);
+    }
   }
   return { name, description };
 }

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CreateBotInputSchema, getBotDir } from "@haoagent/shared";
 import { computeNextCronTime } from "./core/automation-engine.js";
-import { syncBotSkills } from "./core/skills-sync.js";
+import { parseSkillFrontmatter, syncBotSkills } from "./core/skills-sync.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 async function callHubTool(
@@ -101,6 +101,55 @@ describe("haoAgent workbench architecture upgrade", () => {
     expect(report2.cleaned).toBe(2);
     expect(fs.existsSync(path.join(botDir, ".claude", "skills", "code-review"))).toBe(false);
     expect(fs.existsSync(path.join(botDir, ".agents", "skills", "code-review"))).toBe(false);
+  });
+
+  it("parses YAML block scalar and multiline skill frontmatter descriptions cleanly", () => {
+    const folded = parseSkillFrontmatter(
+      [
+        "---",
+        "name: nature-academic-search",
+        "description: >-",
+        "  Search academic literature across PubMed, Semantic Scholar,",
+        "  and OpenAlex with automated citation checks.",
+        "version: 1.0",
+        "---",
+        "# Academic Search",
+      ].join("\n"),
+      "fallback"
+    );
+    expect(folded.name).toBe("nature-academic-search");
+    expect(folded.description).toBe(
+      "Search academic literature across PubMed, Semantic Scholar, and OpenAlex with automated citation checks."
+    );
+
+    const literal = parseSkillFrontmatter(
+      [
+        "---",
+        "name: nature-literature-pipeline",
+        "description: |",
+        "  End-to-end literature triage.",
+        "  Produces structured synthesis tables.",
+        "---",
+        "# Pipeline",
+      ].join("\n"),
+      "fallback"
+    );
+    expect(literal.description).toBe(
+      "End-to-end literature triage. Produces structured synthesis tables."
+    );
+
+    const fallback = parseSkillFrontmatter(
+      [
+        "---",
+        "name: minimal-skill",
+        "---",
+        "# Heading Only",
+        "",
+        "> **Quick** summary from `body` text.",
+      ].join("\n"),
+      "fallback"
+    );
+    expect(fallback.description).toBe("Quick summary from body text.");
   });
 
   it("supports Work Items lifecycle, optimistic locking, and async needs_you answer wakeup", async () => {

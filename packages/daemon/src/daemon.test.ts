@@ -828,6 +828,93 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(botAFourthReply?.content).not.toContain("自你上次发言以来，群内新增的对话记录");
   });
 
+  it("wakes all enabled member bots in a group when mentioning @所有人 or @all", async () => {
+    const bot1 = daemon.botRegistry.createBot({
+      id: "grp_all_1",
+      name: "一号",
+      avatar: "🤖",
+      role: "研发",
+      persona: "研发",
+      isMaster: true,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const bot2 = daemon.botRegistry.createBot({
+      id: "grp_all_2",
+      name: "二号",
+      avatar: "🧪",
+      role: "测试",
+      persona: "测试",
+      isMaster: false,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const bot3 = daemon.botRegistry.createBot({
+      id: "grp_all_3",
+      name: "三号",
+      avatar: "⏸️",
+      role: "已暂停",
+      persona: "暂停测试",
+      isMaster: false,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    daemon.botRegistry.updateBot(bot3.id, { enabled: false });
+
+    const group = daemon.collabEngine.createChannel({
+      type: "group",
+      name: "全员群",
+      memberBotIds: [bot1.id, bot2.id, bot3.id],
+      masterBotId: bot1.id,
+      workspaceRoot: tmpDir,
+    });
+
+    const waitAllSettled = async (minMessages: number) => {
+      for (let i = 0; i < 60; i++) {
+        const msgs = daemon.collabEngine.listMessages(group.id);
+        if (msgs.length >= minMessages && msgs.every((m) => m.status !== "streaming")) {
+          return msgs;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      throw new Error("Timed out waiting for group @all messages");
+    };
+
+    const resCn = await daemon.collabEngine.handleUserMessage(group.id, {
+      content: "@所有人 汇报一下当前进度",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    expect(resCn.triggeredBotIds).toEqual([bot1.id, bot2.id]);
+    const afterCn = await waitAllSettled(3);
+
+    const resEn = await daemon.collabEngine.handleUserMessage(group.id, {
+      content: "@all please sync",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    expect(resEn.triggeredBotIds).toEqual([bot1.id, bot2.id]);
+    const afterEn = await waitAllSettled(afterCn.length + 3);
+
+    // Must not falsely trigger all bots on email or prefix like @allow
+    const resEmail = await daemon.collabEngine.handleUserMessage(group.id, {
+      content: "联系 user@all.com 并检查 @allow 规则",
+      attachments: [],
+      sourceGateway: "desktop",
+    });
+    expect(resEmail.triggeredBotIds).toEqual([bot1.id]);
+    await waitAllSettled(afterEn.length + 2);
+  });
+
   it("auto-renames default subsessions on first message and orchestrates multi-engine subsessions from primary", async () => {
     const bot = daemon.botRegistry.createBot({
       id: "orch_bot",

@@ -38,6 +38,17 @@ import {
   type SidebarContextMenuState,
   type SidebarContextTarget,
 } from "./components/SidebarContextMenu.js";
+import {
+  TabContextMenu,
+  type TabContextMenuState,
+  type TabContextTarget,
+} from "./components/TabContextMenu.js";
+import {
+  channelTabKey,
+  computeClosableTabKeys,
+  fileTabKey,
+  orderWorkspaceTabs,
+} from "./tab-utils.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
 import { hasRichFormatting, htmlToMarkdown } from "./rich-paste.js";
@@ -66,6 +77,7 @@ import {
   IconExternalLink,
   IconEye,
   IconFile,
+  IconPin,
   IconFolder,
   IconGitFork,
   IconGithub,
@@ -263,6 +275,20 @@ export function App() {
     }
   });
   const [sidebarContextMenu, setSidebarContextMenu] = useState<SidebarContextMenuState | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
+  const [pinnedTabKeys, setPinnedTabKeys] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("haoagent:pinnedTabs");
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+  const [closedTabHistory, setClosedTabHistory] = useState<
+    Array<{ kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }>
+  >([]);
+  const reopenLastClosedTabRef = useRef<() => void>(() => {});
   const [renameDialog, setRenameDialog] = useState<{
     kind: "bot" | "channel";
     id: string;
@@ -281,6 +307,9 @@ export function App() {
   const [showCreateBot, setShowCreateBot] = useState(false);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState("");
+  const [mentionSelectedIdx, setMentionSelectedIdx] = useState(0);
+  const mentionMenuRef = useRef<HTMLDivElement>(null);
   const [feedback, setFeedback] = useState<FeedbackDraft | null>(null);
   const [atDraftEnd, setAtDraftEnd] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -375,6 +404,14 @@ export function App() {
   };
 
   useEffect(() => {
+    try {
+      localStorage.setItem("haoagent:pinnedTabs", JSON.stringify(pinnedTabKeys));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pinnedTabKeys]);
+
+  useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod || e.altKey) return;
@@ -391,6 +428,9 @@ export function App() {
       } else if (key === "," && !e.shiftKey) {
         e.preventDefault();
         toggleSettings();
+      } else if (key === "t" && e.shiftKey) {
+        e.preventDefault();
+        reopenLastClosedTabRef.current();
       } else if (!isEditing && key === "n" && e.shiftKey) {
         e.preventDefault();
         setShowCreateGroup(true);
@@ -465,7 +505,10 @@ export function App() {
   }, [activeChannelId, activeFileTabId, showSettings, showSidebar]);
 
   const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const mentionTokens = useMemo(() => bots.flatMap((b) => [b.id, b.name]), [bots]);
+  const mentionTokens = useMemo(
+    () => ["所有人", "全体成员", "all", "everyone", ...bots.flatMap((b) => [b.id, b.name])],
+    [bots]
+  );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
 
@@ -491,6 +534,8 @@ export function App() {
     setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
     activeChannelRef.current = channelId;
     setShowMentionMenu(false);
+    setMentionQuery("");
+    setMentionSelectedIdx(0);
     setActiveChannelId(channelId);
   };
 
@@ -600,8 +645,34 @@ export function App() {
     );
   };
 
+  const recordClosedTabs = (
+    entries: Array<{ kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }>
+  ) => {
+    if (entries.length === 0) return;
+    setClosedTabHistory((prev) => {
+      const next = [...prev];
+      for (const entry of entries) {
+        const entryKey =
+          entry.kind === "channel" ? channelTabKey(entry.channelId) : fileTabKey(entry.tab.tabId);
+        const existingIdx = next.findIndex((item) =>
+          item.kind === "channel"
+            ? channelTabKey(item.channelId) === entryKey
+            : fileTabKey(item.tab.tabId) === entryKey
+        );
+        if (existingIdx !== -1) next.splice(existingIdx, 1);
+        next.push(entry);
+      }
+      return next.slice(-15);
+    });
+  };
+
   const closeFileTab = (tabId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    const closing = openFileTabs.find((t) => t.tabId === tabId);
+    if (closing) {
+      recordClosedTabs([{ kind: "file", tab: { ...closing, isDirty: false } }]);
+    }
+    setPinnedTabKeys((prev) => prev.filter((k) => k !== fileTabKey(tabId)));
     setOpenFileTabs((prev) => {
       const next = prev.filter((t) => t.tabId !== tabId);
       if (activeFileTabId === tabId) {
@@ -611,8 +682,10 @@ export function App() {
     });
   };
 
-  const closeChannelTab = (channelId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const closeChannelTab = (channelId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    recordClosedTabs([{ kind: "channel", channelId }]);
+    setPinnedTabKeys((prev) => prev.filter((k) => k !== channelTabKey(channelId)));
     setOpenTabIds((prev) => {
       const next = prev.filter((id) => id !== channelId);
       if (activeChannelId === channelId) {
@@ -620,6 +693,184 @@ export function App() {
       }
       return next;
     });
+  };
+
+  const pinnedTabSet = useMemo(() => new Set(pinnedTabKeys), [pinnedTabKeys]);
+
+  const orderedWorkspaceTabs = useMemo(() => {
+    type RawTab =
+      | { key: string; kind: "channel"; channel: ChannelRecord; title: string; active: boolean }
+      | { key: string; kind: "file"; fileTab: OpenFileTab; title: string; active: boolean };
+    const raw: RawTab[] = [];
+    for (const id of openTabIds) {
+      const ch = channelMap.get(id);
+      if (!ch) continue;
+      const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
+      const title =
+        dmBot && ch.id !== `ch_dm_${dmBot.id}`
+          ? `${dmBot.name} · ${ch.name}`
+          : dmBot?.name || ch.name;
+      const active =
+        !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
+      raw.push({ key: channelTabKey(id), kind: "channel", channel: ch, title, active });
+    }
+    for (const ft of openFileTabs) {
+      const active = !showSettings && workspaceView === "chat" && activeFileTabId === ft.tabId;
+      raw.push({ key: fileTabKey(ft.tabId), kind: "file", fileTab: ft, title: ft.fileName, active });
+    }
+    return orderWorkspaceTabs(raw, pinnedTabSet);
+  }, [
+    openTabIds,
+    openFileTabs,
+    channelMap,
+    botMap,
+    showSettings,
+    workspaceView,
+    activeFileTabId,
+    activeChannelId,
+    pinnedTabSet,
+  ]);
+
+  const activeWorkspaceTabKey = useMemo(() => {
+    if (activeFileTabId) return fileTabKey(activeFileTabId);
+    if (activeChannelId && openTabIds.includes(activeChannelId)) {
+      return channelTabKey(activeChannelId);
+    }
+    return "";
+  }, [activeFileTabId, activeChannelId, openTabIds]);
+
+  const togglePinTab = (tabKey: string) => {
+    setPinnedTabKeys((prev) =>
+      prev.includes(tabKey) ? prev.filter((k) => k !== tabKey) : [...prev, tabKey]
+    );
+    if (tabKey.startsWith("ft:")) {
+      pinFileTab(tabKey.slice(3));
+    }
+  };
+
+  const closeTabsByKeys = (keysToClose: string[], focusKey?: string) => {
+    if (keysToClose.length === 0) return;
+    const closeSet = new Set(keysToClose);
+    const closedEntries: Array<
+      { kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }
+    > = [];
+    for (const tab of orderedWorkspaceTabs) {
+      if (!closeSet.has(tab.key)) continue;
+      if (tab.kind === "channel") {
+        closedEntries.push({ kind: "channel", channelId: tab.channel.id });
+      } else {
+        closedEntries.push({ kind: "file", tab: { ...tab.fileTab, isDirty: false } });
+      }
+    }
+    recordClosedTabs(closedEntries);
+
+    const remainingChannelIds = openTabIds.filter((id) => !closeSet.has(channelTabKey(id)));
+    const remainingFileTabs = openFileTabs.filter((ft) => !closeSet.has(fileTabKey(ft.tabId)));
+    setOpenTabIds(remainingChannelIds);
+    setOpenFileTabs(remainingFileTabs);
+    setPinnedTabKeys((prev) => prev.filter((k) => !closeSet.has(k)));
+
+    if (focusKey && !closeSet.has(focusKey)) {
+      if (focusKey.startsWith("ft:")) {
+        closeSettings();
+        setWorkspaceView("chat");
+        setActiveFileTabId(focusKey.slice(3));
+      } else if (focusKey.startsWith("ch:")) {
+        openChannelTab(focusKey.slice(3));
+      }
+      return;
+    }
+
+    if (activeFileTabId && closeSet.has(fileTabKey(activeFileTabId))) {
+      setActiveFileTabId(remainingFileTabs[remainingFileTabs.length - 1]?.tabId ?? "");
+    }
+    if (activeChannelId && closeSet.has(channelTabKey(activeChannelId))) {
+      setActiveChannelId(remainingChannelIds[remainingChannelIds.length - 1] ?? "");
+    }
+  };
+
+  const handleCloseOtherTabs = (keepKey?: string) => {
+    const anchor = keepKey || activeWorkspaceTabKey;
+    if (!anchor) return;
+    const keys = computeClosableTabKeys(
+      orderedWorkspaceTabs.map((t) => t.key),
+      pinnedTabSet,
+      "others",
+      anchor
+    );
+    closeTabsByKeys(keys, anchor);
+    if (keys.length > 0) {
+      showToastMsg(`已关闭其他 ${keys.length} 个标签页`);
+    }
+  };
+
+  const handleCloseLeftTabs = (targetKey: string) => {
+    const keys = computeClosableTabKeys(
+      orderedWorkspaceTabs.map((t) => t.key),
+      pinnedTabSet,
+      "left",
+      targetKey
+    );
+    closeTabsByKeys(keys);
+    if (keys.length > 0) {
+      showToastMsg(`已关闭左侧 ${keys.length} 个标签页`);
+    }
+  };
+
+  const handleCloseRightTabs = (targetKey: string) => {
+    const keys = computeClosableTabKeys(
+      orderedWorkspaceTabs.map((t) => t.key),
+      pinnedTabSet,
+      "right",
+      targetKey
+    );
+    closeTabsByKeys(keys);
+    if (keys.length > 0) {
+      showToastMsg(`已关闭右侧 ${keys.length} 个标签页`);
+    }
+  };
+
+  const handleCloseAllTabs = () => {
+    const keys = computeClosableTabKeys(
+      orderedWorkspaceTabs.map((t) => t.key),
+      pinnedTabSet,
+      "all"
+    );
+    closeTabsByKeys(keys);
+    if (keys.length > 0) {
+      showToastMsg(`已关闭 ${keys.length} 个标签页`);
+    }
+  };
+
+  const reopenLastClosedTab = () => {
+    for (let i = closedTabHistory.length - 1; i >= 0; i--) {
+      const entry = closedTabHistory[i];
+      if (entry.kind === "channel") {
+        if (openTabIds.includes(entry.channelId)) continue;
+        if (!channelMap.has(entry.channelId)) continue;
+        setClosedTabHistory((prev) => prev.filter((_, idx) => idx !== i));
+        openChannelTab(entry.channelId);
+        return;
+      } else {
+        if (openFileTabs.some((t) => t.tabId === entry.tab.tabId)) continue;
+        setClosedTabHistory((prev) => prev.filter((_, idx) => idx !== i));
+        closeSettings();
+        setWorkspaceView("chat");
+        setOpenFileTabs((prev) => [...prev, { ...entry.tab, isPreview: false, isDirty: false }]);
+        setActiveFileTabId(entry.tab.tabId);
+        return;
+      }
+    }
+    showToastMsg("没有可恢复的已关闭标签页");
+  };
+
+  reopenLastClosedTabRef.current = reopenLastClosedTab;
+
+  const openTabContextMenu = (e: React.MouseEvent, target: TabContextTarget) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSidebarContextMenu(null);
+    setTabContextMenu({ x: e.clientX, y: e.clientY, target });
   };
 
   const activeFileTab = activeFileTabId
@@ -1186,13 +1437,63 @@ export function App() {
     });
   };
 
-  const insertMention = (botId: string) => {
-    setDraft((prev) => {
-      const cleaned = prev.endsWith("@") ? prev.slice(0, -1) : prev;
-      return `${cleaned}${cleaned && !cleaned.endsWith(" ") ? " " : ""}@${botId} `;
-    });
+  const extractTrailingMentionQuery = (
+    text: string,
+    cursor: number
+  ): { start: number; query: string } | null => {
+    const before = text.slice(0, cursor);
+    const match = before.match(/(?<![A-Za-z0-9_])@([^\s@]{0,24})$/);
+    if (!match) return null;
+    return {
+      start: before.length - match[0].length,
+      query: match[1] ?? "",
+    };
+  };
+
+  useEffect(() => {
+    if (!showMentionMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        mentionMenuRef.current?.contains(target) ||
+        textareaRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShowMentionMenu(false);
+      setMentionQuery("");
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [showMentionMenu]);
+
+  const insertMention = (token: string) => {
+    const el = textareaRef.current;
+    const cursor = el?.selectionStart ?? draft.length;
+    const trailing = extractTrailingMentionQuery(draft, cursor);
+    let nextDraft: string;
+    let nextCaret: number;
+    if (trailing) {
+      const insertion = `@${token} `;
+      nextDraft = draft.slice(0, trailing.start) + insertion + draft.slice(cursor);
+      nextCaret = trailing.start + insertion.length;
+    } else {
+      const cleaned = draft.endsWith("@") ? draft.slice(0, -1) : draft;
+      const prefix = cleaned && !cleaned.endsWith(" ") && !cleaned.endsWith("\n") ? " " : "";
+      const insertion = `${prefix}@${token} `;
+      nextDraft = `${cleaned}${insertion}`;
+      nextCaret = nextDraft.length;
+    }
+    setDraft(nextDraft);
     setShowMentionMenu(false);
-    textareaRef.current?.focus();
+    setMentionQuery("");
+    setMentionSelectedIdx(0);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
   };
 
   const q = searchQuery.trim().toLowerCase();
@@ -1372,6 +1673,43 @@ export function App() {
           .filter((b): b is BotConfig => Boolean(b))
       : [];
 
+  const enabledGroupBots = activeGroupBots.filter((b) => b.enabled !== false);
+  const mentionCandidates = useMemo(() => {
+    if (activeChannel?.type !== "group" || activeGroupBots.length === 0) return [];
+    const mq = mentionQuery.trim().toLowerCase();
+    const list: Array<
+      | { kind: "all"; token: string; label: string; meta: string }
+      | { kind: "bot"; token: string; bot: BotConfig; label: string; meta: string }
+    > = [];
+    const allKeywords = "所有人 全体成员 all everyone suoyouren quanbu";
+    if (!mq || allKeywords.includes(mq)) {
+      const count = enabledGroupBots.length || activeGroupBots.length;
+      list.push({
+        kind: "all",
+        token: "所有人",
+        label: "所有人",
+        meta: `通知全部 ${count} 位 Bot`,
+      });
+    }
+    for (const b of activeGroupBots) {
+      if (
+        !mq ||
+        b.name.toLowerCase().includes(mq) ||
+        b.id.toLowerCase().includes(mq) ||
+        b.role.toLowerCase().includes(mq)
+      ) {
+        list.push({
+          kind: "bot",
+          token: b.id,
+          bot: b,
+          label: b.name,
+          meta: b.role,
+        });
+      }
+    }
+    return list;
+  }, [activeChannel?.type, activeGroupBots, enabledGroupBots.length, mentionQuery]);
+
   const enabledBots = bots.filter((b) => b.enabled !== false);
   const defaultSessionRuntimeForBot = (bot: BotConfig): "codex-app" | "claude-sdk" => {
     if (bot.runtimeType === "claude-sdk") return "claude-sdk";
@@ -1408,41 +1746,118 @@ export function App() {
           </button>
         </div>
 
-        <div className="tabs-strip" ref={tabsRef} role="group" aria-label="工作区标签">
-          {openTabIds.map((id) => {
-            const ch = channelMap.get(id);
-            if (!ch) return null;
-            const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
-            const groupMembers =
-              ch.type === "group"
-                ? ch.memberBotIds.map((botId) => botMap.get(botId) ?? { id: botId, name: botId })
-                : [];
-            const title = dmBot && ch.id !== `ch_dm_${dmBot.id}` ? `${dmBot.name} · ${ch.name}` : dmBot?.name || ch.name;
-            const active = !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
-            return (
-              <div key={id} className={`tab-item ${active ? "active" : ""}`}>
-                <button className="tab-select" aria-pressed={active} title={title} onClick={() => openChannelTab(id)}>
-                  {ch.type === "group" ? (
-                    <GroupAvatar members={groupMembers} size="xs" />
+        <div
+          className="tabs-strip"
+          ref={tabsRef}
+          role="group"
+          aria-label="工作区标签"
+          onWheel={(e) => {
+            const el = tabsRef.current;
+            if (!el) return;
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+              el.scrollLeft += e.deltaY;
+            }
+          }}
+          onContextMenu={(e) => {
+            if ((e.target as HTMLElement).closest(".tab-item")) return;
+            openTabContextMenu(e, { kind: "strip" });
+          }}
+        >
+          {orderedWorkspaceTabs.map((item, idx) => {
+            const pinned = pinnedTabSet.has(item.key);
+            if (item.kind === "channel") {
+              const ch = item.channel;
+              const groupMembers =
+                ch.type === "group"
+                  ? ch.memberBotIds.map((botId) => botMap.get(botId) ?? { id: botId, name: botId })
+                  : [];
+              return (
+                <div
+                  key={item.key}
+                  className={`tab-item ${item.active ? "active" : ""} ${pinned ? "pinned" : ""}`}
+                  onContextMenu={(e) =>
+                    openTabContextMenu(e, {
+                      kind: "channel",
+                      tabKey: item.key,
+                      channel: ch,
+                      title: item.title,
+                      pinned,
+                      index: idx,
+                    })
+                  }
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      closeChannelTab(ch.id, e);
+                    }
+                  }}
+                >
+                  <button
+                    className="tab-select"
+                    aria-pressed={item.active}
+                    title={`${item.title}${pinned ? "（已固定 · 右键管理标签）" : "（右键管理标签 · 中键关闭）"}`}
+                    onClick={() => openChannelTab(ch.id)}
+                  >
+                    {ch.type === "group" ? (
+                      <GroupAvatar members={groupMembers} size="xs" />
+                    ) : (
+                      <IconBot size={14} />
+                    )}
+                    <span className="tab-label">{item.title}</span>
+                  </button>
+                  {pinned ? (
+                    <button
+                      type="button"
+                      className="tab-pin-btn"
+                      title="取消固定标签页"
+                      aria-label={`取消固定 ${item.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePinTab(item.key);
+                      }}
+                    >
+                      <IconPin size={11} />
+                    </button>
                   ) : (
-                    <IconBot size={14} />
+                    <button
+                      className="tab-close"
+                      aria-label={`关闭 ${item.title}`}
+                      onClick={(e) => closeChannelTab(ch.id, e)}
+                    >
+                      <IconClose size={12} />
+                    </button>
                   )}
-                  <span className="tab-label">{title}</span>
-                </button>
-                <button className="tab-close" aria-label={`关闭 ${title}`} onClick={(e) => closeChannelTab(id, e)}>
-                  <IconClose size={12} />
-                </button>
-              </div>
-            );
-          })}
-          {openFileTabs.map((ft) => {
-            const active = !showSettings && workspaceView === "chat" && activeFileTabId === ft.tabId;
+                </div>
+              );
+            }
+            const ft = item.fileTab;
             return (
-              <div key={ft.tabId} className={`tab-item file-tab ${ft.isPreview ? "preview" : ""} ${active ? "active" : ""}`}>
+              <div
+                key={item.key}
+                className={`tab-item file-tab ${ft.isPreview ? "preview" : ""} ${item.active ? "active" : ""} ${pinned ? "pinned" : ""}`}
+                onContextMenu={(e) =>
+                  openTabContextMenu(e, {
+                    kind: "file",
+                    tabKey: item.key,
+                    tabId: ft.tabId,
+                    fileName: ft.fileName,
+                    relPath: ft.relPath,
+                    isPreview: Boolean(ft.isPreview),
+                    pinned,
+                    index: idx,
+                  })
+                }
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeFileTab(ft.tabId, e);
+                  }
+                }}
+              >
                 <button
                   className="tab-select"
-                  aria-pressed={active}
-                  title={`${ft.botId}/${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}`}
+                  aria-pressed={item.active}
+                  title={`${ft.botId ? `${ft.botId}/` : ""}${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}${pinned ? " · 已固定" : ""}`}
                   onClick={() => {
                     closeSettings();
                     setWorkspaceView("chat");
@@ -1454,9 +1869,28 @@ export function App() {
                   <span className="tab-label">{ft.fileName}</span>
                   {ft.isDirty && <span className="file-dirty-dot" />}
                 </button>
-                <button className="tab-close" aria-label={`关闭 ${ft.fileName}`} onClick={(e) => closeFileTab(ft.tabId, e)}>
-                  <IconClose size={12} />
-                </button>
+                {pinned ? (
+                  <button
+                    type="button"
+                    className="tab-pin-btn"
+                    title="取消固定标签页"
+                    aria-label={`取消固定 ${ft.fileName}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePinTab(item.key);
+                    }}
+                  >
+                    <IconPin size={11} />
+                  </button>
+                ) : (
+                  <button
+                    className="tab-close"
+                    aria-label={`关闭 ${ft.fileName}`}
+                    onClick={(e) => closeFileTab(ft.tabId, e)}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -2665,11 +3099,19 @@ export function App() {
                     </h2>
                     <p className="welcome-sub">
                       {activeChannel.type === "group"
-                        ? `当前群内共 ${activeGroupBots.length} 个 Bot：${activeGroupBots.map((b) => b.name).join("、")}。直接发消息由主 Bot 统筹，或输入 @ 点名任意 Bot。`
+                        ? `当前群内共 ${activeGroupBots.length} 个 Bot：${activeGroupBots.map((b) => b.name).join("、")}。直接发消息由主 Bot 统筹，或输入 @ 点名任意 Bot、@所有人 通知全部成员。`
                         : activeDmBot?.role || "你的专属本地智能体助手"}
                     </p>
                     {activeChannel.type === "group" && (
                       <div className="welcome-actions">
+                        {activeGroupBots.length > 1 && (
+                          <button
+                            className="btn xs mention-all-pill"
+                            onClick={() => insertMention("所有人")}
+                          >
+                            @所有人
+                          </button>
+                        )}
                         {activeGroupBots.map((b) => (
                           <button
                             key={b.id}
@@ -2945,19 +3387,37 @@ export function App() {
                   </button>
                 )}
 
-                {showMentionMenu && activeChannel.type === "group" && activeGroupBots.length > 0 && (
-                  <div className="mention-menu">
-                    {activeGroupBots.map((b) => (
-                      <button
-                        key={b.id}
-                        className="mention-item"
-                        onClick={() => insertMention(b.id)}
-                      >
-                        <BotAvatar value={b.avatar} size="xs" />
-                        <span style={{ fontWeight: 500, flex: 1 }}>{b.name}</span>
-
-                      </button>
-                    ))}
+                {showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0 && (
+                  <div className="mention-menu" ref={mentionMenuRef} role="listbox" aria-label="选择提及成员">
+                    {mentionCandidates.map((item, idx) => {
+                      const isSelected = idx === Math.min(mentionSelectedIdx, mentionCandidates.length - 1);
+                      return (
+                        <React.Fragment key={item.kind === "all" ? "__all__" : item.bot.id}>
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            className={`mention-item ${item.kind === "all" ? "mention-item-all" : ""} ${isSelected ? "selected" : ""}`}
+                            onMouseEnter={() => setMentionSelectedIdx(idx)}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => insertMention(item.token)}
+                          >
+                            {item.kind === "all" ? (
+                              <GroupAvatar members={activeGroupBots} size="xs" />
+                            ) : (
+                              <BotAvatar value={item.bot.avatar} size="xs" />
+                            )}
+                            <span className="mention-item-name">
+                              {item.kind === "all" ? "@所有人" : item.label}
+                            </span>
+                            {item.meta && <span className="mention-item-meta">{item.meta}</span>}
+                          </button>
+                          {item.kind === "all" && mentionCandidates.length > 1 && (
+                            <div className="mention-menu-divider" />
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -3128,7 +3588,9 @@ export function App() {
                       placeholder={
                         isStreaming
                           ? "会话运行中：发送将默认排队，可在上方排队条点击「发送」立即介入（Shift+Enter 换行）"
-                          : "随心输入，@ 提及 bots，Enter 发送 / Shift+Enter 换行"
+                          : activeChannel.type === "group"
+                            ? "随心输入，@ 提及 Bot 或 @所有人，Enter 发送 / Shift+Enter 换行"
+                            : "随心输入，Enter 发送 / Shift+Enter 换行"
                       }
                       value={draft}
                       aria-label="消息输入框"
@@ -3152,14 +3614,49 @@ export function App() {
                         if (composerBackdropRef.current) {
                           composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
                         }
-                        if (activeChannel.type === "group" && val.endsWith("@")) {
-                          setShowMentionMenu(true);
+                        if (activeChannel.type === "group") {
+                          const match = extractTrailingMentionQuery(
+                            val,
+                            e.target.selectionStart ?? val.length
+                          );
+                          if (match) {
+                            setShowMentionMenu(true);
+                            setMentionQuery(match.query);
+                            setMentionSelectedIdx(0);
+                          } else {
+                            setShowMentionMenu(false);
+                            setMentionQuery("");
+                          }
                         } else if (!val.includes("@")) {
                           setShowMentionMenu(false);
+                          setMentionQuery("");
                         }
                       }}
                       onKeyDown={(e) => {
                         if (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                        if (showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0) {
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            setMentionSelectedIdx((i) => (i + 1) % mentionCandidates.length);
+                            return;
+                          }
+                          if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            setMentionSelectedIdx(
+                              (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length
+                            );
+                            return;
+                          }
+                          if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                            e.preventDefault();
+                            const picked =
+                              mentionCandidates[
+                                Math.min(mentionSelectedIdx, mentionCandidates.length - 1)
+                              ] ?? mentionCandidates[0];
+                            if (picked) insertMention(picked.token);
+                            return;
+                          }
+                        }
                         if (e.key === "Tab" && completion && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
                             e.currentTarget.selectionStart === draft.length && e.currentTarget.selectionEnd === draft.length) {
                           e.preventDefault();
@@ -3171,6 +3668,7 @@ export function App() {
                           if (completion) { setHideSuggestion(true); return; }
                           if (showMentionMenu) {
                             setShowMentionMenu(false);
+                            setMentionQuery("");
                           } else if (activeReplyTarget) {
                             setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
                           }
@@ -3269,9 +3767,20 @@ export function App() {
                       {activeChannel.type === "group" && (
                         <button
                           type="button"
-                          className="icon-btn"
-                          title="@ 提及群内 Bot"
-                          onClick={() => setShowMentionMenu((v) => !v)}
+                          className={`icon-btn ${showMentionMenu ? "active" : ""}`}
+                          title="@ 提及群内 Bot 或 @所有人"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setShowMentionMenu((v) => {
+                              const next = !v;
+                              if (next) {
+                                setMentionQuery("");
+                                setMentionSelectedIdx(0);
+                              }
+                              return next;
+                            });
+                            textareaRef.current?.focus();
+                          }}
                         >
                           <IconAt size={15} />
                         </button>
@@ -3515,6 +4024,71 @@ export function App() {
                 : "删除后将移除该会话及其消息历史，此操作不可撤销。",
           })
         }
+      />
+
+      <TabContextMenu
+        menu={tabContextMenu}
+        closableOtherCount={
+          tabContextMenu
+            ? computeClosableTabKeys(
+                orderedWorkspaceTabs.map((t) => t.key),
+                pinnedTabSet,
+                "others",
+                tabContextMenu.target.kind === "strip"
+                  ? activeWorkspaceTabKey
+                  : tabContextMenu.target.tabKey
+              ).length
+            : 0
+        }
+        closableLeftCount={
+          tabContextMenu && tabContextMenu.target.kind !== "strip"
+            ? computeClosableTabKeys(
+                orderedWorkspaceTabs.map((t) => t.key),
+                pinnedTabSet,
+                "left",
+                tabContextMenu.target.tabKey
+              ).length
+            : 0
+        }
+        closableRightCount={
+          tabContextMenu && tabContextMenu.target.kind !== "strip"
+            ? computeClosableTabKeys(
+                orderedWorkspaceTabs.map((t) => t.key),
+                pinnedTabSet,
+                "right",
+                tabContextMenu.target.tabKey
+              ).length
+            : 0
+        }
+        closableAllCount={
+          computeClosableTabKeys(
+            orderedWorkspaceTabs.map((t) => t.key),
+            pinnedTabSet,
+            "all"
+          ).length
+        }
+        hasClosedHistory={closedTabHistory.length > 0}
+        onClose={() => setTabContextMenu(null)}
+        onTogglePinTab={togglePinTab}
+        onKeepPreviewFileTab={pinFileTab}
+        onCloseTab={(target) => {
+          if (target.kind === "channel") closeChannelTab(target.channel.id);
+          else closeFileTab(target.tabId);
+        }}
+        onCloseOtherTabs={handleCloseOtherTabs}
+        onCloseLeftTabs={handleCloseLeftTabs}
+        onCloseRightTabs={handleCloseRightTabs}
+        onCloseAllTabs={handleCloseAllTabs}
+        onReopenClosedTab={reopenLastClosedTab}
+        onRevealChannelInSidebar={(channel) => {
+          setShowSidebar(true);
+          jumpToSession(channel.id);
+        }}
+        onCopyChannelPath={(channel) =>
+          void copyPathToClipboard(resolveChannelWorkspacePath(channel))
+        }
+        onResetChannel={(channel, title) => void handleResetChannelContext(channel.id, title)}
+        onCopyFilePath={(relPath) => void copyPathToClipboard(relPath)}
       />
 
       {renameDialog && (

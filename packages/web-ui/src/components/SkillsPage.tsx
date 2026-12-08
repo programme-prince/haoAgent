@@ -2,9 +2,22 @@ import React, { useEffect, useMemo, useState } from "react";
 import type { BotConfig, LocalSkillInfo } from "@haoagent/shared";
 import { api } from "../api.js";
 import { MarkdownContent } from "./MarkdownContent.js";
-import { IconCheck, IconFile, IconFolder, IconRefresh, IconSearch, IconSparkles } from "../icons.js";
+import {
+  IconCheck,
+  IconChevronDown,
+  IconClock,
+  IconClose,
+  IconCopy,
+  IconEye,
+  IconFile,
+  IconFolder,
+  IconRefresh,
+  IconSearch,
+  IconSparkles,
+} from "../icons.js";
 
 type SourceFilter = "all" | "bot" | "global" | "builtin";
+type SortBy = "name" | "updated";
 
 const SOURCE_LABELS: Record<SourceFilter, string> = {
   all: "全部",
@@ -27,6 +40,27 @@ function uniqueSkills(skills: LocalSkillInfo[]): LocalSkillInfo[] {
   });
 }
 
+function formatRelativeDate(iso: string): string {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - time) / 1000));
+  if (diffSec < 60) return "刚刚";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)}d ago`;
+  const d = new Date(time);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function cleanDisplayDescription(desc: string): string {
+  const trimmed = desc.trim();
+  if (!trimmed || /^[>|][+-]?\d*$/.test(trimmed)) return "";
+  return trimmed;
+}
+
 export function SkillsPage(props: {
   bots: BotConfig[];
   onClose?: () => void;
@@ -37,12 +71,16 @@ export function SkillsPage(props: {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [filter, setFilter] = useState<SourceFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("");
+  const [showSourcesDrawer, setShowSourcesDrawer] = useState(false);
+  const [sortBy, setSortBy] = useState<SortBy>("name");
   const [search, setSearch] = useState("");
   const [selectedKey, setSelectedKey] = useState("");
   const [content, setContent] = useState("");
   const [loadingContent, setLoadingContent] = useState(false);
   const [rawMode, setRawMode] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [copiedContent, setCopiedContent] = useState(false);
 
   const loadSkills = async () => {
     setLoading(true);
@@ -65,18 +103,45 @@ export function SkillsPage(props: {
     void loadSkills();
   }, []);
 
+  const dedupedAll = useMemo(() => uniqueSkills(skills), [skills]);
+
+  const counts = useMemo(
+    () => ({
+      all: dedupedAll.length,
+      bot: uniqueSkills(skills.filter((s) => s.sourceType === "bot")).length,
+      global: uniqueSkills(skills.filter((s) => s.sourceType === "global")).length,
+      builtin: uniqueSkills(skills.filter((s) => s.sourceType === "builtin")).length,
+    }),
+    [skills, dedupedAll.length]
+  );
+
+  const sourceCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of skills) {
+      map.set(s.source, (map.get(s.source) ?? 0) + 1);
+    }
+    return map;
+  }, [skills]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return uniqueSkills(skills.filter((s) => {
-      if (filter !== "all" && s.sourceType !== filter) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.description.toLowerCase().includes(q) ||
-        s.source.toLowerCase().includes(q)
-      );
-    }));
-  }, [skills, filter, search]);
+    const list = uniqueSkills(
+      skills.filter((s) => {
+        if (filter !== "all" && s.sourceType !== filter) return false;
+        if (sourceFilter && s.source !== sourceFilter) return false;
+        if (!q) return true;
+        return (
+          s.name.toLowerCase().includes(q) ||
+          s.description.toLowerCase().includes(q) ||
+          s.source.toLowerCase().includes(q)
+        );
+      })
+    );
+    if (sortBy === "updated") {
+      return [...list].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    }
+    return list;
+  }, [skills, filter, sourceFilter, search, sortBy]);
 
   const selected = useMemo(
     () => filtered.find((s) => skillKey(s) === selectedKey) ?? filtered[0] ?? null,
@@ -138,157 +203,335 @@ export function SkillsPage(props: {
     }
   };
 
-  const counts = useMemo(
-    () => ({
-      all: uniqueSkills(skills).length,
-      bot: uniqueSkills(skills.filter((s) => s.sourceType === "bot")).length,
-      global: uniqueSkills(skills.filter((s) => s.sourceType === "global")).length,
-      builtin: uniqueSkills(skills.filter((s) => s.sourceType === "builtin")).length,
-    }),
-    [skills]
+  const copySkillContent = async () => {
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedContent(true);
+      setTimeout(() => setCopiedContent(false), 1600);
+      props.onToast("已复制 SKILL.md 原文");
+    } catch {
+      props.onToast("复制失败");
+    }
+  };
+
+  const selectedDesc = selected ? cleanDisplayDescription(selected.description) : "";
+  const renderedMarkdown = useMemo(
+    () => content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, ""),
+    [content]
   );
 
+  const hasActiveFilters = filter !== "all" || Boolean(sourceFilter) || Boolean(search.trim());
+
   return (
-    <div className="hub-view">
-      <div className="hub-view-head">
-        <div className="hub-view-title-group">
-          <div className="hub-view-icon">
+    <div className="hub-view skills-page">
+      <header className="skills-header">
+        <div className="skills-header-main">
+          <div className="skills-header-icon">
             <IconSparkles size={18} />
           </div>
-          <div>
-            <h2>本机技能库（Skills）</h2>
-            <p>
-              自动聚合本机 Agent Skills（{scannedSources.length > 0 ? scannedSources.join(" · ") : "未扫描到技能目录"}）
-            </p>
+          <div className="skills-header-copy">
+            <div className="skills-header-title-row">
+              <h2>本机技能库</h2>
+              <span className="skills-total-badge">{counts.all} Skills</span>
+            </div>
+            <div className="skills-header-sub-row">
+              <p>统一浏览与同步本机及 Bot 工作区中的 SKILL.md 定义</p>
+              {scannedSources.length > 0 && (
+                <button
+                  type="button"
+                  className={`skills-sources-toggle ${showSourcesDrawer ? "open" : ""}`}
+                  onClick={() => setShowSourcesDrawer((v) => !v)}
+                  aria-expanded={showSourcesDrawer}
+                >
+                  <span>已扫描 {scannedSources.length} 个来源</span>
+                  <IconChevronDown size={12} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
-        <div className="hub-view-actions">
-          {props.bots.length > 0 && (
-            <button
-              type="button"
-              className="btn sm"
-              disabled={syncing}
-              onClick={() => void handleSyncAllBots()}
-            >
-              <IconRefresh size={13} /> {syncing ? "同步中..." : "同步 Bot 技能"}
-            </button>
-          )}
+        <div className="skills-header-actions">
           <button
             type="button"
             className="btn sm"
             disabled={loading}
             onClick={() => void loadSkills()}
           >
-            <IconRefresh size={13} /> 刷新扫描
+            <IconRefresh size={13} />
+            <span>{loading ? "扫描中..." : "刷新扫描"}</span>
           </button>
+          {props.bots.length > 0 && (
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={syncing}
+              onClick={() => void handleSyncAllBots()}
+            >
+              <IconSparkles size={13} />
+              <span>{syncing ? "同步中..." : "同步 Bot 技能"}</span>
+            </button>
+          )}
         </div>
-      </div>
+      </header>
+
+      {showSourcesDrawer && scannedSources.length > 0 && (
+        <div className="skills-sources-bar" aria-label="扫描来源目录">
+          <span className="skills-sources-label">按来源筛选：</span>
+          <div className="skills-sources-chips">
+            <button
+              type="button"
+              className={`skills-source-chip ${sourceFilter === "" ? "active" : ""}`}
+              onClick={() => setSourceFilter("")}
+            >
+              全部来源
+            </button>
+            {scannedSources.map((src) => {
+              const count = sourceCounts.get(src) ?? 0;
+              const active = sourceFilter === src;
+              return (
+                <button
+                  key={src}
+                  type="button"
+                  className={`skills-source-chip ${active ? "active" : ""}`}
+                  onClick={() => setSourceFilter(active ? "" : src)}
+                >
+                  <span>{src}</span>
+                  <span className="skills-source-chip-count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="skills-toolbar">
-        <div className="skills-filter-pills">
-          {(["all", "bot", "global", "builtin"] as SourceFilter[]).map((key) => (
+        <div className="skills-toolbar-left">
+          <div className="skills-segmented" role="tablist" aria-label="按技能类型筛选">
+            {(["all", "bot", "global", "builtin"] as SourceFilter[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={filter === key}
+                className={`skills-seg-btn ${filter === key ? "active" : ""}`}
+                onClick={() => setFilter(key)}
+              >
+                <span>{SOURCE_LABELS[key]}</span>
+                <span className="skills-seg-count">{counts[key]}</span>
+              </button>
+            ))}
+          </div>
+          {sourceFilter && (
             <button
-              key={key}
               type="button"
-              className={`skills-pill ${filter === key ? "active" : ""}`}
-              onClick={() => setFilter(key)}
+              className="skills-active-source-pill"
+              title="点击清除来源筛选"
+              onClick={() => setSourceFilter("")}
             >
-              <span>{SOURCE_LABELS[key]}</span>
-              <span className="skills-pill-count">{counts[key]}</span>
+              <IconFolder size={12} />
+              <span>{sourceFilter}</span>
+              <IconClose size={11} />
             </button>
-          ))}
+          )}
         </div>
-        <div className="skills-search">
-          <IconSearch size={14} />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索技能名称、描述或来源..."
-          />
+
+        <div className="skills-toolbar-right">
+          <div className="skills-search">
+            <IconSearch size={14} />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && search) {
+                  setSearch("");
+                }
+              }}
+              placeholder="搜索技能名称、简介或来源..."
+              aria-label="搜索技能"
+            />
+            {search && (
+              <button
+                type="button"
+                className="skills-search-clear"
+                aria-label="清空搜索"
+                onClick={() => setSearch("")}
+              >
+                <IconClose size={12} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       <div className="skills-split">
-        <div className="skills-list">
-          {loading ? (
-            <div className="skills-empty">正在扫描本机技能目录...</div>
-          ) : filtered.length === 0 ? (
-            <div className="skills-empty">
-              {skills.length === 0
-                ? "暂未发现本机 Skill（可在 ~/.agents/skills、~/.claude/skills 或 Bot 的 skills/ 目录下放置含 SKILL.md 的技能文件夹）"
-                : "没有匹配的技能"}
+        <aside className="skills-sidebar" aria-label="技能列表">
+          <div className="skills-sidebar-bar">
+            <span className="skills-sidebar-count">
+              {filtered.length === counts.all
+                ? `共 ${counts.all} 项`
+                : `显示 ${filtered.length} / ${counts.all} 项`}
+            </span>
+            <div className="skills-sort-group" role="group" aria-label="排序方式">
+              <button
+                type="button"
+                className={`skills-sort-btn ${sortBy === "name" ? "active" : ""}`}
+                onClick={() => setSortBy("name")}
+              >
+                名称
+              </button>
+              <button
+                type="button"
+                className={`skills-sort-btn ${sortBy === "updated" ? "active" : ""}`}
+                onClick={() => setSortBy("updated")}
+              >
+                最近更新
+              </button>
             </div>
-          ) : (
-            filtered.map((skill) => {
-              const key = skillKey(skill);
-              const isSelected = selected === skill;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  className={`skill-card ${isSelected ? "active" : ""}`}
-                  onClick={() => setSelectedKey(key)}
-                >
-                  <div className="skill-card-top">
-                    <span className="skill-card-name">{skill.name}</span>
-                    <span className={`skill-source-badge type-${skill.sourceType}`}>
-                      {skill.source}
-                    </span>
-                  </div>
-                  <div className="skill-card-desc">
-                    {skill.description || "暂无技能简介"}
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
+          </div>
 
-        <div className="skills-detail">
+          <div className="skills-list">
+            {loading ? (
+              <div className="skills-empty">
+                <div className="skills-empty-icon">
+                  <IconRefresh size={18} />
+                </div>
+                <p>正在扫描本机技能目录...</p>
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="skills-empty">
+                <div className="skills-empty-icon">
+                  <IconSparkles size={18} />
+                </div>
+                <p>
+                  {skills.length === 0
+                    ? "暂未发现本机 Skill，可在 ~/.agents/skills、~/.claude/skills 或 Bot 的 skills/ 目录下添加含 SKILL.md 的文件夹。"
+                    : "当前筛选条件下没有匹配的技能。"}
+                </p>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setFilter("all");
+                      setSourceFilter("");
+                      setSearch("");
+                    }}
+                  >
+                    清空筛选条件
+                  </button>
+                )}
+              </div>
+            ) : (
+              filtered.map((skill) => {
+                const key = skillKey(skill);
+                const isSelected = selected === skill;
+                const desc = cleanDisplayDescription(skill.description);
+                const relDate = formatRelativeDate(skill.updatedAt);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`skill-row ${isSelected ? "active" : ""}`}
+                    onClick={() => setSelectedKey(key)}
+                  >
+                    <div className="skill-row-top">
+                      <span className="skill-row-name">{skill.name}</span>
+                      {relDate && <span className="skill-row-time">{relDate}</span>}
+                    </div>
+                    <div className={`skill-row-desc ${desc ? "" : "is-empty"}`}>
+                      {desc || "暂无简介，点击查看 SKILL.md 详细说明"}
+                    </div>
+                    <div className="skill-row-foot">
+                      <span className={`skill-source-badge type-${skill.sourceType}`}>
+                        {skill.source}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        <section className="skills-detail" aria-label="技能详情">
           {!selected ? (
-            <div className="skills-empty">选择左侧任意技能以查看 SKILL.md 说明与路径</div>
+            <div className="skills-empty skills-empty-detail">
+              <div className="skills-empty-icon">
+                <IconFile size={20} />
+              </div>
+              <p>选择左侧任意技能，查看完整 SKILL.md 文档与本机路径</p>
+            </div>
           ) : (
             <>
               <div className="skill-detail-head">
-                <div className="skill-detail-meta">
-                  <div className="skill-detail-title-row">
+                <div className="skill-detail-head-top">
+                  <div className="skill-detail-title-group">
                     <h3>{selected.name}</h3>
                     <span className={`skill-source-badge type-${selected.sourceType}`}>
                       {selected.source}
                     </span>
+                    {selected.updatedAt && (
+                      <span className="skill-detail-updated" title={selected.updatedAt}>
+                        <IconClock size={12} />
+                        <span>{formatRelativeDate(selected.updatedAt)}</span>
+                      </span>
+                    )}
                   </div>
-                  <div className="skill-detail-path">
-                    <IconFolder size={12} />
-                    <code title={selected.skillFilePath}>{selected.skillFilePath}</code>
+                  <div className="skill-detail-actions">
+                    <div className="skills-mode-switch" role="tablist" aria-label="查看模式">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={!rawMode}
+                        className={`skills-mode-btn ${!rawMode ? "active" : ""}`}
+                        onClick={() => setRawMode(false)}
+                      >
+                        <IconEye size={12} />
+                        <span>预览</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={rawMode}
+                        className={`skills-mode-btn ${rawMode ? "active" : ""}`}
+                        onClick={() => setRawMode(true)}
+                      >
+                        <IconFile size={12} />
+                        <span>原文</span>
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      className="btn-link"
-                      onClick={() => void copySkillPath(selected.skillFilePath)}
+                      className="btn xs"
+                      disabled={!content}
+                      onClick={() => void copySkillContent()}
                     >
-                      {copiedPath ? (
-                        <>
-                          <IconCheck size={11} /> 已复制
-                        </>
-                      ) : (
-                        "复制路径"
-                      )}
+                      {copiedContent ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                      <span>{copiedContent ? "已复制" : "复制原文"}</span>
                     </button>
                   </div>
                 </div>
-                <div className="skill-detail-actions">
+
+                <div className="skill-detail-path">
+                  <IconFolder size={13} />
+                  <code title={selected.skillFilePath}>{selected.skillFilePath}</code>
                   <button
                     type="button"
-                    className={`btn xs ${!rawMode ? "primary" : ""}`}
-                    onClick={() => setRawMode(false)}
+                    className="skill-path-copy"
+                    onClick={() => void copySkillPath(selected.skillFilePath)}
                   >
-                    预览
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn xs ${rawMode ? "primary" : ""}`}
-                    onClick={() => setRawMode(true)}
-                  >
-                    <IconFile size={11} /> 原文
+                    {copiedPath ? (
+                      <>
+                        <IconCheck size={12} />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <IconCopy size={12} />
+                        <span>复制路径</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
@@ -297,14 +540,24 @@ export function SkillsPage(props: {
                 {loadingContent ? (
                   <div className="skills-empty">正在读取 SKILL.md...</div>
                 ) : rawMode ? (
-                  <pre className="skill-raw-pre">{content}</pre>
+                  <div className="skill-detail-article">
+                    <pre className="skill-raw-pre">{content}</pre>
+                  </div>
                 ) : (
-                  <MarkdownContent content={content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")} />
+                  <article className="skill-detail-article">
+                    {selectedDesc && (
+                      <div className="skill-summary-card">
+                        <div className="skill-summary-label">技能简介</div>
+                        <p>{selectedDesc}</p>
+                      </div>
+                    )}
+                    <MarkdownContent content={renderedMarkdown} />
+                  </article>
                 )}
               </div>
             </>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );
