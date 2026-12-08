@@ -40,7 +40,10 @@ export const CreateGlobalMcpInputSchema = McpServerConfigSchema.extend({
 });
 export type CreateGlobalMcpInput = z.infer<typeof CreateGlobalMcpInputSchema>;
 
-export const UpdateGlobalMcpInputSchema = CreateGlobalMcpInputSchema.partial();
+export const UpdateGlobalMcpInputSchema = McpServerConfigSchema.partial().extend({
+  description: z.string().max(300).optional(),
+  enabled: z.boolean().optional(),
+});
 export type UpdateGlobalMcpInput = z.infer<typeof UpdateGlobalMcpInputSchema>;
 
 export interface AppSettings {
@@ -54,7 +57,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   developerMode: z.boolean().optional(),
   defaultWorkspaceRoot: z.string().optional(),
   defaultApprovalPolicy: ApprovalPolicySchema.optional(),
-  runtimeBinaryOverrides: z.record(z.string()).optional(),
+  runtimeBinaryOverrides: z.record(z.string(), z.string()).optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;
 
