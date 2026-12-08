@@ -35,7 +35,7 @@ async function callHubTool(
   };
 }
 
-describe("haoAgent Orca-inspired full upgrade", () => {
+describe("haoAgent workbench architecture upgrade", () => {
   let tmpDir: string;
   let daemon: DaemonInstance;
 

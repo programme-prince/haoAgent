@@ -2928,7 +2928,7 @@ export function App() {
                 )}
               </div>
 
-              {/* Orca Floating Composer */}
+              {/* Floating Composer */}
               <div className="composer-outer">
                 {showScrollBottom && messages.length > 0 && (
                   <button

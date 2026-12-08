@@ -124,7 +124,7 @@ function ToggleSwitch(props: {
   );
 }
 
-/* ── 1. Action-First Work Items Section (Orca Home Style) ────────────── */
+/* ── 1. Action-First Work Items Section ──────────────────────────────── */
 
 export function InspectorWorkItemsSection(props: {
   items: WorkItemRecord[];
@@ -1373,7 +1373,7 @@ export function InspectorBotSettingsSubview(props: {
 
   return (
     <div className="ins-settings-body">
-      {/* Identity Header Card (Orca Fig 5 style) */}
+      {/* Identity Header Card */}
       <div className="ins-settings-hero">
         <BotAvatar value={props.bot.avatar} size="md" />
         <div className="ins-settings-hero-meta">

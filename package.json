@@ -17,7 +17,9 @@
     "dev:desktop": "pnpm --filter @haoagent/desktop dev",
     "build": "pnpm -r --workspace-concurrency=1 build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test"
+    "test": "pnpm -r test",
+    "design:sync": "node scripts/design-tokens.mjs sync",
+    "design:check": "node scripts/design-tokens.mjs check"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -810,7 +810,7 @@ export function Inspector(props: {
             </div>
           ) : bot ? (
             <div className="ins-home">
-              {/* Bot Minimal Header (Orca Fig 1) */}
+              {/* Bot Minimal Header */}
               <div className="ins-entity-head">
                 <div className="ins-avatar-status-wrap">
                   <BotAvatar value={bot.avatar} size="md" />
@@ -1059,7 +1059,7 @@ export function Inspector(props: {
             onToast={props.onToast}
           />
         ) : (
-          /* ── Tab 3 (Group Tab 2): 文件 (Orca Fig 4 Minimal File Tree) ── */
+          /* ── Tab 3 (Group Tab 2): 文件 (Minimal File Tree) ── */
           <div className="ins-files">
             {!(isGroup && fileScope === "group" && props.activeChannel) && !bot ? (
               <div className="ins-empty">选择一个 Bot 或群聊以浏览工作区文件</div>

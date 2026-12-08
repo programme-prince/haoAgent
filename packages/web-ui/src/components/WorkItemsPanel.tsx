@@ -3,7 +3,7 @@ import type { BotConfig, ChannelRecord, WorkItemRecord, WorkItemStatus } from "@
 import { api } from "../api.js";
 
 const STATUS_META: Record<WorkItemStatus, { label: string; color: string; bg: string }> = {
-  in_progress: { label: "进行中", color: "#1d4ed8", bg: "#dbeafe" },
+  in_progress: { label: "进行中", color: "#0f766e", bg: "#e6f7f5" },
   waiting: { label: "等待外部", color: "#b45309", bg: "#fef3c7" },
   needs_you: { label: "待你拍板", color: "#b91c1c", bg: "#fee2e2" },
   done: { label: "已完成", color: "#15803d", bg: "#dcfce7" },

@@ -63,10 +63,10 @@ async function createMainWindow(): Promise<void> {
     show: false,
     title: "haoAgent",
     ...(process.platform === "win32" && { icon: APP_ICON }),
-    backgroundColor: "#f7f7f8",
+    backgroundColor: "#f8f8f6",
     ...(process.platform === "win32" && {
       titleBarStyle: "hidden",
-      titleBarOverlay: { color: "#f3f3f4", symbolColor: "#383a40", height: 44 },
+      titleBarOverlay: { color: "#f4f3ef", symbolColor: "#14262b", height: 44 },
     }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

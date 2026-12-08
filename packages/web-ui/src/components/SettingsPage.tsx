@@ -43,7 +43,7 @@ function getRuntimeAccent(type: RuntimeType): { label: string; bg: string; fg: s
     case "codex-app":
       return { label: "O", bg: "#f3f4f6", fg: "#111827" };
     case "acp":
-      return { label: "A", bg: "#eff6ff", fg: "#2563eb" };
+      return { label: "A", bg: "#f0fdfa", fg: "#0f766e" };
     default:
       return { label: "M", bg: "#f3f4f6", fg: "#6b7280" };
   }
@@ -871,7 +871,7 @@ export function SettingsPage(props: {
                     </div>
                   ))}
 
-                  {/* + 添加服务器 卡片按钮（仿 Orca） */}
+                  {/* + 添加服务器 卡片按钮 */}
                   <button
                     type="button"
                     className="mcp-add-card-btn"
