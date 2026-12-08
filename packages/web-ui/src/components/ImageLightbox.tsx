@@ -1,6 +1,6 @@
-import React, { useEffect } from "react";
-import { IconChevronLeft, IconChevronRight, IconClose } from "../icons.js";
-import { formatFileSize } from "../attachment-utils.js";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { IconArrowDown, IconChevronLeft, IconChevronRight, IconClose, IconCopy, IconMoreHorizontal } from "../icons.js";
+import { copyImageToClipboard, downloadImage, formatFileSize } from "../attachment-utils.js";
 
 export interface LightboxImageItem {
   src: string;
@@ -18,26 +18,75 @@ export function ImageLightbox(props: {
   const total = images.length;
   const safeIndex = Math.max(0, Math.min(index, total - 1));
   const current = images[safeIndex];
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [notice, setNotice] = useState<{ src: string; text: string; error: boolean } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const actionsRef = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    const element = menuRef.current;
+    if (!menu || !element) return;
+    const margin = 8;
+    element.style.left = `${Math.max(margin, Math.min(menu.x, window.innerWidth - element.offsetWidth - margin))}px`;
+    element.style.top = `${Math.max(margin, Math.min(menu.y, window.innerHeight - element.offsetHeight - margin))}px`;
+    element.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+  }, [menu]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const dismiss = () => setMenu(null);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!menuRef.current?.contains(target) && !actionsRef.current?.contains(target)) dismiss();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [menu]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
-      } else if (e.key === "ArrowLeft" && total > 1) {
+        if (menu) {
+          setMenu(null);
+          actionsRef.current?.focus({ preventScroll: true });
+        } else {
+          onClose();
+        }
+      } else if (!menu && e.key === "ArrowLeft" && total > 1) {
         e.preventDefault();
         onIndexChange((safeIndex - 1 + total) % total);
-      } else if (e.key === "ArrowRight" && total > 1) {
+      } else if (!menu && e.key === "ArrowRight" && total > 1) {
         e.preventDefault();
         onIndexChange((safeIndex + 1) % total);
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [safeIndex, total, onClose, onIndexChange]);
+  }, [safeIndex, total, menu, onClose, onIndexChange]);
 
   if (!current) return null;
   const sizeLabel = formatFileSize(current.size);
+  const visibleNotice = notice?.src === current.src ? notice : null;
+
+  const runImageAction = async (action: "copy" | "download") => {
+    setMenu(null);
+    setNotice(null);
+    // Keep focus inside the preview after the menu item is removed.
+    actionsRef.current?.focus({ preventScroll: true });
+    try {
+      if (action === "copy") await copyImageToClipboard(current.src);
+      else await downloadImage(current.src, current.name);
+      setNotice({ src: current.src, text: action === "copy" ? "已复制图片" : "已开始下载图片", error: false });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      setNotice({ src: current.src, text: `${action === "copy" ? "复制图片失败" : "下载图片失败"}：${reason}`, error: true });
+    }
+  };
 
   return (
     <div
@@ -60,15 +109,32 @@ export function ImageLightbox(props: {
               </span>
             )}
           </div>
-          <button
-            type="button"
-            className="icon-btn image-lightbox-close"
-            aria-label="关闭图片预览"
-            title="关闭 (Esc)"
-            onClick={onClose}
-          >
-            <IconClose size={15} />
-          </button>
+          <div className="image-lightbox-actions">
+            <button
+              ref={actionsRef}
+              type="button"
+              className="icon-btn"
+              aria-label="图片操作"
+              aria-haspopup="menu"
+              aria-expanded={Boolean(menu)}
+              title="图片操作"
+              onClick={(event) => {
+                const { left, bottom } = event.currentTarget.getBoundingClientRect();
+                setMenu(menu ? null : { x: left, y: bottom });
+              }}
+            >
+              <IconMoreHorizontal size={15} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn image-lightbox-close"
+              aria-label="关闭图片预览"
+              title="关闭 (Esc)"
+              onClick={onClose}
+            >
+              <IconClose size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="image-lightbox-stage">
@@ -87,6 +153,11 @@ export function ImageLightbox(props: {
             src={current.src}
             alt={current.name || "预览图片"}
             className="image-lightbox-img"
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setMenu({ x: event.clientX, y: event.clientY });
+            }}
           />
           {total > 1 && (
             <button
@@ -100,6 +171,40 @@ export function ImageLightbox(props: {
             </button>
           )}
         </div>
+        {visibleNotice && (
+          <div className={`image-lightbox-notice${visibleNotice.error ? " error" : ""}`} role="status">
+            {visibleNotice.text}
+          </div>
+        )}
+        {menu && (
+          <div
+            ref={menuRef}
+            className="sidebar-context-menu image-lightbox-menu"
+            role="menu"
+            aria-label="图片操作"
+            onContextMenu={(event) => event.preventDefault()}
+            onKeyDown={(event) => {
+              if (event.key === "Tab") {
+                setMenu(null);
+                actionsRef.current?.focus({ preventScroll: true });
+                return;
+              }
+              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              const delta = event.key === "ArrowUp" ? -1 : 1;
+              event.preventDefault();
+              items[(index + delta + items.length) % items.length]?.focus();
+            }}
+          >
+            <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("copy")}>
+              <IconCopy size={14} /> 复制图片
+            </button>
+            <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("download")}>
+              <IconArrowDown size={14} /> 下载图片
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

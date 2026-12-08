@@ -10,6 +10,8 @@ const MIME_EXT_MAP: Record<string, string> = {
   "image/bmp": "bmp",
   "image/svg+xml": "svg",
   "image/avif": "avif",
+  "image/x-icon": "ico",
+  "image/vnd.microsoft.icon": "ico",
 };
 
 const GENERIC_CLIPBOARD_NAMES = new Set([
@@ -115,11 +117,19 @@ export function readFileAsDataUrl(file: Blob, label = "文件"): Promise<string>
   });
 }
 
-async function convertImageToPngBlob(source: Blob | string): Promise<Blob> {
-  if (source instanceof Blob && source.type === "image/png") {
+async function fetchImageBlob(src: string): Promise<Blob> {
+  const response = await fetch(src);
+  if (!response.ok) throw new Error(`读取原图失败（HTTP ${response.status}）`);
+  const blob = await response.blob();
+  if (blob.size === 0) throw new Error("原图文件为空");
+  return blob;
+}
+
+async function convertImageToPngBlob(source: Blob): Promise<Blob> {
+  if (source.type === "image/png") {
     return source;
   }
-  const objectUrl = source instanceof Blob ? URL.createObjectURL(source) : source;
+  const objectUrl = URL.createObjectURL(source);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -139,7 +149,7 @@ async function convertImageToPngBlob(source: Blob | string): Promise<Blob> {
     if (!pngBlob) throw new Error("无法导出 PNG 图片");
     return pngBlob;
   } finally {
-    if (source instanceof Blob) URL.revokeObjectURL(objectUrl);
+    URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -147,6 +157,24 @@ export async function copyImageToClipboard(source: Blob | string): Promise<void>
   if (typeof navigator === "undefined" || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
     throw new Error("当前环境不支持直接复制图片到剪贴板");
   }
-  const pngBlob = await convertImageToPngBlob(source);
+  // Start the clipboard write within the click gesture, while the bytes load independently.
+  const pngBlob = (typeof source === "string" ? fetchImageBlob(source) : Promise.resolve(source)).then(convertImageToPngBlob);
+  void pngBlob.catch(() => {});
   await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+}
+
+export async function downloadImage(src: string, displayName?: string): Promise<void> {
+  const blob = await fetchImageBlob(src);
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = displayName?.split(/[/\\]/).pop()?.trim() || `图片.${MIME_EXT_MAP[blob.type.toLowerCase()] ?? "png"}`;
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    // Give Chromium time to take ownership of the object URL for the download.
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
 }

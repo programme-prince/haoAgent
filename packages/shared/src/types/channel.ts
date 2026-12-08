@@ -125,9 +125,15 @@ export interface AttachmentRecord {
   size?: number;
 }
 
-export type MessageStatus = "streaming" | "done" | "cancelled" | "error";
+export type MessageStatus = "queued" | "streaming" | "done" | "cancelled" | "error" | "blocked";
 export type SenderType = "user" | "bot" | "system";
 export type GatewaySource = "desktop" | "mobile" | "feishu" | "wechat" | "api";
+
+const GroupReplyInputSchema = z.object({
+  mode: z.enum(["parallel", "sequential"]),
+  order: z.array(z.string()).optional(),
+});
+export type GroupReplyInput = z.infer<typeof GroupReplyInputSchema>;
 
 export interface MessageRecord {
   id: string;
@@ -138,6 +144,7 @@ export interface MessageRecord {
   senderBotId: string | null;
   targetBotId: string | null;
   hopDepth: number;
+  groupReplyMode?: GroupReplyInput["mode"];
   content: string;
   thought: string;
   toolCalls: ToolCallSnapshot[];
@@ -155,6 +162,7 @@ export interface QueuedMessageRecord {
   channelId: string;
   content: string;
   mentions?: string[];
+  groupReply?: GroupReplyInput;
   attachments: AttachmentRecord[];
   sourceGateway?: GatewaySource;
   createdAt: string;
@@ -163,6 +171,7 @@ export interface QueuedMessageRecord {
 export const SendMessageInputSchema = z.object({
   content: z.string().min(1),
   mentions: z.array(z.string()).optional(),
+  groupReply: GroupReplyInputSchema.optional(),
   attachments: z
     .array(
       z.object({

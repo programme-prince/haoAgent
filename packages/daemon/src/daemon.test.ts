@@ -881,7 +881,7 @@ describe("haoAgent Daemon end-to-end", () => {
     const waitAllSettled = async (minMessages: number) => {
       for (let i = 0; i < 60; i++) {
         const msgs = daemon.collabEngine.listMessages(group.id);
-        if (msgs.length >= minMessages && msgs.every((m) => m.status !== "streaming")) {
+        if (msgs.length >= minMessages && msgs.every((m) => m.status !== "streaming" && m.status !== "queued")) {
           return msgs;
         }
         await new Promise((r) => setTimeout(r, 80));
@@ -913,6 +913,114 @@ describe("haoAgent Daemon end-to-end", () => {
     });
     expect(resEmail.triggeredBotIds).toEqual([bot1.id]);
     await waitAllSettled(afterEn.length + 2);
+  });
+
+  function createReplyTestGroup(count: number) {
+    const ids = Array.from({ length: count }, (_, index) => {
+      const id = `reply_${index + 1}`;
+      return daemon.botRegistry.createBot({
+        id, name: `成员 ${index + 1}`, avatar: "🤖", role: "", persona: "",
+        runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [],
+        isMaster: index === 0, approvalPolicy: "auto-safe",
+      }).id;
+    });
+    const group = daemon.collabEngine.createChannel({
+      type: "group", name: "多 Bot 回复", memberBotIds: ids, masterBotId: ids[0], workspaceRoot: tmpDir,
+    });
+    return { group, ids, engine: daemon.collabEngine };
+  }
+
+  it("limits parallel group replies, preserves their slots, and cancels pending Bots with the round", async () => {
+    const { group, ids, engine } = createReplyTestGroup(5);
+    const started = new Map<string, () => void>();
+    const mock = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_runtime, options) => {
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      return {
+        id: options.botId,
+        async *sendTurn() {
+          started.set(options.botId, release);
+          await hold;
+          yield { type: "text_delta", text: `回复 ${options.botId}` };
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: `回复 ${options.botId}` };
+        },
+        async cancelTurn() { release(); }, async close() {}, async resolveApproval() {},
+      };
+    });
+    try {
+      const { userMessage } = await engine.handleUserMessage(group.id, { content: `${ids.map((id) => `@${id}`).join(" ")} 各自回答` });
+      const replies = () => engine.listMessages(group.id).filter((message) => message.parentMessageId === userMessage!.id);
+      await vi.waitFor(() => expect(started.size).toBe(3));
+      const slotIds = replies().map((message) => message.id);
+      expect(replies().map((message) => message.status)).toEqual(["streaming", "streaming", "streaming", "queued", "queued"]);
+      started.get(ids[1])!();
+      await vi.waitFor(() => expect(started.has(ids[3])).toBe(true));
+      expect(replies()[1]).toMatchObject({ status: "done", content: `回复 ${ids[1]}` });
+      expect(started.has(ids[4])).toBe(false);
+
+      await engine.cancelChannel(group.id);
+      expect(replies().map((message) => message.id)).toEqual(slotIds);
+      expect(replies().map((message) => message.status)).toEqual(["cancelled", "done", "cancelled", "cancelled", "cancelled"]);
+      expect(started.has(ids[4])).toBe(false);
+      const history = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/messages?limit=2&includeGroupReplies=1`);
+      expect((await history.json()).messages.map((message: { id: string }) => message.id))
+        .toEqual([userMessage!.id, ...slotIds]);
+
+      const fork = engine.forkChannelSession(group.id);
+      const [copiedUser, ...copiedReplies] = engine.listMessages(fork.channel.id);
+      expect(copiedReplies.map((message) => message.senderBotId)).toEqual(ids);
+      expect(copiedReplies.every((message) => message.parentMessageId === copiedUser.id && message.groupReplyMode === "parallel")).toBe(true);
+    } finally {
+      await engine.cancelChannel(group.id);
+      mock.mockRestore();
+    }
+  });
+
+  it("hands off the upstream result in the requested order, blocks dependents on failure, and preserves a queued reply plan", async () => {
+    const { group, ids: [first, second, third], engine } = createReplyTestGroup(3);
+    const turns: Array<{ id: string; prompt: string }> = [];
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const mock = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_runtime, options) => ({
+      id: options.botId,
+      async *sendTurn(prompt) {
+        turns.push({ id: options.botId, prompt });
+        if (options.botId === second && prompt.includes("第一轮")) await hold;
+        if (options.botId === first && prompt.includes("第一轮") && !prompt.includes("第二轮")) {
+          yield { type: "turn_complete", stopReason: "error", finalText: "执行失败" };
+        } else {
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: `上游产出 ${options.botId}` };
+        }
+      },
+      async cancelTurn() { release(); }, async close() {}, async resolveApproval() {},
+    }));
+    const send = (input: object) => fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/messages`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+    });
+    try {
+      const response = await send({ content: "@所有人 第一轮", groupReply: { mode: "sequential", order: [second, first, third] } });
+      expect(response.status).toBe(202);
+      const { userMessage, triggeredBotIds } = await response.json();
+      expect(triggeredBotIds).toEqual([second, first, third]);
+      await vi.waitFor(() => expect(turns.map((turn) => turn.id)).toEqual([second]));
+      expect(engine.listMessages(group.id).filter((message) => message.parentMessageId === userMessage.id)
+        .map((message) => message.status)).toEqual(["streaming", "queued", "queued"]);
+
+      const queued = await send({ content: `@${first} @${third} 第二轮`, groupReply: { mode: "sequential", order: [third, first] } });
+      expect(await queued.json()).toMatchObject({ queued: true, queueItem: { groupReply: { order: [third, first] } } });
+      release();
+      await vi.waitFor(() => expect(turns.map((turn) => turn.id)).toEqual([second, first, third, first]));
+      expect(turns[1].prompt).toContain(`上游产出 ${second}`);
+      expect(turns[3].prompt).toContain(`上游产出 ${third}`);
+      const replies = engine.listMessages(group.id).filter((message) => message.parentMessageId === userMessage.id);
+      expect(replies.map((message) => message.status)).toEqual(["done", "error", "blocked"]);
+      expect(replies[2].content).toContain("成员 1");
+      await vi.waitFor(() => expect(engine.listMessages(group.id).at(-1)?.status).toBe("done"));
+    } finally {
+      release();
+      await engine.cancelChannel(group.id);
+      mock.mockRestore();
+    }
   });
 
   it("auto-renames default subsessions on first message and orchestrates multi-engine subsessions from primary", async () => {
@@ -1564,10 +1672,12 @@ describe("haoAgent Daemon end-to-end", () => {
     });
 
     const rawRes = await fetch(
-      `${base}/api/v1/channels/${dmId}/file/raw?path=${encodeURIComponent(uploadBody.attachments[0].path)}`
+      `${base}/api/v1/channels/${dmId}/file/raw?path=${encodeURIComponent(uploadBody.attachments[0].path)}`,
+      { headers: { Origin: "null" } }
     );
     expect(rawRes.status).toBe(200);
     expect(rawRes.headers.get("content-type")).toBe("image/png");
+    expect(rawRes.headers.get("access-control-allow-origin")).toBe("*");
     const rawBuf = Buffer.from(await rawRes.arrayBuffer());
     expect(rawBuf.equals(pngBytes)).toBe(true);
 

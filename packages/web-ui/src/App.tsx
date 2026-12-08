@@ -5,6 +5,7 @@ import type {
   BotConfig,
   ChannelRecord,
   GlobalMcpServerRecord,
+  GroupReplyInput,
   MessageRecord,
   MessageTimelineBlock,
   OfferRecord,
@@ -13,6 +14,7 @@ import type {
   SystemInfoResponse,
   WsServerEnvelope,
 } from "@haoagent/shared";
+import { parseGroupMentions } from "@haoagent/shared/mentions";
 import {
   api,
   connectDaemonWs,
@@ -37,6 +39,7 @@ import { parseSystemSubsessionNotice, SubsessionCard } from "./components/Subses
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
+import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import {
   buildMentionRegex,
@@ -267,6 +270,7 @@ export function App() {
   const [itemsRefreshSignal, setItemsRefreshSignal] = useState(0);
   const [automationsRefreshSignal, setAutomationsRefreshSignal] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [groupReplyDrafts, setGroupReplyDrafts] = useState<Record<string, GroupReplyInput | undefined>>({});
   const draft = drafts[activeChannelId] || "";
   const setDraft = (value: string | ((prior: string) => string)) => setDrafts((previous) => ({
     ...previous, [activeChannelId]: typeof value === "function" ? value(previous[activeChannelId] || "") : value,
@@ -1020,6 +1024,10 @@ export function App() {
         setMessages((prev) =>
           prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
         );
+      } else if (ev.type === "message.updated") {
+        setMessages((prev) => prev.some((m) => m.id === ev.message.id)
+          ? prev.map((m) => m.id === ev.message.id ? ev.message : m)
+          : [...prev, ev.message]);
       } else if (ev.type === "message.suppressed") {
         setMessages((prev) => prev.filter((m) => m.id !== ev.messageId));
       } else if (ev.type === "message.delta") {
@@ -1158,6 +1166,13 @@ export function App() {
         for (const localMsg of previous.filter((item) => item.channelId === channelId)) {
           const serverMsg = snapshot.get(localMsg.id);
           if (!serverMsg) {
+            snapshot.set(localMsg.id, localMsg);
+          } else if (serverMsg.groupReplyMode && (
+            localMsg.updatedAt > serverMsg.updatedAt ||
+            (localMsg.updatedAt === serverMsg.updatedAt && (
+              serverMsg.status === "queued" || (serverMsg.status === "streaming" && localMsg.status !== "queued" && localMsg.status !== "streaming")
+            ))
+          )) {
             snapshot.set(localMsg.id, localMsg);
           } else if (serverMsg.status === "streaming" && localMsg.status === "streaming") {
             // 合并服务端实时快照与拉取期间到达的增量事件，保留更完整的一份
@@ -1522,7 +1537,12 @@ export function App() {
       mimeType,
       ...(typeof size === "number" ? { size } : {}),
     }));
+    const groupReply = draftReplyOrder.length > 1 ? {
+      mode: draftReplyMode,
+      ...(draftReplyMode === "sequential" ? { order: draftReplyOrder } : {}),
+    } : undefined;
     setDraft("");
+    setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: undefined }));
     setComposerPreviewHidden(false);
     setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: [] }));
     if (replyTarget) {
@@ -1533,7 +1553,7 @@ export function App() {
     setShowScrollBottom(false);
     requestAnimationFrame(() => scrollToBottom(true));
     try {
-      const res = await api.sendMessage(activeChannelId, finalContent, undefined, sendAttachments, mode);
+      const res = await api.sendMessage(activeChannelId, finalContent, draftMentions, sendAttachments, mode, groupReply);
       if (res.queued) {
         if (res.queueItem) {
           const added = res.queueItem;
@@ -1549,6 +1569,7 @@ export function App() {
       }
     } catch (err) {
       setDraft((current) => current || text);
+      if (groupReply) setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: prev[activeChannelId] ?? groupReply }));
       if (attached.length > 0) {
         setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: attached }));
       }
@@ -1747,7 +1768,7 @@ export function App() {
     (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
   );
 
-  const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming");
+  const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
   const activeApprovals = approvals.filter((approval) => approval.channelId === activeChannelId);
   const activeDmBot =
     activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
@@ -1901,16 +1922,34 @@ export function App() {
       setDeleteBusy(false);
     }
   };
-  const activeGroupBots =
+  const activeGroupBots = useMemo(() =>
     activeChannel?.type === "group"
       ? activeChannel.memberBotIds
           .map((id) => botMap.get(id))
           .filter((b): b is BotConfig => Boolean(b))
-      : [];
+      : [],
+    [activeChannel, botMap]
+  );
 
-  const enabledGroupBots = activeGroupBots.filter((b) => b.enabled !== false);
+  const enabledGroupBots = useMemo(() => activeGroupBots.filter((b) => b.enabled !== false), [activeGroupBots]);
+  const draftMentions = useMemo(() => activeChannel?.type === "group" ? parseGroupMentions(draft, activeGroupBots) : undefined,
+    [activeChannel?.type, activeGroupBots, draft]);
+  const enabledGroupIds = enabledGroupBots.map((bot) => bot.id);
+  const draftTargets = draftMentions?.includes("all")
+    ? enabledGroupIds
+    : draftMentions?.filter((id) => enabledGroupIds.includes(id)) ?? [];
+  const draftGroupReply = groupReplyDrafts[activeChannelId];
+  const draftReplyMode = draftGroupReply?.mode ?? "parallel";
+  const draftReplyOrder = [...new Set([...(draftGroupReply?.order ?? []), ...draftTargets])]
+    .filter((id) => draftTargets.includes(id));
+  const moveDraftReply = (index: number, direction: -1 | 1) => {
+    const order = [...draftReplyOrder];
+    const next = index + direction;
+    [order[index], order[next]] = [order[next], order[index]];
+    setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: { mode: "sequential", order } }));
+  };
   const mentionCandidates = useMemo(() => {
-    if (activeChannel?.type !== "group" || activeGroupBots.length === 0) return [];
+    if (activeChannel?.type !== "group" || enabledGroupBots.length === 0) return [];
     const mq = mentionQuery.trim().toLowerCase();
     const list: Array<
       | { kind: "all"; token: string; label: string; meta: string }
@@ -1918,15 +1957,14 @@ export function App() {
     > = [];
     const allKeywords = "所有人 全体成员 all everyone suoyouren quanbu";
     if (!mq || allKeywords.includes(mq)) {
-      const count = enabledGroupBots.length || activeGroupBots.length;
       list.push({
         kind: "all",
         token: "所有人",
         label: "所有人",
-        meta: `通知全部 ${count} 位 Bot`,
+        meta: `通知全部 ${enabledGroupBots.length} 位 Bot`,
       });
     }
-    for (const b of activeGroupBots) {
+    for (const b of enabledGroupBots) {
       if (
         !mq ||
         b.name.toLowerCase().includes(mq) ||
@@ -1943,7 +1981,7 @@ export function App() {
       }
     }
     return list;
-  }, [activeChannel?.type, activeGroupBots, enabledGroupBots.length, mentionQuery]);
+  }, [activeChannel?.type, enabledGroupBots, mentionQuery]);
 
   const enabledBots = bots.filter((b) => b.enabled !== false);
   const defaultSessionRuntimeForBot = (bot: BotConfig): "codex-app" | "claude-sdk" => {
@@ -3445,7 +3483,7 @@ export function App() {
                   </div>
                 ) : (
                   <div className="chat-stream">
-                    {messages.map((m, msgIndex) => {
+                    <GroupReplyList messages={messages} grouped={activeChannel.type === "group"} bots={botMap} renderMessage={(m, msgIndex, waitingFor) => {
                       if (m.senderType === "user") {
                         return (
                           <div
@@ -3572,7 +3610,9 @@ export function App() {
                       }
                       const sender = m.senderBotId ? botMap.get(m.senderBotId) : null;
                       const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
-                      const hasPrevUserMsg = messages
+                      const parentId = m.groupReplyMode && m.parentMessageId &&
+                        messages.some((message) => message.id === m.parentMessageId) ? m.parentMessageId : null;
+                      const hasPrevUserMsg = parentId || messages
                         .slice(0, msgIndex)
                         .some((prev) => prev.senderType === "user");
                       return (
@@ -3586,9 +3626,15 @@ export function App() {
                             <div className="msg-bot-body">
                               <div className="msg-bot-head">
                                 <span className="msg-bot-name">
-                                  {sender?.name || m.senderBotId}
+                                  {sender?.name || m.senderBotId || "Bot"}
                                 </span>
-                                {m.status !== "streaming" && <span className="msg-work-duration">{formatWorkDuration(m.createdAt, m.updatedAt)}</span>}
+                                {(m.groupReplyMode ? m.status === "done" || m.status === "error" : m.status !== "streaming") && (
+                                  <span className="msg-work-duration">{formatWorkDuration(m.createdAt, m.updatedAt)}</span>
+                                )}
+                                {m.status === "queued" && <span className="pill-tag">{waitingFor ? `等待 ${waitingFor}` : "排队中"}</span>}
+                                {m.status === "blocked" && <span className="pill-tag pill-warn">未执行</span>}
+                                {m.groupReplyMode && m.status === "done" && <span className="pill-tag">已完成</span>}
+                                {m.groupReplyMode && m.status === "error" && <span className="pill-tag pill-err">失败</span>}
                                 {target && (
                                   <span className="mention-tag">→ @{target.name}</span>
                                 )}
@@ -3606,7 +3652,7 @@ export function App() {
                                       ? "连接断开，重连中..."
                                       : wsState.phase === "disconnected"
                                         ? "连接中断"
-                                        : "正在处理..."}
+                                      : m.groupReplyMode ? "生成中" : "正在处理..."}
                                   </span>
                                 )}
                                 {m.status === "cancelled" && (
@@ -3620,6 +3666,7 @@ export function App() {
                                 thought={m.thought}
                                 toolCalls={m.toolCalls}
                                 blocks={m.blocks}
+                                hasAttachments={m.attachments.length > 0}
                                 mentionTokens={mentionTokens}
                                 channelMap={channelMap}
                                 onJumpToSession={jumpToSession}
@@ -3676,7 +3723,8 @@ export function App() {
                                   })}
                                 </div>
                               )}
-                              {m.status !== "streaming" && (
+                              {m.status !== "streaming" && m.status !== "queued" && m.status !== "blocked" &&
+                                (!m.groupReplyMode || Boolean(m.content || m.attachments.length || m.blocks?.length)) && (
                                 <div className="msg-actions-bar">
                                   <button
                                     type="button"
@@ -3717,7 +3765,7 @@ export function App() {
                                     className="msg-action-btn"
                                     title={hasPrevUserMsg ? "回到对应提问" : "回到本条顶部"}
                                     aria-label={hasPrevUserMsg ? "回到对应提问" : "回到本条顶部"}
-                                    onClick={() => handleJumpToPrompt(msgIndex, m.id)}
+                                    onClick={() => parentId ? jumpToMessageById(parentId) : handleJumpToPrompt(msgIndex, m.id)}
                                   >
                                     <IconArrowUp size={14} />
                                   </button>
@@ -3737,7 +3785,7 @@ export function App() {
                           </div>
                         </div>
                       );
-                    })}
+                    }} />
                     <div ref={bottomRef} />
                   </div>
                 )}
@@ -3910,6 +3958,18 @@ export function App() {
                         <IconClose size={12} />
                       </button>
                     </div>
+                  )}
+                  {draftReplyOrder.length > 1 && (
+                    <GroupReplyComposer
+                      mode={draftReplyMode}
+                      order={draftReplyOrder}
+                      bots={botMap}
+                      onModeChange={(replyMode) => setGroupReplyDrafts((prev) => ({
+                        ...prev,
+                        [activeChannelId]: { mode: replyMode, order: prev[activeChannelId]?.order },
+                      }))}
+                      onMove={moveDraftReply}
+                    />
                   )}
                   {channelAttachments.length > 0 && (
                     <div className="composer-attachments" aria-label="已添加附件列表">

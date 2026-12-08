@@ -153,6 +153,9 @@ function getImageMime(filePath: string): string | null {
   if (ext === ".webp") return "image/webp";
   if (ext === ".gif") return "image/gif";
   if (ext === ".svg") return "image/svg+xml";
+  if (ext === ".bmp") return "image/bmp";
+  if (ext === ".avif") return "image/avif";
+  if (ext === ".ico") return "image/x-icon";
   return null;
 }
 
@@ -705,10 +708,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (stat.isDirectory()) {
           return sendJson(res, 400, { error: "Target path is a directory" });
         }
-        const mime = getImageMime(fullPath) || "application/octet-stream";
+        const mime = getImageMime(fullPath);
         const content = fs.readFileSync(fullPath);
         res.statusCode = 200;
-        res.setHeader("Content-Type", mime);
+        res.setHeader("Content-Type", mime ?? "application/octet-stream");
+        // The renderer fetches the original image bytes for clipboard and download actions.
+        if (mime) res.setHeader("Access-Control-Allow-Origin", "*");
         res.setHeader("Cache-Control", "private, max-age=3600");
         res.end(content);
         return;
@@ -863,7 +868,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (action === "messages" && req.method === "GET") {
           const limit = Number(url.searchParams.get("limit") || 100);
-          return sendJson(res, 200, { messages: collabEngine.listMessages(channelId, limit) });
+          const includeGroupReplies = url.searchParams.get("includeGroupReplies") === "1";
+          return sendJson(res, 200, { messages: collabEngine.listMessages(channelId, limit, includeGroupReplies) });
         }
         if (action === "messages" && req.method === "POST") {
           const body = SendMessageInputSchema.parse(await readJsonBody(req));

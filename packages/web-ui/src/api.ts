@@ -23,6 +23,7 @@ import type {
   MessageRecord,
   OfferRecord,
   QueuedMessageRecord,
+  GroupReplyInput,
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
@@ -285,13 +286,14 @@ export const api = {
   getClaudeContext: (channelId: string) =>
     request<{ usage: ClaudeContextUsage | null }>(`/api/v1/channels/${encodeURIComponent(channelId)}/context-usage`),
   listMessages: (channelId: string) =>
-    request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`),
+    request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages?includeGroupReplies=1`),
   sendMessage: (
     channelId: string,
     content: string,
     mentions?: string[],
     attachments?: AttachmentRecord[],
-    mode: "normal" | "queue" | "steer" = "normal"
+    mode: "normal" | "queue" | "steer" = "normal",
+    groupReply?: GroupReplyInput
   ) =>
     request<{
       userMessage?: MessageRecord;
@@ -308,6 +310,7 @@ export const api = {
         attachments: attachments ?? [],
         sourceGateway: "desktop",
         mode,
+        groupReply,
       }),
     }),
   listChannelQueue: (channelId: string) =>

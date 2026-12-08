@@ -301,6 +301,7 @@ export function MessageTimeline(props: {
   thought: string;
   toolCalls: ToolCallSnapshot[];
   blocks?: MessageTimelineBlock[];
+  hasAttachments?: boolean;
   mentionTokens: string[];
   channelMap?: Map<string, ChannelRecord>;
   onJumpToSession?: (sessionId: string) => void;
@@ -647,11 +648,15 @@ export function MessageTimeline(props: {
   const processSteps = processItems
     .filter((i): i is { kind: "tool"; key: string; step: ResolvedToolStep } => i.kind === "tool")
     .map((i) => i.step);
-  const hasAnyError = processSteps.some((s) => s.effectiveStatus === "error");
   const hasIntermediateText = processItems.some((i) => i.kind === "text");
   const defaultOpen = finalItems.length === 0 && pinnedSubsessions.length === 0 && hasIntermediateText;
   const open = manualOpen !== undefined ? manualOpen : defaultOpen;
   const summaryText = buildCompactSummary(hasProcessThought, processSteps);
+  const hasResult = finalItems.length > 0 || pinnedSubsessions.length > 0 || props.hasAttachments;
+  const outcome = props.status === "error" ? { tone: "err", label: "执行失败" }
+    : props.status === "cancelled" ? { tone: "warn", label: "已中断" }
+    : props.status === "done" && !hasResult ? { tone: "warn", label: "未生成回复" }
+    : null;
 
   return (
     <>
@@ -660,17 +665,15 @@ export function MessageTimeline(props: {
           <button
             type="button"
             className="activity-summary-btn"
+            aria-expanded={open}
             onClick={() => setManualOpen(!open)}
           >
             <span className="activity-chevron">
               {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
             </span>
-            {hasAnyError ? (
-              <span className="activity-status-dot err" />
-            ) : (
-              <span className="activity-status-dot ok" />
-            )}
+            <span className={`activity-status-dot ${outcome?.tone ?? "ok"}`} aria-hidden="true" />
             <span className="activity-summary-text">{summaryText}</span>
+            {outcome && <span className={`activity-summary-outcome ${outcome.tone}`}>{outcome.label}</span>}
           </button>
 
           {open && (

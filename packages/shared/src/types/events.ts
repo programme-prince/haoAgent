@@ -82,6 +82,7 @@ export type WsServerEvent =
   | { type: "message.block"; messageId: string; botId: string; block: MessageTimelineBlock }
   | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[] }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
+  | { type: "message.updated"; message: MessageRecord }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
   | { type: "session.busy"; busy: boolean }
   | { type: "channel.created"; channel: ChannelRecord }

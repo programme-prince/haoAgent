@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS messages (
     sender_bot_id       TEXT REFERENCES bots(id) ON DELETE SET NULL,
     target_bot_id       TEXT REFERENCES bots(id) ON DELETE SET NULL,
     hop_depth           INTEGER NOT NULL DEFAULT 0,
+    group_reply_mode    TEXT,
     content             TEXT NOT NULL DEFAULT '',
     thought             TEXT DEFAULT '',
     tool_calls_json     TEXT DEFAULT '[]',
@@ -280,6 +281,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   ).map((c) => c.name);
   if (!messageCols.includes("blocks_json")) {
     db.exec("ALTER TABLE messages ADD COLUMN blocks_json TEXT DEFAULT '[]'");
+  }
+  if (!messageCols.includes("group_reply_mode")) {
+    db.exec("ALTER TABLE messages ADD COLUMN group_reply_mode TEXT");
   }
   return db;
 }
