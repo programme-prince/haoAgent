@@ -2869,6 +2869,10 @@ export function App() {
             onOpenSettings={(tab, botId) => {
               openSettings(tab, botId || "");
             }}
+            onOpenSkills={() => {
+              setShowSettings(false);
+              setWorkspaceView("skills");
+            }}
             onOpenChannel={openChannelTab}
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}

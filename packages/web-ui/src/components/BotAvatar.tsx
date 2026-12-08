@@ -328,6 +328,40 @@ export function BotAvatar({
   );
 }
 
+export function GroupAvatar({
+  members,
+  size = "md",
+}: {
+  members: Array<{ id: string; name?: string; avatar?: string }>;
+  size?: "xs" | "sm" | "md" | "lg";
+}) {
+  const visible = members.slice(0, 2);
+  if (visible.length === 0) {
+    return (
+      <span className={`group-avatar-stack ${size} empty`} aria-hidden="true">
+        #
+      </span>
+    );
+  }
+  if (visible.length === 1) {
+    return (
+      <span className={`group-avatar-stack ${size} single`} aria-hidden="true">
+        <BotAvatar value={visible[0].avatar} size={size === "lg" ? "lg" : size === "md" ? "md" : "sm"} />
+      </span>
+    );
+  }
+  return (
+    <span className={`group-avatar-stack ${size}`} aria-hidden="true">
+      <span className="group-avatar-back">
+        <BotAvatar value={visible[1].avatar} size={size === "lg" ? "md" : "sm"} />
+      </span>
+      <span className="group-avatar-front">
+        <BotAvatar value={visible[0].avatar} size={size === "lg" ? "md" : "sm"} />
+      </span>
+    </span>
+  );
+}
+
 async function compressAvatarFile(file: File): Promise<string> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();

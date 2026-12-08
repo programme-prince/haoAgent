@@ -1,6 +1,6 @@
-import { BotAvatar } from "./BotAvatar.js";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AutomationRecord,
   BotConfig,
   BotFileNode,
   ChannelRecord,
@@ -8,35 +8,53 @@ import type {
   MemoryItem,
   RuntimeHealthInfo,
   SystemInfoResponse,
+  WorkItemRecord,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
+import { GroupMembersModal } from "./GroupMembersModal.js";
+import {
+  compactPathLabel,
+  InspectorAutomationsSubview,
+  InspectorBotSettingsSubview,
+  InspectorCapabilitiesTab,
+  InspectorGroupSettingsSubview,
+  InspectorMemorySubview,
+  InspectorWorkItemsSection,
+} from "./InspectorSubviews.js";
 import {
   IconBrain,
   IconCheck,
   IconChevronDown,
+  IconChevronLeft,
   IconChevronRight,
+  IconCopy,
+  IconExternalLink,
   IconFile,
+  IconFilter,
   IconFolder,
-  IconHash,
+  IconGroup,
   IconHome,
+  IconListTree,
+  IconMoreHorizontal,
+  IconPlug,
+  IconPlus,
   IconRefresh,
+  IconSearch,
   IconSettings,
   IconTrash,
+  IconZap,
 } from "../icons.js";
 
-export type InspectorTab = "overview" | "memory" | "files";
+export type InspectorTab = "overview" | "extensions" | "files";
+type InspectorSubview = null | "settings" | "memory" | "automations";
+type OpenPopover = null | "filter" | "more" | "fileScope" | "fileMore";
 
-const APPROVAL_LABELS: Record<BotConfig["approvalPolicy"], string> = {
-  "auto-safe": "常规放行 · 危险确认",
-  "ask-all": "全部写入与命令确认",
-  "full-auto": "全自动放行",
-};
-
-const RUNTIME_LABELS: Record<string, string> = {
+const RUNTIME_SHORT: Record<string, string> = {
   "claude-sdk": "Claude Code",
-  "codex-app": "OpenAI Codex",
-  acp: "ACP 智能体",
-  mock: "Mock 模拟器",
+  "codex-app": "Codex",
+  acp: "ACP",
+  mock: "Mock",
 };
 
 function filterFileTree(nodes: BotFileNode[], query: string): BotFileNode[] {
@@ -49,11 +67,41 @@ function filterFileTree(nodes: BotFileNode[], query: string): BotFileNode[] {
       if (node.name.toLowerCase().includes(q) || filteredChildren.length > 0) {
         out.push({ ...node, children: filteredChildren });
       }
-    } else if (node.name.toLowerCase().includes(q) || node.path.toLowerCase().includes(q)) {
+    } else if (
+      node.name.toLowerCase().includes(q) ||
+      node.path.toLowerCase().includes(q)
+    ) {
       out.push(node);
     }
   }
   return out;
+}
+
+function collectDirPaths(nodes: BotFileNode[]): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  const walk = (list: BotFileNode[]) => {
+    for (const node of list) {
+      if (node.type === "dir") {
+        map[node.path] = true;
+        if (node.children) walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return map;
+}
+
+function formatNextRunShort(automations: AutomationRecord[]): string {
+  const upcoming = automations
+    .filter((a) => a.enabled && a.nextRunAt)
+    .map((a) => Date.parse(a.nextRunAt))
+    .filter((ts) => !Number.isNaN(ts) && ts > Date.now())
+    .sort((a, b) => a - b);
+  if (upcoming.length === 0) return "";
+  const dt = new Date(upcoming[0]);
+  const hh = String(dt.getHours()).padStart(2, "0");
+  const mm = String(dt.getMinutes()).padStart(2, "0");
+  return `下次 ${hh}:${mm}`;
 }
 
 export function Inspector(props: {
@@ -71,6 +119,7 @@ export function Inspector(props: {
   automationsRefreshSignal?: number;
   onRefresh: () => Promise<void>;
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage", botId?: string) => void;
+  onOpenSkills?: () => void;
   onOpenChannel?: (channelId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean) => void;
@@ -90,56 +139,126 @@ export function Inspector(props: {
         "";
 
   const [inspectedBotId, setInspectedBotId] = useState(defaultBotId);
-  useEffect(() => {
-    setInspectedBotId(defaultBotId);
-  }, [defaultBotId]);
+  const [subview, setSubview] = useState<InspectorSubview>(null);
+  const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
+  const [showCreateItem, setShowCreateItem] = useState(false);
+  const [showMembersModal, setShowMembersModal] = useState(false);
 
-  const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
+  // Filters on Home tab
+  const [filterBotId, setFilterBotId] = useState("");
+  const [onlyNeedsYou, setOnlyNeedsYou] = useState(false);
 
-  // 记忆
-  const [memoryRaw, setMemoryRaw] = useState("");
+  // Data state
+  const [workItems, setWorkItems] = useState<WorkItemRecord[]>([]);
+  const [automations, setAutomations] = useState<AutomationRecord[]>([]);
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
-  const [memoryCount, setMemoryCount] = useState(0);
 
-  // 文件树（群聊模式默认浏览群共享工作区，也可切到单个 Bot 目录）
+  // File tree state
   const [fileScope, setFileScope] = useState<"group" | "bot">(isGroup ? "group" : "bot");
   const [fileTree, setFileTree] = useState<BotFileNode[]>([]);
   const [fileDirPath, setFileDirPath] = useState("");
   const [fileFilter, setFileFilter] = useState("");
-  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({ workspace: true });
+  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
 
+  const asideRef = useRef<HTMLElement>(null);
+
+  // Sync inspected target and reset transient UI when channel switches
   useEffect(() => {
+    setInspectedBotId(defaultBotId);
     setFileScope(isGroup ? "group" : "bot");
-  }, [isGroup, props.activeChannel?.id]);
+    setSubview(null);
+    setOpenPopover(null);
+    setShowCreateItem(false);
+    setFilterBotId("");
+    setOnlyNeedsYou(false);
+    setFileFilter("");
+  }, [defaultBotId, isGroup, props.activeChannel?.id]);
 
-  // 群聊快速编辑（仅展开时显示）
-  const [editingGroup, setEditingGroup] = useState(false);
-  const [groupName, setGroupName] = useState("");
-  const [groupWorkspace, setGroupWorkspace] = useState("");
-
+  // Close popovers on outside click / Escape
   useEffect(() => {
-    if (isGroup && props.activeChannel) {
-      setGroupName(props.activeChannel.name);
-      setGroupWorkspace(props.activeChannel.workspaceRoot);
-      setEditingGroup(false);
-    }
-  }, [isGroup, props.activeChannel?.id, props.activeChannel?.workspaceRoot]);
+    if (!openPopover) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".ins-popover-anchor")) return;
+      setOpenPopover(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenPopover(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openPopover]);
 
-  const loadMemory = async (botId: string) => {
-    if (!botId) return;
+  const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
+  const effectiveTab: InspectorTab =
+    isGroup && props.activeTab === "extensions" ? "overview" : props.activeTab;
+
+  // Data loaders
+  const loadWorkItems = useCallback(async () => {
+    if (!props.activeChannel && !bot) {
+      setWorkItems([]);
+      return;
+    }
     try {
-      const res = await api.getBotMemory(botId);
-      setMemoryRaw(res.raw);
-      setMemoryItems(res.items);
-      setMemoryCount(res.items.length);
+      if (isGroup && props.activeChannel) {
+        const res = await api.listItems({
+          channelId: props.activeChannel.id,
+          includeClosed: true,
+        });
+        setWorkItems(res.items);
+      } else if (bot) {
+        const res = await api.listItems({ includeClosed: true });
+        const botChannelIds = new Set(
+          props.channels
+            .filter((c) => c.type === "dm" && c.memberBotIds[0] === bot.id)
+            .map((c) => c.id)
+        );
+        if (props.activeChannel) botChannelIds.add(props.activeChannel.id);
+        setWorkItems(
+          res.items.filter(
+            (i) => i.ownerBotId === bot.id || botChannelIds.has(i.channelId)
+          )
+        );
+      }
     } catch {
-      setMemoryRaw("");
-      setMemoryItems([]);
-      setMemoryCount(0);
+      setWorkItems([]);
     }
-  };
+  }, [isGroup, props.activeChannel?.id, bot?.id, props.channels]);
 
-  const loadFiles = async () => {
+  const loadAutomations = useCallback(async () => {
+    try {
+      if (isGroup && props.activeChannel) {
+        const res = await api.listAutomations({ channelId: props.activeChannel.id });
+        setAutomations(res.automations);
+      } else if (bot) {
+        const res = await api.listAutomations({ botId: bot.id });
+        setAutomations(res.automations);
+      } else {
+        setAutomations([]);
+      }
+    } catch {
+      setAutomations([]);
+    }
+  }, [isGroup, props.activeChannel?.id, bot?.id]);
+
+  const loadMemory = useCallback(async () => {
+    if (isGroup || !bot) {
+      setMemoryItems([]);
+      return;
+    }
+    try {
+      const res = await api.getBotMemory(bot.id);
+      setMemoryItems(res.items);
+    } catch {
+      setMemoryItems([]);
+    }
+  }, [isGroup, bot?.id]);
+
+  const loadFiles = useCallback(async () => {
     if (isGroup && fileScope === "group" && props.activeChannel) {
       try {
         const res = await api.listChannelFiles(props.activeChannel.id);
@@ -164,16 +283,25 @@ export function Inspector(props: {
       setFileTree([]);
       setFileDirPath("");
     }
-  };
+  }, [isGroup, fileScope, props.activeChannel?.id, inspectedBotId]);
 
   useEffect(() => {
-    if (inspectedBotId) {
-      void loadMemory(inspectedBotId);
-    }
-    if (props.activeTab === "files") {
+    void loadWorkItems();
+  }, [loadWorkItems, props.itemsRefreshSignal]);
+
+  useEffect(() => {
+    void loadAutomations();
+  }, [loadAutomations, props.automationsRefreshSignal]);
+
+  useEffect(() => {
+    void loadMemory();
+  }, [loadMemory]);
+
+  useEffect(() => {
+    if (effectiveTab === "files") {
       void loadFiles();
     }
-  }, [props.activeTab, inspectedBotId, isGroup, fileScope, props.activeChannel?.id]);
+  }, [effectiveTab, loadFiles]);
 
   const copyText = async (text: string, label = "已复制") => {
     try {
@@ -184,18 +312,15 @@ export function Inspector(props: {
     }
   };
 
-  const toggleGroupMember = async (botId: string) => {
-    if (!props.activeChannel || !isGroup) return;
-    const current = props.activeChannel.memberBotIds;
-    const exists = current.includes(botId);
-    const next = exists ? current.filter((x) => x !== botId) : [...current, botId];
-    if (next.length === 0) {
-      props.onToast("协作群聊至少保留 1 个 Bot");
-      return;
+  const handleResetSession = async () => {
+    if (!props.activeChannel) return;
+    try {
+      await api.resetChannelSession(props.activeChannel.id, "inspector_menu");
+      await props.onRefresh();
+      props.onToast("已重置当前会话");
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : "重置会话失败");
     }
-    await api.updateChannel(props.activeChannel.id, { memberBotIds: next });
-    await props.onRefresh();
-    props.onToast(exists ? "已移出群聊" : "已拉入群聊");
   };
 
   const toggleDir = (dirPath: string) => {
@@ -216,8 +341,9 @@ export function Inspector(props: {
         <div key={node.path}>
           <button
             type="button"
-            className={`file-tree-row ${isActive ? "active" : ""}`}
-            style={{ paddingLeft: 8 + depth * 14 }}
+            className={`ins-file-row ${isActive ? "active" : ""}`}
+            style={{ paddingLeft: 6 + depth * 14 }}
+            title={isDir ? node.name : `${node.path}（单击预览 · 双击固定）`}
             onClick={() => {
               if (isDir) {
                 toggleDir(node.path);
@@ -236,13 +362,19 @@ export function Inspector(props: {
               }
             }}
           >
-            <span className="file-tree-chevron">
+            <span className="ins-file-chevron">
               {isDir ? (
-                isExpanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />
+                isExpanded ? (
+                  <IconChevronDown size={11} />
+                ) : (
+                  <IconChevronRight size={11} />
+                )
               ) : null}
             </span>
-            {isDir ? <IconFolder size={13} /> : <IconFile size={13} />}
-            <span className="file-tree-name">{node.name}</span>
+            <span className="ins-file-icon">
+              {isDir ? <IconFolder size={14} /> : <IconFile size={14} />}
+            </span>
+            <span className="ins-file-name">{node.name}</span>
           </button>
           {isDir && isExpanded && node.children && node.children.length > 0 && (
             <div>{renderTreeNodes(node.children, depth + 1)}</div>
@@ -252,541 +384,831 @@ export function Inspector(props: {
     });
   };
 
+  // Derived metadata
+  const groupMembers = useMemo(() => {
+    if (!isGroup || !props.activeChannel) return [];
+    return props.activeChannel.memberBotIds
+      .map((id) => botMap.get(id))
+      .filter((b): b is BotConfig => Boolean(b));
+  }, [isGroup, props.activeChannel, botMap]);
+
+  const busyGroupBot = groupMembers.find((b) => b.status === "busy");
+
+  const botEffectiveWorkspace = bot
+    ? props.activeChannel?.workspaceRoot ||
+      bot.workspaceRoot ||
+      props.systemInfo?.settings.defaultWorkspaceRoot ||
+      (props.systemInfo?.botsDir
+        ? `${props.systemInfo.botsDir}\\${bot.id}\\workspace`
+        : "默认工作区")
+    : "";
+
   const groupEffectiveWorkspace =
     isGroup && props.activeChannel
       ? props.activeChannel.workspaceRoot ||
         (props.systemInfo?.groupsDir
           ? `${props.systemInfo.groupsDir}\\${props.activeChannel.id}\\workspace`
-          : "群聊共享工作区")
+          : "群共享工作区")
       : "";
 
-  const dmSession = props.activeChannel?.session;
-  const botEffectiveWorkspace = bot
-    ? props.activeChannel?.workspaceRoot || bot.workspaceRoot ||
-      props.systemInfo?.settings.defaultWorkspaceRoot ||
-      (props.systemInfo?.botsDir
-        ? `${props.systemInfo.botsDir}\\${bot.id}\\workspace`
-        : "独立默认工作区")
+  const joinedGroups = useMemo(
+    () =>
+      bot
+        ? props.channels.filter((c) => c.type === "group" && c.memberBotIds.includes(bot.id))
+        : [],
+    [bot, props.channels]
+  );
+
+  const needsYouCount = useMemo(
+    () =>
+      workItems.filter(
+        (i) =>
+          i.status === "needs_you" && (!filterBotId || i.ownerBotId === filterBotId)
+      ).length,
+    [workItems, filterBotId]
+  );
+
+  const enabledAutoCount = automations.filter((a) => a.enabled).length;
+  const nextAutoLabel = useMemo(() => formatNextRunShort(automations), [automations]);
+
+  const activeTitle =
+    isGroup && props.activeChannel ? props.activeChannel.name : bot?.name ?? "";
+
+  const subviewTitleMap: Record<Exclude<InspectorSubview, null>, string> = {
+    settings: "设置",
+    memory: "记忆",
+    automations: "自动化",
+  };
+
+  const botRuntimeLabel = bot
+    ? RUNTIME_SHORT[props.activeChannel?.session?.runtimeType ?? bot.runtimeType] ||
+      bot.runtimeType
     : "";
 
-  const joinedGroups = bot
-    ? props.channels.filter((c) => c.type === "group" && c.memberBotIds.includes(bot.id))
-    : [];
+  const groupSubtitle = useMemo(() => {
+    if (!isGroup || !props.activeChannel) return "";
+    const parts: string[] = [busyGroupBot ? `${busyGroupBot.name} 运行中` : "空闲"];
+    if (nextAutoLabel) parts.push(nextAutoLabel);
+    const master = props.activeChannel.masterBotId
+      ? botMap.get(props.activeChannel.masterBotId)?.name
+      : "";
+    if (master) {
+      parts.push(master);
+    } else {
+      parts.push(`${props.activeChannel.memberBotIds.length} 名成员`);
+    }
+    return parts.join(" · ");
+  }, [isGroup, props.activeChannel, busyGroupBot, nextAutoLabel, botMap]);
 
-  const enabledGlobalMcps = props.mcpServers.filter((s) => s.enabled);
+  const botSubtitle = useMemo(() => {
+    if (!bot) return "";
+    const parts = [botRuntimeLabel, compactPathLabel(botEffectiveWorkspace)];
+    return parts.filter(Boolean).join(" · ");
+  }, [bot, botRuntimeLabel, botEffectiveWorkspace]);
+
+  const hasActiveFilter = Boolean(filterBotId) || onlyNeedsYou;
+
+  const fileScopeLabel =
+    isGroup && fileScope === "group" && props.activeChannel
+      ? props.activeChannel.name
+      : bot?.id || "文件";
 
   return (
-    <aside className="inspector">
-      <div className="inspector-tabs">
-        <button
-          className={`ins-tab ${props.activeTab === "overview" ? "active" : ""}`}
-          onClick={() => props.onTabChange("overview")}
-        >
-          <IconHome size={13} /> 概览
-        </button>
-        <button
-          className={`ins-tab ${props.activeTab === "memory" ? "active" : ""}`}
-          onClick={() => props.onTabChange("memory")}
-        >
-          <IconBrain size={13} /> 记忆
-        </button>
-        <button
-          className={`ins-tab ${props.activeTab === "files" ? "active" : ""}`}
-          onClick={() => props.onTabChange("files")}
-        >
-          <IconFolder size={13} /> 文件
-        </button>
-      </div>
+    <aside className="inspector ins-v2" ref={asideRef}>
+      {/* Top Bar: Drill-Down Header OR Clean Pill Tabs */}
+      {subview ? (
+        <div className="ins-topbar subview">
+          <button
+            type="button"
+            className="ins-back-btn"
+            onClick={() => setSubview(null)}
+          >
+            <IconChevronLeft size={15} />
+            <span className="ins-back-parent">{activeTitle}</span>
+            <span className="ins-back-slash">/</span>
+            <span className="ins-back-current">{subviewTitleMap[subview]}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="ins-topbar">
+          <div className="ins-tab-strip" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "overview"}
+              className={`ins-pill-tab ${effectiveTab === "overview" ? "active" : ""}`}
+              onClick={() => {
+                setSubview(null);
+                props.onTabChange("overview");
+              }}
+            >
+              <IconHome size={14} />
+              <span>主页</span>
+            </button>
+            {!isGroup && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "extensions"}
+                className={`ins-pill-tab ${effectiveTab === "extensions" ? "active" : ""}`}
+                onClick={() => {
+                  setSubview(null);
+                  props.onTabChange("extensions");
+                }}
+              >
+                <IconPlug size={14} />
+                <span>扩展</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "files"}
+              className={`ins-pill-tab ${effectiveTab === "files" ? "active" : ""}`}
+              onClick={() => {
+                setSubview(null);
+                props.onTabChange("files");
+              }}
+            >
+              <IconFile size={14} />
+              <span>文件</span>
+            </button>
+          </div>
+        </div>
+      )}
 
-      <div className="inspector-body">
-        {/* ── 概览：只读状态看板 ── */}
-        {props.activeTab === "overview" && (
-          <>
-            {isGroup && props.activeChannel ? (
-              <div className="ins-section">
-                <div className="overview-hero">
-                  <span className="avatar group" style={{ width: 36, height: 36 }}>
-                    <IconHash size={17} />
-                  </span>
-                  <div className="overview-hero-meta">
-                    <div className="overview-hero-name">{props.activeChannel.name}</div>
-                    <div className="overview-hero-id">
-                      协作群聊 · {props.activeChannel.memberBotIds.length} 名成员
-                    </div>
+      {/* Body */}
+      <div className="ins-scroll-body">
+        {/* ── In-Panel Subviews ── */}
+        {subview === "settings" && isGroup && props.activeChannel ? (
+          <InspectorGroupSettingsSubview
+            channel={props.activeChannel}
+            bots={props.bots}
+            systemInfo={props.systemInfo}
+            onRefresh={props.onRefresh}
+            onOpenManageMembers={() => setShowMembersModal(true)}
+            onOpenChannelFile={(relPath) =>
+              props.onOpenChannelFile?.(props.activeChannel!, relPath, false)
+            }
+            onResetSession={handleResetSession}
+            onChannelDeleted={props.onChannelDeleted}
+            onBack={() => setSubview(null)}
+            onToast={props.onToast}
+          />
+        ) : subview === "settings" && bot ? (
+          <InspectorBotSettingsSubview
+            bot={bot}
+            activeChannel={props.activeChannel}
+            runtimes={props.runtimes}
+            systemInfo={props.systemInfo}
+            memoryCount={memoryItems.length}
+            onRefresh={props.onRefresh}
+            onOpenMemory={() => setSubview("memory")}
+            onOpenFile={(relPath) => props.onOpenFile?.(bot, relPath, false)}
+            onOpenFullSettings={() => props.onOpenSettings?.("bots", bot.id)}
+            onResetSession={handleResetSession}
+            onBotDeleted={props.onBotDeleted}
+            onBack={() => setSubview(null)}
+            onToast={props.onToast}
+          />
+        ) : subview === "memory" && bot ? (
+          <InspectorMemorySubview
+            bot={bot}
+            items={memoryItems}
+            onReload={loadMemory}
+            onOpenSourceFile={() => props.onOpenFile?.(bot, "MEMORY.md", false)}
+            onToast={props.onToast}
+          />
+        ) : subview === "automations" ? (
+          <InspectorAutomationsSubview
+            automations={automations}
+            activeChannel={props.activeChannel}
+            defaultBotId={
+              isGroup
+                ? props.activeChannel?.masterBotId ||
+                  props.activeChannel?.memberBotIds[0] ||
+                  props.bots[0]?.id ||
+                  ""
+                : bot?.id || ""
+            }
+            onReload={loadAutomations}
+            onToast={props.onToast}
+          />
+        ) : effectiveTab === "overview" ? (
+          /* ── Tab 1: 主页 (Home) ── */
+          isGroup && props.activeChannel ? (
+            <div className="ins-home">
+              {/* Group Minimal Header */}
+              <div className="ins-entity-head">
+                <GroupAvatar
+                  members={props.activeChannel.memberBotIds.map(
+                    (id) => botMap.get(id) ?? { id, name: id }
+                  )}
+                  size="md"
+                />
+                <div className="ins-entity-meta">
+                  <div className="ins-entity-name" title={props.activeChannel.name}>
+                    {props.activeChannel.name}
                   </div>
-                  <button
-                    className="icon-btn"
-                    title="编辑群聊信息"
-                    onClick={() => setEditingGroup((v) => !v)}
+                  <div
+                    className="ins-entity-sub"
+                    title={`${groupSubtitle} · ${groupEffectiveWorkspace}`}
                   >
-                    <IconSettings size={14} />
-                  </button>
-                </div>
-
-                {editingGroup ? (
-                  <div className="overview-card" style={{ gap: 10 }}>
-                    <div className="field">
-                      <label>群聊名称</label>
-                      <input value={groupName} onChange={(e) => setGroupName(e.target.value)} />
-                    </div>
-                    <div className="field">
-                      <label>共享工作区</label>
-                      <input
-                        value={groupWorkspace}
-                        onChange={(e) => setGroupWorkspace(e.target.value)}
-                        placeholder="留空自动使用该群专属工作区 (~/.haoagent/groups/<群ID>/workspace)"
-                      />
-                    </div>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <button
-                        className="btn primary sm"
-                        style={{ flex: 1 }}
-                        onClick={async () => {
-                          await api.updateChannel(props.activeChannel!.id, {
-                            name: groupName.trim() || props.activeChannel!.name,
-                            workspaceRoot: groupWorkspace.trim(),
-                          });
-                          await props.onRefresh();
-                          setEditingGroup(false);
-                          props.onToast("群聊信息已保存");
-                        }}
-                      >
-                        保存
-                      </button>
-                      <button
-                        className="btn danger sm"
-                        onClick={async () => {
-                          const id = props.activeChannel!.id;
-                          await api.deleteChannel(id);
-                          props.onChannelDeleted(id);
-                          await props.onRefresh();
-                          props.onToast("已删除该协作群聊");
-                        }}
-                      >
-                        <IconTrash size={13} />
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="overview-card">
-                    <div className="overview-kv">
-                      <span className="overview-k">共享工作区</span>
-                      <button
-                        type="button"
-                        className="overview-path-btn mono"
-                        title={`点击复制：${groupEffectiveWorkspace}`}
-                        onClick={() => void copyText(groupEffectiveWorkspace, "已复制群共享工作区路径")}
-                      >
-                        {groupEffectiveWorkspace}
-                      </button>
-                    </div>
-                    <div className="overview-kv">
-                      <span className="overview-k">主控协调</span>
-                      <span className="overview-v">
-                        {props.activeChannel.masterBotId
-                          ? botMap.get(props.activeChannel.masterBotId)?.name ||
-                            props.activeChannel.masterBotId
-                          : "未指定"}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* 群聊核心文件与聊天归档 */}
-                <div className="overview-card">
-                  <div className="ins-row-between">
-                    <span className="ins-title" style={{ margin: 0 }}>
-                      群工作区与记录
-                    </span>
-                    <button
-                      className="btn-link"
-                      onClick={() => {
-                        setFileScope("group");
-                        props.onTabChange("files");
-                      }}
-                    >
-                      浏览文件
-                    </button>
-                  </div>
-                  <div className="overview-file-chips">
-                    {["README.md", "group.json", "transcript.jsonl"].map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        className="overview-file-chip mono"
-                        onClick={() => props.onOpenChannelFile?.(props.activeChannel!, f)}
-                      >
-                        <IconFile size={11} /> {f}
-                      </button>
-                    ))}
+                    {groupSubtitle}
                   </div>
                 </div>
 
-                <div className="ins-title" style={{ marginTop: 4 }}>
-                  群成员（勾选拉入或移出）
-                </div>
-                <div className="member-toggle-list">
-                  {props.bots.map((b) => {
-                    const inGroup = props.activeChannel!.memberBotIds.includes(b.id);
-                    return (
-                      <button
-                        key={b.id}
-                        type="button"
-                        className={`member-toggle-row ${inGroup ? "in" : ""}`}
-                        onClick={() => void toggleGroupMember(b.id)}
-                      >
-                        <span className={`check-box ${inGroup ? "checked" : ""}`}>
-                          {inGroup && <IconCheck size={11} />}
-                        </span>
-                        <BotAvatar value={b.avatar} size="xs" />
-                        <span className="member-toggle-name">{b.name}</span>
-                        <span className="pill-tag">
-                          {b.runtimeConfig.model || RUNTIME_LABELS[b.runtimeType] || b.runtimeType}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : bot ? (
-              <div className="ins-section">
-                {/* 身份摘要卡 */}
-                <div className="overview-hero">
-                  <BotAvatar value={bot.avatar} />
-                  <div className="overview-hero-meta">
-                    <div className="overview-hero-name">
-                      <span>{bot.name}</span>
-                      <span className={`status-pill ${bot.status === "busy" ? "ok" : "muted"}`}>
-                        {bot.status === "busy" ? "运行中" : "空闲"}
-                      </span>
-                    </div>
-                    <div className="overview-hero-id mono">@{bot.id}</div>
-                  </div>
-                  <button
-                    className="icon-btn"
-                    title="在设置页编辑此 Bot"
-                    onClick={() => props.onOpenSettings?.("bots", bot.id)}
-                  >
-                    <IconSettings size={14} />
-                  </button>
-                </div>
-
-                <div className="overview-role">{bot.role}</div>
-
-                {/* 运行配置摘要 */}
-                <div className="overview-card">
-                  <div className="overview-kv">
-                    <span className="overview-k">智能体</span>
-                    <span className="overview-v">
-                      {RUNTIME_LABELS[dmSession?.runtimeType ?? bot.runtimeType] || dmSession?.runtimeType || bot.runtimeType}
-                    </span>
-                  </div>
-                  <div className="overview-kv">
-                    <span className="overview-k">当前模型</span>
-                    <span className="overview-v mono">
-                      {(!dmSession || dmSession.runtimeType === bot.runtimeType) && bot.runtimeConfig.model || "CLI 默认"}
-                    </span>
-                  </div>
-                  <div className="overview-kv">
-                    <span className="overview-k">权限策略</span>
-                    <span className="overview-v">
-                      {dmSession ? ({ "ask-all": "请求批准", "auto-safe": "替我批准", "full-auto": "完全权限" }[dmSession.approvalPolicy])
-                        : APPROVAL_LABELS[bot.approvalPolicy]}
-                    </span>
-                  </div>
-                  <div className="overview-kv">
-                    <span className="overview-k">工作区</span>
+                <div className="ins-entity-actions">
+                  {/* Filter Popover */}
+                  <div className="ins-popover-anchor">
                     <button
                       type="button"
-                      className="overview-path-btn mono"
-                      title={`点击复制：${botEffectiveWorkspace}`}
-                      onClick={() => void copyText(botEffectiveWorkspace, "已复制工作区路径")}
+                      className={`ins-icon-btn ${
+                        openPopover === "filter" || hasActiveFilter ? "active" : ""
+                      }`}
+                      title="筛选事项"
+                      aria-label="筛选事项"
+                      onClick={() =>
+                        setOpenPopover((v) => (v === "filter" ? null : "filter"))
+                      }
                     >
-                      {botEffectiveWorkspace}
+                      <IconFilter size={15} />
                     </button>
+                    {openPopover === "filter" && (
+                      <div className="ins-popover align-right">
+                        <div className="ins-popover-section-label">Bot</div>
+                        {groupMembers.map((member) => {
+                          const active = filterBotId === member.id;
+                          return (
+                            <button
+                              key={member.id}
+                              type="button"
+                              className={`ins-popover-item ${active ? "selected" : ""}`}
+                              onClick={() => {
+                                setFilterBotId((cur) =>
+                                  cur === member.id ? "" : member.id
+                                );
+                                setOpenPopover(null);
+                              }}
+                            >
+                              <BotAvatar value={member.avatar} size="xs" />
+                              <span className="ins-popover-item-label">{member.name}</span>
+                              {active && <IconCheck size={13} />}
+                            </button>
+                          );
+                        })}
+                        <div className="ins-popover-sep" />
+                        <button
+                          type="button"
+                          className={`ins-popover-item ${onlyNeedsYou ? "selected" : ""}`}
+                          onClick={() => {
+                            setOnlyNeedsYou((v) => !v);
+                            setOpenPopover(null);
+                          }}
+                        >
+                          <span className="ins-popover-item-label">只看需要你</span>
+                          <span className="ins-popover-count">{needsYouCount}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Settings */}
+                  <button
+                    type="button"
+                    className="ins-icon-btn"
+                    title="群聊设置"
+                    aria-label="群聊设置"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      setSubview("settings");
+                    }}
+                  >
+                    <IconSettings size={15} />
+                  </button>
+
+                  {/* More Popover */}
+                  <div className="ins-popover-anchor">
+                    <button
+                      type="button"
+                      className={`ins-icon-btn ${openPopover === "more" ? "active" : ""}`}
+                      title="更多"
+                      aria-label="更多"
+                      onClick={() =>
+                        setOpenPopover((v) => (v === "more" ? null : "more"))
+                      }
+                    >
+                      <IconMoreHorizontal size={15} />
+                    </button>
+                    {openPopover === "more" && (
+                      <div className="ins-popover align-right">
+                        <button
+                          type="button"
+                          className="ins-popover-item"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            setShowCreateItem(true);
+                          }}
+                        >
+                          <IconPlus size={14} />
+                          <span className="ins-popover-item-label">新建工作事项</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ins-popover-item"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            setShowMembersModal(true);
+                          }}
+                        >
+                          <IconGroup size={14} />
+                          <span className="ins-popover-item-label">管理成员…</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ins-popover-item"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            void handleResetSession();
+                          }}
+                        >
+                          <IconRefresh size={14} />
+                          <span className="ins-popover-item-label">重置群会话</span>
+                        </button>
+                        <div className="ins-popover-sep" />
+                        <button
+                          type="button"
+                          className="ins-popover-item danger"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            setShowMembersModal(true);
+                          }}
+                        >
+                          <IconTrash size={14} />
+                          <span className="ins-popover-item-label">删除群组…</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
+              </div>
 
-                {/* 快捷打开核心文件 */}
-                <div className="overview-card">
-                  <div className="ins-row-between">
-                    <span className="ins-title" style={{ margin: 0 }}>
-                      核心文件
-                    </span>
+              {/* Active filter chip */}
+              {hasActiveFilter && (
+                <div className="ins-active-filters">
+                  {filterBotId && (
                     <button
-                      className="btn-link"
-                      onClick={() => props.onTabChange("files")}
+                      type="button"
+                      className="ins-active-filter-chip"
+                      onClick={() => setFilterBotId("")}
                     >
-                      浏览全部
+                      Bot: {botMap.get(filterBotId)?.name || filterBotId} ×
                     </button>
+                  )}
+                  {onlyNeedsYou && (
+                    <button
+                      type="button"
+                      className="ins-active-filter-chip"
+                      onClick={() => setOnlyNeedsYou(false)}
+                    >
+                      只看需要你 ×
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Group Work Items */}
+              <InspectorWorkItemsSection
+                items={workItems}
+                activeChannel={props.activeChannel}
+                bots={props.bots}
+                isGroup
+                filterBotId={filterBotId}
+                onlyNeedsYou={onlyNeedsYou}
+                showCreate={showCreateItem}
+                onCloseCreate={() => setShowCreateItem(false)}
+                onReload={loadWorkItems}
+                onToast={props.onToast}
+              />
+
+              {/* Group Drill-Down Footer */}
+              <div className="ins-home-footer">
+                <button
+                  type="button"
+                  className="ins-drill-row"
+                  onClick={() => setSubview("automations")}
+                >
+                  <span className="ins-drill-left">
+                    <span>自动化</span>
+                    {enabledAutoCount > 0 && (
+                      <span className="ins-muted-count">{enabledAutoCount}</span>
+                    )}
+                  </span>
+                  <IconChevronRight size={13} />
+                </button>
+              </div>
+            </div>
+          ) : bot ? (
+            <div className="ins-home">
+              {/* Bot Minimal Header (Orca Fig 1) */}
+              <div className="ins-entity-head">
+                <div className="ins-avatar-status-wrap">
+                  <BotAvatar value={bot.avatar} size="md" />
+                  <span
+                    className={`ins-avatar-dot ${bot.status === "busy" ? "busy" : "idle"}`}
+                    title={bot.status === "busy" ? "运行中" : "空闲"}
+                  />
+                </div>
+                <div className="ins-entity-meta">
+                  <div className="ins-entity-name" title={bot.name}>
+                    {bot.name}
                   </div>
-                  <div className="overview-file-chips">
-                    {["SOUL.md", "AGENTS.md", "CLAUDE.md", "MEMORY.md", "bot.json"].map((f) => (
+                  <button
+                    type="button"
+                    className="ins-entity-sub clickable"
+                    title={`点击复制工作区路径：${botEffectiveWorkspace}`}
+                    onClick={() => void copyText(botEffectiveWorkspace, "已复制工作区路径")}
+                  >
+                    {botSubtitle}
+                  </button>
+                </div>
+
+                <div className="ins-entity-actions">
+                  {/* Filter Popover */}
+                  <div className="ins-popover-anchor">
+                    <button
+                      type="button"
+                      className={`ins-icon-btn ${
+                        openPopover === "filter" || onlyNeedsYou ? "active" : ""
+                      }`}
+                      title="筛选事项"
+                      aria-label="筛选事项"
+                      onClick={() =>
+                        setOpenPopover((v) => (v === "filter" ? null : "filter"))
+                      }
+                    >
+                      <IconFilter size={15} />
+                    </button>
+                    {openPopover === "filter" && (
+                      <div className="ins-popover align-right">
+                        <button
+                          type="button"
+                          className={`ins-popover-item ${!onlyNeedsYou ? "selected" : ""}`}
+                          onClick={() => {
+                            setOnlyNeedsYou(false);
+                            setOpenPopover(null);
+                          }}
+                        >
+                          <span className="ins-popover-item-label">全部事项</span>
+                          {!onlyNeedsYou && <IconCheck size={13} />}
+                        </button>
+                        <button
+                          type="button"
+                          className={`ins-popover-item ${onlyNeedsYou ? "selected" : ""}`}
+                          onClick={() => {
+                            setOnlyNeedsYou(true);
+                            setOpenPopover(null);
+                          }}
+                        >
+                          <span className="ins-popover-item-label">只看需要你</span>
+                          <span className="ins-popover-count">{needsYouCount}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* In-Panel Settings */}
+                  <button
+                    type="button"
+                    className="ins-icon-btn"
+                    title="Bot 设置"
+                    aria-label="Bot 设置"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      setSubview("settings");
+                    }}
+                  >
+                    <IconSettings size={15} />
+                  </button>
+
+                  {/* More Popover */}
+                  <div className="ins-popover-anchor">
+                    <button
+                      type="button"
+                      className={`ins-icon-btn ${openPopover === "more" ? "active" : ""}`}
+                      title="更多"
+                      aria-label="更多"
+                      onClick={() =>
+                        setOpenPopover((v) => (v === "more" ? null : "more"))
+                      }
+                    >
+                      <IconMoreHorizontal size={15} />
+                    </button>
+                    {openPopover === "more" && (
+                      <div className="ins-popover align-right">
+                        <button
+                          type="button"
+                          className="ins-popover-item"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            setShowCreateItem(true);
+                          }}
+                        >
+                          <IconPlus size={14} />
+                          <span className="ins-popover-item-label">新建工作事项</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ins-popover-item"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            void copyText(botEffectiveWorkspace, "已复制工作区路径");
+                          }}
+                        >
+                          <IconCopy size={14} />
+                          <span className="ins-popover-item-label">复制工作区路径</span>
+                        </button>
+                        {props.activeChannel && (
+                          <button
+                            type="button"
+                            className="ins-popover-item"
+                            onClick={() => {
+                              setOpenPopover(null);
+                              void handleResetSession();
+                            }}
+                          >
+                            <IconRefresh size={14} />
+                            <span className="ins-popover-item-label">重置当前会话</span>
+                          </button>
+                        )}
+                        <div className="ins-popover-sep" />
+                        <button
+                          type="button"
+                          className="ins-popover-item"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            props.onOpenSettings?.("bots", bot.id);
+                          }}
+                        >
+                          <IconExternalLink size={14} />
+                          <span className="ins-popover-item-label">在完整设置中编辑</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Active filter chip */}
+              {onlyNeedsYou && (
+                <div className="ins-active-filters">
+                  <button
+                    type="button"
+                    className="ins-active-filter-chip"
+                    onClick={() => setOnlyNeedsYou(false)}
+                  >
+                    只看需要你 ×
+                  </button>
+                </div>
+              )}
+
+              {/* Bot Work Items */}
+              <InspectorWorkItemsSection
+                items={workItems}
+                activeChannel={props.activeChannel}
+                bots={props.bots}
+                isGroup={false}
+                filterBotId=""
+                onlyNeedsYou={onlyNeedsYou}
+                showCreate={showCreateItem}
+                onCloseCreate={() => setShowCreateItem(false)}
+                onReload={loadWorkItems}
+                onToast={props.onToast}
+              />
+
+              {/* Bot Quiet Drill-Down Entries */}
+              <div className="ins-home-footer">
+                <button
+                  type="button"
+                  className="ins-drill-row"
+                  onClick={() => setSubview("automations")}
+                >
+                  <span className="ins-drill-left">
+                    <IconZap size={13} className="ins-drill-icon" />
+                    <span>自动化</span>
+                    {enabledAutoCount > 0 && (
+                      <span className="ins-muted-count">{enabledAutoCount}</span>
+                    )}
+                  </span>
+                  <IconChevronRight size={13} />
+                </button>
+
+                <button
+                  type="button"
+                  className="ins-drill-row"
+                  onClick={() => setSubview("memory")}
+                >
+                  <span className="ins-drill-left">
+                    <IconBrain size={13} className="ins-drill-icon" />
+                    <span>长期记忆</span>
+                    {memoryItems.length > 0 && (
+                      <span className="ins-muted-count">{memoryItems.length}</span>
+                    )}
+                  </span>
+                  <IconChevronRight size={13} />
+                </button>
+
+                {joinedGroups.length > 0 && (
+                  <div className="ins-home-groups">
+                    <div className="ins-section-label">协作群聊</div>
+                    {joinedGroups.map((g) => (
                       <button
-                        key={f}
+                        key={g.id}
                         type="button"
-                        className="overview-file-chip mono"
-                        onClick={() => props.onOpenFile?.(bot, f)}
+                        className="ins-drill-row group-jump"
+                        onClick={() => props.onOpenChannel?.(g.id)}
                       >
-                        <IconFile size={11} /> {f}
+                        <span className="ins-drill-left">
+                          <GroupAvatar
+                            members={g.memberBotIds.map(
+                              (id) => botMap.get(id) ?? { id, name: id }
+                            )}
+                            size="xs"
+                          />
+                          <span className="ins-group-jump-name">{g.name}</span>
+                        </span>
+                        <IconChevronRight size={13} />
                       </button>
                     ))}
                   </div>
-                </div>
-
-                {/* 已挂载 MCP */}
-                <div className="overview-card">
-                  <div className="ins-row-between">
-                    <span className="ins-title" style={{ margin: 0 }}>
-                      已挂载 MCP ({1 + enabledGlobalMcps.length + bot.extraMcpServers.length})
-                    </span>
-                    <button
-                      className="btn-link"
-                      onClick={() => props.onOpenSettings?.("mcp")}
-                    >
-                      管理
-                    </button>
-                  </div>
-                  <div className="tool-chip-row">
-                    <span className="pill-tag mono">haoagent-hub</span>
-                    {enabledGlobalMcps.map((m) => (
-                      <span key={m.id} className="pill-tag mono">
-                        {m.name}
-                      </span>
-                    ))}
-                    {bot.extraMcpServers.map((m) => (
-                      <span key={m.name} className="pill-tag mono">
-                        {m.name}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                {/* 近期记忆摘要 */}
-                <div className="overview-card">
-                  <div className="ins-row-between">
-                    <span className="ins-title" style={{ margin: 0 }}>
-                      长期记忆 ({memoryCount})
-                    </span>
-                    <button
-                      className="btn-link"
-                      onClick={() => props.onTabChange("memory")}
-                    >
-                      编辑
-                    </button>
-                  </div>
-                  {memoryItems.length === 0 ? (
-                    <div className="overview-empty-hint">
-                      暂无沉淀记忆，对话中 Bot 会自动记录偏好与关键决策。
-                    </div>
-                  ) : (
-                    <div className="overview-mem-list">
-                      {memoryItems.slice(0, 4).map((m) => (
-                        <div key={m.id} className="overview-mem-item">
-                          {m.content}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* 所属协作群聊 */}
-                {joinedGroups.length > 0 && (
-                  <div className="overview-card">
-                    <span className="ins-title" style={{ margin: 0 }}>
-                      所属协作群聊
-                    </span>
-                    <div className="overview-group-list">
-                      {joinedGroups.map((g) => (
-                        <button
-                          key={g.id}
-                          type="button"
-                          className="overview-group-row"
-                          onClick={() => props.onOpenChannel?.(g.id)}
-                        >
-                          <IconHash size={12} />
-                          <span>{g.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
                 )}
-
-                <button
-                  className="btn sm"
-                  style={{ width: "100%" }}
-                  onClick={() => props.onOpenSettings?.("bots", bot.id)}
-                >
-                  <IconSettings size={13} /> 在设置中编辑 Bot 配置
-                </button>
               </div>
-            ) : (
-              <div className="ins-empty">选中一个 Bot 或协作群聊查看运行概览</div>
-            )}
-          </>
-        )}
-
-        {/* ── 记忆 ── */}
-        {props.activeTab === "memory" && (
-          <div className="ins-section">
-            {props.bots.length === 0 ? (
-              <div className="ins-empty">请先创建一个 Bot，每个 Bot 拥有物理隔离的 MEMORY.md</div>
-            ) : (
-              <>
-                <div className="ins-row-between">
-                  <div className="ins-title">独立记忆 ({memoryCount} 条索引)</div>
-                  <select
-                    className="mini-select"
-                    value={inspectedBotId}
-                    onChange={(e) => setInspectedBotId(e.target.value)}
-                  >
-                    {props.bots.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <textarea
-                  className="code-editor"
-                  rows={16}
-                  value={memoryRaw}
-                  onChange={(e) => setMemoryRaw(e.target.value)}
-                />
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    className="btn primary sm"
-                    style={{ flex: 1 }}
-                    onClick={async () => {
-                      if (!inspectedBotId) return;
-                      const res = await api.saveBotMemoryRaw(inspectedBotId, memoryRaw);
-                      await loadMemory(inspectedBotId);
-                      props.onToast(`MEMORY.md 已保存（同步 ${res.synced} 处变更）`);
-                    }}
-                  >
-                    保存并重建索引
-                  </button>
-                  {bot && (
-                    <button
-                      className="btn sm"
-                      title="在中间窗口打开 MEMORY.md"
-                      onClick={() => props.onOpenFile?.(bot, "MEMORY.md")}
-                    >
-                      放大编辑
-                    </button>
-                  )}
-                </div>
-                {memoryItems.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
-                    <div className="ins-title" style={{ fontSize: 11.5 }}>
-                      已索引条目（支持单条遗忘）
-                    </div>
-                    {memoryItems.slice(0, 12).map((item) => (
-                      <div
-                        key={item.id}
-                        style={{
-                          border: "1px solid var(--border)",
-                          borderRadius: 8,
-                          padding: "6px 8px",
-                          display: "flex",
-                          gap: 6,
-                          alignItems: "flex-start",
-                          fontSize: 12,
-                        }}
-                      >
-                        <div style={{ flex: 1, lineHeight: 1.4 }}>
-                          <span className="pill-tag" style={{ marginRight: 5 }}>
-                            {item.category}
-                          </span>
-                          {item.content}
-                        </div>
-                        <button
-                          className="btn xs"
-                          title="遗忘该条记忆"
-                          onClick={async () => {
-                            if (!inspectedBotId) return;
-                            await api.forgetBotMemory(inspectedBotId, item.id);
-                            await loadMemory(inspectedBotId);
-                            props.onToast("已遗忘该条记忆");
-                          }}
-                        >
-                          <IconTrash size={11} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* ── 文件树：点击文件在中间区域新开标签页 ── */}
-        {props.activeTab === "files" && (
-          <div className="ins-section">
+            </div>
+          ) : (
+            <div className="ins-empty">选中一个 Bot 或协作群聊查看详情</div>
+          )
+        ) : effectiveTab === "extensions" && bot ? (
+          /* ── Tab 2: 扩展 (Bot MCP & Skills) ── */
+          <InspectorCapabilitiesTab
+            bot={bot}
+            mcpServers={props.mcpServers}
+            onRefresh={props.onRefresh}
+            onOpenSettings={props.onOpenSettings}
+            onOpenSkills={props.onOpenSkills}
+            onOpenFile={props.onOpenFile}
+            onToast={props.onToast}
+          />
+        ) : (
+          /* ── Tab 3 (Group Tab 2): 文件 (Orca Fig 4 Minimal File Tree) ── */
+          <div className="ins-files">
             {!(isGroup && fileScope === "group" && props.activeChannel) && !bot ? (
-              <div className="ins-empty">选择一个群聊或 Bot 以浏览其工作区文件</div>
+              <div className="ins-empty">选择一个 Bot 或群聊以浏览工作区文件</div>
             ) : (
               <>
-                <div className="ins-row-between">
-                  <div className="ins-title mono" style={{ textTransform: "none", fontSize: 13 }}>
-                    {isGroup && fileScope === "group" && props.activeChannel
-                      ? `#${props.activeChannel.name}`
-                      : bot?.id}
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    <select
-                      className="mini-select"
-                      value={isGroup && fileScope === "group" ? "__group__" : inspectedBotId}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === "__group__") {
-                          setFileScope("group");
-                        } else {
-                          setFileScope("bot");
-                          setInspectedBotId(val);
+                <div className="ins-files-head">
+                  <span className="ins-files-root" title={fileDirPath || fileScopeLabel}>
+                    {fileScopeLabel}
+                  </span>
+                  <div className="ins-files-actions">
+                    {/* Scope / Expand switcher */}
+                    <div className="ins-popover-anchor">
+                      <button
+                        type="button"
+                        className={`ins-icon-btn sm ${
+                          openPopover === "fileScope" ? "active" : ""
+                        }`}
+                        title={isGroup ? "切换群共享区或成员目录" : "切换 Bot 目录"}
+                        aria-label="切换目录"
+                        onClick={() =>
+                          setOpenPopover((v) => (v === "fileScope" ? null : "fileScope"))
                         }
-                      }}
-                    >
-                      {isGroup && props.activeChannel && (
-                        <option value="__group__">群共享工作区</option>
+                      >
+                        <IconListTree size={14} />
+                      </button>
+                      {openPopover === "fileScope" && (
+                        <div className="ins-popover align-right">
+                          {isGroup && props.activeChannel && (
+                            <>
+                              <button
+                                type="button"
+                                className={`ins-popover-item ${
+                                  fileScope === "group" ? "selected" : ""
+                                }`}
+                                onClick={() => {
+                                  setFileScope("group");
+                                  setOpenPopover(null);
+                                }}
+                              >
+                                <IconGroup size={13} />
+                                <span className="ins-popover-item-label">群共享工作区</span>
+                                {fileScope === "group" && <IconCheck size={13} />}
+                              </button>
+                              <div className="ins-popover-sep" />
+                            </>
+                          )}
+                          <div className="ins-popover-section-label">Bot 目录</div>
+                          {(isGroup ? groupMembers : props.bots).map((b) => {
+                            const active =
+                              (!isGroup || fileScope === "bot") &&
+                              inspectedBotId === b.id;
+                            return (
+                              <button
+                                key={b.id}
+                                type="button"
+                                className={`ins-popover-item ${active ? "selected" : ""}`}
+                                onClick={() => {
+                                  setFileScope("bot");
+                                  setInspectedBotId(b.id);
+                                  setOpenPopover(null);
+                                }}
+                              >
+                                <BotAvatar value={b.avatar} size="xs" />
+                                <span className="ins-popover-item-label">{b.name}</span>
+                                {active && <IconCheck size={13} />}
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
-                      {props.bots.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          Bot: {b.name}
-                        </option>
-                      ))}
-                    </select>
+                    </div>
+
                     <button
-                      className="icon-btn"
-                      onClick={() => void loadFiles()}
+                      type="button"
+                      className="ins-icon-btn sm"
                       title="刷新文件树"
+                      aria-label="刷新文件树"
+                      onClick={() => void loadFiles()}
                     >
                       <IconRefresh size={13} />
                     </button>
+
+                    <div className="ins-popover-anchor">
+                      <button
+                        type="button"
+                        className={`ins-icon-btn sm ${
+                          openPopover === "fileMore" ? "active" : ""
+                        }`}
+                        title="更多文件操作"
+                        aria-label="更多文件操作"
+                        onClick={() =>
+                          setOpenPopover((v) => (v === "fileMore" ? null : "fileMore"))
+                        }
+                      >
+                        <IconMoreHorizontal size={14} />
+                      </button>
+                      {openPopover === "fileMore" && (
+                        <div className="ins-popover align-right">
+                          {fileDirPath && (
+                            <button
+                              type="button"
+                              className="ins-popover-item"
+                              onClick={() => {
+                                setOpenPopover(null);
+                                void copyText(fileDirPath, "已复制目录路径");
+                              }}
+                            >
+                              <IconCopy size={13} />
+                              <span className="ins-popover-item-label">复制目录路径</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="ins-popover-item"
+                            onClick={() => {
+                              setExpandedDirs(collectDirPaths(fileTree));
+                              setOpenPopover(null);
+                            }}
+                          >
+                            <span className="ins-popover-item-label">展开全部文件夹</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ins-popover-item"
+                            onClick={() => {
+                              setExpandedDirs({});
+                              setOpenPopover(null);
+                            }}
+                          >
+                            <span className="ins-popover-item-label">折叠全部文件夹</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-                {fileDirPath && (
-                  <button
-                    type="button"
-                    className="overview-path-btn mono"
-                    style={{ textAlign: "left", marginBottom: 4 }}
-                    title={`点击复制路径：${fileDirPath}`}
-                    onClick={() => void copyText(fileDirPath, "已复制工作区路径")}
-                  >
-                    {fileDirPath}
-                  </button>
-                )}
-                <input
-                  className="mini-search"
-                  placeholder="搜索文件..."
-                  value={fileFilter}
-                  onChange={(e) => setFileFilter(e.target.value)}
-                />
-                <div className="file-tree-hint">单击预览复用标签 · 编辑或双击固定新标签</div>
-                <div className="file-tree-wrap">
+
+                <div className="ins-search-pill">
+                  <IconSearch size={13} />
+                  <input
+                    placeholder="搜索"
+                    value={fileFilter}
+                    onChange={(e) => setFileFilter(e.target.value)}
+                  />
+                </div>
+
+                <div className="ins-file-tree">
                   {filteredTree.length === 0 ? (
-                    <div className="ins-empty">暂无文件</div>
+                    <div className="ins-quiet-note">暂无匹配文件</div>
                   ) : (
                     renderTreeNodes(filteredTree)
                   )}
@@ -796,6 +1218,18 @@ export function Inspector(props: {
           </div>
         )}
       </div>
+
+      {/* Group Members Management Modal */}
+      {showMembersModal && isGroup && props.activeChannel && (
+        <GroupMembersModal
+          channel={props.activeChannel}
+          bots={props.bots}
+          onClose={() => setShowMembersModal(false)}
+          onSaved={props.onRefresh}
+          onDeleted={props.onChannelDeleted}
+          onToast={props.onToast}
+        />
+      )}
     </aside>
   );
 }

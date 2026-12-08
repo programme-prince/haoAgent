@@ -6900,3 +6900,1783 @@ body,
 .feedback-dialog::backdrop { background: rgba(15, 23, 42, .38); }
 .feedback-dialog .field { display: grid; gap: 4px; }
 .feedback-dialog p { color: var(--muted); font-size: 12px; }
+
+
+/* ── Inspector v2 (Orca-Inspired Action-First Panel) ─────────────────── */
+
+.inspector.ins-v2 {
+  width: 304px;
+  flex-shrink: 0;
+  background: #ffffff;
+  border-left: 1px solid #eceef1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+}
+
+.inspector.ins-v2 button:focus-visible,
+.inspector.ins-v2 input:focus-visible,
+.inspector.ins-v2 select:focus-visible,
+.inspector.ins-v2 textarea:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.14);
+}
+
+.ins-topbar {
+  height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid #eceef1;
+  background: #fafafa;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.ins-tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ins-pill-tab {
+  border: none;
+  background: transparent;
+  color: #525866;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  padding: 5px 10px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+  outline: none;
+}
+
+.ins-pill-tab:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: #111827;
+}
+
+.ins-pill-tab.active {
+  background: #e7e9ee;
+  color: #111827;
+  font-weight: 500;
+}
+
+.ins-back-btn {
+  border: none;
+  background: transparent;
+  color: #111827;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  outline: none;
+}
+
+.ins-back-btn:hover {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+.ins-back-parent {
+  color: #6b7280;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-back-slash {
+  color: #c4c9d4;
+}
+
+.ins-back-current {
+  color: #111827;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ins-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 14px 22px;
+}
+
+/* ── Overlapping Group Avatar ────────────────────────────────────────── */
+
+.group-avatar-stack {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.group-avatar-stack.xs {
+  width: 22px;
+  height: 22px;
+}
+
+.group-avatar-stack.sm {
+  width: 28px;
+  height: 28px;
+}
+
+.group-avatar-stack.md {
+  width: 38px;
+  height: 38px;
+}
+
+.group-avatar-stack.lg {
+  width: 72px;
+  height: 72px;
+}
+
+.group-avatar-stack.empty {
+  border-radius: 50%;
+  background: #eef0f4;
+  color: #6b7280;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.group-avatar-stack .group-avatar-back,
+.group-avatar-stack .group-avatar-front {
+  position: absolute;
+  display: inline-flex;
+  border-radius: 50%;
+}
+
+.group-avatar-stack .group-avatar-back .avatar,
+.group-avatar-stack .group-avatar-front .avatar {
+  border-radius: 50%;
+}
+
+.group-avatar-stack.xs .group-avatar-back {
+  top: 0;
+  right: 0;
+}
+.group-avatar-stack.xs .group-avatar-front {
+  bottom: 0;
+  left: 0;
+  box-shadow: 0 0 0 1.5px #ffffff;
+}
+.group-avatar-stack.xs .group-avatar-back .avatar,
+.group-avatar-stack.xs .group-avatar-front .avatar {
+  width: 15px;
+  height: 15px;
+}
+
+.group-avatar-stack.md .group-avatar-back {
+  top: 1px;
+  right: 1px;
+}
+.group-avatar-stack.md .group-avatar-front {
+  bottom: 1px;
+  left: 1px;
+  box-shadow: 0 0 0 2px #ffffff;
+}
+.group-avatar-stack.md .group-avatar-back .avatar,
+.group-avatar-stack.md .group-avatar-front .avatar {
+  width: 24px;
+  height: 24px;
+}
+
+.group-avatar-stack.lg .group-avatar-back {
+  top: 2px;
+  right: 2px;
+}
+.group-avatar-stack.lg .group-avatar-front {
+  bottom: 2px;
+  left: 2px;
+  box-shadow: 0 0 0 3px #ffffff;
+}
+.group-avatar-stack.lg .group-avatar-back .avatar,
+.group-avatar-stack.lg .group-avatar-front .avatar {
+  width: 46px;
+  height: 46px;
+}
+
+/* ── Home Header & Icon Buttons ──────────────────────────────────────── */
+
+.ins-home {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ins-entity-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ins-avatar-status-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.ins-avatar-status-wrap .avatar {
+  border-radius: 50%;
+}
+
+.ins-avatar-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: #c5cbd5;
+}
+
+.ins-avatar-dot.busy {
+  background: #16a34a;
+}
+
+.ins-entity-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ins-entity-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-entity-sub {
+  font-size: 11.5px;
+  color: #8b92a2;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-entity-sub.clickable {
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.ins-entity-sub.clickable:hover {
+  color: #4b5563;
+}
+
+.ins-entity-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ins-icon-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #4b5563;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+  outline: none;
+}
+
+.ins-icon-btn.sm {
+  width: 26px;
+  height: 26px;
+}
+
+.ins-icon-btn:hover {
+  background: #f2f3f6;
+  color: #111827;
+}
+
+.ins-icon-btn.active {
+  background: #eceef2;
+  color: #111827;
+}
+
+/* ── Popover Menus ───────────────────────────────────────────────────── */
+
+.ins-popover-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.ins-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 50;
+  min-width: 176px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.05);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ins-popover.align-right {
+  right: 0;
+}
+
+.ins-popover-section-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: #8b92a2;
+  padding: 5px 9px 3px;
+}
+
+.ins-popover-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: #1f2937;
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s ease;
+}
+
+.ins-popover-item:hover {
+  background: #f3f4f6;
+}
+
+.ins-popover-item.selected {
+  background: #f3f4f6;
+  font-weight: 500;
+}
+
+.ins-popover-item.danger {
+  color: #dc2626;
+}
+
+.ins-popover-item.danger:hover {
+  background: #fef2f2;
+}
+
+.ins-popover-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-popover-count {
+  font-size: 11.5px;
+  color: #8b92a2;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-popover-sep {
+  height: 1px;
+  background: #eff1f5;
+  margin: 4px 6px;
+}
+
+/* ── Active Filter Chips ─────────────────────────────────────────────── */
+
+.ins-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: -6px;
+}
+
+.ins-active-filter-chip {
+  border: none;
+  background: #eff1f5;
+  color: #374151;
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ins-active-filter-chip:hover {
+  background: #e5e7eb;
+}
+
+/* ── Work Items Section (Orca Clean List) ────────────────────────────── */
+
+.ins-items-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ins-quiet-note {
+  font-size: 12.5px;
+  color: #8b92a2;
+  line-height: 1.5;
+  padding: 2px 2px;
+}
+
+.ins-section-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #8b92a2;
+  padding: 0 2px;
+}
+
+.ins-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ins-item-block {
+  border-radius: 9px;
+  transition: background 0.12s ease;
+}
+
+.ins-item-block.needs-you {
+  background: #fff8f8;
+  border: 1px solid #fee2e2;
+  padding: 4px 6px 8px;
+  margin: 2px -2px;
+}
+
+.ins-item-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 4px;
+  border-radius: 7px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.1s ease;
+}
+
+.ins-item-row:hover {
+  background: #f5f6f8;
+}
+
+.ins-item-block.needs-you .ins-item-row:hover {
+  background: transparent;
+}
+
+.ins-item-row.closed {
+  cursor: default;
+}
+
+.ins-item-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: #6b7280;
+}
+
+.ins-item-status-icon.done {
+  color: #16a34a;
+}
+
+.ins-item-status-icon.cancelled {
+  color: #9ca3af;
+}
+
+.ins-item-status-icon.needs_you {
+  color: #dc2626;
+}
+
+.ins-item-status-icon.waiting {
+  color: #d97706;
+}
+
+.ins-item-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.ins-item-num {
+  font-size: 12px;
+  color: #8b92a2;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.ins-item-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: #1f2937;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-item-row.closed .ins-item-title {
+  color: #374151;
+}
+
+.ins-item-owner {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.ins-item-time {
+  font-size: 11.5px;
+  color: #9ca3af;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-item-detail {
+  padding: 4px 4px 6px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ins-item-meta-line {
+  font-size: 11.5px;
+  color: #6b7280;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ins-item-waiting-note {
+  font-size: 11.5px;
+  color: #92400e;
+  background: #fffbeb;
+  border-radius: 6px;
+  padding: 5px 8px;
+  line-height: 1.4;
+}
+
+.ins-item-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ins-item-q {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ins-item-q-prompt {
+  font-size: 12px;
+  font-weight: 500;
+  color: #991b1b;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ins-item-q-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ins-q-opt {
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #1f2937;
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ins-q-opt:hover {
+  background: #f3f4f6;
+}
+
+.ins-q-opt.recommended {
+  background: #111827;
+  border-color: #111827;
+  color: #ffffff;
+}
+
+.ins-q-opt.recommended:hover {
+  background: #1f2937;
+}
+
+.ins-item-reply-row {
+  display: flex;
+  gap: 5px;
+}
+
+.ins-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ins-subtle-action {
+  border: none;
+  background: #f3f4f6;
+  color: #374151;
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.ins-subtle-action:hover {
+  background: #e5e7eb;
+  color: #111827;
+}
+
+.ins-subtle-action.muted {
+  background: transparent;
+  color: #8b92a2;
+}
+
+.ins-subtle-action.muted:hover {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.ins-closed-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ins-show-more-btn {
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 5px 4px 5px 26px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.ins-show-more-btn:hover {
+  color: #111827;
+  background: #f5f6f8;
+}
+
+/* ── Home Footer Drill-Down Rows ─────────────────────────────────────── */
+
+.ins-home-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid #f1f3f6;
+}
+
+.ins-drill-row {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: #4b5563;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 7px 4px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.ins-drill-row.compact {
+  padding: 5px 2px;
+  font-size: 12.5px;
+  color: #6b7280;
+}
+
+.ins-drill-row:hover {
+  background: #f5f6f8;
+  color: #111827;
+}
+
+.ins-drill-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ins-drill-icon {
+  color: #8b92a2;
+  flex-shrink: 0;
+}
+
+.ins-muted-count {
+  font-size: 12px;
+  color: #9ca3af;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-home-groups {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ins-group-jump-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Inline Create Forms & Buttons ───────────────────────────────────── */
+
+.ins-inline-form {
+  background: #f6f7f9;
+  border-radius: 11px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ins-inline-input,
+.ins-inline-select,
+.ins-inline-textarea {
+  width: 100%;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #111827;
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  outline: none;
+}
+
+.ins-inline-input.sm {
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.ins-inline-input.sub {
+  font-size: 12px;
+}
+
+.ins-inline-textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+
+.ins-inline-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.ins-inline-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ins-ghost-btn {
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ins-ghost-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #111827;
+}
+
+.ins-dark-btn {
+  border: none;
+  background: #18181b;
+  color: #ffffff;
+  font-family: inherit;
+  font-weight: 500;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.ins-dark-btn:hover:not(:disabled) {
+  background: #27272a;
+}
+
+.ins-dark-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ins-dark-btn.xs {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 7px;
+}
+
+.ins-dark-btn.sm {
+  font-size: 12px;
+  padding: 5px 12px;
+}
+
+.ins-dark-btn.lg {
+  font-size: 13px;
+  padding: 8px 16px;
+  border-radius: 10px;
+}
+
+.ins-text-action {
+  border: none;
+  background: transparent;
+  color: #4b5563;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.ins-text-action:hover {
+  background: #f2f3f6;
+  color: #111827;
+}
+
+/* ── iOS-Style Switch (Orca Fig 5) ───────────────────────────────────── */
+
+.ins-switch {
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  background: #d1d5db;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease;
+}
+
+.ins-switch.on {
+  background: #111827;
+}
+
+.ins-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ins-switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transform: translateX(0);
+  transition: transform 0.16s ease;
+}
+
+.ins-switch.on .ins-switch-thumb {
+  transform: translateX(14px);
+}
+
+/* ── Soft-Gray Grouped Lists (Settings & Capabilities) ───────────────── */
+
+.ins-settings-body,
+.ins-subview-body,
+.ins-cap-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ins-settings-hero {
+  background: #f6f7f9;
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ins-settings-hero-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.ins-settings-hero-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-settings-hero-sub {
+  font-size: 11.5px;
+  color: #8b92a2;
+  margin-top: 1px;
+}
+
+.ins-settings-group,
+.ins-cap-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ins-cap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ins-cap-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ins-group-box {
+  background: #f6f7f9;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ins-group-row {
+  width: 100%;
+  min-height: 40px;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: #111827;
+  font-family: inherit;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+  transition: background 0.1s ease;
+}
+
+.ins-group-row + .ins-group-row,
+.ins-group-row + .ins-group-inline-edit,
+.ins-group-inline-edit + .ins-group-row {
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.ins-group-row:not(.static):hover {
+  background: rgba(15, 23, 42, 0.04);
+}
+
+.ins-group-row.static {
+  cursor: default;
+}
+
+.ins-group-row.center {
+  justify-content: center;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.ins-group-row.danger {
+  color: #dc2626;
+}
+
+.ins-group-row.danger .ins-group-row-icon {
+  color: #dc2626;
+}
+
+.ins-group-row-icon {
+  color: #6b7280;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ins-group-row-label {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-group-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ins-group-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #111827;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-group-row-sub {
+  font-size: 11px;
+  color: #8b92a2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-row-value {
+  font-size: 12px;
+  color: #6b7280;
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-row-value-btn {
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-family: inherit;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ins-row-select {
+  border: none;
+  background: transparent;
+  color: #6b7280;
+  font-family: inherit;
+  font-size: 12px;
+  text-align: right;
+  text-align-last: right;
+  cursor: pointer;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  max-width: 118px;
+  padding-right: 2px;
+}
+
+.ins-row-select:hover {
+  color: #111827;
+}
+
+.ins-row-chevron {
+  color: #b0b6c2;
+  flex-shrink: 0;
+}
+
+.ins-group-inline-edit {
+  padding: 8px 10px;
+  display: flex;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.ins-mini-tag {
+  font-size: 10.5px;
+  color: #6b7280;
+  background: rgba(15, 23, 42, 0.06);
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* ── Capabilities Empty Hero (Orca Fig 2 Style) ──────────────────────── */
+
+.ins-cap-empty-hero {
+  padding: 24px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+}
+
+.ins-cap-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ins-cap-app-badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #eceef1;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
+  color: #374151;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ins-cap-app-badge.dark {
+  background: #18181b;
+  border-color: #18181b;
+  color: #ffffff;
+}
+
+.ins-cap-empty-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: #6b7280;
+  line-height: 1.55;
+  max-width: 230px;
+}
+
+.ins-cap-builtin-hint {
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+/* ── Memory Subview (Structured Cards, Zero Overflow) ────────────────── */
+
+.ins-mem-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ins-mem-toolbar .ins-search-pill {
+  flex: 1;
+  min-width: 0;
+}
+
+.ins-source-btn {
+  height: 32px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #374151;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 0 9px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ins-source-btn:hover {
+  background: #f5f6f8;
+  color: #111827;
+}
+
+.ins-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ins-filter-chip {
+  border: none;
+  background: #f3f4f6;
+  color: #525866;
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ins-filter-chip:hover {
+  background: #e5e7eb;
+}
+
+.ins-filter-chip.active {
+  background: #18181b;
+  color: #ffffff;
+}
+
+.ins-mem-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ins-mem-card {
+  background: #f6f7f9;
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ins-mem-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ins-mem-cat {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.07);
+  color: #374151;
+}
+
+.ins-mem-cat.preference {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.ins-mem-cat.decision {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.ins-mem-cat.lesson {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.ins-mem-date {
+  font-size: 11px;
+  color: #9ca3af;
+  margin-right: auto;
+}
+
+.ins-mem-del {
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.ins-mem-card:hover .ins-mem-del {
+  opacity: 1;
+}
+
+.ins-mem-del:hover {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.ins-mem-content {
+  font-size: 12.5px;
+  color: #1f2937;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ins-mem-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ins-mem-tag {
+  font-size: 10.5px;
+  color: #6b7280;
+}
+
+/* ── Automations Subview ─────────────────────────────────────────────── */
+
+.ins-auto-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ins-auto-card {
+  background: #f6f7f9;
+  border-radius: 11px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ins-auto-card.paused {
+  opacity: 0.68;
+}
+
+.ins-auto-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ins-auto-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ins-auto-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #111827;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-auto-meta {
+  font-size: 11.5px;
+  color: #8b92a2;
+}
+
+.ins-auto-prompt {
+  font-size: 12px;
+  color: #4b5563;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.ins-auto-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+/* ── Files Tab (Orca Fig 4 Minimal Tree) ─────────────────────────────── */
+
+.ins-files {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ins-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ins-files-root {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ins-files-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ins-search-pill {
+  height: 32px;
+  border: 1px solid #e5e7eb;
+  border-radius: 9px;
+  background: #ffffff;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #9ca3af;
+}
+
+.ins-search-pill:focus-within {
+  border-color: #cbd5e1;
+}
+
+.ins-search-pill input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: #111827;
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+  box-shadow: none !important;
+}
+
+.ins-search-pill input::placeholder {
+  color: #9ca3af;
+}
+
+.ins-file-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ins-file-row {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: #374151;
+  font-family: inherit;
+  font-size: 12.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.ins-file-row:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+.ins-file-row.active {
+  background: #eceef2;
+  color: #111827;
+  font-weight: 500;
+}
+
+.ins-file-chevron {
+  width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #9ca3af;
+  flex-shrink: 0;
+}
+
+.ins-file-icon {
+  display: inline-flex;
+  color: #6b7280;
+  flex-shrink: 0;
+}
+
+.ins-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Group Members Modal (Orca Group Fig 3) ──────────────────────────── */
+
+.modal.gm-modal {
+  max-width: 440px;
+  border-radius: 16px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  padding: 20px 22px 18px;
+  gap: 18px;
+}
+
+.gm-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gm-header h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.gm-sub {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: #8b92a2;
+}
+
+.gm-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 0 2px;
+}
+
+.gm-name-input {
+  width: 100%;
+  border: none;
+  border-bottom: 1.5px solid #e5e7eb;
+  background: transparent;
+  color: #111827;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  text-align: center;
+  padding: 6px 8px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.gm-name-input:focus {
+  border-bottom-color: #111827;
+}
+
+.gm-list-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.gm-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.gm-count {
+  font-weight: 400;
+  color: #8b92a2;
+}
+
+.gm-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.gm-member-card {
+  width: 100%;
+  border: 1px solid #e5e7eb;
+  background: #fafafa;
+  border-radius: 11px;
+  padding: 9px 11px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.gm-member-card:hover {
+  background: #f3f4f6;
+}
+
+.gm-member-card.selected {
+  background: #f1f2f5;
+  border-color: #d4d7de;
+}
+
+.gm-member-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.gm-member-avatar-wrap .avatar {
+  border-radius: 50%;
+}
+
+.gm-member-check {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #18181b;
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gm-member-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gm-member-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gm-member-role {
+  font-size: 11.5px;
+  color: #8b92a2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.gm-delete-btn {
+  border: none;
+  background: transparent;
+  color: #dc2626;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.gm-delete-btn:hover {
+  background: #fef2f2;
+}
+
+.gm-delete-btn.armed {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.gm-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gm-cancel-btn {
+  border: none;
+  background: transparent;
+  color: #4b5563;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.gm-cancel-btn:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+.gm-save-btn {
+  border: none;
+  background: #18181b;
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 18px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.gm-save-btn:hover:not(:disabled) {
+  background: #27272a;
+}
+
+.gm-save-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
