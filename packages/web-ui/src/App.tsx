@@ -41,6 +41,10 @@ import {
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
 import { hasRichFormatting, htmlToMarkdown } from "./rich-paste.js";
+import {
+  resolveBotClickSessionId,
+  resolvePrimarySessionForChannel,
+} from "./sidebar-sessions.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
 import {
@@ -66,6 +70,7 @@ import {
   IconGitFork,
   IconGithub,
   IconGroup,
+  IconHome,
   IconPaperclip,
   IconPlus,
   IconPrimarySession,
@@ -249,6 +254,14 @@ export function App() {
       return {};
     }
   });
+  const [lastPrimarySessionByBot, setLastPrimarySessionByBot] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem("haoagent:lastPrimarySessionByBot");
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [sidebarContextMenu, setSidebarContextMenu] = useState<SidebarContextMenuState | null>(null);
   const [renameDialog, setRenameDialog] = useState<{
     kind: "bot" | "channel";
@@ -341,6 +354,17 @@ export function App() {
       // ignore storage errors
     }
   }, [collapsedBotIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "haoagent:lastPrimarySessionByBot",
+        JSON.stringify(lastPrimarySessionByBot)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [lastPrimarySessionByBot]);
 
   const toggleBotCollapsed = (botId: string) => {
     setCollapsedBotIds((prev) => ({ ...prev, [botId]: !prev[botId] }));
@@ -444,6 +468,16 @@ export function App() {
   const mentionTokens = useMemo(() => bots.flatMap((b) => [b.id, b.name]), [bots]);
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
   const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
+
+  useEffect(() => {
+    const resolved = resolvePrimarySessionForChannel(activeChannel, channelMap);
+    if (!resolved) return;
+    setLastPrimarySessionByBot((prev) =>
+      prev[resolved.botId] === resolved.primaryId
+        ? prev
+        : { ...prev, [resolved.botId]: resolved.primaryId }
+    );
+  }, [activeChannel, channelMap]);
 
   const showToastMsg = (msg: string) => {
     setToast(msg);
@@ -1209,6 +1243,12 @@ export function App() {
     ]);
     setOpenTabIds((prev) => prev.filter((x) => !botChannelIds.has(x)));
     setOpenFileTabs((prev) => prev.filter((t) => t.botId !== botId));
+    setLastPrimarySessionByBot((prev) => {
+      if (!(botId in prev)) return prev;
+      const next = { ...prev };
+      delete next[botId];
+      return next;
+    });
     if (botChannelIds.has(activeChannelId)) setActiveChannelId("");
     if (activeFileTab?.botId === botId) setActiveFileTabId("");
   };
@@ -1216,6 +1256,18 @@ export function App() {
   const cleanupDeletedChannelTabs = (channelId: string) => {
     setOpenTabIds((prev) => prev.filter((x) => x !== channelId));
     setOpenFileTabs((prev) => prev.filter((t) => t.channelId !== channelId));
+    setLastPrimarySessionByBot((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [bId, chId] of Object.entries(prev)) {
+        if (chId === channelId) {
+          changed = true;
+        } else {
+          next[bId] = chId;
+        }
+      }
+      return changed ? next : prev;
+    });
     if (activeChannelId === channelId) setActiveChannelId("");
     if (activeFileTab?.channelId === channelId) setActiveFileTabId("");
   };
@@ -1596,68 +1648,95 @@ export function App() {
               {showUserMenu && (
                 <div className="user-menu-popover" role="menu" aria-label="haoAgent 快捷菜单">
                   <div className="user-menu-header">
-                    <span className="user-badge">H</span>
+                    <span className="user-badge user-menu-avatar">H</span>
                     <div className="user-menu-brand">
                       <strong>haoAgent</strong>
                     </div>
+                    {systemInfo?.version && (
+                      <span className="user-menu-version">v{systemInfo.version}</span>
+                    )}
                   </div>
                   <div className="user-menu-sep" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="user-menu-item"
-                    onClick={() => {
-                      setShowUserMenu(false);
-                      openSettings();
-                    }}
-                  >
-                    <IconSettings size={15} />
-                    <span className="user-menu-item-text">设置</span>
-                  </button>
-                  <button type="button" role="menuitem" className="user-menu-item" onClick={() => {
-                    setShowUserMenu(false);
-                    setFeedback({ title: "", body: `### 复现步骤\n\n\n### 实际结果\n\n\n### 预期结果\n\n${systemInfo?.version ? `\nhaoAgent ${systemInfo.version}` : ""}` });
-                  }}><IconChat size={15} />反馈 haoAgent 问题</button>
-                  <a
-                    role="menuitem"
-                    className="user-menu-item"
-                    href={GITHUB_PROJECT_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => setShowUserMenu(false)}
-                  >
-                    <IconGithub size={15} />
-                    <span className="user-menu-item-text">
-                      <span>GitHub 项目主页</span>
-                      <span className="user-menu-sub">programme-prince/haoAgent</span>
-                    </span>
-                    <IconExternalLink size={12} className="user-menu-ext" />
-                  </a>
-                  <a
-                    role="menuitem"
-                    className="user-menu-item"
-                    href={X_PROFILE_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={() => setShowUserMenu(false)}
-                  >
-                    <IconXSocial size={14} />
-                    <span className="user-menu-item-text">
-                      <span>X 主页</span>
-                      <span className="user-menu-sub">@Haooah2003</span>
-                    </span>
-                    <IconExternalLink size={12} className="user-menu-ext" />
-                  </a>
+                  <div className="user-menu-group">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="user-menu-item"
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        openSettings();
+                      }}
+                    >
+                      <span className="user-menu-icon" aria-hidden="true">
+                        <IconSettings size={15} />
+                      </span>
+                      <span className="user-menu-item-text">设置</span>
+                    </button>
+                  </div>
                   <div className="user-menu-sep" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="user-menu-item danger"
-                    onClick={() => void handleRelaunch()}
-                  >
-                    <IconRefresh size={15} />
-                    <span className="user-menu-item-text">重启 haoAgent</span>
-                  </button>
+                  <div className="user-menu-group">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="user-menu-item"
+                      onClick={() => {
+                        setShowUserMenu(false);
+                        setFeedback({
+                          title: "",
+                          body: `### 复现步骤\n\n\n### 实际结果\n\n\n### 预期结果\n\n${systemInfo?.version ? `\nhaoAgent ${systemInfo.version}` : ""}`,
+                        });
+                      }}
+                    >
+                      <span className="user-menu-icon" aria-hidden="true">
+                        <IconChat size={14.5} />
+                      </span>
+                      <span className="user-menu-item-text">发送反馈</span>
+                    </button>
+                    <a
+                      role="menuitem"
+                      className="user-menu-item"
+                      href={GITHUB_PROJECT_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="programme-prince/haoAgent"
+                      onClick={() => setShowUserMenu(false)}
+                    >
+                      <span className="user-menu-icon" aria-hidden="true">
+                        <IconGithub size={14.5} />
+                      </span>
+                      <span className="user-menu-item-text">GitHub</span>
+                      <IconExternalLink size={12.5} className="user-menu-ext" />
+                    </a>
+                    <a
+                      role="menuitem"
+                      className="user-menu-item"
+                      href={X_PROFILE_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="@Haooah2003"
+                      onClick={() => setShowUserMenu(false)}
+                    >
+                      <span className="user-menu-icon" aria-hidden="true">
+                        <IconXSocial size={13} />
+                      </span>
+                      <span className="user-menu-item-text">X</span>
+                      <IconExternalLink size={12.5} className="user-menu-ext" />
+                    </a>
+                  </div>
+                  <div className="user-menu-sep" />
+                  <div className="user-menu-group">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="user-menu-item"
+                      onClick={() => void handleRelaunch()}
+                    >
+                      <span className="user-menu-icon" aria-hidden="true">
+                        <IconRefresh size={14} />
+                      </span>
+                      <span className="user-menu-item-text">重启 haoAgent</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1867,10 +1946,12 @@ export function App() {
                               className={`session-type-icon ${isPrimary ? "primary" : "sub"}`}
                               aria-hidden="true"
                             >
-                              {isPrimary ? (
-                                <IconPrimarySession size={12} />
+                              {opts?.isHome ? (
+                                <IconHome size={13.5} />
+                              ) : isPrimary ? (
+                                <IconPrimarySession size={13.5} />
                               ) : (
-                                <IconSubSession size={12} />
+                                <IconSubSession size={13} />
                               )}
                             </span>
                             <span className="bot-session-name">
@@ -1904,21 +1985,36 @@ export function App() {
                                   />
                                 </button>
                               ) : null}
-                              {channel.session?.busy ? (
+                              {channel.session?.busy && (
                                 <span className="session-busy-dot" title="运行中" />
-                              ) : (
-                                sessionRtLabel && (
-                                  <span
-                                    className={`session-rt-pill ${channel.session?.runtimeType === "claude-sdk" ? "claude" : "codex"}`}
-                                  >
-                                    {sessionRtLabel}
-                                  </span>
-                                )
                               )}
+                              {channel.session?.runtimeType === "claude-sdk" ? (
+                                <span
+                                  className="session-rt-logo claude"
+                                  title="Claude Code"
+                                  aria-label="Claude Code"
+                                >
+                                  <IconClaude size={13} />
+                                </span>
+                              ) : channel.session?.runtimeType === "codex-app" ? (
+                                <span
+                                  className="session-rt-logo codex"
+                                  title="Codex"
+                                  aria-label="Codex"
+                                >
+                                  <IconCodex size={13} />
+                                </span>
+                              ) : null}
                             </div>
                           </div>
                         );
                       };
+
+                      const targetBotSessionId = resolveBotClickSessionId({
+                        botId: bot.id,
+                        channels: dmChannels,
+                        lastPrimarySessionByBot,
+                      });
 
                       return (
                         <div
@@ -1929,11 +2025,11 @@ export function App() {
                             role="button"
                             tabIndex={0}
                             className={`bot-row bot-card ${isActive && (!showDmRoot || isCollapsed) ? "active" : ""} ${hasAnyActiveSession && isCollapsed && !(isActive && !showDmRoot) ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""}`}
-                            onClick={() => openChannelTab(dmId)}
+                            onClick={() => openChannelTab(targetBotSessionId)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
-                                openChannelTab(dmId);
+                                openChannelTab(targetBotSessionId);
                               }
                             }}
                             onContextMenu={(e) =>
@@ -2020,6 +2116,7 @@ export function App() {
                                   disabled={creatingSession}
                                   onClick={() => void createSession(bot.id, "codex-app")}
                                 >
+                                  <IconCodex size={12} />
                                   Codex
                                 </button>
                                 <button
@@ -2028,6 +2125,7 @@ export function App() {
                                   disabled={creatingSession}
                                   onClick={() => void createSession(bot.id, "claude-sdk")}
                                 >
+                                  <IconClaude size={12} />
                                   Claude Code
                                 </button>
                               </div>

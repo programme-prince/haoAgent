@@ -18,6 +18,11 @@ import type {
 import { api } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import {
+  InspectorCompactSelect,
+  InspectorSelectRow,
+  type InspectorSelectOption,
+} from "./InspectorSelect.js";
+import {
   IconAlertCircle,
   IconBot,
   IconBrain,
@@ -25,7 +30,9 @@ import {
   IconCheckCircle,
   IconChevronDown,
   IconChevronRight,
+  IconClaude,
   IconClock,
+  IconCodex,
   IconCopy,
   IconExternalLink,
   IconFile,
@@ -39,7 +46,9 @@ import {
   IconRefresh,
   IconSearch,
   IconSettings,
+  IconShieldAsk,
   IconShieldSafe,
+  IconShieldZap,
   IconSmile,
   IconSparkles,
   IconTrash,
@@ -1018,23 +1027,25 @@ export function InspectorAutomationsSubview(props: {
             onChange={(e) => setName(e.target.value)}
           />
           <div className="ins-inline-row-2">
-            <select
-              className="ins-inline-select"
+            <InspectorCompactSelect
               value={triggerType}
-              onChange={(e) => setTriggerType(e.target.value as AutomationTriggerType)}
-            >
-              <option value="interval">固定间隔</option>
-              <option value="cron">Cron 定时</option>
-              <option value="once">一次性提醒</option>
-            </select>
-            <select
-              className="ins-inline-select"
+              popoverTitle="触发方式"
+              options={[
+                { value: "interval", label: "固定间隔", sublabel: "每隔 N 分钟执行" },
+                { value: "cron", label: "Cron 定时", sublabel: "按 Cron 表达式触发" },
+                { value: "once", label: "一次性提醒", sublabel: "指定时间执行一次" },
+              ]}
+              onChange={(v) => setTriggerType(v as AutomationTriggerType)}
+            />
+            <InspectorCompactSelect
               value={mode}
-              onChange={(e) => setMode(e.target.value as AutomationMode)}
-            >
-              <option value="look_around">只读巡检</option>
-              <option value="standard">标准模式</option>
-            </select>
+              popoverTitle="执行模式"
+              options={[
+                { value: "look_around", label: "只读巡检", sublabel: "仅观察与汇报，不改文件" },
+                { value: "standard", label: "标准模式", sublabel: "按 Bot 权限正常执行" },
+              ]}
+              onChange={(v) => setMode(v as AutomationMode)}
+            />
           </div>
           {triggerType === "interval" && (
             <input
@@ -1181,6 +1192,87 @@ export function InspectorBotSettingsSubview(props: {
   const currentRuntimeHealth = props.runtimes.find((r) => r.type === activeRuntime);
   const modelOptions = currentRuntimeHealth?.models ?? [];
 
+  const runtimeSelectOptions: InspectorSelectOption[] = [
+    {
+      value: "claude-sdk",
+      label: "Claude Code",
+      sublabel: "Anthropic Claude Code CLI",
+      icon: <IconClaude size={14} />,
+    },
+    {
+      value: "codex-app",
+      label: "Codex",
+      sublabel: "OpenAI Codex App Server",
+      icon: <IconCodex size={14} />,
+    },
+    {
+      value: "acp",
+      label: "ACP 智能体",
+      sublabel: "自定义 ACP 兼容代理",
+      icon: <IconBot size={14} />,
+    },
+  ];
+
+  const policySelectOptions: InspectorSelectOption[] = [
+    {
+      value: "ask-all",
+      label: "请求批准",
+      sublabel: "写入文件或执行命令前弹窗确认",
+      icon: <IconShieldAsk size={14} />,
+    },
+    {
+      value: "auto-safe",
+      label: "替我批准",
+      sublabel: "安全操作自动放行，高危仍询问",
+      icon: <IconShieldSafe size={14} />,
+    },
+    {
+      value: "full-auto",
+      label: "完全权限",
+      sublabel: "免确认直接修改文件与运行命令",
+      icon: <IconShieldZap size={14} />,
+    },
+  ];
+
+  const modelSelectOptions = useMemo<InspectorSelectOption[]>(() => {
+    const items: InspectorSelectOption[] = [
+      {
+        value: "",
+        label: "CLI 默认",
+        sublabel: "跟随本机 CLI 默认模型配置",
+      },
+    ];
+    for (const m of modelOptions) {
+      const raw = (m.label || m.id).trim();
+      const parts = raw.split(/\s+·\s+/);
+      const title = parts[0] || raw;
+      const provider = parts.length > 1 ? parts.slice(1).join(" · ") : undefined;
+      items.push({
+        value: m.id,
+        label: title,
+        sublabel: provider || (m.id !== title ? m.id : undefined),
+        keywords: `${m.id} ${raw}`,
+      });
+    }
+    return items;
+  }, [modelOptions]);
+
+  const currentModelDisplay = useMemo(() => {
+    const cur = props.bot.runtimeConfig.model ?? "";
+    if (!cur) return "CLI 默认";
+    const found = modelSelectOptions.find((o) => o.value === cur);
+    return found ? found.label : cur;
+  }, [props.bot.runtimeConfig.model, modelSelectOptions]);
+
+  const runtimeIcon =
+    activeRuntime === "claude-sdk" ? (
+      <IconClaude size={13} />
+    ) : activeRuntime === "codex-app" ? (
+      <IconCodex size={13} />
+    ) : (
+      <IconBot size={13} />
+    );
+
   const patchBot = async (
     patch: Parameters<typeof api.updateBot>[1],
     toastMsg: string
@@ -1302,57 +1394,53 @@ export function InspectorBotSettingsSubview(props: {
       <div className="ins-settings-group">
         <div className="ins-section-label">智能体</div>
         <div className="ins-group-box">
-          <div className="ins-group-row static">
-            <span className="ins-group-row-icon">
-              <IconBot size={14} />
-            </span>
-            <span className="ins-group-row-label">智能体</span>
-            <select
-              className="ins-row-select"
-              value={activeRuntime}
-              disabled={saving}
-              onChange={(e) => void handleRuntimeChange(e.target.value as RuntimeType)}
-            >
-              <option value="claude-sdk">Claude Code</option>
-              <option value="codex-app">Codex</option>
-              <option value="acp">ACP 智能体</option>
-            </select>
-            <IconChevronRight size={13} className="ins-row-chevron" />
-          </div>
+          <InspectorSelectRow
+            icon={<IconBot size={14} />}
+            label="智能体"
+            value={activeRuntime}
+            displayIcon={runtimeIcon}
+            displayValue={RUNTIME_LABELS[activeRuntime] || activeRuntime}
+            options={runtimeSelectOptions}
+            popoverTitle="选择智能体引擎"
+            popoverWidth={248}
+            disabled={saving}
+            onChange={(val) => void handleRuntimeChange(val as RuntimeType)}
+          />
 
-          <div className="ins-group-row static">
-            <span className="ins-group-row-icon">
-              <IconSparkles size={14} />
-            </span>
-            <span className="ins-group-row-label">模型</span>
-            {modelOptions.length > 0 && !editingModel ? (
-              <>
-                <select
-                  className="ins-row-select"
-                  value={props.bot.runtimeConfig.model ?? ""}
-                  disabled={saving}
-                  onChange={(e) => void handleModelSave(e.target.value)}
-                >
-                  <option value="">CLI 默认</option>
-                  {modelOptions.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label || m.id}
-                    </option>
-                  ))}
-                </select>
-                <IconChevronRight size={13} className="ins-row-chevron" />
-              </>
-            ) : (
-              <button
-                type="button"
-                className="ins-row-value-btn"
-                onClick={() => setEditingModel((v) => !v)}
-              >
-                <span className="mono">{props.bot.runtimeConfig.model || "CLI 默认"}</span>
-                <IconChevronRight size={13} className="ins-row-chevron" />
-              </button>
-            )}
-          </div>
+          {modelOptions.length > 0 && !editingModel ? (
+            <InspectorSelectRow
+              icon={<IconSparkles size={14} />}
+              label="模型"
+              value={props.bot.runtimeConfig.model ?? ""}
+              displayValue={currentModelDisplay}
+              options={modelSelectOptions}
+              popoverTitle="选择默认模型"
+              popoverWidth={276}
+              searchable={modelOptions.length >= 6}
+              searchPlaceholder="搜索模型或来源..."
+              disabled={saving}
+              footerAction={{
+                label: "手动输入模型 ID...",
+                onClick: () => setEditingModel(true),
+              }}
+              onChange={(val) => void handleModelSave(val)}
+            />
+          ) : (
+            <button
+              type="button"
+              className="ins-group-row"
+              onClick={() => setEditingModel((v) => !v)}
+            >
+              <span className="ins-group-row-icon">
+                <IconSparkles size={14} />
+              </span>
+              <span className="ins-group-row-label">模型</span>
+              <span className="ins-row-value mono" title={props.bot.runtimeConfig.model || "CLI 默认"}>
+                {props.bot.runtimeConfig.model || "CLI 默认"}
+              </span>
+              <IconChevronRight size={13} className="ins-row-chevron" />
+            </button>
+          )}
 
           {editingModel && (
             <div className="ins-group-inline-edit">
@@ -1376,23 +1464,17 @@ export function InspectorBotSettingsSubview(props: {
             </div>
           )}
 
-          <div className="ins-group-row static">
-            <span className="ins-group-row-icon">
-              <IconShieldSafe size={14} />
-            </span>
-            <span className="ins-group-row-label">权限</span>
-            <select
-              className="ins-row-select"
-              value={activePolicy}
-              disabled={saving}
-              onChange={(e) => void handleApprovalChange(e.target.value as ApprovalPolicy)}
-            >
-              <option value="ask-all">请求批准</option>
-              <option value="auto-safe">替我批准</option>
-              <option value="full-auto">完全权限</option>
-            </select>
-            <IconChevronRight size={13} className="ins-row-chevron" />
-          </div>
+          <InspectorSelectRow
+            icon={<IconShieldSafe size={14} />}
+            label="权限"
+            value={activePolicy}
+            displayValue={APPROVAL_SHORT[activePolicy]}
+            options={policySelectOptions}
+            popoverTitle="默认权限策略"
+            popoverWidth={256}
+            disabled={saving}
+            onChange={(val) => void handleApprovalChange(val as ApprovalPolicy)}
+          />
 
           <button
             type="button"
@@ -1689,31 +1771,33 @@ export function InspectorGroupSettingsSubview(props: {
             </div>
           )}
 
-          <div className="ins-group-row static">
-            <span className="ins-group-row-icon">
-              <IconBot size={14} />
-            </span>
-            <span className="ins-group-row-label">主控协调</span>
-            <select
-              className="ins-row-select"
-              value={props.channel.masterBotId ?? ""}
-              disabled={saving}
-              onChange={(e) =>
-                void patchChannel(
-                  { masterBotId: e.target.value || null },
-                  "主控协调 Bot 已更新"
-                )
-              }
-            >
-              <option value="">未指定</option>
-              {memberBots.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-            <IconChevronRight size={13} className="ins-row-chevron" />
-          </div>
+          <InspectorSelectRow
+            icon={<IconBot size={14} />}
+            label="主控协调"
+            value={props.channel.masterBotId ?? ""}
+            displayValue={
+              memberBots.find((b) => b.id === props.channel.masterBotId)?.name || "未指定"
+            }
+            options={[
+              {
+                value: "",
+                label: "未指定",
+                sublabel: "不使用固定主控，按 @ 提及响应",
+              },
+              ...memberBots.map((b) => ({
+                value: b.id,
+                label: b.name,
+                sublabel: `@${b.id}`,
+                icon: <BotAvatar value={b.avatar} size="xs" />,
+              })),
+            ]}
+            popoverTitle="主控协调 Bot"
+            popoverWidth={248}
+            disabled={saving}
+            onChange={(val) =>
+              void patchChannel({ masterBotId: val || null }, "主控协调 Bot 已更新")
+            }
+          />
 
           <button
             type="button"
