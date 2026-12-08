@@ -362,3 +362,65 @@ export const IconGitFork = ({ size = 14, className }: IconProps) => (
     <line x1="12" y1="12.8" x2="12" y2="15.8" />
   </svg>
 );
+
+export const IconChevronLeft = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polyline points="15 18 9 12 15 6" />
+  </svg>
+);
+
+export const IconFilter = ({ size = 15, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <line x1="4" y1="6" x2="20" y2="6" />
+    <line x1="7" y1="12" x2="17" y2="12" />
+    <line x1="10" y1="18" x2="14" y2="18" />
+  </svg>
+);
+
+export const IconCheckCircle = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="12" cy="12" r="9" />
+    <polyline points="8.5 12.2 10.8 14.5 15.8 9.5" />
+  </svg>
+);
+
+export const IconClock = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="12" cy="12" r="9" />
+    <polyline points="12 7 12 12 15.5 14" />
+  </svg>
+);
+
+export const IconAlertCircle = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="12" cy="12" r="9" />
+    <line x1="12" y1="8" x2="12" y2="12.5" />
+    <circle cx="12" cy="16" r="0.7" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconSmile = ({ size = 15, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M8.5 14.5s1.4 2 3.5 2 3.5-2 3.5-2" />
+    <line x1="9" y1="9.5" x2="9.01" y2="9.5" strokeWidth="2.2" />
+    <line x1="15" y1="9.5" x2="15.01" y2="9.5" strokeWidth="2.2" />
+  </svg>
+);
+
+export const IconListTree = ({ size = 15, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <line x1="9" y1="6" x2="20" y2="6" />
+    <line x1="9" y1="12" x2="20" y2="12" />
+    <line x1="9" y1="18" x2="20" y2="18" />
+    <circle cx="5" cy="6" r="1" fill="currentColor" stroke="none" />
+    <circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" />
+    <circle cx="5" cy="18" r="1" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconPulse = ({ size = 15, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polyline points="22 12 18 12 15 20 9 4 6 12 2 12" />
+  </svg>
+);
