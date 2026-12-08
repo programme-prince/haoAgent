@@ -32,10 +32,10 @@ export const McpServerConfigSchema = z.object({
   name: z.string().min(1),
   transport: z.enum(["http", "stdio"]),
   url: z.string().optional(),
-  headers: z.record(z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
 });
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
 
@@ -47,7 +47,7 @@ export const RuntimeConfigSchema = z.object({
   args: z.array(z.string()).optional(),
   model: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
 });
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;
 
@@ -92,7 +92,18 @@ export const CreateBotInputSchema = z.object({
 });
 export type CreateBotInput = z.infer<typeof CreateBotInputSchema>;
 
-export const UpdateBotInputSchema = CreateBotInputSchema.partial().omit({ id: true }).extend({
+export const UpdateBotInputSchema = z.object({
+  name: z.string().min(1).max(64).optional(),
+  avatar: z.string().optional(),
+  role: z.string().min(1).max(200).optional(),
+  persona: z.string().min(1).optional(),
+  isMaster: z.boolean().optional(),
+  runtimeType: RuntimeTypeSchema.optional(),
+  runtimeConfig: RuntimeConfigSchema.optional(),
+  workspaceRoot: z.string().optional(),
+  approvalPolicy: ApprovalPolicySchema.optional(),
+  sessionApprovalPolicy: ApprovalPolicySchema.nullable().optional(),
+  extraMcpServers: z.array(McpServerConfigSchema).optional(),
   enabled: z.boolean().optional(),
 });
 export type UpdateBotInput = z.infer<typeof UpdateBotInputSchema>;

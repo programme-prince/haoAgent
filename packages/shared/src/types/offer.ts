@@ -32,7 +32,7 @@ export const CreateOfferInputSchema = z.object({
   kind: OfferKindSchema,
   title: z.string().min(1).max(160),
   summary: z.string().max(2000).optional().default(""),
-  payload: z.record(z.unknown()).optional().default({}),
+  payload: z.record(z.string(), z.unknown()).optional().default({}),
 });
 export type CreateOfferInput = z.infer<typeof CreateOfferInputSchema>;
 
