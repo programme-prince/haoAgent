@@ -1,0 +1,94 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { MessageRecord } from "@haoagent/shared";
+import {
+  computeContextBreakdown,
+  ContextMeter,
+  formatTokenCount,
+} from "./ContextMeter.js";
+
+function makeMsg(content: string): MessageRecord {
+  const now = new Date().toISOString();
+  return {
+    id: "m1",
+    channelId: "ch1",
+    traceId: "tr1",
+    parentMessageId: null,
+    senderType: "user",
+    senderBotId: null,
+    targetBotId: null,
+    hopDepth: 0,
+    content,
+    thought: "",
+    toolCalls: [],
+    attachments: [],
+    status: "done",
+    sourceGateway: "desktop",
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+describe("ContextMeter", () => {
+  it("formats token counts cleanly in K / M notation", () => {
+    expect(formatTokenCount(0)).toBe("0");
+    expect(formatTokenCount(850)).toBe("850");
+    expect(formatTokenCount(1900)).toBe("1.9K");
+    expect(formatTokenCount(29500)).toBe("29.5K");
+    expect(formatTokenCount(200_000)).toBe("200K");
+    expect(formatTokenCount(1_000_000)).toBe("1M");
+  });
+
+  it("renders only the ring (no em-dash) when there are no messages", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ContextMeter, {
+        channelId: "ch1",
+        busy: false,
+        messages: [],
+        runtimeType: "claude-sdk",
+        modelId: "claude-sonnet-4-6",
+        systemPromptText: "你是编程助手",
+        mcpServerCount: 2,
+      })
+    );
+    expect(html).toContain("ring-only");
+    expect(html).not.toContain("—");
+    expect(html).not.toContain('class="ctx-pct"');
+    expect(html).toContain("系统提示词");
+    expect(html).toContain("工具定义");
+    expect(html).toContain("对话消息");
+  });
+
+  it("reconciles exact runtime tokens into system, tool defs, and conversation breakdown", () => {
+    const res = computeContextBreakdown({
+      messages: [makeMsg("请帮我分析这个项目的架构设计")],
+      runtimeType: "claude-sdk",
+      modelId: "claude-sonnet-4-6[1m]",
+      systemPromptText: "你是高级架构师",
+      mcpServerCount: 3,
+      actualTokens: 95_700,
+      declaredWindow: 1_000_000,
+    });
+    expect(res.hasActiveUsage).toBe(true);
+    expect(res.isExactTotal).toBe(true);
+    expect(res.limit).toBe(1_000_000);
+    expect(res.percent).toBe(10);
+    expect(res.systemTokens + res.toolDefTokens + res.conversationTokens).toBe(95_700);
+    expect(res.systemTokens).toBeGreaterThan(0);
+    expect(res.toolDefTokens).toBeGreaterThan(0);
+    expect(res.conversationTokens).toBeGreaterThan(0);
+  });
+
+  it("scales proportionally if actual runtime tokens are smaller than baseline estimates", () => {
+    const res = computeContextBreakdown({
+      messages: [makeMsg("hello")],
+      runtimeType: "claude-sdk",
+      mcpServerCount: 5,
+      actualTokens: 5_000,
+      declaredWindow: 200_000,
+    });
+    expect(res.systemTokens + res.toolDefTokens + res.conversationTokens).toBe(5_000);
+    expect(res.conversationTokens).toBeGreaterThanOrEqual(0);
+  });
+});

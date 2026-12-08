@@ -40,11 +40,11 @@ import {
 } from "./components/SidebarContextMenu.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
+import { hasRichFormatting, htmlToMarkdown } from "./rich-paste.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
 import {
   IconArrowDown,
-  IconArrowLeft,
   IconArrowUp,
   IconAt,
   IconBell,
@@ -53,10 +53,14 @@ import {
   IconCheck,
   IconCheckSquare,
   IconChevronDown,
+  IconChevronLeft,
   IconChevronRight,
+  IconClaude,
   IconClose,
+  IconCodex,
   IconCopy,
   IconExternalLink,
+  IconEye,
   IconFile,
   IconFolder,
   IconGitFork,
@@ -216,6 +220,9 @@ export function App() {
   const setDraft = (value: string | ((prior: string) => string)) => setDrafts((previous) => ({
     ...previous, [activeChannelId]: typeof value === "function" ? value(previous[activeChannelId] || "") : value,
   }));
+  const [composerPreviewHidden, setComposerPreviewHidden] = useState(false);
+  const draftHasFormatting = useMemo(() => hasRichFormatting(draft), [draft]);
+  const showComposerPreview = draftHasFormatting && !composerPreviewHidden;
   const [searchQuery, setSearchQuery] = useState("");
 
   // 布局折叠与弹窗状态
@@ -916,7 +923,7 @@ export function App() {
     });
   };
 
-  const handleUploadFiles = async (fileList: FileList | null) => {
+  const handleUploadFiles = async (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0 || !activeChannelId) return;
     const files = Array.from(fileList);
     setUploadingFiles(true);
@@ -994,6 +1001,7 @@ export function App() {
       mimeType,
     }));
     setDraft("");
+    setComposerPreviewHidden(false);
     setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: [] }));
     if (replyTarget) {
       setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
@@ -1108,6 +1116,40 @@ export function App() {
       }
     }
     jumpToMessageById(targetId);
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+    const imageFiles = Array.from(clipboard.files || []).filter((f) =>
+      f.type.startsWith("image/")
+    );
+    const plainText = clipboard.getData("text/plain") || "";
+    const html = clipboard.getData("text/html") || "";
+    if (imageFiles.length > 0 && !plainText.trim()) {
+      e.preventDefault();
+      void handleUploadFiles(imageFiles);
+      return;
+    }
+    const converted = html ? htmlToMarkdown(html, plainText) : null;
+    if (!converted) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const nextDraft = draft.slice(0, start) + converted + draft.slice(end);
+    const nextCaret = start + converted.length;
+    setHideSuggestion(false);
+    setDraft(nextDraft);
+    setAtDraftEnd(nextCaret === nextDraft.length);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+        if (composerBackdropRef.current) {
+          composerBackdropRef.current.scrollTop = textareaRef.current.scrollTop;
+        }
+      }
+    });
   };
 
   const insertMention = (botId: string) => {
@@ -2447,33 +2489,59 @@ export function App() {
                           : "";
                   return (
                     <div className="subsession-context-bar">
-                      <button
-                        type="button"
-                        className="subsession-back-btn"
-                        title={`返回主会话「${parentLabel}」`}
-                        onClick={() => jumpToSession(parentChannel.id)}
-                      >
-                        <IconArrowLeft size={13} />
-                        <span>返回主会话</span>
-                        <span className="subsession-back-target">{parentLabel}</span>
-                      </button>
+                      <nav className="subsession-nav" aria-label="分会话导航">
+                        <button
+                          type="button"
+                          className="subsession-back-btn"
+                          title={`返回主会话「${parentLabel}」`}
+                          onClick={() => jumpToSession(parentChannel.id)}
+                        >
+                          <IconChevronLeft size={13} className="subsession-back-arrow" />
+                          <span>返回主会话</span>
+                        </button>
+                        <div className="subsession-breadcrumb">
+                          <button
+                            type="button"
+                            className="subsession-crumb-parent"
+                            title={`切换到主会话「${parentLabel}」`}
+                            onClick={() => jumpToSession(parentChannel.id)}
+                          >
+                            {parentLabel}
+                          </button>
+                          {activeChannel.name && activeChannel.name !== parentLabel && (
+                            <>
+                              <IconChevronRight size={11} className="subsession-crumb-sep" />
+                              <span
+                                className="subsession-crumb-current"
+                                title={activeChannel.name}
+                              >
+                                {activeChannel.name}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </nav>
                       <div className="subsession-context-meta">
-                        <span className="subsession-context-badge">
-                          <IconSubSession size={11} />
-                          <span>分会话</span>
-                        </span>
                         {subRtLabel && (
                           <span
-                            className={`session-rt-pill ${activeChannel.session.runtimeType === "claude-sdk" ? "claude" : "codex"}`}
+                            className={`subsession-meta-rt ${activeChannel.session.runtimeType === "claude-sdk" ? "claude" : "codex"}`}
                           >
-                            {subRtLabel}
+                            {activeChannel.session.runtimeType === "claude-sdk" ? (
+                              <IconClaude size={12} />
+                            ) : (
+                              <IconCodex size={12} />
+                            )}
+                            <span>{subRtLabel}</span>
                           </span>
+                        )}
+                        {subRtLabel && subStatusLabel && (
+                          <span className="subsession-meta-sep" aria-hidden="true">·</span>
                         )}
                         {subStatusLabel && (
                           <span
                             className={`subsession-context-status ${activeChannel.session.busy ? "busy" : subProgress?.state || ""}`}
                           >
-                            {activeChannel.session.busy && <span className="subsession-live-dot" />}
+                            <span className="subsession-status-dot" aria-hidden="true" />
                             <span>{subStatusLabel}</span>
                           </span>
                         )}
@@ -2536,7 +2604,12 @@ export function App() {
                             className={`msg-row user ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
                           >
                             <div className="msg-user-bubble">
-                              <div>{renderTextWithMentions(m.content, mentionTokens, "pill")}</div>
+                              <MarkdownContent
+                                content={m.content}
+                                mentionTokens={mentionTokens}
+                                preserveLineBreaks
+                                className="md-body-user"
+                              />
                               {m.attachments && m.attachments.length > 0 && (
                                 <div className="msg-user-attachments">
                                   {m.attachments.map((att, idx) => (
@@ -2912,6 +2985,31 @@ export function App() {
                       ))}
                     </div>
                   )}
+                  {showComposerPreview && (
+                    <div className="composer-format-preview" aria-label="格式预览">
+                      <div className="composer-format-preview-head">
+                        <span className="composer-format-preview-label">
+                          <IconEye size={12} />
+                          <span>格式预览</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="composer-format-preview-toggle"
+                          onClick={() => setComposerPreviewHidden(true)}
+                        >
+                          收起
+                        </button>
+                      </div>
+                      <div className="composer-format-preview-body">
+                        <MarkdownContent
+                          content={draft}
+                          mentionTokens={mentionTokens}
+                          preserveLineBreaks
+                          className="md-body-user"
+                        />
+                      </div>
+                    </div>
+                  )}
                   <div className="composer-input-wrap">
                     <div
                       ref={composerBackdropRef}
@@ -2942,6 +3040,7 @@ export function App() {
                       onSelect={e => { const el = e.currentTarget; setAtDraftEnd(el.selectionStart === el.value.length && el.selectionEnd === el.value.length); }}
                       onCompositionStart={() => setComposing(true)}
                       onCompositionEnd={() => setComposing(false)}
+                      onPaste={handleComposerPaste}
                       onScroll={(e) => {
                         if (composerBackdropRef.current) {
                           composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -3079,6 +3178,17 @@ export function App() {
                           <IconAt size={15} />
                         </button>
                       )}
+                      {draftHasFormatting && composerPreviewHidden && (
+                        <button
+                          type="button"
+                          className="composer-preview-pill"
+                          title="展开格式预览"
+                          onClick={() => setComposerPreviewHidden(false)}
+                        >
+                          <IconEye size={13} />
+                          <span>预览格式</span>
+                        </button>
+                      )}
                     </div>
                     <div className="composer-right">
                       {activeDmBot && activeChannel.session ? (
@@ -3140,6 +3250,15 @@ export function App() {
                         messages={messages}
                         modelId={activeChannel.session?.model || activeDmBot?.runtimeConfig.model}
                         runtimeType={activeRuntime || activeDmBot?.runtimeType}
+                        systemPromptText={
+                          activeDmBot
+                            ? `${activeDmBot.role}\n${activeDmBot.persona}`
+                            : activeGroupBots.map((b) => `${b.role}\n${b.persona}`).join("\n")
+                        }
+                        mcpServerCount={
+                          mcpServers.filter((s) => s.enabled).length +
+                          (activeDmBot?.extraMcpServers?.length ?? 0)
+                        }
                       />
                       {isStreaming && !draft.trim() && !channelAttachments.length ? (
                         <button type="button" className="send-circle stop" title="停止当前运行" aria-label="停止当前运行"

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import type { ClaudeContextUsage, MessageRecord } from "@haoagent/shared";
 
-function estimateTextTokens(text: string): number {
+export function estimateTextTokens(text: string): number {
   if (!text) return 0;
   let cjk = 0;
   let other = 0;
@@ -22,9 +22,9 @@ function estimateTextTokens(text: string): number {
   return Math.ceil(cjk * 1.45 + other * 0.28);
 }
 
-function getContextLimit(modelId?: string, runtimeType?: string): number {
+export function getContextLimit(modelId?: string, runtimeType?: string): number {
   const key = `${modelId || ""} ${runtimeType || ""}`.toLowerCase();
-  if (key.includes("gemini")) return 1_000_000;
+  if (key.includes("[1m]") || /\b1m\b/.test(key) || key.includes("gemini")) return 1_000_000;
   if (key.includes("gpt-5") || key.includes("gpt-6")) return 400_000;
   if (key.includes("codex") || key.includes("o3") || key.includes("o4")) return 272_000;
   if (key.includes("claude") || key.includes("opus") || key.includes("sonnet") || key.includes("haiku")) {
@@ -33,10 +33,144 @@ function getContextLimit(modelId?: string, runtimeType?: string): number {
   return 200_000;
 }
 
-function formatTokenCount(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`;
-  return String(n);
+export function formatTokenCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    return `${m.toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (n >= 100_000) {
+    return `${Math.round(n / 1000)}K`;
+  }
+  if (n >= 1_000) {
+    return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  return String(Math.round(n));
+}
+
+export interface ContextBreakdown {
+  hasActiveUsage: boolean;
+  isExactTotal: boolean;
+  total: number;
+  baselineTotal: number;
+  limit: number;
+  ratio: number;
+  percent: number;
+  systemTokens: number;
+  toolDefTokens: number;
+  conversationTokens: number;
+}
+
+export function computeContextBreakdown(params: {
+  messages: MessageRecord[];
+  modelId?: string;
+  runtimeType?: string;
+  systemPromptText?: string;
+  mcpServerCount?: number;
+  actualTokens?: number | null;
+  declaredWindow?: number | null;
+}): ContextBreakdown {
+  const {
+    messages,
+    modelId,
+    runtimeType,
+    systemPromptText,
+    mcpServerCount = 0,
+    actualTokens,
+    declaredWindow,
+  } = params;
+
+  const limit = declaredWindow || getContextLimit(modelId, runtimeType);
+
+  const baseSystem =
+    runtimeType === "claude-sdk" ? 1500 : runtimeType === "codex-app" ? 1200 : 1000;
+  const estSystem = baseSystem + estimateTextTokens(systemPromptText || "");
+
+  const baseTools =
+    runtimeType === "claude-sdk" ? 14_500 : runtimeType === "codex-app" ? 8_500 : 4_500;
+  const estTools = baseTools + Math.max(0, mcpServerCount) * 2_800;
+
+  let estConversation = 0;
+  for (const m of messages) {
+    estConversation += estimateTextTokens(m.content);
+    if (m.thought) estConversation += estimateTextTokens(m.thought);
+    if (m.toolCalls && m.toolCalls.length > 0) {
+      for (const tc of m.toolCalls) {
+        estConversation += 40 + estimateTextTokens(JSON.stringify(tc.args || {}));
+        if (tc.resultPreview) estConversation += estimateTextTokens(tc.resultPreview);
+      }
+    }
+    if (m.attachments && m.attachments.length > 0) {
+      for (const att of m.attachments) {
+        estConversation += att.type === "image" ? 1200 : 200;
+      }
+    }
+  }
+
+  const hasActual = typeof actualTokens === "number" && Number.isFinite(actualTokens) && actualTokens > 0;
+  const hasMessages = messages.length > 0;
+  const hasActiveUsage = hasActual || hasMessages;
+  const baselineTotal = estSystem + estTools;
+
+  if (!hasActiveUsage) {
+    return {
+      hasActiveUsage: false,
+      isExactTotal: false,
+      total: 0,
+      baselineTotal,
+      limit,
+      ratio: 0,
+      percent: 0,
+      systemTokens: estSystem,
+      toolDefTokens: estTools,
+      conversationTokens: 0,
+    };
+  }
+
+  if (hasActual) {
+    const total = actualTokens!;
+    let systemTokens = estSystem;
+    let toolDefTokens = estTools;
+    let conversationTokens = Math.max(0, total - systemTokens - toolDefTokens);
+
+    const estSum = estSystem + estTools + estConversation;
+    if (estSystem + estTools > total && estSum > 0) {
+      systemTokens = Math.round(total * (estSystem / estSum));
+      toolDefTokens = Math.round(total * (estTools / estSum));
+      conversationTokens = Math.max(0, total - systemTokens - toolDefTokens);
+    }
+
+    const ratio = Math.min(1, total / limit);
+    const percent = Math.min(100, Math.max(1, Math.round(ratio * 100)));
+    return {
+      hasActiveUsage: true,
+      isExactTotal: true,
+      total,
+      baselineTotal,
+      limit,
+      ratio,
+      percent,
+      systemTokens,
+      toolDefTokens,
+      conversationTokens,
+    };
+  }
+
+  const total = estSystem + estTools + estConversation;
+  const ratio = Math.min(1, total / limit);
+  const percent = Math.min(100, Math.max(1, Math.round(ratio * 100)));
+  return {
+    hasActiveUsage: true,
+    isExactTotal: false,
+    total,
+    baselineTotal,
+    limit,
+    ratio,
+    percent,
+    systemTokens: estSystem,
+    toolDefTokens: estTools,
+    conversationTokens: estConversation,
+  };
 }
 
 interface MeterProps {
@@ -45,125 +179,163 @@ interface MeterProps {
   runtimeType?: string;
   channelId: string;
   busy: boolean;
+  systemPromptText?: string;
+  mcpServerCount?: number;
 }
 
 export function ContextMeter(props: MeterProps) {
-  return props.runtimeType === "claude-sdk" ? <ClaudeMeter {...props} /> : <EstimatedMeter {...props} />;
-}
-
-function ClaudeMeter({ channelId, busy, messages }: MeterProps) {
+  const isClaude = props.runtimeType === "claude-sdk";
   const [usage, setUsage] = useState<ClaudeContextUsage | null>(null);
-  const lastNotice = messages.reduce((id, m) => m.senderType === "system" ? m.id : id, "");
+  const lastNotice = props.messages.reduce(
+    (id, m) => (m.senderType === "system" ? m.id : id),
+    ""
+  );
+
   useEffect(() => {
+    if (!isClaude) {
+      setUsage(null);
+      return;
+    }
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
-        const result = await api.getClaudeContext(channelId);
+        const result = await api.getClaudeContext(props.channelId);
         if (current) setUsage(result.usage);
       } catch {
         if (current) setUsage(null);
       } finally {
-        if (current && busy) timer = setTimeout(refresh, 2500);
+        if (current && props.busy) timer = setTimeout(refresh, 2500);
       }
     };
     void refresh();
-    return () => { current = false; clearTimeout(timer); };
-  }, [channelId, busy, lastNotice]);
-
-  const tokens = usage?.tokens;
-  const limit = usage?.window;
-  const ratio = tokens != null && limit ? tokens / limit : null;
-  return <MeterView ratio={ratio} label={ratio != null ? `${Math.round(ratio * 100)}%` : tokens != null ? formatTokenCount(tokens) : "—"}
-    title="Claude 会话上下文">
-    <div className="ctx-tip-row"><span>最近占用</span><span className="mono">{tokens != null ? `${tokens.toLocaleString()} tokens` : "等待运行时用量"}</span></div>
-    {limit != null && <div className="ctx-tip-row"><span>模型标记窗口</span><span>{formatTokenCount(limit)}</span></div>}
-    <div className="ctx-tip-row"><span>消息 / 工具调用</span><span>{messages.length} 条 · {messages.reduce((sum, m) => sum + (m.toolCalls?.length ?? 0), 0)} 次</span></div>
-    {usage?.lastCompaction && <div className="ctx-tip-row"><span>{usage.lastCompaction.automatic ? "上次自动压缩后" : "上次压缩后"}</span><span>{usage.lastCompaction.tokens != null ? `${usage.lastCompaction.tokens.toLocaleString()} tokens` : "未报告"}</span></div>}
-  </MeterView>;
-}
-
-function EstimatedMeter(props: MeterProps) {
-  const stats = useMemo(() => {
-    let msgTokens = 0;
-    let toolCount = 0;
-    let attachmentCount = 0;
-    for (const m of props.messages) {
-      msgTokens += estimateTextTokens(m.content);
-      if (m.thought) msgTokens += estimateTextTokens(m.thought);
-      if (m.toolCalls && m.toolCalls.length > 0) {
-        toolCount += m.toolCalls.length;
-        for (const tc of m.toolCalls) {
-          msgTokens += 40 + estimateTextTokens(JSON.stringify(tc.args || {}));
-          if (tc.resultPreview) msgTokens += estimateTextTokens(tc.resultPreview);
-        }
-      }
-      if (m.attachments && m.attachments.length > 0) {
-        attachmentCount += m.attachments.length;
-        for (const att of m.attachments) {
-          msgTokens += att.type === "image" ? 1200 : 200;
-        }
-      }
-    }
-    const basePrompt = props.messages.length > 0 ? 2200 : 1200;
-    const total = msgTokens + basePrompt;
-    const limit = getContextLimit(props.modelId, props.runtimeType);
-    const ratio = Math.min(1, total / limit);
-    const percent = Math.max(props.messages.length > 0 ? 1 : 0, Math.round(ratio * 100));
-    return {
-      total,
-      limit,
-      ratio,
-      percent,
-      messageCount: props.messages.length,
-      toolCount,
-      attachmentCount,
+    return () => {
+      current = false;
+      clearTimeout(timer);
     };
-  }, [props.messages, props.modelId, props.runtimeType]);
+  }, [isClaude, props.channelId, props.busy, props.messages.length, lastNotice]);
 
-  return <MeterView title="会话上下文估算" ratio={stats.ratio} label={`${stats.percent}%`}>
-        <div className="ctx-tip-row">
-          <span>估算已用 / 窗口</span>
-          <span className="mono">
-            {formatTokenCount(stats.total)} / {formatTokenCount(stats.limit)}
-          </span>
-        </div>
-        <div className="ctx-tip-row">
-          <span>消息 / 工具调用</span>
-          <span>
-            {stats.messageCount} 条 · {stats.toolCount} 次
-          </span>
-        </div>
-        {stats.attachmentCount > 0 && (
-          <div className="ctx-tip-row">
-            <span>附带文件</span>
-            <span>{stats.attachmentCount} 个</span>
-          </div>
-        )}
-        {stats.percent >= 70 && (
-          <div className="ctx-tip-hint">上下文偏长，可随时开启「新建会话 / 新对话」释放空间</div>
-        )}
-  </MeterView>;
-}
+  const breakdown = useMemo(
+    () =>
+      computeContextBreakdown({
+        messages: props.messages,
+        modelId: props.modelId,
+        runtimeType: props.runtimeType,
+        systemPromptText: props.systemPromptText,
+        mcpServerCount: props.mcpServerCount,
+        actualTokens: isClaude ? usage?.tokens ?? null : null,
+        declaredWindow: isClaude ? usage?.window ?? null : null,
+      }),
+    [
+      props.messages,
+      props.modelId,
+      props.runtimeType,
+      props.systemPromptText,
+      props.mcpServerCount,
+      isClaude,
+      usage?.tokens,
+      usage?.window,
+    ]
+  );
 
-function MeterView({ ratio, label, title, children }: {
-  ratio: number | null; label: string; title: string; children: React.ReactNode;
-}) {
-  const percent = Math.min(100, Math.round((ratio ?? 0) * 100));
-  const tone = percent >= 85 ? "high" : percent >= 65 ? "warn" : "ok";
+  const tone =
+    breakdown.percent >= 85 ? "high" : breakdown.percent >= 65 ? "warn" : "ok";
   const circ = 2 * Math.PI * 6.2;
+
+  const segments = useMemo(() => {
+    const raw = [
+      { key: "system", label: "系统提示词", tokens: breakdown.systemTokens, cls: "ctx-seg-system" },
+      { key: "tools", label: "工具定义", tokens: breakdown.toolDefTokens, cls: "ctx-seg-tools" },
+      { key: "messages", label: "对话消息", tokens: breakdown.conversationTokens, cls: "ctx-seg-messages" },
+    ];
+    const sum = raw.reduce((acc, s) => acc + s.tokens, 0);
+    const scale = sum > breakdown.limit && sum > 0 ? breakdown.limit / sum : 1;
+    return raw.map((seg) => ({
+      ...seg,
+      widthPct: breakdown.limit > 0 ? ((seg.tokens * scale) / breakdown.limit) * 100 : 0,
+    }));
+  }, [breakdown]);
+
+  const quotaText = breakdown.hasActiveUsage
+    ? `${breakdown.isExactTotal ? "" : "~"}${formatTokenCount(breakdown.total)} / ${formatTokenCount(breakdown.limit)}`
+    : `预置 ~${formatTokenCount(breakdown.baselineTotal)} / ${formatTokenCount(breakdown.limit)}`;
+
   return (
-    <div className={`ctx-meter tone-${tone}`} tabIndex={0} aria-label={`${title} ${label}`}>
+    <div
+      className={`ctx-meter tone-${tone} ${breakdown.hasActiveUsage ? "" : "ring-only"}`.trim()}
+      tabIndex={0}
+      aria-label={`上下文已用 ${breakdown.percent}%`}
+    >
       <svg className="ctx-ring" width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
         <circle className="ctx-ring-track" cx="9" cy="9" r="6.2" />
-        {ratio != null && <circle className="ctx-ring-fill" cx="9" cy="9" r="6.2" strokeDasharray={circ}
-          strokeDashoffset={circ * (1 - Math.min(1, ratio))} transform="rotate(-90 9 9)" />}
+        {breakdown.hasActiveUsage && (
+          <circle
+            className="ctx-ring-fill"
+            cx="9"
+            cy="9"
+            r="6.2"
+            strokeDasharray={circ}
+            strokeDashoffset={circ * (1 - Math.min(1, breakdown.ratio))}
+            transform="rotate(-90 9 9)"
+          />
+        )}
       </svg>
-      <span className="ctx-pct">{label}</span>
+      {breakdown.hasActiveUsage && (
+        <span className="ctx-pct">{breakdown.percent}%</span>
+      )}
+
       <div className="ctx-tooltip" role="tooltip">
-        <div className="ctx-tip-head"><span>{title}</span><strong>{label}</strong></div>
-        {ratio != null && <div className="ctx-tip-bar"><div className={`ctx-tip-bar-fill tone-${tone}`} style={{ width: `${percent}%` }} /></div>}
-        {children}
+        <div className="ctx-tip-head">
+          <span className="ctx-tip-heading">
+            <span className="ctx-tip-title">上下文已用</span>
+            <strong className="ctx-tip-pct">{breakdown.percent}%</strong>
+          </span>
+          <span className="ctx-tip-quota">{quotaText}</span>
+        </div>
+
+        <div className={`ctx-tip-bar ${breakdown.hasActiveUsage ? "" : "is-idle"}`.trim()} aria-hidden="true">
+          {segments.map(
+            (seg) =>
+              seg.tokens > 0 && (
+                <div
+                  key={seg.key}
+                  className={`ctx-tip-seg ${seg.cls}`}
+                  style={{ width: `${Math.max(0.8, seg.widthPct)}%` }}
+                />
+              )
+          )}
+        </div>
+
+        <div className="ctx-tip-breakdown">
+          {segments.map((seg) => (
+            <div key={seg.key} className="ctx-tip-legend-row">
+              <span className="ctx-tip-legend-left">
+                <span className={`ctx-tip-swatch ${seg.cls}`} aria-hidden="true" />
+                <span className="ctx-tip-legend-label">{seg.label}</span>
+              </span>
+              <span className="ctx-tip-legend-val">
+                {seg.tokens > 0 ? `~${formatTokenCount(seg.tokens)}` : "0"}
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {usage?.lastCompaction && (
+          <div className="ctx-tip-foot">
+            <span>{usage.lastCompaction.automatic ? "上次自动压缩后" : "上次压缩后"}</span>
+            <span className="ctx-tip-legend-val">
+              {usage.lastCompaction.tokens != null
+                ? formatTokenCount(usage.lastCompaction.tokens)
+                : "未报告"}
+            </span>
+          </div>
+        )}
+
+        {breakdown.percent >= 75 && (
+          <div className="ctx-tip-hint">
+            上下文占用偏高，可随时开启新会话释放空间
+          </div>
+        )}
       </div>
     </div>
   );

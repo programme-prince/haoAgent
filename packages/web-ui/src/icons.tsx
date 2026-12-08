@@ -447,3 +447,10 @@ export const IconPulse = ({ size = 15, className }: IconProps) => (
     <polyline points="22 12 18 12 15 20 9 4 6 12 2 12" />
   </svg>
 );
+
+export const IconEye = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z" />
+    <circle cx="12" cy="12" r="2.7" />
+  </svg>
+);

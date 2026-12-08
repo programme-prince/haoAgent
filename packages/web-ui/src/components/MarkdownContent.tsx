@@ -63,10 +63,53 @@ export function renderTextWithMentions(
 }
 
 /**
- * 将非代码区域内的 LaTeX 定界符 \[...\] 和 \(...\) 转为 remark-math 原生支持的 $$...$$ 和 $...$。
+ * 轻量 remark 插件：将段落、引用、列表项中的单个换行（soft break）转为 <br />，
+ * 让用户消息里 Shift+Enter 换行（如分点 **(1)** / **(2)**）保持原有分行。
+ */
+interface MdastNode {
+  type: string;
+  value?: string;
+  children?: MdastNode[];
+}
+
+function transformSoftBreaks(node: MdastNode): void {
+  if (!Array.isArray(node.children) || node.children.length === 0) return;
+  const nextChildren: MdastNode[] = [];
+  for (const child of node.children) {
+    if (child.type === "text" && typeof child.value === "string" && /[\r\n]/.test(child.value)) {
+      const parts = child.value.split(/\r?\n/);
+      for (let i = 0; i < parts.length; i++) {
+        if (parts[i].length > 0) {
+          nextChildren.push({ type: "text", value: parts[i] });
+        }
+        if (i < parts.length - 1) {
+          nextChildren.push({ type: "break" });
+        }
+      }
+    } else {
+      transformSoftBreaks(child);
+      nextChildren.push(child);
+    }
+  }
+  node.children = nextChildren;
+}
+
+export function remarkSoftBreaks() {
+  return (tree: MdastNode) => {
+    transformSoftBreaks(tree);
+  };
+}
+
+/**
+ * 规范化非代码区域内的 LaTeX 定界符：
+ * 1. 将 \[...\] 和 \(...\) 转为 remark-math 原生支持的 $$...$$ 和 $...$；
+ * 2. 支持引用块（> ...）内的块级公式，以及紧邻正文的独立单行 $$...$$ 块级公式。
  */
 export function normalizeLatexDelimiters(markdown: string): string {
-  if (!markdown || (!markdown.includes("\\(") && !markdown.includes("\\["))) {
+  if (
+    !markdown ||
+    (!markdown.includes("\\(") && !markdown.includes("\\[") && !markdown.includes("$$"))
+  ) {
     return markdown;
   }
 
@@ -74,8 +117,19 @@ export function normalizeLatexDelimiters(markdown: string): string {
   const out: string[] = [];
   let inFence = false;
   let fenceChar = "";
+  let inDisplayBracket = false;
+  let inDisplayDollar = false;
+  let pendingTrailingBlank: string | null = null;
+
+  const ensurePrecedingBlank = (quoteBlank: string) => {
+    if (out.length === 0) return;
+    if (out[out.length - 1].trim() !== quoteBlank) {
+      out.push(quoteBlank);
+    }
+  };
 
   const replaceOutsideInlineCode = (line: string): string => {
+    if (!line.includes("\\(") && !line.includes("\\[")) return line;
     const segments = line.split(/(`+[^`]*`+)/g);
     return segments
       .map((seg, idx) => {
@@ -87,10 +141,26 @@ export function normalizeLatexDelimiters(markdown: string): string {
       .join("");
   };
 
-  let inDisplayBracket = false;
   for (const line of lines) {
-    const fenceMatch = line.match(/^\s*(```+|~~~+)/);
-    if (fenceMatch) {
+    const quoteMatch = line.match(/^((?:\s*>\s*)*)(.*)$/);
+    const quotePrefix = quoteMatch ? quoteMatch[1] : "";
+    const rest = quoteMatch ? quoteMatch[2] : line;
+    const quoteBlank = quotePrefix.trimEnd();
+    const trimmed = rest.trim();
+
+    if (pendingTrailingBlank !== null) {
+      const sameQuoteContext =
+        pendingTrailingBlank === ""
+          ? trimmed !== ""
+          : quoteBlank === pendingTrailingBlank && trimmed !== "";
+      if (sameQuoteContext) {
+        out.push(pendingTrailingBlank);
+      }
+      pendingTrailingBlank = null;
+    }
+
+    const fenceMatch = rest.match(/^\s*(```+|~~~+)/);
+    if (fenceMatch && !inDisplayBracket && !inDisplayDollar) {
       const marker = fenceMatch[1][0];
       if (!inFence) {
         inFence = true;
@@ -108,30 +178,63 @@ export function normalizeLatexDelimiters(markdown: string): string {
       continue;
     }
 
-    const trimmed = line.trim();
-    const singleLineDisplay = trimmed.match(/^\\\[([\s\S]+)\\\]$/);
-    if (singleLineDisplay) {
-      out.push("");
-      out.push("$$");
-      out.push(singleLineDisplay[1].trim());
-      out.push("$$");
-      out.push("");
+    if (inDisplayBracket) {
+      if (trimmed === "\\]") {
+        inDisplayBracket = false;
+        out.push(`${quotePrefix}$$`);
+        pendingTrailingBlank = quoteBlank;
+      } else {
+        out.push(line);
+      }
       continue;
     }
+
+    if (inDisplayDollar) {
+      if (trimmed === "$$") {
+        inDisplayDollar = false;
+        out.push(`${quotePrefix}$$`);
+        pendingTrailingBlank = quoteBlank;
+      } else {
+        out.push(line);
+      }
+      continue;
+    }
+
+    const singleLineBracket = trimmed.match(/^\\\[([\s\S]+)\\\]$/);
+    if (singleLineBracket && !singleLineBracket[1].includes("\\]")) {
+      ensurePrecedingBlank(quoteBlank);
+      out.push(`${quotePrefix}$$`);
+      out.push(`${quotePrefix}${singleLineBracket[1].trim()}`);
+      out.push(`${quotePrefix}$$`);
+      pendingTrailingBlank = quoteBlank;
+      continue;
+    }
+
+    const singleLineDollar = trimmed.match(/^\$\$(.+)\$\$$/);
+    if (
+      singleLineDollar &&
+      !singleLineDollar[1].includes("$$") &&
+      singleLineDollar[1].trim().length > 0
+    ) {
+      ensurePrecedingBlank(quoteBlank);
+      out.push(`${quotePrefix}$$`);
+      out.push(`${quotePrefix}${singleLineDollar[1].trim()}`);
+      out.push(`${quotePrefix}$$`);
+      pendingTrailingBlank = quoteBlank;
+      continue;
+    }
+
     if (trimmed === "\\[") {
       inDisplayBracket = true;
-      out.push("");
-      out.push("$$");
+      ensurePrecedingBlank(quoteBlank);
+      out.push(`${quotePrefix}$$`);
       continue;
     }
-    if (inDisplayBracket && trimmed === "\\]") {
-      inDisplayBracket = false;
-      out.push("$$");
-      out.push("");
-      continue;
-    }
-    if (inDisplayBracket) {
-      out.push(line);
+
+    if (trimmed === "$$") {
+      inDisplayDollar = true;
+      ensurePrecedingBlank(quoteBlank);
+      out.push(`${quotePrefix}$$`);
       continue;
     }
 
@@ -208,40 +311,71 @@ export function MarkdownContent(props: {
   content: string;
   mentionTokens?: string[];
   className?: string;
+  preserveLineBreaks?: boolean;
 }) {
   const mentionTokens = props.mentionTokens ?? [];
   const normalized = useMemo(() => normalizeLatexDelimiters(props.content), [props.content]);
+  const remarkPlugins = useMemo(
+    () =>
+      props.preserveLineBreaks
+        ? [remarkGfm, remarkMath, remarkSoftBreaks]
+        : [remarkGfm, remarkMath],
+    [props.preserveLineBreaks]
+  );
 
   const components = useMemo(
     () => ({
-      pre: (p: React.HTMLAttributes<HTMLPreElement>) => <CodeBlockPre {...p} />,
-      a: (p: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+      pre: ({ node: _node, ...p }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => (
+        <CodeBlockPre {...p} />
+      ),
+      a: ({ node: _node, ...p }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => (
         <a {...p} target="_blank" rel="noreferrer" />
       ),
-      table: (p: React.TableHTMLAttributes<HTMLTableElement>) => (
+      table: ({ node: _node, ...p }: React.TableHTMLAttributes<HTMLTableElement> & { node?: unknown }) => (
         <div className="md-table-wrap">
           <table {...p} />
         </div>
       ),
-      p: ({ children, ...rest }: React.HTMLAttributes<HTMLParagraphElement>) => (
+      p: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLParagraphElement> & { node?: unknown }) => (
         <p {...rest}>{highlightChildrenMentions(children, mentionTokens)}</p>
       ),
-      li: ({ children, ...rest }: React.LiHTMLAttributes<HTMLLIElement>) => (
+      li: ({ node: _node, children, ...rest }: React.LiHTMLAttributes<HTMLLIElement> & { node?: unknown }) => (
         <li {...rest}>{highlightChildrenMentions(children, mentionTokens)}</li>
       ),
-      strong: ({ children, ...rest }: React.HTMLAttributes<HTMLElement>) => (
+      strong: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLElement> & { node?: unknown }) => (
         <strong {...rest}>{highlightChildrenMentions(children, mentionTokens)}</strong>
       ),
-      em: ({ children, ...rest }: React.HTMLAttributes<HTMLElement>) => (
+      em: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLElement> & { node?: unknown }) => (
         <em {...rest}>{highlightChildrenMentions(children, mentionTokens)}</em>
       ),
-      blockquote: ({ children, ...rest }: React.BlockquoteHTMLAttributes<HTMLQuoteElement>) => (
+      del: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLElement> & { node?: unknown }) => (
+        <del {...rest}>{highlightChildrenMentions(children, mentionTokens)}</del>
+      ),
+      h1: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => (
+        <h1 {...rest}>{highlightChildrenMentions(children, mentionTokens)}</h1>
+      ),
+      h2: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => (
+        <h2 {...rest}>{highlightChildrenMentions(children, mentionTokens)}</h2>
+      ),
+      h3: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => (
+        <h3 {...rest}>{highlightChildrenMentions(children, mentionTokens)}</h3>
+      ),
+      h4: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => (
+        <h4 {...rest}>{highlightChildrenMentions(children, mentionTokens)}</h4>
+      ),
+      h5: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => (
+        <h5 {...rest}>{highlightChildrenMentions(children, mentionTokens)}</h5>
+      ),
+      h6: ({ node: _node, children, ...rest }: React.HTMLAttributes<HTMLHeadingElement> & { node?: unknown }) => (
+        <h6 {...rest}>{highlightChildrenMentions(children, mentionTokens)}</h6>
+      ),
+      blockquote: ({ node: _node, children, ...rest }: React.BlockquoteHTMLAttributes<HTMLQuoteElement> & { node?: unknown }) => (
         <blockquote {...rest}>{highlightChildrenMentions(children, mentionTokens)}</blockquote>
       ),
-      td: ({ children, ...rest }: React.TdHTMLAttributes<HTMLTableCellElement>) => (
+      td: ({ node: _node, children, ...rest }: React.TdHTMLAttributes<HTMLTableCellElement> & { node?: unknown }) => (
         <td {...rest}>{highlightChildrenMentions(children, mentionTokens)}</td>
       ),
-      th: ({ children, ...rest }: React.ThHTMLAttributes<HTMLTableCellElement>) => (
+      th: ({ node: _node, children, ...rest }: React.ThHTMLAttributes<HTMLTableCellElement> & { node?: unknown }) => (
         <th {...rest}>{highlightChildrenMentions(children, mentionTokens)}</th>
       ),
     }),
@@ -251,7 +385,7 @@ export function MarkdownContent(props: {
   return (
     <div className={`md-body ${props.className || ""}`.trim()}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={[
           [rehypeKatex, { strict: false, throwOnError: false }],
           [rehypeHighlight, { detect: false, ignoreMissing: true }],
