@@ -119,7 +119,7 @@ export function Inspector(props: {
   automationsRefreshSignal?: number;
   onRefresh: () => Promise<void>;
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage", botId?: string) => void;
-  onOpenSkills?: () => void;
+  onOpenSkills?: (skillName?: string) => void;
   onOpenChannel?: (channelId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean) => void;

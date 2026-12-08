@@ -74,11 +74,20 @@ export interface RuntimeInstallResult {
   runtime: RuntimeHealthInfo;
 }
 
+export type RuntimeLoginMode = "link" | "device" | "terminal";
+export type RuntimeLoginStatus = "waiting" | "success" | "failed" | "cancelled";
+
 export interface RuntimeLoginResult {
   ok: boolean;
   launched: boolean;
   command: string;
   message: string;
+  mode?: RuntimeLoginMode;
+  sessionId?: string;
+  status?: RuntimeLoginStatus;
+  loginUrl?: string;
+  userCode?: string;
+  output?: string;
 }
 
 export const api = {
@@ -100,10 +109,20 @@ export const api = {
     request<RuntimeInstallResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/update`, {
       method: "POST",
     }),
-  loginRuntime: (type: RuntimeType) =>
+  loginRuntime: (type: RuntimeType, mode: RuntimeLoginMode = "link") =>
     request<RuntimeLoginResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/login`, {
       method: "POST",
+      body: JSON.stringify({ mode }),
     }),
+  getRuntimeLoginStatus: (type: RuntimeType) =>
+    request<{ login: RuntimeLoginResult | null }>(
+      `/api/v1/runtimes/${encodeURIComponent(type)}/login/status`
+    ),
+  cancelRuntimeLogin: (type: RuntimeType) =>
+    request<{ ok: boolean; cancelled: boolean }>(
+      `/api/v1/runtimes/${encodeURIComponent(type)}/login/cancel`,
+      { method: "POST" }
+    ),
 
   listLocalSkills: () => request<LocalSkillsResponse>("/api/v1/skills"),
   readLocalSkillContent: (skillPath: string) =>

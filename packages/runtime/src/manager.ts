@@ -1,4 +1,5 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import { promisify } from "node:util";
 import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
@@ -30,11 +31,105 @@ export interface RuntimeInstallResult {
   runtime: RuntimeHealthInfo;
 }
 
+export type RuntimeLoginMode = "link" | "device" | "terminal";
+export type RuntimeLoginStatus = "waiting" | "success" | "failed" | "cancelled";
+
 export interface RuntimeLoginResult {
   ok: boolean;
   launched: boolean;
   command: string;
   message: string;
+  mode?: RuntimeLoginMode;
+  sessionId?: string;
+  status?: RuntimeLoginStatus;
+  loginUrl?: string;
+  userCode?: string;
+  output?: string;
+}
+
+interface ActiveLoginSession {
+  id: string;
+  type: RuntimeType;
+  mode: RuntimeLoginMode;
+  title: string;
+  command: string;
+  child: ChildProcess;
+  status: RuntimeLoginStatus;
+  loginUrl?: string;
+  userCode?: string;
+  output: string;
+  startedAt: number;
+  finishedAt?: number;
+  timeoutTimer: NodeJS.Timeout;
+}
+
+const LOGIN_URL_WAIT_MS = 5500;
+const LOGIN_DEVICE_CODE_GRACE_MS = 500;
+const LOGIN_SESSION_TTL_MS = 5 * 60 * 1000;
+
+export function stripAnsi(text: string): string {
+  return text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+export function extractLoginUrl(raw: string): string | undefined {
+  const clean = stripAnsi(raw);
+  const matches = clean.match(/https?:\/\/[^\s<>"'`]+/g);
+  if (!matches) return undefined;
+
+  const cleanedUrls = matches
+    .map((u) => u.replace(/[.,;:!?)\]}'"]+$/, ""))
+    .filter((u) => {
+      if (!/^https?:\/\//i.test(u)) return false;
+      if (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(u)) {
+        return false;
+      }
+      return true;
+    });
+
+  if (cleanedUrls.length === 0) return undefined;
+
+  const preferred = cleanedUrls.find((u) =>
+    /(?:oauth|authorize|login|auth|device|signin|sso|claude\.ai|anthropic\.com|openai\.com)/i.test(u)
+  );
+  return preferred ?? cleanedUrls[0];
+}
+
+export function extractDeviceCode(raw: string): string | undefined {
+  const clean = stripAnsi(raw);
+  // Pattern 1: explicit prompt near "code" / "验证码" / "一次性"
+  const labeled = clean.match(
+    /(?:one-time\s+code|user\s+code|device\s+code|enter\s+(?:the\s+)?code|验证码)[^\r\nA-Z0-9]{0,24}([A-Z0-9]{3,5}-[A-Z0-9]{4,5})\b/i
+  );
+  if (labeled?.[1]) return labeled[1].toUpperCase();
+
+  // Pattern 2: standalone uppercase code line like "ABCD-1234" or "ABCD-12345"
+  for (const line of clean.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^[A-Z0-9]{4}-[A-Z0-9]{4,5}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function killProcessTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  try {
+    if (process.platform === "win32") {
+      const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.unref();
+    } else {
+      child.kill("SIGTERM");
+    }
+  } catch {
+    // ignore cleanup errors
+  }
 }
 
 function extractSemver(raw?: string): string | null {
@@ -71,6 +166,7 @@ export class RuntimeManager {
   private readonly adapters = new Map<RuntimeType, AgentRuntimeAdapter>();
   private readonly latestVersionCache = new Map<string, { version: string | null; checkedAt: number }>();
   private readonly lastHealthCache = new Map<RuntimeType, RuntimeHealthInfo>();
+  private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
 
   constructor() {
     this.register(new ClaudeSdkAdapter());
@@ -235,54 +331,230 @@ export class RuntimeManager {
     return { ok: ok && runtime.available, packageName: pkgLatest, command, output, runtime };
   }
 
-  async launchLogin(type: RuntimeType, binaryOverride?: string): Promise<RuntimeLoginResult> {
+  private formatLoginResult(session: ActiveLoginSession): RuntimeLoginResult {
+    let message: string;
+    if (session.status === "success") {
+      message = `「${session.title}」已完成授权登录。`;
+    } else if (session.status === "cancelled") {
+      message = `已取消「${session.title}」。`;
+    } else if (session.status === "failed") {
+      message = `「${session.title}」未完成，请查看输出日志或重试。`;
+    } else if (session.loginUrl) {
+      message = session.userCode
+        ? `已生成登录链接与一次性验证码，请打开链接完成授权。`
+        : `已生成登录链接，请点击下方链接在浏览器中完成授权。`;
+    } else {
+      message = `正在启动「${session.title}」并等待登录链接…`;
+    }
+    return {
+      ok: session.status !== "failed",
+      launched: true,
+      mode: session.mode,
+      sessionId: session.id,
+      status: session.status,
+      loginUrl: session.loginUrl,
+      userCode: session.userCode,
+      command: session.command,
+      output: session.output.trim(),
+      message,
+    };
+  }
+
+  getLoginStatus(type: RuntimeType): RuntimeLoginResult | null {
+    const session = this.activeLogins.get(type);
+    if (!session) return null;
+    return this.formatLoginResult(session);
+  }
+
+  cancelLogin(type: RuntimeType): { ok: boolean; cancelled: boolean } {
+    const existing = this.activeLogins.get(type);
+    if (!existing) return { ok: true, cancelled: false };
+    clearTimeout(existing.timeoutTimer);
+    if (existing.status === "waiting") {
+      existing.status = "cancelled";
+      existing.finishedAt = Date.now();
+      killProcessTree(existing.child);
+    }
+    this.activeLogins.delete(type);
+    return { ok: true, cancelled: true };
+  }
+
+  async launchLogin(
+    type: RuntimeType,
+    binaryOverride?: string,
+    options?: { mode?: RuntimeLoginMode }
+  ): Promise<RuntimeLoginResult> {
     const spec = LOGIN_SPECS[type];
     if (!spec) {
       throw new Error(`该智能体类型 (${type}) 不需要单独执行 CLI 登录`);
     }
-    const bin = binaryOverride?.trim() || spec.defaultBin;
-    const fullCmd = [quoteForShell(bin), ...spec.args.map(quoteForShell)].join(" ");
+    const mode: RuntimeLoginMode = options?.mode ?? "link";
+    const resolvedBin =
+      binaryOverride?.trim() ||
+      this.lastHealthCache.get(type)?.binaryPath?.trim() ||
+      spec.defaultBin;
+    const args =
+      mode === "device" && type === "codex-app"
+        ? [...spec.args, "--device-auth"]
+        : [...spec.args];
+    const fullCmd = [quoteForShell(resolvedBin), ...args.map(quoteForShell)].join(" ");
 
-    try {
-      if (process.platform === "win32") {
-        const child = spawn(
-          "powershell.exe",
-          [
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            `Start-Process -FilePath "cmd.exe" -ArgumentList @('/k', ${psSingleQuote(fullCmd)})`,
-          ],
-          { detached: true, stdio: "ignore" }
-        );
-        child.unref();
-      } else if (process.platform === "darwin") {
-        const escaped = fullCmd.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-        const child = spawn(
-          "osascript",
-          ["-e", `tell application "Terminal" to do script "${escaped}"`, "-e", 'tell application "Terminal" to activate'],
-          { detached: true, stdio: "ignore" }
-        );
-        child.unref();
-      } else {
-        const child = spawn(bin, spec.args, { detached: true, stdio: "ignore" });
-        child.unref();
+    // Stop any previous login attempt for this runtime so callback ports are freed
+    this.cancelLogin(type);
+
+    if (mode === "terminal") {
+      try {
+        if (process.platform === "win32") {
+          const child = spawn(
+            "powershell.exe",
+            [
+              "-NoProfile",
+              "-WindowStyle",
+              "Hidden",
+              "-Command",
+              `Start-Process -FilePath "cmd.exe" -ArgumentList @('/k', ${psSingleQuote(fullCmd)})`,
+            ],
+            { detached: true, stdio: "ignore" }
+          );
+          child.unref();
+        } else if (process.platform === "darwin") {
+          const escaped = fullCmd.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const child = spawn(
+            "osascript",
+            [
+              "-e",
+              `tell application "Terminal" to do script "${escaped}"`,
+              "-e",
+              'tell application "Terminal" to activate',
+            ],
+            { detached: true, stdio: "ignore" }
+          );
+          child.unref();
+        } else {
+          const child = spawn(resolvedBin, args, { detached: true, stdio: "ignore" });
+          child.unref();
+        }
+        return {
+          ok: true,
+          launched: true,
+          mode: "terminal",
+          status: "waiting",
+          command: fullCmd,
+          message: `已启动「${spec.title}」终端窗口，请在弹出的终端或浏览器中完成授权，完成后点击刷新即可。`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          launched: false,
+          mode: "terminal",
+          status: "failed",
+          command: fullCmd,
+          message: `启动登录失败：${err instanceof Error ? err.message : String(err)}`,
+        };
       }
-      return {
-        ok: true,
-        launched: true,
-        command: fullCmd,
-        message: `已启动「${spec.title}」窗口，请在弹出的终端或浏览器中完成授权，完成后点击刷新即可。`,
-      };
+    }
+
+    const useShell =
+      process.platform === "win32" && !resolvedBin.toLowerCase().endsWith(".exe");
+
+    let child: ChildProcess;
+    try {
+      child = spawn(resolvedBin, args, {
+        shell: useShell,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          BROWSER: "none",
+          NO_COLOR: "1",
+          FORCE_COLOR: "0",
+        },
+      });
     } catch (err) {
       return {
         ok: false,
         launched: false,
+        mode,
+        status: "failed",
         command: fullCmd,
         message: `启动登录失败：${err instanceof Error ? err.message : String(err)}`,
       };
     }
+
+    const session: ActiveLoginSession = {
+      id: crypto.randomUUID().slice(0, 12),
+      type,
+      mode,
+      title: spec.title,
+      command: fullCmd,
+      child,
+      status: "waiting",
+      output: "",
+      startedAt: Date.now(),
+      timeoutTimer: setTimeout(() => {
+        if (session.status === "waiting") {
+          session.status = "cancelled";
+          session.finishedAt = Date.now();
+          killProcessTree(child);
+        }
+      }, LOGIN_SESSION_TTL_MS),
+    };
+    this.activeLogins.set(type, session);
+
+    return new Promise<RuntimeLoginResult>((resolve) => {
+      let settled = false;
+      let graceTimer: NodeJS.Timeout | null = null;
+      const finishWait = () => {
+        if (settled) return;
+        settled = true;
+        if (graceTimer) clearTimeout(graceTimer);
+        clearTimeout(initialTimer);
+        resolve(this.formatLoginResult(session));
+      };
+
+      const appendOutput = (chunk: Buffer | string) => {
+        const text = stripAnsi(chunk.toString("utf-8"));
+        session.output = (session.output + text).slice(-12_000);
+        const foundUrl = extractLoginUrl(session.output);
+        if (foundUrl) session.loginUrl = foundUrl;
+        const foundCode = extractDeviceCode(session.output);
+        if (foundCode) session.userCode = foundCode;
+
+        if (!settled && session.loginUrl) {
+          if (mode === "device" && !session.userCode) {
+            if (!graceTimer) {
+              graceTimer = setTimeout(finishWait, LOGIN_DEVICE_CODE_GRACE_MS);
+            }
+          } else {
+            finishWait();
+          }
+        }
+      };
+
+      child.stdout?.on("data", appendOutput);
+      child.stderr?.on("data", appendOutput);
+
+      child.on("error", (err) => {
+        clearTimeout(session.timeoutTimer);
+        if (session.status === "waiting") {
+          session.status = "failed";
+          session.finishedAt = Date.now();
+          session.output = `${session.output}\n${err.message}`.trim();
+        }
+        finishWait();
+      });
+
+      child.on("close", (code) => {
+        clearTimeout(session.timeoutTimer);
+        if (session.status === "waiting") {
+          session.status = code === 0 ? "success" : "failed";
+          session.finishedAt = Date.now();
+        }
+        finishWait();
+      });
+
+      const initialTimer = setTimeout(finishWait, LOGIN_URL_WAIT_MS);
+    });
   }
 
   async createSession(

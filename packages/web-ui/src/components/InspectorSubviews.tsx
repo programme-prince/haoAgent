@@ -32,6 +32,7 @@ import {
   IconChevronRight,
   IconClaude,
   IconClock,
+  IconClose,
   IconCodex,
   IconCopy,
   IconExternalLink,
@@ -526,12 +527,18 @@ export function InspectorWorkItemsSection(props: {
 
 /* ── 2. Capabilities Tab (Bot Extensions: MCP + Skills) ─────────────── */
 
+function cleanSkillSummary(desc?: string): string {
+  const trimmed = (desc || "").trim();
+  if (!trimmed || /^[>|][+-]?\d*$/.test(trimmed)) return "";
+  return trimmed;
+}
+
 export function InspectorCapabilitiesTab(props: {
   bot: BotConfig;
   mcpServers: GlobalMcpServerRecord[];
   onRefresh: () => Promise<void>;
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage", botId?: string) => void;
-  onOpenSkills?: () => void;
+  onOpenSkills?: (skillName?: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onToast: (msg: string) => void;
 }) {
@@ -539,6 +546,9 @@ export function InspectorCapabilitiesTab(props: {
   const [loadingSkills, setLoadingSkills] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [togglingMcpId, setTogglingMcpId] = useState("");
+  const [skillQuery, setSkillQuery] = useState("");
+  const [skillTypeFilter, setSkillTypeFilter] = useState<"all" | "bot" | "global" | "builtin">("all");
+  const [showAllSkills, setShowAllSkills] = useState(false);
 
   const loadSkills = async () => {
     setLoadingSkills(true);
@@ -573,6 +583,43 @@ export function InspectorCapabilitiesTab(props: {
     return list;
   }, [skills, props.bot.id]);
 
+  const skillCounts = useMemo(
+    () => ({
+      all: botSkills.length,
+      bot: botSkills.filter((s) => s.sourceType === "bot" && s.botId === props.bot.id).length,
+      global: botSkills.filter((s) => s.sourceType === "global").length,
+      builtin: botSkills.filter((s) => s.sourceType === "builtin").length,
+    }),
+    [botSkills, props.bot.id]
+  );
+
+  const filteredSkills = useMemo(() => {
+    const q = skillQuery.trim().toLowerCase();
+    return botSkills.filter((s) => {
+      if (skillTypeFilter === "bot" && !(s.sourceType === "bot" && s.botId === props.bot.id)) {
+        return false;
+      }
+      if (skillTypeFilter !== "all" && skillTypeFilter !== "bot" && s.sourceType !== skillTypeFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        cleanSkillSummary(s.description).toLowerCase().includes(q) ||
+        s.source.toLowerCase().includes(q)
+      );
+    });
+  }, [botSkills, skillQuery, skillTypeFilter, props.bot.id]);
+
+  const visibleSkills = showAllSkills || skillQuery.trim() ? filteredSkills : filteredSkills.slice(0, 8);
+  const hiddenSkillCount = Math.max(0, filteredSkills.length - visibleSkills.length);
+
+  const enabledMcpCount =
+    1 +
+    props.mcpServers.filter((s) => s.enabled).length +
+    props.bot.extraMcpServers.length;
+  const totalMcpCount = 1 + props.mcpServers.length + props.bot.extraMcpServers.length;
+
   const hasExternalMcp =
     props.mcpServers.length > 0 || props.bot.extraMcpServers.length > 0;
 
@@ -604,10 +651,17 @@ export function InspectorCapabilitiesTab(props: {
     }
   };
 
+  const availableTypeFilters: Array<{ key: "all" | "bot" | "global" | "builtin"; label: string; count: number }> = [
+    { key: "all", label: "全部", count: skillCounts.all },
+    ...(skillCounts.bot > 0 ? [{ key: "bot" as const, label: "专属", count: skillCounts.bot }] : []),
+    ...(skillCounts.global > 0 ? [{ key: "global" as const, label: "全局", count: skillCounts.global }] : []),
+    ...(skillCounts.builtin > 0 ? [{ key: "builtin" as const, label: "内置", count: skillCounts.builtin }] : []),
+  ];
+
   return (
-    <div className="ins-cap-wrap">
+    <div className="ins-cap-wrap ins-ext-wrap">
       {!hasExternalMcp ? (
-        <div className="ins-cap-empty-hero">
+        <div className="ins-cap-empty-hero ins-ext-card">
           <div className="ins-cap-badge-row" aria-hidden="true">
             <span className="ins-cap-app-badge">
               <IconPlug size={16} />
@@ -623,53 +677,59 @@ export function InspectorCapabilitiesTab(props: {
             </span>
           </div>
           <p className="ins-cap-empty-desc">
-            为 {props.bot.name} 挂载外部 MCP 工具，让它连接浏览器、文档库、GitHub 及更多本机服务
+            为 {props.bot.name} 挂载外部 MCP 工具，连接浏览器、文档库、GitHub 及更多本机服务
           </p>
           <button
             type="button"
-            className="ins-dark-btn lg"
+            className="btn primary sm"
             onClick={() => props.onOpenSettings?.("mcp")}
           >
-            <IconPlus size={14} /> 添加 MCP 服务
+            <IconPlus size={13} /> 添加 MCP 服务
           </button>
           <div className="ins-cap-builtin-hint">已内置挂载：haoagent-hub</div>
         </div>
       ) : (
         <div className="ins-cap-section">
-          <div className="ins-cap-head">
-            <span className="ins-section-label">MCP 服务</span>
+          <div className="ins-ext-head">
+            <div className="ins-ext-head-title">
+              <span className="ins-section-label">MCP 服务</span>
+              <span className="ins-ext-count">
+                {enabledMcpCount}/{totalMcpCount}
+              </span>
+            </div>
             <button
               type="button"
-              className="ins-text-action"
+              className="ins-ext-action-btn"
               onClick={() => props.onOpenSettings?.("mcp")}
             >
-              <IconPlus size={12} /> 添加
+              <IconPlus size={12} />
+              <span>添加</span>
             </button>
           </div>
 
-          <div className="ins-group-box">
-            <div className="ins-group-row static">
-              <span className="ins-group-row-icon">
+          <div className="ins-ext-card">
+            <div className="ins-ext-mcp-row">
+              <span className="ins-ext-icon-well is-accent">
                 <IconPlug size={14} />
               </span>
-              <span className="ins-group-row-body">
-                <span className="ins-group-row-title mono">haoagent-hub</span>
-                <span className="ins-group-row-sub">内置协作与记忆中心</span>
-              </span>
-              <span className="ins-mini-tag">内置</span>
+              <div className="ins-ext-row-body">
+                <span className="ins-ext-row-title mono">haoagent-hub</span>
+                <span className="ins-ext-row-sub">内置协作与记忆中心</span>
+              </div>
+              <span className="ins-ext-badge is-accent">内置</span>
             </div>
 
             {props.mcpServers.map((srv) => (
-              <div key={srv.id} className="ins-group-row static">
-                <span className="ins-group-row-icon">
+              <div key={srv.id} className={`ins-ext-mcp-row ${srv.enabled ? "" : "is-disabled"}`}>
+                <span className={`ins-ext-icon-well ${srv.enabled ? "is-active" : ""}`}>
                   <IconWrench size={14} />
                 </span>
-                <span className="ins-group-row-body">
-                  <span className="ins-group-row-title mono">{srv.name}</span>
-                  <span className="ins-group-row-sub">
+                <div className="ins-ext-row-body">
+                  <span className="ins-ext-row-title mono">{srv.name}</span>
+                  <span className="ins-ext-row-sub">
                     {srv.description || srv.url || srv.command || srv.transport}
                   </span>
-                </span>
+                </div>
                 <ToggleSwitch
                   checked={srv.enabled}
                   disabled={togglingMcpId === srv.id}
@@ -680,15 +740,15 @@ export function InspectorCapabilitiesTab(props: {
             ))}
 
             {props.bot.extraMcpServers.map((srv) => (
-              <div key={`extra-${srv.name}`} className="ins-group-row static">
-                <span className="ins-group-row-icon">
+              <div key={`extra-${srv.name}`} className="ins-ext-mcp-row">
+                <span className="ins-ext-icon-well is-accent">
                   <IconPlug size={14} />
                 </span>
-                <span className="ins-group-row-body">
-                  <span className="ins-group-row-title mono">{srv.name}</span>
-                  <span className="ins-group-row-sub">{srv.url || srv.command || "专属配置"}</span>
-                </span>
-                <span className="ins-mini-tag">专属</span>
+                <div className="ins-ext-row-body">
+                  <span className="ins-ext-row-title mono">{srv.name}</span>
+                  <span className="ins-ext-row-sub">{srv.url || srv.command || "专属配置"}</span>
+                </div>
+                <span className="ins-ext-badge is-accent">专属</span>
               </div>
             ))}
           </div>
@@ -697,15 +757,17 @@ export function InspectorCapabilitiesTab(props: {
 
       {/* Skills Section */}
       <div className="ins-cap-section">
-        <div className="ins-cap-head">
-          <span className="ins-section-label">
-            Skills 技能 {botSkills.length > 0 ? `(${botSkills.length})` : ""}
-          </span>
+        <div className="ins-ext-head">
+          <div className="ins-ext-head-title">
+            <span className="ins-section-label">Skills 技能</span>
+            {botSkills.length > 0 && <span className="ins-ext-count">{botSkills.length}</span>}
+          </div>
           <div className="ins-cap-head-actions">
             <button
               type="button"
-              className="ins-icon-btn sm"
+              className="ins-ext-icon-btn"
               title="同步 Bot Skills 链接"
+              aria-label="同步 Bot Skills 链接"
               disabled={syncing}
               onClick={() => void handleSyncSkills()}
             >
@@ -714,10 +776,11 @@ export function InspectorCapabilitiesTab(props: {
             {props.onOpenSkills && (
               <button
                 type="button"
-                className="ins-text-action"
-                onClick={props.onOpenSkills}
+                className="ins-ext-action-btn"
+                onClick={() => props.onOpenSkills?.()}
               >
-                全部
+                <span>技能库</span>
+                <IconExternalLink size={11} />
               </button>
             )}
           </div>
@@ -726,49 +789,132 @@ export function InspectorCapabilitiesTab(props: {
         {loadingSkills ? (
           <div className="ins-quiet-note">正在读取可用技能…</div>
         ) : botSkills.length === 0 ? (
-          <div className="ins-quiet-note">
-            暂无技能，可将 SKILL.md 放入 skills/ 目录后点击同步
+          <div className="ins-ext-card ins-ext-empty">
+            <span>暂无技能，可将 SKILL.md 放入 skills/ 目录后点击同步</span>
           </div>
         ) : (
-          <div className="ins-group-box">
-            {botSkills.slice(0, 8).map((skill) => {
-              const isBotOwned = skill.sourceType === "bot" && skill.botId === props.bot.id;
-              return (
-                <button
-                  key={`${skill.sourceType}-${skill.name}`}
-                  type="button"
-                  className="ins-group-row"
-                  onClick={() => {
-                    if (isBotOwned) {
-                      props.onOpenFile?.(props.bot, `skills/${skill.name}/SKILL.md`, false);
-                    } else if (props.onOpenSkills) {
-                      props.onOpenSkills();
-                    }
-                  }}
-                >
-                  <span className="ins-group-row-icon">
-                    <IconSparkles size={14} />
-                  </span>
-                  <span className="ins-group-row-body">
-                    <span className="ins-group-row-title">{skill.name}</span>
-                    {skill.description && (
-                      <span className="ins-group-row-sub">{skill.description}</span>
-                    )}
-                  </span>
-                  <span className="ins-mini-tag">
-                    {isBotOwned ? "专属" : skill.sourceType === "builtin" ? "内置" : "全局"}
-                  </span>
-                </button>
-              );
-            })}
-            {botSkills.length > 8 && props.onOpenSkills && (
-              <button
-                type="button"
-                className="ins-group-row center"
-                onClick={props.onOpenSkills}
-              >
-                查看全部 {botSkills.length} 个技能
-              </button>
+          <div className="ins-ext-card">
+            {botSkills.length > 6 && (
+              <div className="ins-ext-skills-controls">
+                <div className="ins-ext-search">
+                  <IconSearch size={12} />
+                  <input
+                    value={skillQuery}
+                    onChange={(e) => setSkillQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && skillQuery) setSkillQuery("");
+                    }}
+                    placeholder="筛选技能…"
+                    aria-label="筛选技能"
+                  />
+                  {skillQuery && (
+                    <button
+                      type="button"
+                      className="ins-ext-search-clear"
+                      aria-label="清空筛选"
+                      onClick={() => setSkillQuery("")}
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  )}
+                </div>
+                {availableTypeFilters.length > 2 && (
+                  <div className="ins-ext-filter-row" role="tablist" aria-label="技能来源筛选">
+                    {availableTypeFilters.map((f) => (
+                      <button
+                        key={f.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={skillTypeFilter === f.key}
+                        className={`ins-ext-filter-chip ${skillTypeFilter === f.key ? "active" : ""}`}
+                        onClick={() => {
+                          setSkillTypeFilter(f.key);
+                          setShowAllSkills(false);
+                        }}
+                      >
+                        <span>{f.label}</span>
+                        <span className="ins-ext-filter-count">{f.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {visibleSkills.length === 0 ? (
+              <div className="ins-ext-empty">
+                <span>未找到匹配的技能</span>
+              </div>
+            ) : (
+              <div className="ins-ext-skill-list">
+                {visibleSkills.map((skill) => {
+                  const isBotOwned = skill.sourceType === "bot" && skill.botId === props.bot.id;
+                  const summary = cleanSkillSummary(skill.description);
+                  const badgeClass = isBotOwned
+                    ? "type-bot"
+                    : skill.sourceType === "builtin"
+                      ? "type-builtin"
+                      : "type-global";
+                  const badgeText = isBotOwned
+                    ? "专属"
+                    : skill.sourceType === "builtin"
+                      ? "内置"
+                      : "全局";
+                  return (
+                    <button
+                      key={`${skill.sourceType}-${skill.name}`}
+                      type="button"
+                      className="ins-ext-skill-row"
+                      title={summary ? `${skill.name}\n${summary}` : skill.name}
+                      onClick={() => {
+                        if (isBotOwned) {
+                          props.onOpenFile?.(props.bot, `skills/${skill.name}/SKILL.md`, false);
+                        } else if (props.onOpenSkills) {
+                          props.onOpenSkills(skill.name);
+                        }
+                      }}
+                    >
+                      <div className="ins-ext-skill-top">
+                        <span className="ins-ext-skill-name">{skill.name}</span>
+                        <span className={`ins-ext-skill-badge ${badgeClass}`}>{badgeText}</span>
+                        <IconChevronRight size={12} className="ins-ext-skill-arrow" />
+                      </div>
+                      {summary && <div className="ins-ext-skill-desc">{summary}</div>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {(hiddenSkillCount > 0 || (showAllSkills && filteredSkills.length > 8)) && (
+              <div className="ins-ext-card-foot">
+                {hiddenSkillCount > 0 ? (
+                  <button
+                    type="button"
+                    className="ins-ext-foot-btn"
+                    onClick={() => setShowAllSkills(true)}
+                  >
+                    展开其余 {hiddenSkillCount} 项
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="ins-ext-foot-btn"
+                    onClick={() => setShowAllSkills(false)}
+                  >
+                    收起列表
+                  </button>
+                )}
+                {props.onOpenSkills && (
+                  <button
+                    type="button"
+                    className="ins-ext-foot-btn is-accent"
+                    onClick={() => props.onOpenSkills?.()}
+                  >
+                    全部技能库 →
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}

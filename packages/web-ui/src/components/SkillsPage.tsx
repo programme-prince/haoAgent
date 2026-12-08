@@ -63,6 +63,7 @@ function cleanDisplayDescription(desc: string): string {
 
 export function SkillsPage(props: {
   bots: BotConfig[];
+  initialSkillName?: string;
   onClose?: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -75,7 +76,17 @@ export function SkillsPage(props: {
   const [showSourcesDrawer, setShowSourcesDrawer] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>("name");
   const [search, setSearch] = useState("");
-  const [selectedKey, setSelectedKey] = useState("");
+  const [selectedKey, setSelectedKey] = useState(() =>
+    props.initialSkillName ? props.initialSkillName.trim().normalize("NFC").toLowerCase() : ""
+  );
+
+  useEffect(() => {
+    if (!props.initialSkillName) return;
+    setFilter("all");
+    setSourceFilter("");
+    setSearch("");
+    setSelectedKey(props.initialSkillName.trim().normalize("NFC").toLowerCase());
+  }, [props.initialSkillName]);
   const [content, setContent] = useState("");
   const [loadingContent, setLoadingContent] = useState(false);
   const [rawMode, setRawMode] = useState(false);

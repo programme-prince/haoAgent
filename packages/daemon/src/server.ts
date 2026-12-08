@@ -280,13 +280,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return;
       }
 
+      const rtLoginStatusMatch = pathname.match(/^\/api\/v1\/runtimes\/([^/]+)\/login\/status$/);
+      if (rtLoginStatusMatch && req.method === "GET") {
+        const rtType = RuntimeTypeSchema.parse(decodeURIComponent(rtLoginStatusMatch[1]));
+        const login = runtimeManager.getLoginStatus(rtType);
+        sendJson(res, 200, { login });
+        return;
+      }
+
+      const rtLoginCancelMatch = pathname.match(/^\/api\/v1\/runtimes\/([^/]+)\/login\/cancel$/);
+      if (rtLoginCancelMatch && req.method === "POST") {
+        const rtType = RuntimeTypeSchema.parse(decodeURIComponent(rtLoginCancelMatch[1]));
+        const result = runtimeManager.cancelLogin(rtType);
+        sendJson(res, 200, result);
+        return;
+      }
+
       const rtActionMatch = pathname.match(/^\/api\/v1\/runtimes\/([^/]+)\/(install|update|login)$/);
       if (rtActionMatch && req.method === "POST") {
         const rtType = RuntimeTypeSchema.parse(decodeURIComponent(rtActionMatch[1]));
         const action = rtActionMatch[2];
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
         if (action === "login") {
-          const result = await runtimeManager.launchLogin(rtType, overrides[rtType]);
+          const body = await readJsonBody(req).catch(() => ({})) as { mode?: string };
+          const mode =
+            body?.mode === "device" || body?.mode === "terminal" || body?.mode === "link"
+              ? body.mode
+              : "link";
+          const result = await runtimeManager.launchLogin(rtType, overrides[rtType], { mode });
           sendJson(res, result.ok ? 200 : 500, result);
           return;
         }

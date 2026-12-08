@@ -10,12 +10,15 @@ import type {
   RuntimeType,
   SystemInfoResponse,
 } from "@haoagent/shared";
-import { api } from "../api.js";
+import { api, type RuntimeLoginMode, type RuntimeLoginResult } from "../api.js";
 import {
   IconBot,
   IconCheck,
   IconClose,
+  IconCopy,
+  IconExternalLink,
   IconFolder,
+  IconLink,
   IconMoreHorizontal,
   IconPlug,
   IconPlus,
@@ -83,6 +86,10 @@ export function SettingsPage(props: {
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState<RuntimeType | null>(null);
   const [expandedPathRuntime, setExpandedPathRuntime] = useState<RuntimeType | null>(null);
   const [probing, setProbing] = useState(false);
+  const [loginSessions, setLoginSessions] = useState<
+    Partial<Record<RuntimeType, RuntimeLoginResult & { showOutput?: boolean }>>
+  >({});
+  const [copiedLoginKey, setCopiedLoginKey] = useState<string>("");
 
   // ── MCP discovery & modal state ──
   const [discoveredMcps, setDiscoveredMcps] = useState<DiscoveredMcpServer[]>([]);
@@ -239,18 +246,134 @@ export function SettingsPage(props: {
     }
   };
 
-  const handleRuntimeLogin = async (rt: RuntimeHealthInfo) => {
+  const handleRuntimeLogin = async (
+    rt: RuntimeHealthInfo,
+    mode: RuntimeLoginMode = "link"
+  ) => {
     setBusyRuntime({ type: rt.type, action: "login" });
     setOpenRuntimeMenu(null);
+    if (mode !== "terminal") {
+      setLoginSessions((prev) => ({
+        ...prev,
+        [rt.type]: {
+          ok: true,
+          launched: true,
+          mode,
+          status: "waiting",
+          command: rt.loginCommand || "",
+          message: "正在生成登录链接，请稍候…",
+          showOutput: prev[rt.type]?.showOutput ?? false,
+        },
+      }));
+    }
     try {
-      const res = await api.loginRuntime(rt.type);
-      props.onToast(res.message);
+      const res = await api.loginRuntime(rt.type, mode);
+      if (mode === "terminal") {
+        setLoginSessions((prev) => {
+          const next = { ...prev };
+          delete next[rt.type];
+          return next;
+        });
+        props.onToast(res.message);
+      } else {
+        setLoginSessions((prev) => ({
+          ...prev,
+          [rt.type]: { ...res, showOutput: prev[rt.type]?.showOutput ?? false },
+        }));
+        if (res.status === "success") {
+          props.onToast(`${rt.displayName || rt.type} 已完成登录`);
+          await props.onRefresh(true);
+        } else if (res.loginUrl) {
+          props.onToast("已生成登录链接，请点击打开完成授权");
+        } else if (!res.ok) {
+          props.onToast(res.message);
+        }
+      }
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setLoginSessions((prev) => ({
+        ...prev,
+        [rt.type]: {
+          ok: false,
+          launched: false,
+          mode,
+          status: "failed",
+          command: rt.loginCommand || "",
+          message: msg,
+          output: msg,
+          showOutput: true,
+        },
+      }));
+      props.onToast(msg);
     } finally {
       setBusyRuntime(null);
     }
   };
+
+  const handleCancelRuntimeLogin = async (type: RuntimeType) => {
+    try {
+      await api.cancelRuntimeLogin(type);
+    } catch {
+      // ignore cancel errors
+    }
+    setLoginSessions((prev) => {
+      const next = { ...prev };
+      delete next[type];
+      return next;
+    });
+  };
+
+  const copyLoginSnippet = async (key: string, text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLoginKey(key);
+      setTimeout(() => setCopiedLoginKey((cur) => (cur === key ? "" : cur)), 1800);
+      props.onToast(`已复制${label}`);
+    } catch {
+      props.onToast("复制失败");
+    }
+  };
+
+  // Poll active waiting login sessions until browser OAuth finishes
+  const waitingLoginTypes = useMemo(
+    () =>
+      (Object.entries(loginSessions) as Array<[RuntimeType, RuntimeLoginResult | undefined]>)
+        .filter(([, s]) => s && s.mode !== "terminal" && s.status === "waiting")
+        .map(([t]) => t),
+    [loginSessions]
+  );
+
+  useEffect(() => {
+    if (waitingLoginTypes.length === 0) return;
+    let alive = true;
+    const timer = window.setInterval(() => {
+      for (const rtType of waitingLoginTypes) {
+        api
+          .getRuntimeLoginStatus(rtType)
+          .then(({ login }) => {
+            if (!alive || !login) return;
+            setLoginSessions((prev) => {
+              const cur = prev[rtType];
+              if (!cur) return prev;
+              const becameSuccess = cur.status !== "success" && login.status === "success";
+              if (becameSuccess) {
+                props.onToast("CLI 授权登录已完成");
+                void props.onRefresh(true);
+              }
+              return {
+                ...prev,
+                [rtType]: { ...login, showOutput: cur.showOutput },
+              };
+            });
+          })
+          .catch(() => {});
+      }
+    }, 1500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [waitingLoginTypes.join(",")]);
 
   // ── MCP Actions ──
   const existingMcpNames = useMemo(
@@ -425,10 +548,10 @@ export function SettingsPage(props: {
                     type="button"
                     className="btn sm"
                     disabled={busyRuntime !== null}
-                    onClick={() => void handleRuntimeLogin(rt)}
+                    onClick={() => void handleRuntimeLogin(rt, "link")}
                   >
-                    <IconTerminal size={13} />
-                    {isLoggingIn ? "启动中..." : "登录"}
+                    <IconLink size={13} />
+                    {isLoggingIn ? "获取链接中..." : "登录"}
                   </button>
                 )}
               </>
@@ -511,6 +634,180 @@ export function SettingsPage(props: {
             </div>
           </div>
         </div>
+
+        {loginSessions[rt.type] && (() => {
+          const login = loginSessions[rt.type]!;
+          const isWaiting = login.status === "waiting";
+          const isSuccess = login.status === "success";
+          const isFailed = login.status === "failed";
+          const urlCopyKey = `${rt.type}:url`;
+          const codeCopyKey = `${rt.type}:code`;
+          return (
+            <div className="cli-login-panel">
+              <div className="cli-login-head">
+                <div className="cli-login-status-row">
+                  <span
+                    className={`cli-login-status-pill ${
+                      isSuccess ? "is-success" : isFailed ? "is-error" : "is-waiting"
+                    }`}
+                  >
+                    {isSuccess
+                      ? "已完成登录"
+                      : isFailed
+                        ? "登录未完成"
+                        : login.loginUrl
+                          ? "等待浏览器授权"
+                          : "正在获取登录链接"}
+                  </span>
+                  <span className="cli-login-msg">{login.message}</span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={isWaiting ? "取消登录" : "关闭"}
+                  aria-label={isWaiting ? "取消登录" : "关闭"}
+                  onClick={() => void handleCancelRuntimeLogin(rt.type)}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+
+              {login.loginUrl && (
+                <div className="cli-login-link-card">
+                  <div className="cli-login-link-row">
+                    <a
+                      href={login.loginUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="cli-login-url mono"
+                      title={login.loginUrl}
+                    >
+                      {login.loginUrl}
+                    </a>
+                    <div className="cli-login-link-btns">
+                      <a
+                        href={login.loginUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn primary sm"
+                      >
+                        <IconExternalLink size={12} />
+                        <span>打开登录链接</span>
+                      </a>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() =>
+                          void copyLoginSnippet(urlCopyKey, login.loginUrl!, "登录链接")
+                        }
+                      >
+                        {copiedLoginKey === urlCopyKey ? (
+                          <>
+                            <IconCheck size={12} />
+                            <span>已复制</span>
+                          </>
+                        ) : (
+                          <>
+                            <IconCopy size={12} />
+                            <span>复制链接</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {login.userCode && (
+                <div className="cli-login-code-card">
+                  <span className="cli-login-code-label">一次性验证码</span>
+                  <code className="cli-login-code-value">{login.userCode}</code>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={() =>
+                      void copyLoginSnippet(codeCopyKey, login.userCode!, "验证码")
+                    }
+                  >
+                    {copiedLoginKey === codeCopyKey ? (
+                      <>
+                        <IconCheck size={11} />
+                        <span>已复制</span>
+                      </>
+                    ) : (
+                      <>
+                        <IconCopy size={11} />
+                        <span>复制验证码</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              <div className="cli-login-foot">
+                <div className="cli-login-foot-actions">
+                  <button
+                    type="button"
+                    className="btn-link"
+                    disabled={busyRuntime !== null}
+                    onClick={() => void handleRuntimeLogin(rt, "link")}
+                  >
+                    重新获取链接
+                  </button>
+                  {rt.type === "codex-app" && (
+                    <button
+                      type="button"
+                      className="btn-link"
+                      disabled={busyRuntime !== null}
+                      onClick={() => void handleRuntimeLogin(rt, "device")}
+                    >
+                      改用设备码登录
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-link"
+                    disabled={busyRuntime !== null}
+                    onClick={() => void handleRuntimeLogin(rt, "terminal")}
+                  >
+                    <IconTerminal size={11} /> 改用终端打开
+                  </button>
+                  {login.output && (
+                    <button
+                      type="button"
+                      className="btn-link"
+                      onClick={() =>
+                        setLoginSessions((prev) => ({
+                          ...prev,
+                          [rt.type]: prev[rt.type]
+                            ? { ...prev[rt.type]!, showOutput: !prev[rt.type]!.showOutput }
+                            : undefined,
+                        }))
+                      }
+                    >
+                      {login.showOutput ? "收起输出" : "查看 CLI 输出"}
+                    </button>
+                  )}
+                </div>
+                {isWaiting && (
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={() => void handleCancelRuntimeLogin(rt.type)}
+                  >
+                    取消等待
+                  </button>
+                )}
+              </div>
+
+              {login.showOutput && login.output && (
+                <pre className={`install-log ${isFailed ? "err" : "ok"}`} style={{ marginTop: 8 }}>
+                  {login.output}
+                </pre>
+              )}
+            </div>
+          );
+        })()}
 
         {pathOpen && (
           <div className="cli-row-drawer">

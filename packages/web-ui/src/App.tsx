@@ -244,6 +244,7 @@ export function App() {
 
   // 布局折叠与弹窗状态
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("chat");
+  const [focusedSkillName, setFocusedSkillName] = useState<string>("");
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
@@ -2721,6 +2722,7 @@ export function App() {
           ) : workspaceView === "skills" ? (
             <SkillsPage
               bots={bots}
+              initialSkillName={focusedSkillName || undefined}
               onClose={() => setWorkspaceView("chat")}
               onToast={showToastMsg}
             />
@@ -3905,8 +3907,9 @@ export function App() {
             onOpenSettings={(tab, botId) => {
               openSettings(tab, botId || "");
             }}
-            onOpenSkills={() => {
+            onOpenSkills={(skillName) => {
               setShowSettings(false);
+              setFocusedSkillName(skillName || "");
               setWorkspaceView("skills");
             }}
             onOpenChannel={openChannelTab}
