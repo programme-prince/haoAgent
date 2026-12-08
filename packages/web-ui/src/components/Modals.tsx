@@ -59,6 +59,7 @@ function toSlug(raw: string): string {
 export function CreateBotModal(props: {
   runtimes: RuntimeHealthInfo[];
   developerMode?: boolean;
+  defaultApprovalPolicy?: "ask-all" | "auto-safe" | "full-auto";
   botsDir?: string;
   hasExistingBots: boolean;
   onClose: () => void;
@@ -119,7 +120,8 @@ export function CreateBotModal(props: {
         runtimeType,
         runtimeConfig: model.trim() ? { model: model.trim() } : {},
         workspaceRoot: workspaceRoot.trim(),
-        approvalPolicy: "ask-all",
+        approvalPolicy: props.defaultApprovalPolicy ?? "ask-all",
+        sessionApprovalPolicy: null,
         isMaster,
         extraMcpServers: [],
       });

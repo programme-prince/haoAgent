@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS bots (
     runtime_config_json TEXT NOT NULL DEFAULT '{}',
     workspace_root      TEXT DEFAULT '',
     approval_policy     TEXT NOT NULL DEFAULT 'auto-safe',
+    session_approval_policy TEXT DEFAULT NULL,
     extra_mcp_json      TEXT NOT NULL DEFAULT '[]',
     enabled             INTEGER NOT NULL DEFAULT 1,
     created_at          TEXT NOT NULL,
@@ -267,6 +268,12 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!sessionCols.includes("reasoning_effort")) {
     db.exec("ALTER TABLE dm_session_settings ADD COLUMN reasoning_effort TEXT");
+  }
+  const botCols = (
+    db.prepare("PRAGMA table_info(bots)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!botCols.includes("session_approval_policy")) {
+    db.exec("ALTER TABLE bots ADD COLUMN session_approval_policy TEXT DEFAULT NULL");
   }
   const messageCols = (
     db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>

@@ -13,7 +13,24 @@ import type {
   SystemInfoResponse,
   WsServerEnvelope,
 } from "@haoagent/shared";
-import { api, connectDaemonWs } from "./api.js";
+import {
+  api,
+  connectDaemonWs,
+  getApiBase,
+  getChannelFileRawUrl,
+  type DaemonWsHandle,
+  type WsConnectionState,
+} from "./api.js";
+import {
+  buildPastedImageName,
+  extractClipboardImages,
+  formatFileSize,
+  isImageAttachment,
+  isLargeImageSize,
+  MAX_ATTACHMENT_BYTES,
+  readFileAsDataUrl,
+} from "./attachment-utils.js";
+import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
@@ -103,7 +120,9 @@ import {
 type WorkspaceView = "chat" | "items" | "automations" | "skills";
 
 interface PendingAttachment extends AttachmentRecord {
+  id: string;
   previewUrl?: string;
+  uploading?: boolean;
 }
 
 interface ReplyTarget {
@@ -215,7 +234,18 @@ function formatWorkDuration(start: string, end: string): string {
 }
 
 export function App() {
-  const [wsConnected, setWsConnected] = useState(false);
+  const [wsState, setWsState] = useState<WsConnectionState>({
+    phase: "connecting",
+    attempt: 0,
+    maxAttempts: 5,
+    wasConnected: false,
+  });
+  const wsConnected = wsState.phase === "connected";
+  const [wsReconnectedNotice, setWsReconnectedNotice] = useState(false);
+  const [wsDetailExpanded, setWsDetailExpanded] = useState(false);
+  const wsHandleRef = useRef<DaemonWsHandle | null>(null);
+  const prevWsPhaseRef = useRef<WsConnectionState["phase"]>("connecting");
+  const reconnectBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse | null>(null);
   const [runtimes, setRuntimes] = useState<RuntimeHealthInfo[]>([]);
   const [mcpServers, setMcpServers] = useState<GlobalMcpServerRecord[]>([]);
@@ -331,6 +361,12 @@ export function App() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [activeJumpMsgId, setActiveJumpMsgId] = useState<string>("");
   const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [composerDragOver, setComposerDragOver] = useState(false);
+  const composerDragDepthRef = useRef(0);
+  const [lightboxState, setLightboxState] = useState<{
+    images: LightboxImageItem[];
+    index: number;
+  } | null>(null);
   const [toast, setToast] = useState("");
   const [daemonError, setDaemonError] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -1073,9 +1109,112 @@ export function App() {
           )
         );
       }
-    }, setWsConnected);
-    return disconnect;
+    }, (nextState) => {
+      const prevPhase = prevWsPhaseRef.current;
+      prevWsPhaseRef.current = nextState.phase;
+      setWsState(nextState);
+      if (nextState.phase === "connected") {
+        setWsDetailExpanded(false);
+        const recovered = prevPhase === "reconnecting" || prevPhase === "disconnected";
+        if (recovered) {
+          setWsReconnectedNotice(true);
+          if (reconnectBannerTimerRef.current) clearTimeout(reconnectBannerTimerRef.current);
+          reconnectBannerTimerRef.current = setTimeout(() => {
+            setWsReconnectedNotice(false);
+          }, 3500);
+          void refreshCore();
+          const currentChannelId = activeChannelRef.current;
+          if (currentChannelId) {
+            void syncChannelState(currentChannelId, { scroll: false });
+          }
+        }
+      } else {
+        setWsReconnectedNotice(false);
+      }
+    });
+    wsHandleRef.current = disconnect;
+    return () => {
+      if (reconnectBannerTimerRef.current) {
+        clearTimeout(reconnectBannerTimerRef.current);
+        reconnectBannerTimerRef.current = null;
+      }
+      wsHandleRef.current = null;
+      disconnect.disconnect();
+    };
   }, []);
+
+  const syncChannelState = async (
+    channelId: string,
+    options?: { scroll?: boolean; notifyOnError?: boolean }
+  ) => {
+    try {
+      const [msgRes, queueRes] = await Promise.all([
+        api.listMessages(channelId),
+        api.listChannelQueue(channelId).catch(() => null),
+      ]);
+      if (activeChannelRef.current !== channelId) return;
+      setMessages((previous) => {
+        const snapshot = new Map(msgRes.messages.map((message) => [message.id, message]));
+        for (const localMsg of previous.filter((item) => item.channelId === channelId)) {
+          const serverMsg = snapshot.get(localMsg.id);
+          if (!serverMsg) {
+            snapshot.set(localMsg.id, localMsg);
+          } else if (serverMsg.status === "streaming" && localMsg.status === "streaming") {
+            // 合并服务端实时快照与拉取期间到达的增量事件，保留更完整的一份
+            const mergedTools = new Map(serverMsg.toolCalls.map((tc) => [tc.callId, tc]));
+            for (const ltc of localMsg.toolCalls) {
+              const stc = mergedTools.get(ltc.callId);
+              if (!stc) {
+                mergedTools.set(ltc.callId, ltc);
+              } else {
+                mergedTools.set(ltc.callId, {
+                  ...stc,
+                  ...ltc,
+                  args: ltc.args && Object.keys(ltc.args).length > 0 ? ltc.args : stc.args,
+                  resultPreview: ltc.resultPreview ?? stc.resultPreview,
+                  thoughtOffset: stc.thoughtOffset ?? ltc.thoughtOffset,
+                });
+              }
+            }
+            const mergedBlocks =
+              blocksCompleteness(localMsg.blocks) > blocksCompleteness(serverMsg.blocks)
+                ? localMsg.blocks
+                : serverMsg.blocks ?? localMsg.blocks;
+            snapshot.set(localMsg.id, {
+              ...serverMsg,
+              content: localMsg.content.length > serverMsg.content.length ? localMsg.content : serverMsg.content,
+              thought: localMsg.thought.length > serverMsg.thought.length ? localMsg.thought : serverMsg.thought,
+              toolCalls: Array.from(mergedTools.values()),
+              ...(mergedBlocks && mergedBlocks.length > 0 ? { blocks: mergedBlocks } : {}),
+            });
+          }
+        }
+        return [...snapshot.values()].sort((a, b) => a.id.localeCompare(b.id));
+      });
+      if (queueRes) {
+        setChannelQueues((prev) => ({ ...prev, [channelId]: queueRes.queue }));
+      }
+      if (options?.scroll) {
+        requestAnimationFrame(() => scrollToBottom(false));
+      }
+    } catch (err) {
+      if (options?.notifyOnError) {
+        showToastMsg(`刷新进度失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
+  const handleReconnectNow = () => {
+    wsHandleRef.current?.reconnectNow();
+  };
+
+  const handleRefreshProgress = async () => {
+    await refreshCore();
+    if (activeChannelRef.current) {
+      await syncChannelState(activeChannelRef.current, { scroll: false, notifyOnError: true });
+      showToastMsg("已刷新当前会话状态");
+    }
+  };
 
   const scrollToBottom = (smooth = false) => {
     const el = chatScrollRef.current;
@@ -1090,61 +1229,7 @@ export function App() {
       setMessages([]);
       return;
     }
-    let current = true;
-    api
-      .listMessages(activeChannelId)
-      .then((res) => {
-        if (!current || activeChannelRef.current !== activeChannelId) return;
-        setMessages((previous) => {
-          const snapshot = new Map(res.messages.map((message) => [message.id, message]));
-          for (const localMsg of previous.filter((item) => item.channelId === activeChannelId)) {
-            const serverMsg = snapshot.get(localMsg.id);
-            if (!serverMsg) {
-              snapshot.set(localMsg.id, localMsg);
-            } else if (serverMsg.status === "streaming" && localMsg.status === "streaming") {
-              // 合并服务端实时快照与拉取期间到达的增量事件，保留更完整的一份
-              const mergedTools = new Map(serverMsg.toolCalls.map((tc) => [tc.callId, tc]));
-              for (const ltc of localMsg.toolCalls) {
-                const stc = mergedTools.get(ltc.callId);
-                if (!stc) {
-                  mergedTools.set(ltc.callId, ltc);
-                } else {
-                  mergedTools.set(ltc.callId, {
-                    ...stc,
-                    ...ltc,
-                    args:
-                      ltc.args && Object.keys(ltc.args).length > 0 ? ltc.args : stc.args,
-                    resultPreview: ltc.resultPreview ?? stc.resultPreview,
-                    thoughtOffset: stc.thoughtOffset ?? ltc.thoughtOffset,
-                  });
-                }
-              }
-              const mergedBlocks =
-                blocksCompleteness(localMsg.blocks) > blocksCompleteness(serverMsg.blocks)
-                  ? localMsg.blocks
-                  : serverMsg.blocks ?? localMsg.blocks;
-              snapshot.set(localMsg.id, {
-                ...serverMsg,
-                content: localMsg.content.length > serverMsg.content.length ? localMsg.content : serverMsg.content,
-                thought: localMsg.thought.length > serverMsg.thought.length ? localMsg.thought : serverMsg.thought,
-                toolCalls: Array.from(mergedTools.values()),
-                ...(mergedBlocks && mergedBlocks.length > 0 ? { blocks: mergedBlocks } : {}),
-              });
-            }
-          }
-          return [...snapshot.values()].sort((a, b) => a.id.localeCompare(b.id));
-        });
-        requestAnimationFrame(() => scrollToBottom(false));
-      })
-      .catch(() => {});
-    api
-      .listChannelQueue(activeChannelId)
-      .then((res) => {
-        if (!current || activeChannelRef.current !== activeChannelId) return;
-        setChannelQueues((prev) => ({ ...prev, [activeChannelId]: res.queue }));
-      })
-      .catch(() => {});
-    return () => { current = false; };
+    void syncChannelState(activeChannelId, { scroll: true });
   }, [activeChannelId]);
 
   useEffect(() => {
@@ -1213,41 +1298,111 @@ export function App() {
     });
   };
 
-  const handleUploadFiles = async (fileList: FileList | File[] | null) => {
-    if (!fileList || fileList.length === 0 || !activeChannelId) return;
+  const handleUploadFiles = async (
+    fileList: FileList | File[] | null,
+    options?: { fromPaste?: boolean }
+  ) => {
+    const channelId = activeChannelId;
+    if (!fileList || fileList.length === 0 || !channelId) return;
     const files = Array.from(fileList);
+    const now = new Date();
+    const prepared: Array<{
+      tempId: string;
+      name: string;
+      mimeType?: string;
+      size: number;
+      isImg: boolean;
+      dataUrl: string;
+    }> = [];
+    let largeCount = 0;
+
     setUploadingFiles(true);
     try {
-      const payload: { name: string; dataBase64: string; mimeType?: string }[] = [];
-      const localPreviews = new Map<string, string>();
-      for (const file of files) {
-        if (file.size > 25 * 1024 * 1024) {
-          showToastMsg(`文件「${file.name}」超过 25MB 限制`);
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const isImg =
+          file.type.startsWith("image/") ||
+          isImageAttachment({ name: file.name, mimeType: file.type });
+        const resolvedName =
+          options?.fromPaste && isImg
+            ? buildPastedImageName(file, i, now)
+            : file.name || `upload-${i + 1}`;
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          showToastMsg(`文件「${resolvedName}」超过 25MB 限制，已跳过`);
           continue;
         }
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ""));
-          reader.onerror = () => reject(new Error(`读取文件「${file.name}」失败`));
-          reader.readAsDataURL(file);
-        });
-        if (file.type.startsWith("image/")) {
-          localPreviews.set(file.name, dataUrl);
+        if (isImg && isLargeImageSize(file.size)) {
+          largeCount += 1;
         }
-        payload.push({ name: file.name, dataBase64: dataUrl, mimeType: file.type || undefined });
+        const dataUrl = await readFileAsDataUrl(file, resolvedName);
+        prepared.push({
+          tempId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${i}`,
+          name: resolvedName,
+          mimeType: file.type || undefined,
+          size: file.size,
+          isImg,
+          dataUrl,
+        });
       }
-      if (payload.length === 0) return;
-      const res = await api.uploadChannelFiles(activeChannelId, payload);
-      const uploaded: PendingAttachment[] = res.attachments.map((att) => ({
-        ...att,
-        previewUrl: att.name ? localPreviews.get(att.name) : undefined,
+      if (prepared.length === 0) return;
+
+      const optimistic: PendingAttachment[] = prepared.map((item) => ({
+        id: item.tempId,
+        type: item.isImg ? "image" : "file",
+        path: item.tempId,
+        name: item.name,
+        mimeType: item.mimeType,
+        size: item.size,
+        previewUrl: item.isImg ? item.dataUrl : undefined,
+        uploading: true,
       }));
       setPendingAttachments((prev) => ({
         ...prev,
-        [activeChannelId]: [...(prev[activeChannelId] ?? []), ...uploaded],
+        [channelId]: [...(prev[channelId] ?? []), ...optimistic],
       }));
-      showToastMsg(`已附带 ${uploaded.length} 个文件`);
+      if (largeCount > 0) {
+        showToastMsg(`有 ${largeCount} 张图片超过 5MB，发送或加载可能较慢`);
+      }
+
+      const payload = prepared.map((item) => ({
+        name: item.name,
+        dataBase64: item.dataUrl,
+        mimeType: item.mimeType,
+      }));
+      const res = await api.uploadChannelFiles(channelId, payload);
+      const uploadedByTempId = new Map<string, PendingAttachment>();
+      prepared.forEach((item, idx) => {
+        const att = res.attachments[idx];
+        if (!att) return;
+        uploadedByTempId.set(item.tempId, {
+          ...att,
+          id: item.tempId,
+          size: att.size ?? item.size,
+          previewUrl: item.isImg ? item.dataUrl : undefined,
+          uploading: false,
+        });
+      });
+
+      setPendingAttachments((prev) => ({
+        ...prev,
+        [channelId]: (prev[channelId] ?? []).flatMap((existing) => {
+          const resolved = uploadedByTempId.get(existing.id);
+          if (resolved) return [resolved];
+          if (prepared.some((p) => p.tempId === existing.id)) return [];
+          return [existing];
+        }),
+      }));
+      if (largeCount === 0) {
+        showToastMsg(`已附带 ${res.attachments.length} 个文件`);
+      }
     } catch (err) {
+      const failedIds = new Set(prepared.map((p) => p.tempId));
+      if (failedIds.size > 0) {
+        setPendingAttachments((prev) => ({
+          ...prev,
+          [channelId]: (prev[channelId] ?? []).filter((item) => !failedIds.has(item.id)),
+        }));
+      }
       showToastMsg(err instanceof Error ? err.message : "上传文件失败");
     } finally {
       setUploadingFiles(false);
@@ -1260,6 +1415,78 @@ export function App() {
       ...prev,
       [activeChannelId]: (prev[activeChannelId] ?? []).filter((_, i) => i !== idx),
     }));
+  };
+
+  const openComposerImageLightbox = (attId: string) => {
+    const list = pendingAttachments[activeChannelId] ?? [];
+    const imgItems = list.filter((item) => isImageAttachment(item) && item.previewUrl);
+    const targetIdx = imgItems.findIndex((item) => item.id === attId);
+    if (targetIdx < 0) return;
+    setLightboxState({
+      images: imgItems.map((item) => ({
+        src: item.previewUrl!,
+        name: item.name || item.path,
+        size: item.size,
+      })),
+      index: targetIdx,
+    });
+  };
+
+  const openMessageImageLightbox = (channelId: string, attachments: AttachmentRecord[], targetPath: string, targetIdxInMsg: number) => {
+    const imgEntries: Array<{ origIdx: number; item: LightboxImageItem }> = [];
+    attachments.forEach((att, idx) => {
+      if (isImageAttachment(att)) {
+        imgEntries.push({
+          origIdx: idx,
+          item: {
+            src: getChannelFileRawUrl(channelId, att.path),
+            name: att.name || att.path,
+            size: att.size,
+          },
+        });
+      }
+    });
+    const matchedIdx = imgEntries.findIndex(
+      (entry) => entry.origIdx === targetIdxInMsg || entry.item.src === getChannelFileRawUrl(channelId, targetPath)
+    );
+    if (matchedIdx < 0) return;
+    setLightboxState({
+      images: imgEntries.map((e) => e.item),
+      index: matchedIdx,
+    });
+  };
+
+  const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    composerDragDepthRef.current += 1;
+    setComposerDragOver(true);
+  };
+
+  const handleComposerDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!composerDragOver) setComposerDragOver(true);
+  };
+
+  const handleComposerDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    composerDragDepthRef.current = Math.max(0, composerDragDepthRef.current - 1);
+    if (composerDragDepthRef.current === 0) {
+      setComposerDragOver(false);
+    }
+  };
+
+  const handleComposerDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    composerDragDepthRef.current = 0;
+    setComposerDragOver(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleUploadFiles(e.dataTransfer.files);
+    }
   };
 
   const handleRelaunch = async () => {
@@ -1276,6 +1503,10 @@ export function App() {
     const attached = pendingAttachments[activeChannelId] ?? [];
     const replyTarget = replyTargets[activeChannelId] ?? null;
     if ((!text && attached.length === 0) || !activeChannelId) return;
+    if (attached.some((a) => a.uploading)) {
+      showToastMsg("附件正在上传，请稍候再发送");
+      return;
+    }
     const mode: "normal" | "queue" | "steer" =
       explicitMode ?? (isStreaming ? "queue" : "normal");
     const baseContent =
@@ -1284,11 +1515,12 @@ export function App() {
     const finalContent = replyTarget
       ? `> 引用 ${replyTarget.senderName}：${replyTarget.preview}\n\n${baseContent}`
       : baseContent;
-    const sendAttachments: AttachmentRecord[] = attached.map(({ type, path, name, mimeType }) => ({
+    const sendAttachments: AttachmentRecord[] = attached.map(({ type, path, name, mimeType, size }) => ({
       type,
       path,
       name,
       mimeType,
+      ...(typeof size === "number" ? { size } : {}),
     }));
     setDraft("");
     setComposerPreviewHidden(false);
@@ -1411,14 +1643,12 @@ export function App() {
   const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const clipboard = e.clipboardData;
     if (!clipboard) return;
-    const imageFiles = Array.from(clipboard.files || []).filter((f) =>
-      f.type.startsWith("image/")
-    );
+    const imageFiles = extractClipboardImages(clipboard);
     const plainText = clipboard.getData("text/plain") || "";
     const html = clipboard.getData("text/html") || "";
     if (imageFiles.length > 0 && !plainText.trim()) {
       e.preventDefault();
-      void handleUploadFiles(imageFiles);
+      void handleUploadFiles(imageFiles, { fromPaste: true });
       return;
     }
     const converted = html ? htmlToMarkdown(html, plainText) : null;
@@ -3000,6 +3230,79 @@ export function App() {
             </div>
           ) : (
             <>
+              {(wsState.phase === "reconnecting" ||
+                wsState.phase === "disconnected" ||
+                (wsReconnectedNotice && wsState.phase === "connected")) && (
+                <div
+                  className={`ws-conn-banner ${
+                    wsState.phase === "disconnected"
+                      ? "error"
+                      : wsState.phase === "reconnecting"
+                        ? "warn"
+                        : "ok"
+                  }`}
+                  role={wsState.phase === "disconnected" ? "alert" : "status"}
+                >
+                  <div className="ws-conn-banner-main">
+                    <span
+                      className={`status-dot ${
+                        wsState.phase === "connected"
+                          ? "ok"
+                          : wsState.phase === "reconnecting"
+                            ? "busy"
+                            : "err"
+                      }`}
+                    />
+                    <span className="ws-conn-banner-text">
+                      {wsState.phase === "reconnecting"
+                        ? `连接已断开，正在重连（第 ${Math.max(1, wsState.attempt)}/${wsState.maxAttempts} 次）…`
+                        : wsState.phase === "disconnected"
+                          ? `与 Daemon 连接已中断（已连续重连 ${wsState.maxAttempts} 次失败），实时输出已暂停`
+                          : "已重新连接，已自动同步当前会话进度"}
+                    </span>
+                    <div className="ws-conn-banner-actions">
+                      {wsState.phase === "reconnecting" && (
+                        <button type="button" className="btn xs" onClick={handleReconnectNow}>
+                          立即重连
+                        </button>
+                      )}
+                      {wsState.phase === "disconnected" && (
+                        <>
+                          <button type="button" className="btn primary xs" onClick={handleReconnectNow}>
+                            重新连接
+                          </button>
+                          <button
+                            type="button"
+                            className="btn xs"
+                            onClick={() => void handleRefreshProgress()}
+                          >
+                            刷新进度
+                          </button>
+                          <button
+                            type="button"
+                            className="btn xs"
+                            onClick={() => setWsDetailExpanded((v) => !v)}
+                          >
+                            {wsDetailExpanded ? "收起详情" : "查看详情"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {wsState.phase === "disconnected" && wsDetailExpanded && (
+                    <div className="ws-conn-banner-detail">
+                      <span>地址：{getApiBase()}</span>
+                      <span>原因：{wsState.lastError || "WebSocket 连接中断"}</span>
+                      {wsState.lastDisconnectedAt && (
+                        <span>
+                          断线时间：{new Date(wsState.lastDisconnectedAt).toLocaleTimeString()}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {activeChannel.type === "dm" &&
                 activeChannel.session &&
                 !activeChannel.session.primary &&
@@ -3159,24 +3462,51 @@ export function App() {
                               />
                               {m.attachments && m.attachments.length > 0 && (
                                 <div className="msg-user-attachments">
-                                  {m.attachments.map((att, idx) => (
-                                    <button
-                                      key={`${att.path}-${idx}`}
-                                      type="button"
-                                      className="msg-att-chip"
-                                      title={`点击预览 ${att.path}`}
-                                      onClick={() => {
-                                        if (activeChannel.type === "group") {
-                                          void openChannelFileInCenter(activeChannel, att.path, true);
-                                        } else if (activeDmBot) {
-                                          void openFileInCenter(activeDmBot, att.path, true);
-                                        }
-                                      }}
-                                    >
-                                      <IconPaperclip size={11} />
-                                      <span>{att.name || att.path}</span>
-                                    </button>
-                                  ))}
+                                  {m.attachments.map((att, idx) => {
+                                    const imgAtt = isImageAttachment(att);
+                                    const sizeText = formatFileSize(att.size);
+                                    if (imgAtt) {
+                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path);
+                                      return (
+                                        <button
+                                          key={`${att.path}-${idx}`}
+                                          type="button"
+                                          className="msg-att-image-card"
+                                          title={`点击查看大图：${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
+                                          onClick={() =>
+                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx)
+                                          }
+                                        >
+                                          <img
+                                            src={rawUrl}
+                                            alt={att.name || "图片附件"}
+                                            loading="lazy"
+                                            className="msg-att-image-thumb"
+                                          />
+                                          {sizeText && <span className="msg-att-image-size">{sizeText}</span>}
+                                        </button>
+                                      );
+                                    }
+                                    return (
+                                      <button
+                                        key={`${att.path}-${idx}`}
+                                        type="button"
+                                        className="msg-att-chip"
+                                        title={`点击预览 ${att.path}`}
+                                        onClick={() => {
+                                          if (activeChannel.type === "group") {
+                                            void openChannelFileInCenter(activeChannel, att.path, true);
+                                          } else if (activeDmBot) {
+                                            void openFileInCenter(activeDmBot, att.path, true);
+                                          }
+                                        }}
+                                      >
+                                        <IconPaperclip size={11} />
+                                        <span>{att.name || att.path}</span>
+                                        {sizeText && <em className="msg-att-chip-size">{sizeText}</em>}
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                               )}
                             </div>
@@ -3263,7 +3593,21 @@ export function App() {
                                   <span className="mention-tag">→ @{target.name}</span>
                                 )}
                                 {m.status === "streaming" && (
-                                  <span className="pill-tag">正在处理...</span>
+                                  <span
+                                    className={`pill-tag ${
+                                      wsState.phase === "reconnecting"
+                                        ? "pill-warn"
+                                        : wsState.phase === "disconnected"
+                                          ? "pill-err"
+                                          : ""
+                                    }`}
+                                  >
+                                    {wsState.phase === "reconnecting"
+                                      ? "连接断开，重连中..."
+                                      : wsState.phase === "disconnected"
+                                        ? "连接中断"
+                                        : "正在处理..."}
+                                  </span>
                                 )}
                                 {m.status === "cancelled" && (
                                   <span className="pill-tag">已停止</span>
@@ -3279,27 +3623,57 @@ export function App() {
                                 mentionTokens={mentionTokens}
                                 channelMap={channelMap}
                                 onJumpToSession={jumpToSession}
+                                connectionState={wsState}
+                                onReconnectNow={handleReconnectNow}
+                                onRefreshProgress={() => void handleRefreshProgress()}
+                                onCopyPartial={() => void handleCopyMessage(m)}
                               />
                               {m.attachments && m.attachments.length > 0 && (
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-                                  {m.attachments.map((att, idx) => (
-                                    <button
-                                      key={`${att.path}-${idx}`}
-                                      type="button"
-                                      className="btn xs"
-                                      style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-                                      title={`点击预览 ${att.path}`}
-                                      onClick={() => {
-                                        if (activeChannel.type === "group") {
-                                          void openChannelFileInCenter(activeChannel, att.path, true);
-                                        } else if (activeDmBot) {
-                                          void openFileInCenter(activeDmBot, att.path, true);
-                                        }
-                                      }}
-                                    >
-                                      <IconFile size={12} /> {att.name || att.path}
-                                    </button>
-                                  ))}
+                                <div className="msg-bot-attachments">
+                                  {m.attachments.map((att, idx) => {
+                                    const imgAtt = isImageAttachment(att);
+                                    const sizeText = formatFileSize(att.size);
+                                    if (imgAtt) {
+                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path);
+                                      return (
+                                        <button
+                                          key={`${att.path}-${idx}`}
+                                          type="button"
+                                          className="msg-att-image-card"
+                                          title={`点击查看大图：${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
+                                          onClick={() =>
+                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx)
+                                          }
+                                        >
+                                          <img
+                                            src={rawUrl}
+                                            alt={att.name || "图片附件"}
+                                            loading="lazy"
+                                            className="msg-att-image-thumb"
+                                          />
+                                          {sizeText && <span className="msg-att-image-size">{sizeText}</span>}
+                                        </button>
+                                      );
+                                    }
+                                    return (
+                                      <button
+                                        key={`${att.path}-${idx}`}
+                                        type="button"
+                                        className="btn xs"
+                                        style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+                                        title={`点击预览 ${att.path}`}
+                                        onClick={() => {
+                                          if (activeChannel.type === "group") {
+                                            void openChannelFileInCenter(activeChannel, att.path, true);
+                                          } else if (activeDmBot) {
+                                            void openFileInCenter(activeDmBot, att.path, true);
+                                          }
+                                        }}
+                                      >
+                                        <IconFile size={12} /> {att.name || att.path}
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                               )}
                               {m.status !== "streaming" && (
@@ -3492,7 +3866,18 @@ export function App() {
                   </div>
                 )}
 
-                <div className="composer-card">
+                <div
+                  className={`composer-card ${composerDragOver ? "drag-over" : ""}`}
+                  onDragEnter={handleComposerDragEnter}
+                  onDragOver={handleComposerDragOver}
+                  onDragLeave={handleComposerDragLeave}
+                  onDrop={handleComposerDrop}
+                >
+                  {composerDragOver && (
+                    <div className="composer-drop-overlay" aria-hidden="true">
+                      松开鼠标以添加图片或文件附件
+                    </div>
+                  )}
                   <input
                     ref={fileUploadRef}
                     type="file"
@@ -3527,27 +3912,85 @@ export function App() {
                     </div>
                   )}
                   {channelAttachments.length > 0 && (
-                    <div className="composer-attachments">
-                      {channelAttachments.map((att, idx) => (
-                        <div key={`${att.path}-${idx}`} className="composer-att-chip">
-                          {att.previewUrl ? (
-                            <img src={att.previewUrl} alt="" className="composer-att-thumb" />
-                          ) : (
-                            <IconFile size={13} className="composer-att-icon" />
-                          )}
-                          <span className="composer-att-name" title={att.name || att.path}>
-                            {att.name || att.path}
-                          </span>
-                          <button
-                            type="button"
-                            className="composer-att-remove"
-                            aria-label={`移除 ${att.name || att.path}`}
-                            onClick={() => removePendingAttachment(idx)}
+                    <div className="composer-attachments" aria-label="已添加附件列表">
+                      {channelAttachments.map((att, idx) => {
+                        const imgAtt = isImageAttachment(att) && Boolean(att.previewUrl);
+                        const sizeText = formatFileSize(att.size);
+                        const largeWarn = imgAtt && isLargeImageSize(att.size);
+                        if (imgAtt) {
+                          return (
+                            <div
+                              key={att.id || `${att.path}-${idx}`}
+                              className={`composer-att-card image ${att.uploading ? "uploading" : ""} ${largeWarn ? "large-warn" : ""}`}
+                            >
+                              <button
+                                type="button"
+                                className="composer-att-thumb-btn"
+                                title={`点击放大查看 ${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
+                                onClick={() => openComposerImageLightbox(att.id)}
+                              >
+                                <img
+                                  src={att.previewUrl}
+                                  alt={att.name || "图片缩略图"}
+                                  className="composer-att-thumb-img"
+                                />
+                                {att.uploading && (
+                                  <span className="composer-att-uploading-mask">上传中</span>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                className="composer-att-card-remove"
+                                aria-label={`移除 ${att.name || att.path}`}
+                                title="移除此图片"
+                                onClick={() => removePendingAttachment(idx)}
+                              >
+                                <IconClose size={11} />
+                              </button>
+                              <div className="composer-att-card-meta">
+                                <span className="composer-att-card-size">
+                                  {sizeText || "图片"}
+                                </span>
+                                {largeWarn && (
+                                  <span
+                                    className="composer-att-large-badge"
+                                    title="图片超过 5MB，上传或发送可能较慢"
+                                  >
+                                    较大
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div
+                            key={att.id || `${att.path}-${idx}`}
+                            className={`composer-att-card file ${att.uploading ? "uploading" : ""}`}
                           >
-                            <IconClose size={11} />
-                          </button>
-                        </div>
-                      ))}
+                            <div className="composer-att-file-icon">
+                              <IconFile size={16} />
+                            </div>
+                            <div className="composer-att-file-info">
+                              <span className="composer-att-name" title={att.name || att.path}>
+                                {att.name || att.path}
+                              </span>
+                              <span className="composer-att-card-size">
+                                {att.uploading ? "上传中…" : sizeText || "文件"}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="composer-att-card-remove"
+                              aria-label={`移除 ${att.name || att.path}`}
+                              title="移除此附件"
+                              onClick={() => removePendingAttachment(idx)}
+                            >
+                              <IconClose size={11} />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                   {showComposerPreview && (
@@ -3930,10 +4373,39 @@ export function App() {
       {/* 3. Bottom Minimal Status Bar */}
       <footer className="statusbar">
         <div className="status-group">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span className={`status-dot ${wsConnected ? "ok" : "err"}`} />
-            {wsConnected ? "Daemon 在线 :18790" : "Daemon 未连接"}
-          </span>
+          <button
+            type="button"
+            className="status-conn-btn"
+            title={
+              wsState.phase === "connected"
+                ? `Daemon 在线 (${getApiBase()})`
+                : wsState.lastError || "点击尝试重新连接 Daemon"
+            }
+            onClick={() => {
+              if (wsState.phase !== "connected") handleReconnectNow();
+            }}
+          >
+            <span
+              className={`status-dot ${
+                wsState.phase === "connected"
+                  ? "ok"
+                  : wsState.phase === "reconnecting" || wsState.phase === "connecting"
+                    ? "busy"
+                    : "err"
+              }`}
+            />
+            <span>
+              {wsState.phase === "connected"
+                ? wsReconnectedNotice
+                  ? "已重新连接 · Daemon 在线"
+                  : "Daemon 在线 :18790"
+                : wsState.phase === "reconnecting"
+                  ? `连接断开，正在重连 (${Math.max(1, wsState.attempt)}/${wsState.maxAttempts})…`
+                  : wsState.phase === "connecting"
+                    ? "正在连接 Daemon…"
+                    : "Daemon 连接中断（点击重连）"}
+            </span>
+          </button>
           {availableRuntimeNames.length > 0 && (
             <span>{availableRuntimeNames.join(" · ")}</span>
           )}
@@ -3950,6 +4422,7 @@ export function App() {
         <CreateBotModal
           runtimes={runtimes}
           developerMode={systemInfo?.settings.developerMode ?? false}
+          defaultApprovalPolicy={systemInfo?.settings.defaultApprovalPolicy ?? "ask-all"}
           botsDir={systemInfo?.botsDir}
           hasExistingBots={bots.length > 0}
           onClose={() => setShowCreateBot(false)}
@@ -4193,6 +4666,17 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {lightboxState && (
+        <ImageLightbox
+          images={lightboxState.images}
+          index={lightboxState.index}
+          onIndexChange={(nextIndex) =>
+            setLightboxState((prev) => (prev ? { ...prev, index: nextIndex } : null))
+          }
+          onClose={() => setLightboxState(null)}
+        />
       )}
 
       {feedback && <FeedbackDialog initial={feedback} onClose={() => setFeedback(null)} onOpen={() => {

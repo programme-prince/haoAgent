@@ -8,6 +8,7 @@ import type {
   SubsessionTimelineBlock,
   ToolCallSnapshot,
 } from "@haoagent/shared";
+import type { WsConnectionState } from "../api.js";
 import { IconCheck, IconChevronDown, IconChevronRight, IconClose } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { SubsessionCard } from "./SubsessionCard.js";
@@ -303,11 +304,16 @@ export function MessageTimeline(props: {
   mentionTokens: string[];
   channelMap?: Map<string, ChannelRecord>;
   onJumpToSession?: (sessionId: string) => void;
+  connectionState?: WsConnectionState;
+  onReconnectNow?: () => void;
+  onRefreshProgress?: () => void;
+  onCopyPartial?: () => void;
 }) {
   const isStreaming = props.status === "streaming";
   const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
+  const [showConnDetail, setShowConnDetail] = useState(false);
 
   const steps = useMemo<ResolvedToolStep[]>(() => {
     return props.toolCalls.map((tc) => {
@@ -485,7 +491,84 @@ export function MessageTimeline(props: {
 
   // While streaming: render each thought, tool call, and intermediate LLM text step-by-step in exact order
   if (isStreaming) {
+    const connPhase = props.connectionState?.phase;
+    const isReconnecting = connPhase === "reconnecting";
+    const isDisconnected = connPhase === "disconnected";
+    const hasPartialContent = Boolean(props.content.trim() || props.thought.trim());
+
+    const renderConnectionNotice = () => {
+      if (isReconnecting) {
+        return (
+          <div className="msg-conn-notice warn" role="status">
+            <span className="msg-conn-dot warn" />
+            <span>
+              连接已断开，正在重连（第 {Math.max(1, props.connectionState?.attempt ?? 1)}/
+              {props.connectionState?.maxAttempts ?? 5} 次）…
+            </span>
+            {props.onReconnectNow && (
+              <button type="button" className="btn xs" onClick={props.onReconnectNow}>
+                立即重连
+              </button>
+            )}
+          </div>
+        );
+      }
+      if (isDisconnected) {
+        return (
+          <div className="msg-conn-notice error" role="alert">
+            <div className="msg-conn-notice-head">
+              <span className="msg-conn-dot error" />
+              <span className="msg-conn-notice-title">
+                连接已中断，无法继续接收实时输出
+              </span>
+            </div>
+            <div className="msg-conn-notice-desc">
+              多次自动重连未成功。若服务端仍在继续处理，恢复连接或刷新后会自动补齐进度。
+            </div>
+            <div className="msg-conn-notice-actions">
+              {props.onReconnectNow && (
+                <button type="button" className="btn primary xs" onClick={props.onReconnectNow}>
+                  重新连接
+                </button>
+              )}
+              {props.onRefreshProgress && (
+                <button type="button" className="btn xs" onClick={props.onRefreshProgress}>
+                  刷新进度
+                </button>
+              )}
+              {hasPartialContent && props.onCopyPartial && (
+                <button type="button" className="btn xs" onClick={props.onCopyPartial}>
+                  复制已有内容
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn xs"
+                onClick={() => setShowConnDetail((v) => !v)}
+              >
+                {showConnDetail ? "收起详情" : "查看详情"}
+              </button>
+            </div>
+            {showConnDetail && (
+              <div className="msg-conn-notice-detail">
+                <div>原因：{props.connectionState?.lastError || "WebSocket 连接中断"}</div>
+                {props.connectionState?.lastDisconnectedAt && (
+                  <div>
+                    断线时间：{new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString()}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      }
+      return null;
+    };
+
     if (items.length === 0) {
+      if (isReconnecting || isDisconnected) {
+        return <div className="msg-timeline-live">{renderConnectionNotice()}</div>;
+      }
       return (
         <div className="msg-bot-text">
           <span className="streaming-dots">思考中...</span>
@@ -501,7 +584,7 @@ export function MessageTimeline(props: {
             return (
               <div
                 key={item.key}
-                className={`timeline-thought-step ${isLast ? "live" : ""} ${isOpen ? "open" : "collapsed"}`}
+                className={`timeline-thought-step ${isLast && !isDisconnected ? "live" : ""} ${isOpen ? "open" : "collapsed"}`}
               >
                 <button
                   type="button"
@@ -511,8 +594,8 @@ export function MessageTimeline(props: {
                   <span className="activity-chevron">
                     {isOpen ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
                   </span>
-                  {isLast && <span className="activity-live-dot" />}
-                  <span>{isLast ? "正在思考" : "已思考"}</span>
+                  {isLast && !isDisconnected && <span className="activity-live-dot" />}
+                  <span>{isLast && !isDisconnected ? "正在思考" : "已思考"}</span>
                 </button>
                 {isOpen && <div className="activity-thought-text">{item.text}</div>}
               </div>
@@ -538,6 +621,7 @@ export function MessageTimeline(props: {
             </div>
           );
         })}
+        {renderConnectionNotice()}
       </div>
     );
   }

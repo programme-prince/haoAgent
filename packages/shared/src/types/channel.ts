@@ -122,6 +122,7 @@ export interface AttachmentRecord {
   path: string;
   name?: string;
   mimeType?: string;
+  size?: number;
 }
 
 export type MessageStatus = "streaming" | "done" | "cancelled" | "error";
@@ -169,6 +170,7 @@ export const SendMessageInputSchema = z.object({
         path: z.string().min(1),
         name: z.string().optional(),
         mimeType: z.string().optional(),
+        size: z.number().int().nonnegative().optional(),
       })
     )
     .optional()

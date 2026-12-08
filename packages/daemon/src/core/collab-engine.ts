@@ -201,6 +201,28 @@ function clampApprovalPolicy(
   return APPROVAL_PERMISSIVENESS[requested] > APPROVAL_PERMISSIVENESS[ceiling] ? ceiling : requested;
 }
 
+function normalizeSessionApprovalPolicy(
+  policy: ApprovalPolicy,
+  runtimeType?: BotConfig["runtimeType"]
+): ApprovalPolicy {
+  if (!runtimeType) return policy;
+  if (
+    policy === "auto-safe" &&
+    runtimeType !== "codex-app" &&
+    runtimeType !== "claude-sdk" &&
+    runtimeType !== "mock"
+  ) {
+    return "ask-all";
+  }
+  if (
+    policy === "full-auto" &&
+    !["codex-app", "claude-sdk", "antigravity", "opencode", "pi", "mock"].includes(runtimeType)
+  ) {
+    return "ask-all";
+  }
+  return policy;
+}
+
 function isDefaultSubsessionName(name: string): boolean {
   return /^(?:Codex|Claude Code)\s*会话\s*\d+$/i.test(name.trim());
 }
@@ -350,7 +372,9 @@ export class CollabEngine implements HubBackendBridge {
         maxHops: 4,
       });
       if (parent) this.db.prepare("UPDATE channels SET parent_session_id = ? WHERE id = ?").run(parent.id, channel.id);
-      const effectivePolicy = internalOptions?.approvalPolicy ?? input.approvalPolicy ?? null;
+      const defaultPolicy = this.resolveDefaultApprovalPolicy(bot, input.runtimeType);
+      const effectivePolicy =
+        internalOptions?.approvalPolicy ?? input.approvalPolicy ?? defaultPolicy;
       const effectiveModel = input.model?.trim() || null;
       const effectiveEffort = input.reasoningEffort ?? null;
       this.db
@@ -1503,7 +1527,9 @@ export class CollabEngine implements HubBackendBridge {
         mcpServers,
         resumeExternalSessionId: existingSession?.external_session_id,
         runtimeConfig: effectiveRuntimeConfig,
-        approvalPolicy: params.channel.session?.approvalPolicy ?? bot.approvalPolicy,
+        approvalPolicy:
+          params.channel.session?.approvalPolicy ??
+          this.resolveDefaultApprovalPolicy(bot, runtimeType),
       });
 
       signal.throwIfAborted();
@@ -3138,13 +3164,24 @@ export class CollabEngine implements HubBackendBridge {
     if (sessions?.size === 0) this.activeSessions.delete(channelId);
   }
 
+  private resolveDefaultApprovalPolicy(
+    bot?: Pick<BotConfig, "sessionApprovalPolicy"> | null,
+    runtimeType?: BotConfig["runtimeType"]
+  ): ApprovalPolicy {
+    const configured =
+      bot?.sessionApprovalPolicy ??
+      this.settingsStore?.getSettings().defaultApprovalPolicy ??
+      "ask-all";
+    return normalizeSessionApprovalPolicy(configured, runtimeType);
+  }
+
   private rowToChannel(row: ChannelRow): ChannelRecord {
     const memberRows = this.db
       .prepare("SELECT bot_id FROM channel_members WHERE channel_id = ? ORDER BY joined_at ASC")
       .all(row.id) as Array<{ bot_id: string }>;
     const botId = memberRows[0]?.bot_id;
     const settings = row.type === "dm" && botId ? this.db.prepare(`
-      SELECT d.runtime_type, d.approval_policy, d.model, d.reasoning_effort, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json
+      SELECT d.runtime_type, d.approval_policy, d.model, d.reasoning_effort, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json, b.session_approval_policy AS bot_session_approval_policy
       FROM bots b LEFT JOIN dm_session_settings d ON d.channel_id = ?
       LEFT JOIN runtime_sessions r ON r.channel_id = ? AND r.bot_id = b.id AND r.status = 'active'
       WHERE b.id = ?`).get(row.id, row.id, botId) as {
@@ -3156,6 +3193,7 @@ export class CollabEngine implements HubBackendBridge {
         saved_cwd: string | null;
         bot_runtime: BotConfig["runtimeType"];
         bot_config_json: string | null;
+        bot_session_approval_policy: ApprovalPolicy | null;
       } | undefined : undefined;
     const progress = settings && row.parent_session_id ? this.db.prepare(`SELECT activity, updated_at AS updatedAt, state FROM subsession_tasks
       WHERE child_id = ? ORDER BY rowid DESC LIMIT 1`).get(row.id) as unknown as SubsessionProgress | undefined : undefined;
@@ -3173,12 +3211,18 @@ export class CollabEngine implements HubBackendBridge {
         // ignore invalid json
       }
     }
+    const effectiveRuntime = settings ? (settings.runtime_type ?? settings.saved_runtime ?? settings.bot_runtime) : undefined;
     return {
       id: row.id,
       type: row.type,
-      ...(settings && { session: {
-        runtimeType: settings.runtime_type ?? settings.saved_runtime ?? settings.bot_runtime,
-        approvalPolicy: settings.approval_policy ?? "ask-all",
+      ...(settings && effectiveRuntime && { session: {
+        runtimeType: effectiveRuntime,
+        approvalPolicy:
+          settings.approval_policy ??
+          this.resolveDefaultApprovalPolicy(
+            { sessionApprovalPolicy: settings.bot_session_approval_policy },
+            effectiveRuntime
+          ),
         model: settings.model || fallbackBotModel,
         reasoningEffort: settings.reasoning_effort || fallbackBotEffort,
         primary: !row.parent_session_id,

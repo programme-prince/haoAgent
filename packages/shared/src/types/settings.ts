@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { McpServerConfigSchema } from "./bot.js";
+import { ApprovalPolicySchema, McpServerConfigSchema, type ApprovalPolicy } from "./bot.js";
 
 export interface GlobalMcpServerRecord {
   id: string;
@@ -46,12 +46,14 @@ export type UpdateGlobalMcpInput = z.infer<typeof UpdateGlobalMcpInputSchema>;
 export interface AppSettings {
   developerMode: boolean;
   defaultWorkspaceRoot: string;
+  defaultApprovalPolicy: ApprovalPolicy;
   runtimeBinaryOverrides: Record<string, string>;
 }
 
 export const UpdateAppSettingsInputSchema = z.object({
   developerMode: z.boolean().optional(),
   defaultWorkspaceRoot: z.string().optional(),
+  defaultApprovalPolicy: ApprovalPolicySchema.optional(),
   runtimeBinaryOverrides: z.record(z.string()).optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;

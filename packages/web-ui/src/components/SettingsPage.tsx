@@ -128,6 +128,30 @@ export function SettingsPage(props: {
   onToast: (msg: string) => void;
 }) {
   const developerMode = props.systemInfo?.settings.developerMode ?? false;
+  const globalDefaultApprovalPolicy: ApprovalPolicy =
+    props.systemInfo?.settings.defaultApprovalPolicy ?? "ask-all";
+  const [savingGlobalApproval, setSavingGlobalApproval] = useState(false);
+
+  const globalApprovalChoices: InspectorSelectOption[] = [
+    {
+      value: "ask-all",
+      label: "请求批准",
+      sublabel: "涉及写入与命令执行前弹窗征询确认（最保守）",
+      icon: <IconShieldAsk size={14} />,
+    },
+    {
+      value: "auto-safe",
+      label: "替我批准",
+      sublabel: "由代理原生安全审查自动放行安全操作，高危动作仍询问",
+      icon: <IconShieldSafe size={14} />,
+    },
+    {
+      value: "full-auto",
+      label: "完全权限",
+      sublabel: "免确认直接修改文件与运行命令",
+      icon: <IconShieldZap size={14} />,
+    },
+  ];
 
   // ── Runtimes state ──
   const [binaryDrafts, setBinaryDrafts] = useState<Record<string, string>>({});
@@ -1323,6 +1347,35 @@ export function SettingsPage(props: {
                   </div>
 
                   <div className="bot-group-heading-row">
+                    <span className="bot-group-heading">全局会话默认</span>
+                  </div>
+                  <div className="bot-ios-card" style={{ marginBottom: 18 }}>
+                    <InspectorSelectRow
+                      icon={<IconShieldSafe size={15} />}
+                      label="新建会话默认权限"
+                      value={globalDefaultApprovalPolicy}
+                      displayValue={APPROVAL_LABELS[globalDefaultApprovalPolicy]}
+                      options={globalApprovalChoices}
+                      popoverTitle="新建会话默认权限"
+                      popoverWidth={310}
+                      disabled={savingGlobalApproval}
+                      onChange={async (val) => {
+                        const nextPolicy = val as ApprovalPolicy;
+                        setSavingGlobalApproval(true);
+                        try {
+                          await api.updateSettings({ defaultApprovalPolicy: nextPolicy });
+                          await props.onRefresh();
+                          props.onToast(`新建会话默认权限已设为「${APPROVAL_LABELS[nextPolicy]}」`);
+                        } catch (err) {
+                          props.onToast(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setSavingGlobalApproval(false);
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="bot-group-heading-row">
                     <span className="bot-group-heading">Bots</span>
                     <span className="cli-count-pill">{props.bots.length}</span>
                   </div>
@@ -1411,6 +1464,12 @@ export function SettingsPage(props: {
             ];
 
             const approvalChoices: InspectorSelectOption[] = [
+              {
+                value: "",
+                label: "跟随全局默认",
+                sublabel: `当前跟随全局设置：${APPROVAL_LABELS[globalDefaultApprovalPolicy]}`,
+                icon: <IconSettings size={14} />,
+              },
               {
                 value: "ask-all",
                 label: "请求批准",
@@ -1666,19 +1725,31 @@ export function SettingsPage(props: {
 
                     <InspectorSelectRow
                       icon={<IconShieldSafe size={15} />}
-                      label="权限"
-                      value={selectedBot.approvalPolicy}
-                      displayValue={APPROVAL_LABELS[selectedBot.approvalPolicy]}
-                      options={approvalChoices}
-                      popoverTitle="默认权限策略"
-                      popoverWidth={290}
-                      disabled={botSaving}
-                      onChange={(val) =>
-                        void patchSelectedBot(
-                          { approvalPolicy: val as ApprovalPolicy },
-                          `权限策略已设为「${APPROVAL_LABELS[val as ApprovalPolicy]}」`
-                        )
+                      label="新建会话权限"
+                      value={selectedBot.sessionApprovalPolicy ?? ""}
+                      displayValue={
+                        selectedBot.sessionApprovalPolicy
+                          ? APPROVAL_LABELS[selectedBot.sessionApprovalPolicy]
+                          : `跟随全局（${APPROVAL_LABELS[globalDefaultApprovalPolicy]}）`
                       }
+                      options={approvalChoices}
+                      popoverTitle="新建会话默认权限（可按 Bot 覆盖）"
+                      popoverWidth={310}
+                      disabled={botSaving}
+                      onChange={(val) => {
+                        if (!val) {
+                          void patchSelectedBot(
+                            { sessionApprovalPolicy: null },
+                            `已设为跟随全局默认（${APPROVAL_LABELS[globalDefaultApprovalPolicy]}）`
+                          );
+                          return;
+                        }
+                        const next = val as ApprovalPolicy;
+                        void patchSelectedBot(
+                          { sessionApprovalPolicy: next, approvalPolicy: next },
+                          `此 Bot 新建会话默认权限已设为「${APPROVAL_LABELS[next]}」`
+                        );
+                      }}
                     />
 
                     <div className="bot-ios-row static">

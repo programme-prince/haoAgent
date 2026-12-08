@@ -27,6 +27,7 @@ interface BotRow {
   runtime_config_json: string;
   workspace_root: string;
   approval_policy: BotConfig["approvalPolicy"];
+  session_approval_policy: BotConfig["approvalPolicy"] | null;
   extra_mcp_json: string;
   enabled: number;
   created_at: string;
@@ -189,6 +190,7 @@ export class BotRegistry {
       runtimeConfig: bot.runtimeConfig,
       workspaceRoot: bot.workspaceRoot || getBotWorkspaceDir(bot.id, this.dataDir),
       approvalPolicy: bot.approvalPolicy,
+      sessionApprovalPolicy: bot.sessionApprovalPolicy ?? null,
       isMaster: bot.isMaster,
       enabled: bot.enabled,
       personaPath: bot.personaPath,
@@ -277,8 +279,8 @@ export class BotRegistry {
     this.db
       .prepare(
         `INSERT INTO bots
-         (id, name, avatar, role, persona_path, memory_path, is_master, runtime_type, runtime_config_json, workspace_root, approval_policy, extra_mcp_json, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+         (id, name, avatar, role, persona_path, memory_path, is_master, runtime_type, runtime_config_json, workspace_root, approval_policy, session_approval_policy, extra_mcp_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
       )
       .run(
         id,
@@ -292,6 +294,7 @@ export class BotRegistry {
         JSON.stringify(input.runtimeConfig ?? {}),
         input.workspaceRoot ?? "",
         input.approvalPolicy ?? "auto-safe",
+        input.sessionApprovalPolicy ?? null,
         JSON.stringify(input.extraMcpServers ?? []),
         now,
         now
@@ -338,6 +341,7 @@ export class BotRegistry {
           runtime_config_json = ?,
           workspace_root = ?,
           approval_policy = ?,
+          session_approval_policy = ?,
           extra_mcp_json = ?,
           enabled = ?,
           updated_at = ?
@@ -352,6 +356,9 @@ export class BotRegistry {
         JSON.stringify(patch.runtimeConfig ?? existing.runtimeConfig),
         patch.workspaceRoot ?? existing.workspaceRoot,
         patch.approvalPolicy ?? existing.approvalPolicy,
+        patch.sessionApprovalPolicy !== undefined
+          ? patch.sessionApprovalPolicy
+          : (existing.sessionApprovalPolicy ?? null),
         JSON.stringify(patch.extraMcpServers ?? existing.extraMcpServers),
         (patch.enabled ?? existing.enabled) ? 1 : 0,
         now,
@@ -476,6 +483,7 @@ export class BotRegistry {
       runtimeConfig,
       workspaceRoot: row.workspace_root,
       approvalPolicy: row.approval_policy,
+      sessionApprovalPolicy: row.session_approval_policy ?? null,
       extraMcpServers,
       enabled: row.enabled === 1,
       status: this.busyBots.has(row.id) ? "busy" : "idle",

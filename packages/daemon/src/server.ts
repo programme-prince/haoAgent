@@ -666,6 +666,54 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         });
       }
 
+      const chFileRawMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file\/raw$/);
+      if (chFileRawMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(chFileRawMatch[1]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        const relPath = url.searchParams.get("path") || "";
+        let fullPath: string | null = null;
+        if (channel.type === "group") {
+          collabEngine.ensureGroupScaffold(channelId);
+          const groupDir = getGroupDir(channelId, dataDir);
+          const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
+          const useCustomDir =
+            Boolean(channel.workspaceRoot) &&
+            path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+          const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
+          fullPath = resolveSafeBotPath(browseDir, relPath);
+        } else {
+          const botId = channel.memberBotIds[0];
+          if (!botId) return sendJson(res, 400, { error: "Direct channel has no bot" });
+          const botDir = getBotDir(botId, dataDir);
+          const candidateBot = resolveSafeBotPath(botDir, relPath);
+          if (candidateBot && fs.existsSync(candidateBot)) {
+            fullPath = candidateBot;
+          } else if (channel.workspaceRoot) {
+            const candidateWs = resolveSafeBotPath(channel.workspaceRoot, relPath);
+            if (candidateWs && fs.existsSync(candidateWs)) {
+              fullPath = candidateWs;
+            }
+          }
+          if (!fullPath) fullPath = candidateBot;
+        }
+        if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
+        if (!fs.existsSync(fullPath)) {
+          return sendJson(res, 404, { error: `File not found: ${relPath}` });
+        }
+        const stat = fs.statSync(fullPath);
+        if (stat.isDirectory()) {
+          return sendJson(res, 400, { error: "Target path is a directory" });
+        }
+        const mime = getImageMime(fullPath) || "application/octet-stream";
+        const content = fs.readFileSync(fullPath);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mime);
+        res.setHeader("Cache-Control", "private, max-age=3600");
+        res.end(content);
+        return;
+      }
+
       const chFileQueryMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file$/);
       if (chFileQueryMatch) {
         const channelId = decodeURIComponent(chFileQueryMatch[1]);
@@ -763,7 +811,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         fs.mkdirSync(targetDir, { recursive: true });
 
-        const attachments: { type: "image" | "file"; path: string; name: string; mimeType?: string }[] = [];
+        const attachments: { type: "image" | "file"; path: string; name: string; mimeType?: string; size: number }[] = [];
         const stamp = Date.now().toString(36);
         for (let i = 0; i < files.length; i++) {
           const item = files[i];
@@ -785,6 +833,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             path: `${relPrefix}/${finalName}`,
             name: rawName,
             mimeType: mime,
+            size: buf.length,
           });
         }
         return sendJson(res, 201, { attachments });

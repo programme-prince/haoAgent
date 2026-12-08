@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
   AppSettings,
+  ApprovalPolicy,
   CreateGlobalMcpInput,
   GlobalMcpServerRecord,
   McpServerConfig,
@@ -24,9 +25,18 @@ interface McpRow {
   updated_at: string;
 }
 
+const VALID_APPROVAL_POLICIES = new Set<ApprovalPolicy>(["ask-all", "auto-safe", "full-auto"]);
+
+function parseApprovalPolicy(value: unknown): ApprovalPolicy {
+  return typeof value === "string" && VALID_APPROVAL_POLICIES.has(value as ApprovalPolicy)
+    ? (value as ApprovalPolicy)
+    : "ask-all";
+}
+
 const DEFAULT_SETTINGS: AppSettings = {
   developerMode: false,
   defaultWorkspaceRoot: "",
+  defaultApprovalPolicy: "ask-all",
   runtimeBinaryOverrides: {},
 };
 
@@ -43,6 +53,7 @@ export class SettingsStore {
       return {
         developerMode: Boolean(parsed.developerMode),
         defaultWorkspaceRoot: typeof parsed.defaultWorkspaceRoot === "string" ? parsed.defaultWorkspaceRoot : "",
+        defaultApprovalPolicy: parseApprovalPolicy(parsed.defaultApprovalPolicy),
         runtimeBinaryOverrides:
           parsed.runtimeBinaryOverrides && typeof parsed.runtimeBinaryOverrides === "object"
             ? { ...parsed.runtimeBinaryOverrides }
@@ -69,6 +80,10 @@ export class SettingsStore {
         patch.defaultWorkspaceRoot !== undefined
           ? patch.defaultWorkspaceRoot.trim()
           : current.defaultWorkspaceRoot,
+      defaultApprovalPolicy:
+        patch.defaultApprovalPolicy !== undefined
+          ? parseApprovalPolicy(patch.defaultApprovalPolicy)
+          : current.defaultApprovalPolicy,
       runtimeBinaryOverrides: mergedOverrides,
     };
     const now = new Date().toISOString();

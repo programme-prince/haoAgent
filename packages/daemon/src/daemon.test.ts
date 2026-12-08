@@ -1438,4 +1438,142 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(nestedRes.status).toBe(400);
     expect(daemon.botRegistry.getBot(bot.id)?.workspaceRoot).toBe(newWs);
   });
+
+  it("applies global and per-Bot default approval policies to new sessions and persists across restarts (#5)", async () => {
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    const base = daemon.baseUrl;
+    const bot = daemon.botRegistry.createBot({
+      id: "perm-bot",
+      name: "Perm Bot",
+      avatar: "cat",
+      role: "tester",
+      persona: "test",
+      runtimeType: "codex-app",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "ask-all",
+      extraMcpServers: [],
+      isMaster: false,
+    });
+
+    // Update global default to auto-safe via API
+    const patchRes = await fetch(`${base}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ defaultApprovalPolicy: "auto-safe" }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as { settings: { defaultApprovalPolicy: string } };
+    expect(patchBody.settings.defaultApprovalPolicy).toBe("auto-safe");
+
+    // Primary DM and newly created sessions follow global default
+    expect(daemon.collabEngine.getChannel(`ch_dm_${bot.id}`)?.session?.approvalPolicy).toBe("auto-safe");
+    const s1 = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    expect(s1.session?.approvalPolicy).toBe("auto-safe");
+    // Child session inherits the same default unless overridden
+    const sub1 = daemon.collabEngine.createBotSession(bot.id, {
+      runtimeType: "claude-sdk",
+      parentSessionId: `ch_dm_${bot.id}`,
+    });
+    expect(sub1.session?.approvalPolicy).toBe("auto-safe");
+    // Runtime without native auto-safe downgrades cleanly to ask-all
+    const opencodeSess = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "opencode" });
+    expect(opencodeSess.session?.approvalPolicy).toBe("ask-all");
+
+    // Per-Bot override takes precedence over global default
+    const botPatchRes = await fetch(`${base}/api/v1/bots/${bot.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionApprovalPolicy: "full-auto" }),
+    });
+    expect(botPatchRes.status).toBe(200);
+    const s2 = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    expect(s2.session?.approvalPolicy).toBe("full-auto");
+
+    // Explicit input overrides per-Bot and global defaults
+    const s3 = daemon.collabEngine.createBotSession(bot.id, {
+      runtimeType: "codex-app",
+      approvalPolicy: "ask-all",
+    });
+    expect(s3.session?.approvalPolicy).toBe("ask-all");
+
+    // Persistence across daemon restart
+    await daemon.close();
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath,
+      seedDefaults: false,
+      watchMemoryFiles: false,
+    });
+    expect(daemon.settingsStore.getSettings().defaultApprovalPolicy).toBe("auto-safe");
+    expect(daemon.botRegistry.getBot(bot.id)?.sessionApprovalPolicy).toBe("full-auto");
+    const sAfterRestart = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    expect(sAfterRestart.session?.approvalPolicy).toBe("full-auto");
+
+    // Clearing per-Bot override reverts to global default
+    daemon.botRegistry.updateBot(bot.id, { sessionApprovalPolicy: null });
+    const sFallback = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    expect(sFallback.session?.approvalPolicy).toBe("auto-safe");
+  });
+
+  it("uploads attachments with byte size and serves raw channel image files safely (#6)", async () => {
+    const base = daemon.baseUrl;
+    const bot = daemon.botRegistry.createBot({
+      id: "img-bot",
+      name: "Img Bot",
+      avatar: "cat",
+      role: "tester",
+      persona: "test",
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "ask-all",
+      extraMcpServers: [],
+      isMaster: false,
+    });
+    const dmId = `ch_dm_${bot.id}`;
+    // Minimal 1x1 PNG bytes
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+      "base64"
+    );
+    const uploadRes = await fetch(`${base}/api/v1/channels/${dmId}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        files: [
+          {
+            name: "sample.png",
+            mimeType: "image/png",
+            dataBase64: `data:image/png;base64,${pngBytes.toString("base64")}`,
+          },
+        ],
+      }),
+    });
+    expect(uploadRes.status).toBe(201);
+    const uploadBody = (await uploadRes.json()) as {
+      attachments: Array<{ type: string; path: string; name: string; mimeType: string; size: number }>;
+    };
+    expect(uploadBody.attachments).toHaveLength(1);
+    expect(uploadBody.attachments[0]).toMatchObject({
+      type: "image",
+      name: "sample.png",
+      mimeType: "image/png",
+      size: pngBytes.length,
+    });
+
+    const rawRes = await fetch(
+      `${base}/api/v1/channels/${dmId}/file/raw?path=${encodeURIComponent(uploadBody.attachments[0].path)}`
+    );
+    expect(rawRes.status).toBe(200);
+    expect(rawRes.headers.get("content-type")).toBe("image/png");
+    const rawBuf = Buffer.from(await rawRes.arrayBuffer());
+    expect(rawBuf.equals(pngBytes)).toBe(true);
+
+    const traversalRes = await fetch(
+      `${base}/api/v1/channels/${dmId}/file/raw?path=${encodeURIComponent("../../secret.txt")}`
+    );
+    expect(traversalRes.status).toBe(400);
+  });
 });

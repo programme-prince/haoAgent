@@ -64,6 +64,8 @@ export interface BotConfig {
   runtimeConfig: RuntimeConfig;
   workspaceRoot: string;
   approvalPolicy: ApprovalPolicy;
+  /** Optional per-Bot override for newly created Bot sessions; null/undefined follows global default. */
+  sessionApprovalPolicy?: ApprovalPolicy | null;
   extraMcpServers: McpServerConfig[];
   enabled: boolean;
   status?: "idle" | "busy";
@@ -85,6 +87,7 @@ export const CreateBotInputSchema = z.object({
   runtimeConfig: RuntimeConfigSchema.optional().default({}),
   workspaceRoot: z.string().optional().default(""),
   approvalPolicy: ApprovalPolicySchema.optional().default("auto-safe"),
+  sessionApprovalPolicy: ApprovalPolicySchema.nullable().optional(),
   extraMcpServers: z.array(McpServerConfigSchema).optional().default([]),
 });
 export type CreateBotInput = z.infer<typeof CreateBotInputSchema>;

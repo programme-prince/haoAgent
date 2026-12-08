@@ -46,6 +46,10 @@ export function getApiBase(): string {
   return DEFAULT_API_BASE.replace(/\/+$/, "");
 }
 
+export function getChannelFileRawUrl(channelId: string, relPath: string): string {
+  return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}`;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
@@ -421,45 +425,267 @@ export const api = {
     ),
 };
 
+export type WsConnectionPhase = "connecting" | "connected" | "reconnecting" | "disconnected";
+
+export interface WsConnectionState {
+  phase: WsConnectionPhase;
+  attempt: number;
+  maxAttempts: number;
+  wasConnected: boolean;
+  lastConnectedAt?: number;
+  lastDisconnectedAt?: number;
+  lastError?: string;
+  nextRetryInMs?: number;
+}
+
+export interface DaemonWsHandle {
+  disconnect: () => void;
+  reconnectNow: () => void;
+}
+
+export interface ConnectDaemonWsOptions {
+  wsUrl?: string;
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
+  maxAttempts?: number;
+  retryDelaysMs?: number[];
+  createWebSocket?: (url: string) => WebSocket;
+}
+
+const DEFAULT_RETRY_DELAYS_MS = [1500, 3000, 5000, 8000, 10000];
+
 export function connectDaemonWs(
   onEnvelope: (env: WsServerEnvelope) => void,
-  onStatusChange: (connected: boolean) => void
-): () => void {
-  const wsUrl = getApiBase().replace(/^http/, "ws") + "/ws";
+  onStateChange: (state: WsConnectionState) => void,
+  options?: ConnectDaemonWsOptions
+): DaemonWsHandle {
+  const wsUrl = options?.wsUrl ?? getApiBase().replace(/^http/, "ws") + "/ws";
+  const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 15_000;
+  const heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? 10_000;
+  const maxAttempts = options?.maxAttempts ?? 5;
+  const retryDelaysMs = options?.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const createSocket = options?.createWebSocket ?? ((url: string) => new WebSocket(url));
+
   let ws: WebSocket | null = null;
   let closed = false;
+  let wasConnected = false;
+  let attempt = 0;
+  let lastConnectedAt: number | undefined;
+  let lastDisconnectedAt: number | undefined;
+  let lastError: string | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimers = () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (pongTimeoutTimer) {
+      clearTimeout(pongTimeoutTimer);
+      pongTimeoutTimer = null;
+    }
+  };
+
+  const clearHeartbeat = () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (pongTimeoutTimer) {
+      clearTimeout(pongTimeoutTimer);
+      pongTimeoutTimer = null;
+    }
+  };
+
+  const emitState = (phase: WsConnectionPhase, nextRetryInMs?: number) => {
+    onStateChange({
+      phase,
+      attempt,
+      maxAttempts,
+      wasConnected,
+      lastConnectedAt,
+      lastDisconnectedAt,
+      lastError,
+      nextRetryInMs,
+    });
+  };
+
+  const startHeartbeat = (socket: WebSocket) => {
+    clearHeartbeat();
+    if (heartbeatIntervalMs <= 0) return;
+    heartbeatTimer = setInterval(() => {
+      if (closed || ws !== socket || socket.readyState !== 1) return;
+      try {
+        socket.send(JSON.stringify({ type: "ping" }));
+      } catch {
+        lastError = "心跳发送失败";
+        socket.close();
+        return;
+      }
+      if (pongTimeoutTimer) clearTimeout(pongTimeoutTimer);
+      pongTimeoutTimer = setTimeout(() => {
+        if (closed || ws !== socket) return;
+        lastError = `心跳响应超时（超过 ${Math.round(heartbeatTimeoutMs / 1000)} 秒未收到服务端回应）`;
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+      }, heartbeatTimeoutMs);
+    }, heartbeatIntervalMs);
+  };
 
   const connect = () => {
     if (closed) return;
-    ws = new WebSocket(wsUrl);
-    ws.onopen = () => {
-      onStatusChange(true);
-      ws?.send(JSON.stringify({ type: "subscribe", channelIds: ["*"] }));
-    };
-    ws.onmessage = (ev) => {
+    clearTimers();
+    let socket: WebSocket;
+    try {
+      socket = createSocket(wsUrl);
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : "无法创建 WebSocket 连接";
+      lastDisconnectedAt = Date.now();
+      scheduleRetry();
+      return;
+    }
+    ws = socket;
+
+    socket.onopen = () => {
+      if (closed || ws !== socket) return;
+      attempt = 0;
+      wasConnected = true;
+      lastConnectedAt = Date.now();
+      lastError = undefined;
+      emitState("connected");
       try {
-        const data = JSON.parse(String(ev.data)) as WsServerEnvelope;
+        socket.send(JSON.stringify({ type: "subscribe", channelIds: ["*"] }));
+      } catch {
+        // ignore; heartbeat/close will catch broken pipe
+      }
+      startHeartbeat(socket);
+    };
+
+    socket.onmessage = (ev) => {
+      if (closed || ws !== socket) return;
+      if (pongTimeoutTimer) {
+        clearTimeout(pongTimeoutTimer);
+        pongTimeoutTimer = null;
+      }
+      try {
+        const data = JSON.parse(String(ev.data)) as WsServerEnvelope & { type?: string };
+        if (data?.type === "pong") return;
         if (data && data.event) onEnvelope(data);
       } catch {
         // ignore
       }
     };
-    ws.onclose = () => {
-      onStatusChange(false);
-      if (!closed) {
-        retryTimer = setTimeout(connect, 2000);
+
+    socket.onerror = () => {
+      if (closed || ws !== socket) return;
+      if (!lastError) lastError = "WebSocket 通信异常";
+      try {
+        socket.close();
+      } catch {
+        // ignore
       }
     };
-    ws.onerror = () => {
-      ws?.close();
+
+    socket.onclose = () => {
+      if (ws !== socket) return;
+      ws = null;
+      clearHeartbeat();
+      if (closed) return;
+      lastDisconnectedAt = Date.now();
+      scheduleRetry();
     };
   };
 
+  const scheduleRetry = () => {
+    if (closed) return;
+    attempt += 1;
+    if (attempt <= maxAttempts) {
+      const delay = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)] ?? 5000;
+      if (!lastError) lastError = "与 Daemon 的连接已断开";
+      emitState("reconnecting", delay);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, delay);
+    } else {
+      attempt = maxAttempts;
+      if (!lastError) lastError = "多次自动重连失败，请检查网络或 Daemon 状态";
+      emitState("disconnected");
+    }
+  };
+
+  const reconnectNow = () => {
+    if (closed) return;
+    clearTimers();
+    const prev = ws;
+    ws = null;
+    if (prev) {
+      try {
+        prev.close();
+      } catch {
+        // ignore
+      }
+    }
+    attempt = 1;
+    lastError = undefined;
+    emitState(wasConnected ? "reconnecting" : "connecting");
+    connect();
+  };
+
+  const handleOnline = () => {
+    if (closed) return;
+    if (!ws || ws.readyState !== 1) {
+      reconnectNow();
+    }
+  };
+
+  const handleOffline = () => {
+    if (closed) return;
+    lastError = "检测到本机网络已离线";
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+  }
+
+  emitState("connecting");
   connect();
-  return () => {
-    closed = true;
-    if (retryTimer) clearTimeout(retryTimer);
-    ws?.close();
+
+  return {
+    disconnect: () => {
+      closed = true;
+      clearTimers();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOnline);
+        window.removeEventListener("offline", handleOffline);
+      }
+      const current = ws;
+      ws = null;
+      if (current) {
+        try {
+          current.close();
+        } catch {
+          // ignore
+        }
+      }
+    },
+    reconnectNow,
   };
 }
