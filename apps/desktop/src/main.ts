@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, shell } from "electron";
+import { app, BrowserWindow, nativeImage, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
 import { registerNotificationBridge } from "./notifications.js";
@@ -15,6 +15,8 @@ const DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
 const APP_ICON = app.isPackaged
   ? path.join(process.resourcesPath, "haoagent.ico")
   : path.resolve(__dirname, "../assets/haoagent.ico");
+
+const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagent.desktop.dev";
 
 let daemonProc: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -55,7 +57,14 @@ async function ensureDaemonRunning(): Promise<void> {
   }
 }
 
+function loadAppIcon(): Electron.NativeImage | undefined {
+  if (!fs.existsSync(APP_ICON)) return undefined;
+  const img = nativeImage.createFromPath(APP_ICON);
+  return img.isEmpty() ? undefined : img;
+}
+
 async function createMainWindow(): Promise<void> {
+  const winIcon = process.platform === "win32" ? loadAppIcon() : undefined;
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -76,11 +85,29 @@ async function createMainWindow(): Promise<void> {
     },
   });
 
-  // Keep the application menu registered for its native editing accelerators.
-  if (process.platform === "win32") mainWindow.setMenuBarVisibility(false);
+  // Bind taskbar icon & identity explicitly on Windows so unpackaged dev builds
+  // display haoagent.ico instead of electron.exe's embedded default atom icon.
+  if (process.platform === "win32") {
+    mainWindow.setMenuBarVisibility(false);
+    if (fs.existsSync(APP_ICON)) {
+      const appEntryDir = path.resolve(__dirname, "..");
+      mainWindow.setAppDetails({
+        appId: APP_USER_MODEL_ID,
+        appIconPath: APP_ICON,
+        appIconIndex: 0,
+        relaunchCommand: app.isPackaged
+          ? `"${process.execPath}"`
+          : `"${process.execPath}" "${appEntryDir}"`,
+        relaunchDisplayName: "haoAgent",
+      });
+    }
+  }
 
   mainWindow.once("ready-to-show", () => {
     console.log("[haoAgent Desktop] Window ready-to-show");
+    if (process.platform === "win32" && winIcon && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setIcon(winIcon);
+    }
     mainWindow?.show();
     mainWindow?.focus();
   });
@@ -116,7 +143,9 @@ async function createMainWindow(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
-  if (process.platform === "win32") app.setAppUserModelId("com.haoagent.desktop");
+  if (process.platform === "win32") {
+    app.setAppUserModelId(APP_USER_MODEL_ID);
+  }
   configureAboutPanel();
   await ensureDaemonRunning();
   await createMainWindow();

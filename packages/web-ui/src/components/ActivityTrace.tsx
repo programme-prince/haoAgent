@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChannelRecord,
   MessageRecord,
@@ -9,15 +9,29 @@ import type {
   ToolCallSnapshot,
 } from "@haoagent/shared";
 import type { WsConnectionState } from "../api.js";
-import { IconCheck, IconChevronDown, IconChevronRight, IconClose } from "../icons.js";
+import {
+  IconBrain,
+  IconChevronDown,
+  IconChevronUp,
+  IconDeliverFile,
+  IconEdit,
+  IconFile,
+  IconSearch,
+  IconTerminal,
+  IconThoughtNode,
+  IconToolSpark,
+} from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { SubsessionCard } from "./SubsessionCard.js";
+
+type ToolCategory = "read" | "write" | "cmd" | "search" | "memory" | "collab" | "deliver" | "other";
 
 interface FormattedToolStep {
   verb: string;
   target: string;
   fullTarget?: string;
-  category: "read" | "write" | "cmd" | "search" | "memory" | "collab" | "other";
+  displayCommand?: string;
+  category: ToolCategory;
 }
 
 interface ResolvedToolStep {
@@ -30,6 +44,15 @@ type TimelineItem =
   | { kind: "thought"; key: string; text: string }
   | { kind: "text"; key: string; text: string }
   | { kind: "tool"; key: string; step: ResolvedToolStep }
+  | { kind: "subsession"; key: string; block: SubsessionTimelineBlock };
+
+type ProcessEntry =
+  | { kind: "thought"; key: string; text: string }
+  | { kind: "tool"; key: string; step: ResolvedToolStep };
+
+type TimelineSegment =
+  | { kind: "process"; key: string; entries: ProcessEntry[] }
+  | { kind: "text"; key: string; text: string }
   | { kind: "subsession"; key: string; block: SubsessionTimelineBlock };
 
 function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineBlock | null {
@@ -134,6 +157,12 @@ function looksLikeShellCommand(text: string): boolean {
   return false;
 }
 
+function formatThoughtPreview(text: string): string {
+  const compact = text.replace(/\s+/g, " ").trim();
+  if (!compact) return "";
+  return compact.length > 180 ? `${compact.slice(0, 180)}…` : compact;
+}
+
 function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   const rawName = (tc.toolName || "tool").trim();
   const shortName = rawName.replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "");
@@ -143,16 +172,16 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
 
   if (lower === "read" || lower === "read_file" || lower === "view_file") {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
-    return { verb: "读取", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "read" };
+    return { verb: "读取文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "read" };
   }
 
   if (lower === "edit" || lower === "multiedit" || lower === "edit_file" || lower === "replace_file_content") {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
-    return { verb: "编辑", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
+    return { verb: "编辑文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
   }
   if (lower === "write" || lower === "write_file" || lower === "filechange" || itemType === "filechange") {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
-    return { verb: "写入", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
+    return { verb: "写入文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
   }
 
   if (
@@ -169,8 +198,9 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     const preview = unwrapped || cmd.replace(/\s+/g, " ");
     return {
       verb: "运行命令",
-      target: preview ? (preview.length > 96 ? `${preview.slice(0, 96)}…` : preview) : "终端命令",
+      target: preview ? (preview.length > 140 ? `${preview.slice(0, 140)}…` : preview) : "终端命令",
       fullTarget: cmd || undefined,
+      displayCommand: unwrapped || cmd || undefined,
       category: "cmd",
     };
   }
@@ -182,20 +212,20 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   if (lower === "grep" || lower === "glob" || lower === "search" || lower === "find_by_name") {
     const pat = pickStr(args, ["pattern", "query", "regex"]);
     const p = pickStr(args, ["path", "dir"]);
-    const label = pat ? `"${pat.slice(0, 36)}"${p ? ` · ${basenameOf(p)}` : ""}` : p ? basenameOf(p) : "代码库";
+    const label = pat ? `"${pat.slice(0, 48)}"${p ? ` · ${basenameOf(p)}` : ""}` : p ? basenameOf(p) : "代码库";
     return { verb: "搜索", target: label, fullTarget: pat || p || undefined, category: "search" };
   }
 
   if (lower === "websearch" || lower === "search_web") {
     const q = pickStr(args, ["query", "q"]);
-    return { verb: "检索网页", target: q ? q.slice(0, 48) : "网络信息", fullTarget: q || undefined, category: "search" };
+    return { verb: "检索网页", target: q ? q.slice(0, 64) : "网络信息", fullTarget: q || undefined, category: "search" };
   }
   if (lower === "webfetch" || lower === "fetch") {
     const u = pickStr(args, ["url"]);
-    return { verb: "抓取网页", target: u ? u.slice(0, 52) : "URL", fullTarget: u || undefined, category: "read" };
+    return { verb: "抓取网页", target: u ? u.slice(0, 72) : "URL", fullTarget: u || undefined, category: "read" };
   }
 
-  const hubMap: Record<string, { verb: string; keys: string[]; cat: FormattedToolStep["category"] }> = {
+  const hubMap: Record<string, { verb: string; keys: string[]; cat: ToolCategory }> = {
     search_memory: { verb: "检索记忆", keys: ["query"], cat: "memory" },
     save_memory: { verb: "保存记忆", keys: ["content"], cat: "memory" },
     forget_memory: { verb: "遗忘记忆", keys: ["query", "id"], cat: "memory" },
@@ -214,7 +244,7 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     list_items: { verb: "列出工作项", keys: [], cat: "read" },
     close_item: { verb: "关闭工作项", keys: ["item_id"], cat: "collab" },
     propose_action: { verb: "发起确认卡片", keys: ["title", "kind"], cat: "collab" },
-    send_artifact: { verb: "交付文件", keys: ["filename", "path"], cat: "write" },
+    send_artifact: { verb: "交付文件", keys: ["path", "filename"], cat: "deliver" },
     create_automation: { verb: "创建自动化", keys: ["name"], cat: "collab" },
     list_automations: { verb: "查看自动化列表", keys: [], cat: "read" },
   };
@@ -223,7 +253,7 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     const val = pickStr(args, hub.keys);
     return {
       verb: hub.verb,
-      target: val ? (val.length > 44 ? `${val.slice(0, 44)}…` : val) : "",
+      target: val ? (val.length > 96 ? `${val.slice(0, 96)}…` : val) : "",
       fullTarget: val || undefined,
       category: hub.cat,
     };
@@ -234,43 +264,86 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     const compact = shortName.replace(/\s+/g, " ");
     return {
       verb: "执行操作",
-      target: compact.length > 96 ? `${compact.slice(0, 96)}…` : compact,
+      target: compact.length > 120 ? `${compact.slice(0, 120)}…` : compact,
       fullTarget: shortName,
       category: "other",
     };
   }
   return {
     verb: shortName.length > 36 ? `${shortName.slice(0, 36)}…` : shortName,
-    target: firstVal ? (firstVal.length > 64 ? `${firstVal.slice(0, 64)}…` : firstVal) : "",
+    target: firstVal ? (firstVal.length > 84 ? `${firstVal.slice(0, 84)}…` : firstVal) : "",
     fullTarget: firstVal || (shortName.length > 36 ? shortName : undefined),
     category: "other",
   };
 }
 
-function buildCompactSummary(hasThought: boolean, steps: ResolvedToolStep[]): string {
-  if (steps.length === 0) {
-    return "已查看思考过程";
+function buildSegmentSummary(entries: ProcessEntry[]): string {
+  let thoughtCount = 0;
+  let toolCount = 0;
+  for (const entry of entries) {
+    if (entry.kind === "thought") thoughtCount++;
+    else toolCount++;
   }
-
-  const counts = { read: 0, write: 0, cmd: 0, search: 0, other: 0 };
-  for (const s of steps) {
-    if (s.info.category === "read") counts.read++;
-    else if (s.info.category === "write") counts.write++;
-    else if (s.info.category === "cmd") counts.cmd++;
-    else if (s.info.category === "search") counts.search++;
-    else counts.other++;
-  }
-
   const parts: string[] = [];
-  if (counts.read > 0) parts.push(`读取 ${counts.read} 个文件`);
-  if (counts.write > 0) parts.push(`修改 ${counts.write} 处文件`);
-  if (counts.cmd > 0) parts.push(`运行 ${counts.cmd} 条命令`);
-  if (counts.search > 0) parts.push(`检索 ${counts.search} 次`);
-  if (counts.other > 0 && parts.length === 0) parts.push(`调用 ${counts.other} 个工具`);
+  if (thoughtCount > 0) parts.push(`执行 ${thoughtCount} 次思考`);
+  if (toolCount > 0) parts.push(`调用 ${toolCount} 次工具`);
+  return parts.length > 0 ? parts.join("，") : "执行过程";
+}
 
-  const prefix = hasThought ? "已思考 · " : "";
-  const detail = parts.length > 0 ? `（${parts.join("、")}）` : "";
-  return `${prefix}执行了 ${steps.length} 步操作${detail}`;
+function renderCategoryIcon(category: ToolCategory) {
+  switch (category) {
+    case "read":
+      return <IconFile size={13} />;
+    case "write":
+      return <IconEdit size={13} />;
+    case "cmd":
+      return <IconTerminal size={13} />;
+    case "search":
+      return <IconSearch size={13} />;
+    case "memory":
+      return <IconBrain size={13} />;
+    case "deliver":
+      return <IconDeliverFile size={13} />;
+    default:
+      return <IconToolSpark size={14} />;
+  }
+}
+
+function CopyActionButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => setCopied(false), 1400);
+      },
+      () => {}
+    );
+  };
+
+  return (
+    <button
+      type="button"
+      className={`trace-copy-btn ${copied ? "copied" : ""}`}
+      onClick={handleCopy}
+      title={copied ? "已复制" : "复制内容"}
+    >
+      {copied ? "已复制" : "复制"}
+    </button>
+  );
 }
 
 /** Extract the final visible reply text for clipboard copy (falling back to full content). */
@@ -311,7 +384,7 @@ export function MessageTimeline(props: {
   onCopyPartial?: () => void;
 }) {
   const isStreaming = props.status === "streaming";
-  const [manualOpen, setManualOpen] = useState<boolean | undefined>(undefined);
+  const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
   const [showConnDetail, setShowConnDetail] = useState(false);
@@ -424,6 +497,38 @@ export function MessageTimeline(props: {
     return result;
   }, [props.blocks, props.thought, props.content, steps]);
 
+  const segments = useMemo<TimelineSegment[]>(() => {
+    const grouped: TimelineSegment[] = [];
+    let currentEntries: ProcessEntry[] = [];
+    let groupIndex = 0;
+
+    const flushProcess = () => {
+      if (currentEntries.length > 0) {
+        grouped.push({
+          kind: "process",
+          key: `proc-${groupIndex++}-${currentEntries[0].key}`,
+          entries: currentEntries,
+        });
+        currentEntries = [];
+      }
+    };
+
+    for (const item of items) {
+      if (item.kind === "thought" || item.kind === "tool") {
+        currentEntries.push(item);
+      } else {
+        flushProcess();
+        grouped.push(item);
+      }
+    }
+    flushProcess();
+    return grouped;
+  }, [items]);
+
+  const toggleGroup = (key: string, currentOpen: boolean) => {
+    setGroupOpenOverrides((prev) => ({ ...prev, [key]: !currentOpen }));
+  };
+
   const toggleCallDetail = (callId: string) => {
     setExpandedCallIds((prev) => ({ ...prev, [callId]: !prev[callId] }));
   };
@@ -432,318 +537,335 @@ export function MessageTimeline(props: {
     setThoughtOpenOverrides((prev) => ({ ...prev, [key]: !currentOpen }));
   };
 
-  const renderToolItem = (step: ResolvedToolStep, key: string) => {
-    const { tc, info, effectiveStatus } = step;
-    const isStepOpen = Boolean(expandedCallIds[tc.callId]);
-    const hasArgs = tc.args && Object.keys(tc.args).length > 0;
-    const hasFullCommand = info.category === "cmd" && Boolean(info.fullTarget);
-    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasFullCommand;
+  const connPhase = props.connectionState?.phase;
+  const isReconnecting = connPhase === "reconnecting";
+  const isDisconnected = connPhase === "disconnected";
+  const hasPartialContent = Boolean(props.content.trim() || props.thought.trim());
+
+  const renderConnectionNotice = () => {
+    if (!isStreaming) return null;
+    if (isReconnecting) {
+      return (
+        <div className="msg-conn-notice warn" role="status">
+          <span className="msg-conn-dot warn" />
+          <span>
+            连接已断开，正在重连（第 {Math.max(1, props.connectionState?.attempt ?? 1)}/
+            {props.connectionState?.maxAttempts ?? 5} 次）…
+          </span>
+          {props.onReconnectNow && (
+            <button type="button" className="btn xs" onClick={props.onReconnectNow}>
+              立即重连
+            </button>
+          )}
+        </div>
+      );
+    }
+    if (isDisconnected) {
+      return (
+        <div className="msg-conn-notice error" role="alert">
+          <div className="msg-conn-notice-head">
+            <span className="msg-conn-dot error" />
+            <span className="msg-conn-notice-title">
+              连接已中断，无法继续接收实时输出
+            </span>
+          </div>
+          <div className="msg-conn-notice-desc">
+            多次自动重连未成功。若服务端仍在继续处理，恢复连接或刷新后会自动补齐进度。
+          </div>
+          <div className="msg-conn-notice-actions">
+            {props.onReconnectNow && (
+              <button type="button" className="btn primary xs" onClick={props.onReconnectNow}>
+                重新连接
+              </button>
+            )}
+            {props.onRefreshProgress && (
+              <button type="button" className="btn xs" onClick={props.onRefreshProgress}>
+                刷新进度
+              </button>
+            )}
+            {hasPartialContent && props.onCopyPartial && (
+              <button type="button" className="btn xs" onClick={props.onCopyPartial}>
+                复制已有内容
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn xs"
+              onClick={() => setShowConnDetail((v) => !v)}
+            >
+              {showConnDetail ? "收起详情" : "查看详情"}
+            </button>
+          </div>
+          {showConnDetail && (
+            <div className="msg-conn-notice-detail">
+              <div>原因：{props.connectionState?.lastError || "WebSocket 连接中断"}</div>
+              {props.connectionState?.lastDisconnectedAt && (
+                <div>
+                  断线时间：{new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString()}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const renderThoughtEntry = (entry: { kind: "thought"; key: string; text: string }, isLiveActive: boolean) => {
+    const isOpen = thoughtOpenOverrides[entry.key] ?? isLiveActive;
+    const preview = formatThoughtPreview(entry.text);
+
     return (
-      <div key={key} className={`activity-step ${effectiveStatus}`}>
+      <div
+        key={entry.key}
+        className={`trace-entry trace-entry-thought ${isOpen ? "open" : ""} ${isLiveActive ? "live" : ""}`}
+      >
         <button
           type="button"
-          className={`activity-step-row ${hasDetails ? "clickable" : ""}`}
-          onClick={() => hasDetails && toggleCallDetail(tc.callId)}
-          title={info.fullTarget || tc.toolName}
+          className="trace-row clickable"
+          aria-expanded={isOpen}
+          onClick={() => toggleThoughtItem(entry.key, isOpen)}
         >
-          <span className={`activity-step-icon ${effectiveStatus}`}>
-            {effectiveStatus === "completed" ? (
-              <IconCheck size={11} />
-            ) : effectiveStatus === "error" ? (
-              <IconClose size={10} />
+          <span className="trace-row-icon">
+            {isOpen ? (
+              <IconChevronUp size={13} />
+            ) : isLiveActive ? (
+              <span className="activity-live-dot" />
             ) : (
-              <span className="activity-spinner" />
+              <IconThoughtNode size={14} />
             )}
           </span>
-          <span className="activity-step-verb">{info.verb}</span>
-          {info.target && <code className="activity-step-target">{info.target}</code>}
-          {hasDetails && (
-            <span className="activity-step-expand">{isStepOpen ? "收起" : "详情"}</span>
+          <span className="trace-row-label">{isLiveActive ? "正在思考" : "思考"}</span>
+          {preview && (
+            <>
+              <span className="trace-row-sep" aria-hidden="true">·</span>
+              <span className="trace-row-preview">{preview}</span>
+            </>
           )}
         </button>
 
-        {isStepOpen && hasDetails && (
-          <div className="activity-step-detail">
-            {hasFullCommand && (
-              <div className="activity-detail-block">
-                <div className="activity-detail-label">完整命令</div>
-                <pre className="activity-detail-pre">{info.fullTarget}</pre>
-              </div>
-            )}
-            {hasArgs && (
-              <div className="activity-detail-block">
-                <div className="activity-detail-label">
-                  参数 ({info.category === "cmd" ? "commandExecution" : tc.toolName})
-                </div>
-                <pre className="activity-detail-pre">{JSON.stringify(tc.args, null, 2)}</pre>
-              </div>
-            )}
-            {tc.resultPreview && (
-              <div className="activity-detail-block">
-                <div className="activity-detail-label">返回预览</div>
-                <pre className="activity-detail-pre">{tc.resultPreview}</pre>
-              </div>
-            )}
+        {isOpen && (
+          <div className="trace-detail-card trace-detail-thought">
+            <div className="trace-card-head">
+              <span className={`trace-card-dot ${isLiveActive ? "running" : "neutral"}`} aria-hidden="true" />
+              <span className="trace-card-title">{isLiveActive ? "正在思考" : "思考过程"}</span>
+              <CopyActionButton text={entry.text} />
+            </div>
+            <div className="trace-thought-body">{entry.text}</div>
           </div>
         )}
       </div>
     );
   };
 
-  // While streaming: render each thought, tool call, and intermediate LLM text step-by-step in exact order
-  if (isStreaming) {
-    const connPhase = props.connectionState?.phase;
-    const isReconnecting = connPhase === "reconnecting";
-    const isDisconnected = connPhase === "disconnected";
-    const hasPartialContent = Boolean(props.content.trim() || props.thought.trim());
+  const renderToolEntry = (step: ResolvedToolStep, key: string) => {
+    const { tc, info, effectiveStatus } = step;
+    const isRunning = effectiveStatus === "running" || effectiveStatus === "pending";
+    const isError = effectiveStatus === "error";
+    const isStepOpen = Boolean(expandedCallIds[tc.callId]);
+    const hasArgs = tc.args && Object.keys(tc.args).length > 0;
+    const hasCommand = info.category === "cmd" && Boolean(info.displayCommand || info.fullTarget);
+    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasCommand;
+    const commandText = info.displayCommand || info.fullTarget || "";
 
-    const renderConnectionNotice = () => {
-      if (isReconnecting) {
-        return (
-          <div className="msg-conn-notice warn" role="status">
-            <span className="msg-conn-dot warn" />
-            <span>
-              连接已断开，正在重连（第 {Math.max(1, props.connectionState?.attempt ?? 1)}/
-              {props.connectionState?.maxAttempts ?? 5} 次）…
-            </span>
-            {props.onReconnectNow && (
-              <button type="button" className="btn xs" onClick={props.onReconnectNow}>
-                立即重连
-              </button>
+    return (
+      <div
+        key={key}
+        className={`trace-entry trace-entry-tool ${effectiveStatus} ${isStepOpen ? "open" : ""}`}
+      >
+        <button
+          type="button"
+          className={`trace-row ${hasDetails ? "clickable" : ""}`}
+          aria-expanded={hasDetails ? isStepOpen : undefined}
+          onClick={() => hasDetails && toggleCallDetail(tc.callId)}
+          title={info.fullTarget || tc.toolName}
+        >
+          <span className={`trace-row-icon ${effectiveStatus}`}>
+            {isRunning ? (
+              <span className="activity-spinner" />
+            ) : isStepOpen && hasDetails ? (
+              <IconChevronUp size={13} />
+            ) : (
+              renderCategoryIcon(info.category)
             )}
-          </div>
-        );
-      }
-      if (isDisconnected) {
-        return (
-          <div className="msg-conn-notice error" role="alert">
-            <div className="msg-conn-notice-head">
-              <span className="msg-conn-dot error" />
-              <span className="msg-conn-notice-title">
-                连接已中断，无法继续接收实时输出
+          </span>
+          <span className="trace-row-label">{info.verb}</span>
+          {info.target && (
+            <>
+              <span className="trace-row-sep" aria-hidden="true">·</span>
+              <span className={`trace-row-preview ${info.category === "cmd" ? "mono" : ""}`}>
+                {info.target}
               </span>
+            </>
+          )}
+          {isError && <span className="trace-row-error-tag">失败</span>}
+        </button>
+
+        {isStepOpen && hasDetails && (
+          info.category === "cmd" ? (
+            <div className="trace-detail-card trace-detail-cmd">
+              <div className="trace-card-head">
+                <span className={`trace-card-dot ${effectiveStatus}`} aria-hidden="true" />
+                <code className="trace-cmd-line" title={info.fullTarget || commandText}>
+                  <span className="trace-cmd-prompt">$</span> {commandText || tc.toolName}
+                </code>
+                <CopyActionButton text={commandText || tc.resultPreview || ""} />
+              </div>
+              {tc.resultPreview ? (
+                <div className="trace-cmd-output">
+                  <pre className="trace-detail-pre trace-cmd-pre">{tc.resultPreview}</pre>
+                </div>
+              ) : hasArgs ? (
+                <div className="trace-card-body">
+                  <div className="trace-detail-section">
+                    <div className="trace-detail-label">参数</div>
+                    <pre className="trace-detail-pre">{JSON.stringify(tc.args, null, 2)}</pre>
+                  </div>
+                </div>
+              ) : null}
             </div>
-            <div className="msg-conn-notice-desc">
-              多次自动重连未成功。若服务端仍在继续处理，恢复连接或刷新后会自动补齐进度。
-            </div>
-            <div className="msg-conn-notice-actions">
-              {props.onReconnectNow && (
-                <button type="button" className="btn primary xs" onClick={props.onReconnectNow}>
-                  重新连接
-                </button>
-              )}
-              {props.onRefreshProgress && (
-                <button type="button" className="btn xs" onClick={props.onRefreshProgress}>
-                  刷新进度
-                </button>
-              )}
-              {hasPartialContent && props.onCopyPartial && (
-                <button type="button" className="btn xs" onClick={props.onCopyPartial}>
-                  复制已有内容
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn xs"
-                onClick={() => setShowConnDetail((v) => !v)}
-              >
-                {showConnDetail ? "收起详情" : "查看详情"}
-              </button>
-            </div>
-            {showConnDetail && (
-              <div className="msg-conn-notice-detail">
-                <div>原因：{props.connectionState?.lastError || "WebSocket 连接中断"}</div>
-                {props.connectionState?.lastDisconnectedAt && (
-                  <div>
-                    断线时间：{new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString()}
+          ) : (
+            <div className="trace-detail-card">
+              <div className="trace-card-head">
+                <span className={`trace-card-dot ${effectiveStatus}`} aria-hidden="true" />
+                <span className="trace-card-title" title={info.fullTarget || tc.toolName}>
+                  {info.fullTarget || tc.toolName}
+                </span>
+                <CopyActionButton
+                  text={tc.resultPreview || (hasArgs ? JSON.stringify(tc.args, null, 2) : tc.toolName)}
+                />
+              </div>
+              <div className="trace-card-body">
+                {hasArgs && (
+                  <div className="trace-detail-section">
+                    <div className="trace-detail-label">输入参数</div>
+                    <pre className="trace-detail-pre">{JSON.stringify(tc.args, null, 2)}</pre>
+                  </div>
+                )}
+                {tc.resultPreview && (
+                  <div className="trace-detail-section">
+                    <div className="trace-detail-label">输出预览</div>
+                    <pre className="trace-detail-pre">{tc.resultPreview}</pre>
                   </div>
                 )}
               </div>
-            )}
-          </div>
-        );
-      }
-      return null;
-    };
+            </div>
+          )
+        )}
+      </div>
+    );
+  };
 
-    if (items.length === 0) {
-      if (isReconnecting || isDisconnected) {
-        return <div className="msg-timeline-live">{renderConnectionNotice()}</div>;
-      }
-      return (
-        <div className="msg-bot-text">
-          <span className="streaming-dots">思考中...</span>
-        </div>
-      );
+  if (isStreaming && segments.length === 0) {
+    if (isReconnecting || isDisconnected) {
+      return <div className="msg-timeline-live">{renderConnectionNotice()}</div>;
     }
     return (
-      <div className="msg-timeline-live">
-        {items.map((item, idx) => {
-          const isLast = idx === items.length - 1;
-          if (item.kind === "thought") {
-            const isOpen = thoughtOpenOverrides[item.key] ?? isLast;
-            return (
-              <div
-                key={item.key}
-                className={`timeline-thought-step ${isLast && !isDisconnected ? "live" : ""} ${isOpen ? "open" : "collapsed"}`}
-              >
-                <button
-                  type="button"
-                  className="timeline-thought-toggle"
-                  onClick={() => toggleThoughtItem(item.key, isOpen)}
-                >
-                  <span className="activity-chevron">
-                    {isOpen ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
-                  </span>
-                  {isLast && !isDisconnected && <span className="activity-live-dot" />}
-                  <span>{isLast && !isDisconnected ? "正在思考" : "已思考"}</span>
-                </button>
-                {isOpen && <div className="activity-thought-text">{item.text}</div>}
-              </div>
-            );
-          }
-          if (item.kind === "tool") {
-            return renderToolItem(item.step, item.key);
-          }
-          if (item.kind === "subsession") {
-            return (
-              <SubsessionCard
-                key={item.key}
-                block={item.block}
-                targetChannel={props.channelMap?.get(item.block.sessionId)}
-                mentionTokens={props.mentionTokens}
-                onJumpToSession={props.onJumpToSession}
-              />
-            );
-          }
-          return (
-            <div key={item.key} className="msg-bot-text timeline-text-step">
-              <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} />
-            </div>
-          );
-        })}
-        {renderConnectionNotice()}
+      <div className="msg-bot-text">
+        <span className="streaming-dots">思考中...</span>
       </div>
     );
   }
 
-  // After turn completes: split into collapsible process steps + always-visible subsession cards & final reply.
-  // Subsession cards are explicitly excluded from the collapsible trace so they are never hidden inside thinking steps.
-  let lastProcessIdx = -1;
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].kind === "thought" || items[i].kind === "tool") {
-      lastProcessIdx = i;
+  let lastProcessSegIdx = -1;
+  for (let i = segments.length - 1; i >= 0; i--) {
+    if (segments[i].kind === "process") {
+      lastProcessSegIdx = i;
       break;
     }
   }
-  const rawProcessItems = lastProcessIdx >= 0 ? items.slice(0, lastProcessIdx + 1) : [];
-  const processItems = rawProcessItems.filter((item) => item.kind !== "subsession");
-  const pinnedSubsessions = rawProcessItems.filter(
-    (item): item is { kind: "subsession"; key: string; block: SubsessionTimelineBlock } =>
-      item.kind === "subsession"
-  );
-  const finalItems = lastProcessIdx >= 0 ? items.slice(lastProcessIdx + 1) : items;
 
-  const hasProcessThought = processItems.some((i) => i.kind === "thought");
-  const processSteps = processItems
-    .filter((i): i is { kind: "tool"; key: string; step: ResolvedToolStep } => i.kind === "tool")
-    .map((i) => i.step);
-  const hasIntermediateText = processItems.some((i) => i.kind === "text");
-  const defaultOpen = finalItems.length === 0 && pinnedSubsessions.length === 0 && hasIntermediateText;
-  const open = manualOpen !== undefined ? manualOpen : defaultOpen;
-  const summaryText = buildCompactSummary(hasProcessThought, processSteps);
-  const hasResult = finalItems.length > 0 || pinnedSubsessions.length > 0 || props.hasAttachments;
-  const outcome = props.status === "error" ? { tone: "err", label: "执行失败" }
-    : props.status === "cancelled" ? { tone: "warn", label: "已中断" }
-    : props.status === "done" && !hasResult ? { tone: "warn", label: "未生成回复" }
-    : null;
+  const hasResult =
+    segments.some((s) => s.kind === "text" || s.kind === "subsession") || Boolean(props.hasAttachments);
+  const outcome = isStreaming
+    ? null
+    : props.status === "error"
+      ? { tone: "err", label: "执行失败" }
+      : props.status === "cancelled"
+        ? { tone: "warn", label: "已中断" }
+        : props.status === "done" && !hasResult
+          ? { tone: "warn", label: "未生成回复" }
+          : null;
 
   return (
-    <>
-      {processItems.length > 0 && (
-        <div className={`activity-trace ${open ? "open" : ""}`}>
-          <button
-            type="button"
-            className="activity-summary-btn"
-            aria-expanded={open}
-            onClick={() => setManualOpen(!open)}
-          >
-            <span className="activity-chevron">
-              {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-            </span>
-            <span className={`activity-status-dot ${outcome?.tone ?? "ok"}`} aria-hidden="true" />
-            <span className="activity-summary-text">{summaryText}</span>
-            {outcome && <span className={`activity-summary-outcome ${outcome.tone}`}>{outcome.label}</span>}
-          </button>
+    <div className={`msg-timeline ${isStreaming ? "msg-timeline-live" : ""}`}>
+      {segments.map((seg, segIdx) => {
+        if (seg.kind === "process") {
+          const isLastSegment = segIdx === segments.length - 1;
+          const isLastProcessSegment = segIdx === lastProcessSegIdx;
+          const isLiveGroup = isStreaming && isLastSegment && !isDisconnected;
+          const defaultOpen = isLiveGroup;
+          const isOpen = groupOpenOverrides[seg.key] ?? defaultOpen;
+          const summaryText = buildSegmentSummary(seg.entries);
+          const groupOutcome = isLastProcessSegment ? outcome : null;
 
-          {open && (
-            <div className="activity-body">
-              <div className="activity-timeline">
-                {processItems.map((item) => {
-                  if (item.kind === "thought") {
-                    return (
-                      <div key={item.key} className="activity-thought">
-                        <div className="activity-thought-text">{item.text}</div>
-                      </div>
-                    );
-                  }
-                  if (item.kind === "tool") {
-                    return renderToolItem(item.step, item.key);
-                  }
-                  return (
-                    <div key={item.key} className="activity-intermediate-text msg-bot-text">
-                      <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {pinnedSubsessions.length > 0 && (
-        <div className="subsession-card-list">
-          {pinnedSubsessions.map((item) => (
-            <SubsessionCard
-              key={item.key}
-              block={item.block}
-              targetChannel={props.channelMap?.get(item.block.sessionId)}
-              mentionTokens={props.mentionTokens}
-              onJumpToSession={props.onJumpToSession}
-            />
-          ))}
-        </div>
-      )}
-
-      {finalItems.length > 0 && (
-        <div className="msg-bot-text">
-          {finalItems.map((item) => {
-            if (item.kind === "text") {
-              return (
-                <MarkdownContent
-                  key={item.key}
-                  content={item.text}
-                  mentionTokens={props.mentionTokens}
-                />
-              );
-            }
-            if (item.kind === "subsession") {
-              return (
-                <div key={item.key} className="subsession-card-inline">
-                  <SubsessionCard
-                    block={item.block}
-                    targetChannel={props.channelMap?.get(item.block.sessionId)}
-                    mentionTokens={props.mentionTokens}
-                    onJumpToSession={props.onJumpToSession}
+          return (
+            <div
+              key={seg.key}
+              className={`activity-trace ${isOpen ? "open" : ""} ${isLiveGroup ? "live" : ""}`}
+            >
+              <button
+                type="button"
+                className="activity-summary-btn"
+                aria-expanded={isOpen}
+                onClick={() => toggleGroup(seg.key, isOpen)}
+              >
+                <span className="activity-chevron">
+                  {isOpen ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
+                </span>
+                {isLiveGroup ? (
+                  <span className="activity-live-dot" aria-hidden="true" />
+                ) : (
+                  <span
+                    className={`activity-status-dot ${groupOutcome?.tone ?? "ok"}`}
+                    aria-hidden="true"
                   />
+                )}
+                <span className="activity-summary-text">{summaryText}</span>
+                {groupOutcome && (
+                  <span className={`activity-summary-outcome ${groupOutcome.tone}`}>
+                    {groupOutcome.label}
+                  </span>
+                )}
+              </button>
+
+              {isOpen && (
+                <div className="trace-group-list">
+                  {seg.entries.map((entry, entryIdx) => {
+                    const isEntryLive =
+                      isLiveGroup && entryIdx === seg.entries.length - 1;
+                    if (entry.kind === "thought") {
+                      return renderThoughtEntry(entry, isEntryLive);
+                    }
+                    return renderToolEntry(entry.step, entry.key);
+                  })}
                 </div>
-              );
-            }
-            return null;
-          })}
-        </div>
-      )}
-    </>
+              )}
+            </div>
+          );
+        }
+
+        if (seg.kind === "subsession") {
+          return (
+            <div key={seg.key} className="subsession-card-inline">
+              <SubsessionCard
+                block={seg.block}
+                targetChannel={props.channelMap?.get(seg.block.sessionId)}
+                mentionTokens={props.mentionTokens}
+                onJumpToSession={props.onJumpToSession}
+              />
+            </div>
+          );
+        }
+
+        return (
+          <div key={seg.key} className="msg-bot-text timeline-text-step">
+            <MarkdownContent content={seg.text} mentionTokens={props.mentionTokens} />
+          </div>
+        );
+      })}
+      {renderConnectionNotice()}
+    </div>
   );
 }

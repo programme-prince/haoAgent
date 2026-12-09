@@ -57,6 +57,12 @@ export const IconChevronDown = ({ size = 13, className }: IconProps) => (
   </svg>
 );
 
+export const IconChevronUp = ({ size = 13, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polyline points="6 15 12 9 18 15" />
+  </svg>
+);
+
 export const IconChevronRight = ({ size = 13, className }: IconProps) => (
   <svg {...base(size)} className={className}>
     <polyline points="9 18 15 12 9 6" />
@@ -574,5 +580,29 @@ export const IconBellOff = ({ size = 14, className }: IconProps) => (
     <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14" />
     <path d="M18 8a6 6 0 0 0-9.33-5" />
     <line x1="1" y1="1" x2="23" y2="23" />
+  </svg>
+);
+
+export const IconThoughtNode = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} strokeWidth={1.65} className={className}>
+    <circle cx="8.5" cy="8.5" r="3" />
+    <circle cx="15.5" cy="8.5" r="3" />
+    <circle cx="8.5" cy="15.5" r="3" />
+    <circle cx="15.5" cy="15.5" r="3" />
+  </svg>
+);
+
+export const IconToolSpark = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} strokeWidth={1.65} className={className}>
+    <path d="M12 3.5l1.6 4.9L18.5 10l-4.9 1.6L12 16.5l-1.6-4.9L5.5 10l4.9-1.6L12 3.5z" />
+    <circle cx="18.5" cy="17.5" r="1.1" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconDeliverFile = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} strokeWidth={1.65} className={className}>
+    <path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2.5 14 8 19.5 8" />
+    <polyline points="9.5 14.5 11.2 16.2 14.8 12.6" />
   </svg>
 );

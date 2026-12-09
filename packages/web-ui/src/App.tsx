@@ -352,6 +352,7 @@ export function App() {
     name: string;
   } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deletingChannelIds, setDeletingChannelIds] = useState<Record<string, boolean>>({});
   const [showCreateBot, setShowCreateBot] = useState(false);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showMentionMenu, setShowMentionMenu] = useState(false);
@@ -1773,13 +1774,24 @@ export function App() {
   const createSession = async (botId: string, runtimeType: "codex-app" | "claude-sdk", parentSessionId?: string) => {
     setCreatingSession(true);
     try {
-      const { channel } = await api.createBotSession(botId, { runtimeType, parentSessionId });
-      setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
+      const { channel, reused } = await api.createBotSession(botId, {
+        runtimeType,
+        parentSessionId,
+        reuseEmpty: true,
+      });
+      setChannels((current) =>
+        reused && current.some((item) => item.id === channel.id)
+          ? current.map((item) => (item.id === channel.id ? channel : item))
+          : [channel, ...current.filter((item) => item.id !== channel.id)]
+      );
       setSessionCreator(null);
       if (parentSessionId) setCollapsedRoots(prev => ({ ...prev, [parentSessionId]: false }));
       setShowNewSessionMenu(false);
       expandBot(botId);
       openChannelTab(channel.id);
+      if (reused) {
+        showToastMsg(`已切换到现有空会话「${channel.name}」`);
+      }
       requestAnimationFrame(() => composerRef.current?.focus());
     } catch (error) {
       showToastMsg(error instanceof Error ? error.message : String(error));
@@ -1962,23 +1974,50 @@ export function App() {
 
   const handleConfirmDelete = async () => {
     if (!deleteDialog) return;
-    setDeleteBusy(true);
-    try {
-      if (deleteDialog.kind === "bot") {
+    if (deleteDialog.kind === "bot") {
+      setDeleteBusy(true);
+      try {
         await api.deleteBot(deleteDialog.id);
         cleanupDeletedBotTabs(deleteDialog.id);
         showToastMsg(`已删除 Bot「${deleteDialog.name}」`);
-      } else {
-        await api.deleteChannel(deleteDialog.id);
-        cleanupDeletedChannelTabs(deleteDialog.id);
-        showToastMsg(`已删除「${deleteDialog.name}」`);
+        await refreshCore();
+        setDeleteDialog(null);
+      } catch (err) {
+        showToastMsg(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDeleteBusy(false);
       }
-      await refreshCore();
-      setDeleteDialog(null);
+      return;
+    }
+
+    const { id, name } = deleteDialog;
+    setDeleteDialog(null);
+    setDeletingChannelIds((prev) => ({ ...prev, [id]: true }));
+    cleanupDeletedChannelTabs(id);
+
+    const minAnimDelay = new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 220);
+    });
+
+    try {
+      await Promise.all([api.deleteChannel(id), minAnimDelay]);
+      setChannels((prev) => prev.filter((ch) => ch.id !== id));
+      setDeletingChannelIds((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      showToastMsg(`已删除「${name}」`);
+      void refreshCore();
     } catch (err) {
+      setDeletingChannelIds((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       showToastMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDeleteBusy(false);
     }
   };
   const activeGroupBots = useMemo(() =>
@@ -2695,7 +2734,7 @@ export function App() {
                             key={channel.id}
                             role="button"
                             tabIndex={0}
-                            className={`bot-session-row ${isPrimary ? "is-primary" : "is-sub"} ${opts?.nested ? "is-nested" : ""} ${channel.id === activeChannelId ? "active" : ""} ${opts?.hasActiveDescendant && opts?.isRootCollapsed ? "has-active-child" : ""} ${sessionContextOpen ? "context-open" : ""}`}
+                            className={`bot-session-row ${isPrimary ? "is-primary" : "is-sub"} ${opts?.nested ? "is-nested" : ""} ${channel.id === activeChannelId ? "active" : ""} ${opts?.hasActiveDescendant && opts?.isRootCollapsed ? "has-active-child" : ""} ${sessionContextOpen ? "context-open" : ""} ${deletingChannelIds[channel.id] ? "is-deleting" : ""}`}
                             aria-pressed={channel.id === activeChannelId}
                             title={sessionTooltip}
                             onClick={() => openChannelTab(channel.id)}
@@ -3013,7 +3052,7 @@ export function App() {
                         <button
                           key={ch.id}
                           type="button"
-                          className={`bot-row group-card ${isActive ? "active" : ""} ${isGroupContextOpen ? "context-open" : ""}`}
+                          className={`bot-row group-card ${isActive ? "active" : ""} ${isGroupContextOpen ? "context-open" : ""} ${deletingChannelIds[ch.id] ? "is-deleting" : ""}`}
                           onClick={() => openChannelTab(ch.id)}
                           onContextMenu={(e) =>
                             openSidebarContextMenu(e, { kind: "group", channel: ch })

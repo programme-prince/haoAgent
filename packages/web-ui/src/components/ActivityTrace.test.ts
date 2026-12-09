@@ -22,6 +22,7 @@ describe("MessageTimeline turn outcome", () => {
   it("keeps the summary neutral when a tool failed and the Bot finished with a reply", () => {
     const html = renderTimeline();
     expect(html).toContain('class="activity-status-dot ok"');
+    expect(html).toContain("执行 1 次思考，调用 2 次工具");
     expect(html).toContain("已用搜索结果完成回答。");
     expect(html).not.toContain("activity-summary-outcome");
   });
@@ -40,5 +41,54 @@ describe("MessageTimeline turn outcome", () => {
     const html = renderTimeline({ content: "", hasAttachments: true });
     expect(html).toContain('class="activity-status-dot ok"');
     expect(html).not.toContain("未生成回复");
+  });
+});
+
+describe("MessageTimeline segmented process runs & streaming rows", () => {
+  it("splits consecutive thought/tool runs around intermediate text blocks", () => {
+    const html = renderTimeline({
+      blocks: [
+        { type: "thought", text: "检查题源文件。" },
+        { type: "text", text: "用户替换了题源文件，我会重新读取。" },
+        { type: "thought", text: "准备运行命令检查目录。" },
+        { type: "tool", callId: "c1" },
+        { type: "tool", callId: "c2" },
+        { type: "text", text: "已完成全部处理。" },
+      ],
+      toolCalls: [
+        { callId: "c1", toolName: "Bash", args: { command: "ls -la" }, status: "completed", resultPreview: "ok" },
+        { callId: "c2", toolName: "Read", args: { path: "a/b.docx" }, status: "completed" },
+      ],
+    });
+
+    expect(html).toContain("执行 1 次思考");
+    expect(html).toContain("用户替换了题源文件，我会重新读取。");
+    expect(html).toContain("执行 1 次思考，调用 2 次工具");
+    expect(html).toContain("已完成全部处理。");
+  });
+
+  it("renders open flat single-line rows while streaming", () => {
+    const html = renderTimeline({
+      status: "streaming",
+      blocks: [
+        { type: "tool", callId: "c1" },
+        { type: "thought", text: "正在分析输出结果并准备下一步。" },
+      ],
+      toolCalls: [
+        {
+          callId: "c1",
+          toolName: "Bash",
+          args: { command: "Get-ChildItem" },
+          status: "completed",
+          resultPreview: "Name Length",
+        },
+      ],
+    });
+
+    expect(html).toContain("trace-group-list");
+    expect(html).toContain("运行命令");
+    expect(html).toContain("Get-ChildItem");
+    expect(html).toContain("正在思考");
+    expect(html).toContain("trace-detail-thought");
   });
 });
