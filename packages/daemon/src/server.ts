@@ -1041,7 +1041,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       sendJson(res, 404, { error: `Not found: ${req.method} ${pathname}` });
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      console.error("[daemon] HTTP request failed:", err);
+      const message = err instanceof Error && err.message ? err.message : "Request failed";
       sendJson(res, 400, { error: message });
     }
   });

@@ -402,7 +402,7 @@ export class AutomationEngine {
       summary = res.summary.slice(0, 500);
     } catch (err) {
       finalStatus = "error";
-      summary = err instanceof Error ? err.message : String(err);
+      summary = err instanceof Error && err.message ? err.message : "Automation execution failed";
     } finally {
       this.runningIds.delete(automationId);
     }

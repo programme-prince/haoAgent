@@ -48,6 +48,14 @@ describe("MarkdownContent user message rendering", () => {
     expect(normalizeLatexDelimiters(sample)).toBe(sample);
   });
 
+  it("handles deeply nested blockquote prefixes in linear time", () => {
+    const nested = `${" >".repeat(1000)} hello $x$`;
+    const started = performance.now();
+    const normalized = normalizeLatexDelimiters(nested);
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(normalized).toBe(nested);
+  });
+
   it("renders bullet lists, numbered lists, inline code, and @mentions", () => {
     const html = renderToStaticMarkup(
       React.createElement(MarkdownContent, {

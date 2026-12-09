@@ -203,6 +203,7 @@ function convertTable(tableEl: Element, convertChildren: (node: Node) => string)
     const cells = cellEls.map((cell) =>
       convertChildren(cell)
         .replace(/\r?\n+/g, " ")
+        .replace(/\\/g, "\\\\")
         .replace(/\|/g, "\\|")
         .trim()
     );

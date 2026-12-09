@@ -141,10 +141,26 @@ export function normalizeLatexDelimiters(markdown: string): string {
       .join("");
   };
 
+  const splitQuotePrefix = (line: string): [string, string] => {
+    let i = 0;
+    let prefixEnd = 0;
+    while (i < line.length) {
+      let j = i;
+      while (j < line.length && /\s/.test(line[j])) j++;
+      if (j < line.length && line[j] === ">") {
+        j++;
+        while (j < line.length && /\s/.test(line[j])) j++;
+        prefixEnd = j;
+        i = j;
+      } else {
+        break;
+      }
+    }
+    return [line.slice(0, prefixEnd), line.slice(prefixEnd)];
+  };
+
   for (const line of lines) {
-    const quoteMatch = line.match(/^((?:\s*>\s*)*)(.*)$/);
-    const quotePrefix = quoteMatch ? quoteMatch[1] : "";
-    const rest = quoteMatch ? quoteMatch[2] : line;
+    const [quotePrefix, rest] = splitQuotePrefix(line);
     const quoteBlank = quotePrefix.trimEnd();
     const trimmed = rest.trim();
 

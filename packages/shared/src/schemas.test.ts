@@ -4,6 +4,8 @@ import {
   CreateBotInputSchema,
   CreateGlobalMcpInputSchema,
   CreateOfferInputSchema,
+  parseMcpServerInput,
+  slugifyBotId,
   UpdateAppSettingsInputSchema,
   UpdateBotInputSchema,
   UpdateGlobalMcpInputSchema,
@@ -66,5 +68,28 @@ describe("shared Zod v4 schemas", () => {
       runtimeBinaryOverrides: { codex: "/usr/local/bin/codex" },
     });
     expect(settings.runtimeBinaryOverrides).toEqual({ codex: "/usr/local/bin/codex" });
+  });
+});
+
+describe("linear-time slug and MCP parsing", () => {
+  it("handles pathological repeated dashes in slugifyBotId without backtracking", () => {
+    expect(slugifyBotId("--my_Bot 01--")).toBe("my_bot-01");
+    expect(slugifyBotId(`${"-".repeat(20_000)}a`)).toBe("");
+    expect(slugifyBotId(`ab${"-".repeat(20_000)}`)).toBe("ab");
+  });
+
+  it("parses fenced json and scoped npm MCP names linearly", () => {
+    const fenced = parseMcpServerInput(
+      '```json\n{"mcpServers":{"@scope/mcp-server-demo@1.2.3":{"command":"npx","args":["-y","@scope/mcp-server-demo@1.2.3"]}}}\n```'
+    );
+    expect(fenced.ok).toBe(true);
+    expect(fenced.servers[0]?.name).toBe("@scope/mcp-server-demo@1.2.3");
+
+    const fromCmd = parseMcpServerInput("npx -y @modelcontextprotocol/server-github@latest");
+    expect(fromCmd.ok).toBe(true);
+    expect(fromCmd.servers[0]?.name).toBe("github");
+
+    const hostile = parseMcpServerInput(`${"```"}${" ".repeat(20_000)}not-closed`);
+    expect(hostile.ok).toBe(false);
   });
 });

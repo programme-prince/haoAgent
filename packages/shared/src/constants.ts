@@ -35,12 +35,15 @@ export function getGroupWorkspaceDir(channelId: string, dataDir = getDataDir()):
  * 将名称转为合法的目录/ID slug（小写字母、数字、-、_）
  */
 export function slugifyBotId(input: string): string {
-  const cleaned = input
+  const replaced = input
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^[-_]+|[-_]+$/g, "")
-    .slice(0, 32);
+    .replace(/[^a-z0-9_-]+/g, "-");
+  let start = 0;
+  let end = replaced.length;
+  while (start < end && (replaced[start] === "-" || replaced[start] === "_")) start++;
+  while (end > start && (replaced[end - 1] === "-" || replaced[end - 1] === "_")) end--;
+  const cleaned = replaced.slice(start, end).slice(0, 32);
   if (/^[a-z0-9][a-z0-9_-]{1,31}$/.test(cleaned)) {
     return cleaned;
   }

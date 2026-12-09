@@ -178,8 +178,13 @@ function isNewerSemver(currentRaw?: string, latestRaw?: string): boolean {
 }
 
 function quoteForShell(token: string): string {
-  if (!/[\s"&|<>^()]/.test(token)) return token;
-  return `"${token.replace(/"/g, '\\"')}"`;
+  if (process.platform === "win32") {
+    if (!/[\s"&|<>^()%]/.test(token)) return token;
+    const safe = token.replace(/"/g, '""');
+    return `"${safe.endsWith("\\") ? `${safe}\\` : safe}"`;
+  }
+  if (!/[\s"'\\$&|<>^()`]/.test(token)) return token;
+  return `"${token.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`")}"`;
 }
 
 function psSingleQuote(str: string): string {
@@ -322,9 +327,9 @@ export class RuntimeManager {
     } else {
       plan = isWin ? {
         command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "${script!.win32}"`,
-        file: "powershell.exe",
-        args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script!.win32],
-      } : { command: script!.unix, file: "bash", args: ["-o", "pipefail", "-c", script!.unix] };
+        shell: "powershell.exe",
+        shellArgs: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script!.win32],
+      } : { command: script!.unix, shell: "bash", shellArgs: ["-o", "pipefail", "-c", script!.unix] };
     }
 
     const result = await runInstallCommand(plan);

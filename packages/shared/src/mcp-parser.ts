@@ -8,15 +8,24 @@ export interface ParsedMcpResult {
 }
 
 function sanitizeServerName(raw: string): string {
-  const cleaned = raw
+  let s = raw
     .trim()
     .toLowerCase()
-    .replace(/^@[^/]+\//, "")
-    .replace(/@[^/]+$/, "")
+    .replace(/^@[^/]+\//, "");
+  const lastSlash = s.lastIndexOf("/");
+  const atIdx = s.indexOf("@", lastSlash + 1);
+  if (atIdx >= 0 && atIdx < s.length - 1) {
+    s = s.slice(0, atIdx);
+  }
+  const replaced = s
     .replace(/^(?:mcp-server-|server-|mcp-)/, "")
     .replace(/(?:-mcp|-server)$/, "")
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^[-_]+|[-_]+$/g, "");
+    .replace(/[^a-z0-9_-]+/g, "-");
+  let start = 0;
+  let end = replaced.length;
+  while (start < end && (replaced[start] === "-" || replaced[start] === "_")) start++;
+  while (end > start && (replaced[end - 1] === "-" || replaced[end - 1] === "_")) end--;
+  const cleaned = replaced.slice(start, end);
   return cleaned || "custom-mcp";
 }
 
@@ -151,8 +160,16 @@ function parseServerObject(obj: Record<string, unknown>, fallbackName?: string):
 
 function tryParseJsonConfig(raw: string): CreateGlobalMcpInput[] | null {
   let cleaned = raw.trim();
-  const fenceMatch = cleaned.match(/^```(?:json|jsonc)?\s*([\s\S]*?)```$/i);
-  if (fenceMatch) cleaned = fenceMatch[1].trim();
+  if (cleaned.startsWith("```") && cleaned.endsWith("```") && cleaned.length >= 6) {
+    let inner = cleaned.slice(3, -3);
+    const lower = inner.toLowerCase();
+    if (lower.startsWith("jsonc")) {
+      inner = inner.slice(5);
+    } else if (lower.startsWith("json")) {
+      inner = inner.slice(4);
+    }
+    cleaned = inner.trim();
+  }
 
   let parsed: unknown;
   try {

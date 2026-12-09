@@ -8,12 +8,19 @@ const INSTALL_TIMEOUT_MS = 360_000;
 const MAX_OUTPUT_LENGTH = 256 * 1024;
 const MAX_ATTEMPTS = 2;
 
-export interface InstallCommand {
-  command: string;
-  file: string;
-  args: string[];
-  options?: Pick<SpawnOptions, "env" | "windowsVerbatimArguments">;
-}
+export type InstallCommand =
+  | {
+      command: string;
+      file: string;
+      args: string[];
+      options?: Pick<SpawnOptions, "env" | "windowsVerbatimArguments">;
+    }
+  | {
+      command: string;
+      shell: "cmd.exe" | "powershell.exe" | "bash";
+      shellArgs: string[];
+      options?: Pick<SpawnOptions, "env" | "windowsVerbatimArguments">;
+    };
 
 export async function findInstalledBinary(detectedPath: string | undefined, bin: string): Promise<string | undefined> {
   const isWin = process.platform === "win32";
@@ -86,8 +93,8 @@ export function npmInstallCommand(packageName: string, prefix?: string): Install
   // in the path are passed as part of the argument.
   return {
     command,
-    file: "cmd.exe",
-    args: ["/d", "/v:off", "/s", "/c", "npm", ...args,
+    shell: "cmd.exe",
+    shellArgs: ["/d", "/v:off", "/s", "/c", "npm", ...args,
       ...(prefix ? ["--prefix", '"%HAOAGENT_RUNTIME_NPM_PREFIX%"'] : [])],
     options: {
       windowsVerbatimArguments: true,
@@ -96,15 +103,18 @@ export function npmInstallCommand(packageName: string, prefix?: string): Install
   };
 }
 
-async function runInstallAttempt({ file, args, options }: InstallCommand, attempt: number) {
+async function runInstallAttempt(plan: InstallCommand, attempt: number) {
   const started = performance.now();
   const isWin = process.platform === "win32";
-  const child = spawn(file, args, {
-    ...options,
+  const spawnOptions: SpawnOptions = {
+    ...plan.options,
     detached: !isWin,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
-  });
+  };
+  const child = "shell" in plan
+    ? spawn(plan.shell, plan.shellArgs, spawnOptions)
+    : spawn(plan.file, plan.args, spawnOptions);
   let stdout = "";
   let stderr = "";
   let error: NodeJS.ErrnoException | undefined;

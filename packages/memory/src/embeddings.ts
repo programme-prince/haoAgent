@@ -9,7 +9,11 @@ export async function fetchEmbedding(
   config: EmbeddingConfig
 ): Promise<Float32Array | null> {
   if (!config.baseUrl || !config.apiKey || !config.model) return null;
-  const endpoint = `${config.baseUrl.replace(/\/+$/, "")}/embeddings`;
+  let baseUrl = config.baseUrl;
+  while (baseUrl.endsWith("/")) {
+    baseUrl = baseUrl.slice(0, -1);
+  }
+  const endpoint = `${baseUrl}/embeddings`;
   const resp = await fetch(endpoint, {
     method: "POST",
     headers: {
