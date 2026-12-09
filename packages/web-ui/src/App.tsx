@@ -25,7 +25,6 @@ import {
 } from "./api.js";
 import {
   buildPastedImageName,
-  extractClipboardImages,
   formatFileSize,
   isImageAttachment,
   isLargeImageSize,
@@ -41,11 +40,8 @@ import { ContextMeter } from "./components/ContextMeter.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
-import {
-  buildMentionRegex,
-  MarkdownContent,
-  renderTextWithMentions,
-} from "./components/MarkdownContent.js";
+import { MarkdownContent } from "./components/MarkdownContent.js";
+import { RichComposer, type RichComposerHandle } from "./components/RichComposer.js";
 import { BotAvatar, GroupAvatar } from "./components/BotAvatar.js";
 import { Collapsible } from "./components/Collapsible.js";
 import { MessageJumpRail } from "./components/MessageJumpRail.js";
@@ -71,7 +67,6 @@ import {
 } from "./tab-utils.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
-import { hasRichFormatting, htmlToMarkdown } from "./rich-paste.js";
 import {
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
@@ -95,7 +90,6 @@ import {
   IconCodex,
   IconCopy,
   IconExternalLink,
-  IconEye,
   IconFile,
   IconPin,
   IconFolder,
@@ -275,9 +269,6 @@ export function App() {
   const setDraft = (value: string | ((prior: string) => string)) => setDrafts((previous) => ({
     ...previous, [activeChannelId]: typeof value === "function" ? value(previous[activeChannelId] || "") : value,
   }));
-  const [composerPreviewHidden, setComposerPreviewHidden] = useState(false);
-  const draftHasFormatting = useMemo(() => hasRichFormatting(draft), [draft]);
-  const showComposerPreview = draftHasFormatting && !composerPreviewHidden;
   const [searchQuery, setSearchQuery] = useState("");
 
   // 布局折叠与弹窗状态
@@ -389,8 +380,7 @@ export function App() {
   const scrollRafRef = useRef<number | null>(null);
   const autoFollowRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const composerBackdropRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<RichComposerHandle>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const fileUploadRef = useRef<HTMLInputElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -1543,7 +1533,6 @@ export function App() {
     } : undefined;
     setDraft("");
     setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: undefined }));
-    setComposerPreviewHidden(false);
     setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: [] }));
     if (replyTarget) {
       setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
@@ -1614,7 +1603,7 @@ export function App() {
         preview,
       },
     }));
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const handleForkFromMessage = async (message: MessageRecord) => {
@@ -1628,7 +1617,7 @@ export function App() {
       }
       openChannelTab(res.channel.id);
       showToastMsg(`已从此处分支创建「${res.channel.name}」（保留 ${res.copiedCount} 条上下文）`);
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => composerRef.current?.focus());
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1661,58 +1650,13 @@ export function App() {
     jumpToMessageById(targetId);
   };
 
-  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const clipboard = e.clipboardData;
-    if (!clipboard) return;
-    const imageFiles = extractClipboardImages(clipboard);
-    const plainText = clipboard.getData("text/plain") || "";
-    const html = clipboard.getData("text/html") || "";
-    if (imageFiles.length > 0 && !plainText.trim()) {
-      e.preventDefault();
-      void handleUploadFiles(imageFiles, { fromPaste: true });
-      return;
-    }
-    const converted = html ? htmlToMarkdown(html, plainText) : null;
-    if (!converted) return;
-    e.preventDefault();
-    const el = e.currentTarget;
-    const start = el.selectionStart ?? draft.length;
-    const end = el.selectionEnd ?? draft.length;
-    const nextDraft = draft.slice(0, start) + converted + draft.slice(end);
-    const nextCaret = start + converted.length;
-    setHideSuggestion(false);
-    setDraft(nextDraft);
-    setAtDraftEnd(nextCaret === nextDraft.length);
-    requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.setSelectionRange(nextCaret, nextCaret);
-        if (composerBackdropRef.current) {
-          composerBackdropRef.current.scrollTop = textareaRef.current.scrollTop;
-        }
-      }
-    });
-  };
-
-  const extractTrailingMentionQuery = (
-    text: string,
-    cursor: number
-  ): { start: number; query: string } | null => {
-    const before = text.slice(0, cursor);
-    const match = before.match(/(?<![A-Za-z0-9_])@([^\s@]{0,24})$/);
-    if (!match) return null;
-    return {
-      start: before.length - match[0].length,
-      query: match[1] ?? "",
-    };
-  };
-
   useEffect(() => {
     if (!showMentionMenu) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
         mentionMenuRef.current?.contains(target) ||
-        textareaRef.current?.contains(target)
+        composerRef.current?.containsNode(target)
       ) {
         return;
       }
@@ -1724,32 +1668,10 @@ export function App() {
   }, [showMentionMenu]);
 
   const insertMention = (token: string) => {
-    const el = textareaRef.current;
-    const cursor = el?.selectionStart ?? draft.length;
-    const trailing = extractTrailingMentionQuery(draft, cursor);
-    let nextDraft: string;
-    let nextCaret: number;
-    if (trailing) {
-      const insertion = `@${token} `;
-      nextDraft = draft.slice(0, trailing.start) + insertion + draft.slice(cursor);
-      nextCaret = trailing.start + insertion.length;
-    } else {
-      const cleaned = draft.endsWith("@") ? draft.slice(0, -1) : draft;
-      const prefix = cleaned && !cleaned.endsWith(" ") && !cleaned.endsWith("\n") ? " " : "";
-      const insertion = `${prefix}@${token} `;
-      nextDraft = `${cleaned}${insertion}`;
-      nextCaret = nextDraft.length;
-    }
-    setDraft(nextDraft);
+    composerRef.current?.insertMention(token);
     setShowMentionMenu(false);
     setMentionQuery("");
     setMentionSelectedIdx(0);
-    requestAnimationFrame(() => {
-      if (textareaRef.current) {
-        textareaRef.current.focus();
-        textareaRef.current.setSelectionRange(nextCaret, nextCaret);
-      }
-    });
   };
 
   const q = searchQuery.trim().toLowerCase();
@@ -1783,7 +1705,7 @@ export function App() {
       setShowNewSessionMenu(false);
       expandBot(botId);
       openChannelTab(channel.id);
-      requestAnimationFrame(() => textareaRef.current?.focus());
+      requestAnimationFrame(() => composerRef.current?.focus());
     } catch (error) {
       showToastMsg(error instanceof Error ? error.message : String(error));
     } finally {
@@ -4053,194 +3975,77 @@ export function App() {
                       })}
                     </div>
                   )}
-                  {showComposerPreview && (
-                    <div className="composer-format-preview" aria-label="格式预览">
-                      <div className="composer-format-preview-head">
-                        <span className="composer-format-preview-label">
-                          <IconEye size={12} />
-                          <span>格式预览</span>
-                        </span>
-                        <button
-                          type="button"
-                          className="composer-format-preview-toggle"
-                          onClick={() => setComposerPreviewHidden(true)}
-                        >
-                          收起
-                        </button>
-                      </div>
-                      <div className="composer-format-preview-body">
-                        <MarkdownContent
-                          content={draft}
-                          mentionTokens={mentionTokens}
-                          preserveLineBreaks
-                          className="md-body-user"
-                        />
-                      </div>
-                    </div>
-                  )}
-                  <div className="composer-input-wrap">
-                    <div
-                      ref={composerBackdropRef}
-                      className="composer-backdrop"
-                      aria-hidden="true"
-                    >
-                      {draft ? (
-                        <>
-                          {renderTextWithMentions(draft, mentionTokens, "inline")}
-                          {completion && <span className="composer-completion">{completion} <kbd>Tab</kbd></span>}
-                          {draft.endsWith("\n") ? "\u200b" : null}
-                        </>
-                      ) : null}
-                    </div>
-                    <textarea
-                      ref={textareaRef}
-                      rows={2}
-                      placeholder={
-                        isStreaming
-                          ? "会话运行中：发送将默认排队，可在上方排队条点击「发送」立即介入（Shift+Enter 换行）"
-                          : activeChannel.type === "group"
-                            ? "随心输入，@ 提及 Bot 或 @所有人，Enter 发送 / Shift+Enter 换行"
-                            : "随心输入，Enter 发送 / Shift+Enter 换行"
+                  <RichComposer
+                    key={activeChannel.id}
+                    ref={composerRef}
+                    channelId={activeChannel.id}
+                    value={draft}
+                    onChange={(nextDraft) => {
+                      setHideSuggestion(false);
+                      setDraft(nextDraft);
+                    }}
+                    placeholder={
+                      isStreaming
+                        ? "会话运行中：发送将默认排队，可在上方排队条点击「发送」立即介入（Shift+Enter 换行）"
+                        : activeChannel.type === "group"
+                          ? "随心输入，支持富文本粘贴与 Markdown，@ 提及 Bot 或 @所有人，Enter 发送 / Shift+Enter 换行"
+                          : "随心输入，支持富文本粘贴与 Markdown，Enter 发送 / Shift+Enter 换行"
+                    }
+                    mentionTokens={mentionTokens}
+                    enableMentionMenu={activeChannel.type === "group"}
+                    showMentionMenu={showMentionMenu}
+                    mentionCandidateCount={mentionCandidates.length}
+                    completion={completion}
+                    onAcceptCompletion={() => setHideSuggestion(true)}
+                    onDismissCompletion={() => setHideSuggestion(false)}
+                    onAtEndChange={setAtDraftEnd}
+                    onComposingChange={setComposing}
+                    onMentionQueryChange={(query) => {
+                      if (query !== null) {
+                        setShowMentionMenu(true);
+                        setMentionQuery(query);
+                        setMentionSelectedIdx(0);
+                      } else {
+                        setShowMentionMenu(false);
+                        setMentionQuery("");
                       }
-                      value={draft}
-                      aria-label="消息输入框"
-                      aria-description={completion ? `Tab 补全：${completion}` : undefined}
-                      onFocus={e => setAtDraftEnd(e.target.selectionStart === draft.length && e.target.selectionEnd === draft.length)}
-                      onBlur={() => { setAtDraftEnd(false); setComposing(false); }}
-                      onSelect={e => { const el = e.currentTarget; setAtDraftEnd(el.selectionStart === el.value.length && el.selectionEnd === el.value.length); }}
-                      onCompositionStart={() => setComposing(true)}
-                      onCompositionEnd={() => setComposing(false)}
-                      onPaste={handleComposerPaste}
-                      onScroll={(e) => {
-                        if (composerBackdropRef.current) {
-                          composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
-                        }
-                      }}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setHideSuggestion(false);
-                        setAtDraftEnd(e.target.selectionStart === val.length && e.target.selectionEnd === val.length);
-                        setDraft(val);
-                        if (composerBackdropRef.current) {
-                          composerBackdropRef.current.scrollTop = e.currentTarget.scrollTop;
-                        }
-                        if (activeChannel.type === "group") {
-                          const match = extractTrailingMentionQuery(
-                            val,
-                            e.target.selectionStart ?? val.length
-                          );
-                          if (match) {
-                            setShowMentionMenu(true);
-                            setMentionQuery(match.query);
-                            setMentionSelectedIdx(0);
-                          } else {
-                            setShowMentionMenu(false);
-                            setMentionQuery("");
-                          }
-                        } else if (!val.includes("@")) {
-                          setShowMentionMenu(false);
-                          setMentionQuery("");
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-                        if (showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0) {
-                          if (e.key === "ArrowDown") {
-                            e.preventDefault();
-                            setMentionSelectedIdx((i) => (i + 1) % mentionCandidates.length);
-                            return;
-                          }
-                          if (e.key === "ArrowUp") {
-                            e.preventDefault();
-                            setMentionSelectedIdx(
-                              (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length
-                            );
-                            return;
-                          }
-                          if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
-                            e.preventDefault();
-                            const picked =
-                              mentionCandidates[
-                                Math.min(mentionSelectedIdx, mentionCandidates.length - 1)
-                              ] ?? mentionCandidates[0];
-                            if (picked) insertMention(picked.token);
-                            return;
-                          }
-                        }
-                        if (e.key === "Tab" && completion && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
-                            e.currentTarget.selectionStart === draft.length && e.currentTarget.selectionEnd === draft.length) {
-                          e.preventDefault();
-                          setDraft(draft + completion);
-                          setHideSuggestion(true);
-                          return;
-                        }
-                        if (e.key === "Escape") {
-                          if (completion) { setHideSuggestion(true); return; }
-                          if (showMentionMenu) {
-                            setShowMentionMenu(false);
-                            setMentionQuery("");
-                          } else if (activeReplyTarget) {
-                            setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
-                          }
-                        }
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleSend(isStreaming ? "queue" : "normal");
-                          return;
-                        }
-                        if (
-                          (e.key === "Backspace" || e.key === "Delete") &&
-                          !e.ctrlKey &&
-                          !e.metaKey &&
-                          !e.altKey
-                        ) {
-                          const el = e.currentTarget;
-                          const selStart = el.selectionStart;
-                          const selEnd = el.selectionEnd;
-                          if (selStart === selEnd) {
-                            const regex = buildMentionRegex(mentionTokens);
-                            if (regex) {
-                              let match: RegExpExecArray | null;
-                              while ((match = regex.exec(draft)) !== null) {
-                                const mStart = match.index;
-                                const mEnd = match.index + match[0].length;
-                                const hasTrailSpace = draft[mEnd] === " ";
-                                if (e.key === "Backspace") {
-                                  if (
-                                    (selStart > mStart && selStart <= mEnd) ||
-                                    (hasTrailSpace && selStart === mEnd + 1)
-                                  ) {
-                                    e.preventDefault();
-                                    const cutEnd =
-                                      hasTrailSpace && selStart === mEnd + 1 ? mEnd + 1 : mEnd;
-                                    const nextDraft = draft.slice(0, mStart) + draft.slice(cutEnd);
-                                    setDraft(nextDraft);
-                                    if (!nextDraft.includes("@")) setShowMentionMenu(false);
-                                    requestAnimationFrame(() => {
-                                      el.setSelectionRange(mStart, mStart);
-                                    });
-                                    return;
-                                  }
-                                } else if (e.key === "Delete") {
-                                  if (selStart >= mStart && selStart < mEnd) {
-                                    e.preventDefault();
-                                    const cutEnd = hasTrailSpace ? mEnd + 1 : mEnd;
-                                    const nextDraft = draft.slice(0, mStart) + draft.slice(cutEnd);
-                                    setDraft(nextDraft);
-                                    if (!nextDraft.includes("@")) setShowMentionMenu(false);
-                                    requestAnimationFrame(() => {
-                                      el.setSelectionRange(mStart, mStart);
-                                    });
-                                    return;
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }}
-                    />
-                  </div>
+                    }}
+                    onMentionNavigate={(delta) => {
+                      if (mentionCandidates.length === 0) return;
+                      setMentionSelectedIdx(
+                        (i) => (i + delta + mentionCandidates.length) % mentionCandidates.length
+                      );
+                    }}
+                    onMentionConfirm={() => {
+                      const picked =
+                        mentionCandidates[
+                          Math.min(mentionSelectedIdx, mentionCandidates.length - 1)
+                        ] ?? mentionCandidates[0];
+                      if (picked) insertMention(picked.token);
+                    }}
+                    onCloseMentionMenu={() => {
+                      setShowMentionMenu(false);
+                      setMentionQuery("");
+                    }}
+                    onEscape={() => {
+                      if (completion) {
+                        setHideSuggestion(true);
+                        return;
+                      }
+                      if (showMentionMenu) {
+                        setShowMentionMenu(false);
+                        setMentionQuery("");
+                      } else if (activeReplyTarget) {
+                        setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
+                      }
+                    }}
+                    onSend={() => {
+                      void handleSend(isStreaming ? "queue" : "normal");
+                    }}
+                    onPasteImages={(files) => {
+                      void handleUploadFiles(files, { fromPaste: true });
+                    }}
+                  />
                   <div className="composer-toolbar">
                     <div className="composer-left">
                       <button
@@ -4289,21 +4094,10 @@ export function App() {
                               }
                               return next;
                             });
-                            textareaRef.current?.focus();
+                            composerRef.current?.focus();
                           }}
                         >
                           <IconAt size={15} />
-                        </button>
-                      )}
-                      {draftHasFormatting && composerPreviewHidden && (
-                        <button
-                          type="button"
-                          className="composer-preview-pill"
-                          title="展开格式预览"
-                          onClick={() => setComposerPreviewHidden(false)}
-                        >
-                          <IconEye size={13} />
-                          <span>预览格式</span>
                         </button>
                       )}
                     </div>

@@ -1746,32 +1746,12 @@ body,
   line-height: 1.45;
 }
 
-.composer-input-wrap {
-  position: relative;
-  width: 100%;
-  min-height: 44px;
-}
-
-.composer-backdrop {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: break-word;
-  font-family: inherit;
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--text);
-  padding: 0;
-  margin: 0;
-}
-
 .composer-mention-hl {
   color: var(--color-accent);
-  background: rgba(15, 118, 110, 0.11);
-  border-radius: 4px;
+  background: var(--color-accent-soft);
+  border-radius: var(--radius-xs);
+  padding: 0 3px;
+  font-weight: 500;
 }
 
 /* ── Rich Markdown, GFM, Code Highlight & KaTeX Math ──────── */
@@ -2042,73 +2022,338 @@ body,
   margin: 0.45em 0;
 }
 
-/* ── Composer Live Format Preview ─────────────────────────── */
-.composer-format-preview {
-  margin-bottom: 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--color-surface-subtle);
-  overflow: hidden;
+/* ── Rich ProseMirror Composer (Codex-style inline WYSIWYG) ── */
+.composer-editor-shell {
+  position: relative;
+  width: 100%;
 }
 
-.composer-format-preview-head {
+.composer-editor-mount {
+  width: 100%;
+}
+
+.composer-prosemirror {
+  position: relative;
+  width: 100%;
+  min-height: 44px;
+  max-height: 240px;
+  overflow-y: auto;
+  outline: none;
+  font-family: var(--font-body-md-family);
+  font-size: var(--font-body-md-size);
+  line-height: var(--font-body-md-line-height);
+  color: var(--color-primary);
+  caret-color: var(--color-primary);
+  word-break: break-word;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.composer-prosemirror > *:first-child {
+  margin-top: 0;
+}
+
+.composer-prosemirror > *:last-child {
+  margin-bottom: 0;
+}
+
+.composer-prosemirror p {
+  margin: 0;
+}
+
+.composer-prosemirror p + p {
+  margin-top: var(--space-sm);
+}
+
+.composer-prosemirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--color-muted);
+  pointer-events: none;
+  height: 0;
+}
+
+.composer-prosemirror ::selection {
+  background: var(--color-accent-ring);
+}
+
+.composer-prosemirror strong {
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.composer-prosemirror em {
+  font-style: italic;
+}
+
+.composer-prosemirror s {
+  text-decoration: line-through;
+  color: var(--color-secondary);
+}
+
+.composer-prosemirror h1,
+.composer-prosemirror h2,
+.composer-prosemirror h3,
+.composer-prosemirror h4,
+.composer-prosemirror h5,
+.composer-prosemirror h6 {
+  margin: var(--space-md) 0 var(--space-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-primary);
+}
+
+.composer-prosemirror h1 {
+  font-size: var(--font-headline-md-size);
+}
+
+.composer-prosemirror h2 {
+  font-size: var(--font-headline-sm-size);
+}
+
+.composer-prosemirror h3,
+.composer-prosemirror h4,
+.composer-prosemirror h5,
+.composer-prosemirror h6 {
+  font-size: var(--font-body-md-size);
+}
+
+.composer-prosemirror blockquote {
+  margin: var(--space-sm) 0;
+  padding: var(--space-xs) var(--space-lg);
+  border-left: 3px solid var(--color-accent);
+  background: var(--color-surface-subtle);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--color-secondary);
+}
+
+.composer-prosemirror blockquote > *:first-child {
+  margin-top: 0;
+}
+
+.composer-prosemirror blockquote > *:last-child {
+  margin-bottom: 0;
+}
+
+.composer-prosemirror ul,
+.composer-prosemirror ol {
+  margin: var(--space-xs) 0;
+  padding-left: var(--space-2xl);
+}
+
+.composer-prosemirror li {
+  margin: var(--space-2xs) 0;
+}
+
+.composer-prosemirror li > p {
+  margin: 0;
+}
+
+.composer-prosemirror code {
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-code-sm-size);
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xs);
+  padding: 1px var(--space-xs);
+  color: var(--color-primary);
+}
+
+.composer-prosemirror pre.composer-code-block {
+  margin: var(--space-sm) 0;
+  padding: var(--space-md) var(--space-lg);
+  background: var(--color-surface-chrome);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-code-sm-size);
+  line-height: var(--font-code-sm-line-height);
+  color: var(--color-primary);
+}
+
+.composer-prosemirror pre.composer-code-block code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+}
+
+.composer-prosemirror a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.composer-prosemirror hr {
+  border: none;
+  border-top: 1px solid var(--color-border);
+  margin: var(--space-md) 0;
+}
+
+.composer-prosemirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: var(--space-sm) 0;
+  font-size: var(--font-body-sm-size);
+}
+
+.composer-prosemirror th,
+.composer-prosemirror td {
+  border: 1px solid var(--color-border);
+  padding: var(--space-xs) var(--space-md);
+  text-align: left;
+  vertical-align: top;
+}
+
+.composer-prosemirror th {
+  background: var(--color-surface-chrome);
+  font-weight: 600;
+}
+
+.composer-prosemirror th > p,
+.composer-prosemirror td > p {
+  margin: 0;
+}
+
+.composer-math-inline {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2xs);
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.composer-math-inline:hover {
+  background: var(--color-accent-soft);
+}
+
+.composer-math-inline.ProseMirror-selectednode {
+  background: var(--color-accent-soft);
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+
+.composer-math-block {
+  margin: var(--space-sm) 0;
+  padding: var(--space-sm) var(--space-lg);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  overflow-x: auto;
+  cursor: pointer;
+  transition: border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.composer-math-block:hover {
+  border-color: var(--color-border-strong);
+}
+
+.composer-math-block.ProseMirror-selectednode {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+
+.composer-math-block .katex-display {
+  margin: 0;
+}
+
+.composer-math-empty {
+  font-size: var(--font-label-xs-size);
+  color: var(--color-muted);
+}
+
+.composer-math-popover {
+  margin-top: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+}
+
+.composer-math-popover-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px;
-  border-bottom: 1px solid #eceff4;
-  background: var(--color-surface-hover);
-  font-size: 11.5px;
-  color: var(--muted);
+  gap: var(--space-sm);
+  min-width: 0;
 }
 
-.composer-format-preview-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.composer-math-popover-badge {
+  flex: none;
+  font-size: var(--font-label-xs-size);
   font-weight: 500;
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border-radius: var(--radius-full);
+  padding: var(--space-2xs) var(--space-md);
 }
 
-.composer-format-preview-toggle {
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 11.5px;
+.composer-math-popover-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-md);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  color: var(--color-primary);
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-code-sm-size);
+  outline: none;
+}
+
+.composer-math-popover-input:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+
+.composer-math-popover-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 var(--space-md);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  color: var(--color-primary);
+  font-size: var(--font-label-sm-size);
+  font-weight: 500;
   cursor: pointer;
-  padding: 1px 6px;
-  border-radius: 5px;
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing);
 }
 
-.composer-format-preview-toggle:hover {
-  background: rgba(20, 38, 43, 0.07);
-  color: var(--text);
+.composer-math-popover-btn:hover {
+  background: var(--color-surface-chrome);
 }
 
-.composer-format-preview-body {
-  padding: 8px 11px;
-  max-height: 156px;
-  overflow-y: auto;
+.composer-math-popover-btn.primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
 }
 
-.composer-preview-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid #e2e6ee;
-  border-radius: 7px;
-  background: var(--color-surface-subtle);
-  color: var(--text-2);
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+.composer-math-popover-btn.primary:hover {
+  background: var(--color-primary-hover);
 }
 
-.composer-preview-pill:hover {
-  background: #eef2f7;
-  border-color: var(--color-border-strong);
-  color: var(--text);
+.composer-math-popover-btn.danger {
+  color: var(--color-error);
+  border-color: var(--color-error-border);
+}
+
+.composer-math-popover-btn.danger:hover {
+  background: var(--color-error-soft);
+}
+
+.composer-math-popover-preview {
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: 1px solid var(--color-border);
+  overflow-x: auto;
+  color: var(--color-primary);
 }
 
 /* Crisp Light+ / GitHub syntax highlight palette */
@@ -2806,33 +3051,6 @@ body,
 .composer-card:focus-within {
   border-color: rgba(15, 118, 110, 0.45);
   box-shadow: 0 4px 18px rgba(20, 38, 43, 0.06), 0 0 0 3px var(--color-accent-soft);
-}
-
-.composer-card textarea {
-  position: relative;
-  z-index: 1;
-  display: block;
-  width: 100%;
-  border: none;
-  outline: none;
-  resize: none;
-  background: transparent;
-  font-family: inherit;
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: transparent;
-  caret-color: var(--text);
-  padding: 0;
-  margin: 0;
-  min-height: 44px;
-  max-height: 180px;
-}
-.composer-card textarea::selection {
-  background: rgba(15, 118, 110, 0.22);
-  color: transparent;
-}
-.composer-card textarea::placeholder {
-  color: var(--muted);
 }
 
 .composer-toolbar {
