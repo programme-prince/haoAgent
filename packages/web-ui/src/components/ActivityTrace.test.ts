@@ -44,12 +44,12 @@ describe("MessageTimeline turn outcome", () => {
   });
 });
 
-describe("MessageTimeline segmented process runs & streaming rows", () => {
-  it("splits consecutive thought/tool runs around intermediate text blocks", () => {
+describe("MessageTimeline completed collapse & streaming expansion", () => {
+  it("collapses all pre-final thoughts, tools, and intermediate narration into one summary after completion", () => {
     const html = renderTimeline({
       blocks: [
         { type: "thought", text: "检查题源文件。" },
-        { type: "text", text: "用户替换了题源文件，我会重新读取。" },
+        { type: "text", text: "好，我来提交并推送。先确认代理端口和 git 状态：" },
         { type: "thought", text: "准备运行命令检查目录。" },
         { type: "tool", callId: "c1" },
         { type: "tool", callId: "c2" },
@@ -61,16 +61,17 @@ describe("MessageTimeline segmented process runs & streaming rows", () => {
       ],
     });
 
-    expect(html).toContain("执行 1 次思考");
-    expect(html).toContain("用户替换了题源文件，我会重新读取。");
-    expect(html).toContain("执行 1 次思考，调用 2 次工具");
+    expect(html).toContain("执行 2 次思考，调用 2 次工具");
+    expect(html).not.toContain("好，我来提交并推送");
     expect(html).toContain("已完成全部处理。");
   });
 
-  it("renders open flat single-line rows while streaming", () => {
+  it("keeps all process segments and intermediate text expanded while streaming", () => {
     const html = renderTimeline({
       status: "streaming",
       blocks: [
+        { type: "thought", text: "先确认状态。" },
+        { type: "text", text: "先确认代理端口和 git 状态：" },
         { type: "tool", callId: "c1" },
         { type: "thought", text: "正在分析输出结果并准备下一步。" },
       ],
@@ -86,9 +87,10 @@ describe("MessageTimeline segmented process runs & streaming rows", () => {
     });
 
     expect(html).toContain("trace-group-list");
+    expect(html).toContain("先确认代理端口和 git 状态：");
     expect(html).toContain("运行命令");
     expect(html).toContain("Get-ChildItem");
     expect(html).toContain("正在思考");
-    expect(html).toContain("trace-detail-thought");
+    expect(html).toContain("trace-thought-body");
   });
 });

@@ -2847,14 +2847,29 @@ body,
 }
 
 .trace-thought-body {
-  padding: 10px 12px;
+  padding: 2px 6px 8px 22px;
   font-size: 12px;
-  line-height: 1.6;
-  color: var(--color-secondary);
+  line-height: 1.7;
+  color: var(--color-muted);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 240px;
-  overflow-y: auto;
+}
+
+.trace-intermediate-note {
+  margin: 6px 0;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-primary);
+  min-width: 0;
+}
+
+.trace-intermediate-note > :first-child {
+  margin-top: 0;
+}
+
+.trace-intermediate-note > :last-child {
+  margin-bottom: 0;
 }
 
 .scroll-bottom-btn {

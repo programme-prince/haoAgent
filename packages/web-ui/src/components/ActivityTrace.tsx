@@ -277,12 +277,12 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   };
 }
 
-function buildSegmentSummary(entries: ProcessEntry[]): string {
+function buildProcessSummary(entries: Array<{ kind: string }>): string {
   let thoughtCount = 0;
   let toolCount = 0;
   for (const entry of entries) {
     if (entry.kind === "thought") thoughtCount++;
-    else toolCount++;
+    else if (entry.kind === "tool") toolCount++;
   }
   const parts: string[] = [];
   if (thoughtCount > 0) parts.push(`执行 ${thoughtCount} 次思考`);
@@ -384,6 +384,7 @@ export function MessageTimeline(props: {
   onCopyPartial?: () => void;
 }) {
   const isStreaming = props.status === "streaming";
+  const [completedOpenOverride, setCompletedOpenOverride] = useState<boolean | undefined>(undefined);
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
@@ -637,7 +638,7 @@ export function MessageTimeline(props: {
             )}
           </span>
           <span className="trace-row-label">{isLiveActive ? "正在思考" : "思考"}</span>
-          {preview && (
+          {!isOpen && preview && (
             <>
               <span className="trace-row-sep" aria-hidden="true">·</span>
               <span className="trace-row-preview">{preview}</span>
@@ -646,14 +647,7 @@ export function MessageTimeline(props: {
         </button>
 
         {isOpen && (
-          <div className="trace-detail-card trace-detail-thought">
-            <div className="trace-card-head">
-              <span className={`trace-card-dot ${isLiveActive ? "running" : "neutral"}`} aria-hidden="true" />
-              <span className="trace-card-title">{isLiveActive ? "正在思考" : "思考过程"}</span>
-              <CopyActionButton text={entry.text} />
-            </div>
-            <div className="trace-thought-body">{entry.text}</div>
-          </div>
+          <div className="trace-thought-body">{entry.text}</div>
         )}
       </div>
     );
@@ -757,30 +751,116 @@ export function MessageTimeline(props: {
     );
   };
 
-  if (isStreaming && segments.length === 0) {
-    if (isReconnecting || isDisconnected) {
-      return <div className="msg-timeline-live">{renderConnectionNotice()}</div>;
+  // While streaming: keep all process steps & intermediate text expanded in real-time order.
+  if (isStreaming) {
+    if (segments.length === 0) {
+      if (isReconnecting || isDisconnected) {
+        return <div className="msg-timeline-live">{renderConnectionNotice()}</div>;
+      }
+      return (
+        <div className="msg-bot-text">
+          <span className="streaming-dots">思考中...</span>
+        </div>
+      );
     }
+
     return (
-      <div className="msg-bot-text">
-        <span className="streaming-dots">思考中...</span>
+      <div className="msg-timeline msg-timeline-live">
+        {segments.map((seg, segIdx) => {
+          if (seg.kind === "process") {
+            const isLastSegment = segIdx === segments.length - 1;
+            const isLiveGroup = isLastSegment && !isDisconnected;
+            const isOpen = groupOpenOverrides[seg.key] ?? true;
+            const summaryText = buildProcessSummary(seg.entries);
+
+            return (
+              <div
+                key={seg.key}
+                className={`activity-trace ${isOpen ? "open" : ""} ${isLiveGroup ? "live" : ""}`}
+              >
+                <button
+                  type="button"
+                  className="activity-summary-btn"
+                  aria-expanded={isOpen}
+                  onClick={() => toggleGroup(seg.key, isOpen)}
+                >
+                  <span className="activity-chevron">
+                    {isOpen ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
+                  </span>
+                  {isLiveGroup ? (
+                    <span className="activity-live-dot" aria-hidden="true" />
+                  ) : (
+                    <span className="activity-status-dot ok" aria-hidden="true" />
+                  )}
+                  <span className="activity-summary-text">{summaryText}</span>
+                </button>
+
+                {isOpen && (
+                  <div className="trace-group-list">
+                    {seg.entries.map((entry, entryIdx) => {
+                      const isEntryLive =
+                        isLiveGroup && entryIdx === seg.entries.length - 1;
+                      if (entry.kind === "thought") {
+                        return renderThoughtEntry(entry, isEntryLive);
+                      }
+                      return renderToolEntry(entry.step, entry.key);
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          if (seg.kind === "subsession") {
+            return (
+              <div key={seg.key} className="subsession-card-inline">
+                <SubsessionCard
+                  block={seg.block}
+                  targetChannel={props.channelMap?.get(seg.block.sessionId)}
+                  mentionTokens={props.mentionTokens}
+                  onJumpToSession={props.onJumpToSession}
+                />
+              </div>
+            );
+          }
+
+          return (
+            <div key={seg.key} className="msg-bot-text timeline-text-step">
+              <MarkdownContent content={seg.text} mentionTokens={props.mentionTokens} />
+            </div>
+          );
+        })}
+        {renderConnectionNotice()}
       </div>
     );
   }
 
-  let lastProcessSegIdx = -1;
-  for (let i = segments.length - 1; i >= 0; i--) {
-    if (segments[i].kind === "process") {
-      lastProcessSegIdx = i;
+  // After turn completes: collapse all pre-final steps (thoughts, tools, intermediate narration)
+  // into one unified collapsible summary, leaving only pinned subsession cards and the final reply visible.
+  let lastProcessIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === "thought" || items[i].kind === "tool") {
+      lastProcessIdx = i;
       break;
     }
   }
+  const rawProcessItems = lastProcessIdx >= 0 ? items.slice(0, lastProcessIdx + 1) : [];
+  const processItems = rawProcessItems.filter((item) => item.kind !== "subsession");
+  const pinnedSubsessions = rawProcessItems.filter(
+    (item): item is { kind: "subsession"; key: string; block: SubsessionTimelineBlock } =>
+      item.kind === "subsession"
+  );
+  const finalItems = lastProcessIdx >= 0 ? items.slice(lastProcessIdx + 1) : items;
 
+  const hasIntermediateText = processItems.some((i) => i.kind === "text");
+  const defaultOpen =
+    finalItems.length === 0 && pinnedSubsessions.length === 0 && hasIntermediateText;
+  const open = completedOpenOverride !== undefined ? completedOpenOverride : defaultOpen;
+  const summaryText = buildProcessSummary(processItems);
   const hasResult =
-    segments.some((s) => s.kind === "text" || s.kind === "subsession") || Boolean(props.hasAttachments);
-  const outcome = isStreaming
-    ? null
-    : props.status === "error"
+    finalItems.length > 0 || pinnedSubsessions.length > 0 || Boolean(props.hasAttachments);
+  const outcome =
+    props.status === "error"
       ? { tone: "err", label: "执行失败" }
       : props.status === "cancelled"
         ? { tone: "warn", label: "已中断" }
@@ -789,83 +869,95 @@ export function MessageTimeline(props: {
           : null;
 
   return (
-    <div className={`msg-timeline ${isStreaming ? "msg-timeline-live" : ""}`}>
-      {segments.map((seg, segIdx) => {
-        if (seg.kind === "process") {
-          const isLastSegment = segIdx === segments.length - 1;
-          const isLastProcessSegment = segIdx === lastProcessSegIdx;
-          const isLiveGroup = isStreaming && isLastSegment && !isDisconnected;
-          const defaultOpen = isLiveGroup;
-          const isOpen = groupOpenOverrides[seg.key] ?? defaultOpen;
-          const summaryText = buildSegmentSummary(seg.entries);
-          const groupOutcome = isLastProcessSegment ? outcome : null;
+    <div className="msg-timeline">
+      {processItems.length > 0 && (
+        <div className={`activity-trace ${open ? "open" : ""}`}>
+          <button
+            type="button"
+            className="activity-summary-btn"
+            aria-expanded={open}
+            onClick={() => setCompletedOpenOverride(!open)}
+          >
+            <span className="activity-chevron">
+              {open ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
+            </span>
+            <span
+              className={`activity-status-dot ${outcome?.tone ?? "ok"}`}
+              aria-hidden="true"
+            />
+            <span className="activity-summary-text">{summaryText}</span>
+            {outcome && (
+              <span className={`activity-summary-outcome ${outcome.tone}`}>
+                {outcome.label}
+              </span>
+            )}
+          </button>
 
-          return (
-            <div
-              key={seg.key}
-              className={`activity-trace ${isOpen ? "open" : ""} ${isLiveGroup ? "live" : ""}`}
-            >
-              <button
-                type="button"
-                className="activity-summary-btn"
-                aria-expanded={isOpen}
-                onClick={() => toggleGroup(seg.key, isOpen)}
-              >
-                <span className="activity-chevron">
-                  {isOpen ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
-                </span>
-                {isLiveGroup ? (
-                  <span className="activity-live-dot" aria-hidden="true" />
-                ) : (
-                  <span
-                    className={`activity-status-dot ${groupOutcome?.tone ?? "ok"}`}
-                    aria-hidden="true"
+          {open && (
+            <div className="trace-group-list">
+              {processItems.map((item) => {
+                if (item.kind === "thought") {
+                  return renderThoughtEntry(item, false);
+                }
+                if (item.kind === "tool") {
+                  return renderToolEntry(item.step, item.key);
+                }
+                if (item.kind === "text") {
+                  return (
+                    <div key={item.key} className="trace-intermediate-note msg-bot-text">
+                      <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} />
+                    </div>
+                  );
+                }
+                return null;
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {pinnedSubsessions.length > 0 && (
+        <div className="subsession-card-list">
+          {pinnedSubsessions.map((item) => (
+            <SubsessionCard
+              key={item.key}
+              block={item.block}
+              targetChannel={props.channelMap?.get(item.block.sessionId)}
+              mentionTokens={props.mentionTokens}
+              onJumpToSession={props.onJumpToSession}
+            />
+          ))}
+        </div>
+      )}
+
+      {finalItems.length > 0 && (
+        <div className="msg-bot-text">
+          {finalItems.map((item) => {
+            if (item.kind === "text") {
+              return (
+                <MarkdownContent
+                  key={item.key}
+                  content={item.text}
+                  mentionTokens={props.mentionTokens}
+                />
+              );
+            }
+            if (item.kind === "subsession") {
+              return (
+                <div key={item.key} className="subsession-card-inline">
+                  <SubsessionCard
+                    block={item.block}
+                    targetChannel={props.channelMap?.get(item.block.sessionId)}
+                    mentionTokens={props.mentionTokens}
+                    onJumpToSession={props.onJumpToSession}
                   />
-                )}
-                <span className="activity-summary-text">{summaryText}</span>
-                {groupOutcome && (
-                  <span className={`activity-summary-outcome ${groupOutcome.tone}`}>
-                    {groupOutcome.label}
-                  </span>
-                )}
-              </button>
-
-              {isOpen && (
-                <div className="trace-group-list">
-                  {seg.entries.map((entry, entryIdx) => {
-                    const isEntryLive =
-                      isLiveGroup && entryIdx === seg.entries.length - 1;
-                    if (entry.kind === "thought") {
-                      return renderThoughtEntry(entry, isEntryLive);
-                    }
-                    return renderToolEntry(entry.step, entry.key);
-                  })}
                 </div>
-              )}
-            </div>
-          );
-        }
-
-        if (seg.kind === "subsession") {
-          return (
-            <div key={seg.key} className="subsession-card-inline">
-              <SubsessionCard
-                block={seg.block}
-                targetChannel={props.channelMap?.get(seg.block.sessionId)}
-                mentionTokens={props.mentionTokens}
-                onJumpToSession={props.onJumpToSession}
-              />
-            </div>
-          );
-        }
-
-        return (
-          <div key={seg.key} className="msg-bot-text timeline-text-step">
-            <MarkdownContent content={seg.text} mentionTokens={props.mentionTokens} />
-          </div>
-        );
-      })}
-      {renderConnectionNotice()}
+              );
+            }
+            return null;
+          })}
+        </div>
+      )}
     </div>
   );
 }
