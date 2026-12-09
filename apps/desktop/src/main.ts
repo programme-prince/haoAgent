@@ -142,9 +142,42 @@ async function createMainWindow(): Promise<void> {
   await mainWindow.loadURL(entryUrl.href);
 }
 
+function ensureDevStartMenuShortcut(): void {
+  if (process.platform !== "win32" || app.isPackaged || !fs.existsSync(APP_ICON)) return;
+  try {
+    const programsDir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+    const rogueElectronLnk = path.join(programsDir, "Electron.lnk");
+    if (fs.existsSync(rogueElectronLnk)) {
+      try {
+        const info = shell.readShortcutLink(rogueElectronLnk);
+        if (info.target?.toLowerCase() === process.execPath.toLowerCase()) {
+          fs.unlinkSync(rogueElectronLnk);
+        }
+      } catch {
+        // Ignore unreadable shortcut
+      }
+    }
+    const appEntryDir = path.resolve(__dirname, "..");
+    const devShortcutPath = path.join(programsDir, "haoAgent (Dev).lnk");
+    shell.writeShortcutLink(devShortcutPath, "replace", {
+      target: process.execPath,
+      args: `"${appEntryDir}"`,
+      cwd: appEntryDir,
+      description: "haoAgent",
+      icon: APP_ICON,
+      iconIndex: 0,
+      appUserModelId: APP_USER_MODEL_ID,
+    });
+  } catch (err) {
+    console.warn("[haoAgent Desktop] Failed to update dev Start Menu shortcut:", err);
+  }
+}
+
 app.whenReady().then(async () => {
+  app.setName("haoAgent");
   if (process.platform === "win32") {
     app.setAppUserModelId(APP_USER_MODEL_ID);
+    ensureDevStartMenuShortcut();
   }
   configureAboutPanel();
   await ensureDaemonRunning();
