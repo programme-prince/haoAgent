@@ -1,20 +1,32 @@
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import type {
-  ApprovalPolicy,
-  AutomationRecord,
-  BotConfig,
-  CreateGlobalMcpInput,
-  DiscoveredMcpServer,
-  GlobalMcpServerRecord,
-  LocalSkillInfo,
-  MemoryItem,
-  RuntimeHealthInfo,
-  RuntimeType,
-  SystemInfoResponse,
+import {
+  cloneDefaultNotificationPreferences,
+  NOTIFICATION_KINDS,
+  type ApprovalPolicy,
+  type AutomationRecord,
+  type BotConfig,
+  type ChannelRecord,
+  type CreateGlobalMcpInput,
+  type DiscoveredMcpServer,
+  type GlobalMcpServerRecord,
+  type LocalSkillInfo,
+  type MemoryItem,
+  type NotificationKind,
+  type NotificationPreferencesPatch,
+  type RuntimeHealthInfo,
+  type RuntimeType,
+  type SystemInfoResponse,
 } from "@haoagent/shared";
 import { api, type RuntimeLoginMode, type RuntimeLoginResult } from "../api.js";
 import {
+  getBrowserNotificationPermission,
+  isDesktopNotifyAvailable,
+  requestBrowserPermission,
+  showSystemNotification,
+} from "../system-notify.js";
+import {
+  IconBell,
   IconBot,
   IconBrain,
   IconCheck,
@@ -47,7 +59,43 @@ import {
 import { InspectorSelectRow, type InspectorSelectOption } from "./InspectorSelect.js";
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
 
-export type SettingsTab = "runtimes" | "mcp" | "bots" | "storage";
+export type SettingsTab = "runtimes" | "mcp" | "bots" | "notifications" | "storage";
+
+const NOTIFICATION_KIND_META: Record<
+  NotificationKind,
+  { label: string; desc: string; lockInApp?: boolean }
+> = {
+  approval_requested: {
+    label: "需要审批",
+    desc: "Bot 请求执行高风险命令或写入文件",
+    lockInApp: true,
+  },
+  offer_requested: {
+    label: "待确认提议",
+    desc: "Bot 提交了需要你决策的提议或草稿",
+    lockInApp: true,
+  },
+  turn_completed: {
+    label: "会话完成",
+    desc: "Bot 或群聊协作完成了一轮回复",
+  },
+  turn_failed: {
+    label: "会话出错",
+    desc: "Bot 运行过程中发生异常中断",
+  },
+  automation_completed: {
+    label: "自动化完成",
+    desc: "定时任务或主动巡检成功执行并有汇报",
+  },
+  automation_failed: {
+    label: "自动化失败",
+    desc: "定时任务或主动巡检运行失败",
+  },
+  item_commented: {
+    label: "Bot 评论工作项",
+    desc: "Bot 在工作项下发表了新的进展评论",
+  },
+};
 
 const RUNTIME_DISPLAY_NAMES: Record<string, string> = {
   "claude-sdk": "Claude Code",
@@ -120,6 +168,7 @@ export function SettingsPage(props: {
   runtimes: RuntimeHealthInfo[];
   mcpServers: GlobalMcpServerRecord[];
   bots: BotConfig[];
+  channels?: ChannelRecord[];
   onRefresh: (forceRuntimeRefresh?: boolean) => Promise<void>;
   onOpenCreateBot: () => void;
   onOpenSkills?: () => void;
@@ -131,6 +180,49 @@ export function SettingsPage(props: {
   const globalDefaultApprovalPolicy: ApprovalPolicy =
     props.systemInfo?.settings.defaultApprovalPolicy ?? "ask-all";
   const [savingGlobalApproval, setSavingGlobalApproval] = useState(false);
+
+  const notifPrefs = useMemo(
+    () => props.systemInfo?.settings.notifications ?? cloneDefaultNotificationPreferences(),
+    [props.systemInfo?.settings.notifications]
+  );
+  const [minDurationDraft, setMinDurationDraft] = useState<string>(
+    String(notifPrefs.completionMinDurationSec)
+  );
+  const [savingNotif, setSavingNotif] = useState(false);
+  const [browserPerm, setBrowserPerm] = useState<NotificationPermission | "unsupported">(() =>
+    getBrowserNotificationPermission()
+  );
+
+  useEffect(() => {
+    setMinDurationDraft(String(notifPrefs.completionMinDurationSec));
+  }, [notifPrefs.completionMinDurationSec]);
+
+  const updateNotificationPrefs = async (
+    patch: NotificationPreferencesPatch,
+    toastMsg?: string
+  ) => {
+    setSavingNotif(true);
+    try {
+      await api.updateSettings({ notifications: patch });
+      await props.onRefresh();
+      if (toastMsg) props.onToast(toastMsg);
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingNotif(false);
+    }
+  };
+
+  const resolveMutedChannelLabel = (channelId: string): string => {
+    const ch = props.channels?.find((c) => c.id === channelId);
+    if (!ch) return channelId;
+    if (ch.type === "group") return `群聊 · ${ch.name}`;
+    const ownerBot = props.bots.find((b) => b.id === ch.memberBotIds[0]);
+    if (ch.id === `ch_dm_${ch.memberBotIds[0]}`) {
+      return `${ownerBot?.name || ch.memberBotIds[0]} · 默认主会话`;
+    }
+    return `${ownerBot?.name || "Bot"} · ${ch.name}`;
+  };
 
   const globalApprovalChoices: InspectorSelectOption[] = [
     {
@@ -1003,7 +1095,7 @@ export function SettingsPage(props: {
         <div className="settings-topbar-left">
           <IconSettings size={16} />
           <h2>设置</h2>
-          <span className="settings-topbar-sub">智能体 CLI · MCP 服务器 · Bots 管理 · 本地存储路径</span>
+          <span className="settings-topbar-sub">智能体 CLI · MCP 服务器 · Bots 管理 · 通知 · 本地存储路径</span>
         </div>
         <button className="btn sm" onClick={props.onClose}>
           <IconClose size={13} /> 返回工作台
@@ -1037,6 +1129,13 @@ export function SettingsPage(props: {
             <IconBot size={15} />
             <span>Bots 设置</span>
             <span className="settings-nav-badge">{props.bots.length}</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "notifications" ? "active" : ""}`}
+            onClick={() => props.onTabChange("notifications")}
+          >
+            <IconBell size={15} />
+            <span>通知</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "storage" ? "active" : ""}`}
@@ -2280,7 +2379,281 @@ export function SettingsPage(props: {
             );
           })()}
 
-          {/* ── Tab 4: 存储与路径 ── */}
+          {/* ── Tab 4: 通知 ── */}
+          {props.activeTab === "notifications" && (
+            <div className="settings-section">
+              <div className="settings-section-head">
+                <div>
+                  <h3>通知与系统提醒</h3>
+                  <p>
+                    管理应用内通知中心、桌面系统通知、提示音以及各会话的静音规则。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={async () => {
+                    if (!isDesktopNotifyAvailable() && getBrowserNotificationPermission() === "default") {
+                      const next = await requestBrowserPermission();
+                      setBrowserPerm(next);
+                    }
+                    const ok = await showSystemNotification({
+                      id: `test_${Date.now()}`,
+                      title: "haoAgent 测试通知",
+                      body: "系统通知已连通，后续审批与长任务结束会在此提醒。",
+                      silent: !notifPrefs.sound,
+                    });
+                    if (ok) {
+                      props.onToast("已发送测试系统通知");
+                    } else {
+                      props.onToast(
+                        isDesktopNotifyAvailable()
+                          ? "当前环境不支持或未开启系统通知"
+                          : "浏览器通知未授权或当前环境不支持"
+                      );
+                    }
+                  }}
+                >
+                  发送测试通知
+                </button>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-title" style={{ marginBottom: 10 }}>
+                  系统通知策略
+                </div>
+
+                <div className="notif-setting-list">
+                  <div className="notif-setting-row">
+                    <div className="notif-setting-copy">
+                      <div className="notif-setting-label">启用系统通知</div>
+                      <div className="notif-setting-desc">
+                        通过桌面或浏览器原生弹窗提醒待处理审批与完成的会话
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={notifPrefs.systemEnabled}
+                      className={`ins-switch ${notifPrefs.systemEnabled ? "on" : ""}`}
+                      disabled={savingNotif}
+                      onClick={() =>
+                        void updateNotificationPrefs({ systemEnabled: !notifPrefs.systemEnabled })
+                      }
+                    >
+                      <span className="ins-switch-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="notif-setting-row">
+                    <div className="notif-setting-copy">
+                      <div className="notif-setting-label">提示音</div>
+                      <div className="notif-setting-desc">
+                        关闭后将以静音模式弹出系统通知
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={notifPrefs.sound}
+                      className={`ins-switch ${notifPrefs.sound ? "on" : ""}`}
+                      disabled={savingNotif}
+                      onClick={() => void updateNotificationPrefs({ sound: !notifPrefs.sound })}
+                    >
+                      <span className="ins-switch-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="notif-setting-row">
+                    <div className="notif-setting-copy">
+                      <div className="notif-setting-label">仅在窗口未聚焦或不在该会话时弹出</div>
+                      <div className="notif-setting-desc">
+                        正在当前会话中观看输出时保持静默，避免重复打扰
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={notifPrefs.onlyWhenUnfocused}
+                      className={`ins-switch ${notifPrefs.onlyWhenUnfocused ? "on" : ""}`}
+                      disabled={savingNotif}
+                      onClick={() =>
+                        void updateNotificationPrefs({
+                          onlyWhenUnfocused: !notifPrefs.onlyWhenUnfocused,
+                        })
+                      }
+                    >
+                      <span className="ins-switch-thumb" />
+                    </button>
+                  </div>
+
+                  <div className="notif-setting-row">
+                    <div className="notif-setting-copy">
+                      <div className="notif-setting-label">完成通知最短耗时（秒）</div>
+                      <div className="notif-setting-desc">
+                        仅当单轮对话耗时达到该阈值时才弹出系统通知（设为 0 表示每次完成都弹出）
+                      </div>
+                    </div>
+                    <div className="notif-duration-control">
+                      <input
+                        type="number"
+                        min={0}
+                        max={3600}
+                        className="notif-duration-input"
+                        value={minDurationDraft}
+                        onChange={(e) => setMinDurationDraft(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={savingNotif}
+                        onClick={() => {
+                          const parsed = Number(minDurationDraft);
+                          const nextVal = Number.isFinite(parsed)
+                            ? Math.max(0, Math.min(3600, Math.round(parsed)))
+                            : notifPrefs.completionMinDurationSec;
+                          setMinDurationDraft(String(nextVal));
+                          void updateNotificationPrefs(
+                            { completionMinDurationSec: nextVal },
+                            "耗时阈值已保存"
+                          );
+                        }}
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </div>
+
+                  {!isDesktopNotifyAvailable() && (
+                    <div className="notif-setting-row">
+                      <div className="notif-setting-copy">
+                        <div className="notif-setting-label">浏览器通知权限</div>
+                        <div className="notif-setting-desc">
+                          当前权限状态：
+                          {browserPerm === "granted"
+                            ? "已授权"
+                            : browserPerm === "denied"
+                              ? "已拒绝（请在浏览器站点设置中开启）"
+                              : browserPerm === "default"
+                                ? "尚未授权"
+                                : "当前浏览器不支持 Notification API"}
+                        </div>
+                      </div>
+                      {browserPerm !== "granted" && browserPerm !== "unsupported" && (
+                        <button
+                          type="button"
+                          className="btn primary sm"
+                          onClick={async () => {
+                            const next = await requestBrowserPermission();
+                            setBrowserPerm(next);
+                            if (next === "granted") props.onToast("浏览器通知已授权");
+                          }}
+                        >
+                          授权浏览器通知
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="settings-card" style={{ marginTop: 14 }}>
+                <div className="settings-card-title" style={{ marginBottom: 10 }}>
+                  事件通知开关
+                </div>
+                <table className="notif-matrix-table">
+                  <thead>
+                    <tr>
+                      <th>事件类型</th>
+                      <th>应用内</th>
+                      <th>系统通知</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {NOTIFICATION_KINDS.map((kind) => {
+                      const meta = NOTIFICATION_KIND_META[kind];
+                      const pref = notifPrefs.kinds[kind];
+                      const inAppChecked = meta.lockInApp ? true : pref.inApp;
+                      return (
+                        <tr key={kind}>
+                          <td>
+                            <div className="notif-matrix-label">{meta.label}</div>
+                            <div className="notif-matrix-desc">{meta.desc}</div>
+                          </td>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={inAppChecked}
+                              disabled={Boolean(meta.lockInApp) || savingNotif}
+                              aria-label={`${meta.label} 应用内通知`}
+                              onChange={(e) =>
+                                void updateNotificationPrefs({
+                                  kinds: { [kind]: { inApp: e.target.checked } },
+                                })
+                              }
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={pref.system}
+                              disabled={!notifPrefs.systemEnabled || savingNotif}
+                              aria-label={`${meta.label} 系统通知`}
+                              onChange={(e) =>
+                                void updateNotificationPrefs({
+                                  kinds: { [kind]: { system: e.target.checked } },
+                                })
+                              }
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="settings-card" style={{ marginTop: 14 }}>
+                <div className="settings-card-title" style={{ marginBottom: 10 }}>
+                  已静音会话 ({notifPrefs.mutedChannelIds.length})
+                </div>
+                {notifPrefs.mutedChannelIds.length === 0 ? (
+                  <p className="settings-card-desc">
+                    暂无静音会话。你可以在左侧栏右键任意会话或群聊选择“静音通知”（审批与待确认提议仍会保留提醒）。
+                  </p>
+                ) : (
+                  <div className="notif-muted-list">
+                    {notifPrefs.mutedChannelIds.map((channelId) => (
+                      <div key={channelId} className="notif-muted-row">
+                        <span className="notif-muted-name">
+                          {resolveMutedChannelLabel(channelId)}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn xs"
+                          disabled={savingNotif}
+                          onClick={() =>
+                            void updateNotificationPrefs(
+                              {
+                                mutedChannelIds: notifPrefs.mutedChannelIds.filter(
+                                  (id) => id !== channelId
+                                ),
+                              },
+                              "已取消该会话静音"
+                            )
+                          }
+                        >
+                          取消静音
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ── Tab 5: 存储与路径 ── */}
           {props.activeTab === "storage" && (
             <div className="settings-section">
               <div className="settings-section-head">

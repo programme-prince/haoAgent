@@ -241,6 +241,25 @@ CREATE TABLE IF NOT EXISTS automation_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_automation_runs_auto ON automation_runs(automation_id, started_at);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id                  TEXT PRIMARY KEY,
+    kind                TEXT NOT NULL,
+    priority            TEXT NOT NULL DEFAULT 'normal',
+    channel_id          TEXT NOT NULL DEFAULT '',
+    bot_id              TEXT NOT NULL DEFAULT '',
+    title               TEXT NOT NULL,
+    body                TEXT NOT NULL DEFAULT '',
+    ref_id              TEXT NOT NULL DEFAULT '',
+    actionable          INTEGER NOT NULL DEFAULT 0,
+    meta_json           TEXT NOT NULL DEFAULT '{}',
+    created_at          TEXT NOT NULL,
+    read_at             TEXT NOT NULL DEFAULT '',
+    resolved_at         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_ref ON notifications(kind, ref_id);
 `;
 
 export function openDaemonDatabase(dbPath: string): DatabaseSyncType {

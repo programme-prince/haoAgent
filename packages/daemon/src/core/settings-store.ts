@@ -1,13 +1,16 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type {
-  AppSettings,
-  ApprovalPolicy,
-  CreateGlobalMcpInput,
-  GlobalMcpServerRecord,
-  McpServerConfig,
-  UpdateAppSettingsInput,
-  UpdateGlobalMcpInput,
+import {
+  cloneDefaultNotificationPreferences,
+  mergeNotificationPreferences,
+  normalizeNotificationPreferences,
+  type AppSettings,
+  type ApprovalPolicy,
+  type CreateGlobalMcpInput,
+  type GlobalMcpServerRecord,
+  type McpServerConfig,
+  type UpdateAppSettingsInput,
+  type UpdateGlobalMcpInput,
 } from "@haoagent/shared";
 
 interface McpRow {
@@ -38,6 +41,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultWorkspaceRoot: "",
   defaultApprovalPolicy: "ask-all",
   runtimeBinaryOverrides: {},
+  notifications: cloneDefaultNotificationPreferences(),
 };
 
 export class SettingsStore {
@@ -47,7 +51,13 @@ export class SettingsStore {
     const row = this.db
       .prepare("SELECT value_json FROM app_settings WHERE key = 'app'")
       .get() as { value_json: string } | undefined;
-    if (!row) return { ...DEFAULT_SETTINGS, runtimeBinaryOverrides: {} };
+    if (!row) {
+      return {
+        ...DEFAULT_SETTINGS,
+        runtimeBinaryOverrides: {},
+        notifications: cloneDefaultNotificationPreferences(),
+      };
+    }
     try {
       const parsed = JSON.parse(row.value_json) as Partial<AppSettings>;
       return {
@@ -58,9 +68,14 @@ export class SettingsStore {
           parsed.runtimeBinaryOverrides && typeof parsed.runtimeBinaryOverrides === "object"
             ? { ...parsed.runtimeBinaryOverrides }
             : {},
+        notifications: normalizeNotificationPreferences(parsed.notifications),
       };
     } catch {
-      return { ...DEFAULT_SETTINGS, runtimeBinaryOverrides: {} };
+      return {
+        ...DEFAULT_SETTINGS,
+        runtimeBinaryOverrides: {},
+        notifications: cloneDefaultNotificationPreferences(),
+      };
     }
   }
 
@@ -85,6 +100,9 @@ export class SettingsStore {
           ? parseApprovalPolicy(patch.defaultApprovalPolicy)
           : current.defaultApprovalPolicy,
       runtimeBinaryOverrides: mergedOverrides,
+      notifications: patch.notifications
+        ? mergeNotificationPreferences(current.notifications, patch.notifications)
+        : current.notifications,
     };
     const now = new Date().toISOString();
     this.db

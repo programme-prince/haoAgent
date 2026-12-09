@@ -21,6 +21,7 @@ import type {
   LocalSkillsResponse,
   MemoryItem,
   MessageRecord,
+  NotificationRecord,
   OfferRecord,
   QueuedMessageRecord,
   GroupReplyInput,
@@ -348,6 +349,30 @@ export const api = {
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
       { method: "POST", body: JSON.stringify({ decision, decidedBy: "desktop", note }) }
     ),
+
+  listNotifications: (params?: { limit?: number; unreadOnly?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.unreadOnly) qs.set("unreadOnly", "1");
+    const q = qs.toString();
+    return request<{ notifications: NotificationRecord[]; unreadCount: number }>(
+      `/api/v1/notifications${q ? `?${q}` : ""}`
+    );
+  },
+  markNotificationRead: (id: string) =>
+    request<{ notification: NotificationRecord }>(
+      `/api/v1/notifications/${encodeURIComponent(id)}/read`,
+      { method: "POST" }
+    ),
+  markAllNotificationsRead: (channelId?: string) =>
+    request<{ count: number }>("/api/v1/notifications/read-all", {
+      method: "POST",
+      body: JSON.stringify(channelId ? { channelId } : {}),
+    }),
+  clearReadNotifications: () =>
+    request<{ count: number }>("/api/v1/notifications/read", {
+      method: "DELETE",
+    }),
 
   listItems: (params?: { channelId?: string; includeClosed?: boolean }) => {
     const qs = new URLSearchParams();

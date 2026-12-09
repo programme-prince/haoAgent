@@ -1,18 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  ApprovalRecord,
-  AttachmentRecord,
-  BotConfig,
-  ChannelRecord,
-  GlobalMcpServerRecord,
-  GroupReplyInput,
-  MessageRecord,
-  MessageTimelineBlock,
-  OfferRecord,
-  QueuedMessageRecord,
-  RuntimeHealthInfo,
-  SystemInfoResponse,
-  WsServerEnvelope,
+import {
+  cloneDefaultNotificationPreferences,
+  type ApprovalRecord,
+  type AttachmentRecord,
+  type BotConfig,
+  type ChannelRecord,
+  type GlobalMcpServerRecord,
+  type GroupReplyInput,
+  type MessageRecord,
+  type MessageTimelineBlock,
+  type NotificationPreferences,
+  type NotificationRecord,
+  type OfferRecord,
+  type QueuedMessageRecord,
+  type RuntimeHealthInfo,
+  type SystemInfoResponse,
+  type WsServerEnvelope,
 } from "@haoagent/shared";
 import { parseGroupMentions } from "@haoagent/shared/mentions";
 import {
@@ -48,7 +51,20 @@ import { MessageJumpRail } from "./components/MessageJumpRail.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { ModelPicker } from "./components/ModelPicker.js";
+import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
+import {
+  applyNotificationEvent,
+  pendingActionable,
+  shouldShowSystemNotification,
+  unreadByChannel,
+  unreadCount,
+} from "./notifications.js";
+import {
+  onDesktopNotificationClick,
+  setAppBadge,
+  showSystemNotification,
+} from "./system-notify.js";
 import {
   SidebarContextMenu,
   type SidebarContextMenuState,
@@ -259,6 +275,8 @@ export function App() {
   const [creatingSession, setCreatingSession] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [offers, setOffers] = useState<OfferRecord[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [showNotifications, setShowNotifications] = useState(false);
   const [channelQueues, setChannelQueues] = useState<Record<string, QueuedMessageRecord[]>>({});
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
   const [itemsRefreshSignal, setItemsRefreshSignal] = useState(0);
@@ -375,6 +393,18 @@ export function App() {
   showSidebarRef.current = showSidebar;
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
+  const workspaceViewRef = useRef(workspaceView);
+  workspaceViewRef.current = workspaceView;
+  const notificationPrefs = useMemo<NotificationPreferences>(
+    () => systemInfo?.settings.notifications ?? cloneDefaultNotificationPreferences(),
+    [systemInfo?.settings.notifications]
+  );
+  const notifPrefsRef = useRef<NotificationPreferences>(notificationPrefs);
+  notifPrefsRef.current = notificationPrefs;
+  const notificationsRef = useRef<NotificationRecord[]>(notifications);
+  notificationsRef.current = notifications;
+  const openChannelTabRef = useRef<(channelId: string) => void>(() => {});
+  const bellBtnRef = useRef<HTMLButtonElement>(null);
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
@@ -573,6 +603,7 @@ export function App() {
     setMentionSelectedIdx(0);
     setActiveChannelId(channelId);
   };
+  openChannelTabRef.current = openChannelTab;
 
   const jumpToSession = (channelId: string) => {
     const target = channelMap.get(channelId);
@@ -914,7 +945,7 @@ export function App() {
 
   const refreshCore = async (forceRuntimeRefresh = false) => {
     try {
-      const [bRes, cRes, rRes, aRes, sRes, mRes, oRes] = await Promise.all([
+      const [bRes, cRes, rRes, aRes, sRes, mRes, oRes, nRes] = await Promise.all([
         api.listBots(),
         api.listChannels(),
         api.getRuntimesHealth(forceRuntimeRefresh),
@@ -922,6 +953,7 @@ export function App() {
         api.getSystemInfo(),
         api.listMcpServers(),
         api.listOffers({ status: "pending" }),
+        api.listNotifications({ limit: 200 }),
       ]);
       setBots(bRes.bots);
       setChannels(cRes.channels);
@@ -930,6 +962,7 @@ export function App() {
       setSystemInfo(sRes);
       setMcpServers(mRes.servers);
       setOffers(oRes.offers);
+      setNotifications(nRes.notifications);
       setDaemonError("");
 
       // 清理已不存在的标签页
@@ -1006,6 +1039,48 @@ export function App() {
         setItemsRefreshSignal((n) => n + 1);
       } else if (ev.type === "automation.updated" || ev.type === "automation.triggered") {
         setAutomationsRefreshSignal((n) => n + 1);
+      } else if (
+        ev.type === "notification.created" ||
+        ev.type === "notification.updated" ||
+        ev.type === "notification.read_all" ||
+        ev.type === "notification.cleared"
+      ) {
+        setNotifications((prev) => applyNotificationEvent(prev, ev));
+        if (ev.type === "notification.created") {
+          const n = ev.notification;
+          const windowFocused =
+            typeof document !== "undefined" &&
+            document.hasFocus() &&
+            document.visibilityState === "visible";
+          const viewingChatChannel =
+            windowFocused &&
+            !showSettingsRef.current &&
+            workspaceViewRef.current === "chat" &&
+            Boolean(n.channelId) &&
+            n.channelId === activeChannelRef.current;
+
+          if (viewingChatChannel) {
+            if (!n.readAt) {
+              void api.markNotificationRead(n.id).catch(() => {});
+            }
+          } else if (
+            shouldShowSystemNotification(n, notifPrefsRef.current, {
+              windowFocused,
+              activeChannelId: activeChannelRef.current,
+            })
+          ) {
+            void showSystemNotification(
+              {
+                id: n.id,
+                title: n.title,
+                body: n.body,
+                channelId: n.channelId,
+                silent: !notifPrefsRef.current.sound,
+              },
+              (cid) => openChannelTabRef.current(cid)
+            );
+          }
+        }
       }
 
       if (env.channelId !== activeChannelRef.current) return;
@@ -1773,6 +1848,68 @@ export function App() {
     channel.workspaceRoot ||
     (systemInfo?.groupsDir ? `${systemInfo.groupsDir}\\${channel.id}\\workspace` : "");
 
+  const totalUnreadNotifications = useMemo(() => unreadCount(notifications), [notifications]);
+  const channelUnreadMap = useMemo(() => unreadByChannel(notifications), [notifications]);
+  const pendingActionableList = useMemo(() => pendingActionable(notifications), [notifications]);
+  const attentionChannelSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of approvals) set.add(a.channelId);
+    for (const n of pendingActionableList) {
+      if (n.channelId) set.add(n.channelId);
+    }
+    return set;
+  }, [approvals, pendingActionableList]);
+
+  useEffect(() => {
+    return onDesktopNotificationClick((channelId) => {
+      openChannelTabRef.current(channelId);
+    });
+  }, []);
+
+  useEffect(() => {
+    const markCurrentChannelRead = () => {
+      if (!activeChannelId || showSettingsRef.current || workspaceViewRef.current !== "chat") {
+        return;
+      }
+      const focused =
+        typeof document === "undefined" ||
+        (document.hasFocus() && document.visibilityState === "visible");
+      if (!focused) return;
+      const hasUnread = notificationsRef.current.some(
+        (n) => n.channelId === activeChannelId && !n.readAt
+      );
+      if (hasUnread) {
+        void api.markAllNotificationsRead(activeChannelId).catch(() => {});
+      }
+    };
+    markCurrentChannelRead();
+    window.addEventListener("focus", markCurrentChannelRead);
+    return () => window.removeEventListener("focus", markCurrentChannelRead);
+  }, [activeChannelId, showSettings, workspaceView]);
+
+  useEffect(() => {
+    setAppBadge(totalUnreadNotifications);
+    if (typeof document !== "undefined") {
+      document.title =
+        totalUnreadNotifications > 0
+          ? `(${totalUnreadNotifications > 99 ? "99+" : totalUnreadNotifications}) haoAgent`
+          : "haoAgent";
+    }
+  }, [totalUnreadNotifications]);
+
+  const handleToggleMuteChannel = async (channelId: string) => {
+    const current = notificationPrefs.mutedChannelIds;
+    const isMuted = current.includes(channelId);
+    const next = isMuted ? current.filter((id) => id !== channelId) : [...current, channelId];
+    try {
+      await api.updateSettings({ notifications: { mutedChannelIds: next } });
+      await refreshCore();
+      showToastMsg(isMuted ? "已取消该会话静音" : "已静音该会话的非审批通知");
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const openSidebarContextMenu = (e: React.MouseEvent, target: SidebarContextTarget) => {
     e.preventDefault();
     e.stopPropagation();
@@ -2251,15 +2388,22 @@ export function App() {
               <IconSparkles size={16} />
             </button>
             <button
-              className="rail-btn"
-              title={`待处理审批 (${approvals.length})`}
-              onClick={() => {
-                if (approvals.length === 0) showToastMsg("当前没有待处理的权限审批");
-                else openChannelTab(approvals[0].channelId);
-              }}
+              ref={bellBtnRef}
+              type="button"
+              className={`rail-btn ${showNotifications ? "active" : ""}`}
+              title={`通知 (${totalUnreadNotifications})`}
+              aria-label={`通知 (${totalUnreadNotifications})`}
+              aria-expanded={showNotifications}
+              onClick={() => setShowNotifications((v) => !v)}
             >
               <IconBell size={16} />
-              {approvals.length > 0 && <span className="rail-badge" />}
+              {totalUnreadNotifications > 0 ? (
+                <span className="rail-badge is-count">
+                  {totalUnreadNotifications > 99 ? "99+" : totalUnreadNotifications}
+                </span>
+              ) : pendingActionableList.length > 0 ? (
+                <span className="rail-badge" />
+              ) : null}
             </button>
           </div>
           <div className="rail-bottom">
@@ -2612,9 +2756,13 @@ export function App() {
                                   />
                                 </button>
                               ) : null}
-                              {channel.session?.busy && (
+                              {attentionChannelSet.has(channel.id) ? (
+                                <span className="session-attention-dot" title="等待审批或确认" />
+                              ) : channel.session?.busy ? (
                                 <span className="session-busy-dot" title="运行中" />
-                              )}
+                              ) : (channelUnreadMap[channel.id] ?? 0) > 0 ? (
+                                <span className="session-unread-dot" title="有未读通知" />
+                              ) : null}
                               {channel.session?.runtimeType &&
                                 channel.session.runtimeType !== "mock" && (
                                   <span
@@ -2880,6 +3028,13 @@ export function App() {
                               {memberBots.map((m) => m.name || m.id).join(" · ")}
                             </div>
                           </div>
+                          {attentionChannelSet.has(ch.id) ? (
+                            <span className="session-attention-dot" title="等待审批或确认" />
+                          ) : ch.session?.busy ? (
+                            <span className="session-busy-dot" title="运行中" />
+                          ) : (channelUnreadMap[ch.id] ?? 0) > 0 ? (
+                            <span className="session-unread-dot" title="有未读通知" />
+                          ) : null}
                           <span className="group-member-count">
                             {ch.memberBotIds.length} Bots
                           </span>
@@ -2905,6 +3060,7 @@ export function App() {
               runtimes={runtimes}
               mcpServers={mcpServers}
               bots={bots}
+              channels={channels}
               onRefresh={refreshCore}
               onOpenCreateBot={() => setShowCreateBot(true)}
               onOpenSkills={() => {
@@ -4359,6 +4515,22 @@ export function App() {
                 : "删除后将移除该会话及其消息历史，此操作不可撤销。",
           })
         }
+        mutedChannelIds={notificationPrefs.mutedChannelIds}
+        onToggleMuteChannel={(channelId) => void handleToggleMuteChannel(channelId)}
+      />
+
+      <NotificationCenter
+        open={showNotifications}
+        anchorRef={bellBtnRef}
+        notifications={notifications}
+        offers={offers}
+        bots={bots}
+        mutedChannelIds={notificationPrefs.mutedChannelIds}
+        onClose={() => setShowNotifications(false)}
+        onOpenChannel={(channelId) => openChannelTab(channelId)}
+        onOpenSettings={() => openSettings("notifications")}
+        onRefresh={() => refreshCore()}
+        showToast={showToastMsg}
       />
 
       <TabContextMenu

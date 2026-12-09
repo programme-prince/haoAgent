@@ -49,6 +49,7 @@ import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
+import { NotificationService } from "./core/notification-service.js";
 import { OfferHub } from "./core/offer-hub.js";
 import { SettingsStore } from "./core/settings-store.js";
 import { discoverLocalSkills, readLocalSkillContent, syncBotSkills } from "./core/skills-sync.js";
@@ -78,6 +79,7 @@ export interface DaemonInstance {
   readonly tokenRegistry: HubTokenRegistry;
   readonly runtimeManager: RuntimeManager;
   readonly settingsStore: SettingsStore;
+  readonly notificationService: NotificationService;
   close(): Promise<void>;
 }
 
@@ -167,6 +169,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
   const db = openDaemonDatabase(dbPath);
   const eventBus = new DaemonEventBus();
+  const settingsStore = new SettingsStore(db);
+  const notificationService = new NotificationService(db, eventBus, settingsStore);
   const memoryStore = new BotMemoryStore({
     db,
     resolveMemoryPath: (botId) => path.join(getBotDir(botId, dataDir), "MEMORY.md"),
@@ -178,7 +182,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const offerHub = new OfferHub(db, eventBus);
   const automationEngine = new AutomationEngine(db, eventBus);
   const tokenRegistry = new HubTokenRegistry();
-  const settingsStore = new SettingsStore(db);
 
   let actualPort = requestedPort;
   const collabEngine = new CollabEngine(
@@ -1039,6 +1042,30 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, { approval: decided });
       }
 
+      // ── Notifications API ──
+      if (pathname === "/api/v1/notifications" && req.method === "GET") {
+        const limitParam = url.searchParams.get("limit");
+        const limit = limitParam ? Number(limitParam) : undefined;
+        const unreadOnly = url.searchParams.get("unreadOnly") === "1";
+        return sendJson(res, 200, notificationService.list({ limit, unreadOnly }));
+      }
+      if (pathname === "/api/v1/notifications/read-all" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as { channelId?: string };
+        const count = notificationService.markAllRead(body.channelId);
+        return sendJson(res, 200, { count });
+      }
+      if (pathname === "/api/v1/notifications/read" && req.method === "DELETE") {
+        const count = notificationService.clearRead();
+        return sendJson(res, 200, { count });
+      }
+      const notifReadMatch = pathname.match(/^\/api\/v1\/notifications\/([^/]+)\/read$/);
+      if (notifReadMatch && req.method === "POST") {
+        const notifId = decodeURIComponent(notifReadMatch[1]);
+        const notification = notificationService.markRead(notifId);
+        if (!notification) return sendJson(res, 404, { error: "Notification not found" });
+        return sendJson(res, 200, { notification });
+      }
+
       sendJson(res, 404, { error: `Not found: ${req.method} ${pathname}` });
     } catch (err) {
       console.error("[daemon] HTTP request failed:", err);
@@ -1108,9 +1135,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     tokenRegistry,
     runtimeManager,
     settingsStore,
+    notificationService,
     async close() {
       automationEngine.stop();
       await collabEngine.stopTaskDelivery();
+      notificationService.dispose();
       unsubscribeBus();
       if (watcher) await watcher.stop();
       for (const ws of wsSubs.keys()) ws.close();

@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { ApprovalPolicySchema, McpServerConfigSchema, type ApprovalPolicy } from "./bot.js";
+import {
+  NotificationPreferencesPatchSchema,
+  type NotificationPreferences,
+} from "./notification.js";
 
 export interface GlobalMcpServerRecord {
   id: string;
@@ -51,6 +55,7 @@ export interface AppSettings {
   defaultWorkspaceRoot: string;
   defaultApprovalPolicy: ApprovalPolicy;
   runtimeBinaryOverrides: Record<string, string>;
+  notifications: NotificationPreferences;
 }
 
 export const UpdateAppSettingsInputSchema = z.object({
@@ -58,6 +63,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   defaultWorkspaceRoot: z.string().optional(),
   defaultApprovalPolicy: ApprovalPolicySchema.optional(),
   runtimeBinaryOverrides: z.record(z.string(), z.string()).optional(),
+  notifications: NotificationPreferencesPatchSchema.optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;
 

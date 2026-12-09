@@ -15,3 +15,27 @@ if (process.platform === "win32") {
 contextBridge.exposeInMainWorld("__HAOAGENT_RUN_MENU_COMMAND__", async (command: string) => {
   if (navigator.userActivation.isActive) await ipcRenderer.invoke("haoagent:menu-command", command);
 });
+
+contextBridge.exposeInMainWorld("__HAOAGENT_NOTIFY__", (payload: {
+  title: string;
+  body: string;
+  channelId?: string;
+  silent?: boolean;
+}) => ipcRenderer.invoke("haoagent:notify", payload));
+
+contextBridge.exposeInMainWorld("__HAOAGENT_SET_BADGE__", (count: number) =>
+  ipcRenderer.invoke("haoagent:set-badge", count)
+);
+
+contextBridge.exposeInMainWorld(
+  "__HAOAGENT_ON_NOTIFICATION_CLICK__",
+  (cb: (data: { channelId?: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: { channelId?: string }) => {
+      cb(data ?? {});
+    };
+    ipcRenderer.on("haoagent:notification-click", handler);
+    return () => {
+      ipcRenderer.removeListener("haoagent:notification-click", handler);
+    };
+  }
+);

@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
+import { registerNotificationBridge } from "./notifications.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DAEMON_HOST = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
@@ -110,6 +111,7 @@ async function createMainWindow(): Promise<void> {
     fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
   ));
   registerApplicationMenu(mainWindow, entryUrl.href);
+  registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   await mainWindow.loadURL(entryUrl.href);
 }
 

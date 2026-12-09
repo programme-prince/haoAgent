@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BotConfig, ChannelRecord } from "@haoagent/shared";
 import {
+  IconBell,
+  IconBellOff,
   IconChevronDown,
   IconChevronRight,
   IconCopy,
@@ -61,6 +63,8 @@ export function SidebarContextMenu(props: {
   onRenameChannel: (channel: ChannelRecord) => void;
   onCopyChannelPath: (channel: ChannelRecord) => void;
   onDeleteChannel: (channel: ChannelRecord) => void;
+  mutedChannelIds?: string[];
+  onToggleMuteChannel?: (channelId: string) => void;
 }) {
   const { menu, onClose } = props;
   const menuRef = useRef<HTMLDivElement>(null);
@@ -198,6 +202,15 @@ export function SidebarContextMenu(props: {
           isHomeSession ? target.bot?.name || channel.name : channel.name
         ),
     });
+    if (props.onToggleMuteChannel) {
+      const isMuted = props.mutedChannelIds?.includes(channel.id) ?? false;
+      rows.push({
+        key: "toggle-mute-session",
+        label: isMuted ? "取消静音通知" : "静音通知",
+        icon: isMuted ? <IconBell size={14} /> : <IconBellOff size={14} />,
+        onClick: () => props.onToggleMuteChannel?.(channel.id),
+      });
+    }
     if (!isHomeSession) {
       rows.push(
         { type: "divider", key: "div-1" },
@@ -231,6 +244,20 @@ export function SidebarContextMenu(props: {
         icon: <IconRefresh size={14} />,
         onClick: () => props.onResetChannel(channel.id, channel.name),
       },
+      ...(props.onToggleMuteChannel
+        ? [
+            {
+              key: "toggle-mute-group",
+              label: props.mutedChannelIds?.includes(channel.id) ? "取消静音通知" : "静音通知",
+              icon: props.mutedChannelIds?.includes(channel.id) ? (
+                <IconBell size={14} />
+              ) : (
+                <IconBellOff size={14} />
+              ),
+              onClick: () => props.onToggleMuteChannel?.(channel.id),
+            },
+          ]
+        : []),
       { type: "divider", key: "div-1" },
       {
         key: "delete-group",

@@ -1366,7 +1366,7 @@ export class CollabEngine implements HubBackendBridge {
       return { status: "error", summary: `Bot 不可用: ${automation.botId}` };
     }
 
-    const traceId = makeSortableId("trc");
+    const traceId = makeSortableId("trcauto");
     this.traceTurnCounts.set(traceId, 0);
 
     const lookAroundGuard =

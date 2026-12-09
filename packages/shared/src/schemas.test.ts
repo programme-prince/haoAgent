@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  cloneDefaultNotificationPreferences,
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateGlobalMcpInputSchema,
   CreateOfferInputSchema,
+  mergeNotificationPreferences,
+  normalizeNotificationPreferences,
   parseMcpServerInput,
   slugifyBotId,
   UpdateAppSettingsInputSchema,
@@ -68,6 +71,46 @@ describe("shared Zod v4 schemas", () => {
       runtimeBinaryOverrides: { codex: "/usr/local/bin/codex" },
     });
     expect(settings.runtimeBinaryOverrides).toEqual({ codex: "/usr/local/bin/codex" });
+  });
+
+  it("validates, merges, and normalizes notification preferences", () => {
+    const patch = UpdateAppSettingsInputSchema.parse({
+      notifications: {
+        sound: false,
+        completionMinDurationSec: 25,
+        kinds: {
+          turn_completed: { system: false },
+        },
+      },
+    });
+    expect(patch.notifications?.kinds?.turn_completed).toEqual({ system: false });
+    expect(patch.notifications?.kinds?.approval_requested).toBeUndefined();
+
+    const base = cloneDefaultNotificationPreferences();
+    const merged = mergeNotificationPreferences(base, {
+      ...patch.notifications,
+      completionMinDurationSec: 9999,
+      mutedChannelIds: ["ch_1", " ch_1 ", ""],
+    });
+    expect(merged.sound).toBe(false);
+    expect(merged.completionMinDurationSec).toBe(3600);
+    expect(merged.mutedChannelIds).toEqual(["ch_1"]);
+    expect(merged.kinds.turn_completed).toEqual({ inApp: true, system: false });
+    expect(merged.kinds.approval_requested).toEqual({ inApp: true, system: true });
+
+    const normalized = normalizeNotificationPreferences({
+      systemEnabled: "invalid",
+      completionMinDurationSec: -5,
+      mutedChannelIds: ["ch_a", 123, ""],
+      kinds: {
+        automation_completed: { system: true },
+      },
+    });
+    expect(normalized.systemEnabled).toBe(true);
+    expect(normalized.completionMinDurationSec).toBe(0);
+    expect(normalized.mutedChannelIds).toEqual(["ch_a"]);
+    expect(normalized.kinds.automation_completed).toEqual({ inApp: true, system: true });
+    expect(normalized.kinds.turn_failed).toEqual({ inApp: true, system: true });
   });
 });
 
