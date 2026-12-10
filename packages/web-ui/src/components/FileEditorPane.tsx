@@ -33,7 +33,6 @@ export function FileEditorPane(props: {
   const langMeta = useMemo(() => detectLanguage(props.tab.fileName), [props.tab.fileName]);
 
   const [viewMode, setViewMode] = useState<"preview" | "formatted" | "edit">("preview");
-  const [editorLanguage, setEditorLanguage] = useState("");
   const [wordWrap, setWordWrap] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [content, setContent] = useState("");
@@ -145,8 +144,7 @@ export function FileEditorPane(props: {
               : `@${props.tab.botId}`}
           </span>
           <span className="file-pane-sep">/</span>
-          <span className="file-pane-path mono">{props.tab.relPath}</span>
-          {props.tab.isPreview && <span className="pill-tag">预览标签</span>}
+          <span className="file-pane-path mono" title={props.tab.relPath}>{props.tab.relPath}</span>
           {dirty && <span className="file-dirty-dot" title="未保存的更改" />}
           {readonly && <span className="pill-tag">只读</span>}
         </div>
@@ -178,16 +176,28 @@ export function FileEditorPane(props: {
               </button>
             </div>
           )}
+          {!loading && !error && !isImage && (
+            <>
+              {!formattedMarkdown && !(viewMode === "preview" && isMarkdown) && (
+                <button type="button" className="icon-btn file-wrap-btn" title="自动换行"
+                  aria-label="自动换行" aria-pressed={wordWrap} onClick={() => setWordWrap(v => !v)}>↩</button>
+              )}
+              <button type="button" className="icon-btn" title={copiedCode ? "已复制" : "复制文件内容"}
+                aria-label="复制文件内容" onClick={() => void handleCopyCode()}>
+                {copiedCode ? <IconCheck size={14} /> : <IconCopy size={14} />}
+              </button>
+            </>
+          )}
           <button className="icon-btn" title="重新加载文件" disabled={loading || saving} onClick={() => void load()}>
             <IconRefresh size={14} />
           </button>
           {!readonly && !isImage && (
             <button
-              className="btn primary sm"
+              className="icon-btn" title="保存 (Ctrl+S)" aria-label="保存文件"
               disabled={!dirty || saving}
               onClick={() => void handleSave()}
             >
-              <IconCheck size={13} /> {saving ? "保存中..." : "保存 (Ctrl+S)"}
+              <IconCheck size={14} />
             </button>
           )}
           <button className="icon-btn" title="关闭文件标签" onClick={props.onClose}>
@@ -223,40 +233,6 @@ export function FileEditorPane(props: {
         </div>
       ) : (
         <div className="code-preview-container">
-          <div className="code-preview-toolbar">
-            <div className="code-preview-meta">
-              <span className="code-preview-lang">{isEditing ? editorLanguage || "文本" : langMeta.label}</span>
-              {viewMode === "preview" && <span className="code-preview-stat">{highlightedLines.length} 行</span>}
-            </div>
-            <div className="code-preview-tools">
-              {!formattedMarkdown && <button
-                type="button"
-                className={`code-tool-btn ${wordWrap ? "active" : ""}`}
-                aria-pressed={wordWrap}
-                onClick={() => setWordWrap((v) => !v)}
-                title="切换自动换行"
-              >
-                自动换行
-              </button>}
-              <button
-                type="button"
-                className={`code-tool-btn ${copiedCode ? "copied" : ""}`}
-                onClick={() => void handleCopyCode()}
-                title="复制文件内容"
-              >
-                {copiedCode ? (
-                  <>
-                    <IconCheck size={12} /> 已复制
-                  </>
-                ) : (
-                  <>
-                    <IconCopy size={12} /> 复制
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
           {isEditing ? (
             <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
               <CodeEditor
@@ -266,7 +242,6 @@ export function FileEditorPane(props: {
                 formattedMarkdown={formattedMarkdown}
                 saving={saving}
                 onChange={setContent}
-                onLanguageChange={setEditorLanguage}
               />
             </Suspense>
           ) : <div

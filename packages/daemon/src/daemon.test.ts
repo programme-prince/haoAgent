@@ -97,6 +97,34 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(engine.listMessages(channel.id)[0]).toMatchObject({ status: "done", content: "已恢复" });
   });
 
+  it("keeps a quiet tool and the wait for its next response free of connection warnings", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "quiet", name: "quiet", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.getChannel(`ch_dm_${bot.id}`)!;
+    const notices: string[] = [];
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test", async *sendTurn() {
+        const tool = { callId: "tests", toolName: "Bash", args: { command: "pnpm test" } };
+        yield { type: "tool_call", toolCall: { ...tool, status: "running" } };
+        await vi.advanceTimersByTimeAsync(34_100);
+        notices.push(engine.listMessages(channel.id)[0]?.runtimeNotice ?? "");
+        yield { type: "tool_call", toolCall: { ...tool, status: "completed" } };
+        await vi.advanceTimersByTimeAsync(21_000);
+        notices.push(engine.listMessages(channel.id)[0]?.runtimeNotice ?? "");
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "验证完成" };
+      }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await engine.runBotTurn({ botId: bot.id, channel, prompt: "test", traceId: "quiet", parentMessageId: null, hopDepth: 0 });
+      expect(notices).toEqual(["", ""]);
+      expect(engine.listMessages(channel.id)[0]?.status).toBe("done");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("holds HTTP task results while a coordinator is busy, reports blockers once, and delivers on idle", async () => {
     const bot = daemon.botRegistry.createBot({ id: "outbox", name: "outbox", avatar: "", role: "", persona: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });

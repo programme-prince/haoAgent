@@ -37,14 +37,13 @@ function editorLanguage(fileName: string): LanguageDescription | null {
     ?? (variant ? LanguageDescription.matchLanguageName(languages, variant[1], false) : null);
 }
 
-export default function CodeEditor({ value, fileName, wrap, formattedMarkdown = false, saving, onChange, onLanguageChange }: {
+export default function CodeEditor({ value, fileName, wrap, formattedMarkdown = false, saving, onChange }: {
   value: string;
   fileName: string;
   wrap: boolean;
   formattedMarkdown?: boolean;
   saving: boolean;
   onChange: (value: string) => void;
-  onLanguageChange: (label: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(null);
@@ -86,16 +85,14 @@ export default function CodeEditor({ value, fileName, wrap, formattedMarkdown = 
   useEffect(() => {
     let disposed = false;
     const language = editorLanguage(fileName);
-    onLanguageChange("");
     if (language) {
       void language.load().then(support => {
         if (disposed) return;
         view.current?.dispatch({ effects: languageConfig.reconfigure(support) });
-        onLanguageChange(language.name);
       }).catch(() => { /* The base editor is available if a grammar fails to load. */ });
     }
     return () => { disposed = true; };
-  }, [fileName, formattedMarkdown, languageConfig, onLanguageChange]);
+  }, [fileName, formattedMarkdown, languageConfig]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: wrapping.reconfigure(wrap ? EditorView.lineWrapping : []) });
@@ -117,5 +114,49 @@ export default function CodeEditor({ value, fileName, wrap, formattedMarkdown = 
     }
   }, [value]);
 
-  return <div className={`file-code-editor${formattedMarkdown ? " markdown-edit" : ""}`} ref={host} />;
+  function formatSelection(marker: string, block: boolean) {
+    const editor = view.current;
+    if (!editor || saving) return;
+    const { state } = editor;
+    const { from, to } = state.selection.main;
+    if (block) {
+      const first = state.doc.lineAt(from).number;
+      const last = state.doc.lineAt(to > from ? to - 1 : to).number;
+      const changes = [];
+      for (let number = first; number <= last; number++) {
+        const line = state.doc.line(number);
+        const prefix = /^(?:#{1,6} |[-*+] |> )/.exec(line.text)?.[0] ?? "";
+        changes.push({ from: line.from, to: line.from + prefix.length, insert: prefix === marker ? "" : marker });
+      }
+      editor.dispatch({ changes, userEvent: "input.format" });
+    } else {
+      const selected = state.sliceDoc(from, to);
+      const wrapped = from >= marker.length && state.sliceDoc(from - marker.length, from) === marker
+        && state.sliceDoc(to, to + marker.length) === marker;
+      const start = wrapped ? from - marker.length : from + marker.length;
+      editor.dispatch({
+        changes: wrapped
+          ? { from: start, to: to + marker.length, insert: selected }
+          : { from, to, insert: marker + selected + marker },
+        selection: { anchor: start, head: start + selected.length }, userEvent: "input.format",
+      });
+    }
+    editor.focus();
+  }
+
+  return <>
+    {formattedMarkdown && (
+      <div className="markdown-format-bar" role="toolbar" aria-label="Markdown 格式">
+        {([
+          ["H1", "一级标题", "# ", true], ["H2", "二级标题", "## ", true],
+          ["B", "粗体", "**", false], ["I", "斜体", "*", false],
+          ["‹›", "行内代码", "`", false], ["•", "无序列表", "- ", true], ["❝", "引用", "> ", true],
+        ] as const).map(([label, title, marker, block]) => (
+          <button type="button" key={title} title={title} aria-label={title} disabled={saving}
+            onMouseDown={event => event.preventDefault()} onClick={() => formatSelection(marker, block)}>{label}</button>
+        ))}
+      </div>
+    )}
+    <div className={`file-code-editor${formattedMarkdown ? " markdown-edit" : ""}`} ref={host} />
+  </>;
 }

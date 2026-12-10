@@ -1666,20 +1666,6 @@ export class CollabEngine implements HubBackendBridge {
       if (snapshot) snapshot.runtimeNotice = notice;
       this.eventBus.emit(params.channel.id, params.traceId, { type: "message.runtime_notice", messageId: botMessage.id, notice });
     };
-    let silenceTimer: NodeJS.Timeout | undefined;
-    const stopSilenceTimer = () => {
-      clearTimeout(silenceTimer);
-      silenceTimer = undefined;
-    };
-    const armSilenceTimer = () => {
-      if (silenceTimer) silenceTimer.refresh();
-      else silenceTimer = setTimeout(() => setRuntimeNotice(
-        "已连续 20 秒未收到智能体进展。若使用 API 中转，请检查中转服务是否启动，以及网络能否连接。"
-      ), 20_000);
-    };
-    const runningTools = new Set<string>();
-    armSilenceTimer();
-
     const syncLiveSnapshot = (forcePersist = false) => {
       const toolCallsSnapshot = Array.from(toolCallsMap.values());
       const blocksSnapshot = blocks.map((b) => ({ ...b }));
@@ -1853,7 +1839,6 @@ export class CollabEngine implements HubBackendBridge {
 
       for await (const ev of session.sendTurn(turnPrompt, params.attachments)) {
         if (ev.type === "runtime_notice") {
-          stopSilenceTimer();
           setRuntimeNotice(ev.message);
           continue;
         }
@@ -1908,8 +1893,6 @@ export class CollabEngine implements HubBackendBridge {
             this.updateTaskActivity(params.traceId, params.channel.id, label);
           }
           toolCallsMap.set(merged.callId, merged);
-          if (merged.status === "running" || merged.status === "pending") runningTools.add(merged.callId);
-          else runningTools.delete(merged.callId);
           ensureToolTimelineBlock(blocks, merged.callId);
           syncLiveSnapshot(true);
           this.eventBus.emit(params.channel.id, params.traceId, {
@@ -1919,7 +1902,6 @@ export class CollabEngine implements HubBackendBridge {
             toolCall: merged,
           });
         } else if (ev.type === "approval_request") {
-          stopSilenceTimer();
           const { promise } = this.approvalHub.requestApproval({
             id: ev.approvalId,
             traceId: params.traceId,
@@ -1951,10 +1933,6 @@ export class CollabEngine implements HubBackendBridge {
           if (ev.stopReason === "cancelled") finalStatus = "cancelled";
           else if (ev.stopReason === "error") finalStatus = "error";
         }
-        if (ev.type !== "session_ready") {
-          if (ev.type === "error" || ev.type === "turn_complete" || runningTools.size) stopSilenceTimer();
-          else armSilenceTimer();
-        }
       }
     } catch (err) {
       finalStatus = signal.aborted ? "cancelled" : "error";
@@ -1966,7 +1944,6 @@ export class CollabEngine implements HubBackendBridge {
         appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
       }
     } finally {
-      stopSilenceTimer();
       this.activeTurnBlockAppenders.delete(turnKey);
       this.tokenRegistry.revoke(hubToken);
       if (dispatchToken) this.dispatchTokens.delete(dispatchToken);

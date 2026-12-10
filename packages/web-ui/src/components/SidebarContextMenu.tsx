@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { BotConfig, ChannelRecord } from "@haoagent/shared";
+import type { BotConfig, ChannelRecord, InteractiveRuntimeType } from "@haoagent/shared";
 import {
   IconBell,
   IconBellOff,
@@ -13,6 +13,7 @@ import {
   IconRefresh,
   IconSettings,
   IconTrash,
+  RuntimeBrandIcon,
 } from "../icons.js";
 
 export type SidebarContextTarget =
@@ -46,14 +47,25 @@ interface MenuEntry {
   onClick: () => void;
 }
 
-type MenuRow = MenuEntry | { type: "divider"; key: string };
+interface RuntimeChoice { type: InteractiveRuntimeType; label: string }
+interface SessionAction {
+  type: "session";
+  key: string;
+  label: string;
+  create: (runtime: InteractiveRuntimeType) => void;
+  disabled?: boolean;
+}
+
+type MenuRow = MenuEntry | SessionAction | { type: "divider"; key: string };
 
 export function SidebarContextMenu(props: {
   menu: SidebarContextMenuState | null;
   onClose: () => void;
   onRenameBot: (bot: BotConfig) => void;
-  onCreateChild: (botId: string, parentId: string, runtime: "codex-app" | "claude-sdk") => void;
-  onCreateSession: (bot: BotConfig) => void;
+  onCreateChild: (botId: string, parentId: string, runtime: InteractiveRuntimeType) => void;
+  onCreateSession: (bot: BotConfig, runtime: InteractiveRuntimeType) => void;
+  sessionRuntimes: RuntimeChoice[];
+  creatingSession: boolean;
   onOpenBotSettings: (bot: BotConfig) => void;
   onToggleBotEnabled: (bot: BotConfig) => void;
   onToggleBotCollapsed: (bot: BotConfig) => void;
@@ -70,7 +82,22 @@ export function SidebarContextMenu(props: {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
 
+  const [sub, setSub] = useState<{ key: string; left: number; top: number } | null>(null);
+  const choicesRef = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+
+  function openChoices(key: string, button: HTMLButtonElement, focus = false) {
+    const box = button.getBoundingClientRect();
+    const width = Math.min(168, window.innerWidth - 16);
+    const height = Math.max(props.sessionRuntimes.length, 1) * 33 + 12;
+    const left = box.right + width <= window.innerWidth - 8 ? box.right : Math.max(8, box.left - width);
+    trigger.current = button;
+    setSub({ key, left, top: Math.max(8, Math.min(box.top, window.innerHeight - height - 8)) });
+    if (focus) requestAnimationFrame(() => choicesRef.current?.querySelector<HTMLButtonElement>("button")?.focus());
+  }
+
   useLayoutEffect(() => {
+    setSub(null);
     if (!menu) return;
     const el = menuRef.current;
     const width = el?.offsetWidth ?? 196;
@@ -79,6 +106,7 @@ export function SidebarContextMenu(props: {
     const left = Math.max(margin, Math.min(menu.x, window.innerWidth - width - margin));
     const top = Math.max(margin, Math.min(menu.y, window.innerHeight - height - margin));
     setPos({ left, top });
+    el?.querySelector<HTMLButtonElement>("button")?.focus();
   }, [menu]);
 
   useEffect(() => {
@@ -111,10 +139,9 @@ export function SidebarContextMenu(props: {
   const target = menu.target;
 
   const addChildActions = (botId: string, parentId: string) => {
-    for (const runtime of ["codex-app", "claude-sdk"] as const) {
-      rows.push({ key: `child-${runtime}`, label: `新建${runtime === "codex-app" ? " Codex" : " Claude Code"} 分会话`,
-        icon: <IconPlus size={14} />, onClick: () => props.onCreateChild(botId, parentId, runtime) });
-    }
+    rows.push({ type: "session", key: "child", label: "新建分会话",
+      disabled: target.kind !== "group" && target.bot?.enabled === false,
+      create: rt => props.onCreateChild(botId, parentId, rt) });
   };
   if (target.kind === "bot") {
     const { bot, sessionsCount, collapsed } = target;
@@ -127,9 +154,10 @@ export function SidebarContextMenu(props: {
       },
       {
         key: "new-session",
-        label: "新建会话",
-        icon: <IconPlus size={14} />,
-        onClick: () => props.onCreateSession(bot),
+        type: "session",
+        label: "新建主会话",
+        disabled: !bot.enabled,
+        create: rt => props.onCreateSession(bot, rt),
       },
       {
         key: "settings",
@@ -276,9 +304,54 @@ export function SidebarContextMenu(props: {
       className="sidebar-context-menu"
       style={{ left: pos.left, top: pos.top }}
       onContextMenu={(e) => e.preventDefault()}
+      onKeyDown={e => {
+        if (sub && (e.key === "Escape" || e.key === "ArrowLeft")) {
+          e.stopPropagation();
+          e.preventDefault();
+          setSub(null);
+          trigger.current?.focus();
+        } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const current = e.target as HTMLElement;
+          const group = current.closest('[role="menu"]');
+          const items = Array.from(group?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
+            .filter(item => item.closest('[role="menu"]') === group);
+          const next = items.indexOf(current as HTMLButtonElement) + (e.key === "ArrowDown" ? 1 : -1);
+          items[(next + items.length) % items.length]?.focus();
+        }
+      }}
     >
       {rows.map((row) =>
-        "type" in row ? (
+        "type" in row && row.type === "session" ? (
+          <div key={row.key}
+            onMouseLeave={() => setSub(null)}
+            onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setSub(null); }}>
+            <button type="button" role="menuitem" className="sidebar-context-item"
+              aria-haspopup="menu" aria-expanded={sub?.key === row.key}
+              disabled={props.creatingSession || row.disabled}
+              onMouseEnter={e => openChoices(row.key, e.currentTarget)}
+              onClick={e => openChoices(row.key, e.currentTarget, true)}
+              onKeyDown={e => {
+                if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  openChoices(row.key, e.currentTarget, true);
+                }
+              }}>
+              <span className="sidebar-context-icon"><IconPlus size={14} /></span>
+              <span className="sidebar-context-label">{row.label}</span>
+              <IconChevronRight size={12} />
+            </button>
+            {sub?.key === row.key && <div className="sidebar-context-menu session-runtime-menu"
+              role="menu" aria-label={row.label} ref={choicesRef} style={{ left: sub.left, top: sub.top }}>
+              {props.sessionRuntimes.length ? props.sessionRuntimes.map(rt =>
+                <button type="button" role="menuitem" className="sidebar-context-item" key={rt.type}
+                  onClick={() => { onClose(); row.create(rt.type); }}>
+                  <RuntimeBrandIcon type={rt.type} size={16} />{rt.label}
+                </button>
+              ) : <span className="session-runtime-empty">未检测到可用 Agent</span>}
+            </div>}
+          </div>
+        ) : "type" in row ? (
           <div key={row.key} className="sidebar-context-divider" />
         ) : (
           <button

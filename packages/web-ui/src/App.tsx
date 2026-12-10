@@ -13,6 +13,8 @@ import {
   type NotificationRecord,
   type OfferRecord,
   type QueuedMessageRecord,
+  InteractiveRuntimeTypeSchema,
+  type InteractiveRuntimeType,
   type RuntimeHealthInfo,
   type SystemInfoResponse,
   type WsServerEnvelope,
@@ -280,7 +282,6 @@ export function App() {
   const [activeFileTabId, setActiveFileTabId] = useState<string>("");
   const [messageRows, setMessages] = useState<MessageRecord[]>([]);
   const messages = messageRows.filter((message) => message.channelId === activeChannelId);
-  const [sessionCreator, setSessionCreator] = useState<string | null>(null);
 
   const [creatingSession, setCreatingSession] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
@@ -1806,7 +1807,7 @@ export function App() {
   const activeDmBot =
     activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const activeRuntime = activeChannel?.session?.runtimeType;
-  const createSession = async (botId: string, runtimeType: "codex-app" | "claude-sdk", parentSessionId?: string) => {
+  const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string) => {
     setCreatingSession(true);
     try {
       const { channel, reused } = await api.createBotSession(botId, {
@@ -1819,7 +1820,6 @@ export function App() {
           ? current.map((item) => (item.id === channel.id ? channel : item))
           : [channel, ...current.filter((item) => item.id !== channel.id)]
       );
-      setSessionCreator(null);
       if (parentSessionId) setCollapsedRoots(prev => ({ ...prev, [parentSessionId]: false }));
       setShowNewSessionMenu(false);
       expandBot(botId);
@@ -2159,14 +2159,9 @@ export function App() {
   }, [activeChannel?.type, enabledGroupBots, mentionQuery]);
 
   const enabledBots = bots.filter((b) => b.enabled !== false);
-  const defaultSessionRuntimeForBot = (bot: BotConfig): "codex-app" | "claude-sdk" => {
-    if (bot.runtimeType === "claude-sdk") return "claude-sdk";
-    if (bot.runtimeType === "codex-app") return "codex-app";
-    const claudeAvail = runtimes.some((r) => r.type === "claude-sdk" && r.available);
-    const codexAvail = runtimes.some((r) => r.type === "codex-app" && r.available);
-    if (claudeAvail && !codexAvail) return "claude-sdk";
-    return "codex-app";
-  };
+  const sessionRuntimes = InteractiveRuntimeTypeSchema.options
+    .filter(type => runtimes.some(runtime => runtime.type === type && runtime.available))
+    .map(type => ({ type, label: RUNTIME_SHORT_LABELS[type] }));
 
   const availableRuntimeNames = runtimes
     .filter((r) => r.available && r.type !== "mock")
@@ -2391,15 +2386,15 @@ export function App() {
               ) : (
                 <div className="new-session-bot-list">
                   {enabledBots.map((bot) => {
-                    const defaultRt = defaultSessionRuntimeForBot(bot);
+                    const defaultRt = sessionRuntimes.find(rt => rt.type === bot.runtimeType) ?? sessionRuntimes[0];
                     return (
                       <div key={bot.id} className="new-session-bot-row">
                         <button
                           type="button"
                           className="new-session-bot-main"
-                          disabled={creatingSession}
-                          title={`使用默认引擎 (${defaultRt === "claude-sdk" ? "Claude Code" : "Codex"}) 为 ${bot.name} 新建会话`}
-                          onClick={() => void createSession(bot.id, defaultRt)}
+                          disabled={creatingSession || !defaultRt}
+                          title={defaultRt ? `使用 ${defaultRt.label} 为 ${bot.name} 新建会话` : "未检测到可用 Agent"}
+                          onClick={() => defaultRt && void createSession(bot.id, defaultRt.type)}
                         >
                           <BotAvatar value={bot.avatar} size="sm" />
                           <div className="new-session-bot-info">
@@ -2408,24 +2403,15 @@ export function App() {
                           </div>
                         </button>
                         <div className="new-session-rt-pills" role="group" aria-label={`为 ${bot.name} 选择引擎`}>
-                          <button
-                            type="button"
-                            className={`new-session-rt-btn ${defaultRt === "codex-app" ? "is-default" : ""}`}
-                            disabled={creatingSession}
-                            title={`使用 Codex 为 ${bot.name} 新建会话`}
-                            onClick={() => void createSession(bot.id, "codex-app")}
-                          >
-                            Codex
-                          </button>
-                          <button
-                            type="button"
-                            className={`new-session-rt-btn ${defaultRt === "claude-sdk" ? "is-default" : ""}`}
-                            disabled={creatingSession}
-                            title={`使用 Claude Code 为 ${bot.name} 新建会话`}
-                            onClick={() => void createSession(bot.id, "claude-sdk")}
-                          >
-                            Claude
-                          </button>
+                          {sessionRuntimes.map(rt => (
+                            <button key={rt.type} type="button"
+                              className={`new-session-rt-btn ${rt === defaultRt ? "is-default" : ""}`}
+                              disabled={creatingSession}
+                              title={`使用 ${rt.label} 为 ${bot.name} 新建会话`}
+                              onClick={() => void createSession(bot.id, rt.type)}>
+                              <RuntimeBrandIcon type={rt.type} size={14} />
+                            </button>
+                          ))}
                         </div>
                       </div>
                     );
@@ -2961,20 +2947,6 @@ export function App() {
                               className="bot-row-controls"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <button
-                                type="button"
-                                className={`bot-ctrl-btn bot-add-session-btn ${sessionCreator === bot.id ? "open" : ""}`}
-                                aria-label={`为 ${bot.name} 新建会话`}
-                                title="新建主会话"
-                                aria-expanded={sessionCreator === bot.id}
-                                onClick={() =>
-                                  setSessionCreator((current) =>
-                                    current === bot.id ? null : bot.id
-                                  )
-                                }
-                              >
-                                <IconPlus size={13} />
-                              </button>
                               {sessions.length > 0 && (
                                 <button
                                   type="button"
@@ -3001,35 +2973,6 @@ export function App() {
                               )}
                             </div>
                           </div>
-
-                          <Collapsible
-                            open={sessionCreator === bot.id}
-                            className="session-create-collapse"
-                          >
-                            <div className="session-create-actions" aria-label="选择会话代理">
-                              <span className="session-create-label">新建主会话</span>
-                              <div className="session-create-btns">
-                                <button
-                                  type="button"
-                                  className="btn xs"
-                                  disabled={creatingSession}
-                                  onClick={() => void createSession(bot.id, "codex-app")}
-                                >
-                                  <IconCodex size={12} />
-                                  Codex
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn xs"
-                                  disabled={creatingSession}
-                                  onClick={() => void createSession(bot.id, "claude-sdk")}
-                                >
-                                  <IconClaude size={12} />
-                                  Claude Code
-                                </button>
-                              </div>
-                            </div>
-                          </Collapsible>
 
                           {hasVisibleSessions && (
                             <Collapsible
@@ -4608,10 +4551,9 @@ export function App() {
           })
         }
         onCreateChild={(botId, parentId, rt) => void createSession(botId, rt, parentId)}
-        onCreateSession={(bot) => {
-          expandBot(bot.id);
-          setSessionCreator(bot.id);
-        }}
+        sessionRuntimes={sessionRuntimes}
+        creatingSession={creatingSession}
+        onCreateSession={(bot, rt) => void createSession(bot.id, rt)}
         onOpenBotSettings={(bot) => openSettings("bots", bot.id)}
         onToggleBotEnabled={(bot) => void handleToggleBotEnabled(bot)}
         onToggleBotCollapsed={(bot) => toggleBotCollapsed(bot.id)}
