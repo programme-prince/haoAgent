@@ -26,7 +26,10 @@ describe("chat file references", () => {
     expect(html).toContain('title="D:\\论文集\\gcl_scan\\GCL论文清单.md"');
     expect(html).toContain('href="https://example.com/notes.md"');
     const codeBlock = html.match(/<pre\b[\s\S]+?<\/pre>/)?.[0] ?? "";
-    expect(codeBlock.replace(/<[^>]+>/g, "")).toContain("cat docs/notes.md");
+    // Assert on the rendered code block directly: the fence keeps its language class,
+    // the command text is present, and no chat-file-link was injected inside the block.
+    expect(codeBlock).toContain('class="hljs language-sh"');
+    expect(codeBlock).toContain("docs/notes.md");
     expect(codeBlock).not.toContain("chat-file-link");
   });
 });

@@ -282,6 +282,18 @@ function collapseExcessBlankLines(md: string): string {
   return out.join("\n").trim();
 }
 
+/**
+ * Escapes a value for a Markdown table cell. Backslashes must be escaped before pipes,
+ * otherwise a literal `\` in the content would consume the `|` escape and break the cell.
+ */
+function escapeTableCellText(value: string): string {
+  return value
+    .replace(/\r?\n+/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .trim();
+}
+
 function convertTable(tableEl: Element, convertChildren: (node: Node) => string): string {
   const rowEls = Array.from(tableEl.querySelectorAll("tr"));
   if (rowEls.length === 0) return "";
@@ -292,13 +304,7 @@ function convertTable(tableEl: Element, convertChildren: (node: Node) => string)
       (c) => c.tagName === "TH" || c.tagName === "TD"
     );
     if (cellEls.length === 0) continue;
-    const cells = cellEls.map((cell) =>
-      convertChildren(cell)
-        .replace(/\r?\n+/g, " ")
-        .replace(/\\/g, "\\\\")
-        .replace(/\|/g, "\\|")
-        .trim()
-    );
+    const cells = cellEls.map((cell) => escapeTableCellText(convertChildren(cell)));
     rows.push(cells);
   }
   if (rows.length === 0) return "";
@@ -1111,11 +1117,7 @@ function serializeTableNode(tableNode: PMNode): string {
           parts.push(serializeBlockNode(child, 0));
         }
       });
-      const text = parts
-        .join(" ")
-        .replace(/\r?\n+/g, " ")
-        .replace(/\|/g, "\\|")
-        .trim();
+      const text = escapeTableCellText(parts.join(" "));
       cells.push(text);
     });
     if (cells.length > 0) rows.push(cells);

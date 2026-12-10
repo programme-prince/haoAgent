@@ -309,6 +309,29 @@ describe("prosemirrorDocToMarkdown serialization", () => {
     );
   });
 
+  it("escapes backslashes before pipes inside table cells", () => {
+    const doc = schema.node("doc", null, [
+      schema.node("table", null, [
+        schema.node("tableRow", null, [
+          schema.node("tableHeader", null, [schema.node("paragraph", null, [schema.text("path")])]),
+          schema.node("tableHeader", null, [schema.node("paragraph", null, [schema.text("regex")])]),
+        ]),
+        schema.node("tableRow", null, [
+          schema.node("tableCell", null, [schema.node("paragraph", null, [schema.text("C:\\a|b")])]),
+          schema.node("tableCell", null, [schema.node("paragraph", null, [schema.text("a|b")])]),
+        ]),
+      ]),
+    ]);
+
+    expect(prosemirrorDocToMarkdown(doc)).toBe(
+      [
+        "| path | regex |",
+        "| --- | --- |",
+        "| C:\\\\a\\|b | a\\|b |",
+      ].join("\n")
+    );
+  });
+
   it("serializes empty docs and soft breaks accurately", () => {
     const emptyDoc = schema.node("doc", null, [schema.node("paragraph")]);
     expect(prosemirrorDocToMarkdown(emptyDoc)).toBe("");
