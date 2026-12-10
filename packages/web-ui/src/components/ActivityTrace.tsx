@@ -12,6 +12,7 @@ import type { WsConnectionState } from "../api.js";
 import {
   IconBrain,
   IconChevronDown,
+  IconChevronRight,
   IconChevronUp,
   IconDeliverFile,
   IconEdit,
@@ -23,7 +24,8 @@ import {
 } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { resolveChatFile, toolFilePaths, type ChatFiles } from "../chat-files.js";
-import { fileChanges, type FileChange } from "../file-changes.js";
+import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
+import { fileChangeRows, fileChanges, type FileChange } from "../file-changes.js";
 import { SubsessionCard } from "./SubsessionCard.js";
 
 type ToolCategory = "read" | "write" | "cmd" | "search" | "memory" | "collab" | "deliver" | "other";
@@ -354,37 +356,82 @@ function FileChangePreview({ change, files, pending }: { change: FileChange; fil
   const [wrap, setWrap] = useState(false);
   const { path, lines } = change;
   const target = files && resolveChatFile(path, files);
-  const added = lines.filter(line => line.startsWith("+")).length;
-  const removed = lines.filter(line => line.startsWith("-")).length;
   const name = path.replaceAll("\\", "/").split("/").pop() || path;
-  const row = (line: string, index: number) => (
-    <div key={index} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : "context"}>{line || " "}</div>
-  );
-  const folded = !showAll && lines.length > 12;
+  const { rows, added, removed, numbered, code } = useMemo(() => {
+    const rows = fileChangeRows(change);
+    const language = detectLanguage(path).hljsLang;
+    const highlightSide = (otherKind: "add" | "remove") => {
+      const side = rows.filter(row => row.kind !== otherKind);
+      return highlightCodeLines(side.map(row => row.kind === "hunk" || row.kind === "note" ? "" : row.text).join("\n"), language);
+    };
+    const previous = highlightSide("add");
+    const current = highlightSide("remove");
+    let oldIndex = 0;
+    let newIndex = 0;
+    const code = rows.map(row => {
+      const old = row.kind !== "add" ? previous[oldIndex++] : undefined;
+      return row.kind === "remove" ? old : current[newIndex++];
+    });
+    return {
+      rows, code,
+      added: rows.filter(row => row.kind === "add").length,
+      removed: rows.filter(row => row.kind === "remove").length,
+      numbered: rows.some(row => "oldNumber" in row && (row.oldNumber !== undefined || row.newNumber !== undefined)),
+    };
+  }, [change, path]);
+  const row = (line: (typeof rows)[number], index: number) => {
+    if (line.kind === "hunk" || line.kind === "note") {
+      return <div key={index} className="file-change-range">{line.text}</div>;
+    }
+    return (
+      <div key={index} className={`file-change-line ${line.kind}`}>
+        {numbered && !change.contentsOnly && removed > 0 && <span className="file-change-number" aria-hidden="true">{line.oldNumber}</span>}
+        {numbered && (change.contentsOnly || added > 0 || removed === 0) && <span className="file-change-number" aria-hidden="true">{line.newNumber}</span>}
+        {!change.contentsOnly && <span className="file-change-marker" aria-hidden="true">
+          {line.kind === "add" ? "+" : line.kind === "remove" ? "−" : ""}
+        </span>}
+        <code className="file-change-code" dangerouslySetInnerHTML={{ __html: code[index] || " " }} />
+      </div>
+    );
+  };
+  const canFold = rows.length > 12;
+  const normalizedPath = (target || path).replaceAll("\\", "/");
+  const root = files?.root.replaceAll("\\", "/").replace(/\/+$/, "");
+  const pathLabel = root && normalizedPath.toLowerCase().startsWith(root.toLowerCase() + "/")
+    ? normalizedPath.slice(root.length + 1)
+    : path.replaceAll("\\", "/");
   return (
-    <details className="file-change" open>
+    <details className="file-change" open={lines.length > 0}>
       <summary title={target || path}>
-        <span>{pending ? "准备" : ""}{change.label}</span>
+        <IconChevronRight size={14} className="file-change-chevron" />
+        <IconFile size={14} />
         <span className="file-change-name">{name}</span>
-        {!lines.length ? <span>无逐行变更记录</span> : change.contentsOnly ? <span>写入 {lines.length} 行</span> : <>
-          <span className="file-add-count">+{added}</span>
-          <span className="file-remove-count">−{removed}</span>
-        </>}
+        <span className="file-change-label">{pending ? "准备" : ""}{change.label}</span>
+        <span className="file-change-counts">
+          {!lines.length ? "无逐行记录" : change.contentsOnly ? `${lines.length} 行` : <>
+            {added > 0 && <span className="file-add-count">+{added}</span>}
+            {removed > 0 && <span className="file-remove-count">−{removed}</span>}
+          </>}
+        </span>
       </summary>
       <div className="file-change-bar">
-        {target && files ? <button className="chat-file-link" title={target} onClick={() => files.open(target)}>{target}</button>
-          : <span title={path}>{path}</span>}
-        <button className="btn xs" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>换行</button>
-        <CopyActionButton text={lines.join("\n")} />
+        {target && files ? <button type="button" className="chat-file-link" title={target} onClick={() => files.open(target)}>{pathLabel}</button>
+          : <span title={path}>{pathLabel}</span>}
+        {lines.length > 0 && <>
+          <button type="button" className={`code-tool-btn ${wrap ? "active" : ""}`} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>换行</button>
+          <CopyActionButton text={change.contentsOnly ? rows.map(row => row.text).join("\n") : lines.join("\n")} />
+        </>}
       </div>
-      <div className={`file-change-lines${wrap ? " wrap" : ""}`}>
-        {folded ? <>
-          {lines.slice(0, 4).map(row)}
-          <button className="file-change-expand" onClick={() => setShowAll(true)}>展开其余 {lines.length - 8} 行</button>
-          {lines.slice(-4).map((line, i) => row(line, lines.length - 4 + i))}
-        </> : lines.map(row)}
-      </div>
-      {showAll && <button className="file-change-expand" onClick={() => setShowAll(false)}>收起中间行</button>}
+      {lines.length > 0 && <div className={`file-change-lines${wrap ? " wrap" : ""}`}>
+        {canFold ? <>
+          {rows.slice(0, 4).map(row)}
+          <button type="button" className="file-change-expand" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+            {showAll ? "收起中间行" : `展开其余 ${rows.length - 8} 行`}
+          </button>
+          {showAll && rows.slice(4, -4).map((line, i) => row(line, i + 4))}
+          {rows.slice(-4).map((line, i) => row(line, rows.length - 4 + i))}
+        </> : rows.map(row)}
+      </div>}
     </details>
   );
 }

@@ -5,6 +5,7 @@ export interface FileChange {
   path: string;
   label: string;
   lines: string[];
+  startsAtFileBeginning?: boolean;
   // A historical Write may contain only the new contents, with no previous version.
   contentsOnly?: boolean;
 }
@@ -28,6 +29,7 @@ export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
   if (filePatch) return [{
     path: filePatch.path, lines: filePatch.lines,
     label: filePatch.staged ? "待确认变更" : filePatch.kind === "create" ? "写入" : "编辑",
+    startsAtFileBeginning: filePatch.kind === "create",
   }];
   if (tool.toolName === "fileChange" && Array.isArray(args.changes)) {
     return args.changes.flatMap(change => {
@@ -41,7 +43,8 @@ export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
         lines = lines.map(line => (kind === "add" ? "+" : "-") + line);
       }
       return [{ path: change.kind?.move_path ?? change.kind?.movePath ?? change.path, lines,
-        label: kind === "add" ? "写入" : kind === "delete" ? "删除" : "编辑" }];
+        label: kind === "add" ? "写入" : kind === "delete" ? "删除" : "编辑",
+        startsAtFileBeginning: kind === "add" || kind === "delete" }];
     });
   }
   const path = args.file_path ?? args.path;
@@ -49,7 +52,8 @@ export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
   const name = tool.toolName.toLowerCase();
   if ((name === "write" || name === "write_file") && typeof args.content === "string") {
     const created = /file created successfully/i.test(tool.resultPreview ?? "");
-    return [{ path, label: "写入", lines: linesOf(args.content).map(l => "+" + l), contentsOnly: !created }];
+    return [{ path, label: "写入", lines: linesOf(args.content).map(l => "+" + l),
+      contentsOnly: !created, startsAtFileBeginning: true }];
   }
   if (name === "edit" || name === "edit_file" || name === "multiedit") {
     const edits = name === "multiedit" && Array.isArray(args.edits) ? args.edits : [args];
@@ -58,4 +62,24 @@ export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
       lines: edits.flatMap(e => replacement(e.old_string, e.new_string)) }];
   }
   return [];
+}
+
+export function fileChangeRows(change: FileChange) {
+  let before = change.startsAtFileBeginning ? 1 : undefined;
+  let after = before;
+  return change.lines.map(line => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) {
+      before = Number(hunk[1]);
+      after = Number(hunk[2]);
+      return { kind: "hunk", text: line } as const;
+    }
+    if (line.startsWith("\\")) return { kind: "note", text: line } as const;
+    const marker = line[0];
+    const kind = change.contentsOnly ? "context" : marker === "+" ? "add" : marker === "-" ? "remove" : "context";
+    const oldNumber = kind !== "add" && !change.contentsOnly && before !== undefined ? before++ : undefined;
+    const newNumber = kind !== "remove" && after !== undefined ? after++ : undefined;
+    const text = marker === "+" || marker === "-" || marker === " " ? line.slice(1) : line;
+    return { kind, text, oldNumber, newNumber } as const;
+  });
 }

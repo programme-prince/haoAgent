@@ -50,8 +50,11 @@ describe("file changes in the timeline", () => {
     }));
     expect(html.match(/class="file-change"/g)).toHaveLength(2);
     expect(html).toContain('class="file-add-count">+2');
-    expect(html).toContain('class="remove">-old');
-    expect(html).toContain('class="add">+new');
+    expect(html).toContain('class="file-change-line remove"');
+    expect(html).toContain('class="file-change-code">old</code>');
+    expect(html).toContain('class="file-change-line add"');
+    expect(html).toContain('class="file-change-code">new</code>');
+    expect(html).toContain('class="file-change-range">@@ -1 +1 @@');
     expect(html).not.toContain("+++ b/old.py");
   });
 });

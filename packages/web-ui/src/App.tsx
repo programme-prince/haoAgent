@@ -246,6 +246,10 @@ function formatWorkDuration(start: string, end: string): string {
   return `耗时 ${parts.filter(Boolean).join(" ")}`;
 }
 
+function isAppForeground(): boolean {
+  return document.hasFocus() && document.visibilityState === "visible";
+}
+
 export function App() {
   const [wsState, setWsState] = useState<WsConnectionState>({
     phase: "connecting",
@@ -395,16 +399,17 @@ export function App() {
   showSidebarRef.current = showSidebar;
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
-  const workspaceViewRef = useRef(workspaceView);
-  workspaceViewRef.current = workspaceView;
+  const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId
+    ? activeChannelId
+    : "";
+  const visibleChatIdRef = useRef(visibleChatId);
+  visibleChatIdRef.current = visibleChatId;
   const notificationPrefs = useMemo<NotificationPreferences>(
     () => systemInfo?.settings.notifications ?? cloneDefaultNotificationPreferences(),
     [systemInfo?.settings.notifications]
   );
   const notifPrefsRef = useRef<NotificationPreferences>(notificationPrefs);
   notifPrefsRef.current = notificationPrefs;
-  const notificationsRef = useRef<NotificationRecord[]>(notifications);
-  notificationsRef.current = notifications;
   const openChannelTabRef = useRef<(channelId: string) => void>(() => {});
   const bellBtnRef = useRef<HTMLButtonElement>(null);
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
@@ -595,15 +600,6 @@ export function App() {
   };
 
   const openChannelTab = (channelId: string) => {
-    if (channelId === activeChannelRef.current && notificationsRef.current.some(n => n.channelId === channelId && !n.readAt)) {
-      void api.markAllNotificationsRead(channelId).catch(() => {});
-    }
-    setFinishedChannels(previous => {
-      if (!previous.has(channelId)) return previous;
-      const next = new Set(previous);
-      next.delete(channelId);
-      return next;
-    });
     closeSettings();
     setWorkspaceView("chat");
     setActiveFileTabId("");
@@ -1004,7 +1000,11 @@ export function App() {
             : { ...channel, busy: ev.busy };
         }));
       } else if (ev.type === "message.done" && (ev.status === "done" || ev.status === "error")) {
-        setFinishedChannels(previous => new Set(previous).add(env.channelId));
+        if (env.channelId !== visibleChatIdRef.current || !isAppForeground()) {
+          setFinishedChannels(previous => previous.has(env.channelId)
+            ? previous
+            : new Set(previous).add(env.channelId));
+        }
       } else if (ev.type === "channel.created") {
         setChannels((previous) => [
           ev.channel,
@@ -1064,27 +1064,10 @@ export function App() {
         setNotifications((prev) => applyNotificationEvent(prev, ev));
         if (ev.type === "notification.created") {
           const n = ev.notification;
-          const windowFocused =
-            typeof document !== "undefined" &&
-            document.hasFocus() &&
-            document.visibilityState === "visible";
-          const viewingChatChannel =
-            windowFocused &&
-            !showSettingsRef.current &&
-            workspaceViewRef.current === "chat" &&
-            Boolean(n.channelId) &&
-            n.channelId === activeChannelRef.current;
-
-          if (viewingChatChannel) {
-            if (!n.readAt) {
-              void api.markNotificationRead(n.id).catch(() => {});
-            }
-          } else if (
-            shouldShowSystemNotification(n, notifPrefsRef.current, {
-              windowFocused,
-              activeChannelId: activeChannelRef.current,
-            })
-          ) {
+          if (shouldShowSystemNotification(n, notifPrefsRef.current, {
+            windowFocused: isAppForeground(),
+            activeChannelId: visibleChatIdRef.current,
+          })) {
             void showSystemNotification(
               {
                 id: n.id,
@@ -1915,26 +1898,29 @@ export function App() {
     });
   }, []);
 
+  const visibleChatUnreadCount = channelUnreadMap[visibleChatId] ?? 0;
   useEffect(() => {
+    if (!visibleChatId) return;
     const markCurrentChannelRead = () => {
-      if (!activeChannelId || showSettingsRef.current || workspaceViewRef.current !== "chat") {
-        return;
-      }
-      const focused =
-        typeof document === "undefined" ||
-        (document.hasFocus() && document.visibilityState === "visible");
-      if (!focused) return;
-      const hasUnread = notificationsRef.current.some(
-        (n) => n.channelId === activeChannelId && !n.readAt
-      );
-      if (hasUnread) {
-        void api.markAllNotificationsRead(activeChannelId).catch(() => {});
+      if (!isAppForeground() || visibleChatIdRef.current !== visibleChatId) return;
+      setFinishedChannels(previous => {
+        if (!previous.has(visibleChatId)) return previous;
+        const next = new Set(previous);
+        next.delete(visibleChatId);
+        return next;
+      });
+      if (visibleChatUnreadCount) {
+        void api.markAllNotificationsRead(visibleChatId).catch(() => {});
       }
     };
     markCurrentChannelRead();
     window.addEventListener("focus", markCurrentChannelRead);
-    return () => window.removeEventListener("focus", markCurrentChannelRead);
-  }, [activeChannelId, showSettings, workspaceView]);
+    document.addEventListener("visibilitychange", markCurrentChannelRead);
+    return () => {
+      window.removeEventListener("focus", markCurrentChannelRead);
+      document.removeEventListener("visibilitychange", markCurrentChannelRead);
+    };
+  }, [visibleChatId, visibleChatUnreadCount]);
 
   useEffect(() => {
     setAppBadge(totalUnreadNotifications);
@@ -3208,17 +3194,7 @@ export function App() {
                 />
               </div>
             </div>
-          ) : activeFileTab ? (
-            <FileEditorPane
-              key={activeFileTab.tabId}
-              tab={activeFileTab}
-              onClose={() => closeFileTab(activeFileTab.tabId)}
-              onDirtyChange={setFileTabDirty}
-              onPinTab={pinFileTab}
-              onSaved={refreshCore}
-              onToast={showToastMsg}
-            />
-          ) : (
+          ) : activeFileTab ? null : (
             <>
           {daemonError && (
             <div className="approval-strip" style={{ background: "#fef2f2", borderColor: "#fecaca" }}>
@@ -4430,6 +4406,17 @@ export function App() {
           )}
             </>
           )}
+          {openFileTabs.filter(tab => tab.isDirty || tab === activeFileTab).map(tab => (
+            <FileEditorPane
+              key={tab.tabId}
+              tab={tab}
+              hidden={showSettings || workspaceView !== "chat" || tab !== activeFileTab}
+              onClose={() => closeFileTab(tab.tabId)}
+              onDirtyChange={setFileTabDirty}
+              onSaved={refreshCore}
+              onToast={showToastMsg}
+            />
+          ))}
         </main>
 
         {/* Right Inspector Panel */}
