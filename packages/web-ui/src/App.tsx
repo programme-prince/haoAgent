@@ -86,6 +86,10 @@ import {
   computeClosableTabKeys,
   fileTabKey,
   orderWorkspaceTabs,
+  parsePersistedWorkspaceTabs,
+  reconcileWorkspaceTabs,
+  serializePersistedWorkspaceTabs,
+  WORKSPACE_TABS_STORAGE_KEY,
 } from "./tab-utils.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
@@ -107,9 +111,7 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
-  IconClaude,
   IconClose,
-  IconCodex,
   IconCopy,
   IconExternalLink,
   IconFile,
@@ -277,10 +279,34 @@ export function App() {
   const [mcpServers, setMcpServers] = useState<GlobalMcpServerRecord[]>([]);
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
-  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
-  const [activeChannelId, setActiveChannelId] = useState<string>("");
-  const [openFileTabs, setOpenFileTabs] = useState<OpenFileTab[]>([]);
-  const [activeFileTabId, setActiveFileTabId] = useState<string>("");
+  const initialWorkspaceTabsRef = useRef<ReturnType<typeof parsePersistedWorkspaceTabs> | null>(null);
+  if (!initialWorkspaceTabsRef.current) {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY);
+    } catch {
+      raw = null;
+    }
+    initialWorkspaceTabsRef.current = parsePersistedWorkspaceTabs(raw);
+  }
+  const [openTabIds, setOpenTabIds] = useState<string[]>(
+    () => initialWorkspaceTabsRef.current?.openTabIds ?? []
+  );
+  const [activeChannelId, setActiveChannelId] = useState<string>(
+    () => initialWorkspaceTabsRef.current?.activeChannelId ?? ""
+  );
+  const [openFileTabs, setOpenFileTabs] = useState<OpenFileTab[]>(
+    () => initialWorkspaceTabsRef.current?.openFileTabs ?? []
+  );
+  const [activeFileTabId, setActiveFileTabId] = useState<string>(
+    () => initialWorkspaceTabsRef.current?.activeFileTabId ?? ""
+  );
+  const openTabIdsRef = useRef(openTabIds);
+  openTabIdsRef.current = openTabIds;
+  const openFileTabsRef = useRef(openFileTabs);
+  openFileTabsRef.current = openFileTabs;
+  const activeFileTabIdRef = useRef(activeFileTabId);
+  activeFileTabIdRef.current = activeFileTabId;
   const [messageRows, setMessages] = useState<MessageRecord[]>([]);
   const messages = messageRows.filter((message) => message.channelId === activeChannelId);
 
@@ -492,6 +518,22 @@ export function App() {
       // ignore storage errors
     }
   }, [pinnedTabKeys]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        WORKSPACE_TABS_STORAGE_KEY,
+        serializePersistedWorkspaceTabs({
+          openTabIds,
+          activeChannelId,
+          openFileTabs,
+          activeFileTabId,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [openTabIds, activeChannelId, openFileTabs, activeFileTabId]);
 
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
@@ -1004,11 +1046,36 @@ export function App() {
       setNotifications(nRes.notifications);
       setDaemonError("");
 
-      // 清理已不存在的标签页
-      const validIds = new Set(cRes.channels.map((c) => c.id));
-      setOpenTabIds((prev) => prev.filter((id) => validIds.has(id)));
-      if (activeChannelRef.current && !validIds.has(activeChannelRef.current)) {
-        setActiveChannelId("");
+      // 清理已不存在的会话与文件标签页，并在当前激活标签被删时平滑回退到剩余有效标签
+      const validChannelIds = new Set(cRes.channels.map((c) => c.id));
+      const validBotIds = new Set(bRes.bots.map((b) => b.id));
+      const reconciled = reconcileWorkspaceTabs(
+        {
+          openTabIds: openTabIdsRef.current,
+          activeChannelId: activeChannelRef.current,
+          openFileTabs: openFileTabsRef.current,
+          activeFileTabId: activeFileTabIdRef.current,
+        },
+        validChannelIds,
+        validBotIds
+      );
+      if (
+        reconciled.openTabIds.length !== openTabIdsRef.current.length ||
+        reconciled.openTabIds.some((id, idx) => id !== openTabIdsRef.current[idx])
+      ) {
+        setOpenTabIds(reconciled.openTabIds);
+      }
+      if (reconciled.activeChannelId !== activeChannelRef.current) {
+        setActiveChannelId(reconciled.activeChannelId);
+      }
+      if (
+        reconciled.openFileTabs.length !== openFileTabsRef.current.length ||
+        reconciled.openFileTabs.some((t, idx) => t.tabId !== openFileTabsRef.current[idx]?.tabId)
+      ) {
+        setOpenFileTabs(reconciled.openFileTabs);
+      }
+      if (reconciled.activeFileTabId !== activeFileTabIdRef.current) {
+        setActiveFileTabId(reconciled.activeFileTabId);
       }
     } catch (err) {
       setDaemonError(
@@ -3605,13 +3672,18 @@ export function App() {
                       <div className="subsession-context-meta">
                         {subRtLabel && (
                           <span
-                            className={`subsession-meta-rt ${activeChannel.session.runtimeType === "claude-sdk" ? "claude" : "codex"}`}
+                            className={`subsession-meta-rt ${
+                              activeChannel.session.runtimeType === "claude-sdk"
+                                ? "claude"
+                                : activeChannel.session.runtimeType === "codex-app"
+                                  ? "codex"
+                                  : ""
+                            }`.trim()}
                           >
-                            {activeChannel.session.runtimeType === "claude-sdk" ? (
-                              <IconClaude size={12} />
-                            ) : (
-                              <IconCodex size={12} />
-                            )}
+                            <RuntimeBrandIcon
+                              type={activeChannel.session.runtimeType}
+                              size={12}
+                            />
                             <span>{subRtLabel}</span>
                           </span>
                         )}

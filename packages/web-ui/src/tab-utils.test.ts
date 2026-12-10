@@ -4,6 +4,9 @@ import {
   computeClosableTabKeys,
   fileTabKey,
   orderWorkspaceTabs,
+  parsePersistedWorkspaceTabs,
+  reconcileWorkspaceTabs,
+  serializePersistedWorkspaceTabs,
 } from "./tab-utils.js";
 
 describe("tab-utils", () => {
@@ -48,5 +51,75 @@ describe("tab-utils", () => {
   it("returns empty array for unknown target key on scoped operations", () => {
     expect(computeClosableTabKeys(["ch:a", "ch:b"], new Set(), "others", "ch:missing")).toEqual([]);
     expect(computeClosableTabKeys(["ch:a", "ch:b"], new Set(), "left")).toEqual([]);
+  });
+
+  it("round-trips persisted workspace session and file tabs while resetting dirty flags", () => {
+    const raw = serializePersistedWorkspaceTabs({
+      openTabIds: ["ch_1", "ch_2"],
+      activeChannelId: "ch_1",
+      openFileTabs: [
+        {
+          tabId: "file:maomao:README.md",
+          scope: "bot",
+          botId: "maomao",
+          botName: "maomao",
+          relPath: "README.md",
+          fileName: "README.md",
+          isPreview: false,
+          isDirty: true,
+        },
+      ],
+      activeFileTabId: "file:maomao:README.md",
+    });
+
+    const restored = parsePersistedWorkspaceTabs(raw);
+    expect(restored.openTabIds).toEqual(["ch_1", "ch_2"]);
+    expect(restored.activeChannelId).toBe("ch_1");
+    expect(restored.activeFileTabId).toBe("file:maomao:README.md");
+    expect(restored.openFileTabs).toHaveLength(1);
+    expect(restored.openFileTabs[0].isDirty).toBe(false);
+  });
+
+  it("handles corrupt storage gracefully and reconciles deleted channels/bots with fallback", () => {
+    expect(parsePersistedWorkspaceTabs("{bad json")).toEqual({
+      openTabIds: [],
+      activeChannelId: "",
+      openFileTabs: [],
+      activeFileTabId: "",
+    });
+
+    const reconciled = reconcileWorkspaceTabs(
+      {
+        openTabIds: ["ch_keep", "ch_deleted"],
+        activeChannelId: "ch_deleted",
+        openFileTabs: [
+          {
+            tabId: "file:bot_ok:a.ts",
+            scope: "bot",
+            botId: "bot_ok",
+            botName: "ok",
+            relPath: "a.ts",
+            fileName: "a.ts",
+          },
+          {
+            tabId: "chfile:ch_deleted:b.ts",
+            scope: "channel",
+            botId: "",
+            botName: "deleted",
+            channelId: "ch_deleted",
+            relPath: "b.ts",
+            fileName: "b.ts",
+          },
+        ],
+        activeFileTabId: "chfile:ch_deleted:b.ts",
+      },
+      new Set(["ch_keep"]),
+      new Set(["bot_ok"])
+    );
+
+    expect(reconciled.openTabIds).toEqual(["ch_keep"]);
+    expect(reconciled.activeChannelId).toBe("ch_keep");
+    expect(reconciled.openFileTabs.map((t) => t.tabId)).toEqual(["file:bot_ok:a.ts"]);
+    expect(reconciled.activeFileTabId).toBe("");
   });
 });

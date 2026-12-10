@@ -45,3 +45,151 @@ export function computeClosableTabKeys(
   }
   return orderedKeys.slice(idx + 1).filter((k) => !pinnedKeys.has(k));
 }
+
+export const WORKSPACE_TABS_STORAGE_KEY = "haoagent:workspaceTabs";
+
+export interface PersistedWorkspaceFileTab {
+  tabId: string;
+  scope?: "bot" | "channel" | "workspace";
+  botId: string;
+  botName: string;
+  channelId?: string;
+  channelName?: string;
+  relPath: string;
+  fileName: string;
+  isPreview?: boolean;
+  isDirty?: boolean;
+}
+
+export interface PersistedWorkspaceTabsState {
+  openTabIds: string[];
+  activeChannelId: string;
+  openFileTabs: PersistedWorkspaceFileTab[];
+  activeFileTabId: string;
+}
+
+const EMPTY_WORKSPACE_TABS: PersistedWorkspaceTabsState = {
+  openTabIds: [],
+  activeChannelId: "",
+  openFileTabs: [],
+  activeFileTabId: "",
+};
+
+function isValidFileScope(value: unknown): value is "bot" | "channel" | "workspace" {
+  return value === "bot" || value === "channel" || value === "workspace";
+}
+
+export function parsePersistedWorkspaceTabs(raw: string | null): PersistedWorkspaceTabsState {
+  if (!raw) return { ...EMPTY_WORKSPACE_TABS };
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return { ...EMPTY_WORKSPACE_TABS };
+
+    const seenChannelIds = new Set<string>();
+    const openTabIds: string[] = [];
+    if (Array.isArray(parsed.openTabIds)) {
+      for (const item of parsed.openTabIds) {
+        if (typeof item === "string" && item.trim() && !seenChannelIds.has(item)) {
+          seenChannelIds.add(item);
+          openTabIds.push(item);
+        }
+      }
+    }
+
+    const seenFileTabIds = new Set<string>();
+    const openFileTabs: PersistedWorkspaceFileTab[] = [];
+    if (Array.isArray(parsed.openFileTabs)) {
+      for (const item of parsed.openFileTabs) {
+        if (!item || typeof item !== "object") continue;
+        const tab = item as Record<string, unknown>;
+        if (
+          typeof tab.tabId !== "string" ||
+          !tab.tabId.trim() ||
+          seenFileTabIds.has(tab.tabId) ||
+          typeof tab.relPath !== "string" ||
+          !tab.relPath.trim() ||
+          typeof tab.fileName !== "string" ||
+          !tab.fileName.trim()
+        ) {
+          continue;
+        }
+        seenFileTabIds.add(tab.tabId);
+        openFileTabs.push({
+          tabId: tab.tabId,
+          ...(isValidFileScope(tab.scope) ? { scope: tab.scope } : {}),
+          botId: typeof tab.botId === "string" ? tab.botId : "",
+          botName: typeof tab.botName === "string" ? tab.botName : "",
+          ...(typeof tab.channelId === "string" && tab.channelId ? { channelId: tab.channelId } : {}),
+          ...(typeof tab.channelName === "string" && tab.channelName ? { channelName: tab.channelName } : {}),
+          relPath: tab.relPath,
+          fileName: tab.fileName,
+          isPreview: Boolean(tab.isPreview),
+          isDirty: false,
+        });
+      }
+    }
+
+    const rawActiveChannel = typeof parsed.activeChannelId === "string" ? parsed.activeChannelId : "";
+    const activeChannelId = rawActiveChannel && seenChannelIds.has(rawActiveChannel)
+      ? rawActiveChannel
+      : openTabIds[openTabIds.length - 1] ?? "";
+
+    const rawActiveFile = typeof parsed.activeFileTabId === "string" ? parsed.activeFileTabId : "";
+    const activeFileTabId = rawActiveFile && seenFileTabIds.has(rawActiveFile) ? rawActiveFile : "";
+
+    return {
+      openTabIds,
+      activeChannelId,
+      openFileTabs,
+      activeFileTabId,
+    };
+  } catch {
+    return { ...EMPTY_WORKSPACE_TABS };
+  }
+}
+
+export function serializePersistedWorkspaceTabs(state: PersistedWorkspaceTabsState): string {
+  return JSON.stringify({
+    openTabIds: state.openTabIds,
+    activeChannelId: state.activeChannelId,
+    openFileTabs: state.openFileTabs.map(({ isDirty: _ignored, ...rest }) => ({
+      ...rest,
+      isDirty: false,
+    })),
+    activeFileTabId: state.activeFileTabId,
+  });
+}
+
+export function reconcileWorkspaceTabs(
+  state: PersistedWorkspaceTabsState,
+  validChannelIds: ReadonlySet<string>,
+  validBotIds: ReadonlySet<string>
+): PersistedWorkspaceTabsState {
+  const openTabIds = state.openTabIds.filter((id) => validChannelIds.has(id));
+  const openTabSet = new Set(openTabIds);
+  const activeChannelId =
+    state.activeChannelId && openTabSet.has(state.activeChannelId)
+      ? state.activeChannelId
+      : openTabIds[openTabIds.length - 1] ?? "";
+
+  const openFileTabs = state.openFileTabs.filter((tab) => {
+    if (tab.scope === "channel" || tab.scope === "workspace") {
+      return Boolean(tab.channelId && validChannelIds.has(tab.channelId));
+    }
+    return Boolean(tab.botId && validBotIds.has(tab.botId));
+  });
+  const openFileSet = new Set(openFileTabs.map((tab) => tab.tabId));
+  const activeFileTabId =
+    state.activeFileTabId && openFileSet.has(state.activeFileTabId)
+      ? state.activeFileTabId
+      : state.activeFileTabId && !activeChannelId
+        ? openFileTabs[openFileTabs.length - 1]?.tabId ?? ""
+        : "";
+
+  return {
+    openTabIds,
+    activeChannelId,
+    openFileTabs,
+    activeFileTabId,
+  };
+}
