@@ -53,6 +53,7 @@ import { BotAvatar, GroupAvatar } from "./components/BotAvatar.js";
 import { PanelResizeHandle, usePanelWidth } from "./components/PanelResizeHandle.js";
 import { Collapsible } from "./components/Collapsible.js";
 import { MessageJumpRail } from "./components/MessageJumpRail.js";
+import { animateScrollTop, cancelScrollAnimation } from "./smooth-scroll.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { ModelPicker } from "./components/ModelPicker.js";
@@ -422,6 +423,8 @@ export function App() {
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const highlightTimerRef = useRef<number | null>(null);
   const autoFollowRef = useRef(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<RichComposerHandle>(null);
@@ -1331,7 +1334,31 @@ export function App() {
   const scrollToBottom = (smooth = false) => {
     const el = chatScrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (!smooth) {
+      cancelScrollAnimation(el);
+      programmaticScrollRef.current = false;
+      el.scrollTop = targetTop;
+      return;
+    }
+    animateScrollTop(el, targetTop, {
+      onStart: () => {
+        programmaticScrollRef.current = true;
+      },
+      onComplete: (interrupted) => {
+        programmaticScrollRef.current = false;
+        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        const nearBottom = distFromBottom <= 72;
+        autoFollowRef.current = nearBottom;
+        setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
+        if (interrupted) {
+          syncActiveJumpMessage(el);
+        } else if (userMessages.length > 0) {
+          const lastId = userMessages[userMessages.length - 1].id;
+          setActiveJumpMsgId((prev) => (prev === lastId ? prev : lastId));
+        }
+      },
+    });
   };
 
   useEffect(() => {
@@ -1387,6 +1414,11 @@ export function App() {
   };
 
   useEffect(() => {
+    cancelScrollAnimation(chatScrollRef.current);
+    programmaticScrollRef.current = false;
+  }, [activeChannelId]);
+
+  useEffect(() => {
     const id = requestAnimationFrame(() => syncActiveJumpMessage());
     return () => cancelAnimationFrame(id);
   }, [activeChannelId, userMessages.length]);
@@ -1394,14 +1426,18 @@ export function App() {
   useEffect(() => {
     return () => {
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      cancelScrollAnimation(chatScrollRef.current);
     };
   }, []);
 
   const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (programmaticScrollRef.current) return;
     const el = e.currentTarget;
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null;
+      if (programmaticScrollRef.current) return;
       const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       const nearBottom = distFromBottom <= 72;
       autoFollowRef.current = nearBottom;
@@ -1742,13 +1778,39 @@ export function App() {
     if (!container) return;
     const el = container.querySelector(`[data-msg-id="${targetId}"]`) as HTMLElement | null;
     if (!el) return;
+
     autoFollowRef.current = false;
     setActiveJumpMsgId(targetId);
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
-    setHighlightedMessageId(targetId);
-    setTimeout(() => {
-      setHighlightedMessageId((cur) => (cur === targetId ? null : cur));
-    }, 1400);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    setHighlightedMessageId(null);
+
+    const containerRect = container.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const targetTop = elRect.top - containerRect.top + container.scrollTop - 16;
+
+    animateScrollTop(container, targetTop, {
+      onStart: () => {
+        programmaticScrollRef.current = true;
+      },
+      onComplete: (interrupted) => {
+        programmaticScrollRef.current = false;
+        const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+        const nearBottom = distFromBottom <= 72;
+        setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
+        if (interrupted) {
+          syncActiveJumpMessage(container);
+          return;
+        }
+        setHighlightedMessageId(targetId);
+        highlightTimerRef.current = window.setTimeout(() => {
+          highlightTimerRef.current = null;
+          setHighlightedMessageId((cur) => (cur === targetId ? null : cur));
+        }, 1400);
+      },
+    });
   };
 
   const handleJumpToPrompt = (messageIndex: number, fallbackMessageId: string) => {

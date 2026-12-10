@@ -4,7 +4,8 @@ import { api } from "../api.js";
 import { IconCheck, IconClose, IconCopy, IconFile, IconRefresh } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
-const CodeEditor = lazy(() => import("./CodeEditor.js"));
+const RichMarkdownEditor = lazy(() => import("./RichMarkdownEditor.js"));
+const MonacoCodeEditor = lazy(() => import("./MonacoCodeEditor.js"));
 
 export interface OpenFileTab {
   tabId: string;
@@ -110,9 +111,9 @@ export function FileEditorPane(props: {
   }, [isJson, content, isEditing]);
 
   const highlightedLines = useMemo(() => {
-    if (isEditing || isMarkdown || isImage || !displayCode) return [];
+    if (isEditing || readonly || isMarkdown || isImage || !displayCode) return [];
     return highlightCodeLines(displayCode, langMeta.hljsLang);
-  }, [displayCode, isMarkdown, isImage, langMeta.hljsLang, isEditing]);
+  }, [displayCode, isMarkdown, isImage, langMeta.hljsLang, isEditing, readonly]);
 
   const handleCopyCode = async () => {
     try {
@@ -233,15 +234,26 @@ export function FileEditorPane(props: {
         </div>
       ) : (
         <div className="code-preview-container">
-          {isEditing ? (
+          {formattedMarkdown ? (
             <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
-              <CodeEditor
+              <RichMarkdownEditor
                 value={content}
-                fileName={props.tab.fileName}
-                wrap={formattedMarkdown || wordWrap}
-                formattedMarkdown={formattedMarkdown}
-                saving={saving}
+                readOnly={readonly || saving}
                 onChange={setContent}
+                onSave={() => void handleSave()}
+              />
+            </Suspense>
+          ) : isEditing || readonly ? (
+            <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
+              <MonacoCodeEditor
+                tabId={props.tab.tabId}
+                value={readonly ? displayCode : content}
+                fileName={props.tab.fileName}
+                wrap={wordWrap}
+                readOnly={readonly || saving}
+                hidden={props.hidden}
+                onChange={readonly ? undefined : setContent}
+                onSave={readonly ? undefined : () => void handleSave()}
               />
             </Suspense>
           ) : <div
