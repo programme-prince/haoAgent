@@ -212,6 +212,7 @@ export function ModelPicker(props: {
   const trackRef = useRef<HTMLDivElement>(null);
   const dragEffortRef = useRef<ReasoningEffort | null>(null);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
   const effectiveRuntimeType = props.runtimeType ?? props.bot.runtimeType;
   const configuredModel = props.runtimeType ? props.selectedModel : props.bot.runtimeConfig.model;
@@ -259,7 +260,9 @@ export function ModelPicker(props: {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
     };
   }, []);
@@ -319,7 +322,13 @@ export function ModelPicker(props: {
         return;
       }
       setPreviewEffort(nextEffort);
-      void props.onSelect({ model: configuredModel, reasoningEffort: nextEffort });
+      Promise.resolve(
+        props.onSelect({ model: configuredModel, reasoningEffort: nextEffort })
+      ).catch(() => {
+        if (mountedRef.current) {
+          setPreviewEffort((cur) => (cur === nextEffort ? null : cur));
+        }
+      });
     },
     [committedEffort, configuredEffort, configuredModel, props]
   );
@@ -496,7 +505,6 @@ export function ModelPicker(props: {
           <div
             className={[
               "ag-effort-section",
-              `effort-${activeEffort}`,
               isHighTier ? "tier-high" : "",
               isMaxTier ? "tier-max" : "",
               isDraggingEffort ? "dragging" : "",

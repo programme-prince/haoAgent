@@ -27,20 +27,26 @@ describe("OpenCode model discovery & variant helpers", () => {
     await rm(tmpHome, { recursive: true, force: true });
   });
 
-  it("strips JSONC comments and trailing commas without corrupting URLs", () => {
+  it("strips JSONC comments and trailing commas without corrupting URLs or string literals", () => {
     const raw = `{
       // OpenCode provider config
       "provider": {
         "custom": {
-          "options": { "baseURL": "https://api.example.com/v1" }, /* keep url */
+          "options": { "baseURL": "https://api.example.com/v1", "note": "keep [a, ] and {b, }" }, /* keep url */
           "models": { "gpt-6": { "name": "GPT 6", }, },
         },
       },
     }`;
     const parsed = JSON.parse(stripJsonComments(raw)) as {
-      provider: { custom: { options: { baseURL: string }; models: { "gpt-6": { name: string } } } };
+      provider: {
+        custom: {
+          options: { baseURL: string; note: string };
+          models: { "gpt-6": { name: string } };
+        };
+      };
     };
     expect(parsed.provider.custom.options.baseURL).toBe("https://api.example.com/v1");
+    expect(parsed.provider.custom.options.note).toBe("keep [a, ] and {b, }");
     expect(parsed.provider.custom.models["gpt-6"].name).toBe("GPT 6");
   });
 

@@ -64,7 +64,7 @@ function stripAnsi(text: string): string {
 
 /** Strips // and /* *\/ comments plus trailing commas outside string literals so opencode.jsonc parses cleanly. */
 export function stripJsonComments(raw: string): string {
-  let out = "";
+  let noComments = "";
   let inString = false;
   let escaped = false;
   let i = 0;
@@ -72,7 +72,7 @@ export function stripJsonComments(raw: string): string {
     const ch = raw[i];
     const next = raw[i + 1];
     if (inString) {
-      out += ch;
+      noComments += ch;
       if (escaped) {
         escaped = false;
       } else if (ch === "\\") {
@@ -85,7 +85,7 @@ export function stripJsonComments(raw: string): string {
     }
     if (ch === '"') {
       inString = true;
-      out += ch;
+      noComments += ch;
       i += 1;
       continue;
     }
@@ -100,10 +100,41 @@ export function stripJsonComments(raw: string): string {
       i += 2;
       continue;
     }
-    out += ch;
+    noComments += ch;
     i += 1;
   }
-  return out.replace(/,\s*([}\]])/g, "$1");
+
+  let out = "";
+  inString = false;
+  escaped = false;
+  for (let j = 0; j < noComments.length; j += 1) {
+    const ch = noComments[j];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let k = j + 1;
+      while (k < noComments.length && /\s/.test(noComments[k])) k += 1;
+      if (noComments[k] === "}" || noComments[k] === "]") {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
 }
 
 export function parseOpenCodeModelsOutput(stdout: string): string[] {
@@ -409,19 +440,30 @@ export function formatOpenCodeModelArg(
   return trimmed;
 }
 
+const MODELS_DISCOVERY_TTL_MS = 30_000;
+const discoveredIdsCache = new Map<string, { ids: string[]; fetchedAt: number }>();
+
 async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelOption[]> {
   const meta = readOpenCodeLocalMetadata();
+  const cached = discoveredIdsCache.get(bin);
   let discoveredIds: string[] = [];
-  try {
-    const { stdout } = await execFileAsync(bin, ["models"], {
-      shell: process.platform === "win32",
-      timeout: 8000,
-      maxBuffer: 2 * 1024 * 1024,
-      windowsHide: true,
-    });
-    discoveredIds = parseOpenCodeModelsOutput(stdout);
-  } catch {
-    // Fall back to local OpenCode config/state models when `opencode models` fails or times out
+  if (cached && Date.now() - cached.fetchedAt < MODELS_DISCOVERY_TTL_MS) {
+    discoveredIds = cached.ids;
+  } else {
+    try {
+      const { stdout } = await execFileAsync(bin, ["models"], {
+        shell: process.platform === "win32",
+        timeout: 8000,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
+      });
+      discoveredIds = parseOpenCodeModelsOutput(stdout);
+      if (discoveredIds.length > 0) {
+        discoveredIdsCache.set(bin, { ids: discoveredIds, fetchedAt: Date.now() });
+      }
+    } catch {
+      discoveredIds = cached?.ids ?? [];
+    }
   }
   return buildOpenCodeModelOptions(discoveredIds, meta);
 }
