@@ -260,7 +260,7 @@ export const api = {
       groupDir: string;
       tree: BotFileNode[];
     }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files`),
-  readChannelFile: (channelId: string, relPath: string) =>
+  readChannelFile: (channelId: string, relPath: string, workspacePreview = false) =>
     request<{
       path: string;
       name: string;
@@ -269,7 +269,7 @@ export const api = {
       dataUrl?: string;
       content: string;
     }>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}`
+      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${workspacePreview ? "&scope=workspace" : ""}`
     ),
   writeChannelFile: (channelId: string, relPath: string, content: string) =>
     request<{ ok: boolean; path: string }>(

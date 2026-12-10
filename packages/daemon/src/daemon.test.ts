@@ -29,6 +29,44 @@ describe("haoAgent Daemon end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("exposes retry and recovery on live snapshots and protects the running turn until completion", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "relay", name: "relay", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    expect(channel.name).toBe("Codex 新会话");
+    engine.updateChannel(channel.id, { name: "Codex 会话 11" });
+    expect(engine.createBotSession(bot.id, { runtimeType: "codex-app", reuseEmpty: true })).toMatchObject({ id: channel.id, name: "Codex 新会话" });
+    let resume!: () => void;
+    let finish!: () => void;
+    const retry = new Promise<void>(resolve => { resume = resolve; });
+    const streaming = new Promise<void>(resolve => { finish = resolve; });
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test", async *sendTurn() {
+        yield { type: "runtime_notice", message: "重连 1/3" };
+        await retry;
+        yield { type: "text_delta", text: "已恢复" };
+        await streaming;
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "已恢复" };
+      }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
+    });
+    const health = async () => (await (await fetch(`${daemon.baseUrl}/api/v1/health`)).json()).activeWork;
+    const turn = engine.runBotTurn({ botId: bot.id, channel, prompt: "test", traceId: "retry", parentMessageId: null, hopDepth: 0 });
+    try {
+      await vi.waitFor(() => expect(engine.listMessages(channel.id)[0]?.runtimeNotice).toBe("重连 1/3"));
+      expect(await health()).toBe(true);
+      resume();
+      await vi.waitFor(() => expect(engine.listMessages(channel.id)[0]?.content).toBe("已恢复"));
+      expect(engine.listMessages(channel.id)[0]?.runtimeNotice).toBeUndefined();
+    } finally {
+      resume();
+      finish();
+      await turn;
+    }
+    expect(await health()).toBe(false);
+    expect(engine.listMessages(channel.id)[0]).toMatchObject({ status: "done", content: "已恢复" });
+  });
+
   it("holds HTTP task results while a coordinator is busy, reports blockers once, and delivers on idle", async () => {
     const bot = daemon.botRegistry.createBot({ id: "outbox", name: "outbox", avatar: "", role: "", persona: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
@@ -1073,7 +1111,7 @@ describe("haoAgent Daemon end-to-end", () => {
 
     // 1. Default-named subsession should auto-rename on first user message
     const sub = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: primaryId });
-    expect(sub.name).toMatch(/^Codex 会话 \d+$/);
+    expect(sub.name).toBe("Codex 新会话");
     await daemon.collabEngine.handleUserMessage(sub.id, {
       content: "帮我重构用户登录鉴权模块，顺便补一下单元测试",
       attachments: [],

@@ -65,6 +65,7 @@ colors:
   border: "#ebeae4"
   border-strong: "#dcdad2"
   success: "#15803d"
+  unread: "#3575b5"
   success-soft: "rgba(21, 128, 61, 0.08)"
   warning: "#b45309"
   warning-soft: "rgba(180, 83, 9, 0.08)"

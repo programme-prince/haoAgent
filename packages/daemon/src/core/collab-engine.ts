@@ -216,7 +216,8 @@ function normalizeSessionApprovalPolicy(
 }
 
 function isDefaultSubsessionName(name: string): boolean {
-  return /^(?:Codex|Claude Code)\s*会话\s*\d+$/i.test(name.trim());
+  return Object.values(RUNTIME_DISPLAY_LABELS).some(label => name === `${label} 新会话`) ||
+    /^(?:Codex|Claude Code)\s*会话\s*\d+$/i.test(name.trim());
 }
 
 function deriveSessionTitleFromPrompt(raw: string): string {
@@ -273,7 +274,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly subsessionRuns = new Map<string, SubsessionRunRecord>();
   private readonly liveStreamingMessages = new Map<
     string,
-    { content: string; thought: string; toolCalls: ToolCallSnapshot[]; blocks: MessageTimelineBlock[] }
+    { content: string; thought: string; toolCalls: ToolCallSnapshot[]; blocks: MessageTimelineBlock[]; runtimeNotice?: string }
   >();
   private readonly channelQueues = new Map<string, QueuedMessageRecord[]>();
   private readonly activeGroupReplies = new Map<string, { controller: AbortController; botIds: Set<string> }>();
@@ -331,7 +332,11 @@ export class CollabEngine implements HubBackendBridge {
     const countStmt = this.db.prepare("SELECT COUNT(*) as cnt FROM messages WHERE channel_id = ?");
     for (const ch of sorted) {
       const row = countStmt.get(ch.id) as { cnt: number } | undefined;
-      if ((row?.cnt ?? 0) === 0) return ch;
+      if ((row?.cnt ?? 0) === 0) {
+        const name = `${RUNTIME_DISPLAY_LABELS[runtimeType]} 新会话`;
+        if (isDefaultSubsessionName(ch.name) && ch.name !== name) return this.updateChannel(ch.id, { name });
+        return ch;
+      }
     }
     return null;
   }
@@ -354,11 +359,9 @@ export class CollabEngine implements HubBackendBridge {
     this.db.exec("BEGIN");
     try {
       const label = RUNTIME_DISPLAY_LABELS[input.runtimeType] ?? input.runtimeType;
-      const count = this.listChannels().filter((channel) => channel.type === "dm" &&
-        channel.memberBotIds[0] === botId && channel.session?.runtimeType === input.runtimeType).length;
       const channel = this.createChannel({
         type: "dm",
-        name: input.name ?? `${label} 会话 ${count + 1}`,
+        name: input.name ?? `${label} 新会话`,
         masterBotId: botId,
         memberBotIds: [botId],
         workspaceRoot: internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || ""),
@@ -1460,6 +1463,11 @@ export class CollabEngine implements HubBackendBridge {
     return this.activeGroupReplies.has(channelId) || [...this.activeTurns.values()].some((turn) => turn.channelId === channelId);
   }
 
+  hasActiveWork(): boolean {
+    return this.activeTurns.size > 0 || this.activeGroupReplies.size > 0 ||
+      [...this.channelQueues.values()].some(queue => queue.length > 0);
+  }
+
   private async executeBotTurn(params: BotTurnParams, signal: AbortSignal): Promise<BotTurnResult> {
     const bot = this.botRegistry.getBot(params.botId);
     if (!bot || !bot.enabled) {
@@ -1627,6 +1635,27 @@ export class CollabEngine implements HubBackendBridge {
     const blocks: MessageTimelineBlock[] = [];
     let finalStatus: MessageRecord["status"] = "done";
     let lastPersistedAt = 0;
+    let runtimeNotice: string | undefined;
+    const setRuntimeNotice = (notice?: string) => {
+      if (notice === runtimeNotice) return;
+      runtimeNotice = notice;
+      const snapshot = this.liveStreamingMessages.get(botMessage.id);
+      if (snapshot) snapshot.runtimeNotice = notice;
+      this.eventBus.emit(params.channel.id, params.traceId, { type: "message.runtime_notice", messageId: botMessage.id, notice });
+    };
+    let silenceTimer: NodeJS.Timeout | undefined;
+    const stopSilenceTimer = () => {
+      clearTimeout(silenceTimer);
+      silenceTimer = undefined;
+    };
+    const armSilenceTimer = () => {
+      if (silenceTimer) silenceTimer.refresh();
+      else silenceTimer = setTimeout(() => setRuntimeNotice(
+        "已连续 20 秒未收到智能体进展。若使用 API 中转，请检查中转服务是否启动，以及网络能否连接。"
+      ), 20_000);
+    };
+    const runningTools = new Set<string>();
+    armSilenceTimer();
 
     const syncLiveSnapshot = (forcePersist = false) => {
       const toolCallsSnapshot = Array.from(toolCallsMap.values());
@@ -1634,6 +1663,7 @@ export class CollabEngine implements HubBackendBridge {
       this.liveStreamingMessages.set(botMessage.id, {
         content,
         thought,
+        runtimeNotice,
         toolCalls: toolCallsSnapshot,
         blocks: blocksSnapshot,
       });
@@ -1799,6 +1829,12 @@ export class CollabEngine implements HubBackendBridge {
       }
 
       for await (const ev of session.sendTurn(turnPrompt, params.attachments)) {
+        if (ev.type === "runtime_notice") {
+          stopSilenceTimer();
+          setRuntimeNotice(ev.message);
+          continue;
+        }
+        if (ev.type !== "session_ready") setRuntimeNotice();
         if (ev.type === "session_ready" && ev.externalSessionId) {
           this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
         } else if (ev.type === "text_delta") {
@@ -1849,6 +1885,8 @@ export class CollabEngine implements HubBackendBridge {
             this.updateTaskActivity(params.traceId, params.channel.id, label);
           }
           toolCallsMap.set(merged.callId, merged);
+          if (merged.status === "running" || merged.status === "pending") runningTools.add(merged.callId);
+          else runningTools.delete(merged.callId);
           ensureToolTimelineBlock(blocks, merged.callId);
           syncLiveSnapshot(true);
           this.eventBus.emit(params.channel.id, params.traceId, {
@@ -1858,6 +1896,7 @@ export class CollabEngine implements HubBackendBridge {
             toolCall: merged,
           });
         } else if (ev.type === "approval_request") {
+          stopSilenceTimer();
           const { promise } = this.approvalHub.requestApproval({
             id: ev.approvalId,
             traceId: params.traceId,
@@ -1875,6 +1914,7 @@ export class CollabEngine implements HubBackendBridge {
             res.decisionNote
           );
         } else if (ev.type === "error") {
+          setRuntimeNotice(ev.message);
           finalStatus = "error";
           const errLine = `⚠️ ${ev.message}`;
           content = content ? `${content}\n\n${errLine}` : errLine;
@@ -1888,6 +1928,10 @@ export class CollabEngine implements HubBackendBridge {
           if (ev.stopReason === "cancelled") finalStatus = "cancelled";
           else if (ev.stopReason === "error") finalStatus = "error";
         }
+        if (ev.type !== "session_ready") {
+          if (ev.type === "error" || ev.type === "turn_complete" || runningTools.size) stopSilenceTimer();
+          else armSilenceTimer();
+        }
       }
     } catch (err) {
       finalStatus = signal.aborted ? "cancelled" : "error";
@@ -1899,6 +1943,7 @@ export class CollabEngine implements HubBackendBridge {
         appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
       }
     } finally {
+      stopSilenceTimer();
       this.activeTurnBlockAppenders.delete(turnKey);
       this.tokenRegistry.revoke(hubToken);
       if (dispatchToken) this.dispatchTokens.delete(dispatchToken);
@@ -3364,6 +3409,7 @@ export class CollabEngine implements HubBackendBridge {
     return {
       id: row.id,
       type: row.type,
+      ...(row.type === "group" && { busy: this.isSessionBusy(row.id) }),
       ...(settings && effectiveRuntime && { session: {
         runtimeType: effectiveRuntime,
         approvalPolicy:
@@ -3424,6 +3470,7 @@ export class CollabEngine implements HubBackendBridge {
       hopDepth: row.hop_depth,
       ...(row.group_reply_mode ? { groupReplyMode: row.group_reply_mode } : {}),
       content: live ? live.content : row.content,
+      ...(live?.runtimeNotice && { runtimeNotice: live.runtimeNotice }),
       thought: live ? live.thought : row.thought,
       toolCalls: live ? live.toolCalls.map((tc) => ({ ...tc })) : toolCalls,
       ...(effectiveBlocks.length > 0 ? { blocks: effectiveBlocks } : {}),

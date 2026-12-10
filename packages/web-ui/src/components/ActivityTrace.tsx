@@ -22,6 +22,8 @@ import {
   IconToolSpark,
 } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+import { resolveChatFile, toolFilePaths, type ChatFiles } from "../chat-files.js";
+import { fileChanges, type FileChange } from "../file-changes.js";
 import { SubsessionCard } from "./SubsessionCard.js";
 
 type ToolCategory = "read" | "write" | "cmd" | "search" | "memory" | "collab" | "deliver" | "other";
@@ -36,6 +38,7 @@ interface FormattedToolStep {
 
 interface ResolvedToolStep {
   tc: ToolCallSnapshot;
+  changes: FileChange[];
   info: FormattedToolStep;
   effectiveStatus: ToolCallSnapshot["status"];
 }
@@ -346,6 +349,46 @@ function CopyActionButton({ text }: { text: string }) {
   );
 }
 
+function FileChangePreview({ change, files, pending }: { change: FileChange; files?: ChatFiles; pending: boolean }) {
+  const [showAll, setShowAll] = useState(false);
+  const [wrap, setWrap] = useState(false);
+  const { path, lines } = change;
+  const target = files && resolveChatFile(path, files);
+  const added = lines.filter(line => line.startsWith("+")).length;
+  const removed = lines.filter(line => line.startsWith("-")).length;
+  const name = path.replaceAll("\\", "/").split("/").pop() || path;
+  const row = (line: string, index: number) => (
+    <div key={index} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : "context"}>{line || " "}</div>
+  );
+  const folded = !showAll && lines.length > 12;
+  return (
+    <details className="file-change" open>
+      <summary title={target || path}>
+        <span>{pending ? "准备" : ""}{change.label}</span>
+        <span className="file-change-name">{name}</span>
+        {!lines.length ? <span>无逐行变更记录</span> : change.contentsOnly ? <span>写入 {lines.length} 行</span> : <>
+          <span className="file-add-count">+{added}</span>
+          <span className="file-remove-count">−{removed}</span>
+        </>}
+      </summary>
+      <div className="file-change-bar">
+        {target && files ? <button className="chat-file-link" title={target} onClick={() => files.open(target)}>{target}</button>
+          : <span title={path}>{path}</span>}
+        <button className="btn xs" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>换行</button>
+        <CopyActionButton text={lines.join("\n")} />
+      </div>
+      <div className={`file-change-lines${wrap ? " wrap" : ""}`}>
+        {folded ? <>
+          {lines.slice(0, 4).map(row)}
+          <button className="file-change-expand" onClick={() => setShowAll(true)}>展开其余 {lines.length - 8} 行</button>
+          {lines.slice(-4).map((line, i) => row(line, lines.length - 4 + i))}
+        </> : lines.map(row)}
+      </div>
+      {showAll && <button className="file-change-expand" onClick={() => setShowAll(false)}>收起中间行</button>}
+    </details>
+  );
+}
+
 /** Extract the final visible reply text for clipboard copy (falling back to full content). */
 export function extractFinalReplyText(message: MessageRecord): string {
   const blocks = message.blocks;
@@ -379,6 +422,9 @@ export function MessageTimeline(props: {
   channelMap?: Map<string, ChannelRecord>;
   onJumpToSession?: (sessionId: string) => void;
   connectionState?: WsConnectionState;
+  runtimeNotice?: string;
+  workspace?: string;
+  onOpenFile?: (path: string) => void;
   onReconnectNow?: () => void;
   onRefreshProgress?: () => void;
   onCopyPartial?: () => void;
@@ -389,6 +435,9 @@ export function MessageTimeline(props: {
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
   const [showConnDetail, setShowConnDetail] = useState(false);
+  const files = useMemo(() => props.onOpenFile && ({
+    root: props.workspace ?? "", paths: props.toolCalls.flatMap(toolFilePaths), open: props.onOpenFile,
+  }), [props.workspace, props.toolCalls, props.onOpenFile]);
 
   const steps = useMemo<ResolvedToolStep[]>(() => {
     return props.toolCalls.map((tc) => {
@@ -400,6 +449,7 @@ export function MessageTimeline(props: {
           : tc.status;
       return {
         tc,
+        changes: fileChanges(tc),
         info: formatToolStep(tc),
         effectiveStatus,
       };
@@ -610,7 +660,9 @@ export function MessageTimeline(props: {
         </div>
       );
     }
-    return null;
+    return props.runtimeNotice ? (
+      <div className="msg-conn-notice warn" role="status">{props.runtimeNotice}</div>
+    ) : null;
   };
 
   const renderThoughtEntry = (entry: { kind: "thought"; key: string; text: string }, isLiveActive: boolean) => {
@@ -632,7 +684,7 @@ export function MessageTimeline(props: {
             {isOpen ? (
               <IconChevronUp size={13} />
             ) : isLiveActive ? (
-              <span className="activity-live-dot" />
+              <span className="activity-spinner" aria-hidden="true" />
             ) : (
               <IconThoughtNode size={14} />
             )}
@@ -657,6 +709,12 @@ export function MessageTimeline(props: {
     const { tc, info, effectiveStatus } = step;
     const isRunning = effectiveStatus === "running" || effectiveStatus === "pending";
     const isError = effectiveStatus === "error";
+    if (!isError && step.changes.length) {
+      return <div key={key} className="trace-entry">
+        {step.changes.map((change, i) => <FileChangePreview key={change.path + i}
+          change={change} files={files} pending={isRunning} />)}
+      </div>;
+    }
     const isStepOpen = Boolean(expandedCallIds[tc.callId]);
     const hasArgs = tc.args && Object.keys(tc.args).length > 0;
     const hasCommand = info.category === "cmd" && Boolean(info.displayCommand || info.fullTarget);
@@ -754,12 +812,12 @@ export function MessageTimeline(props: {
   // While streaming: keep all process steps & intermediate text expanded in real-time order.
   if (isStreaming) {
     if (segments.length === 0) {
-      if (isReconnecting || isDisconnected) {
+      if (isReconnecting || isDisconnected || props.runtimeNotice) {
         return <div className="msg-timeline-live">{renderConnectionNotice()}</div>;
       }
       return (
         <div className="msg-bot-text">
-          <span className="streaming-dots">思考中...</span>
+          <span className="activity-spinner" aria-hidden="true" /> 等待智能体响应…
         </div>
       );
     }
@@ -788,7 +846,7 @@ export function MessageTimeline(props: {
                     {isOpen ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
                   </span>
                   {isLiveGroup ? (
-                    <span className="activity-live-dot" aria-hidden="true" />
+                    <span className="activity-spinner" aria-hidden="true" />
                   ) : (
                     <span className="activity-status-dot ok" aria-hidden="true" />
                   )}
@@ -826,7 +884,7 @@ export function MessageTimeline(props: {
 
           return (
             <div key={seg.key} className="msg-bot-text timeline-text-step">
-              <MarkdownContent content={seg.text} mentionTokens={props.mentionTokens} />
+              <MarkdownContent content={seg.text} mentionTokens={props.mentionTokens} files={files} />
             </div>
           );
         })}
@@ -905,7 +963,7 @@ export function MessageTimeline(props: {
                 if (item.kind === "text") {
                   return (
                     <div key={item.key} className="trace-intermediate-note msg-bot-text">
-                      <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} />
+                      <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} files={files} />
                     </div>
                   );
                 }
@@ -936,6 +994,7 @@ export function MessageTimeline(props: {
             if (item.kind === "text") {
               return (
                 <MarkdownContent
+                  files={files}
                   key={item.key}
                   content={item.text}
                   mentionTokens={props.mentionTokens}

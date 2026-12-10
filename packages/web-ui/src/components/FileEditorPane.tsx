@@ -15,7 +15,7 @@ if (!hljs.getLanguage("dockerfile")) {
 
 export interface OpenFileTab {
   tabId: string;
-  scope?: "bot" | "channel";
+  scope?: "bot" | "channel" | "workspace";
   botId: string;
   botName: string;
   channelId?: string;
@@ -182,14 +182,14 @@ export function FileEditorPane(props: {
     props.onDirtyChange(props.tab.tabId, dirty);
   }, [props.tab.tabId, dirty]);
 
-  const isChannelScope = props.tab.scope === "channel" && Boolean(props.tab.channelId);
+  const isChannelScope = Boolean(props.tab.channelId);
 
   const load = async () => {
     setLoading(true);
     setError("");
     try {
       const res = isChannelScope
-        ? await api.readChannelFile(props.tab.channelId!, props.tab.relPath)
+        ? await api.readChannelFile(props.tab.channelId!, props.tab.relPath, props.tab.scope === "workspace")
         : await api.readBotFile(props.tab.botId, props.tab.relPath);
       setContent(res.content);
       setSavedContent(res.content);
@@ -216,7 +216,7 @@ export function FileEditorPane(props: {
   };
 
   const handleSave = async () => {
-    if (readonly || isImage || !dirty || saving) return;
+    if (props.tab.scope === "workspace" || readonly || isImage || !dirty || saving) return;
     setSaving(true);
     try {
       if (isChannelScope) {

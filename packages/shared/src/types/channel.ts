@@ -45,6 +45,8 @@ export interface ClaudeContextUsage {
 }
 
 export interface ChannelRecord {
+  /** Group channels have no DM session settings. */
+  busy?: boolean;
   id: string;
   type: ChannelType;
   name: string;
@@ -94,6 +96,8 @@ export interface ToolCallSnapshot {
   args: Record<string, unknown>;
   status: "pending" | "running" | "completed" | "error";
   resultPreview?: string;
+  /** The native tool's actual patch, when available. Each line includes its diff marker. */
+  filePatch?: { path: string; lines: string[]; kind: "create" | "update"; staged?: boolean };
   /** Offset in MessageRecord.thought when this tool call started, used for interleaved timeline rendering. */
   thoughtOffset?: number;
 }
@@ -136,6 +140,8 @@ const GroupReplyInputSchema = z.object({
 export type GroupReplyInput = z.infer<typeof GroupReplyInputSchema>;
 
 export interface MessageRecord {
+  /** Live upstream status, available while the runtime is waiting or retrying. */
+  runtimeNotice?: string;
   id: string;
   channelId: string;
   traceId: string;

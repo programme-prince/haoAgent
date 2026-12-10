@@ -6,6 +6,10 @@ const port = process.env.HAOAGENT_PORT || "18790";
 const host = process.env.HAOAGENT_HOST || "127.0.0.1";
 
 contextBridge.exposeInMainWorld("__HAOAGENT_API__", `http://${host}:${port}`);
+contextBridge.exposeInMainWorld("__HAOAGENT_REVEAL_FILE__", async (filePath: string) => {
+  if (!navigator.userActivation.isActive) throw new Error("请点击文件名定位文件");
+  return ipcRenderer.invoke("haoagent:reveal-file", filePath);
+});
 
 // A presentation flag only. Window operations stay in the native overlay.
 if (process.platform === "win32") {

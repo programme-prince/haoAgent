@@ -276,6 +276,7 @@ export function App() {
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [finishedChannels, setFinishedChannels] = useState<Set<string>>(() => new Set());
   const [showNotifications, setShowNotifications] = useState(false);
   const [channelQueues, setChannelQueues] = useState<Record<string, QueuedMessageRecord[]>>({});
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
@@ -594,6 +595,15 @@ export function App() {
   };
 
   const openChannelTab = (channelId: string) => {
+    if (channelId === activeChannelRef.current && notificationsRef.current.some(n => n.channelId === channelId && !n.readAt)) {
+      void api.markAllNotificationsRead(channelId).catch(() => {});
+    }
+    setFinishedChannels(previous => {
+      if (!previous.has(channelId)) return previous;
+      const next = new Set(previous);
+      next.delete(channelId);
+      return next;
+    });
     closeSettings();
     setWorkspaceView("chat");
     setActiveFileTabId("");
@@ -658,8 +668,8 @@ export function App() {
     setActiveFileTabId(tabId);
   };
 
-  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false) => {
-    const tabId = `chfile:${channel.id}:${relPath}`;
+  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" = "channel") => {
+    const tabId = `${scope === "workspace" ? "wsfile" : "chfile"}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     closeSettings();
     setWorkspaceView("chat");
@@ -673,7 +683,7 @@ export function App() {
       }
       const nextTab: OpenFileTab = {
         tabId,
-        scope: "channel",
+        scope,
         botId: "",
         botName: channel.name,
         channelId: channel.id,
@@ -988,8 +998,13 @@ export function App() {
           prev.map((b) => (b.id === ev.botId ? { ...b, status: ev.status } : b))
         );
       } else if (ev.type === "session.busy") {
-        setChannels((previous) => previous.map((channel) => channel.id === env.channelId && channel.session
-          ? { ...channel, session: { ...channel.session, busy: ev.busy } } : channel));
+        setChannels(previous => previous.map(channel => {
+          if (channel.id !== env.channelId) return channel;
+          return channel.session ? { ...channel, session: { ...channel.session, busy: ev.busy } }
+            : { ...channel, busy: ev.busy };
+        }));
+      } else if (ev.type === "message.done" && (ev.status === "done" || ev.status === "error")) {
+        setFinishedChannels(previous => new Set(previous).add(env.channelId));
       } else if (ev.type === "channel.created") {
         setChannels((previous) => [
           ev.channel,
@@ -1096,6 +1111,9 @@ export function App() {
           : [...prev, ev.message]);
       } else if (ev.type === "message.suppressed") {
         setMessages((prev) => prev.filter((m) => m.id !== ev.messageId));
+      } else if (ev.type === "message.runtime_notice") {
+        setMessages(previous => previous.map(message => message.id === ev.messageId
+          ? { ...message, runtimeNotice: ev.notice } : message));
       } else if (ev.type === "message.delta") {
         setMessages((prev) =>
           prev.map((m) => {
@@ -1175,6 +1193,7 @@ export function App() {
               ? {
                   ...m,
                   status: ev.status,
+                  runtimeNotice: undefined,
                   updatedAt: ev.finishedAt ?? env.timestamp,
                   content: ev.finalContent ?? m.content,
                   blocks: ev.blocks && ev.blocks.length > 0 ? ev.blocks : m.blocks,
@@ -1859,6 +1878,24 @@ export function App() {
   const resolveChannelWorkspacePath = (channel: ChannelRecord) =>
     channel.workspaceRoot ||
     (systemInfo?.groupsDir ? `${systemInfo.groupsDir}\\${channel.id}\\workspace` : "");
+
+  const chatWorkspace = activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
+  const openChatFile = async (absolutePath: string) => {
+    const reveal = (window as Window & { __HAOAGENT_REVEAL_FILE__?: (file: string) => Promise<void> }).__HAOAGENT_REVEAL_FILE__;
+    if (reveal) {
+      try { await reveal(absolutePath); }
+      catch { showToastMsg(`无法定位文件，请确认文件仍在 ${absolutePath}`); }
+      return;
+    }
+    const root = chatWorkspace.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
+    const file = absolutePath.replaceAll("\\", "/");
+    const windows = /^[a-z]:/i.test(root);
+    if (!activeChannel || !chatWorkspace || !(windows ? file.toLowerCase().startsWith(root.toLowerCase()) : file.startsWith(root))) {
+      showToastMsg(`此文件位于工作区外，可在桌面端定位：${absolutePath}`);
+      return;
+    }
+    openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace");
+  };
 
   const totalUnreadNotifications = useMemo(() => unreadCount(notifications), [notifications]);
   const channelUnreadMap = useMemo(() => unreadByChannel(notifications), [notifications]);
@@ -2798,7 +2835,9 @@ export function App() {
                               {attentionChannelSet.has(channel.id) ? (
                                 <span className="session-attention-dot" title="等待审批或确认" />
                               ) : channel.session?.busy ? (
-                                <span className="session-busy-dot" title="运行中" />
+                                <span className="activity-spinner" title="运行中" aria-label="运行中" />
+                              ) : finishedChannels.has(channel.id) ? (
+                                <span className="session-unread-dot" title="有新的任务结果" />
                               ) : (channelUnreadMap[channel.id] ?? 0) > 0 ? (
                                 <span className="session-unread-dot" title="有未读通知" />
                               ) : null}
@@ -2856,9 +2895,11 @@ export function App() {
                           >
                             <div className="bot-avatar-wrap">
                               <BotAvatar value={bot.avatar} />
-                              {(bot.status === "busy" || hasBusySubSession) && (
-                                <span className="bot-avatar-status busy" title="运行中" />
-                              )}
+                              {bot.status === "busy" || hasBusySubSession ? (
+                                <span className="bot-avatar-status activity-spinner" title="运行中" />
+                              ) : !showDmRoot && finishedChannels.has(dmId) ? (
+                                <span className="bot-avatar-status session-unread-dot" title="有新的任务结果" />
+                              ) : null}
                             </div>
                             <div className="bot-row-info">
                               <div className="bot-row-top">
@@ -3069,8 +3110,10 @@ export function App() {
                           </div>
                           {attentionChannelSet.has(ch.id) ? (
                             <span className="session-attention-dot" title="等待审批或确认" />
-                          ) : ch.session?.busy ? (
-                            <span className="session-busy-dot" title="运行中" />
+                          ) : ch.busy ? (
+                            <span className="activity-spinner" title="运行中" aria-label="运行中" />
+                          ) : finishedChannels.has(ch.id) ? (
+                            <span className="session-unread-dot" title="有新的任务结果" />
                           ) : (channelUnreadMap[ch.id] ?? 0) > 0 ? (
                             <span className="session-unread-dot" title="有未读通知" />
                           ) : null}
@@ -3167,6 +3210,7 @@ export function App() {
             </div>
           ) : activeFileTab ? (
             <FileEditorPane
+              key={activeFileTab.tabId}
               tab={activeFileTab}
               onClose={() => closeFileTab(activeFileTab.tabId)}
               onDirtyChange={setFileTabDirty}
@@ -3758,7 +3802,7 @@ export function App() {
                                 {m.status === "streaming" && (
                                   <span
                                     className={`pill-tag ${
-                                      wsState.phase === "reconnecting"
+                                      wsState.phase === "reconnecting" || m.runtimeNotice
                                         ? "pill-warn"
                                         : wsState.phase === "disconnected"
                                           ? "pill-err"
@@ -3769,7 +3813,7 @@ export function App() {
                                       ? "连接断开，重连中..."
                                       : wsState.phase === "disconnected"
                                         ? "连接中断"
-                                      : m.groupReplyMode ? "生成中" : "正在处理..."}
+                                      : m.runtimeNotice ? "等待智能体响应" : m.groupReplyMode ? "生成中" : "正在处理..."}
                                   </span>
                                 )}
                                 {m.status === "cancelled" && (
@@ -3777,6 +3821,8 @@ export function App() {
                                 )}
                               </div>
                               <MessageTimeline
+                                workspace={chatWorkspace}
+                                onOpenFile={openChatFile}
                                 messageId={m.id}
                                 status={m.status}
                                 content={m.content}
@@ -3788,6 +3834,7 @@ export function App() {
                                 channelMap={channelMap}
                                 onJumpToSession={jumpToSession}
                                 connectionState={wsState}
+                                runtimeNotice={m.runtimeNotice}
                                 onReconnectNow={handleReconnectNow}
                                 onRefreshProgress={() => void handleRefreshProgress()}
                                 onCopyPartial={() => void handleCopyMessage(m)}

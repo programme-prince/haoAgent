@@ -24,6 +24,7 @@ export interface ApprovalRecord {
 }
 
 export type RuntimeEvent =
+  | { type: "runtime_notice"; message: string }
   | { type: "session_ready"; externalSessionId: string }
   | { type: "text_delta"; text: string }
   | { type: "thought_delta"; text: string }
@@ -76,6 +77,7 @@ export interface RuntimeHealthInfo {
 }
 
 export type WsServerEvent =
+  | { type: "message.runtime_notice"; messageId: string; notice?: string }
   | { type: "message.created"; message: MessageRecord }
   | { type: "message.delta"; messageId: string; botId: string; delta: string }
   | { type: "message.thought"; messageId: string; botId: string; delta: string }

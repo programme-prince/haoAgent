@@ -251,7 +251,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       // ── 健康检查 & 系统路径/设置 ──
       if (pathname === "/api/v1/health" && req.method === "GET") {
-        sendJson(res, 200, { ok: true, name: "haoAgent", version: "0.1.0", port: actualPort });
+        sendJson(res, 200, { ok: true, name: "haoAgent", version: "0.1.0", port: actualPort, activeWork: collabEngine.hasActiveWork() });
         return;
       }
 
@@ -736,7 +736,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const useCustomDir =
           Boolean(channel.workspaceRoot) &&
           path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-        const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
+        const workspacePreview = url.searchParams.get("scope") === "workspace";
+        if (workspacePreview && req.method !== "GET") return sendJson(res, 405, { error: "文件引用仅供预览" });
+        const botId = channel.memberBotIds[0];
+        const workspace = channel.workspaceRoot || (channel.type === "group" ? defaultWs :
+          botRegistry.getBot(botId)?.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir));
+        const browseDir = workspacePreview ? workspace : useCustomDir ? channel.workspaceRoot : groupDir;
         const fullPath = resolveSafeBotPath(browseDir, relPath);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
 
@@ -752,6 +757,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (stat.isDirectory()) {
             return sendJson(res, 400, { error: "Target path is a directory" });
           }
+          if (workspacePreview) {
+            const relative = path.relative(fs.realpathSync(workspace), fs.realpathSync(fullPath));
+            if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
+              return sendJson(res, 403, { error: "文件位于当前工作区外" });
+            }
+            if (stat.size > 12 * 1024 * 1024) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+          }
           const mime = getImageMime(fullPath);
           if (mime) {
             const b64 = fs.readFileSync(fullPath).toString("base64");
@@ -765,10 +777,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           }
           const content = fs.readFileSync(fullPath, "utf-8");
+          if (workspacePreview && (content.includes("\0") || content.startsWith("%PDF-"))) {
+            return sendJson(res, 415, { error: "此文件格式请在桌面端定位后打开" });
+          }
           return sendJson(res, 200, {
             path: relPath,
             name: path.basename(fullPath),
-            readonly: isManagedReadonly,
+            readonly: workspacePreview || isManagedReadonly,
             isImage: false,
             content,
           });

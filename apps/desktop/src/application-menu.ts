@@ -13,19 +13,12 @@ commands.set("toggleMaximize", new MenuItem({
     else window?.maximize();
   },
 }));
-commands.set("relaunch", new MenuItem({
-  label: "重启 haoAgent",
-  click: () => {
-    app.relaunch();
-    app.quit();
-  },
-}));
-
-export function registerApplicationMenu(window: BrowserWindow, entryUrl: string): void {
+export function registerApplicationMenu(window: BrowserWindow, entryUrl: string, requestRelaunch: () => void): void {
   window.webContents.ipc.handle("haoagent:menu-command", (event, command: unknown) => {
     // Only the configured app's main frame can dispatch these fixed menu commands.
     if (event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== entryUrl) return;
     if (typeof command !== "string") return;
+    if (command === "relaunch") return requestRelaunch();
     const entry = commands.get(command);
     if (entry?.enabled) entry.click({}, window, window.webContents);
   });

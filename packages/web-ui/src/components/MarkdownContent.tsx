@@ -5,6 +5,7 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { IconCheck } from "../icons.js";
+import { remarkChatFiles, type ChatFiles } from "../chat-files.js";
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -328,19 +329,24 @@ export function MarkdownContent(props: {
   mentionTokens?: string[];
   className?: string;
   preserveLineBreaks?: boolean;
+  files?: ChatFiles;
 }) {
   const mentionTokens = props.mentionTokens ?? [];
   const normalized = useMemo(() => normalizeLatexDelimiters(props.content), [props.content]);
   const remarkPlugins = useMemo(
-    () =>
-      props.preserveLineBreaks
-        ? [remarkGfm, remarkMath, remarkSoftBreaks]
-        : [remarkGfm, remarkMath],
-    [props.preserveLineBreaks]
+    () => {
+      const files = props.files;
+      return [remarkGfm, remarkMath, ...(props.preserveLineBreaks ? [remarkSoftBreaks] : []),
+        ...(files ? [() => remarkChatFiles(files)] : [])];
+    },
+    [props.preserveLineBreaks, props.files]
   );
 
   const components = useMemo(
     () => ({
+      button: ({ node: _node, ...p }: React.ButtonHTMLAttributes<HTMLButtonElement> & { node?: unknown; "data-chat-file"?: string }) => (
+        <button {...p} type="button" onClick={() => p["data-chat-file"] && props.files?.open(p["data-chat-file"])} />
+      ),
       pre: ({ node: _node, ...p }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => (
         <CodeBlockPre {...p} />
       ),
@@ -395,7 +401,7 @@ export function MarkdownContent(props: {
         <th {...rest}>{highlightChildrenMentions(children, mentionTokens)}</th>
       ),
     }),
-    [mentionTokens]
+    [mentionTokens, props.files]
   );
 
   return (

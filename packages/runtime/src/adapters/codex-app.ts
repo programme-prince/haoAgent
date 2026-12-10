@@ -176,6 +176,7 @@ class CodexAppSession implements RuntimeSession {
   private activeTurnId: string | null = null;
   private cancelled = false;
   private accumulatedText = "";
+  private turnError = "";
   private readonly pendingApprovals = new Map<
     string,
     (decision: { decision: "allow" | "deny"; reason?: string }) => void
@@ -209,7 +210,14 @@ class CodexAppSession implements RuntimeSession {
         (this.activeTurnId && params.turnId && params.turnId !== this.activeTurnId)) return;
       if (method === "turn/started") this.activeTurnId = (params.turn as { id?: string })?.id ?? null;
 
-      if (method === "item/agentMessage/delta") {
+      if (method === "error") {
+        const error = params.error as { message?: string; additionalDetails?: string } | undefined;
+        const detail = [error?.message, error?.additionalDetails].filter(Boolean).join(" · ");
+        if (params.willRetry !== true) this.turnError = detail || "Codex 请求失败";
+        queue.push({ type: "runtime_notice", message: params.willRetry === true
+          ? `Codex 正在重连，请检查网络或中转服务。${detail}`
+          : this.turnError });
+      } else if (method === "item/agentMessage/delta") {
         const delta = String(params.delta || "");
         if (delta) {
           this.accumulatedText += delta;
@@ -231,7 +239,8 @@ class CodexAppSession implements RuntimeSession {
                   ? String(item.tool || itemType)
                   : itemType,
               args: item,
-              status: method === "item/completed" ? "completed" : "running",
+              status: item.status === "failed" || item.status === "declined" ? "error" :
+                method === "item/completed" ? "completed" : "running",
               resultPreview:
                 item.aggregatedOutput !== undefined
                   ? String(item.aggregatedOutput).slice(0, 500)
@@ -242,7 +251,9 @@ class CodexAppSession implements RuntimeSession {
       } else if (method === "turn/completed") {
         this.activeTurnId = null;
         const turn = params.turn as { status?: string; error?: { message?: string } };
-        if (turn?.error?.message) queue.push({ type: "error", code: "CODEX_TURN_ERROR", message: turn.error.message });
+        if (turn?.error?.message || turn?.status === "failed") {
+          queue.push({ type: "error", code: "CODEX_TURN_ERROR", message: turn.error?.message || this.turnError || "Codex 请求失败" });
+        }
         queue.push({
           type: "turn_complete",
           stopReason: this.cancelled || turn?.status === "interrupted" ? "cancelled" : turn?.status === "failed" ? "error" : "end_turn",
@@ -318,6 +329,7 @@ class CodexAppSession implements RuntimeSession {
     const queue = new AsyncEventQueue<RuntimeEvent>();
     this.activeQueue = queue;
     this.accumulatedText = "";
+    this.turnError = "";
 
     if (this.externalSessionId) {
       queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });
@@ -441,7 +453,12 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
 
   async createSession(options: StartSessionOptions): Promise<RuntimeSession> {
     const session = new CodexAppSession(options);
-    await session.init();
-    return session;
+    try {
+      await session.init();
+      return session;
+    } catch (error) {
+      await session.close();
+      throw error;
+    }
   }
 }

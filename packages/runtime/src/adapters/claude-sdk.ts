@@ -120,6 +120,14 @@ class ClaudeCodeSession implements RuntimeSession {
       };
       this.activeQuery = query({ prompt, options });
       for await (const message of this.activeQuery) {
+        if (message.type === "system" && message.subtype === "api_retry") {
+          const cause = message.error_status ? `HTTP ${message.error_status}` :
+            message.error === "unknown" ? "未返回具体错误信息" : message.error;
+          const delay = Math.ceil(message.retry_delay_ms / 1000);
+          queue.push({ type: "runtime_notice", message:
+            `Claude Code 请求未成功（${cause}），${delay} 秒后重试（${message.attempt}/${message.max_retries}）。请检查网络或中转服务。` });
+          continue;
+        }
         if (message.type === "system" && (message.subtype === "init" || message.subtype === "status")) {
           const applied = message.permissionMode as string | undefined;
           if (applied && applied !== mode && !(mode === "default" && applied === "manual")) {
@@ -140,7 +148,7 @@ class ClaudeCodeSession implements RuntimeSession {
         if (message.type === "result") {
           resultSeen = true;
           const errors = "errors" in message ? message.errors.join("; ") : "result" in message ? message.result : "";
-          if (message.is_error) throw new Error(errors || "Claude Code 执行失败");
+          if (message.is_error) throw new Error(errors || finalFallback || "Claude Code 执行失败");
           if (mode === "auto" && message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
             throw new Error("Claude Code 自动审查未能给出判定，相关操作已由代理拦截");
           }
@@ -249,12 +257,16 @@ class ClaudeCodeSession implements RuntimeSession {
           const prev = toolCallsById.get(callId);
           const isErr = Boolean(block.is_error);
           const preview = extractToolResultPreview(block.content);
+          const filePatch = !isErr && (prev?.toolName === "Write" || prev?.toolName === "Edit") &&
+            message.content?.filter(part => part.type === "tool_result").length === 1
+            ? readClaudeFilePatch(msg.tool_use_result) : undefined;
           const updated: ToolCallSnapshot = {
             callId,
             toolName: prev?.toolName ?? "tool",
             args: prev?.args ?? {},
             status: isErr ? "error" : "completed",
             resultPreview: preview || prev?.resultPreview,
+            ...(filePatch && { filePatch }),
           };
           toolCallsById.set(callId, updated);
           queue.push({ type: "tool_call", toolCall: updated });
@@ -269,6 +281,23 @@ class ClaudeCodeSession implements RuntimeSession {
   }
 
 
+}
+
+function readClaudeFilePatch(raw: unknown): ToolCallSnapshot["filePatch"] {
+  if (!raw || typeof raw !== "object") return;
+  const result = raw as Record<string, unknown>;
+  if (typeof result.filePath !== "string" || !Array.isArray(result.structuredPatch)) return;
+  const lines: string[] = [];
+  for (const hunk of result.structuredPatch) {
+    if (!Array.isArray(hunk?.lines) || !hunk.lines.every((l: unknown) => typeof l === "string")) return;
+    lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
+    for (const line of hunk.lines) lines.push(line);
+  }
+  if (result.type === "create" && !lines.length && typeof result.content === "string" && result.content) {
+    for (const line of result.content.replace(/\r?\n$/, "").split(/\r?\n/)) lines.push("+" + line);
+  }
+  return { path: result.filePath, kind: result.type === "create" ? "create" : "update", lines,
+    ...(result.staged === true && { staged: true }) };
 }
 
 function extractToolResultPreview(content: unknown): string {

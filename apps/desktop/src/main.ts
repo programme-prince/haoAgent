@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, nativeImage, shell } from "electron";
+import { app, BrowserWindow, dialog, nativeImage, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
 import { registerNotificationBridge } from "./notifications.js";
@@ -20,6 +20,38 @@ const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagen
 
 let daemonProc: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
+let checkingClose = false;
+let closeApproved = false;
+
+async function requestClose(win: BrowserWindow, action: "close" | "quit" | "relaunch"): Promise<void> {
+  if (checkingClose || win.isDestroyed()) return;
+  checkingClose = true;
+  try {
+    let activeWork: boolean | undefined;
+    try {
+      const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(1500) });
+      if (res.ok) activeWork = (await res.json()).activeWork;
+    } catch { /* An unreachable daemon cannot confirm that its tasks are idle. */ }
+    if (win.isDestroyed()) return;
+    if (activeWork !== false) {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "warning",
+        message: activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
+        detail: "关闭 haoAgent 可能会中断任务。",
+        buttons: ["继续运行", action === "relaunch" ? "仍然重启" : "仍然关闭"],
+        defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (response !== 1 || win.isDestroyed()) return;
+    }
+    closeApproved = true;
+    if (action === "relaunch") app.relaunch();
+    if (action === "close") win.close();
+    else app.quit();
+  } finally {
+    checkingClose = false;
+    closeApproved = false;
+  }
+}
 
 async function isDaemonHealthy(): Promise<boolean> {
   try {
@@ -137,7 +169,23 @@ async function createMainWindow(): Promise<void> {
   const entryUrl = new URL(process.env.HAOAGENT_WEB_URL || (
     fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
   ));
-  registerApplicationMenu(mainWindow, entryUrl.href);
+  const win = mainWindow;
+  win.webContents.ipc.handle("haoagent:reveal-file", async (event, file: unknown) => {
+    if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href ||
+        typeof file !== "string" || !path.isAbsolute(file) ||
+        (process.platform === "win32" && !/^[a-z]:[\\/][^:]*$/i.test(file))) {
+      throw new Error("无法定位此文件路径");
+    }
+    if (!(await fs.promises.stat(file).catch(() => null))?.isFile()) throw new Error("文件不存在或已移动");
+    shell.showItemInFolder(path.normalize(file));
+  });
+  win.on("close", event => {
+    if (closeApproved) return;
+    event.preventDefault();
+    void requestClose(win, "close");
+  });
+  win.on("closed", () => { mainWindow = null; });
+  registerApplicationMenu(win, entryUrl.href, () => void requestClose(win, "relaunch"));
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   await mainWindow.loadURL(entryUrl.href);
 }
@@ -196,7 +244,13 @@ app.on("window-all-closed", () => {
   }
 });
 
-app.on("before-quit", () => {
+app.on("before-quit", event => {
+  if (!mainWindow || mainWindow.isDestroyed() || closeApproved) return;
+  event.preventDefault();
+  void requestClose(mainWindow, "quit");
+});
+
+app.on("will-quit", () => {
   if (daemonProc && !daemonProc.killed) {
     daemonProc.kill();
   }

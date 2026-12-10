@@ -45,6 +45,14 @@ describe("MessageTimeline turn outcome", () => {
 });
 
 describe("MessageTimeline completed collapse & streaming expansion", () => {
+  it.each(["", "已有部分输出"])("shows the upstream notice while the daemon is connected (%s)", content => {
+    const html = renderTimeline({ status: "streaming", content, thought: "", toolCalls: [],
+      runtimeNotice: "Codex 正在重连（1/3）" });
+    expect(html).toContain("Codex 正在重连（1/3）");
+    expect(html).not.toContain("思考中...");
+    expect(html).not.toContain("立即重连");
+  });
+
   it("collapses all pre-final thoughts, tools, and intermediate narration into one summary after completion", () => {
     const html = renderTimeline({
       blocks: [
