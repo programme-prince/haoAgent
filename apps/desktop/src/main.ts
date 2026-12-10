@@ -176,7 +176,8 @@ async function createMainWindow(): Promise<void> {
         (process.platform === "win32" && !/^[a-z]:[\\/][^:]*$/i.test(file))) {
       throw new Error("无法定位此文件路径");
     }
-    if (!(await fs.promises.stat(file).catch(() => null))?.isFile()) throw new Error("文件不存在或已移动");
+    const stat = await fs.promises.stat(file).catch(() => null);
+    if (!stat || (!stat.isFile() && !stat.isDirectory())) throw new Error("文件或文件夹不存在");
     shell.showItemInFolder(path.normalize(file));
   });
   win.on("close", event => {

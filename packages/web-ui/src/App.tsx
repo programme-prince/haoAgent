@@ -23,6 +23,8 @@ import {
   connectDaemonWs,
   getApiBase,
   getChannelFileRawUrl,
+  type FileTreeAction,
+  type FileTreeScope,
   type DaemonWsHandle,
   type WsConnectionState,
 } from "./api.js";
@@ -46,6 +48,7 @@ import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { RichComposer, type RichComposerHandle } from "./components/RichComposer.js";
 import { BotAvatar, GroupAvatar } from "./components/BotAvatar.js";
+import { PanelResizeHandle, usePanelWidth } from "./components/PanelResizeHandle.js";
 import { Collapsible } from "./components/Collapsible.js";
 import { MessageJumpRail } from "./components/MessageJumpRail.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
@@ -251,6 +254,9 @@ function isAppForeground(): boolean {
 }
 
 export function App() {
+  const [leftPanelWidth, setLeftPanelWidth] = usePanelWidth("left");
+  const [rightPanelWidth, setRightPanelWidth] = usePanelWidth("right");
+  const pendingSends = useRef(new Map<string, number>());
   const [wsState, setWsState] = useState<WsConnectionState>({
     phase: "connecting",
     attempt: 0,
@@ -757,7 +763,7 @@ export function App() {
 
   const closeChannelTab = (channelId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
-    recordClosedTabs([{ kind: "channel", channelId }]);
+    rememberOrDiscardClosedSession(channelId);
     setPinnedTabKeys((prev) => prev.filter((k) => k !== channelTabKey(channelId)));
     setOpenTabIds((prev) => {
       const next = prev.filter((id) => id !== channelId);
@@ -766,6 +772,28 @@ export function App() {
       }
       return next;
     });
+  };
+
+  const rememberOrDiscardClosedSession = (channelId: string) => {
+    const remember = () => recordClosedTabs([{ kind: "channel", channelId }]);
+    const channel = channelMap.get(channelId);
+    if (channel?.type !== "dm" || !channel.session || channelId === `ch_dm_${channel.memberBotIds[0]}` ||
+        drafts[channelId]?.trim() || pendingAttachments[channelId]?.length || pendingSends.current.has(channelId) ||
+        messageRows.some(message => message.channelId === channelId)) {
+      remember();
+      return;
+    }
+    void api.discardEmptyBotSession(channelId).then(({ deleted }) => {
+      if (!deleted) {
+        remember();
+        return;
+      }
+      setChannels(previous => previous.filter(item => item.id !== channelId));
+      setOpenTabIds(previous => previous.filter(id => id !== channelId));
+      setActiveChannelId(current => current === channelId ? "" : current);
+      setClosedTabHistory(previous => previous.filter(entry => entry.kind !== "channel" || entry.channelId !== channelId));
+      setPinnedTabKeys(previous => previous.filter(key => key !== channelTabKey(channelId)));
+    }).catch(remember);
   };
 
   const pinnedTabSet = useMemo(() => new Set(pinnedTabKeys), [pinnedTabKeys]);
@@ -830,7 +858,7 @@ export function App() {
     for (const tab of orderedWorkspaceTabs) {
       if (!closeSet.has(tab.key)) continue;
       if (tab.kind === "channel") {
-        closedEntries.push({ kind: "channel", channelId: tab.channel.id });
+        rememberOrDiscardClosedSession(tab.channel.id);
       } else {
         closedEntries.push({ kind: "file", tab: { ...tab.fileTab, isDirty: false } });
       }
@@ -1609,6 +1637,7 @@ export function App() {
       mode: draftReplyMode,
       ...(draftReplyMode === "sequential" ? { order: draftReplyOrder } : {}),
     } : undefined;
+    pendingSends.current.set(activeChannelId, (pendingSends.current.get(activeChannelId) ?? 0) + 1);
     setDraft("");
     setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: undefined }));
     setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: [] }));
@@ -1644,6 +1673,10 @@ export function App() {
         setReplyTargets((prev) => ({ ...prev, [activeChannelId]: replyTarget }));
       }
       showToastMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      const remaining = (pendingSends.current.get(activeChannelId) ?? 1) - 1;
+      if (remaining) pendingSends.current.set(activeChannelId, remaining);
+      else pendingSends.current.delete(activeChannelId);
     }
   };
 
@@ -1851,6 +1884,27 @@ export function App() {
     } catch {
       showToastMsg("复制失败，请手动复制");
     }
+  };
+
+  const handleFileTreeMutation = async (scope: FileTreeScope, action: FileTreeAction, relative: string, destination?: string) => {
+    if (action !== "rename" && action !== "delete") return api.applyFileTreeAction(scope, action, relative, destination);
+    const key = (value: string) => navigator.platform.startsWith("Win") ? value.toLowerCase() : value;
+    const root = key(relative);
+    const matches = (tab: OpenFileTab) => {
+      const sameScope = scope.kind === "bots" ? tab.botId === scope.id : tab.channelId === scope.id && tab.scope === "channel";
+      const filePath = key(tab.relPath);
+      return sameScope && (filePath === root || filePath.startsWith(root + "/"));
+    };
+    if (openFileTabs.some(tab => matches(tab) && tab.isDirty)) {
+      throw new Error("请先保存这个文件或文件夹中已打开的改动");
+    }
+    const result = await api.applyFileTreeAction(scope, action, relative, destination);
+    const removed = new Set(openFileTabs.filter(matches).map(tab => tab.tabId));
+    setOpenFileTabs(previous => previous.filter(tab => !matches(tab)));
+    setActiveFileTabId(current => removed.has(current) ? "" : current);
+    setPinnedTabKeys(previous => previous.filter(tabKey => !tabKey.startsWith("ft:") || !removed.has(tabKey.slice(3))));
+    setClosedTabHistory(previous => previous.filter(entry => entry.kind !== "file" || !matches(entry.tab)));
+    return result;
   };
 
   const resolveBotWorkspacePath = (bot: BotConfig) =>
@@ -2119,7 +2173,11 @@ export function App() {
     .map((r) => `${RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type} ✓`);
 
   return (
-    <div className={`shell${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}>
+    <div className={`shell${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}
+      style={{
+        "--sidebar-user-width": leftPanelWidth === null ? undefined : `${leftPanelWidth}px`,
+        "--inspector-user-width": rightPanelWidth === null ? undefined : `${rightPanelWidth}px`,
+      } as React.CSSProperties}>
       <header className="topbar">
         <div className="topbar-left">
           <img className="app-logo" src="./haoagent-logo.svg" width={26} height={22} alt="haoAgent" draggable={false} />
@@ -2581,6 +2639,7 @@ export function App() {
         {/* Left Sidebar */}
         {showSidebar && (
           <aside className="sidebar">
+            <PanelResizeHandle side="left" onResize={setLeftPanelWidth} />
             <div className="sidebar-search-wrap">
               <div className="sidebar-search">
                 <IconSearch size={14} />
@@ -4422,6 +4481,7 @@ export function App() {
         {/* Right Inspector Panel */}
         {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
+            resizeHandle={<PanelResizeHandle side="right" onResize={setRightPanelWidth} />}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
             activeChannel={activeChannel}
@@ -4446,6 +4506,7 @@ export function App() {
             onOpenChannel={openChannelTab}
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
+            onFileTreeMutation={handleFileTreeMutation}
             onChannelDeleted={cleanupDeletedChannelTabs}
             onBotDeleted={cleanupDeletedBotTabs}
             onToast={showToastMsg}

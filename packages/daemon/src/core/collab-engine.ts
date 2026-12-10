@@ -799,6 +799,29 @@ export class CollabEngine implements HubBackendBridge {
     return updated;
   }
 
+  discardEmptyBotSession(channelId: string): boolean {
+    const channel = this.getChannel(channelId);
+    if (!channel?.session || channel.type !== "dm" || channel.archived ||
+        channelId === `ch_dm_${channel.memberBotIds[0]}` ||
+        this.isSessionBusy(channelId) || this.listChannelQueue(channelId).length) return false;
+
+    // Check at the point of deletion so a message accepted by another client protects the session.
+    const result = this.db.prepare(`
+      DELETE FROM channels WHERE id = ?
+        AND EXISTS (SELECT 1 FROM dm_session_settings WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM messages WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM channels AS child WHERE child.parent_session_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM subsession_tasks WHERE parent_id = channels.id OR child_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM runtime_sessions WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM work_items WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM gateway_bindings WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM automations WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM approvals WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM offers WHERE channel_id = channels.id)
+    `).run(channelId);
+    return Number(result.changes) > 0;
+  }
+
   deleteChannel(channelId: string): boolean {
     if (this.activeGroupReplies.has(channelId)) void this.cancelChannel(channelId, { drainQueue: false });
     const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ?").all(channelId) as { id: string }[];

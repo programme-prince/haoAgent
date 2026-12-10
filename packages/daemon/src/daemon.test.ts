@@ -29,6 +29,36 @@ describe("haoAgent Daemon end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("saves valid bot.json edits through the registry and rejects stale or protected changes", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "file-editor", name: "Before", role: "Review", persona: "Review files",
+      runtimeType: "mock", isMaster: false, avatar: "", runtimeConfig: {},
+      workspaceRoot: "", approvalPolicy: "auto-safe", extraMcpServers: [],
+    });
+    const url = `${daemon.baseUrl}/api/v1/bots/${bot.id}/file?path=bot.json`;
+    const filePath = path.join(path.dirname(bot.personaPath), "bot.json");
+    const { content, readonly } = await (await fetch(url)).json();
+    expect(readonly).toBe(false);
+    const save = (next: string, originalContent = content) => fetch(url, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: next, originalContent }),
+    });
+    const config = JSON.parse(content);
+    expect((await save("{")).status).toBe(400);
+    expect((await save(JSON.stringify({ ...config, id: "other" }))).status).toBe(400);
+    expect(daemon.botRegistry.getBot(bot.id)?.name).toBe("Before");
+    expect(fs.readFileSync(filePath, "utf8")).toBe(content);
+
+    const response = await save(JSON.stringify({ ...config, name: "After", sessionApprovalPolicy: "ask-all" }));
+    expect(response.status).toBe(200);
+    const persisted = (await response.json()).content;
+    expect(fs.readFileSync(filePath, "utf8")).toBe(persisted);
+    expect(daemon.botRegistry.getBot(bot.id)).toMatchObject({ name: "After", sessionApprovalPolicy: "ask-all", workspaceRoot: "" });
+    expect((await save(JSON.stringify({ ...config, role: "Stale" }))).status).toBe(409);
+    expect((await (await fetch(url)).json()).content).toBe(persisted);
+  });
+
   it("exposes retry and recovery on live snapshots and protects the running turn until completion", async () => {
     const bot = daemon.botRegistry.createBot({ id: "relay", name: "relay", avatar: "", role: "", persona: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });

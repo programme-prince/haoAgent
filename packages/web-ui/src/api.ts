@@ -48,6 +48,9 @@ export function getApiBase(): string {
   return DEFAULT_API_BASE.replace(/\/+$/, "");
 }
 
+export type FileTreeScope = { kind: "bots" | "channels"; id: string };
+export type FileTreeAction = "create-file" | "create-folder" | "duplicate" | "rename" | "delete";
+
 export function getChannelFileRawUrl(channelId: string, relPath: string): string {
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}`;
 }
@@ -203,6 +206,10 @@ export const api = {
     request<{ botId: string; dir: string; tree: BotFileNode[]; files: BotFileEntry[] }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/files`
     ),
+  applyFileTreeAction: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) =>
+    request<{ path: string }>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
+      method: "POST", body: JSON.stringify({ action, path, destination }),
+    }),
   readBotFile: (botId: string, relPath: string) =>
     request<{
       path: string;
@@ -214,10 +221,10 @@ export const api = {
     }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/file?path=${encodeURIComponent(relPath)}`
     ),
-  writeBotFile: (botId: string, relPath: string, content: string) =>
-    request<{ ok: boolean; path: string }>(
+  writeBotFile: (botId: string, relPath: string, content: string, originalContent?: string) =>
+    request<{ ok: boolean; path: string; content?: string }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/file?path=${encodeURIComponent(relPath)}`,
-      { method: "PUT", body: JSON.stringify({ content }) }
+      { method: "PUT", body: JSON.stringify({ content, originalContent }) }
     ),
 
   createBotSession: (botId: string, input: CreateBotSessionInput) =>
@@ -250,6 +257,10 @@ export const api = {
     }),
   deleteChannel: (channelId: string) =>
     request<{ deleted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}`, {
+      method: "DELETE",
+    }),
+  discardEmptyBotSession: (channelId: string) =>
+    request<{ deleted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}/empty-session`, {
       method: "DELETE",
     }),
   listChannelFiles: (channelId: string) =>

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
+import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AnswerWorkItemInputSchema,
@@ -47,6 +48,7 @@ import { AutomationEngine } from "./core/automation-engine.js";
 import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
+import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { NotificationService } from "./core/notification-service.js";
@@ -139,7 +141,7 @@ function buildFileTree(rootDir: string, relDir = "", depth = 0): BotFileNode[] {
 
 function resolveSafeBotPath(botDir: string, relPath: string): string | null {
   const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!cleaned || cleaned.includes("..")) return null;
+  if (!cleaned || cleaned.split("/").some(part => part === "." || part === "..")) return null;
   const resolvedRoot = path.resolve(botDir);
   const resolvedTarget = path.resolve(botDir, cleaned);
   if (resolvedTarget !== resolvedRoot && !resolvedTarget.startsWith(resolvedRoot + path.sep)) {
@@ -159,6 +161,77 @@ function getImageMime(filePath: string): string | null {
   if (ext === ".avif") return "image/avif";
   if (ext === ".ico") return "image/x-icon";
   return null;
+}
+
+const botJsonPatchSchema = UpdateBotInputSchema.pick({
+  name: true,
+  role: true,
+  runtimeType: true,
+  runtimeConfig: true,
+  workspaceRoot: true,
+  approvalPolicy: true,
+  sessionApprovalPolicy: true,
+  isMaster: true,
+  enabled: true,
+}).strict();
+
+function isBotJson(botDir: string, fullPath: string): boolean {
+  const name = path.relative(botDir, fullPath);
+  return (process.platform === "win32" ? name.toLowerCase() : name) === "bot.json";
+}
+
+function saveBotJson(
+  res: ServerResponse,
+  botId: string,
+  body: { content?: string; originalContent?: string } | null,
+  botRegistry: BotRegistry,
+  collabEngine: CollabEngine,
+): void {
+  const bot = botRegistry.getBot(botId);
+  if (!bot) return sendJson(res, 404, { error: "Bot not found" });
+  if (typeof body?.content !== "string") {
+    return sendJson(res, 400, { error: "请提供 JSON 文件内容。" });
+  }
+  const currentContent = botRegistry.getBotJsonContent(bot);
+  if (body.originalContent !== currentContent) {
+    return sendJson(res, 409, { error: "Bot 配置自打开后已更新。请复制你的修改，重新加载再保存。" });
+  }
+
+  let next: unknown;
+  try {
+    next = JSON.parse(body.content);
+  } catch {
+    return sendJson(res, 400, { error: "JSON 格式无效，请检查括号、引号和逗号。" });
+  }
+  if (!next || typeof next !== "object" || Array.isArray(next)) {
+    return sendJson(res, 400, { error: "Bot 配置必须是 JSON 对象。" });
+  }
+
+  const current: Record<string, unknown> = JSON.parse(currentContent);
+  const changes = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+    !Object.hasOwn(current, key) || !isDeepStrictEqual(current[key], value)
+  ));
+  const removed = Object.keys(current).filter(key => !Object.hasOwn(next, key));
+  if (removed.length) {
+    return sendJson(res, 400, { error: `请保留配置字段：${removed.join("、")}` });
+  }
+  const parsed = botJsonPatchSchema.safeParse(changes);
+  if (!parsed.success) {
+    const unsupported = Object.keys(changes).filter(key => !Object.hasOwn(botJsonPatchSchema.shape, key));
+    const error = unsupported.length
+      ? `以下字段由系统维护或无法识别：${unsupported.join("、")}`
+      : `配置值无效：${parsed.error.issues.map(issue => issue.path.join(".")).join("、")}`;
+    return sendJson(res, 400, { error });
+  }
+  if (!isDeepStrictEqual(parsed.data, changes)) {
+    return sendJson(res, 400, { error: "配置包含无法识别的子字段。" });
+  }
+
+  const patch = parsed.data;
+  if (patch.workspaceRoot !== undefined) patch.workspaceRoot = patch.workspaceRoot.trim();
+  const updated = Object.keys(patch).length ? botRegistry.updateBotFromJson(bot.id, patch)! : bot;
+  if (patch.enabled) collabEngine.resumePendingForBot(bot.id);
+  return sendJson(res, 200, { ok: true, path: "bot.json", name: "bot.json", content: botRegistry.getBotJsonContent(updated) });
 }
 
 export async function startDaemonServer(options: DaemonServerOptions = {}): Promise<DaemonInstance> {
@@ -522,6 +595,37 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
 
       // ── Bot 目录文件树浏览与任意相对路径文件读写 API ──
+      const fileActionMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-action$/);
+      if (fileActionMatch && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+          return sendJson(res, 415, { error: "请发送 JSON 请求" });
+        }
+        const id = decodeURIComponent(fileActionMatch[2]);
+        let dir: string;
+        let managed: string[];
+        if (fileActionMatch[1] === "bots") {
+          if (!botRegistry.getBot(id)) return sendJson(res, 404, { error: "Bot 不存在" });
+          dir = getBotDir(id, dataDir);
+          managed = ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
+        } else {
+          const channel = collabEngine.getChannel(id);
+          if (channel?.type !== "group") return sendJson(res, 404, { error: "群聊不存在" });
+          const custom = channel.workspaceRoot &&
+            path.resolve(channel.workspaceRoot) !== path.resolve(getGroupWorkspaceDir(id, dataDir));
+          dir = custom ? channel.workspaceRoot : getGroupDir(id, dataDir);
+          managed = custom ? [] : ["group.json", "transcript.jsonl"];
+        }
+        try {
+          return sendJson(res, 200, applyFileTreeAction(dir, managed, await readJsonBody(req)));
+        } catch (error) {
+          const fsError = error as NodeJS.ErrnoException;
+          const message = fsError.code === "EEXIST" ? "目标名称已存在" :
+            fsError.code === "ENOENT" ? "文件或目录不存在，请刷新文件树" :
+            error instanceof Error ? error.message : "文件操作失败";
+          return sendJson(res, 400, { error: message });
+        }
+      }
+
       const botFileQueryMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/file$/);
       if (botFileQueryMatch) {
         const botId = decodeURIComponent(botFileQueryMatch[1]);
@@ -531,6 +635,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const botDir = getBotDir(botId, dataDir);
         const fullPath = resolveSafeBotPath(botDir, relPath);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
+        const managedConfig = isBotJson(botDir, fullPath);
 
         if (req.method === "GET") {
           if (!fs.existsSync(fullPath)) {
@@ -552,12 +657,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               content: "",
             });
           }
-          const content = fs.readFileSync(fullPath, "utf-8");
-          const readonly = relPath.replace(/\\/g, "/") === "bot.json";
+          const content = managedConfig ? botRegistry.getBotJsonContent(bot) : fs.readFileSync(fullPath, "utf-8");
           return sendJson(res, 200, {
             path: relPath,
             name: path.basename(fullPath),
-            readonly,
+            readonly: false,
             isImage: false,
             content,
           });
@@ -565,10 +669,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
         if (req.method === "PUT") {
           const normRel = relPath.replace(/\\/g, "/");
-          if (normRel === "bot.json") {
-            return sendJson(res, 400, { error: "bot.json 由系统自动同步维护，请在设置页修改 Bot 配置" });
-          }
-          const body = (await readJsonBody(req)) as { content?: string };
+          const body = (await readJsonBody(req)) as { content?: string; originalContent?: string };
+          if (managedConfig) return saveBotJson(res, botId, body, botRegistry, collabEngine);
           const text = String(body.content ?? "");
           fs.mkdirSync(path.dirname(fullPath), { recursive: true });
           if (normRel === "MEMORY.md") {
@@ -599,16 +701,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (fileName) {
           const fullPath = resolveSafeBotPath(botDir, fileName);
           if (!fullPath) return sendJson(res, 400, { error: "Invalid file name" });
+          const managedConfig = isBotJson(botDir, fullPath);
           if (req.method === "GET") {
-            const content = fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf-8") : "";
+            const content = managedConfig
+              ? botRegistry.getBotJsonContent(bot)
+              : fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf-8") : "";
             return sendJson(res, 200, {
               name: fileName,
-              readonly: fileName === "bot.json",
+              readonly: false,
               content,
             });
           }
           if (req.method === "PUT") {
-            const body = (await readJsonBody(req)) as { content?: string };
+            const body = (await readJsonBody(req)) as { content?: string; originalContent?: string };
+            if (managedConfig) return saveBotJson(res, botId, body, botRegistry, collabEngine);
             const text = String(body.content ?? "");
             if (fileName === "MEMORY.md") {
               memoryStore.writeRawMarkdown(botId, text);
@@ -630,6 +736,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channel = collabEngine.createChannel(body);
         sendJson(res, 201, { channel });
         return;
+      }
+
+      const emptySessionMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/empty-session$/);
+      if (emptySessionMatch && req.method === "DELETE") {
+        const deleted = collabEngine.discardEmptyBotSession(decodeURIComponent(emptySessionMatch[1]));
+        return sendJson(res, 200, { deleted });
       }
 
       const chSingleMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)$/);

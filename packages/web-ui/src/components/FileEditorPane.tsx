@@ -32,7 +32,8 @@ export function FileEditorPane(props: {
   const isJson = lowerName.endsWith(".json");
   const langMeta = useMemo(() => detectLanguage(props.tab.fileName), [props.tab.fileName]);
 
-  const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
+  const [viewMode, setViewMode] = useState<"preview" | "formatted" | "edit">("preview");
+  const [editorLanguage, setEditorLanguage] = useState("");
   const [wordWrap, setWordWrap] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [content, setContent] = useState("");
@@ -45,6 +46,8 @@ export function FileEditorPane(props: {
   const [error, setError] = useState("");
 
   const dirty = !readonly && !isImage && content !== savedContent;
+  const isEditing = viewMode !== "preview";
+  const formattedMarkdown = viewMode === "formatted";
 
   useEffect(() => {
     props.onDirtyChange(props.tab.tabId, dirty);
@@ -64,7 +67,7 @@ export function FileEditorPane(props: {
       setReadonly(res.readonly);
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
-      setViewMode(res.readonly || isMarkdown || isJson ? "preview" : "edit");
+      setViewMode(res.readonly ? "preview" : isMarkdown ? "formatted" : "edit");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -80,12 +83,15 @@ export function FileEditorPane(props: {
     if (props.tab.scope === "workspace" || readonly || isImage || !dirty || saving) return;
     setSaving(true);
     try {
+      let persisted = content;
       if (isChannelScope) {
         await api.writeChannelFile(props.tab.channelId!, props.tab.relPath, content);
       } else {
-        await api.writeBotFile(props.tab.botId, props.tab.relPath, content);
+        const res = await api.writeBotFile(props.tab.botId, props.tab.relPath, content, savedContent);
+        persisted = res.content ?? content;
       }
-      setSavedContent(content);
+      setSavedContent(persisted);
+      setContent(current => current === content ? persisted : current);
       await props.onSaved();
       props.onToast(`已保存 ${props.tab.relPath}`);
     } catch (err) {
@@ -96,18 +102,18 @@ export function FileEditorPane(props: {
   };
 
   const displayCode = useMemo(() => {
-    if (!isJson || viewMode === "edit") return content;
+    if (!isJson || isEditing) return content;
     try {
       return JSON.stringify(JSON.parse(content), null, 2);
     } catch {
       return content;
     }
-  }, [isJson, content, viewMode]);
+  }, [isJson, content, isEditing]);
 
   const highlightedLines = useMemo(() => {
-    if (viewMode === "edit" || isMarkdown || isImage || !displayCode) return [];
+    if (isEditing || isMarkdown || isImage || !displayCode) return [];
     return highlightCodeLines(displayCode, langMeta.hljsLang);
-  }, [displayCode, isMarkdown, isImage, langMeta.hljsLang, viewMode]);
+  }, [displayCode, isMarkdown, isImage, langMeta.hljsLang, isEditing]);
 
   const handleCopyCode = async () => {
     try {
@@ -147,6 +153,15 @@ export function FileEditorPane(props: {
         <div className="file-pane-actions">
           {!loading && !error && !isImage && !readonly && (
             <div className="mode-segmented">
+              {isMarkdown && (
+                <button
+                  type="button"
+                  className={formattedMarkdown ? "active" : ""}
+                  onClick={() => setViewMode("formatted")}
+                >
+                  格式编辑
+                </button>
+              )}
               <button
                 type="button"
                 className={viewMode === "preview" ? "active" : ""}
@@ -159,7 +174,7 @@ export function FileEditorPane(props: {
                 className={viewMode === "edit" ? "active" : ""}
                 onClick={() => setViewMode("edit")}
               >
-                编辑
+                {isMarkdown ? "源码" : "编辑"}
               </button>
             </div>
           )}
@@ -195,7 +210,7 @@ export function FileEditorPane(props: {
         <div
           className="file-pane-scroll"
           onDoubleClick={() => {
-            if (!readonly) setViewMode("edit");
+            if (!readonly) setViewMode("formatted");
           }}
         >
           {content.trim() ? (
@@ -210,11 +225,11 @@ export function FileEditorPane(props: {
         <div className="code-preview-container">
           <div className="code-preview-toolbar">
             <div className="code-preview-meta">
-              <span className="code-preview-lang">{langMeta.label}</span>
+              <span className="code-preview-lang">{isEditing ? editorLanguage || "文本" : langMeta.label}</span>
               {viewMode === "preview" && <span className="code-preview-stat">{highlightedLines.length} 行</span>}
             </div>
             <div className="code-preview-tools">
-              <button
+              {!formattedMarkdown && <button
                 type="button"
                 className={`code-tool-btn ${wordWrap ? "active" : ""}`}
                 aria-pressed={wordWrap}
@@ -222,7 +237,7 @@ export function FileEditorPane(props: {
                 title="切换自动换行"
               >
                 自动换行
-              </button>
+              </button>}
               <button
                 type="button"
                 className={`code-tool-btn ${copiedCode ? "copied" : ""}`}
@@ -242,14 +257,16 @@ export function FileEditorPane(props: {
             </div>
           </div>
 
-          {viewMode === "edit" ? (
+          {isEditing ? (
             <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
               <CodeEditor
                 value={content}
                 fileName={props.tab.fileName}
-                language={langMeta.hljsLang}
-                wrap={wordWrap}
+                wrap={formattedMarkdown || wordWrap}
+                formattedMarkdown={formattedMarkdown}
+                saving={saving}
                 onChange={setContent}
+                onLanguageChange={setEditorLanguage}
               />
             </Suspense>
           ) : <div

@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ToolCallSnapshot } from "@haoagent/shared";
 import { resolveChatFile } from "./chat-files.js";
-import { fileChanges } from "./file-changes.js";
+import { fileChangeRows, fileChanges } from "./file-changes.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { MessageTimeline } from "./components/ActivityTrace.js";
 
@@ -48,13 +48,15 @@ describe("file changes in the timeline", () => {
       messageId: "1", status: "streaming", content: "", thought: "", toolCalls: [item], mentionTokens: [],
       workspace: files.root, onOpenFile: files.open,
     }));
-    expect(html.match(/class="file-change"/g)).toHaveLength(2);
+    expect(html.match(/class="trace-row clickable" aria-expanded="false"/g)).toHaveLength(2);
+    expect(html).toContain('class="trace-row-label">写入文件');
+    expect(html).toContain('class="trace-row-label">编辑文件');
     expect(html).toContain('class="file-add-count">+2');
-    expect(html).toContain('class="file-change-line remove"');
-    expect(html).toContain('class="file-change-code">old</code>');
-    expect(html).toContain('class="file-change-line add"');
-    expect(html).toContain('class="file-change-code">new</code>');
-    expect(html).toContain('class="file-change-range">@@ -1 +1 @@');
-    expect(html).not.toContain("+++ b/old.py");
+    expect(html).toContain('class="file-remove-count">−1');
+    expect(fileChangeRows(fileChanges(item)[1])).toMatchObject([
+      { kind: "hunk", text: "@@ -1 +1 @@" },
+      { kind: "remove", oldNumber: 1, text: "old" },
+      { kind: "add", newNumber: 1, text: "new" },
+    ]);
   });
 });

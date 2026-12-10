@@ -182,6 +182,16 @@ export class BotRegistry {
     const botDir = getBotDir(bot.id, this.dataDir);
     fs.mkdirSync(botDir, { recursive: true });
     const botJsonPath = path.join(botDir, "bot.json");
+    const temporaryPath = path.join(botDir, `.bot-${crypto.randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporaryPath, this.getBotJsonContent(bot), "utf-8");
+      fs.renameSync(temporaryPath, botJsonPath);
+    } finally {
+      fs.rmSync(temporaryPath, { force: true });
+    }
+  }
+
+  getBotJsonContent(bot: BotConfig): string {
     const payload = {
       id: bot.id,
       name: bot.name,
@@ -197,7 +207,20 @@ export class BotRegistry {
       memoryPath: bot.memoryPath,
       updatedAt: bot.updatedAt,
     };
-    fs.writeFileSync(botJsonPath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
+    return JSON.stringify(payload, null, 2) + "\n";
+  }
+
+  updateBotFromJson(botId: string, patch: UpdateBotInput): BotConfig | null {
+    // Roll back the settings if replacing the generated file fails.
+    this.db.exec("SAVEPOINT update_bot_json");
+    try {
+      const updated = this.updateBot(botId, patch);
+      this.db.exec("RELEASE update_bot_json");
+      return updated;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO update_bot_json; RELEASE update_bot_json");
+      throw error;
+    }
   }
 
   ensureBotScaffold(botId: string): void {

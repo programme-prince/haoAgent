@@ -10,8 +10,9 @@ import type {
   SystemInfoResponse,
   WorkItemRecord,
 } from "@haoagent/shared";
-import { api } from "../api.js";
+import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
+import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
 import {
   compactPathLabel,
@@ -108,6 +109,7 @@ function formatNextRunShort(automations: AutomationRecord[]): string {
 }
 
 export function Inspector(props: {
+  resizeHandle?: React.ReactNode;
   activeTab: InspectorTab;
   onTabChange: (t: InspectorTab) => void;
   activeChannel: ChannelRecord | null;
@@ -126,6 +128,7 @@ export function Inspector(props: {
   onOpenChannel?: (channelId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean) => void;
+  onFileTreeMutation?: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) => Promise<{ path: string }>;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
@@ -158,10 +161,21 @@ export function Inspector(props: {
 
   // File tree state
   const [fileScope, setFileScope] = useState<"group" | "bot">(isGroup ? "group" : "bot");
-  const [fileTree, setFileTree] = useState<BotFileNode[]>([]);
-  const [fileDirPath, setFileDirPath] = useState("");
+  const groupFileChannel = isGroup && fileScope === "group" ? props.activeChannel : null;
+  const groupFileId = groupFileChannel?.id;
+  const fileSource = groupFileId ? "group:" + groupFileId : "bot:" + inspectedBotId;
+  const fileSourceRef = useRef(fileSource);
+  fileSourceRef.current = fileSource;
+  const fileRequest = useRef(0);
+  const [listedFiles, setListedFiles] = useState<{ source: string; tree: BotFileNode[]; dir: string; managed: string[] } | null>(null);
+  const currentFiles = listedFiles?.source === fileSource ? listedFiles : null;
+  const fileTree = currentFiles?.tree ?? [];
+  const fileDirPath = currentFiles?.dir ?? "";
   const [fileFilter, setFileFilter] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [fileMenu, setFileMenu] = useState<FileTreeMenuTarget | null>(null);
+  const [fileAction, setFileAction] = useState<{ action: FileTreeAction; node?: BotFileNode } | null>(null);
+  const closeFileMenu = useCallback(() => setFileMenu(null), []);
 
   const asideRef = useRef<HTMLElement>(null);
 
@@ -176,6 +190,10 @@ export function Inspector(props: {
     setOnlyNeedsYou(false);
     setFileFilter("");
   }, [defaultBotId, isGroup, props.activeChannel?.id]);
+  useEffect(() => {
+    setFileMenu(null);
+    setFileAction(null);
+  }, [props.activeTab, props.activeChannel?.id, fileScope, inspectedBotId]);
 
   // Close popovers on outside click / Escape
   useEffect(() => {
@@ -262,31 +280,19 @@ export function Inspector(props: {
   }, [isGroup, bot?.id]);
 
   const loadFiles = useCallback(async () => {
-    if (isGroup && fileScope === "group" && props.activeChannel) {
-      try {
-        const res = await api.listChannelFiles(props.activeChannel.id);
-        setFileTree(res.tree ?? []);
-        setFileDirPath(res.workspaceDir || res.dir || "");
-      } catch {
-        setFileTree([]);
-        setFileDirPath("");
-      }
-      return;
-    }
-    if (!inspectedBotId) {
-      setFileTree([]);
-      setFileDirPath("");
-      return;
-    }
+    if (fileSourceRef.current !== fileSource || (!groupFileId && !inspectedBotId)) return;
+    const requestId = ++fileRequest.current;
     try {
-      const res = await api.listBotFiles(inspectedBotId);
-      setFileTree(res.tree ?? []);
-      setFileDirPath(res.dir || "");
+      const result = groupFileId ? await api.listChannelFiles(groupFileId) : await api.listBotFiles(inspectedBotId);
+      if (fileRequest.current !== requestId || fileSourceRef.current !== fileSource) return;
+      const managed = "groupDir" in result
+        ? result.groupDir === result.dir ? ["group.json", "transcript.jsonl"] : []
+        : ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
+      setListedFiles({ source: fileSource, tree: result.tree, dir: result.dir, managed });
     } catch {
-      setFileTree([]);
-      setFileDirPath("");
+      if (fileRequest.current === requestId) setListedFiles(null);
     }
-  }, [isGroup, fileScope, props.activeChannel?.id, inspectedBotId]);
+  }, [fileSource, groupFileId, inspectedBotId]);
 
   useEffect(() => {
     void loadWorkItems();
@@ -330,6 +336,48 @@ export function Inspector(props: {
     setExpandedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
   };
 
+  const openTreeFile = (relativePath: string, pin: boolean) => {
+    if (groupFileChannel) props.onOpenChannelFile?.(groupFileChannel, relativePath, pin);
+    else if (bot) props.onOpenFile?.(bot, relativePath, pin);
+  };
+  const showFileMenu = (event: React.MouseEvent, node?: BotFileNode) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!fileDirPath) return;
+    setOpenPopover(null);
+    event.currentTarget instanceof HTMLElement && event.currentTarget.focus({ preventScroll: true });
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setFileMenu({ node, x: event.clientX || bounds.left, y: event.clientY || bounds.bottom });
+  };
+  const fileMenuAbsolutePath = (relativePath = "") => {
+    if (!relativePath) return fileDirPath;
+    const separator = fileDirPath.includes("\\") ? "\\" : "/";
+    return fileDirPath.replace(/[\\/]+$/, "") + separator + relativePath.replaceAll("/", separator);
+  };
+  const revealFile = (window as Window & { __HAOAGENT_REVEAL_FILE__?: (file: string) => Promise<void> }).__HAOAGENT_REVEAL_FILE__;
+  const submitFileAction = async (name: string) => {
+    if (!fileAction) return;
+    const { action, node } = fileAction;
+    if (action !== "delete" && (!name || /[\\/]/.test(name))) throw new Error("请输入单个文件或文件夹名称");
+    const nodePath = node?.path ?? "";
+    const parent = nodePath.slice(0, nodePath.lastIndexOf("/") + 1);
+    const destination = parent + name;
+    const creates = action === "create-file" || action === "create-folder";
+    const target = creates ? (node?.type === "dir" ? nodePath + "/" + name : destination) : nodePath;
+    const next = action === "rename" || action === "duplicate" ? destination : undefined;
+    const scope: FileTreeScope = groupFileChannel
+      ? { kind: "channels", id: groupFileChannel.id }
+      : { kind: "bots", id: inspectedBotId };
+    const operation = props.onFileTreeMutation ?? api.applyFileTreeAction;
+    const result = await operation(scope, action, target, next);
+    if (fileSourceRef.current !== fileSource) return;
+    const parentPath = result.path.slice(0, result.path.lastIndexOf("/"));
+    if (parentPath) setExpandedDirs(previous => ({ ...previous, [parentPath]: true }));
+    setFileAction(null);
+    void loadFiles();
+    if (action === "create-file" || action === "duplicate") openTreeFile(result.path, true);
+  };
+
   const filteredTree = useMemo(
     () => filterFileTree(fileTree, fileFilter),
     [fileTree, fileFilter]
@@ -347,23 +395,9 @@ export function Inspector(props: {
             className={`ins-file-row ${isActive ? "active" : ""}`}
             style={{ paddingLeft: 6 + depth * 14 }}
             title={isDir ? node.name : `${node.path}（单击预览 · 双击固定）`}
-            onClick={() => {
-              if (isDir) {
-                toggleDir(node.path);
-              } else if (isGroup && fileScope === "group" && props.activeChannel) {
-                props.onOpenChannelFile?.(props.activeChannel, node.path, false);
-              } else if (bot) {
-                props.onOpenFile?.(bot, node.path, false);
-              }
-            }}
-            onDoubleClick={() => {
-              if (isDir) return;
-              if (isGroup && fileScope === "group" && props.activeChannel) {
-                props.onOpenChannelFile?.(props.activeChannel, node.path, true);
-              } else if (bot) {
-                props.onOpenFile?.(bot, node.path, true);
-              }
-            }}
+            onClick={() => isDir ? toggleDir(node.path) : openTreeFile(node.path, false)}
+            onDoubleClick={() => { if (!isDir) openTreeFile(node.path, true); }}
+            onContextMenu={event => showFileMenu(event, node)}
           >
             <span className="ins-file-chevron">
               {isDir ? (
@@ -478,6 +512,7 @@ export function Inspector(props: {
 
   return (
     <aside className="inspector ins-v2" ref={asideRef}>
+      {props.resizeHandle}
       {/* Top Bar: Drill-Down Header OR Clean Pill Tabs */}
       {subview ? (
         <div className="ins-topbar subview">
@@ -1161,6 +1196,10 @@ export function Inspector(props: {
                       </button>
                       {openPopover === "fileMore" && (
                         <div className="ins-popover align-right">
+                          <button type="button" className="ins-popover-item" onClick={(event) => showFileMenu(event)}>
+                            <IconFolder size={13} />
+                            <span className="ins-popover-item-label">目录操作</span>
+                          </button>
                           {fileDirPath && (
                             <button
                               type="button"
@@ -1209,7 +1248,7 @@ export function Inspector(props: {
                   />
                 </div>
 
-                <div className="ins-file-tree">
+                <div className="ins-file-tree" onContextMenu={event => showFileMenu(event)}>
                   {filteredTree.length === 0 ? (
                     <div className="ins-quiet-note">暂无匹配文件</div>
                   ) : (
@@ -1221,6 +1260,29 @@ export function Inspector(props: {
           </div>
         )}
       </div>
+
+      {fileMenu && (
+        <FileTreeMenu
+          key={`${fileMenu.node?.path ?? ""}:${fileMenu.x}:${fileMenu.y}`}
+          target={fileMenu}
+          onClose={closeFileMenu}
+          managed={Boolean(fileMenu.node && !fileMenu.node.path.includes("/") &&
+            currentFiles?.managed.includes(fileMenu.node.name.toLowerCase()))}
+          onAction={action => setFileAction({ action, node: fileMenu.node })}
+          onCopy={relative => void copyText(relative ? fileMenu.node?.path ?? "" : fileMenuAbsolutePath(fileMenu.node?.path))}
+          onOpen={() => {
+            const node = fileMenu.node;
+            if (node?.type === "dir") toggleDir(node.path);
+            else if (node) openTreeFile(node.path, true);
+          }}
+          onReveal={revealFile ? () => {
+            void revealFile(fileMenuAbsolutePath(fileMenu.node?.path)).catch(() => props.onToast("无法在文件资源管理器中定位"));
+          } : undefined}
+        />
+      )}
+      {fileAction && (
+        <FileTreeActionDialog action={fileAction.action} node={fileAction.node} onClose={() => setFileAction(null)} onSubmit={submitFileAction} />
+      )}
 
       {/* Group Members Management Modal */}
       {showMembersModal && isGroup && props.activeChannel && (

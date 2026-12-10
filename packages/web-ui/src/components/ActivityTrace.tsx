@@ -12,7 +12,6 @@ import type { WsConnectionState } from "../api.js";
 import {
   IconBrain,
   IconChevronDown,
-  IconChevronRight,
   IconChevronUp,
   IconDeliverFile,
   IconEdit,
@@ -351,14 +350,51 @@ function CopyActionButton({ text }: { text: string }) {
   );
 }
 
-function FileChangePreview({ change, files, pending }: { change: FileChange; files?: ChatFiles; pending: boolean }) {
+function TraceToolRow({ info, status, title, open, onToggle, suffix }: {
+  info: FormattedToolStep;
+  status: ToolCallSnapshot["status"];
+  title: string;
+  open: boolean;
+  onToggle?: () => void;
+  suffix?: React.ReactNode;
+}) {
+  const running = status === "running" || status === "pending";
+  return (
+    <button
+      type="button"
+      className={`trace-row ${onToggle ? "clickable" : ""}`}
+      aria-expanded={onToggle ? open : undefined}
+      onClick={onToggle}
+      title={title}
+    >
+      <span className={`trace-row-icon ${status}`}>
+        {running ? <span className="activity-spinner" /> :
+          open ? <IconChevronUp size={13} /> : renderCategoryIcon(info.category)}
+      </span>
+      <span className="trace-row-label">{info.verb}</span>
+      {info.target && <>
+        <span className="trace-row-sep" aria-hidden="true">·</span>
+        <span className={`trace-row-preview ${info.category === "cmd" ? "mono" : ""}`}>
+          {info.target}{suffix}
+        </span>
+      </>}
+      {status === "error" && <span className="trace-row-error-tag">失败</span>}
+    </button>
+  );
+}
+
+function FileChangePreview({ change, files, status }: { change: FileChange; files?: ChatFiles; status: ToolCallSnapshot["status"] }) {
+  const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [wrap, setWrap] = useState(false);
   const { path, lines } = change;
   const target = files && resolveChatFile(path, files);
-  const name = path.replaceAll("\\", "/").split("/").pop() || path;
-  const { rows, added, removed, numbered, code } = useMemo(() => {
-    const rows = fileChangeRows(change);
+  const rows = useMemo(() => fileChangeRows(change), [change]);
+  const added = rows.filter(row => row.kind === "add").length;
+  const removed = rows.filter(row => row.kind === "remove").length;
+  const numbered = rows.some(row => "oldNumber" in row && (row.oldNumber !== undefined || row.newNumber !== undefined));
+  const code = useMemo(() => {
+    if (!open) return [];
     const language = detectLanguage(path).hljsLang;
     const highlightSide = (otherKind: "add" | "remove") => {
       const side = rows.filter(row => row.kind !== otherKind);
@@ -368,17 +404,11 @@ function FileChangePreview({ change, files, pending }: { change: FileChange; fil
     const current = highlightSide("remove");
     let oldIndex = 0;
     let newIndex = 0;
-    const code = rows.map(row => {
+    return rows.map(row => {
       const old = row.kind !== "add" ? previous[oldIndex++] : undefined;
       return row.kind === "remove" ? old : current[newIndex++];
     });
-    return {
-      rows, code,
-      added: rows.filter(row => row.kind === "add").length,
-      removed: rows.filter(row => row.kind === "remove").length,
-      numbered: rows.some(row => "oldNumber" in row && (row.oldNumber !== undefined || row.newNumber !== undefined)),
-    };
-  }, [change, path]);
+  }, [open, path, rows]);
   const row = (line: (typeof rows)[number], index: number) => {
     if (line.kind === "hunk" || line.kind === "note") {
       return <div key={index} className="file-change-range">{line.text}</div>;
@@ -401,38 +431,45 @@ function FileChangePreview({ change, files, pending }: { change: FileChange; fil
     ? normalizedPath.slice(root.length + 1)
     : path.replaceAll("\\", "/");
   return (
-    <details className="file-change" open={lines.length > 0}>
-      <summary title={target || path}>
-        <IconChevronRight size={14} className="file-change-chevron" />
-        <IconFile size={14} />
-        <span className="file-change-name">{name}</span>
-        <span className="file-change-label">{pending ? "准备" : ""}{change.label}</span>
-        <span className="file-change-counts">
-          {!lines.length ? "无逐行记录" : change.contentsOnly ? `${lines.length} 行` : <>
+    <div className={`trace-entry trace-entry-tool ${status} ${open ? "open" : ""}`}>
+      <TraceToolRow
+        info={{
+          verb: change.label === "写入" || change.label === "编辑" || change.label === "删除" ? change.label + "文件" : change.label,
+          target: basenameOf(path),
+          category: "write",
+        }}
+        title={target || path}
+        status={status}
+        open={open}
+        onToggle={() => setOpen(value => !value)}
+        suffix={lines.length > 0 && <span className="file-change-counts">
+          {change.contentsOnly ? `${lines.length} 行` : <>
             {added > 0 && <span className="file-add-count">+{added}</span>}
             {removed > 0 && <span className="file-remove-count">−{removed}</span>}
           </>}
-        </span>
-      </summary>
-      <div className="file-change-bar">
-        {target && files ? <button type="button" className="chat-file-link" title={target} onClick={() => files.open(target)}>{pathLabel}</button>
-          : <span title={path}>{pathLabel}</span>}
-        {lines.length > 0 && <>
-          <button type="button" className={`code-tool-btn ${wrap ? "active" : ""}`} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>换行</button>
-          <CopyActionButton text={change.contentsOnly ? rows.map(row => row.text).join("\n") : lines.join("\n")} />
-        </>}
-      </div>
-      {lines.length > 0 && <div className={`file-change-lines${wrap ? " wrap" : ""}`}>
-        {canFold ? <>
-          {rows.slice(0, 4).map(row)}
-          <button type="button" className="file-change-expand" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
-            {showAll ? "收起中间行" : `展开其余 ${rows.length - 8} 行`}
-          </button>
-          {showAll && rows.slice(4, -4).map((line, i) => row(line, i + 4))}
-          {rows.slice(-4).map((line, i) => row(line, rows.length - 4 + i))}
-        </> : rows.map(row)}
+        </span>}
+      />
+      {open && <div className="file-change" data-write={change.label === "写入" || undefined}>
+        <div className="file-change-bar">
+          {target && files ? <button type="button" className="chat-file-link" title={target} onClick={() => files.open(target)}>{pathLabel}</button>
+            : <span title={path}>{pathLabel}</span>}
+          {lines.length > 0 && <>
+            <button type="button" className={`code-tool-btn ${wrap ? "active" : ""}`} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>换行</button>
+            <CopyActionButton text={change.contentsOnly ? rows.map(row => row.text).join("\n") : lines.join("\n")} />
+          </>}
+        </div>
+        {lines.length > 0 && <div className={`file-change-lines${wrap ? " wrap" : ""}`}>
+          {canFold ? <>
+            {rows.slice(0, 4).map(row)}
+            <button type="button" className="file-change-expand" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+              {showAll ? "收起中间行" : `展开其余 ${rows.length - 8} 行`}
+            </button>
+            {showAll && rows.slice(4, -4).map((line, i) => row(line, i + 4))}
+            {rows.slice(-4).map((line, i) => row(line, rows.length - 4 + i))}
+          </> : rows.map(row)}
+        </div>}
       </div>}
-    </details>
+    </div>
   );
 }
 
@@ -754,13 +791,11 @@ export function MessageTimeline(props: {
 
   const renderToolEntry = (step: ResolvedToolStep, key: string) => {
     const { tc, info, effectiveStatus } = step;
-    const isRunning = effectiveStatus === "running" || effectiveStatus === "pending";
-    const isError = effectiveStatus === "error";
-    if (!isError && step.changes.length) {
-      return <div key={key} className="trace-entry">
-        {step.changes.map((change, i) => <FileChangePreview key={change.path + i}
-          change={change} files={files} pending={isRunning} />)}
-      </div>;
+    if (effectiveStatus !== "error" && step.changes.length) {
+      return <React.Fragment key={key}>
+        {step.changes.map((change, index) => <FileChangePreview key={change.path + index}
+          change={change} files={files} status={effectiveStatus} />)}
+      </React.Fragment>;
     }
     const isStepOpen = Boolean(expandedCallIds[tc.callId]);
     const hasArgs = tc.args && Object.keys(tc.args).length > 0;
@@ -773,33 +808,13 @@ export function MessageTimeline(props: {
         key={key}
         className={`trace-entry trace-entry-tool ${effectiveStatus} ${isStepOpen ? "open" : ""}`}
       >
-        <button
-          type="button"
-          className={`trace-row ${hasDetails ? "clickable" : ""}`}
-          aria-expanded={hasDetails ? isStepOpen : undefined}
-          onClick={() => hasDetails && toggleCallDetail(tc.callId)}
+        <TraceToolRow
+          info={info}
+          status={effectiveStatus}
           title={info.fullTarget || tc.toolName}
-        >
-          <span className={`trace-row-icon ${effectiveStatus}`}>
-            {isRunning ? (
-              <span className="activity-spinner" />
-            ) : isStepOpen && hasDetails ? (
-              <IconChevronUp size={13} />
-            ) : (
-              renderCategoryIcon(info.category)
-            )}
-          </span>
-          <span className="trace-row-label">{info.verb}</span>
-          {info.target && (
-            <>
-              <span className="trace-row-sep" aria-hidden="true">·</span>
-              <span className={`trace-row-preview ${info.category === "cmd" ? "mono" : ""}`}>
-                {info.target}
-              </span>
-            </>
-          )}
-          {isError && <span className="trace-row-error-tag">失败</span>}
-        </button>
+          open={isStepOpen}
+          onToggle={hasDetails ? () => toggleCallDetail(tc.callId) : undefined}
+        />
 
         {isStepOpen && hasDetails && (
           info.category === "cmd" ? (
