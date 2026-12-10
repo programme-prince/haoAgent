@@ -1,9 +1,15 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import type {
+  ApprovalPolicy,
+  ReasoningEffort,
   RuntimeEvent,
   RuntimeHealthInfo,
+  RuntimeModelOption,
   ToolCallSnapshot,
 } from "@haoagent/shared";
 import {
@@ -14,6 +20,493 @@ import {
 } from "../interface.js";
 
 const execFileAsync = promisify(execFile);
+
+const EFFORT_ORDER: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+const VALID_EFFORTS = new Set<string>(EFFORT_ORDER);
+
+export interface OpenCodeCatalogModelEntry {
+  name?: string;
+  description?: string;
+  reasoning?: boolean;
+  reasoningEfforts?: ReasoningEffort[];
+}
+
+export interface OpenCodeLocalMetadata {
+  defaultModel?: string;
+  favorites: Set<string>;
+  variants: Record<string, ReasoningEffort>;
+  providerNames: Record<string, string>;
+  catalogModels: Record<string, OpenCodeCatalogModelEntry>;
+  customModelIds: string[];
+}
+
+interface CatalogCacheEntry {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  providerNames: Record<string, string>;
+  catalogModels: Record<string, OpenCodeCatalogModelEntry>;
+}
+
+let catalogCache: CatalogCacheEntry | null = null;
+
+function normalizeEffort(value: unknown): ReasoningEffort | undefined {
+  if (typeof value !== "string") return undefined;
+  const lower = value.trim().toLowerCase();
+  return VALID_EFFORTS.has(lower) ? (lower as ReasoningEffort) : undefined;
+}
+
+function stripAnsi(text: string): string {
+  return text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+/** Strips // and /* *\/ comments plus trailing commas outside string literals so opencode.jsonc parses cleanly. */
+export function stripJsonComments(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n" && raw[i] !== "\r") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+export function parseOpenCodeModelsOutput(stdout: string): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const rawLine of stripAnsi(stdout).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /\s/.test(line)) continue;
+    const slash = line.indexOf("/");
+    if (slash <= 0 || slash === line.length - 1) continue;
+    if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:@-]+$/.test(line)) continue;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    ids.push(line);
+  }
+  return ids;
+}
+
+function extractEffortsFromReasoningOptions(rawOptions: unknown): ReasoningEffort[] | undefined {
+  if (!Array.isArray(rawOptions)) return undefined;
+  const found = new Set<ReasoningEffort>();
+  for (const opt of rawOptions) {
+    if (!opt || typeof opt !== "object") continue;
+    const entry = opt as { type?: unknown; values?: unknown };
+    if (entry.type === "effort" && Array.isArray(entry.values)) {
+      for (const val of entry.values) {
+        const eff = normalizeEffort(val);
+        if (eff) found.add(eff);
+      }
+    }
+  }
+  if (found.size === 0) return undefined;
+  return EFFORT_ORDER.filter((eff) => found.has(eff));
+}
+
+function readCachedModelsCatalog(cacheDir: string): {
+  providerNames: Record<string, string>;
+  catalogModels: Record<string, OpenCodeCatalogModelEntry>;
+} {
+  const filePath = path.join(cacheDir, "models.json");
+  try {
+    const stat = fs.statSync(filePath);
+    if (
+      catalogCache &&
+      catalogCache.filePath === filePath &&
+      catalogCache.mtimeMs === stat.mtimeMs &&
+      catalogCache.size === stat.size
+    ) {
+      return {
+        providerNames: catalogCache.providerNames,
+        catalogModels: catalogCache.catalogModels,
+      };
+    }
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf-8")) as Record<
+      string,
+      {
+        name?: unknown;
+        models?: Record<
+          string,
+          {
+            name?: unknown;
+            description?: unknown;
+            reasoning?: unknown;
+            reasoning_options?: unknown;
+          }
+        >;
+      }
+    >;
+    const providerNames: Record<string, string> = {};
+    const catalogModels: Record<string, OpenCodeCatalogModelEntry> = {};
+    for (const [providerId, provider] of Object.entries(parsed)) {
+      if (!provider || typeof provider !== "object") continue;
+      if (typeof provider.name === "string" && provider.name.trim()) {
+        providerNames[providerId] = provider.name.trim();
+      }
+      if (!provider.models || typeof provider.models !== "object") continue;
+      for (const [modelId, model] of Object.entries(provider.models)) {
+        if (!model || typeof model !== "object") continue;
+        catalogModels[`${providerId}/${modelId}`] = {
+          name: typeof model.name === "string" && model.name.trim() ? model.name.trim() : undefined,
+          description:
+            typeof model.description === "string" && model.description.trim()
+              ? model.description.trim()
+              : undefined,
+          reasoning: typeof model.reasoning === "boolean" ? model.reasoning : undefined,
+          reasoningEfforts: extractEffortsFromReasoningOptions(model.reasoning_options),
+        };
+      }
+    }
+    catalogCache = {
+      filePath,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      providerNames,
+      catalogModels,
+    };
+    return { providerNames, catalogModels };
+  } catch {
+    return { providerNames: {}, catalogModels: {} };
+  }
+}
+
+export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocalMetadata {
+  const configDir = process.env.XDG_CONFIG_HOME
+    ? path.join(process.env.XDG_CONFIG_HOME, "opencode")
+    : path.join(homeDir, ".config", "opencode");
+  const stateDir = process.env.XDG_STATE_HOME
+    ? path.join(process.env.XDG_STATE_HOME, "opencode")
+    : path.join(homeDir, ".local", "state", "opencode");
+  const cacheDir = process.env.XDG_CACHE_HOME
+    ? path.join(process.env.XDG_CACHE_HOME, "opencode")
+    : path.join(homeDir, ".cache", "opencode");
+
+  const { providerNames, catalogModels } = readCachedModelsCatalog(cacheDir);
+  const mergedProviderNames: Record<string, string> = { ...providerNames };
+  const mergedCatalogModels: Record<string, OpenCodeCatalogModelEntry> = { ...catalogModels };
+  const favorites = new Set<string>();
+  const variants: Record<string, ReasoningEffort> = {};
+  const customModelIds: string[] = [];
+  let defaultModel: string | undefined;
+
+  // 1. Read ~/.config/opencode/opencode.json(c)
+  for (const filename of ["opencode.json", "opencode.jsonc"]) {
+    const cfgPath = path.join(configDir, filename);
+    if (!fs.existsSync(cfgPath)) continue;
+    try {
+      const parsed = JSON.parse(stripJsonComments(fs.readFileSync(cfgPath, "utf-8"))) as {
+        model?: unknown;
+        provider?: Record<
+          string,
+          {
+            name?: unknown;
+            models?: Record<
+              string,
+              {
+                name?: unknown;
+                variants?: Record<string, unknown>;
+              }
+            >;
+          }
+        >;
+      };
+      if (typeof parsed.model === "string" && parsed.model.trim()) {
+        defaultModel = parsed.model.trim();
+      }
+      if (parsed.provider && typeof parsed.provider === "object") {
+        for (const [providerId, provider] of Object.entries(parsed.provider)) {
+          if (!provider || typeof provider !== "object") continue;
+          if (typeof provider.name === "string" && provider.name.trim()) {
+            mergedProviderNames[providerId] = provider.name.trim();
+          }
+          if (!provider.models || typeof provider.models !== "object") continue;
+          for (const [modelId, model] of Object.entries(provider.models)) {
+            const fullId = `${providerId}/${modelId}`;
+            if (!customModelIds.includes(fullId)) customModelIds.push(fullId);
+            const variantEfforts =
+              model?.variants && typeof model.variants === "object"
+                ? EFFORT_ORDER.filter((eff) =>
+                    Object.keys(model.variants!).some((k) => k.trim().toLowerCase() === eff)
+                  )
+                : [];
+            const prev = mergedCatalogModels[fullId];
+            mergedCatalogModels[fullId] = {
+              ...prev,
+              name:
+                (typeof model?.name === "string" && model.name.trim() ? model.name.trim() : undefined) ??
+                prev?.name,
+              reasoningEfforts:
+                variantEfforts.length > 0 ? variantEfforts : prev?.reasoningEfforts,
+            };
+          }
+        }
+      }
+    } catch {
+      // ignore invalid config json/jsonc
+    }
+  }
+
+  // 2. Read ~/.local/state/opencode/model.json for recent default, favorites, and saved variants
+  const statePath = path.join(stateDir, "model.json");
+  if (fs.existsSync(statePath)) {
+    try {
+      const state = JSON.parse(fs.readFileSync(statePath, "utf-8")) as {
+        recent?: Array<{ providerID?: unknown; modelID?: unknown }>;
+        favorite?: Array<{ providerID?: unknown; modelID?: unknown }>;
+        variant?: Record<string, unknown>;
+      };
+      if (!defaultModel && Array.isArray(state.recent)) {
+        for (const entry of state.recent) {
+          if (typeof entry?.providerID === "string" && typeof entry?.modelID === "string") {
+            const fullId = `${entry.providerID.trim()}/${entry.modelID.trim()}`;
+            if (fullId.length > 2) {
+              defaultModel = fullId;
+              break;
+            }
+          }
+        }
+      }
+      if (Array.isArray(state.favorite)) {
+        for (const entry of state.favorite) {
+          if (typeof entry?.providerID === "string" && typeof entry?.modelID === "string") {
+            favorites.add(`${entry.providerID.trim()}/${entry.modelID.trim()}`);
+          }
+        }
+      }
+      if (state.variant && typeof state.variant === "object") {
+        for (const [fullId, rawEffort] of Object.entries(state.variant)) {
+          const eff = normalizeEffort(rawEffort);
+          if (eff) variants[fullId] = eff;
+        }
+      }
+    } catch {
+      // ignore invalid model.json
+    }
+  }
+
+  return {
+    defaultModel,
+    favorites,
+    variants,
+    providerNames: mergedProviderNames,
+    catalogModels: mergedCatalogModels,
+    customModelIds,
+  };
+}
+
+export function buildOpenCodeModelOptions(
+  discoveredIds: string[],
+  meta: OpenCodeLocalMetadata
+): RuntimeModelOption[] {
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  const addId = (id?: string) => {
+    const trimmed = id?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    orderedIds.push(trimmed);
+  };
+
+  for (const id of discoveredIds) addId(id);
+  if (orderedIds.length === 0) {
+    addId(meta.defaultModel);
+    for (const fav of meta.favorites) addId(fav);
+    for (const custom of meta.customModelIds) addId(custom);
+  } else if (meta.defaultModel) {
+    addId(meta.defaultModel);
+  }
+
+  const options: RuntimeModelOption[] = orderedIds.map((id) => {
+    const slash = id.indexOf("/");
+    const providerId = slash > 0 ? id.slice(0, slash) : "";
+    const modelPart = slash > 0 ? id.slice(slash + 1) : id;
+    const catalog = meta.catalogModels[id];
+    const providerLabel = (providerId && meta.providerNames[providerId]) || providerId;
+    const label = catalog?.name || modelPart || id;
+    const description =
+      catalog?.description ||
+      (providerLabel ? `${providerLabel} · ${id}` : id);
+    const efforts = catalog?.reasoningEfforts;
+    const savedVariant = meta.variants[id];
+    const defaultReasoningEffort =
+      savedVariant && (!efforts || efforts.includes(savedVariant))
+        ? savedVariant
+        : efforts && efforts.length > 0
+          ? efforts.includes("medium")
+            ? "medium"
+            : efforts.includes("high")
+              ? "high"
+              : efforts[0]
+          : savedVariant ?? "medium";
+
+    return {
+      id,
+      label,
+      description,
+      isDefault: Boolean(meta.defaultModel && id === meta.defaultModel),
+      ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
+      defaultReasoningEffort,
+    };
+  });
+
+  options.sort((a, b) => {
+    const defDiff = Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault));
+    if (defDiff !== 0) return defDiff;
+    const favDiff = Number(meta.favorites.has(b.id)) - Number(meta.favorites.has(a.id));
+    if (favDiff !== 0) return favDiff;
+    return 0;
+  });
+
+  return options;
+}
+
+export function formatOpenCodeModelArg(
+  model: string,
+  effort?: ReasoningEffort,
+  supportedEfforts?: ReasoningEffort[]
+): string {
+  const trimmed = model.trim();
+  if (!trimmed || !effort || trimmed.includes("#")) return trimmed;
+  if (supportedEfforts && supportedEfforts.includes(effort)) {
+    return `${trimmed}#${effort}`;
+  }
+  return trimmed;
+}
+
+async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelOption[]> {
+  const meta = readOpenCodeLocalMetadata();
+  let discoveredIds: string[] = [];
+  try {
+    const { stdout } = await execFileAsync(bin, ["models"], {
+      shell: process.platform === "win32",
+      timeout: 8000,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+    });
+    discoveredIds = parseOpenCodeModelsOutput(stdout);
+  } catch {
+    // Fall back to local OpenCode config/state models when `opencode models` fails or times out
+  }
+  return buildOpenCodeModelOptions(discoveredIds, meta);
+}
+
+export async function resolveOpenCodeExecutable(
+  bin: string
+): Promise<{ executable: string; useShell: boolean }> {
+  const trimmed = bin.trim() || "opencode";
+  if (process.platform !== "win32") {
+    return { executable: trimmed, useShell: false };
+  }
+  if (/\.exe$/i.test(trimmed)) {
+    return { executable: trimmed, useShell: false };
+  }
+  const checkNpmNative = (locatedPath: string): string | null => {
+    const candidate = path.join(
+      path.dirname(locatedPath),
+      "node_modules",
+      "@opencode",
+      "cli",
+      "bin",
+      "opencode.exe"
+    );
+    return fs.existsSync(candidate) ? candidate : null;
+  };
+  if (fs.existsSync(trimmed)) {
+    const native = checkNpmNative(trimmed);
+    if (native) return { executable: native, useShell: false };
+  }
+  try {
+    const { stdout } = await execFileAsync("where.exe", [trimmed], {
+      timeout: 3000,
+      windowsHide: true,
+    });
+    const candidates = stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const directExe = candidates.find((c) => /\.exe$/i.test(c) && fs.existsSync(c));
+    if (directExe) return { executable: directExe, useShell: false };
+    for (const c of candidates) {
+      const native = checkNpmNative(c);
+      if (native) return { executable: native, useShell: false };
+    }
+  } catch {
+    // Fall back to shell execution if `where.exe` fails
+  }
+  return { executable: trimmed, useShell: true };
+}
+
+export function buildOpenCodeRunArgs(params: {
+  extraArgs?: string[];
+  modelArg?: string;
+  externalSessionId?: string;
+  approvalPolicy?: ApprovalPolicy;
+}): string[] {
+  const args: string[] = [
+    "run",
+    "--format",
+    "json",
+    "--thinking",
+    ...(params.extraArgs ?? []),
+  ];
+  if (params.approvalPolicy === "full-auto" || params.approvalPolicy === "auto-safe") {
+    args.push("--auto");
+  }
+  if (params.modelArg) {
+    args.push("--model", params.modelArg);
+  }
+  if (params.externalSessionId) {
+    args.push("--session", params.externalSessionId);
+  }
+  return args;
+}
+
+export function buildOpenCodeStdinPrompt(
+  prompt: string,
+  systemPrompt?: string,
+  isResumingSession = false
+): string {
+  if (!isResumingSession && systemPrompt?.trim()) {
+    return `${systemPrompt.trim()}\n\n---\n\n${prompt}`;
+  }
+  return prompt;
+}
 
 function killChild(child: ChildProcess | null): void {
   if (!child?.pid) return;
@@ -51,38 +544,54 @@ class OpenCodeSession implements RuntimeSession {
 
   private async run(prompt: string, queue: AsyncEventQueue<RuntimeEvent>): Promise<void> {
     const binary = this.options.runtimeConfig.binary || "opencode";
-    const fullPrompt = this.options.systemPrompt
-      ? `${this.options.systemPrompt}\n\n---\n\n${prompt}`
-      : prompt;
-    const args: string[] = [
-      ...(this.options.runtimeConfig.args ?? []),
-      "run",
-      "--format",
-      "json",
-    ];
-    if (this.options.runtimeConfig.model) {
-      args.push("--model", this.options.runtimeConfig.model);
-    }
-    if (this.externalSessionId) {
-      args.push("--session", this.externalSessionId);
-    }
-    args.push(fullPrompt);
+    const isResumingSession = Boolean(this.externalSessionId);
+    const stdinPrompt = buildOpenCodeStdinPrompt(
+      prompt,
+      this.options.systemPrompt,
+      isResumingSession
+    );
+    const meta =
+      this.options.runtimeConfig.model || this.options.runtimeConfig.reasoningEffort
+        ? readOpenCodeLocalMetadata()
+        : null;
+    const effectiveModel =
+      this.options.runtimeConfig.model ||
+      (this.options.runtimeConfig.reasoningEffort ? meta?.defaultModel : undefined);
+    const modelArg = effectiveModel
+      ? formatOpenCodeModelArg(
+          effectiveModel,
+          this.options.runtimeConfig.reasoningEffort,
+          meta?.catalogModels[effectiveModel]?.reasoningEfforts
+        )
+      : undefined;
+    const args = buildOpenCodeRunArgs({
+      extraArgs: this.options.runtimeConfig.args,
+      modelArg,
+      externalSessionId: this.externalSessionId,
+      approvalPolicy: this.options.approvalPolicy,
+    });
 
-    const useShell = process.platform === "win32" && !binary.toLowerCase().endsWith(".exe");
+    const { executable, useShell } = await resolveOpenCodeExecutable(binary);
     let finalText = "";
     let stderrText = "";
     let lineBuffer = "";
     const toolCalls = new Map<string, ToolCallSnapshot>();
 
     try {
-      const child = spawn(binary, args, {
+      const child = spawn(executable, args, {
         cwd: this.options.cwd || process.cwd(),
         env: { ...process.env, ...this.options.runtimeConfig.env },
         shell: useShell,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       this.activeChild = child;
+
+      // Pass prompt via stdin so multiline prompts, Windows cmd.exe shims, and >32KB prompts never truncate.
+      child.stdin?.on("error", () => {
+        // Ignore EPIPE if the child exits before consuming stdin
+      });
+      child.stdin?.end(stdinPrompt);
 
       const handleLine = (rawLine: string) => {
         const line = rawLine.trim();
@@ -91,8 +600,9 @@ class OpenCodeSession implements RuntimeSession {
         try {
           parsed = JSON.parse(line) as Record<string, unknown>;
         } catch {
-          finalText += (finalText ? "\n" : "") + line;
-          queue.push({ type: "text_delta", text: (finalText ? "\n" : "") + line });
+          const chunk = (finalText ? "\n" : "") + line;
+          finalText += chunk;
+          queue.push({ type: "text_delta", text: chunk });
           return;
         }
 
@@ -237,20 +747,23 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
         windowsHide: true,
       });
       let resolvedPath = bin;
-      try {
-        const locateCmd = process.platform === "win32" ? "where" : "which";
-        const loc = await execFileAsync(locateCmd, [bin], {
-          shell: process.platform === "win32",
-          timeout: 3000,
-          windowsHide: true,
-        });
-        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) resolvedPath = firstLine.trim();
-      } catch {
-        // fallback to bin
-      }
+      const locatePromise = (async () => {
+        try {
+          const locateCmd = process.platform === "win32" ? "where" : "which";
+          const loc = await execFileAsync(locateCmd, [bin], {
+            shell: process.platform === "win32",
+            timeout: 3000,
+            windowsHide: true,
+          });
+          const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
+          if (firstLine) resolvedPath = firstLine.trim();
+        } catch {
+          // fallback to bin
+        }
+      })();
+      const [models] = await Promise.all([discoverOpenCodeModels(bin), locatePromise]);
       const version = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim() || "installed";
-      return { ...meta, available: true, version, binaryPath: resolvedPath };
+      return { ...meta, available: true, version, binaryPath: resolvedPath, models };
     } catch {
       return {
         ...meta,

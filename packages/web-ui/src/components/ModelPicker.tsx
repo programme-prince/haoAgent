@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   BotConfig,
   ReasoningEffort,
@@ -8,13 +8,26 @@ import type {
 } from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconChevronRight, IconSearch } from "../icons.js";
 
-const EFFORT_META: Record<ReasoningEffort, { label: string; desc: string }> = {
-  low: { label: "Low", desc: "快速响应" },
-  medium: { label: "Medium", desc: "均衡推理" },
-  high: { label: "High", desc: "深度思考" },
-  xhigh: { label: "Extra High", desc: "极深推理" },
-  max: { label: "Max", desc: "满血推理" },
+const EFFORT_META: Record<ReasoningEffort, { label: string; desc: string; power: number }> = {
+  low: { label: "Low", desc: "快速响应", power: 0.78 },
+  medium: { label: "Medium", desc: "均衡推理", power: 0.92 },
+  high: { label: "High", desc: "深度思考", power: 1.08 },
+  xhigh: { label: "Extra High", desc: "极深推理", power: 1.2 },
+  max: { label: "Max", desc: "满血推理", power: 1.28 },
 };
+
+const EFFORT_SPARKS = [
+  { sx: -22, sy: -16, delay: 0, size: 4 },
+  { sx: 22, sy: -18, delay: 25, size: 4 },
+  { sx: -28, sy: 3, delay: 40, size: 3 },
+  { sx: 28, sy: 2, delay: 15, size: 3 },
+  { sx: -14, sy: 17, delay: 55, size: 3.5 },
+  { sx: 16, sy: 16, delay: 35, size: 3.5 },
+  { sx: 0, sy: -23, delay: 10, size: 4.5 },
+  { sx: 3, sy: 21, delay: 50, size: 3 },
+] as const;
+
+const EFFORT_BURST_MS = 720;
 
 const RUNTIME_LABELS: Record<string, string> = {
   "claude-sdk": "Claude Code",
@@ -137,13 +150,44 @@ function ModelBrandIcon(props: { modelId: string; modelLabel?: string; runtimeTy
   );
 }
 
-function getEffortsForModel(model: RuntimeModelOption | undefined, runtimeType: string): ReasoningEffort[] {
+export function getEffortsForModel(
+  model: RuntimeModelOption | undefined,
+  runtimeType: string
+): ReasoningEffort[] {
   if (model?.reasoningEfforts && model.reasoningEfforts.length > 0) {
     return model.reasoningEfforts;
   }
   if (runtimeType === "claude-sdk") return ["low", "medium", "high", "max"];
   if (runtimeType === "codex-app") return ["low", "medium", "high", "xhigh"];
   return ["low", "medium", "high"];
+}
+
+export function resolveEffortForModel(
+  model: RuntimeModelOption | undefined,
+  runtimeType: string,
+  preferred?: ReasoningEffort
+): ReasoningEffort {
+  const efforts = getEffortsForModel(model, runtimeType);
+  if (preferred && efforts.includes(preferred)) return preferred;
+  if (model?.defaultReasoningEffort && efforts.includes(model.defaultReasoningEffort)) {
+    return model.defaultReasoningEffort;
+  }
+  if (efforts.includes("medium")) return "medium";
+  if (efforts.includes("high")) return "high";
+  return efforts[0] ?? "medium";
+}
+
+export function computeEffortIndexFromClientX(
+  clientX: number,
+  rectLeft: number,
+  rectWidth: number,
+  count: number,
+  insetPx = 12
+): number {
+  if (count <= 1) return 0;
+  const usable = Math.max(1, rectWidth - insetPx * 2);
+  const clamped = Math.min(usable, Math.max(0, clientX - rectLeft - insetPx));
+  return Math.round((clamped / usable) * (count - 1));
 }
 
 export function ModelPicker(props: {
@@ -153,14 +197,21 @@ export function ModelPicker(props: {
   selectedEffort?: ReasoningEffort;
   runtime?: RuntimeHealthInfo;
   align?: "left" | "right";
+  defaultOpen?: boolean;
   onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort }) => Promise<void>;
 }) {
-  const [open, setOpen] = useState(false);
-  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
+  const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const [search, setSearch] = useState("");
   const [showCustom, setShowCustom] = useState(false);
   const [customInput, setCustomInput] = useState("");
+  const [previewEffort, setPreviewEffort] = useState<ReasoningEffort | null>(null);
+  const [isDraggingEffort, setIsDraggingEffort] = useState(false);
+  const [burstKey, setBurstKey] = useState(0);
+  const [burstActive, setBurstActive] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const dragEffortRef = useRef<ReasoningEffort | null>(null);
+  const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const effectiveRuntimeType = props.runtimeType ?? props.bot.runtimeType;
   const configuredModel = props.runtimeType ? props.selectedModel : props.bot.runtimeConfig.model;
@@ -178,10 +229,47 @@ export function ModelPicker(props: {
     [allModels, activeModelId, defaultModel]
   );
 
+  const efforts = useMemo(
+    () => getEffortsForModel(activeModelObj, effectiveRuntimeType),
+    [activeModelObj, effectiveRuntimeType]
+  );
+
+  const committedEffort: ReasoningEffort = useMemo(
+    () => resolveEffortForModel(activeModelObj, effectiveRuntimeType, configuredEffort),
+    [activeModelObj, effectiveRuntimeType, configuredEffort]
+  );
+
   const activeEffort: ReasoningEffort =
-    configuredEffort ||
-    activeModelObj?.defaultReasoningEffort ||
-    "medium";
+    previewEffort && efforts.includes(previewEffort) ? previewEffort : committedEffort;
+
+  const activeEffortIndex = Math.max(0, efforts.indexOf(activeEffort));
+  const effortRatio = efforts.length <= 1 ? 1 : activeEffortIndex / (efforts.length - 1);
+  const isHighTier =
+    activeEffort === "high" || activeEffort === "xhigh" || activeEffort === "max";
+  const isMaxTier = activeEffort === "xhigh" || activeEffort === "max";
+
+  const triggerEffortBurst = useCallback(() => {
+    setBurstKey((k) => k + 1);
+    setBurstActive(true);
+    if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+    burstTimerRef.current = setTimeout(() => {
+      setBurstActive(false);
+      burstTimerRef.current = null;
+    }, EFFORT_BURST_MS);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (burstTimerRef.current) clearTimeout(burstTimerRef.current);
+    };
+  }, []);
+
+  // Clear local optimistic preview once prop catches up
+  useEffect(() => {
+    if (!isDraggingEffort && previewEffort && configuredEffort === previewEffort) {
+      setPreviewEffort(null);
+    }
+  }, [configuredEffort, isDraggingEffort, previewEffort]);
 
   const q = search.trim().toLowerCase();
   const filteredModels = useMemo(() => {
@@ -196,9 +284,11 @@ export function ModelPicker(props: {
 
   useEffect(() => {
     if (!open) {
-      setHoveredModelId(null);
       setShowCustom(false);
       setSearch("");
+      setIsDraggingEffort(false);
+      setPreviewEffort(null);
+      dragEffortRef.current = null;
       return;
     }
     const onMouseDown = (e: MouseEvent) => {
@@ -217,14 +307,87 @@ export function ModelPicker(props: {
     };
   }, [open]);
 
-  const hoveredModelObj = useMemo(
-    () => (hoveredModelId ? filteredModels.find((m) => m.id === hoveredModelId) ?? null : null),
-    [filteredModels, hoveredModelId]
-  );
-
   const handleChooseModelAndEffort = async (modelId: string | undefined, effort?: ReasoningEffort) => {
     setOpen(false);
     await props.onSelect({ model: modelId, reasoningEffort: effort });
+  };
+
+  const commitEffortLevel = useCallback(
+    (nextEffort: ReasoningEffort) => {
+      if (nextEffort === committedEffort && configuredEffort === nextEffort) {
+        setPreviewEffort(null);
+        return;
+      }
+      setPreviewEffort(nextEffort);
+      void props.onSelect({ model: configuredModel, reasoningEffort: nextEffort });
+    },
+    [committedEffort, configuredEffort, configuredModel, props]
+  );
+
+  const pickEffortFromClientX = useCallback(
+    (clientX: number): ReasoningEffort => {
+      const rect = trackRef.current?.getBoundingClientRect();
+      if (!rect || efforts.length <= 1) return activeEffort;
+      const idx = computeEffortIndexFromClientX(clientX, rect.left, rect.width, efforts.length);
+      return efforts[idx] ?? activeEffort;
+    },
+    [activeEffort, efforts]
+  );
+
+  const handleEffortPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (efforts.length <= 1) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const next = pickEffortFromClientX(e.clientX);
+    setIsDraggingEffort(true);
+    if (next !== activeEffort) {
+      setPreviewEffort(next);
+      triggerEffortBurst();
+    }
+    dragEffortRef.current = next;
+  };
+
+  const handleEffortPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingEffort || efforts.length <= 1) return;
+    const next = pickEffortFromClientX(e.clientX);
+    if (next !== dragEffortRef.current) {
+      dragEffortRef.current = next;
+      setPreviewEffort(next);
+      triggerEffortBurst();
+    }
+  };
+
+  const handleEffortPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingEffort) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setIsDraggingEffort(false);
+    const finalEffort = dragEffortRef.current ?? pickEffortFromClientX(e.clientX);
+    dragEffortRef.current = null;
+    commitEffortLevel(finalEffort);
+  };
+
+  const handleEffortKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (efforts.length <= 1) return;
+    let nextIdx = activeEffortIndex;
+    if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+      nextIdx = Math.max(0, activeEffortIndex - 1);
+    } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+      nextIdx = Math.min(efforts.length - 1, activeEffortIndex + 1);
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = efforts.length - 1;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    const next = efforts[nextIdx];
+    if (next && next !== activeEffort) {
+      triggerEffortBurst();
+      commitEffortLevel(next);
+    }
   };
 
   const handleApplyCustom = async () => {
@@ -237,7 +400,16 @@ export function ModelPicker(props: {
   };
 
   const displayLabel = activeModelObj?.label || activeModelId || "CLI 默认模型";
-  const displayEffortLabel = EFFORT_META[activeEffort]?.label ?? activeEffort;
+  const activeEffortMeta = EFFORT_META[activeEffort] ?? {
+    label: activeEffort,
+    desc: "",
+    power: 1,
+  };
+  const displayEffortLabel = activeEffortMeta.label;
+  const sliderStyle = {
+    "--effort-ratio": String(effortRatio),
+    "--burst-power": String(activeEffortMeta.power),
+  } as React.CSSProperties;
 
   return (
     <div className={`ag-model-picker align-${props.align ?? "right"}`} ref={rootRef}>
@@ -246,7 +418,6 @@ export function ModelPicker(props: {
           className="ag-model-popover"
           role="dialog"
           aria-label="选择模型与思考强度"
-          onMouseLeave={() => setHoveredModelId(null)}
         >
           <div className="ag-model-head">
             <span>模型</span>
@@ -274,38 +445,34 @@ export function ModelPicker(props: {
             ) : (
               filteredModels.map((m) => {
                 const isSelected = activeModelId === m.id;
-                const rowEffort = isSelected
-                  ? activeEffort
-                  : m.defaultReasoningEffort || "medium";
-                const rowEffortLabel = EFFORT_META[rowEffort]?.label ?? rowEffort;
+                const targetEffort = resolveEffortForModel(
+                  m,
+                  effectiveRuntimeType,
+                  configuredEffort
+                );
                 const cleanDesc =
                   m.description &&
                   m.description.trim().toLowerCase() !== m.id.trim().toLowerCase() &&
                   m.description.trim().toLowerCase() !== m.label.trim().toLowerCase()
                     ? m.description.trim()
                     : "";
-                const isHovered = hoveredModelId === m.id;
 
                 return (
                   <div
                     key={m.id}
-                    className={`ag-model-row ${isSelected ? "selected" : ""} ${isHovered ? "hovered" : ""}`}
-                    onMouseEnter={() => setHoveredModelId(m.id)}
+                    className={`ag-model-row ${isSelected ? "selected" : ""}`}
                   >
                     <button
                       type="button"
                       className="ag-model-row-btn"
                       onClick={() => {
-                        if (isSelected) {
-                          setHoveredModelId(isHovered ? null : m.id);
-                        } else {
-                          void handleChooseModelAndEffort(m.id, rowEffort);
+                        if (!isSelected) {
+                          void handleChooseModelAndEffort(m.id, targetEffort);
                         }
                       }}
                     >
                       <ModelBrandIcon modelId={m.id} modelLabel={m.label} runtimeType={effectiveRuntimeType} size={16} />
                       <span className="ag-model-row-name">{m.label}</span>
-                      <span className="ag-model-row-effort">{rowEffortLabel}</span>
                       {(m.isDefault || cleanDesc) && (
                         <span
                           className="ag-model-row-badge"
@@ -316,11 +483,7 @@ export function ModelPicker(props: {
                         </span>
                       )}
                       <span className="ag-model-row-tail">
-                        {isSelected ? (
-                          <IconCheck size={14} className="ag-check-icon" />
-                        ) : (
-                          <IconChevronRight size={13} className="ag-arrow-icon" />
-                        )}
+                        {isSelected && <IconCheck size={14} className="ag-check-icon" />}
                       </span>
                     </button>
                   </div>
@@ -329,37 +492,107 @@ export function ModelPicker(props: {
             )}
           </div>
 
-          {/* 级联思考强度子菜单（仿 Antigravity 风格：悬停任意模型自动浮现，可一步选定模型+思考强度） */}
-          {hoveredModelObj && (
-            <div className="ag-effort-submenu" role="menu" aria-label="选择思考强度">
-              <div className="ag-effort-head">
-                <span>思考强度</span>
-                <span className="ag-effort-model">{hoveredModelObj.label}</span>
-              </div>
-              <div className="ag-effort-list">
-                {getEffortsForModel(hoveredModelObj, effectiveRuntimeType).map((level) => {
-                  const meta = EFFORT_META[level];
-                  const isCurrentPair = activeModelId === hoveredModelObj.id && activeEffort === level;
+          {/* Claude 风格内联思考强度滑块 + 切换紫色粒子/光波特效 */}
+          <div
+            className={[
+              "ag-effort-section",
+              `effort-${activeEffort}`,
+              isHighTier ? "tier-high" : "",
+              isMaxTier ? "tier-max" : "",
+              isDraggingEffort ? "dragging" : "",
+              burstActive ? "bursting" : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            style={sliderStyle}
+          >
+            {burstKey > 0 && (
+              <span className="ag-effort-aurora-clip" aria-hidden="true">
+                <span key={`aurora-${burstKey}`} className="ag-effort-aurora" />
+              </span>
+            )}
+
+            <div className="ag-effort-meta">
+              <span
+                key={burstKey > 0 ? `lbl-${burstKey}` : "lbl-idle"}
+                className={`ag-effort-label ${burstActive ? "shimmer" : ""}`}
+              >
+                {displayEffortLabel}
+              </span>
+              {activeEffortMeta.desc && (
+                <span className="ag-effort-desc">{activeEffortMeta.desc}</span>
+              )}
+            </div>
+
+            <div
+              ref={trackRef}
+              className={`ag-effort-slider ${efforts.length <= 1 ? "single" : ""}`}
+              role="slider"
+              tabIndex={0}
+              aria-label="思考强度"
+              aria-valuemin={0}
+              aria-valuemax={Math.max(0, efforts.length - 1)}
+              aria-valuenow={activeEffortIndex}
+              aria-valuetext={`${displayEffortLabel} ${activeEffortMeta.desc}`.trim()}
+              onPointerDown={handleEffortPointerDown}
+              onPointerMove={handleEffortPointerMove}
+              onPointerUp={handleEffortPointerUp}
+              onPointerCancel={handleEffortPointerUp}
+              onKeyDown={handleEffortKeyDown}
+            >
+              <div className="ag-effort-track">
+                <div className="ag-effort-track-fill">
+                  {burstKey > 0 && (
+                    <span
+                      key={`shimmer-${burstKey}`}
+                      className="ag-effort-track-shimmer"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+                {efforts.map((level, idx) => {
+                  const dotRatio = efforts.length <= 1 ? 1 : idx / (efforts.length - 1);
+                  const isFilled = idx < activeEffortIndex;
+                  const isCurrent = idx === activeEffortIndex;
                   return (
-                    <button
+                    <span
                       key={level}
-                      type="button"
-                      className={`ag-effort-item ${isCurrentPair ? "active" : ""}`}
-                      onClick={() => void handleChooseModelAndEffort(hoveredModelObj.id, level)}
-                    >
-                      <span className="ag-effort-item-name">{meta.label}</span>
-                      <span className="ag-effort-item-desc">{meta.desc}</span>
-                      <span className="ag-effort-item-check">
-                        {isCurrentPair && <IconCheck size={13} />}
-                      </span>
-                    </button>
+                      className={`ag-effort-dot ${isFilled ? "filled" : ""} ${isCurrent ? "current" : ""}`}
+                      style={{ "--dot-ratio": String(dotRatio) } as React.CSSProperties}
+                      title={`${EFFORT_META[level]?.label ?? level} · ${EFFORT_META[level]?.desc ?? ""}`}
+                      aria-hidden="true"
+                    />
                   );
                 })}
               </div>
-            </div>
-          )}
 
-          {/* 底部极简分割动作区（仿 Antigravity 底部） */}
+              <div className="ag-effort-thumb-anchor" aria-hidden="true">
+                {burstKey > 0 && (
+                  <span key={`fx-${burstKey}`} className="ag-effort-fx-layer">
+                    <span className="ag-effort-ripple ag-effort-ripple-1" />
+                    <span className="ag-effort-ripple ag-effort-ripple-2" />
+                    {EFFORT_SPARKS.map((sp, i) => (
+                      <span
+                        key={i}
+                        className="ag-effort-spark"
+                        style={
+                          {
+                            "--sx": `${sp.sx}px`,
+                            "--sy": `${sp.sy}px`,
+                            "--spark-delay": `${sp.delay}ms`,
+                            "--spark-size": `${sp.size}px`,
+                          } as React.CSSProperties
+                        }
+                      />
+                    ))}
+                  </span>
+                )}
+                <span className="ag-effort-thumb" />
+              </div>
+            </div>
+          </div>
+
+          {/* 底部极简分割动作区 */}
           <div className="ag-model-footer">
             {configuredModel && (
               <button
@@ -409,16 +642,18 @@ export function ModelPicker(props: {
         </div>
       )}
 
-      {/* 底部触发胶囊（仿 Antigravity 左下角药丸：[图标] 模型名 思考强度 ⌄） */}
+      {/* 底部触发胶囊：[图标] 模型名 思考强度 ⌄ */}
       <button
         type="button"
-        className={`ag-model-trigger ${open ? "open" : ""}`}
+        className={`ag-model-trigger ${open ? "open" : ""} ${burstActive ? "effort-burst" : ""}`}
         title="点击切换模型与思考强度"
         onClick={() => setOpen((v) => !v)}
       >
         <ModelBrandIcon modelId={activeModelId} modelLabel={activeModelObj?.label} runtimeType={effectiveRuntimeType} size={15} />
         <span className="ag-trigger-name">{displayLabel}</span>
-        <span className="ag-trigger-effort">{displayEffortLabel}</span>
+        <span className={`ag-trigger-effort ${isHighTier ? "tier-high" : ""}`}>
+          {displayEffortLabel}
+        </span>
         <IconChevronDown size={12} className={`ag-trigger-chevron ${open ? "open" : ""}`} />
       </button>
     </div>

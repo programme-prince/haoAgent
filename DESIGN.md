@@ -43,6 +43,7 @@ description: Original warm-porcelain and mineral-teal desktop design system craf
 - **边框与状态色**：
   - `border` (`#ebeae4`)：1px 极细暖灰分割线与静态卡片描边；`border-strong` (`#dcdad2`)：输入框与次级按钮描边。
   - `success` (`#15803d`)、`warning` (`#b45309`)、`error` (`#be123c` / 绛红) 及其 `*-soft` 浅底色，全部满足 WCAG AA 对比度。
+  - **思考强度特效色（Effort Violet）**：`effort-purple` (`#7c3aed`)、`effort-purple-bright` (`#a855f7`)、`effort-purple-magenta` (`#d946ef`)、`effort-purple-soft` (`rgba(124, 58, 237, 0.1)`) 与 `effort-purple-glow` (`rgba(147, 51, 234, 0.34)`)，专用于模型思考强度滑块的高阶档位高亮与切换光效。
 
 ```yaml
 colors:
@@ -72,6 +73,11 @@ colors:
   error: "#be123c"
   error-soft: "rgba(190, 18, 60, 0.07)"
   error-border: "#fecdd3"
+  effort-purple: "#7c3aed"
+  effort-purple-bright: "#a855f7"
+  effort-purple-magenta: "#d946ef"
+  effort-purple-soft: "rgba(124, 58, 237, 0.1)"
+  effort-purple-glow: "rgba(147, 51, 234, 0.34)"
   backdrop: "rgba(20, 38, 43, 0.28)"
 ```
 

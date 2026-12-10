@@ -29,6 +29,11 @@
   --color-error: #be123c;
   --color-error-soft: rgba(190, 18, 60, 0.07);
   --color-error-border: #fecdd3;
+  --color-effort-purple: #7c3aed;
+  --color-effort-purple-bright: #a855f7;
+  --color-effort-purple-magenta: #d946ef;
+  --color-effort-purple-soft: rgba(124, 58, 237, 0.1);
+  --color-effort-purple-glow: rgba(147, 51, 234, 0.34);
   --color-backdrop: rgba(20, 38, 43, 0.28);
 
   /* Typography */
