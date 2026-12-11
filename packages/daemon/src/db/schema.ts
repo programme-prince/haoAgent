@@ -97,10 +97,32 @@ CREATE TABLE IF NOT EXISTS subsession_tasks (
     delivery TEXT NOT NULL,
     result TEXT NOT NULL DEFAULT '',
     activity TEXT NOT NULL DEFAULT '已派发',
+    created_at TEXT,
+    report_recorded INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_subtask_parent ON subsession_tasks(parent_id, delivery, state);
 CREATE INDEX IF NOT EXISTS idx_subtask_child ON subsession_tasks(child_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS bot_dispatches (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    from_bot_id TEXT NOT NULL,
+    origin_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+    target_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+    started_at_ms INTEGER NOT NULL,
+    sent_json TEXT NOT NULL,
+    terminal_json TEXT,
+    callback_text TEXT NOT NULL DEFAULT '',
+    callback_status TEXT NOT NULL,
+    callback_attempts INTEGER NOT NULL DEFAULT 0,
+    callback_retry_at_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_dispatch_origin ON bot_dispatches(origin_message_id);
+CREATE INDEX IF NOT EXISTS idx_dispatch_target ON bot_dispatches(target_message_id);
+CREATE INDEX IF NOT EXISTS idx_dispatch_callback ON bot_dispatches(callback_status, channel_id, id)
+  WHERE callback_status = 'pending' OR callback_status = 'sending';
+CREATE INDEX IF NOT EXISTS idx_dispatch_unsettled ON bot_dispatches(id) WHERE terminal_json IS NULL;
 
 CREATE TABLE IF NOT EXISTS dm_session_settings (
     channel_id       TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
@@ -333,6 +355,42 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   ).map((c) => c.name);
   if (!automationRunCols.includes("channel_id")) {
     db.exec("ALTER TABLE automation_runs ADD COLUMN channel_id TEXT NOT NULL DEFAULT ''");
+  }
+  const subtaskCols = db.prepare("PRAGMA table_info(subsession_tasks)").all();
+  if (!subtaskCols.some(({ name }) => name === "report_recorded")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const columns = db.prepare("PRAGMA table_info(subsession_tasks)").all();
+      if (!columns.some(({ name }) => name === "created_at")) {
+        // Legacy updated_at could be a heartbeat or a completion time. The start is unknown.
+        db.exec("ALTER TABLE subsession_tasks ADD COLUMN created_at TEXT");
+      }
+      if (!columns.some(({ name }) => name === "report_recorded")) {
+        db.exec("ALTER TABLE subsession_tasks ADD COLUMN report_recorded INTEGER NOT NULL DEFAULT 0");
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  const dispatchCols = db.prepare("PRAGMA table_info(bot_dispatches)").all();
+  if (!dispatchCols.some(({ name }) => name === "callback_attempts") ||
+      !dispatchCols.some(({ name }) => name === "callback_retry_at_ms")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const columns = db.prepare("PRAGMA table_info(bot_dispatches)").all();
+      if (!columns.some(({ name }) => name === "callback_attempts")) {
+        db.exec("ALTER TABLE bot_dispatches ADD COLUMN callback_attempts INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!columns.some(({ name }) => name === "callback_retry_at_ms")) {
+        db.exec("ALTER TABLE bot_dispatches ADD COLUMN callback_retry_at_ms INTEGER NOT NULL DEFAULT 0");
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
   return db;
 }

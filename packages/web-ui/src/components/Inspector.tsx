@@ -6,12 +6,14 @@ import type {
   ChannelRecord,
   GlobalMcpServerRecord,
   MemoryItem,
+  MessageRecord,
   RuntimeHealthInfo,
   SystemInfoResponse,
   WorkItemRecord,
 } from "@haoagent/shared";
 import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
+import { CollaborationTimeline } from "./CollaborationTimeline.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
 import {
@@ -43,11 +45,12 @@ import {
   IconRefresh,
   IconSearch,
   IconSettings,
+  IconTimeline,
   IconTrash,
   IconZap,
 } from "../icons.js";
 
-export type InspectorTab = "overview" | "extensions" | "files";
+export type InspectorTab = "overview" | "timeline" | "extensions" | "files";
 type InspectorSubview = null | "settings" | "memory" | "automations";
 type OpenPopover = null | "filter" | "more" | "fileScope" | "fileMore";
 
@@ -113,6 +116,8 @@ export function Inspector(props: {
   activeTab: InspectorTab;
   onTabChange: (t: InspectorTab) => void;
   activeChannel: ChannelRecord | null;
+  messages?: MessageRecord[];
+  activeMessageId?: string;
   channels: ChannelRecord[];
   bots: BotConfig[];
   runtimes: RuntimeHealthInfo[];
@@ -126,6 +131,8 @@ export function Inspector(props: {
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage", botId?: string) => void;
   onOpenSkills?: (skillName?: string) => void;
   onOpenChannel?: (channelId: string) => void;
+  onJumpToMessage?: (messageId: string) => void;
+  onJumpToSession?: (sessionId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean) => void;
   onFileTreeMutation?: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) => Promise<{ path: string }>;
@@ -542,6 +549,19 @@ export function Inspector(props: {
             >
               <IconHome size={14} />
               <span>主页</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "timeline"}
+              className={`ins-pill-tab ${effectiveTab === "timeline" ? "active" : ""}`}
+              onClick={() => {
+                setSubview(null);
+                props.onTabChange("timeline");
+              }}
+            >
+              <IconTimeline size={14} />
+              <span>时间线</span>
             </button>
             {!isGroup && (
               <button
@@ -1088,6 +1108,17 @@ export function Inspector(props: {
           ) : (
             <div className="ins-empty">选中一个 Bot 或协作群聊查看详情</div>
           )
+        ) : effectiveTab === "timeline" ? (
+          /* ── Tab 2: 时间线 (Collaboration Timeline) ── */
+          <CollaborationTimeline
+            activeChannel={props.activeChannel}
+            messages={props.messages ?? []}
+            channels={props.channels}
+            bots={props.bots}
+            activeMessageId={props.activeMessageId}
+            onJumpToMessage={props.onJumpToMessage}
+            onJumpToSession={props.onJumpToSession ?? props.onOpenChannel}
+          />
         ) : effectiveTab === "extensions" && bot ? (
           /* ── Tab 2: 扩展 (Bot MCP & Skills) ── */
           <InspectorCapabilitiesTab

@@ -1,0 +1,715 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { BotConfig, ChannelRecord, MessageRecord } from "@haoagent/shared";
+import {
+  buildCollaborationTimeline,
+  formatTimelineDuration,
+  type TimelineAvatar,
+  type TimelineEdge,
+  type TimelineFilter,
+  type TimelineNode,
+  type TimelineTone,
+} from "../collaboration-timeline.js";
+import { BotAvatar } from "./BotAvatar.js";
+import {
+  IconSubSession,
+  IconTimeline,
+  IconUser,
+  RuntimeBrandIcon,
+} from "../icons.js";
+
+const SPINE_X = 16;
+const LANE_STEP = 30;
+const ANCHOR_OFFSET_Y = 15;
+
+function toneStrokeVar(tone: TimelineTone): string {
+  switch (tone) {
+    case "accent":
+      return "var(--color-accent)";
+    case "success":
+      return "var(--color-success)";
+    case "error":
+      return "var(--color-error)";
+    case "warning":
+      return "var(--color-warning)";
+    case "muted":
+      return "var(--color-muted)";
+    default:
+      return "var(--color-timeline-spine)";
+  }
+}
+
+function renderAvatarBadge(avatar: TimelineAvatar, dimmed = false) {
+  if (avatar.kind === "user") {
+    return (
+      <span
+        className={`tl-badge tl-badge-user ${dimmed ? "dimmed" : ""}`}
+        title="你"
+      >
+        <IconUser size={12} />
+      </span>
+    );
+  }
+  if (avatar.kind === "runtime") {
+    const cls =
+      avatar.runtimeType === "claude-sdk"
+        ? "claude"
+        : avatar.runtimeType === "codex-app"
+          ? "codex"
+          : "generic";
+    return (
+      <span
+        className={`tl-badge tl-badge-runtime ${cls} ${dimmed ? "dimmed" : ""}`}
+        title={avatar.label}
+      >
+        <RuntimeBrandIcon type={avatar.runtimeType} size={13} />
+      </span>
+    );
+  }
+  if (avatar.kind === "bot") {
+    return (
+      <span
+        className={`tl-badge tl-badge-bot ${dimmed ? "dimmed" : ""}`}
+        title={avatar.name}
+      >
+        <BotAvatar value={avatar.avatar} size="xs" />
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`tl-badge tl-badge-generic ${dimmed ? "dimmed" : ""}`}
+      title={avatar.label}
+    >
+      <IconSubSession size={12} />
+    </span>
+  );
+}
+
+interface NodeGeometry {
+  anchors: Record<string, number>;
+  height: number;
+}
+
+function RunningDuration({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <>{formatTimelineDuration(Math.max(0, now - startedAt))}</>;
+}
+
+export function CollaborationTimeline(props: {
+  activeChannel: ChannelRecord | null;
+  messages: MessageRecord[];
+  channels: ChannelRecord[];
+  bots: BotConfig[];
+  activeMessageId?: string;
+  onJumpToMessage?: (messageId: string) => void;
+  onJumpToSession?: (sessionId: string) => void;
+}) {
+  const {
+    activeChannel,
+    messages,
+    channels,
+    bots,
+    activeMessageId,
+    onJumpToMessage,
+    onJumpToSession,
+  } = props;
+
+  const [filter, setFilter] = useState<TimelineFilter>("all");
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [geom, setGeom] = useState<NodeGeometry>({ anchors: {}, height: 0 });
+
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  // Reset filter when switching channels if current filter would be empty
+  useEffect(() => {
+    setFilter("all");
+    setHoveredNodeId(null);
+  }, [activeChannel?.id]);
+
+  const data = useMemo(
+    () =>
+      buildCollaborationTimeline({
+        activeChannel,
+        messages,
+        channels,
+        bots,
+        filter,
+      }),
+    [activeChannel, messages, channels, bots, filter]
+  );
+
+  const railWidth =
+    data.laneCount > 0
+      ? Math.max(72, SPINE_X + data.laneCount * LANE_STEP + 26)
+      : 30;
+
+  // Measure DOM row anchor Y coordinates whenever nodes or container resize
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const rows = rowsRef.current;
+    if (!stage || !rows) return;
+
+    const measure = () => {
+      const nextAnchors: Record<string, number> = {};
+      for (const node of data.nodes) {
+        const el = rowRefs.current.get(node.id);
+        if (el) {
+          nextAnchors[node.id] = el.offsetTop + ANCHOR_OFFSET_Y;
+        }
+      }
+      const style = getComputedStyle(stage);
+      const nextHeight = Math.ceil(rows.getBoundingClientRect().height +
+        parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
+      setGeom((prev) => {
+        if (prev.height === nextHeight) {
+          const prevKeys = Object.keys(prev.anchors);
+          const nextKeys = Object.keys(nextAnchors);
+          if (
+            prevKeys.length === nextKeys.length &&
+            nextKeys.every((k) => Math.abs((prev.anchors[k] ?? -1) - nextAnchors[k]) < 0.5)
+          ) {
+            return prev;
+          }
+        }
+        return { anchors: nextAnchors, height: nextHeight };
+      });
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(stage);
+    ro.observe(rows);
+    for (const el of rowRefs.current.values()) {
+      ro.observe(el);
+    }
+    return () => ro.disconnect();
+  }, [data.nodes, railWidth]);
+
+  if (!activeChannel) {
+    return <div className="ins-empty">选中一个会话或协作群聊以查看时间线</div>;
+  }
+
+  const firstAnchorY = data.nodes.length > 0 ? (geom.anchors[data.nodes[0].id] ?? ANCHOR_OFFSET_Y) : 0;
+  const lastNode = data.nodes[data.nodes.length - 1];
+  const lastAnchorY = lastNode ? (geom.anchors[lastNode.id] ?? geom.height - 16) : 0;
+  const spineEndY = Math.max(lastAnchorY + 22, geom.height - 8);
+
+  const renderEdgeGraphics = (edge: TimelineEdge) => {
+    const xLane = SPINE_X + edge.lane * LANE_STEP;
+    const stroke = toneStrokeVar(edge.tone);
+
+    if (edge.kind === "roundtrip") {
+      const y1 = edge.startNodeId ? geom.anchors[edge.startNodeId] : undefined;
+      const y2 = edge.endNodeId ? geom.anchors[edge.endNodeId] : undefined;
+      if (y1 === undefined || y2 === undefined) return null;
+      const span = Math.max(24, y2 - y1);
+      const curveH = Math.min(24, span * 0.34);
+      const topTurn = y1 + curveH;
+      const botTurn = y2 - curveH;
+      const pathD = [
+        `M ${SPINE_X} ${y1}`,
+        `C ${SPINE_X} ${y1 + curveH * 0.6}, ${xLane} ${y1 + curveH * 0.28}, ${xLane} ${topTurn}`,
+        `L ${xLane} ${botTurn}`,
+        `C ${xLane} ${y2 - curveH * 0.28}, ${SPINE_X} ${y2 - curveH * 0.6}, ${SPINE_X} ${y2}`,
+      ].join(" ");
+      return (
+        <path
+          key={edge.id}
+          d={pathD}
+          fill="none"
+          stroke={stroke}
+          strokeWidth={1.6}
+          strokeLinecap="round"
+        />
+      );
+    }
+
+    if (edge.kind === "running") {
+      const y1 = geom.anchors[edge.anchorNodeId];
+      if (y1 === undefined) return null;
+      const yEnd = Math.min(y1 + 52, Math.max(y1 + 36, geom.height - 14));
+      const curveH = 22;
+      const pathD = [
+        `M ${SPINE_X} ${y1}`,
+        `C ${SPINE_X} ${y1 + 14}, ${xLane} ${y1 + 6}, ${xLane} ${y1 + curveH}`,
+        `L ${xLane} ${yEnd}`,
+      ].join(" ");
+      return (
+        <g key={edge.id}>
+          <path
+            d={pathD}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.6}
+            strokeDasharray="4 3"
+            strokeLinecap="round"
+            className="tl-edge-running-path"
+          />
+          <circle cx={xLane} cy={yEnd} r={3} fill={stroke} className="tl-edge-pulse" />
+        </g>
+      );
+    }
+
+    if (edge.kind === "failed") {
+      const y1 = geom.anchors[edge.anchorNodeId];
+      if (y1 === undefined) return null;
+      const failY = y1 + 26;
+      const pathD = `M ${SPINE_X} ${y1} C ${SPINE_X} ${y1 + 16}, ${xLane} ${y1 + 8}, ${xLane} ${failY}`;
+      return (
+        <g key={edge.id}>
+          <path
+            d={pathD}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.6}
+            strokeLinecap="round"
+          />
+          <circle cx={xLane} cy={failY} r={7.5} fill={stroke} />
+          <path
+            d={`M ${xLane - 2.6} ${failY - 2.6} L ${xLane + 2.6} ${failY + 2.6} M ${xLane + 2.6} ${failY - 2.6} L ${xLane - 2.6} ${failY + 2.6}`}
+            stroke="var(--color-on-primary)"
+            strokeWidth={1.6}
+            strokeLinecap="round"
+          />
+        </g>
+      );
+    }
+
+    if (edge.kind === "outgoing") {
+      const y1 = geom.anchors[edge.anchorNodeId];
+      if (y1 === undefined) return null;
+      const tipY = y1 + 28;
+      const pathD = `M ${SPINE_X} ${y1} C ${SPINE_X} ${y1 + 16}, ${xLane} ${y1 + 8}, ${xLane} ${tipY}`;
+      return (
+        <g key={edge.id}>
+          <path
+            d={pathD}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.6}
+            strokeLinecap="round"
+          />
+          <path
+            d={`M ${xLane - 3.2} ${tipY - 4.2} L ${xLane} ${tipY} L ${xLane + 3.2} ${tipY - 4.2}`}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
+      );
+    }
+
+    if (edge.kind === "incoming") {
+      const y2 = geom.anchors[edge.anchorNodeId];
+      if (y2 === undefined) return null;
+      const topY = Math.max(12, y2 - 26);
+      const arrowY = topY + 13;
+      const pathD = `M ${xLane} ${topY} L ${xLane} ${arrowY} C ${xLane} ${y2 - 6}, ${SPINE_X} ${y2 - 14}, ${SPINE_X} ${y2}`;
+      return (
+        <g key={edge.id}>
+          <path
+            d={pathD}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.6}
+            strokeLinecap="round"
+          />
+          <path
+            d={`M ${xLane - 3.2} ${arrowY - 4.2} L ${xLane} ${arrowY} L ${xLane + 3.2} ${arrowY - 4.2}`}
+            fill="none"
+            stroke={stroke}
+            strokeWidth={1.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
+      );
+    }
+
+    // fork
+    const y1 = geom.anchors[edge.anchorNodeId];
+    if (y1 === undefined) return null;
+    const tailY = Math.min(y1 + 56, Math.max(y1 + 40, geom.height - 8));
+    const pathD = `M ${SPINE_X} ${y1} C ${SPINE_X} ${y1 + 18}, ${xLane} ${y1 + 10}, ${xLane} ${y1 + 28} L ${xLane} ${tailY}`;
+    return (
+      <path
+        key={edge.id}
+        d={pathD}
+        fill="none"
+        stroke={stroke}
+        strokeWidth={1.45}
+        strokeLinecap="round"
+        opacity={0.78}
+      />
+    );
+  };
+
+  const renderEdgeOverlay = (edge: TimelineEdge) => {
+    const xLane = SPINE_X + edge.lane * LANE_STEP;
+    const clickableSession = Boolean(edge.sessionId && onJumpToSession);
+    const onBadgeClick = clickableSession
+      ? (ev: React.MouseEvent) => {
+          ev.stopPropagation();
+          onJumpToSession!(edge.sessionId!);
+        }
+      : undefined;
+
+    if (edge.kind === "roundtrip") {
+      const y1 = edge.startNodeId ? geom.anchors[edge.startNodeId] : undefined;
+      const y2 = edge.endNodeId ? geom.anchors[edge.endNodeId] : undefined;
+      if (y1 === undefined || y2 === undefined) return null;
+      const span = y2 - y1;
+      const midY = (y1 + y2) / 2;
+      const showPill = Boolean(edge.durationLabel && span >= 54);
+      const badgeY = showPill ? midY - 11 : midY;
+      const pillY = midY + 12;
+
+      return (
+        <React.Fragment key={`ov-${edge.id}`}>
+          <div
+            className={`tl-overlay-badge ${clickableSession ? "clickable" : ""}`}
+            style={{ left: xLane, top: badgeY }}
+            onClick={onBadgeClick}
+          >
+            {renderAvatarBadge(edge.avatar)}
+          </div>
+          {showPill && (
+            <div
+              className={`tl-duration-pill tone-${edge.tone}`}
+              style={{ left: xLane, top: pillY }}
+              title={`耗时 ${edge.durationLabel}`}
+            >
+              {edge.durationLabel}
+            </div>
+          )}
+        </React.Fragment>
+      );
+    }
+
+    if (edge.kind === "running") {
+      const y1 = geom.anchors[edge.anchorNodeId];
+      if (y1 === undefined) return null;
+      const badgeY = y1 + 24;
+      return (
+        <React.Fragment key={`ov-${edge.id}`}>
+          <div
+            className={`tl-overlay-badge running ${clickableSession ? "clickable" : ""}`}
+            style={{ left: xLane, top: badgeY }}
+            onClick={onBadgeClick}
+          >
+            {renderAvatarBadge(edge.avatar)}
+          </div>
+          {edge.runningSince !== undefined && (
+            <div
+              className="tl-duration-pill tone-accent"
+              style={{ left: xLane, top: badgeY + 21 }}
+            >
+              <RunningDuration startedAt={edge.runningSince} />
+            </div>
+          )}
+        </React.Fragment>
+      );
+    }
+
+    if (edge.kind === "failed") {
+      const y1 = geom.anchors[edge.anchorNodeId];
+      if (y1 === undefined) return null;
+      return (
+        <div
+          key={`ov-${edge.id}`}
+          className="tl-overlay-badge"
+          style={{ left: xLane, top: y1 + 48 }}
+        >
+          {renderAvatarBadge(edge.avatar, true)}
+        </div>
+      );
+    }
+
+    if (edge.kind === "outgoing") {
+      const y1 = geom.anchors[edge.anchorNodeId];
+      if (y1 === undefined) return null;
+      return (
+        <div
+          key={`ov-${edge.id}`}
+          className={`tl-overlay-badge ${clickableSession ? "clickable" : ""}`}
+          style={{ left: xLane, top: y1 + 42 }}
+          onClick={onBadgeClick}
+        >
+          {renderAvatarBadge(edge.avatar)}
+        </div>
+      );
+    }
+
+    if (edge.kind === "incoming") {
+      const y2 = geom.anchors[edge.anchorNodeId];
+      if (y2 === undefined) return null;
+      const topY = Math.max(12, y2 - 26);
+      return (
+        <div
+          key={`ov-${edge.id}`}
+          className={`tl-overlay-badge ${clickableSession ? "clickable" : ""}`}
+          style={{ left: xLane, top: topY }}
+          onClick={onBadgeClick}
+        >
+          {renderAvatarBadge(edge.avatar)}
+        </div>
+      );
+    }
+
+    // fork
+    const y1 = geom.anchors[edge.anchorNodeId];
+    if (y1 === undefined) return null;
+    return (
+      <div
+        key={`ov-${edge.id}`}
+        className={`tl-overlay-badge ${clickableSession ? "clickable" : ""}`}
+        style={{ left: xLane, top: y1 + 32 }}
+        onClick={onBadgeClick}
+      >
+        {renderAvatarBadge(edge.avatar)}
+      </div>
+    );
+  };
+
+  const renderSpineDot = (node: TimelineNode) => {
+    const y = geom.anchors[node.id];
+    if (y === undefined || node.dotStyle === "none") return null;
+    const stroke = toneStrokeVar(node.tone);
+
+    if (node.dotStyle === "hollow") {
+      return (
+        <circle
+          key={`dot-${node.id}`}
+          cx={SPINE_X}
+          cy={y}
+          r={4.2}
+          fill="var(--color-surface-elevated)"
+          stroke={stroke}
+          strokeWidth={1.8}
+        />
+      );
+    }
+    if (node.dotStyle === "solid") {
+      return (
+        <g key={`dot-${node.id}`}>
+          <circle cx={SPINE_X} cy={y} r={5.4} fill="var(--color-surface-elevated)" />
+          <circle cx={SPINE_X} cy={y} r={3.8} fill={stroke} />
+        </g>
+      );
+    }
+    // subtle (ordinary Q&A node)
+    const subtleFill =
+      node.kind === "user_message"
+        ? "var(--color-unread)"
+        : node.tone === "error"
+          ? "var(--color-error)"
+          : "var(--color-timeline-spine)";
+    return (
+      <g key={`dot-${node.id}`}>
+        <circle cx={SPINE_X} cy={y} r={4.5} fill="var(--color-surface-elevated)" />
+        <circle cx={SPINE_X} cy={y} r={2.8} fill={subtleFill} />
+      </g>
+    );
+  };
+
+  return (
+    <div className="tl-panel">
+      {/* Filter bar */}
+      <div className="tl-filter-bar" role="toolbar" aria-label="时间线筛选">
+        <button
+          type="button"
+          className={`tl-filter-chip ${filter === "all" ? "active" : ""}`}
+          aria-pressed={filter === "all"}
+          onClick={() => setFilter("all")}
+        >
+          <span>全部</span>
+          <span className="tl-filter-count">{data.counts.all}</span>
+        </button>
+        <button
+          type="button"
+          className={`tl-filter-chip ${filter === "collab" ? "active" : ""}`}
+          aria-pressed={filter === "collab"}
+          onClick={() => setFilter("collab")}
+        >
+          <span>仅协作</span>
+          <span className="tl-filter-count">{data.counts.collab}</span>
+        </button>
+        <button
+          type="button"
+          className={`tl-filter-chip ${filter === "issues" ? "active" : ""} ${
+            data.counts.issues > 0 ? "has-issues" : ""
+          }`}
+          aria-pressed={filter === "issues"}
+          onClick={() => setFilter("issues")}
+        >
+          <span>仅异常</span>
+          <span className="tl-filter-count">{data.counts.issues}</span>
+        </button>
+      </div>
+
+      {/* Body */}
+      {data.nodes.length === 0 ? (
+        <div className="tl-empty">
+          <div className="tl-empty-icon">
+            <IconTimeline size={20} />
+          </div>
+          <div className="tl-empty-title">
+            {filter === "collab"
+              ? "已加载的记录中暂无协作分支"
+              : filter === "issues"
+                ? "已加载的记录中没有异常"
+                : "开始对话后，这里会展示时间线"}
+          </div>
+          <div className="tl-empty-desc">
+            {filter === "collab"
+              ? "派发分会话、跨 Bot 委派或在群聊中接力协作时，分支轨迹会自动汇聚于此。"
+              : filter === "issues"
+                ? "分会话阻断、发送失败或超时等异常都会自动标红追踪。"
+                : "普通问答沿主干排列，分会话派发与多 Bot 协作会以分支轨迹展开。"}
+          </div>
+          {filter !== "all" && data.counts.all > 0 && (
+            <button
+              type="button"
+              className="tl-empty-reset"
+              onClick={() => setFilter("all")}
+            >
+              查看全部 {data.counts.all} 条记录
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="tl-stage" ref={stageRef}>
+          {/* SVG Rail Layer */}
+          <svg
+            className="tl-svg-layer"
+            width={railWidth}
+            height={Math.max(geom.height, 40)}
+            aria-hidden="true"
+          >
+            {data.nodes.length > 0 && (
+              <line
+                x1={SPINE_X}
+                y1={firstAnchorY}
+                x2={SPINE_X}
+                y2={spineEndY}
+                stroke="var(--color-timeline-spine)"
+                strokeWidth={1.6}
+                strokeLinecap="round"
+              />
+            )}
+            {data.edges.map(renderEdgeGraphics)}
+            {data.nodes.map(renderSpineDot)}
+          </svg>
+
+          {/* HTML Badge & Duration Pill Overlay Layer */}
+          <div
+            className="tl-rail-overlay"
+            style={{ width: railWidth, height: Math.max(geom.height, 40) }}
+          >
+            {data.edges.map(renderEdgeOverlay)}
+          </div>
+
+          {/* Right-side Event Rows */}
+          <div className="tl-rows" ref={rowsRef} style={{ paddingLeft: railWidth }}>
+            {data.nodes.map((node) => {
+              const isActive = Boolean(activeMessageId && node.messageId === activeMessageId);
+              const isHovered = hoveredNodeId === node.id;
+              const canJumpMsg = Boolean(node.messageId && onJumpToMessage);
+              const canJumpSession = Boolean(node.sessionId && onJumpToSession);
+              const showActions = isHovered || isActive;
+
+              return (
+                <div
+                  key={node.id}
+                  ref={(el) => {
+                    if (el) rowRefs.current.set(node.id, el);
+                    else rowRefs.current.delete(node.id);
+                  }}
+                  className={`tl-row ${node.isCollab ? "is-collab" : "is-plain"} ${
+                    isActive ? "is-active" : ""
+                  }`}
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onMouseLeave={() =>
+                    setHoveredNodeId((cur) => (cur === node.id ? null : cur))
+                  }
+                >
+                  <div
+                    className={`tl-card ${canJumpMsg || canJumpSession ? "clickable" : ""}`}
+                    onClick={() => {
+                      if (canJumpMsg) onJumpToMessage!(node.messageId!);
+                      else if (canJumpSession) onJumpToSession!(node.sessionId!);
+                    }}
+                  >
+                    <div className="tl-card-head">
+                      <span className="tl-card-title" title={node.title}>
+                        {node.title}
+                      </span>
+                      {node.timeLabel && (
+                        <span className="tl-card-time">{node.timeLabel}</span>
+                      )}
+                    </div>
+
+                    {node.subtitle && (
+                      <div className="tl-card-subtitle" title={node.subtitle}>
+                        {node.subtitle}
+                      </div>
+                    )}
+
+                    {node.summary && (
+                      <div className="tl-card-summary" title={node.summary}>
+                        {node.summary}
+                      </div>
+                    )}
+
+                    {node.statusText && (
+                      <div className={`tl-card-status tone-${node.statusTone ?? node.tone}`}>
+                        {node.statusText}
+                      </div>
+                    )}
+                  </div>
+
+                  {(canJumpMsg || canJumpSession) && (
+                    <div className={`tl-card-actions ${showActions ? "visible" : ""}`}>
+                      {canJumpMsg && (
+                        <button
+                          type="button"
+                          className="tl-action-link"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToMessage!(node.messageId!);
+                          }}
+                        >
+                          ↳ 查看原消息
+                        </button>
+                      )}
+                      {canJumpSession && (
+                        <button
+                          type="button"
+                          className="tl-action-link"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpToSession!(node.sessionId!);
+                          }}
+                        >
+                          ↳ 进入分会话
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

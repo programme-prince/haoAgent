@@ -606,3 +606,21 @@ export const IconDeliverFile = ({ size = 14, className }: IconProps) => (
     <polyline points="9.5 14.5 11.2 16.2 14.8 12.6" />
   </svg>
 );
+
+export const IconTimeline = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} strokeWidth={1.7} className={className}>
+    <circle cx="7" cy="5.5" r="2.2" />
+    <circle cx="7" cy="18.5" r="2.2" />
+    <circle cx="17" cy="12" r="2.2" />
+    <line x1="7" y1="7.7" x2="7" y2="16.3" />
+    <path d="M9 6.6C13.2 7.4 14.8 9.2 15.8 10.4" />
+    <path d="M15.8 13.6C14.8 14.8 13.2 16.6 9 17.4" />
+  </svg>
+);
+
+export const IconUser = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} strokeWidth={1.8} className={className}>
+    <circle cx="12" cy="8.5" r="3.2" />
+    <path d="M5.5 19.5a6.5 6.5 0 0 1 13 0" />
+  </svg>
+);

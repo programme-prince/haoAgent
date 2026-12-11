@@ -230,6 +230,14 @@ function appendCustomMessageBlock(
         (block.taskId ? b.taskId === block.taskId : true)
     );
     if (exists) return next;
+  } else if (block.type === "bot_dispatch") {
+    const exists = next.some(
+      (b) =>
+        b.type === "bot_dispatch" &&
+        b.kind === block.kind &&
+        b.dispatchId === block.dispatchId
+    );
+    if (exists) return next;
   }
   next.push(block);
   return next;
@@ -241,6 +249,7 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
   for (const b of blocks) {
     if (b.type === "tool") score += 20;
     else if (b.type === "subsession") score += 25;
+    else if (b.type === "bot_dispatch") score += 25;
     else score += b.text.length;
   }
   return score;
@@ -310,7 +319,10 @@ export function App() {
   const activeFileTabIdRef = useRef(activeFileTabId);
   activeFileTabIdRef.current = activeFileTabId;
   const [messageRows, setMessages] = useState<MessageRecord[]>([]);
-  const messages = messageRows.filter((message) => message.channelId === activeChannelId);
+  const messages = useMemo(
+    () => messageRows.filter((message) => message.channelId === activeChannelId),
+    [messageRows, activeChannelId]
+  );
 
   const [creatingSession, setCreatingSession] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
@@ -4711,6 +4723,8 @@ export function App() {
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
             activeChannel={activeChannel}
+            messages={messages}
+            activeMessageId={activeJumpMsgId}
             channels={channels}
             bots={bots}
             runtimes={runtimes}
@@ -4730,6 +4744,8 @@ export function App() {
               setWorkspaceView("skills");
             }}
             onOpenChannel={openChannelTab}
+            onJumpToMessage={jumpToMessageById}
+            onJumpToSession={jumpToSession}
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
             onFileTreeMutation={handleFileTreeMutation}

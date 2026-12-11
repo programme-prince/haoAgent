@@ -24,7 +24,7 @@ export const DispatchTaskSchema = CreateBotSessionInputSchema.pick({ model: true
   runtimeType: CreateBotSessionInputSchema.shape.runtimeType.optional(), sessionId: z.string().min(1).optional(),
   workspaceRoot: z.string().optional(),
 }).strict();
-export interface SubsessionProgress { activity: string; updatedAt: string; state: string }
+export interface SubsessionProgress { taskId?: string; activity: string; createdAt?: string; updatedAt: string; state: string }
 export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });
 export const UpdateSessionConfigInputSchema = z.object({
   runtimeType: InteractiveRuntimeTypeSchema.optional(),
@@ -113,13 +113,34 @@ export interface SubsessionTimelineBlock {
   runtimeType?: RuntimeType;
   state?: string;
   summary?: string;
+  durationMs?: number;
+}
+
+export type BotDispatchEventKind = "sent" | "reply" | "failed";
+
+export interface BotDispatchTimelineBlock {
+  type: "bot_dispatch";
+  kind: BotDispatchEventKind;
+  dispatchId: string;
+  fromBotId: string;
+  targetBotId: string;
+  waitReply: boolean;
+  notifyOnComplete?: boolean;
+  mirrorToChannel?: boolean;
+  status?: "dispatched" | "completed" | "error" | "timeout" | "cancelled";
+  summary?: string;
+  error?: string;
+  durationMs?: number;
+  targetMessageId?: string;
+  itemId?: string;
 }
 
 export type MessageTimelineBlock =
   | { type: "thought"; text: string }
   | { type: "text"; text: string }
   | { type: "tool"; callId: string }
-  | SubsessionTimelineBlock;
+  | SubsessionTimelineBlock
+  | BotDispatchTimelineBlock;
 
 export interface AttachmentRecord {
   type: "image" | "file";

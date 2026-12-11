@@ -13,7 +13,7 @@ import {
 } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
-function summarizeClientText(raw: string, maxLen = 140): string {
+export function summarizeClientText(raw: string, maxLen = 140): string {
   const lines = raw
     .replace(/```[\s\S]*?```/g, " ")
     .split(/\r?\n/)

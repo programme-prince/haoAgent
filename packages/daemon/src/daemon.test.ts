@@ -3,11 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
+import { setImmediate as flushImmediate } from "node:timers/promises";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 import { parseMcpServerInput } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
+import { DAEMON_SCHEMA_SQL, openDaemonDatabase } from "./db/schema.js";
 
 describe("haoAgent Daemon end-to-end", () => {
   let tmpDir: string;
@@ -1347,6 +1349,11 @@ describe("haoAgent Daemon end-to-end", () => {
       reasoning_effort: "xhigh",
     });
 
+    const primaryReports = daemon.collabEngine.listMessages(primaryId);
+    expect(primaryReports.flatMap((message) => message.blocks ?? [])).toMatchObject([
+      { type: "subsession", kind: "report", taskId: d1.task_id, state: "done" },
+      { type: "subsession", kind: "report", taskId: d2.task_id, state: "done" },
+    ]);
     // A second coordinator uses the public creation route, with its own workers and callbacks.
     const response = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/sessions`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtimeType: "claude-sdk" }),
@@ -1361,7 +1368,7 @@ describe("haoAgent Daemon end-to-end", () => {
       primary: false, parentSessionId: second.id, runtimeType: "claude-sdk",
     });
     await vi.waitFor(() => expect(daemon.collabEngine.listMessages(second.id).some(m => m.status === "done" && m.senderType === "bot")).toBe(true));
-    expect(daemon.collabEngine.listMessages(primaryId)).toHaveLength(0);
+    expect(daemon.collabEngine.listMessages(primaryId)).toEqual(primaryReports);
     expect((await daemon.collabEngine.listSubsessions(secondCtx, { includeLastReply: true })).subsessions).toEqual([
       expect.objectContaining({ session_id: own.session_id }),
     ]);
@@ -1396,6 +1403,467 @@ describe("haoAgent Daemon end-to-end", () => {
       timeoutSec: 30,
     });
     expect(clamped).toMatchObject({ approval_policy: "ask-all" });
+    const childCh = daemon.collabEngine.getChannel(String(clamped.session_id));
+    expect(childCh?.session?.taskProgress?.createdAt).toBeTruthy();
+  });
+
+  it("persists BotDispatchTimelineBlock for both completed and failed sendToBot calls", async () => {
+    const botA = daemon.botRegistry.createBot({
+      id: "bot_tl_a",
+      name: "主控A",
+      avatar: "",
+      role: "架构",
+      persona: "测试A",
+      isMaster: true,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const botB = daemon.botRegistry.createBot({
+      id: "bot_tl_b",
+      name: "协作B",
+      avatar: "",
+      role: "后端",
+      persona: "测试B",
+      isMaster: false,
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: "",
+      approvalPolicy: "auto-safe",
+      extraMcpServers: [],
+    });
+    const group = daemon.collabEngine.createChannel({
+      type: "group",
+      name: "时间线测试群",
+      masterBotId: botA.id,
+      memberBotIds: [botA.id, botB.id],
+      workspaceRoot: "",
+      maxHops: 4,
+    });
+
+    const originalCreate = daemon.runtimeManager.createSession.bind(daemon.runtimeManager);
+    let dispatchId: unknown;
+    let intercepted = false;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (runtimeType, options) => {
+      if (options.botId === botA.id && options.channelId === group.id && !intercepted) {
+        intercepted = true;
+        return {
+          id: options.channelId,
+          async *sendTurn() {
+            yield { type: "session_ready", externalSessionId: "ext-tl-a" };
+            const ctx = { botId: botA.id, channelId: group.id, traceId: "trc_tl", hopDepth: 0, issuedAt: Date.now() };
+            await expect(
+              daemon.collabEngine.sendToBot(ctx, {
+                targetBotId: "non_existent_bot",
+                message: "通知设置页带上回跳",
+                waitReply: true,
+                notifyOnComplete: false,
+                timeoutSec: 15,
+                mirrorToChannel: false,
+              })
+            ).rejects.toThrow("不存在或未启用");
+
+            const result = await daemon.collabEngine.sendToBot(ctx, {
+              targetBotId: botB.id,
+              message: "登录页算限流吗？",
+              waitReply: true,
+              notifyOnComplete: false,
+              timeoutSec: 15,
+              mirrorToChannel: false,
+            });
+            dispatchId = result.dispatch_id;
+            yield { type: "text_delta", text: "已收到协作B的确认。" };
+            yield { type: "turn_complete", stopReason: "end_turn", finalText: "已收到协作B的确认。" };
+          },
+          cancelTurn: async () => {},
+          close: async () => {},
+        };
+      }
+      return originalCreate(runtimeType, options);
+    });
+
+    const result = await daemon.collabEngine.runBotTurn({
+      botId: botA.id, channel: group, prompt: "查一下限流规则", traceId: "trc_tl", parentMessageId: null, hopDepth: 0,
+    });
+    expect(result.message.status).toBe("done");
+    const botAMsg = daemon.collabEngine.listMessages(group.id).find((message) => message.id === result.message.id);
+    const dispatchBlocks = (botAMsg?.blocks ?? []).filter((b) => b.type === "bot_dispatch");
+    expect(dispatchId).toEqual(expect.any(String));
+    expect(dispatchBlocks).toMatchObject([
+      { kind: "failed", status: "error", targetBotId: "non_existent_bot" },
+      { kind: "sent", status: "dispatched", targetBotId: botB.id, dispatchId },
+      { kind: "reply", status: "completed", targetBotId: botB.id, dispatchId, durationMs: expect.any(Number) },
+    ]);
+    expect(dispatchBlocks[0].dispatchId).not.toBe(dispatchId);
+  });
+
+  function createDispatchGroup() {
+    const [sender, target] = ["sender", "target"].map((id) => daemon.botRegistry.createBot({
+      id, name: id, avatar: "", role: "", persona: "", isMaster: false, runtimeType: "mock",
+      runtimeConfig: {}, workspaceRoot: tmpDir, approvalPolicy: "auto-safe", extraMcpServers: [],
+    }));
+    const channel = daemon.collabEngine.createChannel({
+      type: "group", name: "Dispatch regression", masterBotId: sender.id,
+      memberBotIds: [sender.id, target.id], workspaceRoot: tmpDir, maxHops: 4,
+    });
+    return { sender, target, channel };
+  }
+
+  it.each(["silent", "busy", "no-notify", "late", "target-cancelled"] as const)("retains dispatch outcomes for %s completion", async (mode) => {
+    const engine = daemon.collabEngine;
+    const { sender, target, channel } = createDispatchGroup();
+    const targetStarted = Promise.withResolvers<void>();
+    const releaseTarget = Promise.withResolvers<void>();
+    const releaseSender = Promise.withResolvers<void>();
+    const traceId = "dispatch-regression";
+    let dispatched!: ReturnType<typeof engine.sendToBot>;
+    let senderTurns = 0;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+      id: options.channelId,
+      async *sendTurn() {
+        if (options.botId === target.id) {
+          targetStarted.resolve();
+          await releaseTarget.promise;
+          yield { type: "turn_complete", stopReason: mode === "target-cancelled" ? "cancelled" : "end_turn", finalText: "target result" };
+        } else if (++senderTurns > 1) {
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: "NO_REPLY" };
+        } else {
+          dispatched = engine.sendToBot({ botId: sender.id, channelId: channel.id, traceId, hopDepth: 0, issuedAt: Date.now() }, {
+            targetBotId: target.id, message: "task", waitReply: mode === "late",
+            notifyOnComplete: mode === "silent" || mode === "busy", mirrorToChannel: false, timeoutSec: 10,
+          });
+          if (mode !== "late") await dispatched;
+          await targetStarted.promise;
+          if (mode === "busy") await releaseSender.promise;
+          yield { type: "turn_complete", stopReason: mode === "late" ? "cancelled" : "end_turn", finalText: "sender result" };
+        }
+      },
+      async cancelTurn() {},
+      async close() {},
+    }));
+    const turn = engine.runBotTurn({ botId: sender.id, channel, traceId, hopDepth: 0, prompt: "dispatch", parentMessageId: null });
+    let origin;
+    try {
+      await targetStarted.promise;
+      if (mode === "busy") {
+        releaseTarget.resolve();
+        await flushImmediate();
+        expect(senderTurns).toBe(1);
+        expect(engine.listMessages(channel.id).some((message) => message.senderBotId === target.id && message.status === "done")).toBe(true);
+      } else {
+        origin = (await turn).message;
+      }
+    } finally {
+      releaseSender.resolve();
+      releaseTarget.resolve();
+    }
+    origin ??= (await turn).message;
+    const dispatchId = (await dispatched).dispatch_id;
+    await vi.waitFor(() => {
+      expect(engine.getChannel(channel.id)?.busy).toBe(false);
+      expect(senderTurns).toBe(mode === "busy" || mode === "silent" ? 2 : 1);
+      const messages = engine.listMessages(channel.id);
+      expect(messages.filter((message) => message.senderBotId === sender.id)).toHaveLength(1);
+      const persistedOrigin = messages.find((message) => message.id === origin.id);
+      expect(persistedOrigin?.status).toBe(mode === "late" ? "cancelled" : "done");
+      const blocks = persistedOrigin?.blocks?.filter((block) => block.type === "bot_dispatch" && block.dispatchId === dispatchId);
+      expect(blocks).toMatchObject([
+        { kind: "sent", status: "dispatched" },
+        mode === "target-cancelled"
+          ? { kind: "failed", status: "cancelled", error: "target result", durationMs: expect.any(Number) }
+          : { kind: "reply", status: "completed", summary: "target result", durationMs: expect.any(Number) },
+      ]);
+    }, { timeout: 1000 });
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      const row = db.prepare("SELECT origin_message_id, terminal_json, callback_status FROM bot_dispatches WHERE id = ?").get(String(dispatchId));
+      expect(row).toMatchObject({ origin_message_id: origin.id, callback_status: mode === "busy" || mode === "silent" ? "delivered" : "off" });
+      expect(JSON.parse(String(row?.terminal_json))).toMatchObject({
+        dispatchId, status: mode === "target-cancelled" ? "cancelled" : "completed",
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each(["timeout", "execution-error"] as const)("records a single dispatch terminal event for %s", async (mode) => {
+    const engine = daemon.collabEngine;
+    const { sender, target, channel } = createDispatchGroup();
+    const targetStarted = Promise.withResolvers<void>();
+    const releaseTarget = Promise.withResolvers<void>();
+    const traceId = "dispatch-deadline";
+    let rejection: unknown;
+    const runTurn = engine.runBotTurn.bind(engine);
+    vi.spyOn(engine, "runBotTurn").mockImplementation(async (params) => {
+      if (params.botId === target.id && mode === "execution-error") throw new Error("上游请求超时");
+      return runTurn(params);
+    });
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+      id: options.channelId,
+      async *sendTurn() {
+        if (options.botId === target.id) {
+          targetStarted.resolve();
+          await releaseTarget.promise;
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: "late target result" };
+        } else {
+          try {
+            await engine.sendToBot({ botId: sender.id, channelId: channel.id, traceId, hopDepth: 0, issuedAt: Date.now() }, {
+              targetBotId: target.id, message: "task", waitReply: true, notifyOnComplete: false, mirrorToChannel: false, timeoutSec: 10,
+            });
+          } catch (error) {
+            rejection = error;
+          }
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: "handled" };
+        }
+      },
+      async cancelTurn() {},
+      async close() {},
+    }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let originId: string;
+    try {
+      const origin = runTurn({ botId: sender.id, channel, traceId, hopDepth: 0, prompt: "deadline", parentMessageId: null });
+      if (mode === "timeout") {
+        await targetStarted.promise;
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      originId = (await origin).message.id;
+    } finally {
+      releaseTarget.resolve();
+      vi.useRealTimers();
+    }
+    await flushImmediate();
+    expect(rejection).toMatchObject({ message: mode === "timeout" ? "等待 target 回复超时" : "上游请求超时" });
+    const blocks = engine.listMessages(channel.id).find((message) => message.id === originId)?.blocks
+      ?.filter((block) => block.type === "bot_dispatch") ?? [];
+    expect(blocks).toMatchObject([
+      { kind: "sent", status: "dispatched" },
+      { kind: "failed", status: mode === "timeout" ? "timeout" : "error", dispatchId: blocks[0]?.dispatchId },
+    ]);
+  });
+
+  it.each([1, 3])("retries dispatch callbacks with backoff after %i runtime failure(s)", async (failureCount) => {
+    const { sender, target, channel } = createDispatchGroup();
+    const engine = daemon.collabEngine;
+    const prompts: string[] = [];
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+      id: options.channelId,
+      async *sendTurn(prompt: string) {
+        if (options.botId === target.id) {
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: "original callback body" };
+        } else {
+          prompts.push(prompt);
+          if (prompts.length <= failureCount) throw new Error("temporary callback runtime failure");
+          yield { type: "turn_complete", stopReason: "end_turn", finalText: "callback received" };
+        }
+      },
+      async cancelTurn() {},
+      async close() {},
+    }));
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const dispatch = await engine.sendToBot({
+        botId: sender.id, channelId: channel.id, traceId: "dispatch-retry", hopDepth: 0, issuedAt: Date.now(),
+      }, {
+        targetBotId: target.id, message: "task", waitReply: false, notifyOnComplete: true, mirrorToChannel: true, timeoutSec: 10,
+      });
+      const status = () => db.prepare("SELECT * FROM bot_dispatches WHERE id = ?").get(String(dispatch.dispatch_id));
+      const wakes = () => engine.listMessages(channel.id).filter((message) => message.traceId === `wake_${dispatch.dispatch_id}`);
+      for (let attempt = 1; attempt <= Math.min(failureCount, 2); attempt++) {
+        await vi.waitFor(() => {
+          expect(wakes().filter((message) => message.status === "error")).toHaveLength(attempt);
+          expect(status()).toMatchObject({ callback_status: "pending", callback_text: "original callback body" });
+        }, { interval: 5, timeout: 500 });
+        expect(status()?.callback_attempts).toBe(attempt);
+        const delay = Number(status()?.callback_retry_at_ms) - Date.now();
+        const expectedBackoff = 1000 * 2 ** (attempt - 1);
+        expect(delay).toBeGreaterThan(expectedBackoff - 100);
+        expect(delay).toBeLessThanOrEqual(expectedBackoff);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(prompts).toHaveLength(attempt);
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      const delivered = failureCount === 1;
+      const totalAttempts = delivered ? 2 : 3;
+      await vi.waitFor(() => {
+        expect(status()).toMatchObject({
+          callback_status: delivered ? "delivered" : "failed",
+          callback_attempts: totalAttempts,
+          callback_text: delivered ? "" : "original callback body",
+        });
+      }, { interval: 5, timeout: 500 });
+      await vi.advanceTimersByTimeAsync(4000);
+      await flushImmediate();
+      expect(prompts).toHaveLength(totalAttempts);
+      for (const prompt of prompts) expect(prompt).toContain("original callback body");
+      expect(wakes().filter((message) => message.status === "done")).toHaveLength(delivered ? 1 : 0);
+      const terminalBlocks = engine.listMessages(channel.id).flatMap((message) => message.blocks ?? [])
+        .filter((block) => block.type === "bot_dispatch" && block.dispatchId === dispatch.dispatch_id);
+      expect(terminalBlocks).toMatchObject([{ kind: "sent" }, { kind: "reply", status: "completed" }]);
+    } finally {
+      vi.useRealTimers();
+      db.close();
+    }
+  });
+
+  it("migrates and restores failed dispatch callbacks below the retry limit on restart", async () => {
+    const { sender, target, channel } = createDispatchGroup();
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    daemon.botRegistry.updateBot(sender.id, { enabled: false });
+    const restart = async (seed: (db: DatabaseSyncType) => void) => {
+      await daemon.close();
+      const db = new DatabaseSync(dbPath);
+      try {
+        seed(db);
+      } finally {
+        db.close();
+      }
+      daemon = await startDaemonServer({ port: 0, dataDir: tmpDir, dbPath, seedDefaults: false, watchMemoryFiles: false });
+    };
+    const seedFailed = (db: DatabaseSyncType, id: string, body: string) => {
+      const dispatch = { type: "bot_dispatch", kind: "sent", dispatchId: id, fromBotId: sender.id, targetBotId: target.id };
+      db.prepare(`INSERT INTO bot_dispatches
+        (id, channel_id, from_bot_id, started_at_ms, sent_json, terminal_json, callback_text, callback_status)
+        VALUES (?, ?, ?, 0, ?, ?, ?, 'failed')`)
+        .run(id, channel.id, sender.id, JSON.stringify(dispatch), JSON.stringify({ ...dispatch, kind: "reply", status: "completed", summary: "old result summary" }), body);
+    };
+    const readStatus = (id: string) => {
+      const db = new DatabaseSync(dbPath);
+      try {
+        return db.prepare("SELECT * FROM bot_dispatches WHERE id = ?").get(id);
+      } finally {
+        db.close();
+      }
+    };
+    await restart((db) => {
+      const columns = db.prepare("PRAGMA table_info(bot_dispatches)").all().map(({ name }) => name);
+      if (columns.includes("callback_retry_at_ms")) db.exec("ALTER TABLE bot_dispatches DROP COLUMN callback_retry_at_ms");
+      if (columns.includes("callback_attempts")) db.exec("ALTER TABLE bot_dispatches DROP COLUMN callback_attempts");
+      seedFailed(db, "dsp_legacy_retry", "");
+    });
+    expect(readStatus("dsp_legacy_retry")).toMatchObject({
+      callback_status: "pending", callback_attempts: 0, callback_retry_at_ms: 0, callback_text: "old result summary",
+    });
+    await restart((db) => {
+      seedFailed(db, "dsp_retryable", "remaining body");
+      seedFailed(db, "dsp_exhausted", "retained body");
+      db.exec(`UPDATE bot_dispatches SET callback_attempts = 2 WHERE id = 'dsp_retryable';
+        UPDATE bot_dispatches SET callback_attempts = 3 WHERE id = 'dsp_exhausted';`);
+    });
+    expect(readStatus("dsp_retryable")).toMatchObject({ callback_status: "pending", callback_attempts: 2, callback_text: "remaining body" });
+    expect(readStatus("dsp_exhausted")).toMatchObject({ callback_status: "failed", callback_attempts: 3, callback_text: "retained body" });
+  });
+
+  it("recovers a settled target and delivers its queued callback once across restarts", async () => {
+    const { sender, target, channel } = createDispatchGroup();
+    const dbPath = path.join(tmpDir, "haoagent.db");
+    const dispatchId = "dsp_restart";
+    const traceId = "dispatch-before-restart";
+    const callbackTrace = `wake_${dispatchId}`;
+    const originId = "msg_restart_origin";
+    const targetId = "msg_restart_target";
+    const sent = {
+      type: "bot_dispatch", kind: "sent", dispatchId, status: "dispatched", fromBotId: sender.id,
+      targetBotId: target.id, waitReply: false, notifyOnComplete: true, mirrorToChannel: false, summary: "task",
+    };
+    await daemon.close();
+    const db = new DatabaseSync(dbPath);
+    try {
+      const insertMessage = db.prepare(`INSERT INTO messages
+        (id, channel_id, trace_id, sender_type, sender_bot_id, status, content, blocks_json, created_at, updated_at)
+        VALUES (?, ?, ?, 'bot', ?, 'done', ?, ?, ?, ?)`);
+      const startedAt = "2026-01-01T00:00:00.000Z";
+      const finishedAt = "2026-01-01T00:00:01.500Z";
+      insertMessage.run(originId, channel.id, traceId, sender.id, "dispatched", JSON.stringify([sent]), startedAt, startedAt);
+      insertMessage.run(targetId, channel.id, traceId, target.id, "completed the work", "[]", startedAt, finishedAt);
+      db.prepare(`INSERT INTO bot_dispatches
+        (id, channel_id, from_bot_id, origin_message_id, target_message_id, started_at_ms, sent_json, callback_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'off')`)
+        .run(dispatchId, channel.id, sender.id, originId, targetId, Date.parse(startedAt), JSON.stringify(sent));
+    } finally {
+      db.close();
+    }
+    for (let restart = 0; restart < 2; restart++) {
+      daemon = await startDaemonServer({ port: 0, dataDir: tmpDir, dbPath, seedDefaults: false, watchMemoryFiles: false });
+      await vi.waitFor(() => {
+        const messages = daemon.collabEngine.listMessages(channel.id);
+        const wakes = messages.filter((message) => message.traceId === callbackTrace);
+        expect(wakes).toHaveLength(1);
+        expect(wakes[0]).toMatchObject({ status: "done", parentMessageId: targetId });
+        expect(messages.find((message) => message.id === originId)?.blocks).toMatchObject([
+          { dispatchId, kind: "sent" },
+          { dispatchId, kind: "reply", status: "completed", targetMessageId: targetId, durationMs: 1500 },
+        ]);
+      });
+      if (restart === 0) await daemon.close();
+    }
+  });
+
+  it("records one subsession report when a parent explicitly collects the result twice", async () => {
+    const engine = daemon.collabEngine;
+    const bot = daemon.botRegistry.createBot({
+      id: "collector", name: "Collector", avatar: "", role: "", persona: "", isMaster: false, runtimeType: "mock",
+      runtimeConfig: {}, workspaceRoot: tmpDir, approvalPolicy: "auto-safe", extraMcpServers: [],
+    });
+    const parent = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const ctx = { botId: bot.id, channelId: parent.id, traceId: "collection", hopDepth: 0, issuedAt: Date.now() };
+    let taskId: unknown;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+      id: options.channelId,
+      async *sendTurn() {
+        if (options.channelId === parent.id) {
+          const task = await engine.dispatchSubsession(ctx, {
+            title: "Collect", task: "Run", waitResult: false, notifyOnComplete: true, timeoutSec: 15,
+          });
+          taskId = task.task_id;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await engine.waitSubsessions(ctx, { sessionIds: [String(task.session_id)], timeoutSec: 15 });
+            expect(result.results).toMatchObject([{ status: "completed", reply_text: "child result" }]);
+          }
+        }
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: options.channelId === parent.id ? "parent result" : "child result" };
+      },
+      async cancelTurn() {},
+      async close() {},
+    }));
+    const result = await engine.runBotTurn({ botId: bot.id, channel: parent, traceId: ctx.traceId, hopDepth: 0, prompt: "collect", parentMessageId: null });
+    expect(result.message.status).toBe("done");
+    expect(taskId).toEqual(expect.any(String));
+    await flushImmediate();
+    const blocks = engine.listMessages(parent.id).flatMap((message) => message.blocks ?? [])
+      .filter((block) => block.type === "subsession" && block.taskId === taskId);
+    expect(blocks).toMatchObject([
+      { kind: "dispatched" },
+      { kind: "report", state: "done", summary: "child result", durationMs: expect.any(Number) },
+    ]);
+  });
+
+  it("keeps task start times unknown when upgrading a pre-timeline database", () => {
+    const dbPath = path.join(tmpDir, "legacy-timeline.db");
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(DAEMON_SCHEMA_SQL.replace(/    created_at TEXT(?: NOT NULL DEFAULT '')?,\r?\n(?:    report_recorded INTEGER NOT NULL DEFAULT 0,\r?\n)?(?=    updated_at TEXT NOT NULL)/, ""));
+      const insertChannel = legacy.prepare("INSERT INTO channels (id, type, name, created_at, updated_at) VALUES (?, 'dm', ?, ?, ?)");
+      const oldUpdatedAt = "2026-01-01T00:12:00.000Z";
+      for (const id of ["parent", "child"]) insertChannel.run(id, id, oldUpdatedAt, oldUpdatedAt);
+      legacy.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, state, delivery, updated_at)
+        VALUES ('old-task', 'parent', 'child', 'Legacy', 'done', 'pending', ?)`).run(oldUpdatedAt);
+    } finally {
+      legacy.close();
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const upgraded = openDaemonDatabase(dbPath);
+      try {
+        const row = upgraded.prepare("SELECT created_at, updated_at, state, delivery FROM subsession_tasks WHERE id = 'old-task'").get();
+        expect(row?.created_at || undefined).toBeUndefined();
+        expect(row).toMatchObject({ updated_at: "2026-01-01T00:12:00.000Z", state: "done", delivery: "pending" });
+      } finally {
+        upgraded.close();
+      }
+    }
   });
 
   it("preserves live thought/toolCalls across listMessages reloads and supports queue + steer while busy", async () => {

@@ -1250,7 +1250,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     });
   });
 
-  collabEngine.recoverSubsessionTasks();
+  collabEngine.recoverCollaboration();
   return {
     get port() {
       return actualPort;
