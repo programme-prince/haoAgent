@@ -1,0 +1,245 @@
+/* Background FX Layer & Settings Appearance Controls */
+
+.bgfx-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+}
+
+.bgfx-floor,
+.bgfx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.bgfx-soft {
+  opacity: 0.55;
+}
+
+.bgfx-normal {
+  opacity: 1;
+}
+
+/* 阅读区淡化：中间 760px 阅读列内的动效更淡，两侧保持清晰 */
+.bgfx-dim-reading .bgfx-canvas {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    black 0,
+    black calc(50% - 420px),
+    rgba(0, 0, 0, 0.35) calc(50% - 340px),
+    rgba(0, 0, 0, 0.35) calc(50% + 340px),
+    black calc(50% + 420px),
+    black 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    black 0,
+    black calc(50% - 420px),
+    rgba(0, 0, 0, 0.35) calc(50% - 340px),
+    rgba(0, 0, 0, 0.35) calc(50% + 340px),
+    black calc(50% + 420px),
+    black 100%
+  );
+}
+
+.chat-stage.bgfx-on > .canvas-scroll {
+  position: relative;
+  z-index: 1;
+}
+
+/* 前景可读性：用户气泡与卡片保持接近不透明，正文加轻微底色光晕 */
+.chat-stage.bgfx-on .msg-user-bubble {
+  background: color-mix(in srgb, var(--color-surface-hover) 92%, transparent);
+}
+
+.chat-stage.bgfx-on .chat-stream {
+  text-shadow:
+    0 0 6px var(--bg-canvas),
+    0 0 12px color-mix(in srgb, var(--bg-canvas) 85%, transparent);
+}
+
+.chat-stage.bgfx-on pre,
+.chat-stage.bgfx-on code,
+.chat-stage.bgfx-on button {
+  text-shadow: none;
+}
+
+/* 设置页 → 外观 */
+.bgfx-preview {
+  position: relative;
+  height: 160px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--bg-canvas);
+  cursor: pointer;
+}
+
+.bgfx-preview .bgfx-layer {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.bgfx-reduced-note {
+  margin: var(--space-md) 0 0;
+  font-size: var(--font-body-sm-size);
+  line-height: var(--font-body-sm-line-height);
+  color: var(--muted);
+}
+
+.bgfx-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--space-md);
+}
+
+.bgfx-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-elevated);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.bgfx-mode-card:hover {
+  background: var(--color-surface-chrome);
+  border-color: var(--border-strong);
+}
+
+.bgfx-mode-card.active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.bgfx-mode-card:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+
+.bgfx-mode-name {
+  font-size: var(--font-label-md-size);
+  font-weight: 600;
+  line-height: var(--font-label-md-line-height);
+  color: var(--text);
+}
+
+.bgfx-mode-card.active .bgfx-mode-name {
+  color: var(--color-accent);
+}
+
+.bgfx-mode-desc {
+  font-size: var(--font-label-xs-size);
+  line-height: var(--font-body-sm-line-height);
+  color: var(--text-2);
+}
+
+.bgfx-setting-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  margin-top: var(--space-lg);
+}
+
+.bgfx-setting-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.bgfx-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xl);
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.bgfx-setting-copy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  min-width: 0;
+}
+
+.bgfx-setting-label {
+  font-size: var(--font-label-md-size);
+  font-weight: var(--font-label-md-weight);
+  line-height: var(--font-label-md-line-height);
+  color: var(--text);
+}
+
+.bgfx-setting-desc {
+  font-size: var(--font-body-sm-size);
+  line-height: var(--font-body-sm-line-height);
+  color: var(--text-2);
+}
+
+.bgfx-text-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.bgfx-text-row .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.bgfx-seg-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  flex-shrink: 0;
+}
+
+.bgfx-seg-btn {
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--font-label-sm-size);
+  font-weight: var(--font-label-sm-weight);
+  line-height: var(--font-label-sm-line-height);
+  padding: var(--space-xs) var(--space-lg);
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.bgfx-seg-btn:hover {
+  color: var(--text);
+}
+
+.bgfx-seg-btn.active {
+  background: var(--color-surface-elevated);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}

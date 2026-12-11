@@ -1,5 +1,5 @@
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
   NOTIFICATION_KINDS,
@@ -58,8 +58,32 @@ import {
 } from "../icons.js";
 import { InspectorSelectRow, type InspectorSelectOption } from "./InspectorSelect.js";
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
+import { BackgroundFxLayer } from "../bgfx/BackgroundFxLayer.js";
+import { isPondBgMode, triggerHeartDance, useBgFxPrefs } from "../bgfx/prefs.js";
+import { BG_TEXT_DEFAULT } from "../bgfx/text.js";
+import type { BgFxIntensity, BgFxMode } from "../bgfx/types.js";
 
-export type SettingsTab = "runtimes" | "mcp" | "bots" | "notifications" | "storage";
+export type SettingsTab =
+  | "runtimes"
+  | "mcp"
+  | "bots"
+  | "notifications"
+  | "appearance"
+  | "storage";
+
+const BGFX_MODE_OPTIONS: ReadonlyArray<{ mode: BgFxMode; label: string; desc: string }> = [
+  { mode: "code", label: "代码", desc: "字符拼成的锦鲤鱼群" },
+  { mode: "coins", label: "金币", desc: "金币叠鳞的流金锦鲤" },
+  { mode: "koi", label: "锦鲤", desc: "写实锦鲤，配睡莲与鹅卵石" },
+  { mode: "lollipops", label: "棒棒糖", desc: "糖果配色的棒棒糖鱼群" },
+  { mode: "text", label: "文字", desc: "用你的句子拼成鱼身" },
+  { mode: "hearts", label: "爱心", desc: "两侧缓慢上飘的琉璃小心" },
+];
+
+const BGFX_INTENSITY_OPTIONS: ReadonlyArray<{ value: BgFxIntensity; label: string }> = [
+  { value: "soft", label: "柔和" },
+  { value: "normal", label: "标准" },
+];
 
 const NOTIFICATION_KIND_META: Record<
   NotificationKind,
@@ -244,6 +268,26 @@ export function SettingsPage(props: {
       icon: <IconShieldZap size={14} />,
     },
   ];
+
+  // ── Appearance / Background FX state ──
+  const [bgfxPrefs, updateBgFxPrefs] = useBgFxPrefs();
+  const bgfxPreviewRef = useRef<HTMLDivElement | null>(null);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setPrefersReducedMotion(mq.matches);
+    sync();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", sync);
+      return () => mq.removeEventListener("change", sync);
+    }
+    return undefined;
+  }, []);
 
   // ── Runtimes state ──
   const [binaryDrafts, setBinaryDrafts] = useState<Record<string, string>>({});
@@ -1095,7 +1139,7 @@ export function SettingsPage(props: {
         <div className="settings-topbar-left">
           <IconSettings size={16} />
           <h2>设置</h2>
-          <span className="settings-topbar-sub">智能体 CLI · MCP 服务器 · Bots 管理 · 通知 · 本地存储路径</span>
+          <span className="settings-topbar-sub">智能体 CLI · MCP 服务器 · Bots 管理 · 通知 · 外观 · 本地存储路径</span>
         </div>
         <button className="btn sm" onClick={props.onClose}>
           <IconClose size={13} /> 返回工作台
@@ -1136,6 +1180,13 @@ export function SettingsPage(props: {
           >
             <IconBell size={15} />
             <span>通知</span>
+          </button>
+          <button
+            className={`settings-nav-item ${props.activeTab === "appearance" ? "active" : ""}`}
+            onClick={() => props.onTabChange("appearance")}
+          >
+            <IconSparkles size={15} />
+            <span>外观</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "storage" ? "active" : ""}`}
@@ -2653,7 +2704,169 @@ export function SettingsPage(props: {
             </div>
           )}
 
-          {/* ── Tab 5: 存储与路径 ── */}
+          {/* ── Tab 5: 外观 ── */}
+          {props.activeTab === "appearance" && (
+            <div className="settings-section">
+              <div className="settings-section-head">
+                <div>
+                  <h3>外观</h3>
+                  <p>自定义聊天视图的背景动效与阅读对比度，偏好仅保存在本机。</p>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">背景动效</span>
+                      <span className={`status-pill ${bgfxPrefs.enabled ? "ok" : "muted"}`}>
+                        {bgfxPrefs.enabled ? "已开启" : "已关闭"}
+                      </span>
+                    </div>
+                    <p className="settings-card-desc">
+                      在聊天消息区底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch-btn ${bgfxPrefs.enabled ? "on" : ""}`}
+                    onClick={() => updateBgFxPrefs({ enabled: !bgfxPrefs.enabled })}
+                    aria-label="切换背景动效"
+                    aria-pressed={bgfxPrefs.enabled}
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+
+                {prefersReducedMotion && (
+                  <p className="bgfx-reduced-note">
+                    系统已开启减少动态效果，背景将保持静止
+                  </p>
+                )}
+
+                <div className="bgfx-setting-stack">
+                  <div ref={bgfxPreviewRef} className="bgfx-preview">
+                    <BackgroundFxLayer
+                      prefs={{ ...bgfxPrefs, enabled: true, dimReadingColumn: false }}
+                      stageRef={bgfxPreviewRef}
+                      variant="preview"
+                    />
+                  </div>
+
+                  <div className="bgfx-setting-block">
+                    <div className="bgfx-setting-label">动效样式</div>
+                    <div className="bgfx-mode-grid">
+                      {BGFX_MODE_OPTIONS.map((item) => {
+                        const active = bgfxPrefs.mode === item.mode;
+                        return (
+                          <button
+                            key={item.mode}
+                            type="button"
+                            className={`bgfx-mode-card ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            onClick={() => updateBgFxPrefs({ mode: item.mode, enabled: true })}
+                          >
+                            <span className="bgfx-mode-name">{item.label}</span>
+                            <span className="bgfx-mode-desc">{item.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {bgfxPrefs.mode === "text" && (
+                    <div className="bgfx-setting-block">
+                      <label className="bgfx-setting-label" htmlFor="bgfx-custom-text-input">
+                        自定义文字
+                      </label>
+                      <div className="bgfx-text-row">
+                        <input
+                          id="bgfx-custom-text-input"
+                          type="text"
+                          className="field"
+                          maxLength={64}
+                          placeholder={BG_TEXT_DEFAULT}
+                          value={bgfxPrefs.text}
+                          onChange={(e) => updateBgFxPrefs({ text: e.target.value })}
+                        />
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={!bgfxPrefs.text}
+                          onClick={() => updateBgFxPrefs({ text: "" })}
+                        >
+                          恢复默认
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">强度</div>
+                      <div className="bgfx-setting-desc">
+                        柔和强度更利于专注阅读，标准强度呈现更清晰的画面层次
+                      </div>
+                    </div>
+                    <div className="bgfx-seg-group" role="group" aria-label="背景动效强度">
+                      {BGFX_INTENSITY_OPTIONS.map((opt) => {
+                        const active = bgfxPrefs.intensity === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`bgfx-seg-btn ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            onClick={() => updateBgFxPrefs({ intensity: opt.value })}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">阅读区淡化</div>
+                      <div className="bgfx-setting-desc">降低消息阅读列下方的动效对比度</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`switch-btn ${bgfxPrefs.dimReadingColumn ? "on" : ""}`}
+                      onClick={() =>
+                        updateBgFxPrefs({ dimReadingColumn: !bgfxPrefs.dimReadingColumn })
+                      }
+                      aria-label="切换阅读区淡化"
+                      aria-pressed={bgfxPrefs.dimReadingColumn}
+                    >
+                      <span className="switch-knob" />
+                    </button>
+                  </div>
+
+                  {isPondBgMode(bgfxPrefs.mode) && (
+                    <div className="bgfx-setting-row">
+                      <div className="bgfx-setting-copy">
+                        <div className="bgfx-setting-label">爱心游动</div>
+                        <div className="bgfx-setting-desc">
+                          也可在聊天区空白处 Shift+单击或三连击
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => triggerHeartDance()}
+                      >
+                        ♥ 爱心游动
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ── Tab 6: 存储与路径 ── */}
           {props.activeTab === "storage" && (
             <div className="settings-section">
               <div className="settings-section-head">

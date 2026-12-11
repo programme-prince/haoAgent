@@ -59,6 +59,8 @@ import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { ModelPicker } from "./components/ModelPicker.js";
 import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
+import { BackgroundFxLayer } from "./bgfx/BackgroundFxLayer.js";
+import { useBgFxPrefs } from "./bgfx/prefs.js";
 import {
   applyNotificationEvent,
   pendingActionable,
@@ -336,6 +338,9 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
+  const [bgfxPrefs] = useBgFxPrefs();
+  const bgfxActive = bgfxPrefs.enabled;
+  const chatStageRef = useRef<HTMLDivElement>(null);
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
@@ -3702,7 +3707,13 @@ export function App() {
                     </div>
                   );
                 })()}
-              <div className="chat-stage">
+              <div ref={chatStageRef} className={`chat-stage ${bgfxActive ? "bgfx-on" : ""}`}>
+                <BackgroundFxLayer
+                  prefs={bgfxPrefs}
+                  stageRef={chatStageRef}
+                  variant="chat"
+                  busy={!!activeChannel?.session?.busy}
+                />
                 <div
                   ref={chatScrollRef}
                   className="canvas-scroll"

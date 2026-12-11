@@ -4,6 +4,7 @@ import "katex/dist/katex.min.css";
 import { App } from "./App.js";
 import "./tokens.css";
 import "./styles.css";
+import "./bgfx/bgfx.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
