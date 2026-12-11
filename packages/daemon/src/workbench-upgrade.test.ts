@@ -378,9 +378,41 @@ describe("haoAgent workbench architecture upgrade", () => {
 
     const run = await daemon.automationEngine.triggerNow(auto.id);
     expect(run.status).toBe("suppressed");
+    expect(run.channelId).toBeTruthy();
+    expect(run.channelId).not.toBe(group.id);
+    // NO_REPLY 临时会话应自动归档，不出现在活跃会话列表中
+    expect(daemon.collabEngine.getChannel(run.channelId!)?.archived).toBe(true);
+    expect(daemon.collabEngine.listChannels().some((c) => c.id === run.channelId)).toBe(false);
     expect(daemon.automationEngine.getAutomation(auto.id)?.enabled).toBe(false);
-    // 消息流保持干净（NO_REPLY 占位消息已自动清除）
+    // 原群聊消息流保持干净
     expect(daemon.collabEngine.listMessages(group.id)).toHaveLength(0);
+
+    // 2b. 有实质输出的自动化任务应新建独立会话并保留（含指定模型与思考强度）
+    const activeAuto = daemon.automationEngine.createAutomation({
+      name: "带配置巡检测试",
+      botId: master.id,
+      channelId: group.id,
+      runtimeType: "mock",
+      model: "gpt-5.4",
+      reasoningEffort: "high",
+      sessionStrategy: "new_session",
+      triggerType: "interval",
+      intervalSec: 300,
+      prompt: "汇报仓库状态",
+      mode: "standard",
+      enabled: true,
+    });
+    const activeRun = await daemon.automationEngine.triggerNow(activeAuto.id);
+    expect(activeRun.status).toBe("completed");
+    expect(activeRun.channelId).toBeTruthy();
+    expect(activeRun.channelId).not.toBe(group.id);
+    const createdSession = daemon.collabEngine.getChannel(activeRun.channelId!);
+    expect(createdSession?.archived).toBe(false);
+    expect(createdSession?.session?.model).toBe("gpt-5.4");
+    expect(createdSession?.session?.reasoningEffort).toBe("high");
+    expect(daemon.collabEngine.listMessages(activeRun.channelId!).length).toBeGreaterThan(0);
+    expect(daemon.collabEngine.listMessages(group.id)).toHaveLength(0);
+    expect(daemon.automationEngine.listRuns(activeAuto.id)[0]?.channelId).toBe(activeRun.channelId);
 
     // 3. 异步非阻塞 send_to_bot + 完成自动回调唤醒发起方
     const masterToken = daemon.tokenRegistry.issue({

@@ -404,13 +404,17 @@ export class NotificationService {
         this.create({
           kind: isError ? "automation_failed" : "automation_completed",
           priority: isError ? "high" : "normal",
-          channelId: envelope.channelId,
+          channelId: ev.run.channelId || envelope.channelId,
           botId: autoRow?.bot_id ?? "",
           title: isError ? `自动化「${autoName}」运行失败` : `自动化「${autoName}」已完成`,
           body: collapsePreview(ev.run.summary),
           refId: ev.run.id,
           actionable: false,
-          meta: { automationId: ev.automationId, status: ev.run.status },
+          meta: {
+            automationId: ev.automationId,
+            status: ev.run.status,
+            ...(ev.run.channelId ? { runChannelId: ev.run.channelId } : {}),
+          },
         });
         break;
       }

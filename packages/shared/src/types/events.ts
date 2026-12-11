@@ -1,4 +1,4 @@
-import type { ChannelRecord, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, ToolCallSnapshot } from "./channel.js";
+import type { ChannelRecord, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, RuntimeNoticeMeta, ToolCallSnapshot } from "./channel.js";
 import type { ReasoningEffort, RuntimeType } from "./bot.js";
 import type { WorkItemComment, WorkItemRecord } from "./item.js";
 import type { OfferRecord } from "./offer.js";
@@ -24,7 +24,8 @@ export interface ApprovalRecord {
 }
 
 export type RuntimeEvent =
-  | { type: "runtime_notice"; message: string }
+  | { type: "runtime_notice"; message: string; meta?: RuntimeNoticeMeta }
+  | { type: "runtime_activity" }
   | { type: "session_ready"; externalSessionId: string }
   | { type: "text_delta"; text: string }
   | { type: "thought_delta"; text: string }
@@ -77,7 +78,7 @@ export interface RuntimeHealthInfo {
 }
 
 export type WsServerEvent =
-  | { type: "message.runtime_notice"; messageId: string; notice?: string }
+  | { type: "message.runtime_notice"; messageId: string; notice?: string; meta?: RuntimeNoticeMeta }
   | { type: "message.created"; message: MessageRecord }
   | { type: "message.delta"; messageId: string; botId: string; delta: string }
   | { type: "message.thought"; messageId: string; botId: string; delta: string }

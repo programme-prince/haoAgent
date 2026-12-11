@@ -502,12 +502,31 @@ export const HUB_MCP_TOOLS = [
   {
     name: "create_automation",
     description:
-      "在 Daemon 创建持久化自动化任务：支持 once（指定 run_at ISO 时间）、interval（interval_sec 秒）、cron（5字段 cron_expr），mode='look_around' 为只读巡检模式。",
+      "在 Daemon 创建持久化自动化任务：支持 once（指定 run_at ISO 时间）、interval（interval_sec 秒）、cron（5字段 cron_expr），mode='look_around' 为只读巡检模式。默认每次触发新建独立会话执行（NO_REPLY 时自动归档），可在创建时指定目标 Bot、运行时、模型与思考强度。",
     inputSchema: {
       type: "object",
       required: ["name", "trigger_type", "prompt"],
       properties: {
         name: { type: "string" },
+        bot_id: { type: "string", description: "执行该任务的目标 Bot ID（默认当前 Bot）" },
+        runtime_type: {
+          type: "string",
+          enum: ["claude-sdk", "codex-app", "antigravity", "opencode", "pi"],
+          description: "可选运行时覆盖（不填则使用目标 Bot 默认运行时）",
+        },
+        model: { type: "string", description: "可选模型 ID 覆盖（不填则使用运行时默认模型）" },
+        reasoning_effort: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "可选思考强度（low/medium/high/xhigh/max）",
+        },
+        session_strategy: {
+          type: "string",
+          enum: ["new_session", "reuse_channel"],
+          default: "new_session",
+          description: "会话策略：new_session（默认，每次新建会话）或 reuse_channel（复用原会话）",
+        },
+        workspace_root: { type: "string", description: "可选工作区目录（不填继承当前会话/Bot 工作区）" },
         trigger_type: { type: "string", enum: ["once", "interval", "cron"] },
         run_at: { type: "string", description: "once 类型的 ISO 触发时间" },
         interval_sec: { type: "integer", description: "interval 类型的间隔秒数（>= 10）" },
@@ -520,13 +539,25 @@ export const HUB_MCP_TOOLS = [
   },
   {
     name: "update_automation",
-    description: "更新或启停已有自动化任务。",
+    description: "更新或启停已有自动化任务（支持调整智能体、运行时、模型、思考强度与触发策略）。",
     inputSchema: {
       type: "object",
       required: ["automation_id"],
       properties: {
         automation_id: { type: "string" },
         name: { type: "string" },
+        bot_id: { type: "string" },
+        runtime_type: {
+          type: "string",
+          enum: ["claude-sdk", "codex-app", "antigravity", "opencode", "pi"],
+        },
+        model: { type: "string" },
+        reasoning_effort: {
+          type: "string",
+          enum: ["low", "medium", "high", "xhigh", "max"],
+        },
+        session_strategy: { type: "string", enum: ["new_session", "reuse_channel"] },
+        workspace_root: { type: "string" },
         trigger_type: { type: "string", enum: ["once", "interval", "cron"] },
         run_at: { type: "string" },
         interval_sec: { type: "integer" },
@@ -907,6 +938,19 @@ export class HubMcpHandler {
         }
         const automation = await this.bridge.createAutomation(ctx, {
           name,
+          botId: typeof args.bot_id === "string" && args.bot_id.trim() ? args.bot_id.trim() : undefined,
+          runtimeType:
+            typeof args.runtime_type === "string" && args.runtime_type.trim()
+              ? (args.runtime_type.trim() as CreateAutomationInput["runtimeType"])
+              : undefined,
+          model: typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined,
+          reasoningEffort:
+            typeof args.reasoning_effort === "string" && args.reasoning_effort.trim()
+              ? (args.reasoning_effort.trim() as CreateAutomationInput["reasoningEffort"])
+              : undefined,
+          sessionStrategy:
+            args.session_strategy === "reuse_channel" ? "reuse_channel" : "new_session",
+          workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root : "",
           triggerType,
           runAt: typeof args.run_at === "string" ? args.run_at : "",
           intervalSec: typeof args.interval_sec === "number" ? args.interval_sec : 0,
@@ -923,6 +967,21 @@ export class HubMcpHandler {
         if (!automationId) throw new Error("automation_id is required");
         const automation = await this.bridge.updateAutomation(ctx, automationId, {
           name: typeof args.name === "string" ? args.name : undefined,
+          botId: typeof args.bot_id === "string" && args.bot_id.trim() ? args.bot_id.trim() : undefined,
+          runtimeType:
+            typeof args.runtime_type === "string"
+              ? (args.runtime_type.trim() as UpdateAutomationInput["runtimeType"]) || null
+              : undefined,
+          model: typeof args.model === "string" ? args.model.trim() || null : undefined,
+          reasoningEffort:
+            typeof args.reasoning_effort === "string"
+              ? (args.reasoning_effort.trim() as UpdateAutomationInput["reasoningEffort"]) || null
+              : undefined,
+          sessionStrategy:
+            args.session_strategy === "reuse_channel" || args.session_strategy === "new_session"
+              ? args.session_strategy
+              : undefined,
+          workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root : undefined,
           triggerType:
             typeof args.trigger_type === "string"
               ? (args.trigger_type as UpdateAutomationInput["triggerType"])

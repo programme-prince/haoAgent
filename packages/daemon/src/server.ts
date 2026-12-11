@@ -272,7 +272,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     offerHub,
     automationEngine
   );
-  automationEngine.setExecutor((auto) => collabEngine.runAutomation(auto));
+  automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
   if (options.startAutomationScheduler !== false) {
     automationEngine.start();
   }
@@ -1120,7 +1120,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!botId || !channelId) {
           return sendJson(res, 400, { error: "botId and channelId are required" });
         }
-        const automation = automationEngine.createAutomation({ ...body, botId, channelId });
+        const sourceChannel = collabEngine.getChannel(channelId);
+        const workspaceRoot = body.workspaceRoot?.trim() || sourceChannel?.workspaceRoot || "";
+        const automation = automationEngine.createAutomation({
+          ...body,
+          botId,
+          channelId,
+          workspaceRoot,
+        });
         return sendJson(res, 201, { automation });
       }
       const autoSubMatch = pathname.match(/^\/api\/v1\/automations\/([^/]+)(?:\/(trigger|runs))?$/);

@@ -621,6 +621,8 @@ export function Inspector(props: {
           <InspectorAutomationsSubview
             automations={automations}
             activeChannel={props.activeChannel}
+            bots={props.bots}
+            runtimes={props.runtimes}
             defaultBotId={
               isGroup
                 ? props.activeChannel?.masterBotId ||
@@ -629,6 +631,7 @@ export function Inspector(props: {
                   ""
                 : bot?.id || ""
             }
+            onOpenChannel={props.onOpenChannel}
             onReload={loadAutomations}
             onToast={props.onToast}
           />

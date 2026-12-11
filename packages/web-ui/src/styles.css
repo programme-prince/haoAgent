@@ -11970,8 +11970,37 @@ body,
 .ins-auto-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 3px;
+}
+
+.ins-auto-runs {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ins-auto-run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  font-size: 11px;
+  color: var(--color-secondary);
+}
+
+.ins-auto-run-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 /* ── Files Tab (Minimal Tree) ──────────────────────────────────────── */
@@ -13361,6 +13390,34 @@ body,
   background: var(--color-warning-soft);
   border-color: rgba(180, 83, 9, 0.22);
   color: var(--color-warning);
+}
+.msg-conn-notice.neutral {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--color-surface-subtle);
+  border-color: var(--color-border-strong);
+  color: var(--color-secondary);
+}
+.msg-conn-notice-body {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+}
+.msg-conn-elapsed {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-left: 6px;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+.msg-conn-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 .msg-conn-notice.error {
   background: var(--color-error-soft);

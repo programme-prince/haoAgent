@@ -125,6 +125,75 @@ describe("haoAgent Daemon end-to-end", () => {
     }
   });
 
+  it("emits neutral tool stall notice and warn model stall notice after 90s without aborting, and pauses during approval", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "watchdog", name: "watchdog", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.getChannel(`ch_dm_${bot.id}`)!;
+    const snapshots: Array<{ notice?: string; kind?: string; toolName?: string }> = [];
+    const origRequestApproval = daemon.approvalHub.requestApproval.bind(daemon.approvalHub);
+    vi.spyOn(daemon.approvalHub, "requestApproval").mockImplementation((params) => {
+      const result = origRequestApproval(params);
+      if (params.id === "apr_pause_test") {
+        void (async () => {
+          await vi.advanceTimersByTimeAsync(120_000);
+          const mApr = engine.listMessages(channel.id)[0];
+          snapshots.push({ notice: mApr?.runtimeNotice, kind: mApr?.runtimeNoticeMeta?.kind });
+          daemon.approvalHub.decide("apr_pause_test", "allowed", "tester");
+        })();
+      }
+      return result;
+    });
+
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test-stall",
+      async *sendTurn() {
+        const tool = { callId: "t_test", toolName: "Bash", args: { command: "pnpm test" } };
+        yield { type: "tool_call", toolCall: { ...tool, status: "running" } };
+        await vi.advanceTimersByTimeAsync(90_500);
+        const m1 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m1?.runtimeNotice, kind: m1?.runtimeNoticeMeta?.kind, toolName: m1?.runtimeNoticeMeta?.toolName });
+
+        // runtime_activity clears the stall notice and resets the 90s timer
+        yield { type: "runtime_activity" };
+        await vi.advanceTimersByTimeAsync(60_000);
+        const m2 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m2?.runtimeNotice, kind: m2?.runtimeNoticeMeta?.kind });
+
+        // Waiting for human approval pauses the stall timer even past 120s
+        yield { type: "approval_request", approvalId: "apr_pause_test", actionType: "command", summary: "Run test", detail: {} };
+
+        yield { type: "tool_call", toolCall: { ...tool, status: "completed" } };
+        await vi.advanceTimersByTimeAsync(90_500);
+        const m3 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m3?.runtimeNotice, kind: m3?.runtimeNoticeMeta?.kind });
+
+        yield { type: "text_delta", text: "全部测试通过" };
+        const m4 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m4?.runtimeNotice, kind: m4?.runtimeNoticeMeta?.kind });
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "全部测试通过" };
+      },
+      async close() {},
+      async cancelTurn() {},
+      async resolveApproval() {},
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await engine.runBotTurn({ botId: bot.id, channel, prompt: "run full tests", traceId: "stall_test", parentMessageId: null, hopDepth: 0 });
+      expect(snapshots[0]?.kind).toBe("stall_tool");
+      expect(snapshots[0]?.toolName).toContain("pnpm test");
+      expect(snapshots[1]?.notice).toBeUndefined();
+      expect(snapshots[2]?.notice).toBeUndefined();
+      expect(snapshots[3]?.kind).toBe("stall_model");
+      expect(snapshots[3]?.notice).toContain("超过 90 秒");
+      expect(snapshots[4]?.notice).toBeUndefined();
+      expect(engine.listMessages(channel.id)[0]).toMatchObject({ status: "done", content: "全部测试通过" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("holds HTTP task results while a coordinator is busy, reports blockers once, and delivers on idle", async () => {
     const bot = daemon.botRegistry.createBot({ id: "outbox", name: "outbox", avatar: "", role: "", persona: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });

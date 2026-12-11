@@ -5,17 +5,27 @@ import type {
   AutomationRecord,
   AutomationRunRecord,
   AutomationRunStatus,
+  AutomationSessionStrategy,
   AutomationTriggerType,
   CreateAutomationInput,
+  ReasoningEffort,
+  RuntimeType,
   UpdateAutomationInput,
 } from "@haoagent/shared";
 import type { DaemonEventBus } from "./event-bus.js";
+
+const DEFAULT_AUTOMATION_RUN_TIMEOUT_MS = 20 * 60 * 1000;
 
 interface AutomationRow {
   id: string;
   name: string;
   bot_id: string;
   channel_id: string;
+  runtime_type: string;
+  model: string;
+  reasoning_effort: string;
+  session_strategy: string;
+  workspace_root: string;
   trigger_type: AutomationTriggerType;
   run_at: string;
   interval_sec: number;
@@ -34,15 +44,28 @@ interface AutomationRow {
 interface AutomationRunRow {
   id: string;
   automation_id: string;
+  channel_id: string;
   status: AutomationRunStatus;
   summary: string;
   started_at: string;
   finished_at: string;
 }
 
+export type AutomationCreateParams = Omit<
+  CreateAutomationInput,
+  "runAt" | "intervalSec" | "cronExpr" | "eventFilter" | "mode" | "enabled" | "sessionStrategy" | "workspaceRoot"
+> &
+  Partial<
+    Pick<
+      CreateAutomationInput,
+      "runAt" | "intervalSec" | "cronExpr" | "eventFilter" | "mode" | "enabled" | "sessionStrategy" | "workspaceRoot"
+    >
+  > & { botId: string; channelId: string };
+
 export type AutomationExecutor = (
-  automation: AutomationRecord
-) => Promise<{ status: "completed" | "suppressed" | "error"; summary: string }>;
+  automation: AutomationRecord,
+  options?: { signal?: AbortSignal }
+) => Promise<{ status: "completed" | "suppressed" | "error"; summary: string; channelId?: string }>;
 
 function parseCronField(field: string, min: number, max: number): Set<number> {
   const result = new Set<number>();
@@ -181,6 +204,7 @@ export class AutomationEngine {
   private timer: NodeJS.Timeout | null = null;
   private readonly runningIds = new Set<string>();
   private executor: AutomationExecutor | null = null;
+  private runTimeoutMs = DEFAULT_AUTOMATION_RUN_TIMEOUT_MS;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -189,6 +213,10 @@ export class AutomationEngine {
 
   setExecutor(executor: AutomationExecutor): void {
     this.executor = executor;
+  }
+
+  setRunTimeoutMs(timeoutMs: number): void {
+    this.runTimeoutMs = Math.max(0, timeoutMs);
   }
 
   start(pollIntervalMs = 15_000): void {
@@ -205,9 +233,7 @@ export class AutomationEngine {
     this.timer = null;
   }
 
-  createAutomation(
-    input: CreateAutomationInput & { botId: string; channelId: string }
-  ): AutomationRecord {
+  createAutomation(input: AutomationCreateParams): AutomationRecord {
     const id = `aut_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
     const now = new Date();
     const nowIso = now.toISOString();
@@ -219,19 +245,26 @@ export class AutomationEngine {
           now
         )
       : "";
+    const sessionStrategy: AutomationSessionStrategy = input.sessionStrategy ?? "new_session";
 
     this.db
       .prepare(
         `INSERT INTO automations
-         (id, name, bot_id, channel_id, trigger_type, run_at, interval_sec, cron_expr,
+         (id, name, bot_id, channel_id, runtime_type, model, reasoning_effort, session_strategy, workspace_root,
+          trigger_type, run_at, interval_sec, cron_expr,
           event_filter_json, prompt, mode, enabled, last_run_at, next_run_at, run_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, 0, ?, ?)`
       )
       .run(
         id,
         input.name.trim(),
         input.botId,
         input.channelId,
+        (input.runtimeType ?? "").trim(),
+        (input.model ?? "").trim(),
+        (input.reasoningEffort ?? "").trim(),
+        sessionStrategy,
+        (input.workspaceRoot ?? "").trim(),
         input.triggerType,
         (input.runAt ?? "").trim(),
         input.intervalSec ?? 0,
@@ -303,15 +336,46 @@ export class AutomationEngine {
       nextRunAt = computeNextRunAt(nextTriggerType, nextRunAtSpec, now);
     }
 
+    const nextBotId = patch.botId !== undefined ? patch.botId.trim() : existing.botId;
+    const nextRuntimeType =
+      patch.runtimeType === null
+        ? ""
+        : patch.runtimeType !== undefined
+          ? patch.runtimeType.trim()
+          : existing.runtimeType ?? "";
+    const nextModel =
+      patch.model === null
+        ? ""
+        : patch.model !== undefined
+          ? patch.model.trim()
+          : existing.model ?? "";
+    const nextReasoningEffort =
+      patch.reasoningEffort === null
+        ? ""
+        : patch.reasoningEffort !== undefined
+          ? patch.reasoningEffort.trim()
+          : existing.reasoningEffort ?? "";
+    const nextSessionStrategy = patch.sessionStrategy ?? existing.sessionStrategy;
+    const nextWorkspaceRoot =
+      patch.workspaceRoot !== undefined ? patch.workspaceRoot.trim() : existing.workspaceRoot ?? "";
+
     this.db
       .prepare(
         `UPDATE automations
-         SET name = ?, trigger_type = ?, run_at = ?, interval_sec = ?, cron_expr = ?,
+         SET name = ?, bot_id = ?, runtime_type = ?, model = ?, reasoning_effort = ?,
+             session_strategy = ?, workspace_root = ?,
+             trigger_type = ?, run_at = ?, interval_sec = ?, cron_expr = ?,
              event_filter_json = ?, prompt = ?, mode = ?, enabled = ?, next_run_at = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
         patch.name !== undefined ? patch.name.trim() : existing.name,
+        nextBotId,
+        nextRuntimeType,
+        nextModel,
+        nextReasoningEffort,
+        nextSessionStrategy,
+        nextWorkspaceRoot,
         nextTriggerType,
         (nextRunAtSpec.runAt ?? "").trim(),
         nextRunAtSpec.intervalSec ?? 0,
@@ -344,6 +408,7 @@ export class AutomationEngine {
     return rows.map((r) => ({
       id: r.id,
       automationId: r.automation_id,
+      ...(r.channel_id ? { channelId: r.channel_id } : {}),
       status: r.status,
       summary: r.summary,
       startedAt: r.started_at,
@@ -389,30 +454,52 @@ export class AutomationEngine {
 
     this.db
       .prepare(
-        `INSERT INTO automation_runs (id, automation_id, status, summary, started_at, finished_at)
-         VALUES (?, ?, 'running', '', ?, '')`
+        `INSERT INTO automation_runs (id, automation_id, channel_id, status, summary, started_at, finished_at)
+         VALUES (?, ?, '', 'running', '', ?, '')`
       )
       .run(runId, automationId, startedAt);
 
     let finalStatus: AutomationRunStatus = "completed";
     let summary = "";
+    let runChannelId = "";
+    const controller = new AbortController();
+    let timeoutTimer: NodeJS.Timeout | null = null;
     try {
-      const res = await this.executor(automation);
+      const execPromise = this.executor(automation, { signal: controller.signal });
+      const res =
+        this.runTimeoutMs > 0
+          ? await Promise.race([
+              execPromise,
+              new Promise<never>((_, reject) => {
+                timeoutTimer = setTimeout(() => {
+                  controller.abort();
+                  reject(
+                    new Error(
+                      `自动化任务执行超时（超过 ${Math.round(this.runTimeoutMs / 60_000)} 分钟未完成，已自动中止以释放调度锁）`
+                    )
+                  );
+                }, this.runTimeoutMs);
+                timeoutTimer.unref?.();
+              }),
+            ])
+          : await execPromise;
       finalStatus = res.status;
       summary = res.summary.slice(0, 500);
+      runChannelId = res.channelId ?? "";
     } catch (err) {
       finalStatus = "error";
       summary = err instanceof Error && err.message ? err.message : "Automation execution failed";
     } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
       this.runningIds.delete(automationId);
     }
 
     const finishedAt = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE automation_runs SET status = ?, summary = ?, finished_at = ? WHERE id = ?`
+        `UPDATE automation_runs SET channel_id = ?, status = ?, summary = ?, finished_at = ? WHERE id = ?`
       )
-      .run(finalStatus, summary, finishedAt, runId);
+      .run(runChannelId, finalStatus, summary, finishedAt, runId);
 
     // 计算下一次运行时间（once 类型触发后自动停用）
     const latest = this.getAutomation(automationId);
@@ -443,6 +530,7 @@ export class AutomationEngine {
       const runRecord: AutomationRunRecord = {
         id: runId,
         automationId,
+        ...(runChannelId ? { channelId: runChannelId } : {}),
         status: finalStatus,
         summary,
         startedAt,
@@ -463,6 +551,7 @@ export class AutomationEngine {
     return {
       id: runId,
       automationId,
+      ...(runChannelId ? { channelId: runChannelId } : {}),
       status: finalStatus,
       summary,
       startedAt,
@@ -477,11 +566,18 @@ export class AutomationEngine {
     } catch {
       eventFilter = {};
     }
+    const strategy: AutomationSessionStrategy =
+      row.session_strategy === "reuse_channel" ? "reuse_channel" : "new_session";
     return {
       id: row.id,
       name: row.name,
       botId: row.bot_id,
       channelId: row.channel_id,
+      ...(row.runtime_type ? { runtimeType: row.runtime_type as RuntimeType } : {}),
+      ...(row.model ? { model: row.model } : {}),
+      ...(row.reasoning_effort ? { reasoningEffort: row.reasoning_effort as ReasoningEffort } : {}),
+      sessionStrategy: strategy,
+      ...(row.workspace_root ? { workspaceRoot: row.workspace_root } : {}),
       triggerType: row.trigger_type,
       runAt: row.run_at,
       intervalSec: row.interval_sec,

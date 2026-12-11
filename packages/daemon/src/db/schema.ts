@@ -214,6 +214,11 @@ CREATE TABLE IF NOT EXISTS automations (
     name                TEXT NOT NULL,
     bot_id              TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
     channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    runtime_type        TEXT NOT NULL DEFAULT '',
+    model               TEXT NOT NULL DEFAULT '',
+    reasoning_effort    TEXT NOT NULL DEFAULT '',
+    session_strategy    TEXT NOT NULL DEFAULT 'new_session',
+    workspace_root      TEXT NOT NULL DEFAULT '',
     trigger_type        TEXT NOT NULL,
     run_at              TEXT NOT NULL DEFAULT '',
     interval_sec        INTEGER NOT NULL DEFAULT 0,
@@ -234,6 +239,7 @@ CREATE INDEX IF NOT EXISTS idx_automations_enabled_next ON automations(enabled, 
 CREATE TABLE IF NOT EXISTS automation_runs (
     id                  TEXT PRIMARY KEY,
     automation_id       TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    channel_id          TEXT NOT NULL DEFAULT '',
     status              TEXT NOT NULL,
     summary             TEXT NOT NULL DEFAULT '',
     started_at          TEXT NOT NULL,
@@ -303,6 +309,30 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!messageCols.includes("group_reply_mode")) {
     db.exec("ALTER TABLE messages ADD COLUMN group_reply_mode TEXT");
+  }
+  const automationCols = (
+    db.prepare("PRAGMA table_info(automations)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!automationCols.includes("runtime_type")) {
+    db.exec("ALTER TABLE automations ADD COLUMN runtime_type TEXT NOT NULL DEFAULT ''");
+  }
+  if (!automationCols.includes("model")) {
+    db.exec("ALTER TABLE automations ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+  }
+  if (!automationCols.includes("reasoning_effort")) {
+    db.exec("ALTER TABLE automations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''");
+  }
+  if (!automationCols.includes("session_strategy")) {
+    db.exec("ALTER TABLE automations ADD COLUMN session_strategy TEXT NOT NULL DEFAULT 'new_session'");
+  }
+  if (!automationCols.includes("workspace_root")) {
+    db.exec("ALTER TABLE automations ADD COLUMN workspace_root TEXT NOT NULL DEFAULT ''");
+  }
+  const automationRunCols = (
+    db.prepare("PRAGMA table_info(automation_runs)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!automationRunCols.includes("channel_id")) {
+    db.exec("ALTER TABLE automation_runs ADD COLUMN channel_id TEXT NOT NULL DEFAULT ''");
   }
   return db;
 }

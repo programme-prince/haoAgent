@@ -226,6 +226,11 @@ class CodexAppSession implements RuntimeSession {
       } else if (method === "item/reasoning/summaryTextDelta") {
         const delta = String(params.delta || "");
         if (delta) queue.push({ type: "thought_delta", text: delta });
+      } else if (
+        method === "item/commandExecution/outputDelta" ||
+        method === "item/fileChange/outputDelta"
+      ) {
+        queue.push({ type: "runtime_activity" });
       } else if (method === "item/started" || method === "item/completed") {
         const item = (params.item as Record<string, unknown>) ?? {};
         const itemType = String(item.type || "");

@@ -128,6 +128,10 @@ class ClaudeCodeSession implements RuntimeSession {
             `Claude Code 请求未成功（${cause}），${delay} 秒后重试（${message.attempt}/${message.max_retries}）。请检查网络或中转服务。` });
           continue;
         }
+        if (message.type === "tool_progress") {
+          queue.push({ type: "runtime_activity" });
+          continue;
+        }
         if (message.type === "system" && (message.subtype === "init" || message.subtype === "status")) {
           const applied = message.permissionMode as string | undefined;
           if (applied && applied !== mode && !(mode === "default" && applied === "manual")) {

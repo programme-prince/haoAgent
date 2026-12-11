@@ -38,6 +38,8 @@ import {
   type OfferRecord,
   type QueuedMessageRecord,
   type ReasoningEffort,
+  type RuntimeNoticeMeta,
+  type RuntimeType,
   type SendMessageInput,
   type SubsessionProgress,
   type SubsessionTimelineBlock,
@@ -274,7 +276,14 @@ export class CollabEngine implements HubBackendBridge {
   private readonly subsessionRuns = new Map<string, SubsessionRunRecord>();
   private readonly liveStreamingMessages = new Map<
     string,
-    { content: string; thought: string; toolCalls: ToolCallSnapshot[]; blocks: MessageTimelineBlock[]; runtimeNotice?: string }
+    {
+      content: string;
+      thought: string;
+      toolCalls: ToolCallSnapshot[];
+      blocks: MessageTimelineBlock[];
+      runtimeNotice?: string;
+      runtimeNoticeMeta?: RuntimeNoticeMeta;
+    }
   >();
   private readonly channelQueues = new Map<string, QueuedMessageRecord[]>();
   private readonly activeGroupReplies = new Map<string, { controller: AbortController; botIds: Set<string> }>();
@@ -1377,20 +1386,111 @@ export class CollabEngine implements HubBackendBridge {
     return resolved;
   }
 
+  private createAutomationSession(params: {
+    bot: BotConfig;
+    name: string;
+    runtimeType: RuntimeType;
+    model?: string;
+    reasoningEffort?: ReasoningEffort;
+    workspaceRoot: string;
+  }): ChannelRecord {
+    this.db.exec("BEGIN");
+    try {
+      const channel = this.createChannel({
+        type: "dm",
+        name: params.name.slice(0, 80),
+        masterBotId: params.bot.id,
+        memberBotIds: [params.bot.id],
+        workspaceRoot: params.workspaceRoot,
+        maxHops: 4,
+      });
+      const effectivePolicy = this.resolveDefaultApprovalPolicy(params.bot, params.runtimeType);
+      const effectiveModel = params.model?.trim() || null;
+      const effectiveEffort = params.reasoningEffort ?? null;
+      this.db
+        .prepare(
+          `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort)
+           VALUES (?, ?, COALESCE(?, 'ask-all'), ?, ?)`
+        )
+        .run(channel.id, params.runtimeType, effectivePolicy, effectiveModel, effectiveEffort);
+      this.db.exec("COMMIT");
+      const created = this.getChannel(channel.id)!;
+      this.eventBus.emit(created.id, "channel-create", {
+        type: "channel.created",
+        channel: created,
+      });
+      return created;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private archiveChannelSilently(channelId: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare("UPDATE channels SET archived = 1, updated_at = ? WHERE id = ?")
+      .run(now, channelId);
+    this.db
+      .prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'")
+      .run(channelId);
+    const updated = this.getChannel(channelId);
+    if (updated) {
+      this.eventBus.emit(channelId, "channel-update", {
+        type: "channel.updated",
+        channel: updated,
+      });
+    }
+  }
+
   /**
    * 供 AutomationEngine 调度执行的统一入口
    */
   async runAutomation(
-    automation: AutomationRecord
-  ): Promise<{ status: "completed" | "suppressed" | "error"; summary: string }> {
-    const channel = this.getChannel(automation.channelId);
-    if (!channel) {
-      return { status: "error", summary: `频道不存在: ${automation.channelId}` };
-    }
+    automation: AutomationRecord,
+    options?: { signal?: AbortSignal }
+  ): Promise<{ status: "completed" | "suppressed" | "error"; summary: string; channelId?: string }> {
     const bot = this.botRegistry.getBot(automation.botId);
     if (!bot || !bot.enabled) {
       return { status: "error", summary: `Bot 不可用: ${automation.botId}` };
     }
+    const sourceChannel = this.getChannel(automation.channelId);
+    const reuseChannel = automation.sessionStrategy === "reuse_channel";
+    if (reuseChannel && !sourceChannel) {
+      return { status: "error", summary: `频道不存在: ${automation.channelId}` };
+    }
+
+    let targetChannel: ChannelRecord;
+    let createdFreshSession = false;
+    if (reuseChannel) {
+      targetChannel = sourceChannel!;
+    } else {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, "0");
+      const stamp = `${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      const sessionName = `[定时] ${automation.name} · ${stamp}`;
+      const runtimeType: RuntimeType = automation.runtimeType || bot.runtimeType;
+      const workspaceRoot =
+        automation.workspaceRoot?.trim() ||
+        sourceChannel?.workspaceRoot ||
+        bot.workspaceRoot ||
+        this.settingsStore?.getSettings().defaultWorkspaceRoot ||
+        "";
+      targetChannel = this.createAutomationSession({
+        bot,
+        name: sessionName,
+        runtimeType,
+        model: automation.model,
+        reasoningEffort: automation.reasoningEffort,
+        workspaceRoot,
+      });
+      createdFreshSession = true;
+    }
+
+    const onAbort = () => {
+      void this.cancelChannel(targetChannel.id, { drainQueue: false });
+    };
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
 
     const traceId = makeSortableId("trcauto");
     this.traceTurnCounts.set(traceId, 0);
@@ -1400,23 +1500,46 @@ export class CollabEngine implements HubBackendBridge {
         ? "【只读主动巡检模式（Look-around）】你只能只读检查现状并提出建议，严禁修改代码、改动状态或执行破坏性操作。如果当前没有值得打扰主人的发现或建议，请仅回复 NO_REPLY。\n\n"
         : `【常驻自动化触发：${automation.name}】若本次检查无需要向用户汇报的新进展，请仅回复 ${NO_REPLY_TOKEN}。\n\n`;
 
-    const res = await this.runBotTurn({
-      botId: bot.id,
-      channel,
-      traceId,
-      hopDepth: 0,
-      prompt: `${lookAroundGuard}${automation.prompt}`,
-      parentMessageId: null,
-      sourceGateway: "api",
-    });
+    try {
+      const res = await this.runBotTurn({
+        botId: bot.id,
+        channel: targetChannel,
+        traceId,
+        hopDepth: 0,
+        prompt: `${lookAroundGuard}${automation.prompt}`,
+        parentMessageId: null,
+        sourceGateway: "api",
+      });
 
-    if (res.suppressed) {
-      return { status: "suppressed", summary: "Bot 判定无需打扰，已静默收口 (NO_REPLY)" };
+      if (res.suppressed) {
+        if (createdFreshSession) {
+          this.archiveChannelSilently(targetChannel.id);
+        }
+        return {
+          status: "suppressed",
+          summary: createdFreshSession
+            ? "Bot 判定无需打扰，已静默收口并自动归档会话 (NO_REPLY)"
+            : "Bot 判定无需打扰，已静默收口 (NO_REPLY)",
+          channelId: targetChannel.id,
+        };
+      }
+      if (res.message.status === "error" || res.message.status === "cancelled") {
+        return {
+          status: "error",
+          summary:
+            res.finalText ||
+            (res.message.status === "cancelled" ? "自动化任务已超时或被中止" : "自动化执行失败"),
+          channelId: targetChannel.id,
+        };
+      }
+      return {
+        status: "completed",
+        summary: res.finalText.slice(0, 300),
+        channelId: targetChannel.id,
+      };
+    } finally {
+      options?.signal?.removeEventListener("abort", onAbort);
     }
-    if (res.message.status === "error") {
-      return { status: "error", summary: res.finalText };
-    }
-    return { status: "completed", summary: res.finalText.slice(0, 300) };
   }
 
   private wakeBotForOfferDecision(offer: OfferRecord): void {
@@ -1550,11 +1673,14 @@ export class CollabEngine implements HubBackendBridge {
         status,
         sourceGateway: botMessage.sourceGateway,
       }, { originalStart: botMessage.createdAt });
+      const prevLive = this.liveStreamingMessages.get(oldId);
       this.liveStreamingMessages.delete(oldId);
       if (status === "streaming") {
         this.liveStreamingMessages.set(fresh.id, {
           content,
           thought,
+          runtimeNotice: prevLive?.runtimeNotice,
+          runtimeNoticeMeta: prevLive?.runtimeNoticeMeta,
           toolCalls: Array.from(toolCallsMap.values()),
           blocks: blocks.map((b) => ({ ...b })),
         });
@@ -1659,13 +1785,87 @@ export class CollabEngine implements HubBackendBridge {
     let finalStatus: MessageRecord["status"] = "done";
     let lastPersistedAt = 0;
     let runtimeNotice: string | undefined;
-    const setRuntimeNotice = (notice?: string) => {
-      if (notice === runtimeNotice) return;
-      runtimeNotice = notice;
-      const snapshot = this.liveStreamingMessages.get(botMessage.id);
-      if (snapshot) snapshot.runtimeNotice = notice;
-      this.eventBus.emit(params.channel.id, params.traceId, { type: "message.runtime_notice", messageId: botMessage.id, notice });
+    let runtimeNoticeMeta: RuntimeNoticeMeta | undefined;
+    let activeStallNotice = false;
+    let waitingApproval = false;
+    let stallTimer: NodeJS.Timeout | null = null;
+    let lastActivityAtMs = Date.now();
+    const STALL_NOTICE_THRESHOLD_MS = 90_000;
+
+    const clearStallTimer = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
     };
+
+    const getRunningToolLabel = (): string | undefined => {
+      const running = Array.from(toolCallsMap.values()).filter(
+        (tc) => tc.status === "running" || tc.status === "pending"
+      );
+      if (running.length === 0) return undefined;
+      const latest = running[running.length - 1];
+      const cmd = latest.args?.command;
+      if (typeof cmd === "string" && cmd.trim()) {
+        const trimmed = cmd.replace(/\s+/g, " ").trim();
+        const shortCmd = trimmed.length > 44 ? `${trimmed.slice(0, 44)}…` : trimmed;
+        return `${latest.toolName}: ${shortCmd}`;
+      }
+      return latest.toolName;
+    };
+
+    const setRuntimeNotice = (notice?: string, meta?: RuntimeNoticeMeta) => {
+      const nextMeta = notice ? meta : undefined;
+      if (
+        notice === runtimeNotice &&
+        nextMeta?.kind === runtimeNoticeMeta?.kind &&
+        nextMeta?.sinceAt === runtimeNoticeMeta?.sinceAt &&
+        nextMeta?.toolName === runtimeNoticeMeta?.toolName
+      ) {
+        return;
+      }
+      runtimeNotice = notice;
+      runtimeNoticeMeta = nextMeta;
+      const snapshot = this.liveStreamingMessages.get(botMessage.id);
+      if (snapshot) {
+        snapshot.runtimeNotice = notice;
+        snapshot.runtimeNoticeMeta = nextMeta;
+      }
+      this.eventBus.emit(params.channel.id, params.traceId, {
+        type: "message.runtime_notice",
+        messageId: botMessage.id,
+        notice,
+        ...(nextMeta ? { meta: nextMeta } : {}),
+      });
+    };
+
+    const scheduleStallWatchdog = () => {
+      clearStallTimer();
+      if (signal.aborted || waitingApproval) return;
+      lastActivityAtMs = Date.now();
+      stallTimer = setTimeout(() => {
+        stallTimer = null;
+        if (signal.aborted || waitingApproval) return;
+        // Preserve explicit upstream retry/error notices rather than overwriting them.
+        if (runtimeNotice && !activeStallNotice) return;
+        const sinceAt = new Date(lastActivityAtMs).toISOString();
+        const runningTool = getRunningToolLabel();
+        activeStallNotice = true;
+        if (runningTool) {
+          setRuntimeNotice(
+            `工具「${runningTool}」已持续运行超过 90 秒，暂无新步骤推进（如正在执行全量测试或构建请耐心等待；不会自动中断原生请求，可按需手动停止）。`,
+            { kind: "stall_tool", sinceAt, toolName: runningTool }
+          );
+        } else {
+          setRuntimeNotice(
+            "超过 90 秒未检测到新输出或步骤推进，可能是长思考或上游代理静默断流；不会自动中断原生请求，可按需手动停止重试。",
+            { kind: "stall_model", sinceAt }
+          );
+        }
+      }, STALL_NOTICE_THRESHOLD_MS);
+      stallTimer.unref?.();
+    };
+
     const syncLiveSnapshot = (forcePersist = false) => {
       const toolCallsSnapshot = Array.from(toolCallsMap.values());
       const blocksSnapshot = blocks.map((b) => ({ ...b }));
@@ -1673,6 +1873,7 @@ export class CollabEngine implements HubBackendBridge {
         content,
         thought,
         runtimeNotice,
+        runtimeNoticeMeta,
         toolCalls: toolCallsSnapshot,
         blocks: blocksSnapshot,
       });
@@ -1837,12 +2038,32 @@ export class CollabEngine implements HubBackendBridge {
         turnPrompt = `${turnPrompt}\n\n[用户附带文件，可直接读取处理]\n${attachmentLines.join("\n")}`;
       }
 
+      scheduleStallWatchdog();
       for await (const ev of session.sendTurn(turnPrompt, params.attachments)) {
-        if (ev.type === "runtime_notice") {
-          setRuntimeNotice(ev.message);
+        if (ev.type === "runtime_activity") {
+          if (activeStallNotice) {
+            activeStallNotice = false;
+            setRuntimeNotice();
+          }
+          scheduleStallWatchdog();
           continue;
         }
-        if (ev.type !== "session_ready") setRuntimeNotice();
+        if (ev.type === "runtime_notice") {
+          activeStallNotice = false;
+          setRuntimeNotice(ev.message, ev.meta ?? { kind: "upstream_retry", sinceAt: new Date().toISOString() });
+          scheduleStallWatchdog();
+          continue;
+        }
+        if (ev.type === "session_ready") {
+          if (activeStallNotice) {
+            activeStallNotice = false;
+            setRuntimeNotice();
+          }
+          scheduleStallWatchdog();
+        } else {
+          activeStallNotice = false;
+          setRuntimeNotice();
+        }
         if (ev.type === "session_ready" && ev.externalSessionId) {
           this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
         } else if (ev.type === "text_delta") {
@@ -1865,6 +2086,7 @@ export class CollabEngine implements HubBackendBridge {
             botId: bot.id,
             delta: ev.text,
           });
+          scheduleStallWatchdog();
         } else if (ev.type === "thought_delta") {
           thought += ev.text;
           appendTimelineBlock(blocks, "thought", ev.text);
@@ -1875,6 +2097,7 @@ export class CollabEngine implements HubBackendBridge {
             botId: bot.id,
             delta: ev.text,
           });
+          scheduleStallWatchdog();
         } else if (ev.type === "tool_call") {
           const prev = toolCallsMap.get(ev.toolCall.callId);
           const merged: ToolCallSnapshot = {
@@ -1901,7 +2124,10 @@ export class CollabEngine implements HubBackendBridge {
             botId: bot.id,
             toolCall: merged,
           });
+          scheduleStallWatchdog();
         } else if (ev.type === "approval_request") {
+          waitingApproval = true;
+          clearStallTimer();
           const { promise } = this.approvalHub.requestApproval({
             id: ev.approvalId,
             traceId: params.traceId,
@@ -1918,7 +2144,10 @@ export class CollabEngine implements HubBackendBridge {
             res.status === "allowed" ? "allow" : "deny",
             res.decisionNote
           );
+          waitingApproval = false;
+          scheduleStallWatchdog();
         } else if (ev.type === "error") {
+          clearStallTimer();
           setRuntimeNotice(ev.message);
           finalStatus = "error";
           const errLine = `⚠️ ${ev.message}`;
@@ -1926,12 +2155,15 @@ export class CollabEngine implements HubBackendBridge {
           const lastBlock = blocks[blocks.length - 1];
           appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
         } else if (ev.type === "turn_complete") {
+          clearStallTimer();
           if (ev.finalText && !content) {
             content = ev.finalText;
             appendTimelineBlock(blocks, "text", ev.finalText);
           }
           if (ev.stopReason === "cancelled") finalStatus = "cancelled";
           else if (ev.stopReason === "error") finalStatus = "error";
+        } else {
+          scheduleStallWatchdog();
         }
       }
     } catch (err) {
@@ -1944,6 +2176,7 @@ export class CollabEngine implements HubBackendBridge {
         appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
       }
     } finally {
+      clearStallTimer();
       this.activeTurnBlockAppenders.delete(turnKey);
       this.tokenRegistry.revoke(hubToken);
       if (dispatchToken) this.dispatchTokens.delete(dispatchToken);
@@ -3471,6 +3704,7 @@ export class CollabEngine implements HubBackendBridge {
       ...(row.group_reply_mode ? { groupReplyMode: row.group_reply_mode } : {}),
       content: live ? live.content : row.content,
       ...(live?.runtimeNotice && { runtimeNotice: live.runtimeNotice }),
+      ...(live?.runtimeNotice && live?.runtimeNoticeMeta && { runtimeNoticeMeta: live.runtimeNoticeMeta }),
       thought: live ? live.thought : row.thought,
       toolCalls: live ? live.toolCalls.map((tc) => ({ ...tc })) : toolCalls,
       ...(effectiveBlocks.length > 0 ? { blocks: effectiveBlocks } : {}),

@@ -4,6 +4,7 @@ import type {
   MessageRecord,
   MessageStatus,
   MessageTimelineBlock,
+  RuntimeNoticeMeta,
   RuntimeType,
   SubsessionTimelineBlock,
   ToolCallSnapshot,
@@ -507,11 +508,14 @@ export function MessageTimeline(props: {
   onJumpToSession?: (sessionId: string) => void;
   connectionState?: WsConnectionState;
   runtimeNotice?: string;
+  runtimeNoticeMeta?: RuntimeNoticeMeta;
   workspace?: string;
   onOpenFile?: (path: string) => void;
   onReconnectNow?: () => void;
   onRefreshProgress?: () => void;
   onCopyPartial?: () => void;
+  onStopTurn?: () => void;
+  onStopAndRetry?: () => void;
 }) {
   const isStreaming = props.status === "streaming";
   const [completedOpenOverride, setCompletedOpenOverride] = useState<boolean | undefined>(undefined);
@@ -519,6 +523,19 @@ export function MessageTimeline(props: {
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
   const [showConnDetail, setShowConnDetail] = useState(false);
+  const noticeSinceMs = useMemo(() => {
+    const raw = props.runtimeNoticeMeta?.sinceAt;
+    if (!raw) return null;
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? null : parsed;
+  }, [props.runtimeNoticeMeta?.sinceAt]);
+  const [noticeNowMs, setNoticeNowMs] = useState<number>(() => Date.now());
+  React.useEffect(() => {
+    if (!isStreaming || !props.runtimeNotice || noticeSinceMs === null) return;
+    setNoticeNowMs(Date.now());
+    const id = window.setInterval(() => setNoticeNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isStreaming, props.runtimeNotice, noticeSinceMs]);
   const files = useMemo(() => props.onOpenFile && ({
     root: props.workspace ?? "", paths: props.toolCalls.flatMap(toolFilePaths), open: props.onOpenFile,
   }), [props.workspace, props.toolCalls, props.onOpenFile]);
@@ -744,9 +761,45 @@ export function MessageTimeline(props: {
         </div>
       );
     }
-    return props.runtimeNotice ? (
-      <div className="msg-conn-notice warn" role="status">{props.runtimeNotice}</div>
-    ) : null;
+    if (!props.runtimeNotice) return null;
+    const kind = props.runtimeNoticeMeta?.kind;
+    const isToolStall = kind === "stall_tool";
+    const elapsedSec =
+      noticeSinceMs !== null ? Math.max(0, Math.floor((noticeNowMs - noticeSinceMs) / 1000)) : null;
+    const elapsedLabel =
+      elapsedSec !== null && elapsedSec >= 1
+        ? elapsedSec >= 60
+          ? `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, "0")}s`
+          : `${elapsedSec}s`
+        : "";
+    const showStop = Boolean(props.onStopTurn) && (isToolStall || kind === "stall_model" || kind === "upstream_retry");
+    const showRetry = Boolean(props.onStopAndRetry) && (kind === "stall_model" || kind === "upstream_retry");
+    return (
+      <div className={`msg-conn-notice ${isToolStall ? "neutral" : "warn"}`} role="status">
+        <span className="msg-conn-notice-body">
+          {props.runtimeNotice}
+          {elapsedLabel && (
+            <span className="msg-conn-elapsed">
+              {isToolStall ? `已运行 ${elapsedLabel}` : `已静默 ${elapsedLabel}`}
+            </span>
+          )}
+        </span>
+        {(showStop || showRetry) && (
+          <span className="msg-conn-inline-actions">
+            {showStop && (
+              <button type="button" className="btn xs" onClick={props.onStopTurn}>
+                停止
+              </button>
+            )}
+            {showRetry && (
+              <button type="button" className="btn xs" onClick={props.onStopAndRetry}>
+                停止并重试
+              </button>
+            )}
+          </span>
+        )}
+      </div>
+    );
   };
 
   const renderThoughtEntry = (entry: { kind: "thought"; key: string; text: string }, isLiveActive: boolean) => {

@@ -3,6 +3,7 @@ import type {
   ApprovalPolicy,
   AutomationMode,
   AutomationRecord,
+  AutomationRunRecord,
   AutomationTriggerType,
   BotConfig,
   ChannelRecord,
@@ -10,6 +11,7 @@ import type {
   LocalSkillInfo,
   MemoryCategory,
   MemoryItem,
+  ReasoningEffort,
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
@@ -1046,15 +1048,54 @@ export function InspectorMemorySubview(props: {
 
 /* ── 4. Automations Drill-Down Subview (← Name / 自动化) ─────────────── */
 
+const AUTO_RUNTIME_LABELS: Record<string, string> = {
+  "claude-sdk": "Claude Code",
+  "codex-app": "Codex",
+  antigravity: "Antigravity CLI",
+  opencode: "OpenCode CLI",
+  pi: "Pi",
+  acp: "ACP",
+  mock: "Mock",
+};
+
+const AUTO_INTERACTIVE_RUNTIMES: RuntimeType[] = [
+  "codex-app",
+  "claude-sdk",
+  "antigravity",
+  "opencode",
+  "pi",
+];
+
+const AUTO_EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string; sublabel: string }> = [
+  { value: "low", label: "Low", sublabel: "快速响应" },
+  { value: "medium", label: "Medium", sublabel: "均衡推理" },
+  { value: "high", label: "High", sublabel: "深度思考" },
+  { value: "xhigh", label: "Extra High", sublabel: "极深推理" },
+  { value: "max", label: "Max", sublabel: "满血推理" },
+];
+
 export function InspectorAutomationsSubview(props: {
   automations: AutomationRecord[];
   activeChannel: ChannelRecord | null;
+  bots: BotConfig[];
+  runtimes: RuntimeHealthInfo[];
   defaultBotId: string;
+  onOpenChannel?: (channelId: string) => void;
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
+  const enabledBots = useMemo(
+    () => props.bots.filter((b) => b.enabled),
+    [props.bots]
+  );
+  const botMap = useMemo(() => new Map(props.bots.map((b) => [b.id, b])), [props.bots]);
+
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
+  const [selectedBotId, setSelectedBotId] = useState(props.defaultBotId || enabledBots[0]?.id || "");
+  const [selectedRuntime, setSelectedRuntime] = useState<string>("");
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [selectedEffort, setSelectedEffort] = useState<string>("");
   const [triggerType, setTriggerType] = useState<AutomationTriggerType>("interval");
   const [intervalMin, setIntervalMin] = useState("60");
   const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
@@ -1062,6 +1103,32 @@ export function InspectorAutomationsSubview(props: {
   const [mode, setMode] = useState<AutomationMode>("look_around");
   const [prompt, setPrompt] = useState("");
   const [busyId, setBusyId] = useState("");
+  const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
+  const [runsByAutoId, setRunsByAutoId] = useState<Record<string, AutomationRunRecord[]>>({});
+
+  useEffect(() => {
+    if (!selectedBotId && (props.defaultBotId || enabledBots[0]?.id)) {
+      setSelectedBotId(props.defaultBotId || enabledBots[0]?.id || "");
+    }
+  }, [props.defaultBotId, enabledBots, selectedBotId]);
+
+  const selectedBot = botMap.get(selectedBotId) ?? enabledBots[0] ?? props.bots[0];
+  const effectiveRuntime = (selectedRuntime || selectedBot?.runtimeType || "claude-sdk") as RuntimeType;
+
+  const availableModels = useMemo(() => {
+    const rtInfo = props.runtimes.find((r) => r.type === effectiveRuntime);
+    return rtInfo?.models ?? [];
+  }, [props.runtimes, effectiveRuntime]);
+
+  const availableEfforts = useMemo(() => {
+    const modelOpt =
+      availableModels.find((m) => m.id === selectedModel) ??
+      availableModels.find((m) => m.isDefault);
+    if (modelOpt?.reasoningEfforts && modelOpt.reasoningEfforts.length > 0) {
+      return AUTO_EFFORT_OPTIONS.filter((o) => modelOpt.reasoningEfforts!.includes(o.value));
+    }
+    return AUTO_EFFORT_OPTIONS;
+  }, [availableModels, selectedModel]);
 
   const describeSchedule = (a: AutomationRecord) => {
     if (a.triggerType === "once") {
@@ -1075,11 +1142,41 @@ export function InspectorAutomationsSubview(props: {
     return `Cron ${a.cronExpr}`;
   };
 
+  const describeBinding = (a: AutomationRecord) => {
+    const bot = botMap.get(a.botId);
+    const rt = a.runtimeType || bot?.runtimeType;
+    const parts: string[] = [bot?.name || a.botId];
+    if (rt) parts.push(AUTO_RUNTIME_LABELS[rt] || rt);
+    if (a.model) parts.push(a.model);
+    if (a.reasoningEffort) parts.push(a.reasoningEffort.toUpperCase());
+    parts.push(a.sessionStrategy === "reuse_channel" ? "复用会话" : "新建会话");
+    return parts.join(" · ");
+  };
+
+  const loadRuns = async (automationId: string) => {
+    try {
+      const res = await api.listAutomationRuns(automationId);
+      setRunsByAutoId((prev) => ({ ...prev, [automationId]: res.runs }));
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleToggleRuns = async (automationId: string) => {
+    if (expandedRunsId === automationId) {
+      setExpandedRunsId(null);
+      return;
+    }
+    setExpandedRunsId(automationId);
+    await loadRuns(automationId);
+  };
+
   const handleCreate = async () => {
     if (!name.trim() || !prompt.trim()) return;
+    const targetBotId = selectedBotId || props.defaultBotId;
     const channelId =
-      props.activeChannel?.id || (props.defaultBotId ? `ch_dm_${props.defaultBotId}` : "");
-    if (!props.defaultBotId || !channelId) {
+      props.activeChannel?.id || (targetBotId ? `ch_dm_${targetBotId}` : "");
+    if (!targetBotId || !channelId) {
       props.onToast("缺少目标 Bot 或会话");
       return;
     }
@@ -1087,8 +1184,13 @@ export function InspectorAutomationsSubview(props: {
     try {
       await api.createAutomation({
         name: name.trim(),
-        botId: props.defaultBotId,
+        botId: targetBotId,
         channelId,
+        ...(selectedRuntime ? { runtimeType: selectedRuntime as RuntimeType } : {}),
+        ...(selectedModel ? { model: selectedModel } : {}),
+        ...(selectedEffort ? { reasoningEffort: selectedEffort as ReasoningEffort } : {}),
+        sessionStrategy: "new_session",
+        workspaceRoot: props.activeChannel?.workspaceRoot || selectedBot?.workspaceRoot || "",
         triggerType,
         runAt: triggerType === "once" ? runAt.trim() : "",
         intervalSec: triggerType === "interval" ? Math.max(60, Number(intervalMin) * 60) : 0,
@@ -1100,9 +1202,11 @@ export function InspectorAutomationsSubview(props: {
       });
       setName("");
       setPrompt("");
+      setSelectedModel("");
+      setSelectedEffort("");
       setShowCreate(false);
       await props.onReload();
-      props.onToast("已创建自动化任务");
+      props.onToast("已创建自动化任务（每次触发新建独立会话）");
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : "创建失败");
     } finally {
@@ -1128,10 +1232,13 @@ export function InspectorAutomationsSubview(props: {
     try {
       const res = await api.triggerAutomation(auto.id);
       await props.onReload();
+      if (expandedRunsId === auto.id) {
+        await loadRuns(auto.id);
+      }
       props.onToast(
         res.run.status === "suppressed"
-          ? "巡检完成：无新发现，已静默"
-          : `已执行完成 (${res.run.status})`
+          ? "巡检完成：无新发现，会话已自动归档"
+          : `已在新会话执行完成 (${res.run.status})`
       );
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : "运行失败");
@@ -1176,6 +1283,70 @@ export function InspectorAutomationsSubview(props: {
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
+          <div className="ins-inline-row-2">
+            <InspectorCompactSelect
+              value={selectedBotId}
+              popoverTitle="执行智能体"
+              options={(enabledBots.length > 0 ? enabledBots : props.bots).map((b) => ({
+                value: b.id,
+                label: b.name,
+                sublabel: AUTO_RUNTIME_LABELS[b.runtimeType] || b.runtimeType,
+              }))}
+              onChange={(v) => {
+                setSelectedBotId(v);
+                setSelectedRuntime("");
+                setSelectedModel("");
+                setSelectedEffort("");
+              }}
+            />
+            <InspectorCompactSelect
+              value={selectedRuntime}
+              popoverTitle="执行运行时"
+              options={[
+                {
+                  value: "",
+                  label: `默认 (${AUTO_RUNTIME_LABELS[selectedBot?.runtimeType ?? ""] || selectedBot?.runtimeType || "Bot"})`,
+                  sublabel: "跟随所选 Bot 默认运行时",
+                },
+                ...AUTO_INTERACTIVE_RUNTIMES.map((rt) => ({
+                  value: rt,
+                  label: AUTO_RUNTIME_LABELS[rt] || rt,
+                })),
+              ]}
+              onChange={(v) => {
+                setSelectedRuntime(v);
+                setSelectedModel("");
+                setSelectedEffort("");
+              }}
+            />
+          </div>
+          <div className="ins-inline-row-2">
+            <InspectorCompactSelect
+              value={selectedModel}
+              popoverTitle="执行模型"
+              options={[
+                { value: "", label: "默认模型", sublabel: "跟随运行时默认" },
+                ...availableModels.map((m) => ({
+                  value: m.id,
+                  label: m.label || m.id,
+                  sublabel: m.description,
+                })),
+              ]}
+              onChange={(v) => {
+                setSelectedModel(v);
+                setSelectedEffort("");
+              }}
+            />
+            <InspectorCompactSelect
+              value={selectedEffort}
+              popoverTitle="思考强度"
+              options={[
+                { value: "", label: "默认强度", sublabel: "跟随模型默认" },
+                ...availableEfforts,
+              ]}
+              onChange={setSelectedEffort}
+            />
+          </div>
           <div className="ins-inline-row-2">
             <InspectorCompactSelect
               value={triggerType}
@@ -1230,6 +1401,9 @@ export function InspectorAutomationsSubview(props: {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
+          <div className="ins-quiet-note">
+            每次触发自动新建独立会话执行；无新发现（NO_REPLY）时自动归档。
+          </div>
           <div className="ins-inline-form-actions">
             <button type="button" className="ins-ghost-btn" onClick={() => setShowCreate(false)}>
               取消
@@ -1252,46 +1426,92 @@ export function InspectorAutomationsSubview(props: {
         </div>
       ) : (
         <div className="ins-auto-list">
-          {props.automations.map((auto) => (
-            <div key={auto.id} className={`ins-auto-card ${auto.enabled ? "" : "paused"}`}>
-              <div className="ins-auto-top">
-                <div className="ins-auto-title-wrap">
-                  <span className="ins-auto-name">{auto.name}</span>
-                  <span className="ins-mini-tag">
-                    {auto.mode === "look_around" ? "巡检" : "标准"}
-                  </span>
+          {props.automations.map((auto) => {
+            const runsOpen = expandedRunsId === auto.id;
+            const runs = runsByAutoId[auto.id] ?? [];
+            return (
+              <div key={auto.id} className={`ins-auto-card ${auto.enabled ? "" : "paused"}`}>
+                <div className="ins-auto-top">
+                  <div className="ins-auto-title-wrap">
+                    <span className="ins-auto-name">{auto.name}</span>
+                    <span className="ins-mini-tag">
+                      {auto.mode === "look_around" ? "巡检" : "标准"}
+                    </span>
+                  </div>
+                  <ToggleSwitch
+                    checked={auto.enabled}
+                    disabled={busyId === auto.id}
+                    ariaLabel={`切换 ${auto.name}`}
+                    onChange={() => void handleToggle(auto)}
+                  />
                 </div>
-                <ToggleSwitch
-                  checked={auto.enabled}
-                  disabled={busyId === auto.id}
-                  ariaLabel={`切换 ${auto.name}`}
-                  onChange={() => void handleToggle(auto)}
-                />
+                <div className="ins-auto-meta">{describeBinding(auto)}</div>
+                <div className="ins-auto-meta">
+                  {describeSchedule(auto)} · 已跑 {auto.runCount} 次
+                </div>
+                {auto.prompt && <div className="ins-auto-prompt">{auto.prompt}</div>}
+                <div className="ins-auto-actions">
+                  <button
+                    type="button"
+                    className="ins-subtle-action"
+                    disabled={busyId === auto.id}
+                    onClick={() => void handleTrigger(auto)}
+                  >
+                    <IconPlay size={10} /> 立即运行
+                  </button>
+                  <button
+                    type="button"
+                    className="ins-subtle-action"
+                    disabled={busyId === auto.id}
+                    onClick={() => void handleToggleRuns(auto.id)}
+                  >
+                    <IconClock size={10} /> {runsOpen ? "收起记录" : "运行记录"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ins-subtle-action muted"
+                    disabled={busyId === auto.id}
+                    onClick={() => void handleDelete(auto)}
+                  >
+                    <IconTrash size={11} /> 删除
+                  </button>
+                </div>
+                {runsOpen && (
+                  <div className="ins-auto-runs">
+                    {runs.length === 0 ? (
+                      <div className="ins-quiet-note">暂无运行记录</div>
+                    ) : (
+                      runs.slice(0, 5).map((run) => (
+                        <div key={run.id} className="ins-auto-run-row">
+                          <div className="ins-auto-run-meta">
+                            <span className="ins-mini-tag">
+                              {run.status === "completed"
+                                ? "完成"
+                                : run.status === "suppressed"
+                                  ? "已归档"
+                                  : run.status === "error"
+                                    ? "失败"
+                                    : "运行中"}
+                            </span>
+                            <span>{new Date(run.startedAt).toLocaleString()}</span>
+                          </div>
+                          {run.channelId && run.status !== "suppressed" && props.onOpenChannel && (
+                            <button
+                              type="button"
+                              className="ins-text-action"
+                              onClick={() => props.onOpenChannel?.(run.channelId!)}
+                            >
+                              打开会话
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
               </div>
-              <div className="ins-auto-meta">
-                {describeSchedule(auto)} · 已跑 {auto.runCount} 次
-              </div>
-              {auto.prompt && <div className="ins-auto-prompt">{auto.prompt}</div>}
-              <div className="ins-auto-actions">
-                <button
-                  type="button"
-                  className="ins-subtle-action"
-                  disabled={busyId === auto.id}
-                  onClick={() => void handleTrigger(auto)}
-                >
-                  <IconPlay size={10} /> 立即运行
-                </button>
-                <button
-                  type="button"
-                  className="ins-subtle-action muted"
-                  disabled={busyId === auto.id}
-                  onClick={() => void handleDelete(auto)}
-                >
-                  <IconTrash size={11} /> 删除
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

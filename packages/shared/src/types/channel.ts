@@ -139,9 +139,21 @@ const GroupReplyInputSchema = z.object({
 });
 export type GroupReplyInput = z.infer<typeof GroupReplyInputSchema>;
 
+export type RuntimeNoticeKind = "upstream_retry" | "stall_model" | "stall_tool";
+
+export interface RuntimeNoticeMeta {
+  kind: RuntimeNoticeKind;
+  /** ISO timestamp when waiting / silence began, used for live elapsed display. */
+  sinceAt?: string;
+  /** Short label of the currently running tool when kind === "stall_tool". */
+  toolName?: string;
+}
+
 export interface MessageRecord {
   /** Live upstream status, available while the runtime is waiting or retrying. */
   runtimeNotice?: string;
+  /** Optional structured metadata for runtimeNotice (stall detection / tool vs model waiting). */
+  runtimeNoticeMeta?: RuntimeNoticeMeta;
   id: string;
   channelId: string;
   traceId: string;

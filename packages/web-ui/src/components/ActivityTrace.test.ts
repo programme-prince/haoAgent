@@ -53,6 +53,36 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(html).not.toContain("立即重连");
   });
 
+  it("renders a neutral notice for long-running tools and a warn notice with retry for model stalls", () => {
+    const toolHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [{ callId: "t1", toolName: "Bash", args: { command: "pnpm test" }, status: "running" }],
+      runtimeNotice: "工具「Bash: pnpm test」已持续运行超过 90 秒",
+      runtimeNoticeMeta: { kind: "stall_tool", sinceAt: new Date(Date.now() - 95_000).toISOString(), toolName: "Bash: pnpm test" },
+      onStopTurn: () => {},
+      onStopAndRetry: () => {},
+    });
+    expect(toolHtml).toContain("msg-conn-notice neutral");
+    expect(toolHtml).toContain("停止");
+    expect(toolHtml).not.toContain("停止并重试");
+
+    const modelHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [],
+      runtimeNotice: "超过 90 秒未检测到新输出或步骤推进",
+      runtimeNoticeMeta: { kind: "stall_model", sinceAt: new Date(Date.now() - 95_000).toISOString() },
+      onStopTurn: () => {},
+      onStopAndRetry: () => {},
+    });
+    expect(modelHtml).toContain("msg-conn-notice warn");
+    expect(modelHtml).toContain("停止");
+    expect(modelHtml).toContain("停止并重试");
+  });
+
   it("collapses all pre-final thoughts, tools, and intermediate narration into one summary after completion", () => {
     const html = renderTimeline({
       blocks: [

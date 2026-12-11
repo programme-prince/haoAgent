@@ -1155,6 +1155,9 @@ export function App() {
         }
       } else if (ev.type === "channel.updated") {
         setChannels((previous) => {
+          if (ev.channel.archived) {
+            return previous.filter((item) => item.id !== ev.channel.id);
+          }
           const exists = previous.some((item) => item.id === ev.channel.id);
           if (!exists) return [ev.channel, ...previous];
           return previous.map((item) =>
@@ -1230,7 +1233,7 @@ export function App() {
         setMessages((prev) => prev.filter((m) => m.id !== ev.messageId));
       } else if (ev.type === "message.runtime_notice") {
         setMessages(previous => previous.map(message => message.id === ev.messageId
-          ? { ...message, runtimeNotice: ev.notice } : message));
+          ? { ...message, runtimeNotice: ev.notice, runtimeNoticeMeta: ev.notice ? ev.meta : undefined } : message));
       } else if (ev.type === "message.delta") {
         setMessages((prev) =>
           prev.map((m) => {
@@ -1311,6 +1314,7 @@ export function App() {
                   ...m,
                   status: ev.status,
                   runtimeNotice: undefined,
+                  runtimeNoticeMeta: undefined,
                   updatedAt: ev.finishedAt ?? env.timestamp,
                   content: ev.finalContent ?? m.content,
                   blocks: ev.blocks && ev.blocks.length > 0 ? ev.blocks : m.blocks,
@@ -3381,7 +3385,9 @@ export function App() {
                 <AutomationsPanel
                   activeChannel={activeChannel}
                   bots={bots}
+                  runtimes={runtimes}
                   refreshSignal={automationsRefreshSignal}
+                  onJumpToSession={jumpToSession}
                   onToast={showToastMsg}
                 />
               </div>
@@ -3983,7 +3989,8 @@ export function App() {
                                 {m.status === "streaming" && (
                                   <span
                                     className={`pill-tag ${
-                                      wsState.phase === "reconnecting" || m.runtimeNotice
+                                      wsState.phase === "reconnecting" ||
+                                      (m.runtimeNotice && m.runtimeNoticeMeta?.kind !== "stall_tool")
                                         ? "pill-warn"
                                         : wsState.phase === "disconnected"
                                           ? "pill-err"
@@ -3994,6 +4001,10 @@ export function App() {
                                       ? "连接断开，重连中..."
                                       : wsState.phase === "disconnected"
                                         ? "连接中断"
+                                      : m.runtimeNoticeMeta?.kind === "stall_tool"
+                                        ? "长耗时工具运行中"
+                                      : m.runtimeNoticeMeta?.kind === "stall_model"
+                                        ? "等待响应较久"
                                       : m.runtimeNotice ? "等待智能体响应" : m.groupReplyMode ? "生成中" : "正在处理..."}
                                   </span>
                                 )}
@@ -4016,9 +4027,49 @@ export function App() {
                                 onJumpToSession={jumpToSession}
                                 connectionState={wsState}
                                 runtimeNotice={m.runtimeNotice}
+                                runtimeNoticeMeta={m.runtimeNoticeMeta}
                                 onReconnectNow={handleReconnectNow}
                                 onRefreshProgress={() => void handleRefreshProgress()}
                                 onCopyPartial={() => void handleCopyMessage(m)}
+                                onStopTurn={
+                                  m.status === "streaming" && activeChannel
+                                    ? () => void api.cancelChannel(activeChannel.id)
+                                    : undefined
+                                }
+                                onStopAndRetry={
+                                  m.status === "streaming" && activeChannel
+                                    ? () => {
+                                        const chId = activeChannel.id;
+                                        const idx = messages.findIndex((item) => item.id === m.id);
+                                        const parentMsg =
+                                          (m.parentMessageId
+                                            ? messages.find((item) => item.id === m.parentMessageId)
+                                            : undefined) ??
+                                          (idx > 0
+                                            ? [...messages.slice(0, idx)].reverse().find((item) => item.senderType === "user")
+                                            : undefined);
+                                        void (async () => {
+                                          try {
+                                            await api.cancelChannel(chId);
+                                            if (parentMsg && parentMsg.senderType === "user") {
+                                              await api.sendMessage(
+                                                chId,
+                                                parentMsg.content,
+                                                [],
+                                                parentMsg.attachments,
+                                                "normal"
+                                              );
+                                              showToastMsg("已停止当前轮次并重新发送");
+                                            } else {
+                                              showToastMsg("已停止当前运行");
+                                            }
+                                          } catch (err) {
+                                            showToastMsg(err instanceof Error ? err.message : "停止重试失败");
+                                          }
+                                        })();
+                                      }
+                                    : undefined
+                                }
                               />
                               {m.attachments && m.attachments.length > 0 && (
                                 <div className="msg-bot-attachments">
