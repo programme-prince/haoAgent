@@ -3003,18 +3003,45 @@ export function App() {
                               })
                             }
                           >
-                            <span
-                              className={`session-type-icon ${isPrimary ? "primary" : "sub"}`}
-                              aria-hidden="true"
-                            >
-                              {opts?.isHome ? (
-                                <IconHome size={13.5} />
-                              ) : isPrimary ? (
-                                <IconPrimarySession size={13.5} />
-                              ) : (
-                                <IconSubSession size={13} />
-                              )}
-                            </span>
+                            {opts?.childCount && opts.childCount > 0 && !q && opts.onToggleRoot ? (
+                              <button
+                                type="button"
+                                className={`session-type-icon primary session-toggle ${opts.isRootCollapsed ? "is-collapsed" : ""}`}
+                                aria-expanded={!opts.isRootCollapsed}
+                                aria-label={`${opts.isRootCollapsed ? "展开" : "收起"}「${displayName}」的 ${opts.childCount} 个分会话`}
+                                title={`${opts.isRootCollapsed ? "展开" : "收起"}分会话 (${opts.childCount})`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  opts.onToggleRoot!();
+                                }}
+                                onKeyDown={(e) => e.stopPropagation()}
+                              >
+                                <span className="session-toggle-icon" aria-hidden="true">
+                                  {opts.isHome ? (
+                                    <IconHome size={13.5} />
+                                  ) : (
+                                    <IconPrimarySession size={13.5} />
+                                  )}
+                                </span>
+                                <IconChevronRight
+                                  size={12}
+                                  className={`session-toggle-chevron disclosure-chevron ${!opts.isRootCollapsed ? "open" : ""}`}
+                                />
+                              </button>
+                            ) : (
+                              <span
+                                className={`session-type-icon ${isPrimary ? "primary" : "sub"}`}
+                                aria-hidden="true"
+                              >
+                                {opts?.isHome ? (
+                                  <IconHome size={13.5} />
+                                ) : isPrimary ? (
+                                  <IconPrimarySession size={13.5} />
+                                ) : (
+                                  <IconSubSession size={13} />
+                                )}
+                              </span>
+                            )}
                             <span className="bot-session-name">
                               <span className="bot-session-title">{displayName}</span>
                               {progressLabel && (
@@ -3030,21 +3057,13 @@ export function App() {
                               className="bot-session-meta"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {opts?.childCount && opts.childCount > 0 && !q && opts.onToggleRoot ? (
-                                <button
-                                  type="button"
-                                  className={`session-disclosure ${opts.isRootCollapsed ? "is-collapsed" : ""} ${opts.hasActiveDescendant && opts.isRootCollapsed ? "has-active" : ""}`}
-                                  aria-expanded={!opts.isRootCollapsed}
-                                  aria-label={`${opts.isRootCollapsed ? "展开" : "收起"}「${displayName}」的 ${opts.childCount} 个分会话`}
-                                  title={`${opts.isRootCollapsed ? "展开" : "收起"}分会话 (${opts.childCount})`}
-                                  onClick={opts.onToggleRoot}
+                              {opts?.childCount && opts.childCount > 0 && !q && opts.isRootCollapsed ? (
+                                <span
+                                  className={`bot-session-count ${opts.hasActiveDescendant ? "has-active" : ""}`}
+                                  aria-hidden="true"
                                 >
-                                  <span>{opts.childCount}</span>
-                                  <IconChevronRight
-                                    size={11}
-                                    className={`disclosure-chevron ${!opts.isRootCollapsed ? "open" : ""}`}
-                                  />
-                                </button>
+                                  {opts.childCount}
+                                </span>
                               ) : null}
                               {attentionChannelSet.has(channel.id) ? (
                                 <span className="session-attention-dot" title="等待审批或确认" />
@@ -3107,6 +3126,35 @@ export function App() {
                               })
                             }
                           >
+                            {sessions.length > 0 ? (
+                              <button
+                                type="button"
+                                className={`bot-disclosure ${isCollapsed ? "is-collapsed" : "is-expanded"} ${hasAnyActiveSession && isCollapsed ? "has-active" : ""}`}
+                                aria-label={
+                                  isCollapsed
+                                    ? `展开 ${bot.name} 的 ${totalSessionsCount} 个会话`
+                                    : `收起 ${bot.name} 的会话`
+                                }
+                                title={
+                                  isCollapsed
+                                    ? `展开会话 (${totalSessionsCount})`
+                                    : `收起会话 (${totalSessionsCount})`
+                                }
+                                aria-expanded={!isCollapsed}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleBotCollapsed(bot.id);
+                                }}
+                                onKeyDown={(e) => e.stopPropagation()}
+                              >
+                                <IconChevronRight
+                                  size={12}
+                                  className={`disclosure-chevron ${!isCollapsed ? "open" : ""}`}
+                                />
+                              </button>
+                            ) : (
+                              <span className="bot-disclosure-spacer" aria-hidden="true" />
+                            )}
                             <div className="bot-avatar-wrap">
                               <BotAvatar value={bot.avatar} />
                               {bot.status === "busy" || hasBusySubSession ? (
@@ -3126,33 +3174,14 @@ export function App() {
                               </div>
                               <div className="bot-row-sub">{bot.role}</div>
                             </div>
-                            <div
-                              className="bot-row-controls"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {sessions.length > 0 && (
-                                <button
-                                  type="button"
-                                  className={`bot-ctrl-btn bot-collapse-btn ${isCollapsed ? "is-collapsed" : "is-expanded"} ${hasAnyActiveSession && isCollapsed ? "has-active" : ""}`}
-                                  aria-label={
-                                    isCollapsed
-                                      ? `展开 ${bot.name} 的 ${totalSessionsCount} 个会话`
-                                      : `收起 ${bot.name} 的会话`
-                                  }
-                                  title={
-                                    isCollapsed
-                                      ? `展开会话 (${totalSessionsCount})`
-                                      : `收起会话 (${totalSessionsCount})`
-                                  }
-                                  aria-expanded={!isCollapsed}
-                                  onClick={() => toggleBotCollapsed(bot.id)}
+                            <div className="bot-row-controls">
+                              {sessions.length > 0 && isCollapsed && (
+                                <span
+                                  className={`bot-session-count ${hasAnyActiveSession ? "has-active" : ""}`}
+                                  aria-hidden="true"
                                 >
-                                  <span className="bot-session-count">{totalSessionsCount}</span>
-                                  <IconChevronRight
-                                    size={12}
-                                    className={`disclosure-chevron ${!isCollapsed ? "open" : ""}`}
-                                  />
-                                </button>
+                                  {totalSessionsCount}
+                                </span>
                               )}
                             </div>
                           </div>
