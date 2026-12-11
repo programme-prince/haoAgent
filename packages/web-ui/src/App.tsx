@@ -339,7 +339,8 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
   const [bgfxPrefs] = useBgFxPrefs();
-  const bgfxActive = bgfxPrefs.enabled;
+  const workbenchStageRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLElement>(null);
   const chatStageRef = useRef<HTMLDivElement>(null);
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
@@ -1028,6 +1029,35 @@ export function App() {
   const activeFileTab = activeFileTabId
     ? openFileTabs.find((t) => t.tabId === activeFileTabId) ?? null
     : null;
+
+  const isChatWorkspace = !showSettings && workspaceView === "chat";
+  const isFileTabVisible = isChatWorkspace && Boolean(activeFileTab);
+  const hasVisibleSidePanel = showSidebar || (showInspector && isChatWorkspace);
+  const workbenchFxActive =
+    bgfxPrefs.enabled &&
+    bgfxPrefs.scope === "workbench" &&
+    isChatWorkspace &&
+    (!isFileTabVisible ||
+      bgfxPrefs.fileViewMode === "translucent" ||
+      (bgfxPrefs.fileViewMode === "sides" && hasVisibleSidePanel));
+  const chatOnlyFxActive =
+    bgfxPrefs.enabled &&
+    bgfxPrefs.scope === "chat" &&
+    isChatWorkspace &&
+    !isFileTabVisible;
+  const canvasFileFxActive =
+    bgfxPrefs.enabled &&
+    bgfxPrefs.scope === "chat" &&
+    isFileTabVisible &&
+    bgfxPrefs.fileViewMode === "translucent";
+  const chatFxVisualOn = workbenchFxActive || chatOnlyFxActive;
+  const fileTranslucentActive =
+    isFileTabVisible &&
+    bgfxPrefs.enabled &&
+    bgfxPrefs.fileViewMode === "translucent" &&
+    (workbenchFxActive || canvasFileFxActive);
+  const fileAvoidActive =
+    workbenchFxActive && isFileTabVisible && bgfxPrefs.fileViewMode === "sides";
 
   const refreshCore = async (forceRuntimeRefresh = false) => {
     try {
@@ -2756,6 +2786,21 @@ export function App() {
           </div>
         </nav>
 
+        <div
+          ref={workbenchStageRef}
+          className={`workspace-stage ${workbenchFxActive ? "bgfx-workbench-on" : ""} ${fileTranslucentActive && workbenchFxActive ? "bgfx-file-translucent" : ""}`}
+        >
+          {workbenchFxActive && (
+            <BackgroundFxLayer
+              prefs={bgfxPrefs}
+              stageRef={workbenchStageRef}
+              variant="workbench"
+              busy={!!activeChannel?.session?.busy}
+              avoidElementRef={canvasRef}
+              avoidActive={fileAvoidActive}
+            />
+          )}
+
         {/* Left Sidebar */}
         {showSidebar && (
           <aside className="sidebar">
@@ -3253,7 +3298,18 @@ export function App() {
         )}
 
         {/* Center Main White Canvas */}
-        <main className="canvas">
+        <main
+          ref={canvasRef}
+          className={`canvas ${canvasFileFxActive ? "bgfx-canvas-on" : ""} ${fileTranslucentActive && canvasFileFxActive ? "bgfx-file-translucent" : ""}`}
+        >
+          {canvasFileFxActive && (
+            <BackgroundFxLayer
+              prefs={bgfxPrefs}
+              stageRef={canvasRef}
+              variant="chat"
+              busy={!!activeChannel?.session?.busy}
+            />
+          )}
           {showSettings ? (
             <SettingsPage
               activeTab={settingsTab}
@@ -3707,13 +3763,15 @@ export function App() {
                     </div>
                   );
                 })()}
-              <div ref={chatStageRef} className={`chat-stage ${bgfxActive ? "bgfx-on" : ""}`}>
-                <BackgroundFxLayer
-                  prefs={bgfxPrefs}
-                  stageRef={chatStageRef}
-                  variant="chat"
-                  busy={!!activeChannel?.session?.busy}
-                />
+              <div ref={chatStageRef} className={`chat-stage ${chatFxVisualOn ? "bgfx-on" : ""}`}>
+                {chatOnlyFxActive && (
+                  <BackgroundFxLayer
+                    prefs={bgfxPrefs}
+                    stageRef={chatStageRef}
+                    variant="chat"
+                    busy={!!activeChannel?.session?.busy}
+                  />
+                )}
                 <div
                   ref={chatScrollRef}
                   className="canvas-scroll"
@@ -4600,6 +4658,7 @@ export function App() {
             onToast={showToastMsg}
           />
         )}
+        </div>
       </div>
 
       {/* 3. Bottom Minimal Status Bar */}

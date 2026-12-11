@@ -1,13 +1,21 @@
 import React, { useEffect, useRef } from "react";
 import { subscribeHeartDance } from "./prefs.js";
-import type { BgFxPrefs, EngineHandle, MountFn } from "./types.js";
+import type { BgFxAvoidRect, BgFxPrefs, EngineHandle, MountFn } from "./types.js";
 
 const FEED_SELECTORS = [
+  ".workspace-stage",
+  ".canvas",
   ".chat-stage",
   ".canvas-scroll",
   ".chat-stream",
   ".welcome-center",
+  ".empty-workspace",
   ".msg-row",
+  ".sidebar",
+  ".sidebar-scroll",
+  ".inspector",
+  ".ins-scroll-body",
+  ".ins-home",
   ".bgfx-preview",
   ".bgfx-layer",
 ];
@@ -19,8 +27,10 @@ function isFeedTarget(target: EventTarget | null): boolean {
 export interface BackgroundFxLayerProps {
   prefs: BgFxPrefs;
   stageRef: React.RefObject<HTMLElement | null>;
-  variant: "chat" | "preview";
+  variant: "chat" | "workbench" | "preview";
   busy?: boolean;
+  avoidElementRef?: React.RefObject<HTMLElement | null>;
+  avoidActive?: boolean;
   className?: string;
 }
 
@@ -29,16 +39,77 @@ export function BackgroundFxLayer({
   stageRef,
   variant,
   busy = false,
+  avoidElementRef,
+  avoidActive = false,
   className,
 }: BackgroundFxLayerProps) {
+  const layerRef = useRef<HTMLDivElement | null>(null);
   const floorRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const handleRef = useRef<EngineHandle | null>(null);
   const busyRef = useRef(busy);
   const textRef = useRef(prefs.text);
+  const avoidRectRef = useRef<BgFxAvoidRect | null>(null);
 
   busyRef.current = busy;
   textRef.current = prefs.text;
+
+  // Measure center canvas column for accurate reading-column dimming and
+  // zero-thrash cached avoidRect updates during workbench mode.
+  useEffect(() => {
+    if (!prefs.enabled || variant !== "workbench") {
+      avoidRectRef.current = null;
+      return;
+    }
+
+    const syncGeometry = () => {
+      const stage = stageRef.current;
+      const layer = layerRef.current;
+      const centerEl = avoidElementRef?.current ?? stage?.querySelector<HTMLElement>(".canvas") ?? null;
+      if (!stage || !centerEl) {
+        avoidRectRef.current = null;
+        return;
+      }
+      const stageRect = stage.getBoundingClientRect();
+      const centerRect = centerEl.getBoundingClientRect();
+      if (stageRect.width <= 0 || stageRect.height <= 0) {
+        avoidRectRef.current = null;
+        return;
+      }
+
+      if (layer) {
+        const centerX = centerRect.left - stageRect.left + centerRect.width * 0.5;
+        layer.style.setProperty("--bgfx-read-cx", `${Math.round(centerX)}px`);
+      }
+
+      if (avoidActive && centerRect.width > 0 && centerRect.height > 0) {
+        avoidRectRef.current = {
+          left: centerRect.left - stageRect.left,
+          top: centerRect.top - stageRect.top,
+          right: centerRect.right - stageRect.left,
+          bottom: centerRect.bottom - stageRect.top,
+        };
+      } else {
+        avoidRectRef.current = null;
+      }
+    };
+
+    syncGeometry();
+
+    const stage = stageRef.current;
+    const centerEl = avoidElementRef?.current ?? stage?.querySelector<HTMLElement>(".canvas") ?? null;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver === "function") {
+      ro = new ResizeObserver(syncGeometry);
+      if (stage) ro.observe(stage);
+      if (centerEl && centerEl !== stage) ro.observe(centerEl);
+    }
+    window.addEventListener("resize", syncGeometry);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncGeometry);
+    };
+  }, [prefs.enabled, variant, stageRef, avoidElementRef, avoidActive]);
 
   useEffect(() => {
     if (!prefs.enabled) return;
@@ -78,6 +149,7 @@ export function BackgroundFxLayer({
             if (busyRef.current) return 32;
             return 15;
           },
+          getAvoidRect: () => avoidRectRef.current,
         });
       })
       .catch(() => {
@@ -103,16 +175,15 @@ export function BackgroundFxLayer({
   }, [prefs.enabled]);
 
   useEffect(() => {
-    if (!prefs.enabled || variant !== "chat") return;
+    if (!prefs.enabled || variant === "preview") return;
     const stage = stageRef.current;
-    const scrollEl = stage?.querySelector<HTMLElement>(".canvas-scroll");
-    if (!scrollEl) return;
+    if (!stage) return;
     const onScroll = () => {
       handleRef.current?.yieldFor(250);
     };
-    scrollEl.addEventListener("scroll", onScroll, { passive: true });
+    stage.addEventListener("scroll", onScroll, { passive: true, capture: true });
     return () => {
-      scrollEl.removeEventListener("scroll", onScroll);
+      stage.removeEventListener("scroll", onScroll, { capture: true });
     };
   }, [prefs.enabled, variant, stageRef]);
 
@@ -122,6 +193,7 @@ export function BackgroundFxLayer({
 
   const classes = [
     "bgfx-layer",
+    variant === "workbench" ? "bgfx-workbench" : "",
     `bgfx-${prefs.intensity}`,
     prefs.dimReadingColumn ? "bgfx-dim-reading" : "",
     className ?? "",
@@ -130,7 +202,7 @@ export function BackgroundFxLayer({
     .join(" ");
 
   return (
-    <div className={classes} aria-hidden="true">
+    <div ref={layerRef} className={classes} aria-hidden="true">
       <canvas ref={floorRef} className="bgfx-floor" aria-hidden="true" />
       <canvas
         ref={canvasRef}

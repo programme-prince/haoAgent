@@ -2,12 +2,25 @@ export type BgFxMode = "code" | "coins" | "koi" | "lollipops" | "text" | "hearts
 
 export type BgFxIntensity = "soft" | "normal";
 
+export type BgFxScope = "chat" | "workbench";
+
+export type BgFxFileViewMode = "off" | "sides" | "translucent";
+
+export interface BgFxAvoidRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface BgFxPrefs {
   enabled: boolean;
   mode: BgFxMode;
   text: string;
   intensity: BgFxIntensity;
   dimReadingColumn: boolean;
+  scope: BgFxScope;
+  fileViewMode: BgFxFileViewMode;
 }
 
 export interface BgTextGlyphs {
@@ -30,6 +43,7 @@ export interface MountOptions {
   text: string;
   isFeedTarget: (target: EventTarget | null) => boolean;
   getFrameBudget: () => number;
+  getAvoidRect?: () => BgFxAvoidRect | null;
 }
 
 export interface EngineHandle {

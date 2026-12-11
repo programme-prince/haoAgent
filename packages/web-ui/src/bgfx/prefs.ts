@@ -1,6 +1,12 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { normalizeBgText } from "./text.js";
-import type { BgFxIntensity, BgFxMode, BgFxPrefs } from "./types.js";
+import type {
+  BgFxFileViewMode,
+  BgFxIntensity,
+  BgFxMode,
+  BgFxPrefs,
+  BgFxScope,
+} from "./types.js";
 
 export const BGFX_STORAGE_KEY = "haoagent:bgfx";
 
@@ -27,6 +33,8 @@ export const DEFAULT_BGFX_PREFS: BgFxPrefs = {
   text: "",
   intensity: "soft",
   dimReadingColumn: true,
+  scope: "workbench",
+  fileViewMode: "sides",
 };
 
 export function isPondBgMode(mode: string): mode is Exclude<BgFxMode, "hearts"> {
@@ -39,6 +47,14 @@ function isBgFxMode(value: unknown): value is BgFxMode {
 
 function isBgFxIntensity(value: unknown): value is BgFxIntensity {
   return value === "soft" || value === "normal";
+}
+
+function isBgFxScope(value: unknown): value is BgFxScope {
+  return value === "chat" || value === "workbench";
+}
+
+function isBgFxFileViewMode(value: unknown): value is BgFxFileViewMode {
+  return value === "off" || value === "sides" || value === "translucent";
 }
 
 function sanitizePrefs(raw: unknown): BgFxPrefs {
@@ -55,6 +71,10 @@ function sanitizePrefs(raw: unknown): BgFxPrefs {
       typeof obj.dimReadingColumn === "boolean"
         ? obj.dimReadingColumn
         : DEFAULT_BGFX_PREFS.dimReadingColumn,
+    scope: isBgFxScope(obj.scope) ? obj.scope : DEFAULT_BGFX_PREFS.scope,
+    fileViewMode: isBgFxFileViewMode(obj.fileViewMode)
+      ? obj.fileViewMode
+      : DEFAULT_BGFX_PREFS.fileViewMode,
   };
 }
 
@@ -72,7 +92,9 @@ function isSamePrefs(a: BgFxPrefs, b: BgFxPrefs): boolean {
     a.mode === b.mode &&
     a.text === b.text &&
     a.intensity === b.intensity &&
-    a.dimReadingColumn === b.dimReadingColumn
+    a.dimReadingColumn === b.dimReadingColumn &&
+    a.scope === b.scope &&
+    a.fileViewMode === b.fileViewMode
   );
 }
 

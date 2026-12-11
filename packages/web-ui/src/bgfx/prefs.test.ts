@@ -77,6 +77,8 @@ describe("bgfx prefs store", () => {
         mode: "invalid-mode",
         intensity: "extreme",
         dimReadingColumn: 1,
+        scope: "everywhere",
+        fileViewMode: "opaque",
         text: "hello\nworld",
       }),
     );
@@ -85,7 +87,19 @@ describe("bgfx prefs store", () => {
       mode: "code",
       intensity: "soft",
       dimReadingColumn: true,
+      scope: "workbench",
+      fileViewMode: "sides",
       text: "hello world",
+    });
+  });
+
+  it("persists scope and fileViewMode updates", () => {
+    writeBgFxPrefs({ scope: "chat", fileViewMode: "translucent" });
+    _resetBgFxPrefsCacheForTest();
+    expect(readBgFxPrefs()).toEqual({
+      ...DEFAULT_BGFX_PREFS,
+      scope: "chat",
+      fileViewMode: "translucent",
     });
   });
 

@@ -1,5 +1,14 @@
 /* Background FX Layer & Settings Appearance Controls */
 
+.workspace-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  background: var(--bg-canvas);
+}
+
 .bgfx-layer {
   position: absolute;
   inset: 0;
@@ -8,6 +17,11 @@
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
   mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+}
+
+.bgfx-layer.bgfx-workbench {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 
 .bgfx-floor,
@@ -32,21 +46,101 @@
   -webkit-mask-image: linear-gradient(
     to right,
     black 0,
-    black calc(50% - 420px),
-    rgba(0, 0, 0, 0.35) calc(50% - 340px),
-    rgba(0, 0, 0, 0.35) calc(50% + 340px),
-    black calc(50% + 420px),
+    black calc(var(--bgfx-read-cx, 50%) - 420px),
+    rgba(0, 0, 0, 0.35) calc(var(--bgfx-read-cx, 50%) - 340px),
+    rgba(0, 0, 0, 0.35) calc(var(--bgfx-read-cx, 50%) + 340px),
+    black calc(var(--bgfx-read-cx, 50%) + 420px),
     black 100%
   );
   mask-image: linear-gradient(
     to right,
     black 0,
-    black calc(50% - 420px),
-    rgba(0, 0, 0, 0.35) calc(50% - 340px),
-    rgba(0, 0, 0, 0.35) calc(50% + 340px),
-    black calc(50% + 420px),
+    black calc(var(--bgfx-read-cx, 50%) - 420px),
+    rgba(0, 0, 0, 0.35) calc(var(--bgfx-read-cx, 50%) - 340px),
+    rgba(0, 0, 0, 0.35) calc(var(--bgfx-read-cx, 50%) + 340px),
+    black calc(var(--bgfx-read-cx, 50%) + 420px),
     black 100%
   );
+}
+
+/* 全工作台统一水域：左栏 + 中央 + 右栏半透明暖瓷覆层，鱼群无缝跨栏游动 */
+.workspace-stage.bgfx-workbench-on > .sidebar,
+.workspace-stage.bgfx-workbench-on > .canvas {
+  position: relative;
+  z-index: 1;
+}
+
+@media (min-width: 721px) {
+  .workspace-stage.bgfx-workbench-on > .inspector {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+.workspace-stage.bgfx-workbench-on > .sidebar {
+  background: color-mix(in srgb, var(--color-surface-chrome) 76%, transparent);
+}
+
+.workspace-stage.bgfx-workbench-on > .canvas {
+  background: transparent;
+}
+
+.workspace-stage.bgfx-workbench-on > .inspector,
+.workspace-stage.bgfx-workbench-on > .inspector.ins-v2 {
+  background: color-mix(in srgb, var(--bg-canvas) 78%, transparent);
+}
+
+.workspace-stage.bgfx-workbench-on .ins-topbar,
+.workspace-stage.bgfx-workbench-on .inspector-tabs {
+  background: color-mix(in srgb, var(--color-surface-subtle) 86%, transparent);
+}
+
+.canvas.bgfx-canvas-on > .file-pane {
+  position: relative;
+  z-index: 1;
+}
+
+/* 打开文件时选择“半透明透出” */
+.bgfx-file-translucent .file-pane {
+  background: color-mix(in srgb, var(--bg-canvas) 82%, transparent);
+}
+
+.bgfx-file-translucent .file-pane-header {
+  background: color-mix(in srgb, var(--bg-chrome) 90%, transparent);
+}
+
+.bgfx-file-translucent .rich-md-editor {
+  background: transparent;
+}
+
+.bgfx-file-translucent .rich-md-toolbar {
+  background: color-mix(in srgb, var(--bg-canvas) 90%, transparent);
+}
+
+.bgfx-file-translucent .code-preview-container,
+.bgfx-file-translucent .code-preview-scroll,
+.bgfx-file-translucent .code-lines {
+  background: transparent;
+}
+
+.bgfx-file-translucent .monaco-editor,
+.bgfx-file-translucent .monaco-editor-background,
+.bgfx-file-translucent .monaco-editor .margin,
+.bgfx-file-translucent .monaco-editor .inputarea.ime-input {
+  background-color: transparent !important;
+}
+
+.bgfx-file-translucent .file-pane-scroll,
+.bgfx-file-translucent .rich-md-scroll {
+  text-shadow:
+    0 0 6px var(--bg-canvas),
+    0 0 12px color-mix(in srgb, var(--bg-canvas) 85%, transparent);
+}
+
+.bgfx-file-translucent pre,
+.bgfx-file-translucent code,
+.bgfx-file-translucent button {
+  text-shadow: none;
 }
 
 .chat-stage.bgfx-on > .canvas-scroll {

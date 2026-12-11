@@ -61,7 +61,7 @@ import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpMod
 import { BackgroundFxLayer } from "../bgfx/BackgroundFxLayer.js";
 import { isPondBgMode, triggerHeartDance, useBgFxPrefs } from "../bgfx/prefs.js";
 import { BG_TEXT_DEFAULT } from "../bgfx/text.js";
-import type { BgFxIntensity, BgFxMode } from "../bgfx/types.js";
+import type { BgFxFileViewMode, BgFxIntensity, BgFxMode, BgFxScope } from "../bgfx/types.js";
 
 export type SettingsTab =
   | "runtimes"
@@ -83,6 +83,17 @@ const BGFX_MODE_OPTIONS: ReadonlyArray<{ mode: BgFxMode; label: string; desc: st
 const BGFX_INTENSITY_OPTIONS: ReadonlyArray<{ value: BgFxIntensity; label: string }> = [
   { value: "soft", label: "柔和" },
   { value: "normal", label: "标准" },
+];
+
+const BGFX_SCOPE_OPTIONS: ReadonlyArray<{ value: BgFxScope; label: string }> = [
+  { value: "workbench", label: "全工作台" },
+  { value: "chat", label: "仅聊天区" },
+];
+
+const BGFX_FILE_VIEW_OPTIONS: ReadonlyArray<{ value: BgFxFileViewMode; label: string }> = [
+  { value: "sides", label: "两侧游动" },
+  { value: "translucent", label: "半透明透出" },
+  { value: "off", label: "自动隐藏" },
 ];
 
 const NOTIFICATION_KIND_META: Record<
@@ -2724,7 +2735,7 @@ export function SettingsPage(props: {
                       </span>
                     </div>
                     <p className="settings-card-desc">
-                      在聊天消息区底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。
+                      在工作台底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。
                     </p>
                   </div>
                   <button
@@ -2800,6 +2811,64 @@ export function SettingsPage(props: {
                       </div>
                     </div>
                   )}
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">显示范围</div>
+                      <div className="bgfx-setting-desc">
+                        {bgfxPrefs.scope === "workbench"
+                          ? "横跨左侧会话栏、中央画布与右侧检查器，动效空间更开阔"
+                          : "仅在中央聊天消息区显示，左右侧栏保持实体底色"}
+                      </div>
+                    </div>
+                    <div className="bgfx-seg-group" role="group" aria-label="背景动效显示范围">
+                      {BGFX_SCOPE_OPTIONS.map((opt) => {
+                        const active = bgfxPrefs.scope === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`bgfx-seg-btn ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            onClick={() => updateBgFxPrefs({ scope: opt.value })}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">打开文件时</div>
+                      <div className="bgfx-setting-desc">
+                        {bgfxPrefs.fileViewMode === "sides"
+                          ? bgfxPrefs.scope === "workbench"
+                            ? "中央文件面板保持纯白清晰，鱼群优先在左右侧栏游动"
+                            : "当前范围为“仅聊天区”，无侧栏可展示，打开文件时将自动隐藏"
+                          : bgfxPrefs.fileViewMode === "translucent"
+                            ? "文件预览与编辑器背景轻度半透明，动效从内容下方柔和透出"
+                            : "切换到文件标签时暂停并隐藏动效，专注阅读与编辑"}
+                      </div>
+                    </div>
+                    <div className="bgfx-seg-group" role="group" aria-label="打开文件时的背景动效">
+                      {BGFX_FILE_VIEW_OPTIONS.map((opt) => {
+                        const active = bgfxPrefs.fileViewMode === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`bgfx-seg-btn ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            onClick={() => updateBgFxPrefs({ fileViewMode: opt.value })}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">

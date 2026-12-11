@@ -677,7 +677,7 @@ export function mountPond(opts: MountOptions): EngineHandle {
     pointerState.active = false
   }
 
-  const stepFish = (fish, idx, dt) => {
+  const stepFish = (fish, idx, dt, avoidRect) => {
     if (!fish.nodes.length) return
     const head = fish.nodes[0]
     const snoutX = head.x + Math.cos(fish.heading) * (5.2 * fish.scale)
@@ -926,6 +926,42 @@ export function mountPond(opts: MountOptions): EngineHandle {
             fish.wanderAngle += (Math.sin(simSec * 0.44 + fish.seed) * 0.46 + Math.cos(simSec * 0.19 + fish.seed * 2) * 0.30) * dt
             desiredAngle = fish.wanderAngle
           }
+        }
+      }
+    }
+
+    // Soft center-file avoidance when viewing an opaque file pane in workbench scope:
+    // fish glide out from under the paper and linger gracefully along the visible sidebars.
+    if (!inHeartOrbit && !fish.targetPellet && fish.fleeTimer <= 0 && avoidRect) {
+      const leftBandW = Math.max(0, avoidRect.left)
+      const rightBandW = Math.max(0, width - avoidRect.right)
+      const hasLeft = leftBandW >= 140
+      const hasRight = rightBandW >= 140
+      if (hasLeft || hasRight) {
+        const inCenterX = head.x >= avoidRect.left && head.x <= avoidRect.right
+        const inCenterY = head.y >= avoidRect.top && head.y <= avoidRect.bottom
+        if (inCenterX && inCenterY) {
+          const midX = (avoidRect.left + avoidRect.right) * 0.5
+          const goLeft = hasLeft && hasRight ? (head.x === midX ? (idx & 1) === 0 : head.x < midX) : hasLeft
+          const targetX = goLeft ? Math.max(36, leftBandW * 0.5) : Math.min(width - 36, avoidRect.right + rightBandW * 0.5)
+          const targetY = Math.max(60, Math.min(height - 60, head.y + Math.sin(simSec * 0.5 + fish.seed) * 90))
+          const exitAngle = Math.atan2(targetY - head.y, targetX - head.x)
+          desiredAngle += angleDelta(desiredAngle, exitAngle) * 0.55
+          fish.wanderAngle = desiredAngle
+          targetSpeed = Math.max(targetSpeed, fish.cruiseSpeed * 1.1)
+          desiredTailEffort = Math.max(desiredTailEffort, 0.45)
+        } else if (hasLeft && head.x < avoidRect.left && head.x > avoidRect.left - 44 && Math.cos(desiredAngle) > 0) {
+          const edgeP = Math.min(1, (head.x - (avoidRect.left - 44)) / 44)
+          const vertDir = Math.sin(desiredAngle) >= 0 ? 1 : -1
+          const guideAng = Math.atan2(vertDir * 0.85, -0.55)
+          desiredAngle += angleDelta(desiredAngle, guideAng) * edgeP * 0.52
+          fish.wanderAngle = desiredAngle
+        } else if (hasRight && head.x > avoidRect.right && head.x < avoidRect.right + 44 && Math.cos(desiredAngle) < 0) {
+          const edgeP = Math.min(1, (avoidRect.right + 44 - head.x) / 44)
+          const vertDir = Math.sin(desiredAngle) >= 0 ? 1 : -1
+          const guideAng = Math.atan2(vertDir * 0.85, 0.55)
+          desiredAngle += angleDelta(desiredAngle, guideAng) * edgeP * 0.52
+          fish.wanderAngle = desiredAngle
         }
       }
     }
@@ -2074,8 +2110,9 @@ export function mountPond(opts: MountOptions): EngineHandle {
         spk.vx *= drag
         spk.vy = spk.vy * drag - 10 * dt
       }
+      const avoidRect = typeof opts.getAvoidRect === 'function' ? opts.getAvoidRect() : null
       for (let f = 0; f < kois.length; f += 1) {
-        stepFish(kois[f], f, dt)
+        stepFish(kois[f], f, dt, avoidRect)
       }
       for (let i = pellets.length - 1; i >= 0; i -= 1) {
         const p = pellets[i]
