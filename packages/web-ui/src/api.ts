@@ -256,6 +256,7 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   listChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels"),
+  listArchivedChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels/archived"),
   createChannel: (input: CreateChannelInput) =>
     request<{ channel: ChannelRecord }>("/api/v1/channels", {
       method: "POST",
@@ -270,6 +271,10 @@ export const api = {
     request<{ deleted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}`, {
       method: "DELETE",
     }),
+  archiveChannel: (channelId: string) =>
+    request<{ changed: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}/archive`, { method: "POST" }),
+  restoreChannel: (channelId: string) =>
+    request<{ changed: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}/restore`, { method: "POST" }),
   discardEmptyBotSession: (channelId: string) =>
     request<{ deleted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}/empty-session`, {
       method: "DELETE",

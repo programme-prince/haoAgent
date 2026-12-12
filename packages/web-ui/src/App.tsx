@@ -298,6 +298,7 @@ export function App() {
   const [mcpServers, setMcpServers] = useState<GlobalMcpServerRecord[]>([]);
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
+  const [archivedChannels, setArchivedChannels] = useState<ChannelRecord[]>([]);
   const initialWorkspaceTabsRef = useRef<ReturnType<typeof parsePersistedWorkspaceTabs> | null>(null);
   if (!initialWorkspaceTabsRef.current) {
     let raw: string | null = null;
@@ -366,6 +367,7 @@ export function App() {
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [groupsOpen, setGroupsOpen] = useState(true);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem("haoagent:collapsedRoots") || "{}") || {}; } catch { return {}; }
   });
@@ -380,6 +382,7 @@ export function App() {
       return {};
     }
   });
+  const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
   const [lastPrimarySessionByBot, setLastPrimarySessionByBot] = useState<Record<string, string>>(() => {
     try {
       const raw = localStorage.getItem("haoagent:lastPrimarySessionByBot");
@@ -532,6 +535,10 @@ export function App() {
 
   const toggleBotCollapsed = (botId: string) => {
     setCollapsedBotIds((prev) => ({ ...prev, [botId]: !prev[botId] }));
+  };
+
+  const toggleSessionList = (botId: string) => {
+    setExpandedSessionLists((prev) => ({ ...prev, [botId]: !prev[botId] }));
   };
 
   const expandBot = (botId: string) => {
@@ -1093,9 +1100,10 @@ export function App() {
   const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
   const refreshCore = async (forceRuntimeRefresh = false) => {
     try {
-      const [bRes, cRes, rRes, sRes, mRes, oRes] = await Promise.all([
+      const [bRes, cRes, aRes, rRes, sRes, mRes, oRes] = await Promise.all([
         api.listBots(),
         api.listChannels(),
+        api.listArchivedChannels(),
         api.getRuntimesHealth(forceRuntimeRefresh),
         api.getSystemInfo(),
         api.listMcpServers(),
@@ -1105,6 +1113,7 @@ export function App() {
       ]);
       setBots(bRes.bots);
       setChannels(cRes.channels);
+      setArchivedChannels(aRes.channels);
       setRuntimes(rRes.runtimes);
       setSystemInfo(sRes);
       setMcpServers(mRes.servers);
@@ -1184,6 +1193,11 @@ export function App() {
           });
         }
       } else if (ev.type === "channel.updated") {
+        if (ev.channel.archived) {
+          void refreshCore();
+        } else {
+          setArchivedChannels((previous) => previous.filter((item) => item.id !== ev.channel.id));
+        }
         setChannels((previous) => {
           if (ev.channel.archived) {
             return previous.filter((item) => item.id !== ev.channel.id);
@@ -2003,6 +2017,11 @@ export function App() {
   const filteredGroups = channels.filter(
     (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
   );
+  const filteredArchivedChannels = archivedChannels.filter((channel) => {
+    if (!q) return true;
+    const bot = botMap.get(channel.memberBotIds[0]);
+    return channel.name.toLowerCase().includes(q) || Boolean(bot?.name.toLowerCase().includes(q));
+  });
 
   const translation = useThoughtTranslation(`${activeChannelId}:${activeChannel?.createdAt}`);
   const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
@@ -2258,6 +2277,27 @@ export function App() {
     try {
       await api.resetChannelSession(channelId, "user_context_menu");
       showToastMsg(`已重置「${label}」的上下文会话`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleArchiveChannel = async (channel: ChannelRecord) => {
+    try {
+      await api.archiveChannel(channel.id);
+      if (activeChannelId === channel.id) cleanupDeletedChannelTabs(channel.id);
+      showToastMsg(`已归档「${channel.name}」`);
+      await refreshCore();
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRestoreChannel = async (channel: ChannelRecord) => {
+    try {
+      await api.restoreChannel(channel.id);
+      showToastMsg(`已恢复「${channel.name}」`);
+      await refreshCore();
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -2995,10 +3035,32 @@ export function App() {
                         ),
                       ];
                       const orphanDmChildren = !showDmRoot && !dmChannel ? dmChildren : [];
-                      const hasVisibleSessions =
-                        primaryRoots.length > 0 || orphanDmChildren.length > 0;
-                      const isActive = activeChannelId === dmId;
+                      const allSessionRows = [
+                        ...primaryRoots.flatMap((root) => {
+                          const rootChildren = children.get(root.id) ?? [];
+                          const isRootCollapsed = Boolean(collapsedRoots[root.id]) && !q;
+                          return [root, ...(isRootCollapsed ? [] : rootChildren)];
+                        }),
+                        ...orphanDmChildren,
+                      ];
+                      const showAllSessions = Boolean(q || expandedSessionLists[bot.id]);
+                      const visibleSessionIds = new Set(
+                        (showAllSessions ? allSessionRows : allSessionRows.slice(0, 5)).map(
+                          (channel) => channel.id
+                        )
+                      );
+                      const visiblePrimaryRoots = showAllSessions
+                        ? primaryRoots
+                        : primaryRoots.filter((root) => visibleSessionIds.has(root.id));
+                      const visibleOrphanDmChildren = showAllSessions
+                        ? orphanDmChildren
+                        : orphanDmChildren.filter((channel) => visibleSessionIds.has(channel.id));
+                      const hiddenSessionCount = Math.max(0, allSessionRows.length - visibleSessionIds.size);
+                      const sessionListCanToggle = !q && allSessionRows.length > 5;
                       const isCollapsed = Boolean(collapsedBotIds[bot.id]) && !q;
+                      const hasVisibleSessions =
+                        visiblePrimaryRoots.length > 0 || visibleOrphanDmChildren.length > 0;
+                      const isActive = activeChannelId === dmId;
                       const hasActiveSubSession = sessions.some((s) => s.id === activeChannelId);
                       const hasAnyActiveSession = isActive || hasActiveSubSession;
                       const hasBusySubSession = sessions.some((s) => s.session?.busy);
@@ -3277,9 +3339,12 @@ export function App() {
                               className="bot-sessions-collapse"
                             >
                               <div className="bot-sessions-tree">
-                                {primaryRoots.map((root) => {
+                                {visiblePrimaryRoots.map((root) => {
                                   const isHome = root.id === dmId;
-                                  const rootChildren = children.get(root.id) ?? [];
+                                  const allRootChildren = children.get(root.id) ?? [];
+                                  const rootChildren = allRootChildren.filter((child) =>
+                                    showAllSessions || visibleSessionIds.has(child.id)
+                                  );
                                   const isRootCollapsed = Boolean(collapsedRoots[root.id]) && !q;
                                   const hasActiveDescendant = rootChildren.some(
                                     (c) => c.id === activeChannelId
@@ -3288,7 +3353,7 @@ export function App() {
                                     <div key={root.id} className="session-root-group">
                                       {renderSessionRow(root, {
                                         isHome,
-                                        childCount: rootChildren.length,
+                                        childCount: allRootChildren.length,
                                         isRootCollapsed,
                                         hasActiveDescendant,
                                         onToggleRoot: () =>
@@ -3312,9 +3377,25 @@ export function App() {
                                     </div>
                                   );
                                 })}
-                                {orphanDmChildren.map((channel) => renderSessionRow(channel))}
+                                {visibleOrphanDmChildren.map((channel) => renderSessionRow(channel))}
                               </div>
                             </Collapsible>
+                          )}
+                          {sessionListCanToggle && !isCollapsed && (
+                            <button
+                              type="button"
+                              className="bot-session-more"
+                              aria-expanded={showAllSessions}
+                              onClick={() => toggleSessionList(bot.id)}
+                            >
+                              <IconChevronRight
+                                size={12}
+                                className={`disclosure-chevron ${showAllSessions ? "open" : ""}`}
+                              />
+                              <span>
+                                {showAllSessions ? "收起会话列表" : `展开全部会话（还有 ${hiddenSessionCount} 个）`}
+                              </span>
+                            </button>
                           )}
                         </div>
                       );
@@ -3322,6 +3403,59 @@ export function App() {
                   )}
                 </div>
               </Collapsible>
+
+              {archivedChannels.length > 0 && (
+                <>
+                  <div className="sec-divider" />
+                  <div className="sec-header">
+                    <button
+                      type="button"
+                      className="sec-toggle"
+                      aria-expanded={archivedOpen}
+                      onClick={() => setArchivedOpen((v) => !v)}
+                    >
+                      <IconChevronRight
+                        size={12}
+                        className={`disclosure-chevron ${archivedOpen ? "open" : ""}`}
+                      />
+                      <span>已归档</span>
+                      <span className="sec-count">{archivedChannels.length}</span>
+                    </button>
+                  </div>
+                  <Collapsible open={archivedOpen} className="sec-collapsible">
+                    <div className="sec-list">
+                      {filteredArchivedChannels.length === 0 ? (
+                        <div className="side-empty">没有匹配的归档会话</div>
+                      ) : (
+                        filteredArchivedChannels.map((channel) => {
+                          const bot = botMap.get(channel.memberBotIds[0]);
+                          return (
+                            <button
+                              key={channel.id}
+                              type="button"
+                              className="bot-session-row archived-session-row"
+                              title={`${channel.name} · ${bot?.name || channel.memberBotIds[0] || "未知 Bot"}`}
+                              onClick={() => void handleRestoreChannel(channel)}
+                              onContextMenu={(e) =>
+                                openSidebarContextMenu(e, { kind: "session", channel, bot })
+                              }
+                            >
+                              <span className="session-type-icon sub" aria-hidden="true">
+                                <IconFolder size={13} />
+                              </span>
+                              <span className="bot-session-name">
+                                <span className="bot-session-title">{channel.name}</span>
+                                <small className="task-activity">{bot?.name || channel.memberBotIds[0] || "未知 Bot"}</small>
+                              </span>
+                              <span className="archived-session-action">恢复</span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </Collapsible>
+                </>
+              )}
 
               <div className="sec-divider" />
 
@@ -4988,6 +5122,8 @@ export function App() {
                 : "将永久删除本会话的消息、工作项、自动化和网关绑定。Bot 和其他会话会保留，已有分会话将独立为主会话。此操作不可撤销。",
           })
         }
+        onArchiveChannel={(channel) => void handleArchiveChannel(channel)}
+        onRestoreChannel={(channel) => void handleRestoreChannel(channel)}
         mutedChannelIds={notificationPrefs.mutedChannelIds}
         onToggleMuteChannel={(channelId) => void handleToggleMuteChannel(channelId)}
       />

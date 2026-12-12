@@ -7,6 +7,7 @@ import {
   IconChevronRight,
   IconCopy,
   IconEdit,
+  IconFolder,
   IconPause,
   IconPlay,
   IconPlus,
@@ -76,6 +77,8 @@ export function SidebarContextMenu(props: {
   onRenameChannel: (channel: ChannelRecord) => void;
   onCopyChannelPath: (channel: ChannelRecord) => void;
   onDeleteChannel: (channel: ChannelRecord) => void;
+  onArchiveChannel: (channel: ChannelRecord) => void;
+  onRestoreChannel: (channel: ChannelRecord) => void;
   mutedChannelIds?: string[];
   onToggleMuteChannel?: (channelId: string) => void;
 }) {
@@ -201,7 +204,7 @@ export function SidebarContextMenu(props: {
         icon: <IconRefresh size={14} />,
         onClick: () => props.onResetChannel(primary.id, primary.name),
       });
-      if (!sessionsCount && primary.id === `ch_dm_${bot.id}`) rows.push({
+      if (primary.id === `ch_dm_${bot.id}`) rows.push({
         key: "delete-home", label: "删除默认主会话", icon: <IconTrash size={14} />, danger: true,
         onClick: () => props.onDeleteChannel(primary),
       });
@@ -219,10 +222,10 @@ export function SidebarContextMenu(props: {
   } else if (target.kind === "session") {
     const { channel } = target;
     const isHomeSession = channel.id === `ch_dm_${channel.memberBotIds[0]}`;
-    if (channel.session?.primary || isHomeSession) {
+    if (!channel.archived && (channel.session?.primary || isHomeSession)) {
       addChildActions(channel.memberBotIds[0], channel.id);
     }
-    if (!isHomeSession) {
+    if (!isHomeSession && !channel.archived) {
       rows.push({
         key: "rename-session",
         label: "重命名会话",
@@ -230,7 +233,7 @@ export function SidebarContextMenu(props: {
         onClick: () => props.onRenameChannel(channel),
       });
     }
-    rows.push({
+    if (!channel.archived) rows.push({
       key: "reset-session",
       label: isHomeSession ? "重置默认主会话上下文" : "重置会话上下文",
       icon: <IconRefresh size={14} />,
@@ -240,13 +243,23 @@ export function SidebarContextMenu(props: {
           isHomeSession ? target.bot?.name || channel.name : channel.name
         ),
     });
-    if (props.onToggleMuteChannel) {
+    if (!channel.archived && props.onToggleMuteChannel) {
       const isMuted = props.mutedChannelIds?.includes(channel.id) ?? false;
       rows.push({
         key: "toggle-mute-session",
         label: isMuted ? "取消静音通知" : "静音通知",
         icon: isMuted ? <IconBell size={14} /> : <IconBellOff size={14} />,
         onClick: () => props.onToggleMuteChannel?.(channel.id),
+      });
+    }
+    if (!isHomeSession) {
+      rows.push({
+        key: channel.archived ? "restore-session" : "archive-session",
+        label: channel.archived ? "恢复会话" : "归档会话",
+        icon: <IconFolder size={14} />,
+        onClick: () => channel.archived
+          ? props.onRestoreChannel(channel)
+          : props.onArchiveChannel(channel),
       });
     }
     rows.push(

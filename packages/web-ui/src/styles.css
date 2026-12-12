@@ -7541,6 +7541,50 @@ body,
   gap: 1px;
 }
 
+.bot-session-more {
+  border: 0;
+  margin: 1px 0 3px 36px;
+  padding: 4px 8px 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bot-session-more:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.bot-session-more:focus-visible {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: -1px;
+}
+
+.archived-session-row {
+  margin: 1px 8px;
+  width: calc(100% - 16px);
+  color: var(--color-secondary);
+}
+
+.archived-session-row:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-primary);
+}
+
+.archived-session-action {
+  margin-left: auto;
+  color: var(--color-accent);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
 .session-root-group {
   display: flex;
   flex-direction: column;

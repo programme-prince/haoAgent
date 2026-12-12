@@ -369,11 +369,20 @@ export class CollabEngine implements HubBackendBridge {
 
   // ── Channel CRUD ────────────────────────────────────────────────
 
-  listChannels(): ChannelRecord[] {
+  listChannels(includeArchived = false): ChannelRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM channels WHERE archived = 0 ORDER BY type DESC, updated_at DESC")
+      .prepare(`SELECT * FROM channels ${includeArchived ? "" : "WHERE archived = 0"} ORDER BY type DESC, updated_at DESC`)
       .all() as unknown as ChannelRow[];
     return rows.map((r) => this.rowToChannel(r));
+  }
+
+  listArchivedChannels(): ChannelRecord[] {
+    const all = this.listChannels(true);
+    const archived = new Set(all.filter((channel) => channel.archived).map((channel) => channel.id));
+    return all.filter((channel) =>
+      channel.archived && channel.type === "dm" &&
+      (!channel.session?.parentSessionId || !archived.has(channel.session.parentSessionId))
+    );
   }
 
   getChannel(channelId: string): ChannelRecord | null {
@@ -907,6 +916,85 @@ export class CollabEngine implements HubBackendBridge {
       if (channel) this.eventBus.emit(child.id, "channel-update", { type: "channel.updated", channel });
     }
     return true;
+  }
+
+  archiveChannel(channelId: string): boolean {
+    const channel = this.getChannel(channelId);
+    if (!channel || channel.archived) return false;
+    if (channel.type !== "dm") throw new Error("当前只支持归档 Bot 会话");
+    if (channel.type === "dm" && channelId === `ch_dm_${channel.memberBotIds[0]}`) {
+      throw new Error("默认主会话不能归档，请归档其他主会话或分会话");
+    }
+
+    const ids = this.channelSubtreeIds(channelId);
+    const blocked = ids.some((id) =>
+      this.isSessionBusy(id) ||
+      this.listChannelQueue(id).length > 0 ||
+      Boolean(this.db.prepare("SELECT 1 FROM approvals WHERE channel_id = ? AND status = 'pending' LIMIT 1").get(id))
+    );
+    if (blocked) throw new Error("请先停止运行中的任务并处理排队消息和待审批事项，再归档会话");
+
+    const now = new Date().toISOString();
+    this.db.exec("BEGIN");
+    try {
+      const update = this.db.prepare("UPDATE channels SET archived = 1, updated_at = ? WHERE id = ?");
+      const archiveRuntime = this.db.prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'");
+      for (const id of ids) {
+        update.run(now, id);
+        archiveRuntime.run(id);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    for (const id of ids) {
+      const updated = this.getChannel(id);
+      if (updated) this.eventBus.emit(id, "channel-update", { type: "channel.updated", channel: updated });
+    }
+    return true;
+  }
+
+  restoreChannel(channelId: string): boolean {
+    const channel = this.getChannel(channelId);
+    if (!channel || !channel.archived) return false;
+    let rootId = channel.id;
+    let parentId = channel.session?.parentSessionId;
+    while (parentId) {
+      const parent = this.getChannel(parentId);
+      if (!parent?.archived) break;
+      rootId = parent.id;
+      parentId = parent.session?.parentSessionId;
+    }
+    const ids = this.channelSubtreeIds(rootId).filter((id) => this.getChannel(id)?.archived);
+    const now = new Date().toISOString();
+    this.db.exec("BEGIN");
+    try {
+      const update = this.db.prepare("UPDATE channels SET archived = 0, updated_at = ? WHERE id = ?");
+      for (const id of ids) update.run(now, id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    for (const id of ids) {
+      const updated = this.getChannel(id);
+      if (updated) this.eventBus.emit(id, "channel-update", { type: "channel.updated", channel: updated });
+    }
+    return true;
+  }
+
+  private channelSubtreeIds(channelId: string): string[] {
+    const ids: string[] = [];
+    const pending = [channelId];
+    while (pending.length > 0) {
+      const id = pending.shift()!;
+      ids.push(id);
+      const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ? ORDER BY created_at ASC")
+        .all(id) as Array<{ id: string }>;
+      pending.push(...children.map((child) => child.id));
+    }
+    return ids;
   }
 
   async getClaudeContext(channelId: string) {

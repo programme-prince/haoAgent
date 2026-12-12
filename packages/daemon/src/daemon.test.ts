@@ -50,6 +50,33 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(engine.listMessages(id)).toEqual([]);
   });
 
+  it("archives and restores a session tree while keeping the default home active", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "archive", name: "Archive", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const primary = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const child = engine.createBotSession(bot.id, { runtimeType: "claude-sdk", parentSessionId: primary.id });
+
+    const archived = await fetch(`${daemon.baseUrl}/api/v1/channels/${primary.id}/archive`, { method: "POST" });
+    expect(archived.status).toBe(200);
+    expect(engine.getChannel(primary.id)?.archived).toBe(true);
+    expect(engine.getChannel(child.id)?.archived).toBe(true);
+    expect((await (await fetch(`${daemon.baseUrl}/api/v1/channels/archived`)).json()).channels)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ id: primary.id })]));
+    expect((await (await fetch(`${daemon.baseUrl}/api/v1/channels`)).json()).channels)
+      .not.toEqual(expect.arrayContaining([expect.objectContaining({ id: primary.id })]));
+
+    const restored = await fetch(`${daemon.baseUrl}/api/v1/channels/${primary.id}/restore`, { method: "POST" });
+    expect(restored.status).toBe(200);
+    expect(engine.getChannel(primary.id)?.archived).toBe(false);
+    expect(engine.getChannel(child.id)?.archived).toBe(false);
+    expect(engine.getChannel(child.id)?.session).toMatchObject({ primary: false, parentSessionId: primary.id });
+
+    const homeArchive = await fetch(`${daemon.baseUrl}/api/v1/channels/ch_dm_${bot.id}/archive`, { method: "POST" });
+    expect(homeArchive.status).toBe(400);
+    expect((await homeArchive.json()).error).toContain("默认主会话不能归档");
+  });
+
   it("keeps project cwd, file previews, compactions and usage attached to the dispatched session", async () => {
     const root = path.join(tmpDir, "external project");
     fs.mkdirSync(root);

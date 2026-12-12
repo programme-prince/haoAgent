@@ -789,6 +789,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         sendJson(res, 200, { channels: collabEngine.listChannels() });
         return;
       }
+      if (pathname === "/api/v1/channels/archived" && req.method === "GET") {
+        sendJson(res, 200, { channels: collabEngine.listArchivedChannels() });
+        return;
+      }
       if (pathname === "/api/v1/channels" && req.method === "POST") {
         const body = CreateChannelInputSchema.parse(await readJsonBody(req));
         const channel = collabEngine.createChannel(body);
@@ -800,6 +804,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (emptySessionMatch && req.method === "DELETE") {
         const deleted = collabEngine.discardEmptyBotSession(decodeURIComponent(emptySessionMatch[1]));
         return sendJson(res, 200, { deleted });
+      }
+
+      const archiveMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(archive|restore)$/);
+      if (archiveMatch && req.method === "POST") {
+        const channelId = decodeURIComponent(archiveMatch[1]);
+        const changed = archiveMatch[2] === "archive"
+          ? collabEngine.archiveChannel(channelId)
+          : collabEngine.restoreChannel(channelId);
+        return sendJson(res, changed ? 200 : 404, { changed });
       }
 
       const chSingleMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)$/);

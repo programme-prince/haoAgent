@@ -541,6 +541,7 @@ export function MessageTimeline(props: {
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
+  const [thoughtPinnedDuringStream, setThoughtPinnedDuringStream] = useState<Record<string, boolean>>({});
   const [showConnDetail, setShowConnDetail] = useState(false);
   const noticeSinceMs = useMemo(() => {
     const raw = props.runtimeNoticeMeta?.sinceAt;
@@ -707,7 +708,16 @@ export function MessageTimeline(props: {
   };
 
   const toggleThoughtItem = (key: string, currentOpen: boolean) => {
-    setThoughtOpenOverrides((prev) => ({ ...prev, [key]: !currentOpen }));
+    const nextOpen = !currentOpen;
+    setThoughtOpenOverrides((prev) => ({ ...prev, [key]: nextOpen }));
+    if (isStreaming) {
+      setThoughtPinnedDuringStream((prev) => {
+        if (nextOpen) return { ...prev, [key]: true };
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
   };
 
   const connPhase = props.connectionState?.phase;
@@ -825,6 +835,7 @@ export function MessageTimeline(props: {
 
   const renderThoughtEntry = (entry: { kind: "thought"; key: string; text: string }, isLiveActive: boolean) => {
     const isOpen = thoughtOpenOverrides[entry.key] ?? isLiveActive;
+    const useLiveTranslationChunks = isLiveActive || thoughtPinnedDuringStream[entry.key] === true;
     const preview = formatThoughtPreview(entry.text);
 
     return (
@@ -857,7 +868,7 @@ export function MessageTimeline(props: {
         </button>
 
         {isOpen && (
-          <ThoughtBody text={entry.text} live={isLiveActive} />
+          <ThoughtBody text={entry.text} live={useLiveTranslationChunks} />
         )}
       </div>
     );
