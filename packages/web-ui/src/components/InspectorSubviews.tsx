@@ -1536,18 +1536,14 @@ export function InspectorBotSettingsSubview(props: {
 }) {
   const [editingWorkspace, setEditingWorkspace] = useState(false);
   const [workspaceDraft, setWorkspaceDraft] = useState(props.bot.workspaceRoot);
-  const [editingModel, setEditingModel] = useState(false);
-  const [modelDraft, setModelDraft] = useState(props.bot.runtimeConfig.model ?? "");
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     setWorkspaceDraft(props.bot.workspaceRoot);
-    setModelDraft(props.bot.runtimeConfig.model ?? "");
     setEditingWorkspace(false);
-    setEditingModel(false);
     setConfirmDelete(false);
-  }, [props.bot.id, props.bot.workspaceRoot, props.bot.runtimeConfig.model]);
+  }, [props.bot.id, props.bot.workspaceRoot]);
 
   const effectiveWorkspace =
     props.bot.workspaceRoot ||
@@ -1558,8 +1554,6 @@ export function InspectorBotSettingsSubview(props: {
 
   const activeRuntime = props.activeChannel?.session?.runtimeType ?? props.bot.runtimeType;
   const activePolicy = props.activeChannel?.session?.approvalPolicy ?? props.bot.approvalPolicy;
-  const currentRuntimeHealth = props.runtimes.find((r) => r.type === activeRuntime);
-  const modelOptions = currentRuntimeHealth?.models ?? [];
 
   const runtimeSelectOptions: InspectorSelectOption[] = [
     {
@@ -1621,36 +1615,6 @@ export function InspectorBotSettingsSubview(props: {
     },
   ];
 
-  const modelSelectOptions = useMemo<InspectorSelectOption[]>(() => {
-    const items: InspectorSelectOption[] = [
-      {
-        value: "",
-        label: "CLI 默认",
-        sublabel: "跟随本机 CLI 默认模型配置",
-      },
-    ];
-    for (const m of modelOptions) {
-      const raw = (m.label || m.id).trim();
-      const parts = raw.split(/\s+·\s+/);
-      const title = parts[0] || raw;
-      const provider = parts.length > 1 ? parts.slice(1).join(" · ") : undefined;
-      items.push({
-        value: m.id,
-        label: title,
-        sublabel: provider || (m.id !== title ? m.id : undefined),
-        keywords: `${m.id} ${raw}`,
-      });
-    }
-    return items;
-  }, [modelOptions]);
-
-  const currentModelDisplay = useMemo(() => {
-    const cur = props.bot.runtimeConfig.model ?? "";
-    if (!cur) return "CLI 默认";
-    const found = modelSelectOptions.find((o) => o.value === cur);
-    return found ? found.label : cur;
-  }, [props.bot.runtimeConfig.model, modelSelectOptions]);
-
   const runtimeIcon = <RuntimeBrandIcon type={activeRuntime} size={14} />;
 
   const patchBot = async (
@@ -1705,31 +1669,6 @@ export function InspectorBotSettingsSubview(props: {
       props.onToast(`权限策略已设为「${APPROVAL_SHORT[nextPolicy]}」`);
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : "更新权限失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleModelSave = async (val: string) => {
-    const trimmed = val.trim();
-    setSaving(true);
-    try {
-      await api.updateBot(props.bot.id, {
-        runtimeConfig: {
-          ...props.bot.runtimeConfig,
-          model: trimmed || undefined,
-        },
-      });
-      if (props.activeChannel?.type === "dm") {
-        await api.updateSessionConfig(props.activeChannel.id, {
-          model: trimmed || null,
-        });
-      }
-      setEditingModel(false);
-      await props.onRefresh();
-      props.onToast(trimmed ? `默认模型已设为 ${trimmed}` : "已恢复 CLI 默认模型");
-    } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "更新模型失败");
     } finally {
       setSaving(false);
     }
@@ -1790,63 +1729,6 @@ export function InspectorBotSettingsSubview(props: {
             disabled={saving}
             onChange={(val) => void handleRuntimeChange(val as RuntimeType)}
           />
-
-          {modelOptions.length > 0 && !editingModel ? (
-            <InspectorSelectRow
-              icon={<IconSparkles size={14} />}
-              label="模型"
-              value={props.bot.runtimeConfig.model ?? ""}
-              displayValue={currentModelDisplay}
-              options={modelSelectOptions}
-              popoverTitle="选择默认模型"
-              popoverWidth={276}
-              searchable={modelOptions.length >= 6}
-              searchPlaceholder="搜索模型或来源..."
-              disabled={saving}
-              footerAction={{
-                label: "手动输入模型 ID...",
-                onClick: () => setEditingModel(true),
-              }}
-              onChange={(val) => void handleModelSave(val)}
-            />
-          ) : (
-            <button
-              type="button"
-              className="ins-group-row"
-              onClick={() => setEditingModel((v) => !v)}
-            >
-              <span className="ins-group-row-icon">
-                <IconSparkles size={14} />
-              </span>
-              <span className="ins-group-row-label">模型</span>
-              <span className="ins-row-value mono" title={props.bot.runtimeConfig.model || "CLI 默认"}>
-                {props.bot.runtimeConfig.model || "CLI 默认"}
-              </span>
-              <IconChevronRight size={13} className="ins-row-chevron" />
-            </button>
-          )}
-
-          {editingModel && (
-            <div className="ins-group-inline-edit">
-              <input
-                className="ins-inline-input sm mono"
-                placeholder="留空使用 CLI 默认模型"
-                value={modelDraft}
-                onChange={(e) => setModelDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleModelSave(modelDraft);
-                }}
-              />
-              <button
-                type="button"
-                className="ins-dark-btn xs"
-                disabled={saving}
-                onClick={() => void handleModelSave(modelDraft)}
-              >
-                保存
-              </button>
-            </div>
-          )}
 
           <InspectorSelectRow
             icon={<IconShieldSafe size={14} />}
