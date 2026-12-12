@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChannelRecord, GitWorkspace, ProjectRecord } from "@haoagent/shared";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
+import { openDaemonDatabase } from "./db/schema.js";
 
 let temp: string, root: string, daemon: DaemonInstance;
 const git = (...args: string[]) => execFileSync("git", args, { cwd: root, windowsHide: true });
@@ -37,6 +38,46 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await daemon.close();
   fs.rmSync(temp, { recursive: true, force: true });
+});
+
+it("persists project defaults without changing project paths or existing sessions", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const channel = await session({ projectId: project.id });
+  const patch = { name: "项目别名", preferences: { color: "teal", initials: "HA", hidden: true, botId: "dev", runtime: "claude-sdk", directory: "new" } };
+  await expect(request(`projects/${project.id}`, { ...patch, root: temp }, "PATCH")).rejects.toThrow();
+  await request(`projects/${project.id}`, patch, "PATCH");
+  await daemon.close();
+  daemon = await startDaemonServer(options());
+  expect(await request("channels")).toMatchObject({ projects: [{ ...project, ...patch }] });
+  expect(daemon.collabEngine.getChannel(channel.id)).toMatchObject({ workspaceRoot: root, session: { runtimeType: "codex-app" } });
+});
+
+it("searches literal message content beyond recent history, with scoped paging and bounded context", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const primary = await session({ projectId: project.id });
+  const unrelated = await session({});
+  const db = openDaemonDatabase(options().dbPath);
+  try {
+    const add = db.prepare(`INSERT INTO messages (id,channel_id,trace_id,sender_type,content,thought,created_at,updated_at)
+      VALUES (?,?,'trace',?,?, '私密思考','2026-01-01','2026-01-01')`);
+    for (let i = 0; i < 150; i++) add.run(`m${1000 + i}`, primary.id, i % 2 ? "bot" : "user", i < 31 ? "项目_Test%" : "项目Atext");
+    add.run("m2000", unrelated.id, "user", "项目_Test%");
+    add.run("m2001", primary.id, "system", "项目_Test%");
+  } finally { db.close(); }
+  const search = (options: object) => request<{ hits: { id: string }[]; more: boolean }>("messages/search", { query: "项目_test%", ...options });
+  expect((await search({})).hits[0].id).toBe("m2000");
+  const page = await search({ projectId: project.id });
+  expect(page.more).toBe(true);
+  expect(page.hits).toHaveLength(30);
+  expect(await search({ channelId: primary.id, before: page.hits.at(-1)?.id })).toMatchObject({ more: false, hits: [{ id: "m1000" }] });
+  expect((await search({ query: "私密思考" })).hits).toEqual([]);
+  expect(daemon.collabEngine.listMessages(primary.id).some(m => m.id === "m1012")).toBe(false);
+  const context = await request<{ messages: { id: string }[] }>(`channels/${primary.id}/messages?around=m1012`);
+  expect(context.messages).toHaveLength(17);
+  expect(context.messages[8].id).toBe("m1012");
+  expect(await request(`channels/${unrelated.id}/messages?around=m1012`)).toEqual({ messages: [] });
+  await request(`channels/${primary.id}/archive`, {}, "POST");
+  expect((await search({ projectId: project.id })).hits).toEqual([]);
 });
 
 it("retains project bindings across restart, forks and children without capturing ordinary Bot sessions", async () => {

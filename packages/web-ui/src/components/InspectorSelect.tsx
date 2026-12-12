@@ -74,9 +74,22 @@ function useAnchoredPopover(
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === "Escape") {
         e.stopPropagation();
+        anchorRef.current?.focus();
         onClose();
+      } else if (e.key === "Tab") {
+        anchorRef.current?.focus();
+        onClose();
+      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        const options = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=option]:enabled") ?? []);
+        if (!options.length) return;
+        e.stopPropagation();
+        e.preventDefault();
+        const index = options.indexOf(document.activeElement as HTMLButtonElement);
+        const next = index < 0 ? (e.key === "ArrowDown" ? 0 : options.length - 1) : (index + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+        options[next].focus();
       }
     };
     document.addEventListener("mousedown", onMouseDown, true);
@@ -179,6 +192,7 @@ function PopoverMenu(props: {
                 className={`ins-pop-option ${selected ? "selected" : ""}`}
                 title={opt.sublabel ? `${opt.label} · ${opt.sublabel}` : opt.label}
                 onClick={() => {
+                  props.anchorRef.current?.focus();
                   props.onSelect(opt.value);
                   props.onClose();
                 }}
@@ -287,6 +301,8 @@ export function InspectorSelectRow(props: {
 
 /** Compact inline select button (for inline forms like Automation creation) */
 export function InspectorCompactSelect(props: {
+  showIcon?: boolean;
+  ariaLabel?: string;
   value: string;
   options: InspectorSelectOption[];
   disabled?: boolean;
@@ -306,8 +322,10 @@ export function InspectorCompactSelect(props: {
         aria-haspopup="listbox"
         aria-expanded={open}
         className={`ins-compact-select ${open ? "is-open" : ""}`}
+        aria-label={props.ariaLabel}
         onClick={() => setOpen((v) => !v)}
       >
+        {props.showIcon && selected?.icon}
         <span className="ins-compact-select-text">{selected?.label ?? props.value}</span>
         <IconChevronDown size={12} className={`ins-compact-select-chevron ${open ? "open" : ""}`} />
       </button>

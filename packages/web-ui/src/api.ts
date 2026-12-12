@@ -23,6 +23,8 @@ import type {
   LocalSkillsResponse,
   MemoryItem,
   MessageRecord,
+  MessageHit,
+  MessageSearch,
   NotificationRecord,
   OfferRecord,
   QueuedMessageRecord,
@@ -109,6 +111,14 @@ export const api = {
   addProject: (root: string) => request<{ project: ProjectRecord }>("/api/v1/projects", {
     method: "POST", body: JSON.stringify({ root }),
   }),
+  updateProject: ({ id, name, preferences }: ProjectRecord) => request<{ project: ProjectRecord }>(`/api/v1/projects/${encodeURIComponent(id)}`, {
+    method: "PATCH", body: JSON.stringify({ name, preferences }),
+  }),
+  searchMessages: (input: MessageSearch, signal: AbortSignal) => request<{ hits: MessageHit[]; more: boolean }>("/api/v1/messages/search", {
+    method: "POST", body: JSON.stringify(input), signal,
+  }),
+  messageContext: (channelId: string, messageId: string) => request<{ messages: MessageRecord[] }>(
+    `/api/v1/channels/${encodeURIComponent(channelId)}/messages?around=${encodeURIComponent(messageId)}`),
   removeProject: (id: string) => request<{ deleted: boolean }>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
   gitWorkspace: (scope: "channels" | "projects" | "bots", id: string) =>
     request<GitWorkspace>(`/api/v1/${scope}/${encodeURIComponent(id)}/git`),

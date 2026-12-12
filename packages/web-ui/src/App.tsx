@@ -44,6 +44,9 @@ import {
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
+import { ProjectSettings } from "./components/ProjectSettings.js";
+import { BotActions } from "./components/SidebarActions.js";
+import { SessionSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
 import { orderTaskNotices } from "./task-notice-order.js";
@@ -384,6 +387,13 @@ export function App() {
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchScope, setSearchScope] = useState<string | null>(null);
+  const [projectSettings, setProjectSettings] = useState<ProjectRecord | null>(null);
+  const [hidePaused, setHidePaused] = useState(false);
+  const [sortBots, setSortBots] = useState(false);
+  const [searchTarget, setSearchTarget] = useState<{ channelId: string; id: string } | null>(null);
+  const [historyContext, setHistoryContext] = useState<MessageRecord[]>([]);
+  const [loadedChannelId, setLoadedChannelId] = useState("");
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem("haoagent:collapsedRoots") || "{}") || {}; } catch { return {}; }
@@ -598,6 +608,12 @@ export function App() {
         Boolean(target?.isContentEditable);
 
       const key = e.key.toLowerCase();
+      if (document.querySelector("[aria-modal=true]")) return;
+      if (key === "f" && e.shiftKey) {
+        e.preventDefault();
+        setSearchScope("");
+        return;
+      }
       if (key === "b" && !e.shiftKey) {
         e.preventDefault();
         setShowSidebar((v) => !v);
@@ -1495,7 +1511,7 @@ export function App() {
         setChannelQueues((prev) => ({ ...prev, [channelId]: queueRes.queue }));
       }
       if (options?.scroll) {
-        requestAnimationFrame(() => scrollToBottom(false));
+        requestAnimationFrame(() => { if (autoFollowRef.current) scrollToBottom(false); });
       }
     } catch (err) {
       if (options?.notifyOnError) {
@@ -1548,12 +1564,18 @@ export function App() {
 
   useEffect(() => {
     autoFollowRef.current = true;
+    setHistoryContext([]);
+    setLoadedChannelId("");
     setShowScrollBottom(false);
     if (!activeChannelId) {
       setMessages([]);
       return;
     }
-    void syncChannelState(activeChannelId, { scroll: true });
+    let live = true;
+    void syncChannelState(activeChannelId, { scroll: true }).then(() => {
+      if (live) setLoadedChannelId(activeChannelId);
+    });
+    return () => { live = false; };
   }, [activeChannelId]);
 
   useEffect(() => {
@@ -2033,9 +2055,47 @@ export function App() {
     setMentionSelectedIdx(0);
   };
 
+  const recentHit = !!searchTarget && messages.some(m => m.id === searchTarget.id);
+  const olderMessages = useMemo(() => {
+    if (!historyContext.length || historyContext[0].channelId !== activeChannelId) return [];
+    const recent = new Set(messages.map(m => m.id));
+    return historyContext.filter(m => !recent.has(m.id));
+  }, [activeChannelId, messages, historyContext]);
+  const historicalHit = !!searchTarget && olderMessages.some(m => m.id === searchTarget.id);
+  useEffect(() => {
+    if (!searchTarget) return;
+    const { channelId, id } = searchTarget;
+    if (activeChannelId !== channelId) { setSearchTarget(null); return; }
+    autoFollowRef.current = false;
+    if (loadedChannelId !== channelId) return;
+    if (recentHit || historicalHit) {
+      jumpToMessageById(id);
+      setSearchTarget(null);
+      return;
+    }
+    // Only request an older window once the normal channel snapshot has settled.
+    let live = true;
+    api.messageContext(channelId, id).then(res => {
+      if (!live) return;
+      if (!res.messages.some(m => m.id === id)) throw new Error("消息已不存在");
+      setHistoryContext(res.messages);
+    }).catch(e => { if (live) { showToastMsg(e.message); setSearchTarget(null); autoFollowRef.current = true; } });
+    return () => { live = false; };
+  }, [searchTarget, activeChannelId, loadedChannelId, recentHit, historicalHit]);
+
+  const saveProject = async (project: ProjectRecord) => {
+    const result = await api.updateProject(project);
+    setProjects(prev => prev.map(p => p.id === project.id ? result.project : p));
+  };
+  const removeProject = async (project: ProjectRecord) => {
+    if (!window.confirm(`从列表移除「${project.name}」？会话将保留在各自的 Bot 下，文件和 Worktree 不会删除。`)) return;
+    try { await api.removeProject(project.id); setProjectSettings(null); await refreshCore(); }
+    catch (e) { showToastMsg(String(e)); }
+  };
   const q = searchQuery.trim().toLowerCase();
   const dmChannels = channels.filter((c) => c.type === "dm" && !c.projectId);
   const filteredBots = bots.filter((b) => {
+    if (hidePaused && !b.enabled && !q) return false;
     if (!q) return true;
     if (b.name.toLowerCase().includes(q) || b.role.toLowerCase().includes(q)) return true;
     return dmChannels.some(
@@ -2045,6 +2105,8 @@ export function App() {
         ch.name.toLowerCase().includes(q)
     );
   });
+  if (sortBots) filteredBots.sort((a, b) => a.name.localeCompare(b.name));
+  const botsCollapsed = filteredBots.every(b => collapsedBotIds[b.id]);
   const filteredGroups = channels.filter(
     (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
   );
@@ -2980,20 +3042,18 @@ export function App() {
         {showSidebar && (
           <aside className="sidebar">
             <PanelResizeHandle side="left" onResize={setLeftPanelWidth} />
+            <button className="session-search-trigger" title="搜索会话内容 (Ctrl+Shift+F)" onClick={() => setSearchScope("")}>
+              <IconSearch size={15} />搜索会话内容
+            </button>
             <div className="sidebar-scroll" onScroll={() => setSidebarContextMenu(null)}>
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
                   <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
                   <span>Bots</span>
                 </button>
-                <div className="sec-actions">
-                  <button className="sec-add-btn" title="搜索侧栏" aria-label="搜索侧栏" aria-expanded={searchOpen}
-                    onClick={() => { setSearchOpen(v => !v); setSearchQuery(""); }}><IconSearch /></button>
-                  <button className="sec-add-btn" title="新建协作群聊" aria-label="新建协作群聊"
-                    onClick={() => setShowCreateGroup(true)}><IconGroup size={15} /></button>
-                  <button className="sec-add-btn" title="创建 Bot" aria-label="创建 Bot"
-                    onClick={() => setShowCreateBot(true)}><IconPlus /></button>
-                </div>
+                <BotActions hidePaused={hidePaused} togglePaused={() => setHidePaused(!hidePaused)} sorted={sortBots} toggleSort={() => setSortBots(!sortBots)}
+                  collapsed={botsCollapsed} toggleAll={() => setCollapsedBotIds(prev => ({ ...prev, ...Object.fromEntries(filteredBots.map(b => [b.id, !botsCollapsed])) }))}
+                  search={() => { setSearchOpen(v => !v); setSearchQuery(""); }} addBot={() => setShowCreateBot(true)} addGroup={() => setShowCreateGroup(true)} />
               </div>
               {searchOpen && <div className="sidebar-search-wrap">
                 <div className="sidebar-search">
@@ -3471,7 +3531,9 @@ export function App() {
               <ProjectSidebar projects={projects} channels={channels} bots={bots} query={q} active={activeChannel}
                 attention={attentionChannelSet} onOpen={openChannelTab} onNew={setWorkspaceTarget}
                 onMenu={(e, channel) => openSidebarContextMenu(e, { kind: "session", channel, bot: botMap.get(channel.memberBotIds[0]) })}
-                onError={showToastMsg} onRemove={async (id) => { await api.removeProject(id); await refreshCore(); }} />
+                onSettings={setProjectSettings} onSearch={setSearchScope} onRemove={removeProject}
+                onVisibility={project => void saveProject({ ...project, preferences: { ...project.preferences, hidden: !project.preferences?.hidden } })
+                  .catch(e => showToastMsg(String(e)))} />
               {archivedChannels.length > 0 && (!q || filteredArchivedChannels.length > 0) && (
                 <>
                   <div className="sec-divider" />
@@ -3996,7 +4058,7 @@ export function App() {
                   className="canvas-scroll"
                   onScroll={handleChatScroll}
                 >
-                {messages.length === 0 ? (
+                {messages.length === 0 && !olderMessages.length ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
                       <GroupAvatar members={activeGroupBots} size="lg" />
@@ -4046,6 +4108,14 @@ export function App() {
                 ) : (
                   <div className="chat-stream">
                     <ThoughtTranslation.Provider value={translation}>
+                    {olderMessages.length > 0 && <>
+                      {olderMessages.map(m =>
+                        <div key={m.id} data-msg-id={m.id} className={`msg-row search-history-row ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}>
+                          <small>{m.senderType === "user" ? "我" : m.senderType === "system" ? "系统" : botMap.get(m.senderBotId ?? "")?.name || "Bot"} · {formatMessageTimestamp(m.createdAt)}</small>
+                          <MarkdownContent content={m.content} mentionTokens={mentionTokens} />
+                        </div>)}
+                      <div className="search-history-end">搜索上下文结束 · 以下为最近消息</div>
+                    </>}
                     <GroupReplyList messages={messages} grouped={activeChannel.type === "group"} bots={botMap} renderMessage={(m, msgIndex, waitingFor) => {
                       if (m.senderType === "user") {
                         return (
@@ -5003,7 +5073,15 @@ export function App() {
       </footer>
 
       {/* Modals */}
-      {workspaceTarget && <WorkspaceDialog target={workspaceTarget} bots={enabledBots} projects={projects}
+      {searchScope !== null && <SessionSearch channels={channels} bots={botMap} projects={projects} active={activeChannel}
+        initialScope={searchScope} onClose={() => setSearchScope(null)} onOpen={(channel, id) => {
+          setSearchScope(null); setHistoryContext([]); jumpToSession(channel.id);
+          setSearchTarget(id ? { channelId: channel.id, id } : null);
+        }} />}
+      {projectSettings && <ProjectSettings project={projectSettings} bots={enabledBots} runtimes={sessionRuntimes}
+        onSave={saveProject} onRemove={() => void removeProject(projectSettings)} onClose={() => setProjectSettings(null)} />}
+      {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind}
+        target={workspaceTarget} bots={enabledBots} projects={projects} onProject={project => setWorkspaceTarget({ kind: "project", project })}
         runtimes={sessionRuntimes} busy={creatingSession} onClose={() => setWorkspaceTarget(null)}
         onAdded={project => {
           setProjects(prev => [project, ...prev.filter(p => p.id !== project.id)]);

@@ -1,0 +1,91 @@
+import React, { useEffect, useState } from "react";
+import type { BotConfig, GitWorkspace, InteractiveRuntimeType, ProjectPreferences, ProjectRecord } from "@haoagent/shared";
+import { api } from "../api.js";
+import { IconBot, IconCheck, IconChevronRight, IconClose, IconFolder, IconGitFork, IconRotateCcw, IconSparkles, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { BotAvatar } from "./BotAvatar.js";
+import { InspectorSelectRow } from "./InspectorSelect.js";
+import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
+
+export type RuntimeChoice = { type: InteractiveRuntimeType; label: string };
+const palette = { teal: "青石", amber: "琥珀", rose: "玫红", green: "松绿", blue: "湖蓝", violet: "紫罗兰" };
+const colors = Object.keys(palette) as (keyof typeof palette)[];
+function initials(name: string) {
+  const words = name.trim().split(/[-_ .]+|(?=[A-Z][a-z])/).filter(Boolean);
+  return Array.from(words.length > 1 ? words.map(w => Array.from(w)[0]).join("") : name.trim()).slice(0, 2).join("").toUpperCase() || "P";
+}
+function defaultColor(id: string) { return colors[id.charCodeAt(0) % colors.length]; }
+export function ProjectMark({ project }: { project: ProjectRecord }) {
+  return <span aria-hidden="true" className="project-mark" data-color={project.preferences?.color ?? defaultColor(project.id)}>
+    {project.preferences?.initials?.trim() || initials(project.name)}
+  </span>;
+}
+
+export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRemove }: {
+  project: ProjectRecord; bots: BotConfig[]; runtimes: RuntimeChoice[]; onClose: () => void;
+  onSave: (project: ProjectRecord) => Promise<void>; onRemove: () => void;
+}) {
+  const [name, setName] = useState(project.name);
+  const [prefs, setPrefs] = useState<ProjectPreferences>(project.preferences ?? {});
+  const [git, setGit] = useState<GitWorkspace>();
+  const [gitError, setGitError] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.gitWorkspace("projects", project.id).then(data => { if (live) setGit(data); }, e => { if (live) setGitError(e.message); });
+    return () => { live = false; };
+  }, [project.id]);
+  const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
+  const update = (patch: ProjectPreferences) => setPrefs(prev => ({ ...prev, ...patch }));
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !name.trim()) return;
+    setBusy(true);
+    try { await onSave({ ...project, name: name.trim(), preferences: prefs }); onClose(); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); setBusy(false); }
+  };
+  return <div className="modal-backdrop" onClick={e => { if (!busy && e.target === e.currentTarget) onClose(); }}>
+    <form ref={dialog} tabIndex={-1} className="modal project-dialog project-settings" role="dialog" aria-modal="true" aria-label="项目设置" onSubmit={submit}>
+      <div className="modal-header"><h3>项目设置</h3><button type="button" className="icon-btn" disabled={busy} aria-label="关闭" onClick={onClose}><IconClose /></button></div>
+      <div className="modal-body">
+        <div className="project-identity">
+          <ProjectMark project={{ ...project, name, preferences: prefs }} />
+          <div><strong className="project-text">{name || project.name}</strong><div className="project-text project-location" title={project.root}>{project.root}</div></div>
+        </div>
+        <div className="project-names">
+          <div className="field"><label htmlFor="project-name">显示名称</label><input id="project-name" required autoFocus maxLength={100} value={name} onChange={e => setName(e.target.value)} /></div>
+          <div className="field"><label htmlFor="project-initials">图标文字</label><input id="project-initials" maxLength={2} placeholder={initials(name)} value={prefs.initials ?? ""} onChange={e => update({ initials: e.target.value })} /></div>
+        </div>
+        <div className="project-colors">{colors.map(color => <button type="button" key={color} data-color={color} aria-label={palette[color]} title={palette[color]}
+          aria-pressed={(prefs.color ?? defaultColor(project.id)) === color} onClick={() => update({ color })}><IconCheck size={14} /></button>)}
+          <button type="button" className="icon-btn" title="重置项目图标" aria-label="重置项目图标" onClick={() => update({ color: undefined, initials: undefined })}><IconRotateCcw /></button>
+        </div>
+        <div className="field"><label>新会话默认值</label>
+          <div className="project-defaults">
+            <InspectorSelectRow label="Bot" icon={<IconBot />} value={prefs.botId ?? ""}
+              displayValue={prefs.botId && !bots.some(b => b.id === prefs.botId) ? "不可用 · 自动选择" : undefined}
+              options={[{ value: "", label: "自动选择" }, ...bots.map(b => ({ value: b.id, label: b.name, icon: <BotAvatar value={b.avatar} size="xs" /> }))]}
+              onChange={botId => update({ botId: botId || undefined })} />
+            <InspectorSelectRow label="Agent" icon={<IconSparkles />} value={prefs.runtime ?? ""}
+              displayValue={prefs.runtime && !runtimes.some(r => r.type === prefs.runtime) ? "不可用 · 跟随 Bot" : undefined}
+              options={[{ value: "", label: "跟随 Bot" }, ...runtimes.map(r => ({ value: r.type, label: r.label, icon: <RuntimeBrandIcon type={r.type} /> }))]}
+              onChange={value => update({ runtime: runtimes.find(r => r.type === value)?.type })} />
+            <InspectorSelectRow label="工作目录" icon={<IconFolder />} value={prefs.directory ?? "current"}
+              options={[{ value: "current", label: "当前目录" }, { value: "new", label: "新建 Worktree", disabled: !git }]}
+              onChange={value => update({ directory: value === "new" ? "new" : "current" })} />
+          </div>
+        </div>
+        {git ? <details className="project-trees">
+          <summary><IconGitFork /><span>仓库与工作树</span><small className="project-text">{git.branch} · {git.worktrees.length} 个工作树</small><IconChevronRight size={13} /></summary>
+          {git.worktrees.map(tree => <div key={tree.path} className="project-location">
+            <strong>{tree.branch}{tree.path === git.directory && " · 当前目录"}</strong><div>{tree.path}</div>
+          </div>)}
+        </details> : <div className="project-location project-path"><IconFolder />{gitError || "正在读取仓库…"}</div>}
+        <label className="project-visibility">在侧栏中显示<input type="checkbox" role="switch" checked={!prefs.hidden} onChange={e => update({ hidden: !e.target.checked })} /></label>
+        {error && <div role="alert" className="project-error">{error}</div>}
+      </div>
+      <div className="modal-footer"><button type="button" className="btn danger" disabled={busy} onClick={onRemove}><IconTrash size={14} />移除项目</button>
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button><button className="btn primary" disabled={busy || !name.trim()}>保存设置</button></div>
+    </form>
+  </div>;
+}

@@ -1027,6 +1027,15 @@ export class CollabEngine implements HubBackendBridge {
     return readClaudeContext(row.cwd, row.external_session_id, configDir || undefined);
   }
 
+  messageContext(channelId: string, messageId: string): MessageRecord[] {
+    const rows = this.db.prepare(`SELECT * FROM (
+        SELECT * FROM messages WHERE channel_id = ? AND id <= ? ORDER BY id DESC LIMIT 9
+      ) UNION ALL SELECT * FROM (
+        SELECT * FROM messages WHERE channel_id = ? AND id > ? ORDER BY id ASC LIMIT 8
+      ) ORDER BY id ASC`).all(channelId, messageId, channelId, messageId) as unknown as MessageRow[];
+    return rows.some(row => row.id === messageId) ? rows.map(row => this.rowToMessage(row)) : [];
+  }
+
   listMessages(channelId: string, limit = 100, includeGroupReplies = false): MessageRecord[] {
     const rows = this.db
       .prepare(

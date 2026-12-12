@@ -30,6 +30,8 @@ import {
   getGroupWorkspaceDir,
   RuntimeTypeSchema,
   SearchMemoryInputSchema,
+  MessageSearchSchema,
+  UpdateProjectSchema,
   SendMessageInputSchema,
   UpdateAppSettingsInputSchema,
   UpdateAutomationInputSchema,
@@ -247,6 +249,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const dbPath = options.dbPath ?? path.join(dataDir, "haoagent.db");
 
   const db = openDaemonDatabase(dbPath);
+  const projectRecord = (row: Record<string, unknown>) => ({ ...row, preferences: JSON.parse(String(row.preferences)) });
+  const listProjects = () => db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all().map(projectRecord);
   const eventBus = new DaemonEventBus();
   const settingsStore = new SettingsStore(db);
   const notificationService = new NotificationService(db, eventBus, settingsStore);
@@ -534,21 +538,44 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, { channel: collabEngine.getChannel(id) });
       }
       if (pathname === "/api/v1/projects") {
-        if (req.method === "GET") return sendJson(res, 200, { projects: db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all() });
+        if (req.method === "GET") return sendJson(res, 200, { projects: listProjects() });
         if (req.method === "POST") {
           const body = await readJsonBody(req) as { root?: unknown };
           const root = localDirectory(body.root);
           const existing = db.prepare("SELECT * FROM projects WHERE root = ?").get(root);
-          if (existing) return sendJson(res, 200, { project: existing });
-          const project = { id: randomUUID(), name: path.basename(root), root };
+          if (existing) return sendJson(res, 200, { project: projectRecord(existing) });
+          const project = { id: randomUUID(), name: path.basename(root), root, preferences: {} };
           db.prepare("INSERT INTO projects (id, name, root) VALUES (?, ?, ?)").run(project.id, project.name, root);
           return sendJson(res, 201, { project });
         }
       }
-      const removeProject = pathname.match(/^\/api\/v1\/projects\/([^/]+)$/);
-      if (removeProject && req.method === "DELETE") {
-        const removed = db.prepare("DELETE FROM projects WHERE id = ?").run(removeProject[1]);
+      const projectMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)$/);
+      if (projectMatch && req.method === "PATCH") {
+        const input = UpdateProjectSchema.parse(await readJsonBody(req));
+        const row = db.prepare("UPDATE projects SET name = ?, preferences = ? WHERE id = ? RETURNING *")
+          .get(input.name, JSON.stringify(input.preferences), projectMatch[1]);
+        if (!row) return sendJson(res, 404, { error: "项目不存在" });
+        return sendJson(res, 200, { project: projectRecord(row) });
+      }
+      if (projectMatch && req.method === "DELETE") {
+        const removed = db.prepare("DELETE FROM projects WHERE id = ?").run(projectMatch[1]);
         return sendJson(res, 200, { deleted: Boolean(removed.changes) });
+      }
+      if (pathname === "/api/v1/messages/search" && req.method === "POST") {
+        const { query, projectId, channelId, before } = MessageSearchSchema.parse(await readJsonBody(req));
+        const filters = ["c.archived = 0", "m.sender_type IN ('user', 'bot')"];
+        const values: string[] = [];
+        if (projectId) { filters.push("c.project_id = ?"); values.push(projectId); }
+        if (channelId) { filters.push("m.channel_id = ?"); values.push(channelId); }
+        if (before) { filters.push("m.id < ?"); values.push(before); }
+        // Literal substring matching also supports Chinese and SQL wildcard characters.
+        const hits = db.prepare(`SELECT m.id, m.channel_id AS channelId, m.created_at AS createdAt,
+          m.sender_type AS senderType, m.sender_bot_id AS senderBotId,
+          substr(m.content, max(1, instr(lower(m.content), lower(?)) - 32), 200) AS snippet
+          FROM messages m JOIN channels c ON c.id = m.channel_id
+          WHERE ${filters.join(" AND ")} AND instr(lower(m.content), lower(?)) > 0
+          ORDER BY m.id DESC LIMIT 31`).all(query, ...values, query);
+        return sendJson(res, 200, { hits: hits.slice(0, 30), more: hits.length > 30 });
       }
       const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(\/diff)?$/);
       if (gitMatch && req.method === "GET") {
@@ -842,7 +869,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       // ── Channels & Messages API ──
       if (pathname === "/api/v1/channels" && req.method === "GET") {
-        sendJson(res, 200, { channels: collabEngine.listChannels(), projects: db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all() });
+        sendJson(res, 200, { channels: collabEngine.listChannels(), projects: listProjects() });
         return;
       }
       if (pathname === "/api/v1/channels/archived" && req.method === "GET") {
@@ -1156,6 +1183,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 200, { usage: await collabEngine.getClaudeContext(channelId) });
         }
         if (action === "messages" && req.method === "GET") {
+          const around = url.searchParams.get("around");
+          if (around) return sendJson(res, 200, { messages: collabEngine.messageContext(channelId, around) });
           const limit = Number(url.searchParams.get("limit") || 100);
           const includeGroupReplies = url.searchParams.get("includeGroupReplies") === "1";
           return sendJson(res, 200, { messages: collabEngine.listMessages(channelId, limit, includeGroupReplies) });

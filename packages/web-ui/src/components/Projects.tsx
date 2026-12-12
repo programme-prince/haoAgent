@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, ChannelRecord, CreateBotSessionInput, GitWorkspace, InteractiveRuntimeType, ProjectRecord } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconChevronRight, IconClose, IconFolder, IconGitFork, IconPlus, RuntimeBrandIcon } from "../icons.js";
+import { IconCheck, IconChevronRight, IconClose, IconEye, IconFilter, IconFolder, IconGitFork, IconListTree, IconMoreHorizontal, IconPlus, IconSearch, IconSettings, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
+import { SidebarMenu } from "./SidebarActions.js";
+import { InspectorCompactSelect } from "./InspectorSelect.js";
+import { BotAvatar } from "./BotAvatar.js";
+import { ProjectMark, type RuntimeChoice } from "./ProjectSettings.js";
+import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./projects.css";
 
 export type WorkspaceTarget = { kind: "add" } | { kind: "project"; project: ProjectRecord } |
@@ -13,10 +18,13 @@ export function ProjectSidebar(props: {
   active: ChannelRecord | null; attention: ReadonlySet<string>;
   onOpen: (id: string) => void; onNew: (target: WorkspaceTarget) => void;
   onMenu: (e: React.MouseEvent, channel: ChannelRecord) => void;
-  onRemove: (id: string) => Promise<void>; onError: (message: string) => void;
+  onRemove: (project: ProjectRecord) => void; onSettings: (project: ProjectRecord) => void;
+  onSearch: (id: string) => void; onVisibility: (project: ProjectRecord) => void;
 }) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [showHidden, setShowHidden] = useState(false);
+  const [sort, setSort] = useState(false);
   const { active, query } = props;
   useEffect(() => {
     const id = active?.projectId;
@@ -26,7 +34,10 @@ export function ProjectSidebar(props: {
   }, [active?.id, active?.projectId]);
   const matches = (s: string) => s.toLowerCase().includes(query);
   const sessions = props.channels.filter(c => c.projectId);
-  const items = props.projects.flatMap(project => {
+  const visibleProjects = props.projects.filter(p => showHidden || !p.preferences?.hidden);
+  if (sort) visibleProjects.sort((a, b) => a.name.localeCompare(b.name));
+  const anyExpanded = visibleProjects.some(p => expanded[p.id]);
+  const items = visibleProjects.flatMap(project => {
     const all = sessions.filter(c => c.projectId === project.id);
     const direct = matches(project.name) || matches(project.root);
     const visible = direct ? all : all.filter(c => matches(c.name) || matches(c.worktreeBranch || ""));
@@ -42,20 +53,22 @@ export function ProjectSidebar(props: {
     return [<div key={project.id}>
       <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""}`}>
         <button className="project-name" title={project.root} onClick={() => rows.length ? props.onOpen(rows[0].id) : create()}>
-          <span className="project-mark">{project.name.split(/[-_ .]+/).map(word => word[0]).join("").slice(0, 2).toUpperCase() || "P"}</span>
+          <ProjectMark project={project} />
           <span className="project-text">{project.name}</span>
+          {project.preferences?.hidden && <small>已隐藏</small>}
         </button>
         {!shown && all.some(c => props.attention.has(c.id)) && <span className="session-unread-dot" />}
-        <button className="sec-add-btn project-action" title="新建项目会话" aria-label={`为 ${project.name} 新建会话`} onClick={create}><IconPlus /></button>
-        <button className="sec-add-btn project-action" title="移除项目" aria-label={`移除 ${project.name}`} onClick={() => {
-          if (window.confirm(`从列表移除「${project.name}」？会话将保留在各自的 Bot 下，文件和 Worktree 不会删除。`)) {
-            void props.onRemove(project.id).catch(error => props.onError(String(error)));
-          }
-        }}><IconClose /></button>
         {!!all.length && !query && <button className="sec-add-btn" aria-label={`展开或收起 ${project.name}`} aria-expanded={!!shown}
           onClick={() => setExpanded(prev => ({ ...prev, [project.id]: !shown }))}>
           <IconChevronRight size={12} className={`disclosure-chevron ${shown ? "open" : ""}`} />
         </button>}
+        <SidebarMenu className="project-action" title={`${project.name} 的更多操作`} icon={<IconMoreHorizontal />} entries={[
+          { label: "项目设置", icon: <IconSettings />, run: () => props.onSettings(project) },
+          { label: "搜索项目会话", icon: <IconSearch />, run: () => props.onSearch(project.id) },
+          { label: project.preferences?.hidden ? "在侧栏中显示" : "在侧栏中隐藏", icon: <IconEye />, run: () => props.onVisibility(project) },
+          { label: "移除项目", icon: <IconTrash />, danger: true, run: () => props.onRemove(project) },
+        ]} />
+        <button className="sec-add-btn project-action" title={`为 ${project.name} 新建会话`} aria-label={`为 ${project.name} 新建会话`} onClick={create}><IconPlus /></button>
       </div>
       {shown && rows.map(c => {
         const bot = props.bots.find(b => b.id === c.memberBotIds[0]);
@@ -74,7 +87,20 @@ export function ProjectSidebar(props: {
       <button type="button" className="sec-toggle" aria-expanded={open || !!query} onClick={() => setOpen(!open)}>
         <IconChevronRight size={12} className={`disclosure-chevron ${open || query ? "open" : ""}`} />项目
       </button>
-      <button className="sec-add-btn" title="添加项目" aria-label="添加项目" onClick={() => props.onNew({ kind: "add" })}><IconPlus /></button>
+      <div className="sec-actions">
+        <SidebarMenu title="项目选项" icon={<IconFilter size={15} />} entries={[
+          { label: "按名称排序", checked: sort, icon: <IconListTree />, run: () => setSort(!sort) },
+          { label: "显示隐藏的项目", checked: showHidden, icon: <IconEye />, run: () => { setOpen(true); setShowHidden(!showHidden); } },
+          { label: anyExpanded ? "折叠所有项目" : "展开所有项目", icon: <IconChevronRight />, run: () => {
+            setOpen(true); setExpanded(anyExpanded ? {} : Object.fromEntries(visibleProjects.map(p => [p.id, true])));
+          } },
+        ]} />
+        <button className="sec-add-btn" title="添加项目" aria-label="添加项目" onClick={() => props.onNew({ kind: "add" })}><IconFolder /></button>
+        <button className="sec-add-btn" title="新建项目会话" aria-label="新建项目会话" onClick={() => {
+          const project = visibleProjects.find(p => p.id === active?.projectId) ?? visibleProjects[0];
+          props.onNew(project ? { kind: "project", project } : { kind: "add" });
+        }}><IconPlus /></button>
+      </div>
     </div>
     <Collapsible open={open || !!query} className="sec-collapsible"><div className="sec-list">{items}</div></Collapsible>
   </>;
@@ -82,21 +108,24 @@ export function ProjectSidebar(props: {
 
 export function WorkspaceDialog(props: {
   target: WorkspaceTarget; projects: ProjectRecord[]; bots: BotConfig[]; busy: boolean;
-  runtimes: { type: InteractiveRuntimeType; label: string }[];
+  runtimes: RuntimeChoice[];
+  onProject: (project: ProjectRecord) => void;
   onAdded: (project: ProjectRecord) => void; onClose: () => void;
   onCreate: (bot: string, runtime: InteractiveRuntimeType, options: Pick<CreateBotSessionInput, "projectId" | "sourceChannelId" | "worktree">) => Promise<void>;
 }) {
   const { target, onClose, bots, runtimes } = props;
   const choose = (window as Window & { __HAOAGENT_CHOOSE_PROJECT__?: () => Promise<string | null> }).__HAOAGENT_CHOOSE_PROJECT__;
   const [root, setRoot] = useState("");
-  const [botId, setBotId] = useState(target.kind === "bot" ? target.bot.id : target.kind === "channel" ? target.channel.memberBotIds[0] : bots[0]?.id);
+  const defaults = target.kind === "project" ? target.project.preferences : undefined;
+  const [botId, setBotId] = useState(target.kind === "bot" ? target.bot.id : target.kind === "channel" ? target.channel.memberBotIds[0] :
+    (bots.find(b => b.id === defaults?.botId) ?? bots[0])?.id);
   const [selectedProject, setSelectedProject] = useState("");
-  const [selectedRuntime, setSelectedRuntime] = useState("");
+  const [selectedRuntime, setSelectedRuntime] = useState<string>(runtimes.find(r => r.type === defaults?.runtime)?.type ?? "");
   const bot = bots.find(b => b.id === botId);
   const preferred = target.kind === "channel" ? target.channel.session?.runtimeType : bot?.runtimeType;
   const runtime = runtimes.find(r => r.type === (selectedRuntime || preferred)) ?? runtimes[0];
   const [branch, setBranch] = useState("");
-  const [mode, setMode] = useState(target.kind === "bot" || (target.kind === "channel" && !target.current) ? "new" : "current");
+  const [mode, setMode] = useState<string>(target.kind === "bot" || (target.kind === "channel" && !target.current) ? "new" : defaults?.directory ?? "current");
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const busy = props.busy || adding;
@@ -111,17 +140,13 @@ export function WorkspaceDialog(props: {
     let live = true;
     setGit(undefined);
     setGitError("");
-    api.gitWorkspace(scope, id).then(g => { if (live) setGit(g); }).catch(e => { if (live) setGitError(e.message); });
+    api.gitWorkspace(scope, id).then(g => { if (live) setGit(g); }).catch(e => { if (live) { setGitError(e.message); setMode("current"); } });
     return () => { live = false; };
   }, [id, scope]);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (!busy && event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [onClose, busy]);
+  const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || disabled) return;
     setError("");
     try {
       if (target.kind === "add") {
@@ -135,46 +160,68 @@ export function WorkspaceDialog(props: {
     finally { setAdding(false); }
   };
   const addingProject = target.kind === "add";
-  const title = addingProject ? "添加项目" : target.kind === "project" ? target.project.name :
-    target.kind === "channel" && target.current ? "新建会话" : "Worktree 会话";
+  const title = addingProject ? "添加项目" : "新建会话";
   const disabled = addingProject ? !root.trim() : !bot || !runtime || (mode !== "current" && !git) || (mode === "new" && !branch.trim());
-  return <div className="modal-backdrop" onClick={() => !busy && onClose()}>
-    <form className="modal project-dialog" role="dialog" aria-label={title} onSubmit={submit} onClick={e => e.stopPropagation()}>
-      <div className="modal-header"><h3 className="project-text">{title}</h3><button className="icon-btn" type="button" aria-label="关闭" disabled={busy} onClick={onClose}><IconClose /></button></div>
+  const project = target.kind === "project" ? target.project : props.projects.find(p => p.id === (target.kind === "channel" ? target.channel.projectId : selectedProject));
+  const directory = git?.directory || (target.kind === "channel" ? target.channel.workspaceRoot : project?.root || bot?.workspaceRoot);
+  const trees = git?.worktrees.filter(w => w.path !== git.directory) ?? [];
+  const sources = props.projects.filter(p => !p.preferences?.hidden || p.id === project?.id);
+  const sourceOptions = sources.map(p => ({ value: p.id, label: p.name, sublabel: p.root, icon: <ProjectMark project={p} /> }));
+  const existing = mode !== "current" && mode !== "new";
+  return <div className="modal-backdrop" onClick={e => { if (!busy && e.target === e.currentTarget) onClose(); }}>
+    <form ref={dialog} tabIndex={-1} className="modal project-dialog" role="dialog" aria-modal="true" aria-label={title} onSubmit={submit}>
+      <div className="modal-header"><h3>{title}</h3><button className="icon-btn" type="button" aria-label="关闭" disabled={busy} onClick={onClose}><IconClose /></button></div>
       <div className="modal-body">
         {addingProject ? <div className="field"><label htmlFor="project-path">项目目录</label><div className="project-path">
-          <input id="project-path" required autoFocus value={root} onChange={e => setRoot(e.target.value)} placeholder="D:\Desktop\MyProject" />
+          <input id="project-path" required autoFocus value={root} onChange={e => setRoot(e.target.value)} placeholder="输入本地文件夹的完整路径" />
           {choose && <button className="btn" type="button" onClick={async () => {
             try { const dir = await choose(); if (dir) setRoot(dir); } catch (e) { setError(String(e)); }
           }}><IconFolder /> 浏览</button>}
         </div></div> : <>
-          {target.kind === "bot" && <div className="field"><label htmlFor="project-source">源目录</label>
-            <select id="project-source" value={selectedProject} onChange={e => { setSelectedProject(e.target.value); setMode("new"); setError(""); }}>
-              <option value="">Bot 工作区</option>{props.projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.root}</option>)}
-            </select></div>}
-          <div className="project-location">{git?.directory || (target.kind === "project" ? target.project.root : target.kind === "channel" ? target.channel.workspaceRoot : bot?.workspaceRoot)}</div>
-          <div className="form-row-2">
-            <div className="field"><label htmlFor="project-bot">Bot</label><select id="project-bot" value={botId} disabled={target.kind !== "project"} onChange={e => { setBotId(e.target.value); setSelectedRuntime(""); }}>
-              {!bot && <option value={botId}>无可用 Bot</option>}{bots.map(b => <option value={b.id} key={b.id}>{b.name}</option>)}
-            </select></div>
-            <div className="field"><label htmlFor="project-runtime">Agent</label><select id="project-runtime" value={runtime?.type || ""} onChange={e => setSelectedRuntime(e.target.value)}>
-              {!runtime && <option value="">无可用引擎</option>}{runtimes.map(r => <option value={r.type} key={r.type}>{r.label}</option>)}
-            </select></div>
+          <div className="project-identity">
+            {project ? <ProjectMark project={project} /> : <IconFolder size={24} />}
+            <div>
+              {target.kind === "bot" || (target.kind === "project" && sources.length > 1) ?
+                <InspectorCompactSelect ariaLabel="选择项目" value={project?.id ?? ""}
+                  options={target.kind === "bot" ? [{ value: "", label: "Bot 工作区", icon: <IconFolder /> }, ...sourceOptions] : sourceOptions}
+                  onChange={value => {
+                    if (target.kind === "project") props.onProject(sources.find(p => p.id === value)!);
+                    else { setSelectedProject(value); setMode("new"); setError(""); }
+                  }} /> : <strong className="project-text">{project?.name || (target.kind === "channel" && target.channel.name)}</strong>}
+              <div className="project-text project-location" title={directory}>{directory || "Bot 工作区"}</div>
+            </div>
           </div>
-          <div className="field"><label htmlFor="project-tree">工作目录</label>
-            <select id="project-tree" value={mode} onChange={e => { setMode(e.target.value); setError(""); }}>
-              <option value="current">当前目录{git && ` · ${git.branch}`}</option>
-              <option disabled={!git} value="new">新建 Worktree</option>
-              {git?.worktrees.filter(w => w.path !== git.directory).map(w => <option key={w.path} value={w.path}>{w.branch} · {w.path}</option>)}
-            </select></div>
-          {mode === "new" && git && <div className="field"><label htmlFor="project-branch">新分支 · 基于 {git.branch} 的最近提交</label>
-            <input id="project-branch" autoFocus value={branch} required placeholder="feature/…" onChange={e => setBranch(e.target.value)} /></div>}
+          <div className="form-row-2">
+            <div className="field"><label>Bot</label><InspectorCompactSelect ariaLabel="Bot" showIcon value={bot?.id ?? "无可用 Bot"}
+              disabled={target.kind !== "project" || !bots.length} options={bots.map(b => ({ value: b.id, label: b.name, icon: <BotAvatar value={b.avatar} size="xs" /> }))}
+              onChange={value => { setBotId(value); setSelectedRuntime(""); setError(""); }} /></div>
+            <div className="field"><label>Agent</label><InspectorCompactSelect ariaLabel="Agent" showIcon value={runtime?.type ?? "无可用引擎"}
+              disabled={!runtime} options={runtimes.map(r => ({ value: r.type, label: r.label, icon: <RuntimeBrandIcon type={r.type} size={17} /> }))}
+              onChange={setSelectedRuntime} /></div>
+          </div>
+          <div className="field">
+            <label>工作目录</label>
+            <div className="project-modes" role="group" aria-label="工作目录">
+              <button type="button" aria-pressed={mode === "current"} onClick={() => { setMode("current"); setError(""); }}>
+                <IconFolder /><span>当前目录</span>{git && <small className="project-text" title={git.branch}>{git.branch}</small>}{mode === "current" && <IconCheck />}
+              </button>
+              <button type="button" aria-pressed={mode === "new"} disabled={!git} onClick={() => { setMode("new"); setError(""); }}>
+                <IconGitFork /><span>新建 Worktree</span>{mode === "new" && <IconCheck />}
+              </button>
+            </div>
+            {!!trees.length && <InspectorCompactSelect ariaLabel="已有 Worktree" showIcon value={existing ? mode : "选择已有 Worktree"}
+              options={trees.map(w => ({ value: w.path, label: w.branch, sublabel: w.path, icon: <IconGitFork /> }))}
+              onChange={value => { setMode(value); setError(""); }} />}
+            {existing && <div className="project-location">{mode}</div>}
+          </div>
+          {mode === "new" && git && <div className="field"><label htmlFor="project-branch">新分支 · 基于 {git.branch}</label>
+            <input id="project-branch" autoFocus maxLength={160} value={branch} required placeholder="feature/…" onChange={e => setBranch(e.target.value)} /></div>}
           {gitError && <div className="project-location">{gitError}</div>}
         </>}
         {error && <div className="project-error" role="alert">{error}</div>}
-        <div className="modal-footer"><button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={disabled || busy}>{busy ? "处理中…" : addingProject ? "添加项目" : mode === "new" ? "创建 Worktree 并开始" : "新建会话"}</button></div>
       </div>
+      <div className="modal-footer"><button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+        <button className="btn primary" disabled={disabled || busy}>{busy ? "处理中…" : addingProject ? "添加项目" : mode === "new" ? "创建 Worktree 并开始" : "新建会话"}</button></div>
     </form>
   </div>;
 }

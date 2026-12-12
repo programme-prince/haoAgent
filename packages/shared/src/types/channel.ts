@@ -50,10 +50,39 @@ export interface ClaudeContextUsage {
   lastCompaction: { automatic: boolean; tokens: number | null } | null;
 }
 
+export const ProjectPreferencesSchema = z.object({
+  initials: z.string().trim().max(2).optional(),
+  color: z.enum(["teal", "amber", "rose", "green", "blue", "violet"]).optional(),
+  hidden: z.boolean().optional(),
+  botId: z.string().min(1).max(128).optional(),
+  runtime: InteractiveRuntimeTypeSchema.optional(),
+  directory: z.enum(["current", "new"]).optional(),
+}).strict();
+export const UpdateProjectSchema = z.object({
+  name: z.string().trim().min(1).max(100), preferences: ProjectPreferencesSchema,
+}).strict();
+export type ProjectPreferences = z.infer<typeof ProjectPreferencesSchema>;
 export interface ProjectRecord {
   id: string;
   name: string;
   root: string;
+  preferences?: ProjectPreferences;
+}
+
+export const MessageSearchSchema = z.object({
+  query: z.string().trim().min(1).max(128),
+  channelId: z.string().min(1).optional(),
+  projectId: z.string().min(1).optional(),
+  before: z.string().min(1).optional(),
+});
+export type MessageSearch = z.infer<typeof MessageSearchSchema>;
+export interface MessageHit {
+  id: string;
+  channelId: string;
+  senderType: "user" | "bot";
+  senderBotId: string | null;
+  createdAt: string;
+  snippet: string;
 }
 
 export interface GitChange {
