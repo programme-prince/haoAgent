@@ -104,6 +104,13 @@ CREATE TABLE IF NOT EXISTS token_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_at ON token_usage(at);
 
+CREATE TABLE IF NOT EXISTS empty_turns (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    attempt INTEGER NOT NULL, runtime TEXT NOT NULL, reason TEXT NOT NULL,
+    native_turns INTEGER, input INTEGER, output INTEGER, action TEXT NOT NULL, at TEXT NOT NULL,
+    PRIMARY KEY (message_id, attempt)
+);
+
 CREATE TABLE IF NOT EXISTS runtime_sessions (
     id                   TEXT PRIMARY KEY,
     bot_id               TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,

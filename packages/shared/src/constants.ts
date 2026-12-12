@@ -6,6 +6,7 @@ export const DEFAULT_DAEMON_PORT = 18790;
 export const DEFAULT_MAX_HOPS = 4;
 export const DEFAULT_MAX_BOT_TURNS = 10;
 export const NO_REPLY_TOKEN = "NO_REPLY";
+export const EMPTY_REPLY_NOTICE = "引擎未返回有效回复";
 
 export function getDataDir(): string {
   return process.env.HAOAGENT_DATA_DIR || path.join(os.homedir(), ".haoagent");

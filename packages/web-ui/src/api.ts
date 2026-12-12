@@ -344,6 +344,10 @@ export const api = {
       `/api/v1/channels/${encodeURIComponent(channelId)}/queue/${encodeURIComponent(queueId)}/steer`,
       { method: "POST" }
     ),
+  retryWake: (channelId: string, messageId: string) =>
+    request<{ accepted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}/retry-wake`, {
+      method: "POST", body: JSON.stringify({ messageId }),
+    }),
   cancelChannel: (channelId: string) =>
     request<{ cancelled: number }>(`/api/v1/channels/${encodeURIComponent(channelId)}/cancel`, {
       method: "POST",

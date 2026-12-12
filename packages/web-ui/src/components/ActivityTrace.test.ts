@@ -19,6 +19,13 @@ function renderTimeline(overrides: Partial<React.ComponentProps<typeof MessageTi
 }
 
 describe("MessageTimeline turn outcome", () => {
+  it("renders historical empty turns and offers retry for a failed empty response without a trace", () => {
+    const blank = { content: "", thought: "", toolCalls: [] };
+    expect(renderTimeline(blank)).toContain("未生成回复");
+    const html = renderTimeline({ ...blank, status: "error", content: "引擎未返回有效回复", onRetryEmpty: async () => {} });
+    expect(html).toContain("重试本轮");
+    expect(html).toContain("引擎未返回有效回复");
+  });
   it("keeps the summary neutral when a tool failed and the Bot finished with a reply", () => {
     const html = renderTimeline();
     expect(html).toContain('class="activity-status-dot ok"');

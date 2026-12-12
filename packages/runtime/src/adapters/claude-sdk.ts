@@ -79,6 +79,8 @@ class ClaudeCodeSession implements RuntimeSession {
     let finalText = "";
     let finalFallback = "";
     let resultSeen = false;
+    let nativeStopReason: string | undefined;
+    let nativeTurns: number | undefined;
     const thoughtState = { hasEmitted: false, needSeparator: false };
     const toolCalls = new Map<string, ToolCallSnapshot>();
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
@@ -163,6 +165,8 @@ class ClaudeCodeSession implements RuntimeSession {
         );
         if (message.type === "result") {
           resultSeen = true;
+          nativeStopReason = message.stop_reason ?? message.subtype;
+          nativeTurns = message.num_turns;
           const errors = "errors" in message ? message.errors.join("; ") : "result" in message ? message.result : "";
           if (message.is_error) throw new Error(errors || finalFallback || "Claude Code 执行失败");
           if (mode === "auto" && message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
@@ -173,7 +177,7 @@ class ClaudeCodeSession implements RuntimeSession {
       }
       if (!resultSeen && !this.controller.signal.aborted) throw new Error("Claude Code 未返回执行结果");
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "end_turn",
-        finalText: finalText || finalFallback });
+        finalText: finalText.trim() ? finalText : finalFallback, nativeStopReason, nativeTurns });
     } catch (error) {
       if (!this.controller.signal.aborted) queue.push({ type: "error", code: "CLAUDE_TURN_ERROR",
         message: error instanceof Error ? error.message : String(error) });

@@ -8,6 +8,7 @@ import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 import { parseMcpServerInput } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
+import { backfillUsage } from "./core/usage-history.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 import { DAEMON_SCHEMA_SQL, openDaemonDatabase } from "./db/schema.js";
 
@@ -475,6 +476,79 @@ describe("haoAgent Daemon end-to-end", () => {
       expect(summaries[1].split(frontResult)).toHaveLength(2);
       expect(engine.listMessages(parent.id).flatMap(m => m.blocks ?? []).filter(b => b.type === "subsession" && b.kind === "report")).toHaveLength(exit === "delete" ? 2 : 3);
     } finally { release(); }
+  });
+
+  it("backfills only linked native history, counting Claude requests and Codex deltas once", async () => {
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    const dirs = { claude: tmpDir, codex: tmpDir, opencode: path.join(tmpDir, "missing.db") };
+    const bot = daemon.botRegistry.createBot({ id: "historical", name: "Old", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const parent = `ch_dm_${bot.id}`;
+    const child = daemon.collabEngine.createBotSession(bot.id, { parentSessionId: parent, runtimeType: "codex-app" });
+    const a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const timestamp = "2026-12-01T10:00:00.000Z";
+    try {
+      const save = db.prepare(`INSERT INTO runtime_sessions (id,bot_id,channel_id,runtime_type,external_session_id,cwd,last_active_at,created_at) VALUES (?,?,?,?,?,?,?,?)`);
+      save.run("a",bot.id,parent,"claude-sdk",a,"abc",timestamp,timestamp);
+      save.run("b",bot.id,child.id,"codex-app",b,"abc",timestamp,timestamp);
+      const claude = path.join(tmpDir,"projects/abc"), codex = path.join(tmpDir,"sessions/2026/12/01");
+      fs.mkdirSync(claude,{recursive:true}); fs.mkdirSync(codex,{recursive:true});
+      const reply = { timestamp, type:"assistant", sessionId:a, message:{ id:"part", model:"test",usage:{input_tokens:10,cache_read_input_tokens:20,output_tokens:5} } };
+      fs.writeFileSync(path.join(claude,`${a}.jsonl`),[reply,reply,{...reply,sessionId:b}, {...reply,timestamp:"2026-12-02T00:00:00Z",requestRef:"live"}].map(x=>JSON.stringify(x)).join("\n"));
+      const ticks = [1,1,3].map(n => ({timestamp,type:"event_msg",payload:{type:"token_count", info:{total_token_usage:{input_tokens:n*90,cached_input_tokens:n*50,output_tokens:n*10}}}}));
+      fs.writeFileSync(path.join(codex,`rollout-${b}.jsonl`),[{type:"session_meta",payload:{id:b}},{type:"turn_context",payload:{model:"test"}},...ticks].map(x=>JSON.stringify(x)).join("\n"));
+      db.prepare(`INSERT INTO token_usage VALUES ('live','1',?,?,'claude-sdk','test',5,2,null,'2026-12-01T12:00:00Z')`).run(parent, bot.id);
+      const dry = await backfillUsage(db,dirs);
+      expect(dry.stats).toMatchObject({"claude-sdk":{records:1,tokens:35},"codex-app":{records:2,tokens:300}});
+      expect((await backfillUsage(db,dirs,true)).stats).toEqual(dry.stats);
+      expect((await backfillUsage(db,dirs,true)).stats).toEqual({});
+      expect(db.prepare("SELECT count(*) n, sum(input+output) tokens FROM token_usage").get()).toMatchObject({n:4,tokens:342});
+    } finally { db.close(); }
+  });
+
+  it.each(["recover", "exhaust", "tool", "silent", "cancel"])("handles empty report wake: %s", async mode => {
+    const bot = daemon.botRegistry.createBot({ id: "wake", name: "Wake", avatar: "", role: "", persona: "",
+      runtimeType: "claude-sdk", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const parent = `ch_dm_${bot.id}`;
+    const engine = daemon.collabEngine;
+    const child = engine.createBotSession(bot.id, { parentSessionId: parent, runtimeType: "codex-app" });
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    const prompts: string[] = [];
+    vi.spyOn(daemon.runtimeManager,"createSession").mockResolvedValue({ id: "wake-test", async *sendTurn(prompt) {
+      prompts.push(prompt);
+      if (mode === "tool") yield {type:"tool_call",toolCall:{callId:"edit",toolName:"Edit",args:{},status:"completed"}};
+      yield {type:"usage",key:"same",usage:{ input:10,output:0,cached:null }};
+      yield {type:"turn_complete",stopReason:mode === "cancel" ? "cancelled" : "end_turn",nativeTurns:1,
+        finalText:mode === "silent" ? "NO_REPLY" : (mode === "recover" && prompts.length === 2) || prompts.length === 3 ? "summary" : "  "};
+    },async close(){},async cancelTurn(){},async resolveApproval(){} });
+    const state = () => db.prepare("SELECT delivery FROM subsession_tasks WHERE id='task_front'").get()?.delivery;
+    try {
+      for (const name of ["front","back"]) db.prepare(`INSERT INTO subsession_tasks (id,parent_id,child_id,title,state,delivery,batch_id,result,updated_at)
+        VALUES (?,?,?,?,'done','pending','batch',?,'')`).run(`task_${name}`,parent,child.id,name,`${name} result`);
+      engine.resumePendingForBot(bot.id);
+      await vi.waitFor(() => expect(state()).toBe(["recover","silent"].includes(mode) ? "delivered" : "failed"));
+      expect(prompts).toHaveLength(["recover","exhaust"].includes(mode) ? 2 : 1);
+      expect(prompts.every(p=>p.includes("front result") && p.includes("back result"))).toBe(true);
+      const replies = engine.listMessages(parent).filter(m=>m.senderType === "bot");
+      expect(replies).toHaveLength(mode === "silent" ? 0 : 1);
+      if (mode === "recover") {
+        expect(replies[0]).toMatchObject({status:"done",content:"summary"});
+        expect(db.prepare("SELECT COUNT(*) n FROM token_usage").get()?.n).toBe(2);
+      }
+      if (mode === "exhaust") {
+        expect(replies[0].status).toBe("error");
+        expect(replies[0].content).toContain("自动重试一次后仍为空");
+        expect(db.prepare("SELECT action FROM empty_turns ORDER BY attempt").all()).toEqual([{action:"retry"},{action:"failed"}]);
+        engine.recoverCollaboration();
+        await flushImmediate();
+        expect(prompts).toHaveLength(2);
+        expect(engine.retryEmptyWake(parent,replies[0].id)).toBe(true);
+        expect(engine.retryEmptyWake(parent,replies[0].id)).toBe(false);
+        await vi.waitFor(() => expect(state()).toBe("delivered"));
+        expect(prompts).toHaveLength(3);
+        expect(engine.listMessages(parent).filter(m => m.senderType === "system")).toHaveLength(2);
+      }
+    } finally { db.close(); }
   });
 
   it("keeps a failed task receipt pending until a later parent turn", async () => {

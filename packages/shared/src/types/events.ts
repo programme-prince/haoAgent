@@ -45,6 +45,8 @@ export type RuntimeEvent =
   | {
       type: "turn_complete";
       stopReason: "end_turn" | "cancelled" | "max_tokens" | "error";
+      nativeStopReason?: string;
+      nativeTurns?: number;
       finalText: string;
     }
   | { type: "error"; code: string; message: string };

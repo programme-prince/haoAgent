@@ -10,6 +10,7 @@ import {
   CreateChannelInputSchema,
   CreateGlobalMcpInputSchema,
   DEFAULT_MAX_BOT_TURNS,
+  EMPTY_REPLY_NOTICE,
   NO_REPLY_TOKEN,
   getBotDir,
   getBotWorkspaceDir,
@@ -41,6 +42,7 @@ import {
   type QueuedMessageRecord,
   type ReasoningEffort,
   type RuntimeNoticeMeta,
+  type RuntimeEvent,
   type RuntimeType,
   type SendMessageInput,
   type SubsessionProgress,
@@ -153,7 +155,7 @@ interface BotTurnParams {
   reservedReply?: MessageRecord;
 }
 
-type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean };
+type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
 
 const INTERACTIVE_RUNTIME_SET = new Set<InteractiveRuntimeType>([
   "codex-app",
@@ -1746,6 +1748,7 @@ export class CollabEngine implements HubBackendBridge {
         this.db.prepare("UPDATE bot_dispatches SET origin_message_id = ? WHERE origin_message_id = ?").run(message.id, oldId);
         this.db.prepare("UPDATE bot_dispatches SET target_message_id = ? WHERE target_message_id = ?").run(message.id, oldId);
         this.db.prepare("UPDATE token_usage SET message_id = ? WHERE message_id = ?").run(message.id, oldId);
+        this.db.prepare("UPDATE empty_turns SET message_id = ? WHERE message_id = ?").run(message.id, oldId);
         this.db.prepare("DELETE FROM messages WHERE id = ?").run(oldId);
         return message;
       });
@@ -1859,6 +1862,7 @@ export class CollabEngine implements HubBackendBridge {
     const toolCallsMap = new Map<string, ToolCallSnapshot>();
     const blocks: MessageTimelineBlock[] = [];
     let usageSequence = 0;
+    let emptyReply = false;
     let finalStatus: MessageRecord["status"] = "done";
     let lastPersistedAt = 0;
     let runtimeNotice: string | undefined;
@@ -2124,7 +2128,48 @@ export class CollabEngine implements HubBackendBridge {
 
       scheduleStallWatchdog();
       const runtimeSession = session;
-      for await (const ev of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
+      const wake = params.traceId.startsWith("wake_task_");
+      const db = this.db;
+      // Keep the turn lock and original batch. Only repeat a clean, empty completion, never a tool run.
+      async function* guardedEvents(): AsyncGenerator<RuntimeEvent> {
+        let unsafe = false;
+        for (let attempt = 1; ; attempt++) {
+          signal.throwIfAborted();
+          let completion: Extract<RuntimeEvent, { type: "turn_complete" }> | undefined;
+          const usage = new Map<string | number, { input: number; output: number }>();
+          for await (const event of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
+            if (event.type === "turn_complete") { completion = event; continue; }
+            if (event.type === "tool_call" || event.type === "approval_request" || event.type === "runtime_activity" || event.type === "pty_data") unsafe = true;
+            if (event.type === "usage") {
+              usage.set(event.key ?? usage.size, event.usage);
+              if (attempt > 1 && event.key != null) { yield { ...event, key: `retry:${event.key}` }; continue; }
+            }
+            yield event;
+          }
+          signal.throwIfAborted();
+          if (finalStatus !== "done" || completion?.stopReason === "error" || completion?.stopReason === "cancelled" ||
+              content.trim() || completion?.finalText.trim() || botMessage.attachments.length ||
+              blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch") || (!wake && toolCallsMap.size)) {
+            if (completion) yield completion;
+            return;
+          }
+          const reason = completion?.nativeStopReason || completion?.stopReason || "missing_result";
+          const retry = wake && attempt === 1 && !unsafe && !thought.trim() && !blocks.some(b => b.type === "plan") &&
+            completion?.stopReason === "end_turn" && ["end_turn", "success", "stop_sequence"].includes(reason) && (completion.nativeTurns ?? 1) <= 1;
+          const totals = [...usage.values()].reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output }), { input: 0, output: 0 });
+          db.prepare(`INSERT INTO empty_turns (message_id,attempt,runtime,reason,native_turns,input,output,action,at)
+            VALUES (?,?,?,?,?,?,?,?,?)`).run(botMessage.id, attempt, runtimeType, reason, completion?.nativeTurns ?? null,
+              usage.size ? totals.input : null, usage.size ? totals.output : null, retry ? "retry" : "failed", new Date().toISOString());
+          if (!retry) {
+            emptyReply = true;
+            const detail = unsafe ? "检测到执行活动，未自动重试，请先核对执行结果。" : attempt > 1 ? "自动重试一次后仍为空。" : "本轮未生成正文。";
+            yield { type: "error", code: "EMPTY_REPLY", message: `${EMPTY_REPLY_NOTICE}（${runtimeType}）。${detail}${wake ? "分会话回报已保留。" : ""}` };
+            return;
+          }
+          yield { type: "runtime_notice", message: "主会话返回空结果，正在重试分会话回报（1/1）…" };
+        }
+      }
+      for await (const ev of guardedEvents()) {
         if (ev.type === "runtime_activity") {
           if (activeStallNotice) {
             activeStallNotice = false;
@@ -2276,7 +2321,7 @@ export class CollabEngine implements HubBackendBridge {
         } else if (ev.type === "turn_complete") {
           approvalLifetime.abort();
           clearStallTimer();
-          if (ev.finalText && !content) {
+          if (ev.finalText && !content.trim()) {
             content = ev.finalText;
             appendTimelineBlock(blocks, "text", ev.finalText);
           }
@@ -2389,7 +2434,7 @@ export class CollabEngine implements HubBackendBridge {
       this.syncGroupChatLog(params.channel.id);
     }
 
-    return { message: updated, finalText: content, suppressed: false };
+    return { message: updated, finalText: content, suppressed: false, emptyReply };
   }
 
   // ── HubBackendBridge 实现（供内置 Hub MCP Server 调用） ─────────
@@ -2903,6 +2948,16 @@ export class CollabEngine implements HubBackendBridge {
     });
   }
 
+  retryEmptyWake(parentId: string, messageId: string): boolean {
+    if (this.deliveryStopped || this.isSessionBusy(parentId)) return false;
+    const changed = this.db.prepare(`UPDATE subsession_tasks SET delivery = 'pending' WHERE parent_id = ? AND delivery = 'failed'
+      AND wake_trace_id = (SELECT trace_id FROM messages WHERE id = ? AND channel_id = ? AND sender_type = 'bot' AND status = 'error'
+        AND id = (SELECT MAX(id) FROM messages WHERE channel_id = ? AND sender_type IN ('bot','user')))`)
+      .run(parentId, messageId, parentId, parentId).changes;
+    if (changed) this.scheduleTaskDelivery(parentId);
+    return Boolean(changed);
+  }
+
   private async deliverNextTask(parentId: string): Promise<void> {
     if (this.isSessionBusy(parentId)) return;
     // Publish finished siblings as they arrive; generating the parent's summary waits for the batch.
@@ -2924,16 +2979,18 @@ export class CollabEngine implements HubBackendBridge {
     this.db.prepare(`UPDATE subsession_tasks SET delivery = 'sending', wake_trace_id = ?
       WHERE parent_id = ? AND COALESCE(batch_id, id) = ? AND delivery = 'pending'`).run(traceId, parentId, ready.batch);
     let delivered = false;
+    let paused = false;
     try {
       const result = await this.runBotTurn({ botId, channel: parent, traceId, hopDepth: 0, parentMessageId: null, sourceGateway: "api", prompt });
       delivered = result.message.status === "done";
+      paused = Boolean(result.emptyReply) || result.message.status === "cancelled" || (!delivered && result.message.toolCalls.length > 0);
     } finally {
       if (!this.deliveryStopped) {
         this.db.prepare("UPDATE subsession_tasks SET delivery = ? WHERE wake_trace_id = ? AND delivery = 'sending'")
-          .run(delivered ? "delivered" : "pending", traceId);
+          .run(delivered ? "delivered" : paused ? "failed" : "pending", traceId);
         this.publishTaskChannels(parentId);
         // A failed wake can retry when the parent next runs or the server restarts.
-        if (delivered) this.scheduleTaskDelivery(parentId);
+        if (delivered || paused) this.scheduleTaskDelivery(parentId);
       }
     }
   }
@@ -2973,8 +3030,11 @@ export class CollabEngine implements HubBackendBridge {
     }
     this.db.exec(`UPDATE subsession_tasks SET delivery = CASE WHEN EXISTS (
       SELECT 1 FROM messages WHERE channel_id = parent_id AND trace_id = COALESCE(wake_trace_id, 'wake_' || subsession_tasks.id)
-      AND sender_type = 'bot' AND status = 'done'
-    ) THEN 'delivered' ELSE 'pending' END WHERE delivery = 'sending'`);
+      AND sender_type = 'bot' AND status = 'done' AND (trim(content) <> '' OR attachments_json <> '[]')
+    ) THEN 'delivered' WHEN EXISTS (
+      SELECT 1 FROM messages m WHERE m.channel_id = parent_id AND m.trace_id = wake_trace_id AND m.sender_type = 'bot'
+        AND (m.tool_calls_json <> '[]' OR m.status = 'cancelled' OR EXISTS (SELECT 1 FROM empty_turns e WHERE e.message_id=m.id AND e.action='failed'))
+    ) THEN 'failed' ELSE 'pending' END WHERE delivery = 'sending'`);
     for (const row of this.db.prepare("SELECT DISTINCT parent_id FROM subsession_tasks WHERE delivery = 'pending'").all()) {
       this.scheduleTaskDelivery(String(row.parent_id));
     }

@@ -19,6 +19,7 @@
     }
   },
   "scripts": {
+    "usage:backfill": "tsx packages/daemon/src/backfill-usage.ts",
     "dev:daemon": "pnpm --filter @haoagent/daemon dev",
     "dev:web": "pnpm --filter @haoagent/web-ui dev",
     "dev:desktop": "pnpm --filter @haoagent/desktop dev",

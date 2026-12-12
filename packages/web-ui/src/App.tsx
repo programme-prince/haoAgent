@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
+  EMPTY_REPLY_NOTICE,
   type ApprovalRecord,
   type AttachmentRecord,
   type BotConfig,
@@ -2002,6 +2003,20 @@ export function App() {
   );
 
   const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
+  const lastReply = messages.slice().reverse().find(m => m.senderType !== "system");
+  const retryEmptyReply = (message: MessageRecord) => {
+    if (!activeChannel || activeChannel.type !== "dm" || isStreaming || lastReply?.id !== message.id ||
+        message.status !== "error" || !message.content.includes(EMPTY_REPLY_NOTICE) || message.toolCalls.length) return;
+    const wake = message.traceId.startsWith("wake_task_");
+    const parent = messages.find(m => m.id === message.parentMessageId && m.senderType === "user");
+    if (!wake && !parent) return;
+    return async () => {
+      try {
+        if (wake) await api.retryWake(activeChannel.id, message.id);
+        else if (parent) await api.sendMessage(activeChannel.id, parent.content, [], parent.attachments, "normal");
+      } catch (error) { showToastMsg(error instanceof Error ? error.message : "重试失败"); }
+    };
+  };
   const activeApprovals = approvals.filter((approval) => approval.channelId === activeChannelId);
   const toolApprovals = activeApprovals.filter(approval => approval.detail.toolName !== "AskUserQuestion");
   const questionRequests = activeApprovals.filter(approval => approval.detail.toolName === "AskUserQuestion")
@@ -4097,6 +4112,7 @@ export function App() {
                                 )}
                               </div>
                               <MessageTimeline
+                                onRetryEmpty={retryEmptyReply(m)}
                                 workspace={chatWorkspace}
                                 fileIndex={fileIndex}
                                 onOpenFile={openChatFile}

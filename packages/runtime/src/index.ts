@@ -8,3 +8,4 @@ export * from "./adapters/mock.js";
 export * from "./adapters/opencode.js";
 export * from "./adapters/pi.js";
 export * from "./manager.js";
+export { tokenUsage } from "./usage.js";

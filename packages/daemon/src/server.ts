@@ -1025,10 +1025,17 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|queue|cancel|reset-session|fork|context-usage)$/);
+      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|queue|cancel|reset-session|fork|context-usage|retry-wake)$/);
       if (chMsgMatch) {
         const channelId = decodeURIComponent(chMsgMatch[1]);
         const action = chMsgMatch[2];
+        if (action === "retry-wake" && req.method === "POST") {
+          const { messageId } = await readJsonBody(req) as { messageId?: string };
+          if (typeof messageId !== "string" || !collabEngine.retryEmptyWake(channelId, messageId)) {
+            return sendJson(res, 409, { error: "回报已处理或会话状态已变化，请刷新会话" });
+          }
+          return sendJson(res, 202, { accepted: true });
+        }
         if (action === "context-usage" && req.method === "GET") {
           return sendJson(res, 200, { usage: await collabEngine.getClaudeContext(channelId) });
         }
