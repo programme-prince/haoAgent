@@ -51,6 +51,7 @@ import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { taskProject } from "./core/project-root.js";
+import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { NotificationService } from "./core/notification-service.js";
@@ -327,6 +328,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     const pathname = url.pathname;
 
     try {
+      if (pathname === "/api/v1/thought-translation" && req.method === "POST") {
+        const input = await readJsonBody(req);
+        if (!isTranslation(input)) return sendJson(res, 400, { error: "翻译参数无效" });
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        try {
+          const text = await translateThought(input, controller.signal);
+          if (!res.destroyed) sendJson(res, 200, { text });
+        } catch {
+          if (!res.destroyed) sendJson(res, 502, { error: "翻译服务暂不可用或请求受限" });
+        }
+        return;
+      }
       if (pathname === "/api/v1/usage" && req.method === "GET") {
         const from = normalizeAt(url.searchParams.get("from"), "");
         const to = normalizeAt(url.searchParams.get("to"), "9999");
@@ -509,6 +523,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const input = DispatchTaskSchema.parse(await readJsonBody(req));
         const result = await collabEngine.dispatchSubsession(caller, { ...input, waitResult: false, notifyOnComplete: true, timeoutSec: 600 });
         return sendJson(res, 202, result);
+      }
+      const homeMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/home$/);
+      if (homeMatch && req.method === "POST") {
+        const id = botRegistry.ensureHomeChannel(decodeURIComponent(homeMatch[1]));
+        if (!id) return sendJson(res, 404, { error: "Bot not found" });
+        return sendJson(res, 200, { channel: collabEngine.getChannel(id) });
       }
       const botSessionsMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/sessions$/);
       if (botSessionsMatch && req.method === "POST") {
@@ -792,6 +812,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 200, { channel });
         }
         if (req.method === "DELETE") {
+          const channel = collabEngine.getChannel(channelId);
+          if (channel && channelId === `ch_dm_${channel.memberBotIds[0]}` &&
+              (channel.session?.busy || channel.session?.pendingTasks || collabEngine.listChannelQueue(channelId).length)) {
+            return sendJson(res, 409, { error: "请先停止当前任务并处理待回报和排队消息，再删除默认主会话。" });
+          }
           const deleted = collabEngine.deleteChannel(channelId);
           return sendJson(res, deleted ? 200 : 404, { deleted });
         }
@@ -1159,7 +1184,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/automations" && req.method === "POST") {
         const body = CreateAutomationInputSchema.parse(await readJsonBody(req));
         const botId = body.botId || botRegistry.getMasterBot()?.id || "";
-        const channelId = body.channelId || (botId ? `ch_dm_${botId}` : "");
+        const channelId = body.channelId || (botId ? botRegistry.ensureHomeChannel(botId) : "");
         if (!botId || !channelId) {
           return sendJson(res, 400, { error: "botId and channelId are required" });
         }

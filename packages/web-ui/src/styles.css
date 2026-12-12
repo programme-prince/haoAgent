@@ -3061,6 +3061,17 @@ body,
   word-break: break-word;
 }
 
+.thought-tools, .thought-options {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+  white-space: normal; color: var(--text-2); margin-bottom: 6px;
+}
+.thought-options { flex: 1 0 100%; padding: 10px; background: var(--bg-chrome); border-radius: var(--radius-md); }
+.thought-options span { flex-basis: 100%; }
+.thought-options select { padding: 4px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-canvas); color: var(--text); }
+.trace-thought-body button { padding: 0; border: 0; background: transparent; font: inherit; color: var(--text-2); cursor: pointer; }
+.thought-options button:first-of-type, .trace-thought-body button:hover { color: var(--blue); text-decoration: underline; }
+.thought-pending { font-size: 11px; }
+
 .trace-intermediate-note {
   margin: 6px 0;
   padding: 0;

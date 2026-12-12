@@ -32,6 +32,24 @@ describe("haoAgent Daemon end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("deletes the home DM without deleting its bot or children and only recreates it on demand", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "home", name: "Home", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const id = `ch_dm_${bot.id}`;
+    const engine = daemon.collabEngine;
+    const child = engine.createBotSession(bot.id, { runtimeType: "codex-app", parentSessionId: id });
+    engine.resetChannelSession(id, { reason: "old context" });
+    expect(engine.listMessages(id)).not.toHaveLength(0);
+    const response = await fetch(`${daemon.baseUrl}/api/v1/channels/${id}`, { method: "DELETE" });
+    expect(response.status).toBe(200);
+    expect(engine.getChannel(id)).toBeNull();
+    expect(engine.getChannel(child.id)?.session?.primary).toBe(true);
+    expect(daemon.botRegistry.getBot(bot.id)?.name).toBe("Home");
+    const open = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/home`, { method: "POST" });
+    expect(await open.json()).toMatchObject({ channel: { id, memberBotIds: [bot.id] } });
+    expect(engine.listMessages(id)).toEqual([]);
+  });
+
   it("keeps project cwd, file previews, compactions and usage attached to the dispatched session", async () => {
     const root = path.join(tmpDir, "external project");
     fs.mkdirSync(root);
@@ -369,6 +387,7 @@ describe("haoAgent Daemon end-to-end", () => {
         }),
       ]);
       const dispatchBotMsg = parentMessages.find(m => m.senderType === "bot" && m.traceId === "hold");
+      expect(parentMessages.indexOf(dispatchBotMsg!)).toBeLessThan(parentMessages.indexOf(systemMessages[0]));
       expect(dispatchBotMsg?.blocks).toEqual(
         expect.arrayContaining([
           expect.objectContaining({

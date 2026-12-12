@@ -28,6 +28,7 @@ import { resolveChatFile, toolFilePaths, type ChatFiles } from "../chat-files.js
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { fileChangeRows, fileChanges, type FileChange } from "../file-changes.js";
 import { SubsessionCard } from "./SubsessionCard.js";
+import { ThoughtBody } from "./ThoughtTranslation.js";
 
 type ToolCategory = "read" | "write" | "cmd" | "search" | "memory" | "collab" | "deliver" | "other";
 
@@ -856,7 +857,7 @@ export function MessageTimeline(props: {
         </button>
 
         {isOpen && (
-          <div className="trace-thought-body">{entry.text}</div>
+          <ThoughtBody text={entry.text} live={isLiveActive} />
         )}
       </div>
     );

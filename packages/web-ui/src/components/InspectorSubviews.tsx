@@ -1174,9 +1174,8 @@ export function InspectorAutomationsSubview(props: {
   const handleCreate = async () => {
     if (!name.trim() || !prompt.trim()) return;
     const targetBotId = selectedBotId || props.defaultBotId;
-    const channelId =
-      props.activeChannel?.id || (targetBotId ? `ch_dm_${targetBotId}` : "");
-    if (!targetBotId || !channelId) {
+    const channelId = props.activeChannel?.id;
+    if (!targetBotId) {
       props.onToast("缺少目标 Bot 或会话");
       return;
     }

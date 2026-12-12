@@ -74,6 +74,12 @@ colors:
   error-soft: "rgba(190, 18, 60, 0.07)"
   error-border: "#fecdd3"
   timeline-spine: "#b87a62"
+  # 用量图表专用色：蓝色热力层级、模型分类色，不用于交互状态。
+  usage-heat: "#5682cf"
+  usage-leaf: "#7ca72b"
+  usage-orange: "#e78332"
+  usage-jade: "#289f7b"
+  usage-iris: "#8869cb"
   effort-purple: "#7c3aed"
   effort-purple-bright: "#a855f7"
   effort-purple-magenta: "#d946ef"

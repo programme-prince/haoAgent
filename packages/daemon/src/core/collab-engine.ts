@@ -1721,7 +1721,9 @@ export class CollabEngine implements HubBackendBridge {
 
     const hasNewerChannelMessage = (messageId: string): boolean => {
       const row = this.db
-        .prepare("SELECT 1 FROM messages WHERE channel_id = ? AND id > ? LIMIT 1")
+        // A task notice belongs after the dispatch embedded in this reply.
+        .prepare(`SELECT 1 FROM messages WHERE channel_id = ? AND id > ?
+          AND NOT (sender_type = 'system' AND (trace_id GLOB 'blocker_*' OR trace_id GLOB 'wake_*')) LIMIT 1`)
         .get(params.channel.id, messageId);
       return Boolean(row);
     };

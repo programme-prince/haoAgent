@@ -43,6 +43,8 @@ import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbo
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
+import { orderTaskNotices } from "./task-notice-order.js";
+import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtTranslation.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel, UsageLink } from "./components/UsagePanel.js";
@@ -326,7 +328,7 @@ export function App() {
   activeFileTabIdRef.current = activeFileTabId;
   const [messageRows, setMessages] = useState<MessageRecord[]>([]);
   const messages = useMemo(
-    () => messageRows.filter((message) => message.channelId === activeChannelId),
+    () => orderTaskNotices(messageRows.filter((message) => message.channelId === activeChannelId)),
     [messageRows, activeChannelId]
   );
 
@@ -2002,6 +2004,7 @@ export function App() {
     (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
   );
 
+  const translation = useThoughtTranslation(`${activeChannelId}:${activeChannel?.createdAt}`);
   const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
   const lastReply = messages.slice().reverse().find(m => m.senderType !== "system");
   const retryEmptyReply = (message: MessageRecord) => {
@@ -2306,7 +2309,6 @@ export function App() {
     const { id, name } = deleteDialog;
     setDeleteDialog(null);
     setDeletingChannelIds((prev) => ({ ...prev, [id]: true }));
-    cleanupDeletedChannelTabs(id);
 
     const minAnimDelay = new Promise<void>((resolve) => {
       window.setTimeout(resolve, 220);
@@ -2314,6 +2316,10 @@ export function App() {
 
     try {
       await Promise.all([api.deleteChannel(id), minAnimDelay]);
+      cleanupDeletedChannelTabs(id);
+      setMessages(prev => prev.filter(row => row.channelId !== id));
+      setDrafts(prev => { const next = { ...prev }; delete next[id]; return next; });
+      setPendingAttachments(prev => { const next = { ...prev }; delete next[id]; return next; });
       setChannels((prev) => prev.filter((ch) => ch.id !== id));
       setDeletingChannelIds((prev) => {
         if (!(id in prev)) return prev;
@@ -3168,6 +3174,16 @@ export function App() {
                         channels: dmChannels,
                         lastPrimarySessionByBot,
                       });
+                      const openBot = async () => {
+                        if (channelMap.has(targetBotSessionId)) return openChannelTab(targetBotSessionId);
+                        try {
+                          const { channel } = await api.ensureBotHome(bot.id);
+                          setChannels(prev => [channel, ...prev.filter(c => c.id !== channel.id)]);
+                          openChannelTab(channel.id);
+                        } catch (error) {
+                          showToastMsg(error instanceof Error ? error.message : "无法打开主会话");
+                        }
+                      };
 
                       return (
                         <div
@@ -3178,17 +3194,18 @@ export function App() {
                             role="button"
                             tabIndex={0}
                             className={`bot-row bot-card ${isActive && (!showDmRoot || isCollapsed) ? "active" : ""} ${hasAnyActiveSession && isCollapsed && !(isActive && !showDmRoot) ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""}`}
-                            onClick={() => openChannelTab(targetBotSessionId)}
+                            onClick={() => void openBot()}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
-                                openChannelTab(targetBotSessionId);
+                                void openBot();
                               }
                             }}
                             onContextMenu={(e) =>
                               openSidebarContextMenu(e, {
                                 kind: "bot",
                                 bot,
+                                primary: dmChannel ?? channelMap.get(targetBotSessionId),
                                 sessionsCount: sessions.length > 0 ? totalSessionsCount : 0,
                                 collapsed: isCollapsed,
                               })
@@ -3929,6 +3946,7 @@ export function App() {
                   </div>
                 ) : (
                   <div className="chat-stream">
+                    <ThoughtTranslation.Provider value={translation}>
                     <GroupReplyList messages={messages} grouped={activeChannel.type === "group"} bots={botMap} renderMessage={(m, msgIndex, waitingFor) => {
                       if (m.senderType === "user") {
                         return (
@@ -4283,6 +4301,7 @@ export function App() {
                         </div>
                       );
                     }} />
+                    </ThoughtTranslation.Provider>
                     <div ref={bottomRef} />
                   </div>
                 )}
@@ -4961,11 +4980,12 @@ export function App() {
             kind: "channel",
             id: channel.id,
             name: channel.name,
-            title: channel.type === "group" ? `删除群聊「${channel.name}」` : `删除会话「${channel.name}」`,
+            title: channel.type === "group" ? `删除群聊「${channel.name}」` : channel.id === `ch_dm_${channel.memberBotIds[0]}`
+              ? `删除「${channel.name}」的默认主会话` : `删除会话「${channel.name}」`,
             description:
               channel.type === "group"
                 ? "删除后将移除该协作群聊及其消息记录，此操作不可撤销。"
-                : "删除后将移除该会话及其消息历史，此操作不可撤销。",
+                : "将永久删除本会话的消息、工作项、自动化和网关绑定。Bot 和其他会话会保留，已有分会话将独立为主会话。此操作不可撤销。",
           })
         }
         mutedChannelIds={notificationPrefs.mutedChannelIds}

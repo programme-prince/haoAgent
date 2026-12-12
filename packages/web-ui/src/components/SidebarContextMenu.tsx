@@ -20,6 +20,7 @@ export type SidebarContextTarget =
   | {
       kind: "bot";
       bot: BotConfig;
+      primary?: ChannelRecord;
       sessionsCount: number;
       collapsed: boolean;
     }
@@ -174,7 +175,8 @@ export function SidebarContextMenu(props: {
       { type: "divider", key: "div-1" }
     );
 
-    addChildActions(bot.id, `ch_dm_${bot.id}`);
+    const primary = target.primary;
+    if (primary) addChildActions(bot.id, primary.id);
     if (sessionsCount > 0) {
       rows.push({
         key: "toggle-sessions",
@@ -190,13 +192,21 @@ export function SidebarContextMenu(props: {
         label: "复制路径",
         icon: <IconCopy size={14} />,
         onClick: () => props.onCopyBotPath(bot),
-      },
-      {
+      }
+    );
+    if (primary) {
+      rows.push({
         key: "reset-main",
         label: "重置主会话上下文",
         icon: <IconRefresh size={14} />,
-        onClick: () => props.onResetChannel(`ch_dm_${bot.id}`, bot.name),
-      },
+        onClick: () => props.onResetChannel(primary.id, primary.name),
+      });
+      if (!sessionsCount && primary.id === `ch_dm_${bot.id}`) rows.push({
+        key: "delete-home", label: "删除默认主会话", icon: <IconTrash size={14} />, danger: true,
+        onClick: () => props.onDeleteChannel(primary),
+      });
+    }
+    rows.push(
       { type: "divider", key: "div-2" },
       {
         key: "delete-bot",
@@ -239,18 +249,16 @@ export function SidebarContextMenu(props: {
         onClick: () => props.onToggleMuteChannel?.(channel.id),
       });
     }
-    if (!isHomeSession) {
-      rows.push(
-        { type: "divider", key: "div-1" },
-        {
-          key: "delete-session",
-          label: "删除会话",
-          icon: <IconTrash size={14} />,
-          danger: true,
-          onClick: () => props.onDeleteChannel(channel),
-        }
-      );
-    }
+    rows.push(
+      { type: "divider", key: "div-1" },
+      {
+        key: "delete-session",
+        label: isHomeSession ? "删除默认主会话" : "删除会话",
+        icon: <IconTrash size={14} />,
+        danger: true,
+        onClick: () => props.onDeleteChannel(channel),
+      }
+    );
   } else {
     const { channel } = target;
     rows.push(

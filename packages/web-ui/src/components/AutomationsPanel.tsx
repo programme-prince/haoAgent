@@ -147,8 +147,8 @@ export function AutomationsPanel(props: {
   const handleCreate = async () => {
     if (!name.trim() || !prompt.trim()) return;
     const targetBotId = selectedBotId || initialBotId;
-    const defaultChannelId = props.activeChannel?.id ?? (targetBotId ? `ch_dm_${targetBotId}` : "");
-    if (!targetBotId || !defaultChannelId) {
+    const defaultChannelId = props.activeChannel?.id;
+    if (!targetBotId) {
       props.onToast("请先创建一个 Bot");
       return;
     }

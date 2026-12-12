@@ -22,6 +22,55 @@ export function UsageLink({ onOpen }: { onOpen: () => void }) {
   return <button type="button" className="usage-icon" title="所有 Bot 的 Token 用量" aria-label="查看用量" onClick={onOpen}><IconPulse size={16} /></button>;
 }
 
+const modelColors = ["var(--color-usage-leaf)", "var(--color-usage-orange)", "var(--color-usage-jade)",
+  "var(--color-usage-iris)", "var(--color-usage-heat)", "var(--color-timeline-spine)"];
+
+function ModelBreakdown({ rows, ranks, sum, last, span }: {
+  rows: UsageRow[]; ranks: [string, number][]; sum: number; last: Date; span: number;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const series = ranks.map(([name, value], i) => ({ name, value, output: 0, color: modelColors[i % modelColors.length] }));
+  const models = new Map(series.map(model => [model.name, model]));
+  const bars = Array.from({ length: Math.min(30, Math.max(7, span)) }, (_, i) => ({
+    date: shift(last, -i), sum: 0, values: new Map<string, number>(),
+  })).reverse();
+  const dates = new Map(bars.map(bar => [day(bar.date), bar]));
+  for (const row of rows) {
+    models.get(row.model)!.output += row.output;
+    const bar = dates.get(day(new Date(row.at)));
+    if (!bar) continue;
+    bar.sum += total(row);
+    bar.values.set(row.model, (bar.values.get(row.model) ?? 0) + total(row));
+  }
+  const peak = Math.max(1, ...bars.map(bar => bar.sum));
+  const unit = 10 ** Math.floor(Math.log10(peak / 4)) / 2;
+  const max = Math.ceil(peak / (4 * unit)) * 4 * unit;
+  const labels = new Set(Array.from({ length: 5 }, (_, i) => Math.round(i * (bars.length - 1) / 4)));
+  return <>
+    <div className="usage-trend" aria-label={`最近 ${bars.length} 天各模型每日 Token 用量`}>
+      <div className="usage-scale">{[4,3,2,1,0].map(i => <small key={i}>{format(max * i / 4)}</small>)}</div>
+      <div className="usage-columns">{bars.map(({ date, sum, values }, i) =>
+        <div key={day(date)} title={[`${day(date)} · ${sum.toLocaleString()} Token`,
+          ...[...values].map(([name, n]) => `${name}：${n.toLocaleString()}`)].join("\n")}>
+          {series.map(({ name, color }) => values.get(name) ? <i key={name}
+            style={{ height: `${100 * values.get(name)! / max}%`, background: color }} /> : null)}
+          {labels.has(i) && <small>{date.getMonth()+1}月{date.getDate()}日</small>}
+        </div>)}
+      </div>
+    </div>
+    <div className="usage-models">
+      {series.slice(0, expanded ? undefined : 6).map(({ name, value, output, color }) =>
+        <div key={name} title={`${name} · 输入 ${(value-output).toLocaleString()} · 输出 ${output.toLocaleString()}`}>
+          <i style={{ background: color }} /><span>{name}</span>
+          <small>{format(value-output)} in · {format(output)} out</small>
+          <span>{(100 * value / (sum || 1)).toFixed(1)}%</span>
+        </div>)}
+      {series.length > 6 && <button className="usage-all" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "收起" : `再显示 ${series.length-6} 个`}</button>}
+    </div>
+  </>;
+}
+
 export function UsagePanel({ compact, bots, channels, onOpen }: {
   compact?: boolean; bots: BotConfig[]; channels?: ChannelRecord[]; onOpen?: () => void;
 }) {
@@ -76,11 +125,12 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
     hours.set(date.getHours(), (hours.get(date.getHours()) ?? 0) + total(r));
   }
   const peak = [...hours].sort((a,b) => b[1]-a[1])[0]?.[0];
+  const peakLabel = peak == null ? "—" : peak === 12 ? "中午 12 点" : peak === 0 ? "凌晨 0 点" : `${peak < 12 ? "上午" : "下午"} ${peak % 12} 点`;
   const ranks = { botId: ranking(rows,"botId"), model: ranking(rows,"model") };
   const label = (key: Dimension, value: string) => key === "model" ? value : bots.find(b => b.id === value)?.name ?? value;
   const metrics = compact ? [
-    ["会话数", new Set(rows.map(r => r.channelId)).size], ["用量记录", count], ["Token 总量", format(sum)],
-    ["活跃天数", days.size], ["高峰时段", peak == null ? "—" : `${peak}:00`], ["用量最高模型", ranks.model[0]?.[0] ?? "—"],
+    ["会话数", new Set(rows.map(r => r.channelId)).size.toLocaleString()], ["用量记录", count.toLocaleString()], ["Token 总量", format(sum)],
+    ["活跃天数", days.size], ["高峰时段", peakLabel], ["用量最高模型", ranks.model[0]?.[0] ?? "—"],
   ] : [["Token 总量", format(sum)], ["缓存命中率", known ? `${(100*hits/known).toFixed(1)}%` : "—"], ["输出", format(output)], ["用量记录", count]];
   const renderRank = (key: Dimension) => <div className="usage-ranking" key={key}>
     {!compact && <strong>{key === "model" ? "模型" : "Bot"} · {ranks[key].length}</strong>}
@@ -118,24 +168,31 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
     bar.sum += total(row);
   }
   const max = Math.max(1,...bars.map(b => b.sum));
-  const dailyMax = Math.max(1,...days.values());
+  const heatDays = period === "全部" ? 182 : span;
+  const heat = compact ? Array.from({ length: heatDays }, (_,i) => {
+    const key = day(shift(now, i + 1 - heatDays));
+    return { key, n: days.get(key) ?? 0 };
+  }) : [];
+  const dailyMax = Math.max(1,...heat.map(d => d.n));
+  const ranges = <div className="usage-switch">{(compact ? ["全部","30 天","7 天"] : periods).map(v => <button key={v} aria-pressed={period === v}
+    onClick={() => { setPeriod(v); setPage(0); }}>{v}</button>)}</div>;
   return <div className={`usage-panel ${compact ? "usage-compact" : "settings-section"}`}>
     <div className="usage-line">
       {compact ? <div className="usage-switch">{["概览","模型"].map((v,i) => <button key={v} aria-pressed={models === !!i} onClick={() => setModels(!!i)}>{v}</button>)}</div>
         : <h3>用量</h3>}
-      {compact ? <button className="usage-all" onClick={onOpen}>全部 Bot · 用量明细</button> :
+      {compact ? ranges :
         <button className="usage-icon" title="刷新用量" onClick={() => setRefresh(refresh+1)}><IconRefresh size={15} /></button>}
     </div>
-    <div className="usage-switch">{(compact ? ["全部","30 天","7 天"] : periods).map(v => <button key={v} aria-pressed={period === v}
-      onClick={() => { setPeriod(v); setPage(0); }}>{v}</button>)}</div>
+    {!compact && ranges}
     {custom && <div className="usage-dates"><input type="date" aria-label="开始日期" value={start} onChange={e => { setStart(e.target.value); setPage(0); }} /> 至 <input type="date" aria-label="结束日期" value={end} onChange={e => { setEnd(e.target.value); setPage(0); }} /></div>}
-    {!result ? <p role="status">{error || "正在读取用量…"}</p> : !count ? <p>此时段暂无 Token 用量记录</p> : compact && models ? renderRank("model") : <>
+    {!result ? <p role="status">{error || "正在读取用量…"}</p> : !count ? <p>此时段暂无 Token 用量记录</p> : compact && models ?
+      <ModelBreakdown rows={rows} ranks={ranks.model} sum={sum} span={span} last={last} /> : <>
       <div className="usage-metrics">{metrics.map(([k,v]) => <div key={k} title={k === "Token 总量" ? sum.toLocaleString() : String(v)}><small>{k}</small><b>{v}</b></div>)}</div>
-      {compact ? <div className="usage-heat" aria-label="每日 Token 用量">{Array.from({ length: Math.min(182, period === "全部" ? 182 : span) }, (_,i) => {
-        const key = day(shift(now, i+1-(period === "全部" ? 182 : span)));
-        const n = days.get(key) ?? 0;
-        return <i key={key} title={`${key} · ${n.toLocaleString()} Token`} style={n ? { background: "var(--blue)", opacity: 0.2+0.8*Math.sqrt(n/dailyMax) } : undefined} />;
-      })}</div> : <>
+      {compact ? <div className="usage-heat" data-days={heatDays} aria-label={`最近 ${heatDays} 天每日 Token 用量`}>
+        {heat.map(({ key, n }) => <i key={key} title={`${key} · ${n.toLocaleString()} Token`} style={n ? {
+          background: `color-mix(in srgb, var(--color-usage-heat) ${20+80*Math.sqrt(n/dailyMax)}%, var(--usage-cell))`,
+        } : undefined} />)}
+      </div> : <>
         <div className="usage-line"><strong>Token 趋势 · 按{hourly ? "小时" : yearly ? "年" : monthly ? "月" : "天"}</strong>
           <div className="usage-switch"><button aria-pressed={by === "botId"} onClick={() => setBy("botId")}>按 Bot</button><button aria-pressed={by === "model"} onClick={() => setBy("model")}>按模型</button></div>
         </div>
@@ -160,5 +217,9 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
         <small>仅统计引擎已上报的记录。输入包含缓存读取；单条记录可能汇总多次调用。</small>
       </>}
     </>}
+    {compact && <div className="usage-line usage-foot">
+      <small>{!!count && (models ? `近 ${Math.min(Math.max(span,7),30)} 天趋势 · ${period}占比` : `活跃日平均用量 ${format(sum / days.size)} Token`)}</small>
+      <button className="usage-all" onClick={onOpen}>全部 Bot · 用量明细 <IconChevronRight size={12} /></button>
+    </div>}
   </div>;
 }

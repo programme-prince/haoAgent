@@ -323,20 +323,27 @@ export class BotRegistry {
         now
       );
 
-    // 自动为该 Bot 创建单聊 DM 频道
+    this.ensureHomeChannel(id);
+    this.ensureBotScaffold(id);
+    return this.getBot(id)!;
+  }
+
+  ensureHomeChannel(id: string): string | null {
+    const bot = this.getBot(id);
+    if (!bot) return null;
+    const now = new Date().toISOString();
     const dmId = `ch_dm_${id}`;
     this.db
       .prepare(
         `INSERT OR IGNORE INTO channels (id, type, name, master_bot_id, workspace_root, max_hops, archived, created_at, updated_at)
          VALUES (?, 'dm', ?, ?, ?, 4, 0, ?, ?)`
       )
-      .run(dmId, input.name, id, input.workspaceRoot ?? "", now, now);
+      .run(dmId, bot.name, id, bot.workspaceRoot ?? "", now, now);
     this.db
       .prepare("INSERT OR IGNORE INTO channel_members (channel_id, bot_id, joined_at) VALUES (?, ?, ?)")
       .run(dmId, id, now);
 
-    this.ensureBotScaffold(id);
-    return this.getBot(id)!;
+    return dmId;
   }
 
   updateBot(botId: string, patch: UpdateBotInput): BotConfig | null {

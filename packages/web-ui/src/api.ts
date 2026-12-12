@@ -104,6 +104,10 @@ export interface RuntimeLoginResult {
 }
 
 export const api = {
+  translateThought: (provider: "bing" | "google", target: string, text: string, signal: AbortSignal) =>
+    request<{ text: string }>("/api/v1/thought-translation", {
+      method: "POST", body: JSON.stringify({ provider, target, text }), signal,
+    }),
   usage: (params: URLSearchParams) => request<{ rows: import("@haoagent/shared").UsageRow[]; details: import("@haoagent/shared").UsageRow[] }>(`/api/v1/usage?${params}`),
   getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
@@ -232,6 +236,8 @@ export const api = {
       { method: "PUT", body: JSON.stringify({ content, originalContent }) }
     ),
 
+  ensureBotHome: (botId: string) =>
+    request<{ channel: ChannelRecord }>(`/api/v1/bots/${encodeURIComponent(botId)}/home`, { method: "POST" }),
   createBotSession: (botId: string, input: CreateBotSessionInput) =>
     request<{ channel: ChannelRecord; reused?: boolean }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/sessions`,
