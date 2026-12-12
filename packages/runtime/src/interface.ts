@@ -30,7 +30,8 @@ export interface RuntimeSession {
   resolveApproval(
     approvalId: string,
     decision: "allow" | "deny",
-    reason?: string
+    reason?: string,
+    answers?: Record<string, string>
   ): Promise<void>;
   cancelTurn(): Promise<void>;
   writePty?(data: string): void;

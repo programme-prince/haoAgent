@@ -1163,14 +1163,15 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const approvalId = decodeURIComponent(aprMatch[1]);
         const body = (await readJsonBody(req)) as {
           decision?: "allow" | "deny";
+          answers?: Record<string, string>;
           decidedBy?: string;
           note?: string;
         };
-        const decided = approvalHub.decide(
+        const decided = await approvalHub.decide(
           approvalId,
           body.decision === "allow" ? "allow" : "deny",
           body.decidedBy || "desktop",
-          body.note || ""
+          body.note || "", body.answers
         );
         if (!decided) return sendJson(res, 404, { error: "Approval not found or already resolved" });
         return sendJson(res, 200, { approval: decided });

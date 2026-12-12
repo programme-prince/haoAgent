@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("__HAOAGENT_NOTIFY__", (payload: {
   title: string;
   body: string;
   channelId?: string;
+  approvalId?: string;
   silent?: boolean;
 }) => ipcRenderer.invoke("haoagent:notify", payload));
 
@@ -33,8 +34,8 @@ contextBridge.exposeInMainWorld("__HAOAGENT_SET_BADGE__", (count: number) =>
 
 contextBridge.exposeInMainWorld(
   "__HAOAGENT_ON_NOTIFICATION_CLICK__",
-  (cb: (data: { channelId?: string }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { channelId?: string }) => {
+  (cb: (data: { channelId?: string; approvalId?: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: { channelId?: string; approvalId?: string }) => {
       cb(data ?? {});
     };
     ipcRenderer.on("haoagent:notification-click", handler);

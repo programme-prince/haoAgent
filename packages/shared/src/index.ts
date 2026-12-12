@@ -6,6 +6,7 @@ export * from "./types/item.js";
 export * from "./types/offer.js";
 export * from "./types/automation.js";
 export * from "./types/events.js";
+export * from "./types/user-question.js";
 export * from "./types/notification.js";
 export * from "./types/settings.js";
 export * from "./mcp-parser.js";

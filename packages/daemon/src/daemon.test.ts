@@ -31,6 +31,78 @@ describe("haoAgent Daemon end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("keeps a Claude question pending until the desktop submits all answers and delivers them once", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "asking", name: "Asking", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channel = daemon.collabEngine.getChannel("ch_dm_" + bot.id)!;
+    const detail = { toolName: "AskUserQuestion", input: { questions: [
+      { question: "Which?", options: [{ label: "One" }, { label: "Two" }] },
+      { question: "Why?", options: [] },
+    ] } };
+    let answer!: () => void;
+    const answered = new Promise<void>(resolve => { answer = resolve; });
+    const resolveApproval = vi.fn(async () => { answer(); });
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "asking-session",
+      async *sendTurn() {
+        yield { type: "approval_request", approvalId: "ask", actionType: "human_input", summary: "Which?", detail };
+        await answered;
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "answered" };
+      }, resolveApproval, async close() {}, async cancelTurn() {} });
+    const turn = daemon.collabEngine.runBotTurn({ botId: bot.id, channel, traceId: "ask", prompt: "ask", parentMessageId: null, hopDepth: 0 });
+    const post = (answers?: Record<string, string>) => fetch(daemon.baseUrl + "/api/v1/approvals/ask/decide", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision: "allow", answers }),
+    });
+    try {
+      await vi.waitFor(() => expect(daemon.approvalHub.listPending()).toHaveLength(1));
+      expect((await post()).status).toBe(400);
+      expect((await post({ "Which?": "One" })).status).toBe(400);
+      expect(resolveApproval).not.toHaveBeenCalled();
+      const answers = { "Which?": "Two", "Why?": "Custom reason" };
+      expect((await post(answers)).status).toBe(200);
+      await turn;
+      expect(resolveApproval).toHaveBeenCalledWith("ask", "allow", JSON.stringify(answers), answers);
+      expect((await post(answers)).status).toBe(404);
+      expect(resolveApproval).toHaveBeenCalledTimes(1);
+    } finally { await daemon.approvalHub.decide("ask", "deny"); await turn; }
+  });
+
+  it.each(["runtime exit", "request closed"])("expires Claude questions on %s without accepting answers", async failure => {
+    const bot = daemon.botRegistry.createBot({ id: "lost-ask", name: "Lost ask", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channel = daemon.collabEngine.getChannel(`ch_dm_${bot.id}`)!;
+    let exit!: () => void;
+    const exited = new Promise<void>(resolve => { exit = resolve; });
+    const resolveApproval = vi.fn(async () => { throw new Error("The approval callback is gone"); });
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "lost-ask-session",
+      async *sendTurn() {
+        yield { type: "approval_request", approvalId: "lost", actionType: "human_input", summary: "Which?",
+          detail: { toolName: "AskUserQuestion", input: { questions: [{ question: "Which?", options: [] }] } } };
+        await exited;
+        yield { type: "error", code: "DISCONNECTED", message: "Runtime exited" };
+        yield { type: "turn_complete", stopReason: "error" };
+      }, resolveApproval, async close() {}, async cancelTurn() { exit(); } });
+    const turn = daemon.collabEngine.runBotTurn({ botId: bot.id, channel, traceId: "lost", prompt: "ask", parentMessageId: null, hopDepth: 0 });
+    try {
+      await vi.waitFor(() => expect(daemon.approvalHub.listPending()).toHaveLength(1));
+      if (failure === "runtime exit") {
+        exit();
+        await vi.waitFor(() => expect(daemon.approvalHub.listPending()).toHaveLength(0));
+      }
+      const response = await fetch(daemon.baseUrl + "/api/v1/approvals/lost/decide", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: "allow", answers: { "Which?": "One" } }),
+      });
+      expect(response.status).toBe(404);
+      expect(resolveApproval).toHaveBeenCalledTimes(failure === "runtime exit" ? 0 : 1);
+      const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+      try {
+        expect(db.prepare("SELECT status, decided_by FROM approvals WHERE id = 'lost'").get())
+          .toMatchObject({ status: "expired", decided_by: "system" });
+      } finally { db.close(); }
+    } finally { exit(); }
+    expect((await turn).message.status).toBe("error");
+  });
+
   it("saves valid bot.json edits through the registry and rejects stale or protected changes", async () => {
     const bot = daemon.botRegistry.createBot({
       id: "file-editor", name: "Before", role: "Review", persona: "Review files",
@@ -277,6 +349,100 @@ describe("haoAgent Daemon end-to-end", () => {
         ])
       );
     } finally { release(); workerRelease(); await turn; }
+  });
+
+  it.each(["finish", "delete", "delete completed child"])("isolates pending reports and wakes once for %s", async exit => {
+    const bot = daemon.botRegistry.createBot({ id: "batch", name: "Batch", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const parent = engine.getChannel(`ch_dm_${bot.id}`)!;
+    const turns = vi.spyOn(engine, "runBotTurn");
+    const wakes = () => turns.mock.calls.map(([turn]) => turn).filter(turn => turn.traceId.startsWith("wake_task_")).map(turn => turn.prompt);
+    const summaries: string[] = [];
+    const independentInputs: string[] = [];
+    let branchInput = "";
+    const frontResult = "unique-front-result-for-the-batch";
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let firstChild = "";
+    let secondChild = "";
+    const dispatch = (traceId: string, title: string) => engine.dispatchSubsession(
+      { botId: bot.id, channelId: parent.id, traceId, hopDepth: 0 },
+      { title, task: title, waitResult: false, notifyOnComplete: true, timeoutSec: 30 });
+    vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+      id: options.channelId,
+      async *sendTurn(prompt) {
+        let text = "reviewed";
+        if (options.channelId === parent.id) {
+          if (prompt.endsWith("pair")) {
+            firstChild = String((await dispatch("pair", "front")).session_id);
+            secondChild = String((await dispatch("pair", "back")).session_id);
+          } else if (prompt.endsWith("independent")) {
+            independentInputs.push(prompt, options.systemPrompt);
+            await dispatch("independent", "docs");
+          }
+          else { summaries.push(prompt); text = "NO_REPLY"; }
+        } else if (prompt.endsWith("branch check")) branchInput = prompt;
+        else if (prompt.includes("任务标题：front")) text = frontResult;
+        else if (prompt.includes("任务标题：back")) {
+          await hold;
+          yield { type: "error", code: "test", message: "backend failed" };
+        }
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: text };
+      }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
+    }));
+    const turn = (name: string) => engine.runBotTurn({ botId: bot.id, channel: parent, prompt: name,
+      traceId: name, hopDepth: 0, parentMessageId: null });
+    try {
+      await turn("pair");
+      await vi.waitFor(() => expect(engine.getChannel(firstChild)?.session?.taskProgress?.state).toBe("done"));
+      await vi.waitFor(() => expect(engine.listMessages(parent.id).some(m => m.senderType === "system" && m.content.includes(frontResult))).toBe(true));
+      expect(engine.getChannel(parent.id)?.session).toMatchObject({ busy: false, pendingTasks: 2, finishedPendingTasks: 1 });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const wait = engine.waitSubsessions({ botId: bot.id, channelId: parent.id, traceId: "manual", hopDepth: 0 },
+          { sessionIds: [secondChild], timeoutSec: 900 });
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect((await wait).results).toMatchObject([{ status: "running", will_notify: true }]);
+        expect(wakes()).toHaveLength(0);
+      } finally { vi.useRealTimers(); }
+      const branch = engine.forkChannelSession(parent.id).channel;
+      await engine.runBotTurn({ botId: bot.id, channel: branch, prompt: "branch check", traceId: "branch",
+        hopDepth: 0, parentMessageId: null });
+      expect(branchInput).toContain("branch check");
+      expect(branchInput).not.toContain(frontResult);
+      if (exit === "delete completed child") {
+        const response = await fetch(daemon.baseUrl + "/api/v1/channels/" + firstChild, { method: "DELETE" });
+        expect(response.status).toBe(200);
+        expect(engine.getChannel(firstChild)).toBeFalsy();
+        const afterDelete = engine.forkChannelSession(parent.id).channel;
+        branchInput = "";
+        await engine.runBotTurn({ botId: bot.id, channel: afterDelete, prompt: "branch check", traceId: "branch-after-delete",
+          hopDepth: 0, parentMessageId: null });
+        expect(branchInput).toContain("branch check");
+        expect(branchInput).not.toContain(frontResult);
+      }
+      await turn("independent");
+      expect(independentInputs).toHaveLength(2);
+      expect(independentInputs.join("\n")).not.toContain(frontResult);
+      await vi.waitFor(() => expect(wakes()).toHaveLength(1));
+      expect(wakes()[0]).toContain("docs");
+      expect(wakes()[0]).not.toContain("front");
+      await vi.waitFor(() => expect(engine.getChannel(parent.id)?.session?.pendingTasks).toBe(2));
+      await flushImmediate();
+      if (exit === "delete") {
+        const response = await fetch(daemon.baseUrl + "/api/v1/channels/" + secondChild, { method: "DELETE" });
+        expect(response.status).toBe(200);
+      } else release();
+      await vi.waitFor(() => expect(engine.getChannel(parent.id)?.session?.pendingTasks).toBe(0));
+      expect(wakes()).toHaveLength(2);
+      expect(wakes()[1]).toContain("front (done,");
+      if (exit !== "delete") expect(wakes()[1]).toContain("back (error,");
+      else expect(wakes()[1]).not.toContain("back (");
+      expect(summaries[1].match(/front \(done,/g)).toHaveLength(1);
+      expect(summaries[1].split(frontResult)).toHaveLength(2);
+      expect(engine.listMessages(parent.id).flatMap(m => m.blocks ?? []).filter(b => b.type === "subsession" && b.kind === "report")).toHaveLength(exit === "delete" ? 2 : 3);
+    } finally { release(); }
   });
 
   it("keeps a failed task receipt pending until a later parent turn", async () => {
@@ -1845,12 +2011,16 @@ describe("haoAgent Daemon end-to-end", () => {
     const dbPath = path.join(tmpDir, "legacy-timeline.db");
     const legacy = new DatabaseSync(dbPath);
     try {
-      legacy.exec(DAEMON_SCHEMA_SQL.replace(/    created_at TEXT(?: NOT NULL DEFAULT '')?,\r?\n(?:    report_recorded INTEGER NOT NULL DEFAULT 0,\r?\n)?(?=    updated_at TEXT NOT NULL)/, ""));
+      legacy.exec(DAEMON_SCHEMA_SQL
+        .replace("child_id TEXT NOT NULL,", "child_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,")
+        .replace(/    created_at TEXT(?: NOT NULL DEFAULT '')?,\r?\n(?:    report_recorded INTEGER NOT NULL DEFAULT 0,\r?\n)?(?=    updated_at TEXT NOT NULL)/, ""));
       const insertChannel = legacy.prepare("INSERT INTO channels (id, type, name, created_at, updated_at) VALUES (?, 'dm', ?, ?, ?)");
       const oldUpdatedAt = "2026-01-01T00:12:00.000Z";
       for (const id of ["parent", "child"]) insertChannel.run(id, id, oldUpdatedAt, oldUpdatedAt);
       legacy.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, state, delivery, updated_at)
         VALUES ('old-task', 'parent', 'child', 'Legacy', 'done', 'pending', ?)`).run(oldUpdatedAt);
+      legacy.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, state, delivery, updated_at)
+        VALUES ('old-running', 'parent', 'child', 'Running', 'running', 'pending', ?)`).run(oldUpdatedAt);
     } finally {
       legacy.close();
     }
@@ -1860,6 +2030,10 @@ describe("haoAgent Daemon end-to-end", () => {
         const row = upgraded.prepare("SELECT created_at, updated_at, state, delivery FROM subsession_tasks WHERE id = 'old-task'").get();
         expect(row?.created_at || undefined).toBeUndefined();
         expect(row).toMatchObject({ updated_at: "2026-01-01T00:12:00.000Z", state: "done", delivery: "pending" });
+        if (attempt === 0) upgraded.exec("DELETE FROM channels WHERE id = 'child'");
+        expect(upgraded.prepare("SELECT id, child_id FROM subsession_tasks ORDER BY rowid").all())
+          .toEqual([{ id: "old-task", child_id: "child" }]);
+        expect(upgraded.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       } finally {
         upgraded.close();
       }

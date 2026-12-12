@@ -174,6 +174,10 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   const lower = shortName.toLowerCase();
   const args = tc.args ?? {};
   const itemType = typeof args.type === "string" ? args.type.toLowerCase() : "";
+  if (lower === "wait_subsessions" && tc.status === "completed") {
+    const result = tc.resultPreview || JSON.stringify(args.result ?? "");
+    if (result.includes("分会话仍在运行")) return { verb: "等待分会话结果", target: "分会话仍在运行", category: "collab" };
+  }
 
   if (lower === "read" || lower === "read_file" || lower === "view_file") {
     const p = pickStr(args, ["file_path", "path", "target_file"]);
@@ -237,7 +241,7 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     list_bots: { verb: "查看协作 Bot", keys: [], cat: "collab" },
     send_to_bot: { verb: "委派给", keys: ["target_bot_id", "message"], cat: "collab" },
     dispatch_subsession: { verb: "派发分会话", keys: ["title", "runtime_type"], cat: "collab" },
-    wait_subsessions: { verb: "回收分会话结果", keys: [], cat: "collab" },
+    wait_subsessions: { verb: "等待分会话结果", keys: [], cat: "collab" },
     list_subsessions: { verb: "查看分会话列表", keys: [], cat: "read" },
     post_to_channel: { verb: "发布频道消息", keys: ["content"], cat: "collab" },
     get_channel_context: { verb: "读取频道上下文", keys: [], cat: "read" },

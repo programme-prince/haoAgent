@@ -192,7 +192,7 @@ export const HUB_MCP_TOOLS = [
         wait_result: {
           type: "boolean",
           default: false,
-          description: "true 直接等待并返回该分会话结果；false 立即返回 session_id 以便并行派发多个分会话",
+          description: "默认异步派发。同轮分会话全部结束后自动汇总回传，派发完成即可结束本轮。true 表示本次调用同步等待。",
         },
         notify_on_complete: {
           type: "boolean",
@@ -205,13 +205,13 @@ export const HUB_MCP_TOOLS = [
   },
   {
     name: "report_subsession_blocker",
-    description: "分会话发现已核实的阻断项时，先向主会话报告一次，再继续审查。",
+    description: "分会话确认某个问题会妨碍当前任务达成目标时，向主会话报告一次，说明受影响的目标、依据和仍可推进的工作。",
     inputSchema: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
   },
   {
     name: "wait_subsessions",
     description:
-      "【仅主会话可用】并行等待一个或多个由 dispatch_subsession(wait_result=false) 派发的分会话完成，并一次性汇总返回它们的执行状态与最终结果，供主会话继续后续工作。",
+      "【仅主会话】手动收取分会话结果，适用于关闭自动回报的任务。默认异步派发已安排自动汇总，无需调用或轮询。",
     inputSchema: {
       type: "object",
       required: ["session_ids"],

@@ -112,6 +112,7 @@ function formatNextRunShort(automations: AutomationRecord[]): string {
 }
 
 export function Inspector(props: {
+  attentionChannels?: ReadonlySet<string>;
   resizeHandle?: React.ReactNode;
   activeTab: InspectorTab;
   onTabChange: (t: InspectorTab) => void;
@@ -226,36 +227,40 @@ export function Inspector(props: {
     isGroup && props.activeTab === "extensions" ? "overview" : props.activeTab;
 
   // Data loaders
+  const itemRequest = useRef(0);
+  const scopedItems = isGroup || effectiveTab === "timeline";
+  const itemChannels = scopedItems ? undefined : props.channels;
   const loadWorkItems = useCallback(async () => {
+    const request = ++itemRequest.current;
     if (!props.activeChannel && !bot) {
       setWorkItems([]);
       return;
     }
     try {
-      if (isGroup && props.activeChannel) {
+      if (scopedItems && props.activeChannel) {
         const res = await api.listItems({
           channelId: props.activeChannel.id,
           includeClosed: true,
         });
-        setWorkItems(res.items);
+        if (request === itemRequest.current) setWorkItems(res.items);
       } else if (bot) {
         const res = await api.listItems({ includeClosed: true });
         const botChannelIds = new Set(
-          props.channels
+          (itemChannels ?? [])
             .filter((c) => c.type === "dm" && c.memberBotIds[0] === bot.id)
             .map((c) => c.id)
         );
         if (props.activeChannel) botChannelIds.add(props.activeChannel.id);
-        setWorkItems(
+        if (request === itemRequest.current) setWorkItems(
           res.items.filter(
             (i) => i.ownerBotId === bot.id || botChannelIds.has(i.channelId)
           )
         );
       }
     } catch {
-      setWorkItems([]);
+      if (request === itemRequest.current) setWorkItems([]);
     }
-  }, [isGroup, props.activeChannel?.id, bot?.id, props.channels]);
+  }, [scopedItems, props.activeChannel?.id, bot?.id, itemChannels]);
 
   const loadAutomations = useCallback(async () => {
     try {
@@ -1111,6 +1116,8 @@ export function Inspector(props: {
         ) : effectiveTab === "timeline" ? (
           /* ── Tab 2: 时间线 (Collaboration Timeline) ── */
           <CollaborationTimeline
+            items={workItems}
+            attentionChannels={props.attentionChannels}
             activeChannel={props.activeChannel}
             messages={props.messages ?? []}
             channels={props.channels}

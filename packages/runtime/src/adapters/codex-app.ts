@@ -217,6 +217,9 @@ class CodexAppSession implements RuntimeSession {
         queue.push({ type: "runtime_notice", message: params.willRetry === true
           ? `Codex 正在重连，请检查网络或中转服务。${detail}`
           : this.turnError });
+      } else if (method === "turn/plan/updated" && Array.isArray(params.plan)) {
+        queue.push({ type: "plan_update", steps: params.plan.flatMap(entry =>
+          entry && typeof entry.step === "string" ? [{ title: entry.step, status: String(entry.status || "pending") }] : []) });
       } else if (method === "item/agentMessage/delta") {
         const delta = String(params.delta || "");
         if (delta) {

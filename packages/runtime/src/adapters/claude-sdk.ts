@@ -5,6 +5,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { query, type Options, type PermissionResult, type Query } from "@anthropic-ai/claude-agent-sdk";
 import { promisify } from "node:util";
+import { hasQuestionAnswers, readUserQuestions } from "@haoagent/shared";
 import type {
   ReasoningEffort,
   RuntimeEvent,
@@ -50,7 +51,7 @@ class ClaudeCodeSession implements RuntimeSession {
   externalSessionId?: string;
   private activeQuery?: Query;
   private readonly controller = new AbortController();
-  private readonly pendingApprovals = new Map<string, (allow: boolean, reason?: string) => void>();
+  private readonly pendingApprovals = new Map<string, (allow: boolean, reason?: string, answers?: Record<string, string>) => void>();
 
   constructor(private readonly options: StartSessionOptions, private readonly binary: string) {
     this.externalSessionId = options.resumeExternalSessionId;
@@ -81,23 +82,33 @@ class ClaudeCodeSession implements RuntimeSession {
     const toolCalls = new Map<string, ToolCallSnapshot>();
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
       new Promise<PermissionResult>((resolve) => {
+        const isQuestion = toolName === "AskUserQuestion";
+        const questions = isQuestion ? readUserQuestions(input) : [];
+        if (isQuestion && !questions.length) {
+          resolve({ behavior: "deny", message: "提问格式无效，请重新提供问题和选项。" });
+          return;
+        }
         const approvalId = `apr_${crypto.randomBytes(12).toString("hex")}`;
         const onAbort = () => settle(false, "轮次已结束");
-        const settle = (allow: boolean, reason?: string) => {
+        const settle = (allow: boolean, reason?: string, answers?: Record<string, string>) => {
           this.pendingApprovals.delete(approvalId);
           context.signal.removeEventListener("abort", onAbort);
-          resolve(allow && !this.controller.signal.aborted && !context.signal.aborted
-            ? { behavior: "allow", updatedInput: input }
-            : { behavior: "deny", message: reason || "用户拒绝了本次操作" });
+          if (!allow || this.controller.signal.aborted || context.signal.aborted) {
+            resolve({ behavior: "deny", message: reason || (isQuestion ? "用户跳过了提问" : "用户拒绝了本次操作") });
+          } else if (isQuestion && !hasQuestionAnswers(questions, answers)) {
+            resolve({ behavior: "deny", message: "没有收到完整回答" });
+          } else {
+            resolve({ behavior: "allow", updatedInput: isQuestion ? { ...input, answers } : input });
+          }
         };
         if (context.signal.aborted || this.controller.signal.aborted) return settle(false);
         this.pendingApprovals.set(approvalId, settle);
         context.signal.addEventListener("abort", onAbort, { once: true });
         queue.push({
-          type: "approval_request", approvalId,
-          actionType: /^(Bash|PowerShell)$/.test(toolName) ? "command" : /^(Write|Edit|NotebookEdit)$/.test(toolName)
+          type: "approval_request", approvalId, signal: context.signal,
+          actionType: isQuestion ? "human_input" : /^(Bash|PowerShell)$/.test(toolName) ? "command" : /^(Write|Edit|NotebookEdit)$/.test(toolName)
             ? "file_write" : toolName.startsWith("mcp__") ? "mcp_tool" : "other",
-          summary: `${toolName}${typeof input.command === "string" ? `: ${input.command}` : ""}`,
+          summary: isQuestion ? questions[0].question : `${toolName}${typeof input.command === "string" ? `: ${input.command}` : ""}`,
           detail: { toolName, input, reason: context.decisionReason },
         });
       });
@@ -168,14 +179,17 @@ class ClaudeCodeSession implements RuntimeSession {
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "error",
         finalText: finalText || finalFallback });
     } finally {
+      for (const settle of this.pendingApprovals.values()) settle(false);
       this.activeQuery?.close();
       this.activeQuery = undefined;
       queue.end();
     }
   }
 
-  async resolveApproval(id: string, decision: "allow" | "deny", reason?: string): Promise<void> {
-    this.pendingApprovals.get(id)?.(decision === "allow", reason);
+  async resolveApproval(id: string, decision: "allow" | "deny", reason?: string, answers?: Record<string, string>): Promise<void> {
+    const settle = this.pendingApprovals.get(id);
+    if (!settle || this.controller.signal.aborted) throw new Error("运行时提问或审批已结束");
+    settle(decision === "allow", reason, answers);
   }
 
   async cancelTurn(): Promise<void> {

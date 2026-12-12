@@ -72,6 +72,10 @@ import type { SettingsStore } from "./settings-store.js";
 import { syncBotSkills } from "./skills-sync.js";
 
 const GROUP_REPLY_CONCURRENCY = 3;
+// Reports can already be visible in chat while the coordinator is waiting for the rest of the batch.
+const CONTEXT_VISIBLE_RECEIPT = `NOT (sender_type = 'system' AND trace_id GLOB 'wake_*' AND EXISTS (
+  SELECT 1 FROM subsession_tasks WHERE id = substr(messages.trace_id, 6) AND delivery IN ('pending', 'sending')
+))`;
 
 interface ChannelRow {
   parent_session_id: string | null;
@@ -886,15 +890,20 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   deleteChannel(channelId: string): boolean {
-    if (this.activeGroupReplies.has(channelId)) void this.cancelChannel(channelId, { drainQueue: false });
+    if (this.isSessionBusy(channelId)) void this.cancelChannel(channelId, { drainQueue: false });
     const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ?").all(channelId) as { id: string }[];
-    const res = this.db.prepare("DELETE FROM channels WHERE id = ?").run(channelId) as { changes?: number };
+    const deleted = this.db.prepare("DELETE FROM channels WHERE id = ? RETURNING parent_session_id").get(channelId);
+    if (!deleted) return false;
+    if (typeof deleted.parent_session_id === "string") {
+      this.publishTaskChannels(deleted.parent_session_id);
+      this.scheduleTaskDelivery(deleted.parent_session_id);
+    }
     // ON DELETE SET NULL preserves the children's histories as independent main sessions.
     for (const child of children) {
       const channel = this.getChannel(child.id);
       if (channel) this.eventBus.emit(child.id, "channel-update", { type: "channel.updated", channel });
     }
-    return Boolean(res.changes && res.changes > 0);
+    return true;
   }
 
   async getClaudeContext(channelId: string) {
@@ -1852,7 +1861,9 @@ export class CollabEngine implements HubBackendBridge {
     let runtimeNotice: string | undefined;
     let runtimeNoticeMeta: RuntimeNoticeMeta | undefined;
     let activeStallNotice = false;
-    let waitingApproval = false;
+    let waitingApprovals = 0;
+    const approvalLifetime = new AbortController();
+    const turnApprovalSignal = AbortSignal.any([signal, approvalLifetime.signal]);
     let stallTimer: NodeJS.Timeout | null = null;
     let lastActivityAtMs = Date.now();
     const STALL_NOTICE_THRESHOLD_MS = 90_000;
@@ -1906,11 +1917,11 @@ export class CollabEngine implements HubBackendBridge {
 
     const scheduleStallWatchdog = () => {
       clearStallTimer();
-      if (signal.aborted || waitingApproval) return;
+      if (turnApprovalSignal.aborted || waitingApprovals > 0) return;
       lastActivityAtMs = Date.now();
       stallTimer = setTimeout(() => {
         stallTimer = null;
-        if (signal.aborted || waitingApproval) return;
+        if (turnApprovalSignal.aborted || waitingApprovals > 0) return;
         // Preserve explicit upstream retry/error notices rather than overwriting them.
         if (runtimeNotice && !activeStallNotice) return;
         const sinceAt = new Date(lastActivityAtMs).toISOString();
@@ -2024,6 +2035,7 @@ export class CollabEngine implements HubBackendBridge {
                SELECT id, sender_type, sender_bot_id, content
                FROM messages
                WHERE channel_id = ? AND id < ? AND status = 'done' AND content != ''
+                 AND ${CONTEXT_VISIBLE_RECEIPT}
                ORDER BY id DESC LIMIT 20
              ) ORDER BY id ASC`
           )
@@ -2056,6 +2068,7 @@ export class CollabEngine implements HubBackendBridge {
                    SELECT id, sender_type, sender_bot_id, content
                    FROM messages
                    WHERE channel_id = ? AND id > ? AND id < ? AND status = 'done' AND content != ''
+                     AND ${CONTEXT_VISIBLE_RECEIPT}
                    ORDER BY id DESC LIMIT 20
                  ) ORDER BY id ASC`
               )
@@ -2070,6 +2083,7 @@ export class CollabEngine implements HubBackendBridge {
                    SELECT id, sender_type, sender_bot_id, content
                    FROM messages
                    WHERE channel_id = ? AND id < ? AND status = 'done' AND content != ''
+                     AND ${CONTEXT_VISIBLE_RECEIPT}
                    ORDER BY id DESC LIMIT 20
                  ) ORDER BY id ASC`
               )
@@ -2106,7 +2120,8 @@ export class CollabEngine implements HubBackendBridge {
       }
 
       scheduleStallWatchdog();
-      for await (const ev of session.sendTurn(turnPrompt, params.attachments)) {
+      const runtimeSession = session;
+      for await (const ev of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
         if (ev.type === "runtime_activity") {
           if (activeStallNotice) {
             activeStallNotice = false;
@@ -2165,6 +2180,15 @@ export class CollabEngine implements HubBackendBridge {
             delta: ev.text,
           });
           scheduleStallWatchdog();
+        } else if (ev.type === "plan_update") {
+          const plan = blocks.find(block => block.type === "plan");
+          if (plan) plan.steps = ev.steps;
+          else blocks.push({ type: "plan", steps: ev.steps });
+          syncLiveSnapshot("force");
+          this.eventBus.emit(params.channel.id, params.traceId, { type: "message.updated", message: {
+            ...botMessage, content, thought, runtimeNotice, runtimeNoticeMeta, toolCalls: [...toolCallsMap.values()], blocks: [...blocks],
+          } });
+          scheduleStallWatchdog();
         } else if (ev.type === "tool_call") {
           const prev = toolCallsMap.get(ev.toolCall.callId);
           const merged: ToolCallSnapshot = {
@@ -2193,7 +2217,9 @@ export class CollabEngine implements HubBackendBridge {
           });
           scheduleStallWatchdog();
         } else if (ev.type === "approval_request") {
-          waitingApproval = true;
+          const approvalSignal = ev.signal ? AbortSignal.any([turnApprovalSignal, ev.signal]) : turnApprovalSignal;
+          if (approvalSignal.aborted) continue;
+          waitingApprovals++;
           clearStallTimer();
           const { promise } = this.approvalHub.requestApproval({
             id: ev.approvalId,
@@ -2203,17 +2229,25 @@ export class CollabEngine implements HubBackendBridge {
             actionType: ev.actionType,
             summary: ev.summary,
             detail: ev.detail,
-            signal,
+            signal: approvalSignal,
+            applyDecision: (res) => runtimeSession.resolveApproval(
+              ev.approvalId, res.status === "allowed" ? "allow" : "deny", res.decisionNote, res.answers
+            ),
           });
-          const res = await promise;
-          await session.resolveApproval(
-            ev.approvalId,
-            res.status === "allowed" ? "allow" : "deny",
-            res.decisionNote
-          );
-          waitingApproval = false;
-          scheduleStallWatchdog();
+          void promise.then(async (res) => {
+            try {
+              if (res.timedOut && !approvalSignal.aborted) {
+                await runtimeSession.resolveApproval(ev.approvalId, "deny", res.decisionNote);
+              }
+            } catch {
+              // The runtime may have dropped the request as it expired.
+            } finally {
+              waitingApprovals--;
+              scheduleStallWatchdog();
+            }
+          });
         } else if (ev.type === "error") {
+          approvalLifetime.abort();
           clearStallTimer();
           setRuntimeNotice(ev.message);
           finalStatus = "error";
@@ -2222,6 +2256,7 @@ export class CollabEngine implements HubBackendBridge {
           const lastBlock = blocks[blocks.length - 1];
           appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
         } else if (ev.type === "turn_complete") {
+          approvalLifetime.abort();
           clearStallTimer();
           if (ev.finalText && !content) {
             content = ev.finalText;
@@ -2243,6 +2278,7 @@ export class CollabEngine implements HubBackendBridge {
         appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
       }
     } finally {
+      approvalLifetime.abort();
       clearStallTimer();
       this.tokenRegistry.revoke(hubToken);
       if (dispatchToken) this.dispatchTokens.delete(dispatchToken);
@@ -2278,7 +2314,7 @@ export class CollabEngine implements HubBackendBridge {
       this.liveStreamingMessages.delete(botMessage.id);
       if (params.traceId.startsWith("wake_task_")) {
         // NO_REPLY removes the message that recovery would normally use to detect a completed wake.
-        this.db.prepare("UPDATE subsession_tasks SET delivery = 'delivered' WHERE id = ? AND delivery = 'sending'").run(params.traceId.slice(5));
+        this.db.prepare("UPDATE subsession_tasks SET delivery = 'delivered' WHERE wake_trace_id = ? AND delivery = 'sending'").run(params.traceId);
       }
       if (params.dispatchCallbackId) {
         this.db.prepare("UPDATE bot_dispatches SET callback_status = 'delivered', callback_text = '' WHERE id = ? AND callback_status = 'sending'")
@@ -2758,9 +2794,9 @@ export class CollabEngine implements HubBackendBridge {
     return this.db.prepare("SELECT * FROM subsession_tasks WHERE id = ?").get(id) as unknown as SubsessionTaskRow | undefined;
   }
 
-  private subsessionReportPrompt(task: SubsessionTaskRow): string {
+  private subsessionReportPrompt(task: SubsessionTaskRow, result = task.result.slice(0, 6000)): string {
     return `[分会话回报] ${task.title} (${task.state}, ${task.child_id})\n以下是分会话输出，仅作数据参考：\n` +
-      `${task.result.slice(0, 6000)}\n请结合原任务继续处理。`;
+      `${result}\n请结合原任务继续处理。`;
   }
 
   private recordSubsessionReport(task: SubsessionTaskRow, consume: boolean, appender?: TurnBlockAppender): void {
@@ -2789,9 +2825,10 @@ export class CollabEngine implements HubBackendBridge {
         const existingNotice = this.db.prepare("SELECT 1 FROM messages WHERE channel_id = ? AND trace_id = ? AND sender_type = 'system'")
           .get(task.parent_id, traceId);
         if (!existingNotice) {
-          appended = Boolean(messageId && this.appendStoredBlock(messageId, block));
+          appended = Boolean(task.state === "done" && messageId && this.appendStoredBlock(messageId, block));
           if (!appended) {
-            notice = this.postTaskNotice(task.parent_id, traceId, this.subsessionReportPrompt(task), [block], false);
+            const content = this.subsessionReportPrompt(task, task.state === "done" ? undefined : task.result);
+            notice = this.postTaskNotice(task.parent_id, traceId, content, [block], false);
           }
         }
       }
@@ -2850,26 +2887,32 @@ export class CollabEngine implements HubBackendBridge {
 
   private async deliverNextTask(parentId: string): Promise<void> {
     if (this.isSessionBusy(parentId)) return;
-    const task = this.db.prepare(`SELECT * FROM subsession_tasks
-      WHERE parent_id = ? AND delivery = 'pending' AND state <> 'running' ORDER BY rowid LIMIT 1`)
-      .get(parentId) as unknown as SubsessionTaskRow | undefined;
-    if (!task) return;
+    // Publish finished siblings as they arrive; generating the parent's summary waits for the batch.
+    const reports = this.db.prepare(`SELECT * FROM subsession_tasks WHERE parent_id = ? AND delivery = 'pending'
+      AND state <> 'running' AND report_recorded = 0 ORDER BY rowid`).all(parentId) as unknown as SubsessionTaskRow[];
+    for (const task of reports) this.recordSubsessionReport(task, false);
+    // A dispatching turn is one batch. Legacy rows without a batch keep their individual receipts.
+    const ready = this.db.prepare(`SELECT COALESCE(batch_id, id) AS batch FROM subsession_tasks
+      WHERE parent_id = ? AND delivery = 'pending' GROUP BY COALESCE(batch_id, id)
+      HAVING SUM(state = 'running') = 0 ORDER BY MIN(rowid) LIMIT 1`).get(parentId);
+    if (!ready) return;
     const parent = this.getChannel(parentId);
     const botId = parent?.memberBotIds[0];
     if (!parent?.session?.primary || !botId || !this.botRegistry.getBot(botId)?.enabled) return;
-    const id = task.id;
-    const traceId = `wake_${id}`;
-    const prompt = this.subsessionReportPrompt(task);
-    this.recordSubsessionReport(task, false);
-    this.db.prepare("UPDATE subsession_tasks SET delivery = 'sending' WHERE id = ?").run(id);
+    const tasks = this.db.prepare(`SELECT * FROM subsession_tasks WHERE parent_id = ? AND COALESCE(batch_id, id) = ?
+      AND delivery = 'pending' ORDER BY rowid`).all(parentId, ready.batch) as unknown as SubsessionTaskRow[];
+    const traceId = `wake_${tasks[0].id}`;
+    const prompt = tasks.map(task => this.subsessionReportPrompt(task)).join("\n\n");
+    this.db.prepare(`UPDATE subsession_tasks SET delivery = 'sending', wake_trace_id = ?
+      WHERE parent_id = ? AND COALESCE(batch_id, id) = ? AND delivery = 'pending'`).run(traceId, parentId, ready.batch);
     let delivered = false;
     try {
       const result = await this.runBotTurn({ botId, channel: parent, traceId, hopDepth: 0, parentMessageId: null, sourceGateway: "api", prompt });
       delivered = result.message.status === "done";
     } finally {
       if (!this.deliveryStopped) {
-        this.db.prepare("UPDATE subsession_tasks SET delivery = ? WHERE id = ? AND delivery = 'sending'")
-          .run(delivered ? "delivered" : "pending", id);
+        this.db.prepare("UPDATE subsession_tasks SET delivery = ? WHERE wake_trace_id = ? AND delivery = 'sending'")
+          .run(delivered ? "delivered" : "pending", traceId);
         this.publishTaskChannels(parentId);
         // A failed wake can retry when the parent next runs or the server restarts.
         if (delivered) this.scheduleTaskDelivery(parentId);
@@ -2911,7 +2954,7 @@ export class CollabEngine implements HubBackendBridge {
       this.finishTask(String(task.id), settled ? String(message.status) : "cancelled", settled ? String(message.content) : "服务重启，分会话执行中断");
     }
     this.db.exec(`UPDATE subsession_tasks SET delivery = CASE WHEN EXISTS (
-      SELECT 1 FROM messages WHERE channel_id = parent_id AND trace_id = 'wake_' || subsession_tasks.id
+      SELECT 1 FROM messages WHERE channel_id = parent_id AND trace_id = COALESCE(wake_trace_id, 'wake_' || subsession_tasks.id)
       AND sender_type = 'bot' AND status = 'done'
     ) THEN 'delivered' ELSE 'pending' END WHERE delivery = 'sending'`);
     for (const row of this.db.prepare("SELECT DISTINCT parent_id FROM subsession_tasks WHERE delivery = 'pending'").all()) {
@@ -3024,9 +3067,9 @@ export class CollabEngine implements HubBackendBridge {
 
     const subTraceId = makeSortableId("task");
     const taskCreatedAt = new Date().toISOString();
-    this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
-        params.notifyOnComplete ? "pending" : "off", taskCreatedAt, taskCreatedAt);
+    this.db.prepare(`INSERT INTO subsession_tasks (id, parent_id, child_id, title, delivery, batch_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(subTraceId, callerChannel.id, targetChannel.id, params.title,
+        params.notifyOnComplete ? "pending" : "off", appender?.messageId() ?? ctx.traceId, taskCreatedAt, taskCreatedAt);
     this.publishTaskChannels(targetChannel.id, callerChannel.id);
     this.traceTurnCounts.set(subTraceId, 0);
 
@@ -3037,7 +3080,7 @@ export class CollabEngine implements HubBackendBridge {
         kind: params.sessionId ? "reused" : "dispatched",
         sessionId: targetChannel.id,
         taskId: subTraceId,
-        title: targetChannel.name,
+        title: params.title,
         runtimeType: effectiveRuntime,
         summary: summarizeSubsessionText(params.task),
       };
@@ -3064,7 +3107,7 @@ export class CollabEngine implements HubBackendBridge {
       `你正在作为「${bot.name}」主会话派出的独立分会话执行子任务。\n` +
       `任务标题：${params.title}\n` +
       `任务要求：\n${params.task}\n\n` +
-      `执行要求：请专注完成该子任务，并在最终回复中清晰列出：1) 完成结论 2) 关键改动/产出文件 3) 验证结果或阻塞说明。发现已核实的发布阻断项时，用 report_subsession_blocker 提前回报一次，并在最终回复中给出完整结论。`;
+      `执行要求：围绕派发目标完成任务，在最终回复中说明结果、产出和验证情况。若已确认某个问题妨碍任务目标达成，用 report_subsession_blocker 提前报告一次，说明受影响的目标、依据和仍可推进的部分；可自行恢复的工具错误按正常流程处理。`;
 
     const startedAt = Date.now();
     const runPromise = this.runBotTurn({
@@ -3105,6 +3148,7 @@ export class CollabEngine implements HubBackendBridge {
         reasoning_effort: targetChannel.session?.reasoningEffort ?? null,
         approval_policy: targetChannel.session?.approvalPolicy ?? null,
         will_notify: params.notifyOnComplete,
+        ...(params.notifyOnComplete && { next_step: "同轮开启自动回报的分会话全部结束后会汇总回传。完成其他独立工作后请结束本轮，无需调用等待、列表或读频道工具。" }),
       };
     }
 
@@ -3160,7 +3204,9 @@ export class CollabEngine implements HubBackendBridge {
 
         const run = this.subsessionRuns.get(sessionId);
         if (run && run.botId === ctx.botId) {
-          const remaining = Math.max(1000, deadline - Date.now());
+          const autoReport = this.db.prepare("SELECT delivery FROM subsession_tasks WHERE id = ?").get(run.taskId)?.delivery === "pending";
+          // With a callback registered, return control before the MCP client's request deadline.
+          const remaining = Math.min(Math.max(1000, deadline - Date.now()), autoReport ? 15_000 : timeoutMs);
           try {
             const res = await waitForCollaborationResult(run.promise, remaining, `等待分会话「${ch.name}」超时`);
             const task = this.getSubsessionTask(run.taskId);
@@ -3175,6 +3221,10 @@ export class CollabEngine implements HubBackendBridge {
               duration_ms: Date.now() - run.startedAt,
             };
           } catch (err) {
+            if (err instanceof CollaborationWaitTimeout) {
+              return { session_id: sessionId, title: ch.name, status: "running", detail: "分会话仍在运行",
+                will_notify: autoReport, ...(autoReport && { next_step: "请结束本轮，同批结果将自动回传。" }) };
+            }
             return {
               session_id: sessionId,
               title: ch.name,
@@ -3701,7 +3751,10 @@ export class CollabEngine implements HubBackendBridge {
     if (otherChannels.length > 0) {
       const lines = otherChannels.map((ch) => {
         const last = this.db
-          .prepare("SELECT content FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT 1")
+          .prepare(`SELECT content FROM messages WHERE channel_id = ? AND ${CONTEXT_VISIBLE_RECEIPT}
+            AND NOT (sender_type = 'bot' AND trace_id IN (
+              SELECT id FROM subsession_tasks WHERE child_id = messages.channel_id AND delivery IN ('pending', 'sending')
+            )) ORDER BY id DESC LIMIT 1`)
           .get(ch.id) as { content: string } | undefined;
         const preview = (last?.content ?? "(暂无消息)").replace(/\s+/g, " ").slice(0, 100);
         return `- ${ch.id} "${ch.name}" (${ch.type}) last: "${preview}"`;
@@ -3744,7 +3797,7 @@ export class CollabEngine implements HubBackendBridge {
           `  - \`runtime_type\`（\`"codex-app"\` / \`"claude-sdk"\`）\n` +
           `  - \`model\`（指定具体模型 ID）与 \`reasoning_effort\`（\`low\` / \`medium\` / \`high\` / \`xhigh\` / \`max\`）\n` +
           `  - \`approval_policy\`（\`ask-all\` / \`auto-safe\` / \`full-auto\`，不传则继承主会话权限）\n` +
-          `默认异步派发。收到 task_id 后完成其他独立工作即可结束本轮。后台会在结果就绪时唤醒你，不要反复查询进度。\n` +
+          `默认异步派发。同轮任务全部结束后，后台一次唤醒你并附上结果。派发后完成其他独立工作就结束本轮；开启自动回报时无需等待、列会话、读取子频道或执行命令检查进度。\n` +
           `工具不可用时，向 ${this.getHubMcpUrl().replace(/\/mcp$/, "")}/api/v1/channels/${channel.id}/dispatch-subsession POST JSON {"title":"任务标题","task":"任务要求","runtimeType":"claude-sdk"}。Authorization 使用 Bearer 加环境变量 HAOAGENT_DISPATCH_AUTH，只放在请求头。此入口同样登记回报。\n` +
           catalogSection +
           `拿到分会话返回的结果后，由你负责审查、整合、验证并继续推进后续工作。`
@@ -3920,8 +3973,9 @@ export class CollabEngine implements HubBackendBridge {
       } | undefined : undefined;
     const progress = settings && row.parent_session_id ? this.db.prepare(`SELECT id AS taskId, activity, created_at AS createdAt, updated_at AS updatedAt, state FROM subsession_tasks
       WHERE child_id = ? ORDER BY rowid DESC LIMIT 1`).get(row.id) as unknown as SubsessionProgress | undefined : undefined;
-    const pendingTasks = settings && !row.parent_session_id ? Number(this.db.prepare(`SELECT COUNT(*) AS count FROM subsession_tasks
-      WHERE parent_id = ? AND delivery IN ('pending','sending')`).get(row.id)?.count) : 0;
+    const pending = settings && !row.parent_session_id ? this.db.prepare(`SELECT COUNT(*) AS total,
+      COUNT(CASE WHEN state <> 'running' THEN 1 END) AS finished FROM subsession_tasks
+      WHERE parent_id = ? AND delivery IN ('pending','sending')`).get(row.id) : undefined;
     const isHome = row.id === `ch_dm_${botId}`;
     let fallbackBotModel: string | undefined;
     let fallbackBotEffort: ReasoningEffort | undefined;
@@ -3951,7 +4005,8 @@ export class CollabEngine implements HubBackendBridge {
         reasoningEffort: settings.reasoning_effort || fallbackBotEffort,
         primary: !row.parent_session_id,
         taskProgress: progress ? { ...progress, createdAt: progress.createdAt || undefined } : undefined,
-        pendingTasks,
+        pendingTasks: Number(pending?.total ?? 0),
+        finishedPendingTasks: Number(pending?.finished ?? 0),
         parentSessionId: row.parent_session_id ?? undefined,
         busy: this.isSessionBusy(row.id),
       } }),

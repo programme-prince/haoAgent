@@ -64,6 +64,7 @@ export interface ChannelRecord {
     parentSessionId?: string;
     taskProgress?: SubsessionProgress;
     pendingTasks?: number;
+    finishedPendingTasks?: number;
     busy: boolean;
   };
   archived: boolean;
@@ -136,6 +137,7 @@ export interface BotDispatchTimelineBlock {
 }
 
 export type MessageTimelineBlock =
+  | { type: "plan"; steps: Array<{ title: string; status: string }> }
   | { type: "thought"; text: string }
   | { type: "text"; text: string }
   | { type: "tool"; callId: string }

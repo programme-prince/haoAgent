@@ -287,11 +287,11 @@ export class NotificationService {
           priority: "high",
           channelId: ev.approval.channelId,
           botId: ev.approval.botId,
-          title: `${botName} 请求审批`,
+          title: ev.approval.detail.toolName === "AskUserQuestion" ? `${botName} 等你回答` : `${botName} 请求审批`,
           body: collapsePreview(ev.approval.summary),
           refId: ev.approval.id,
           actionable: true,
-          meta: { actionType: ev.approval.actionType },
+          meta: { actionType: ev.approval.actionType, ...(ev.approval.detail.toolName === "AskUserQuestion" && { question: true }) },
         });
         break;
       }

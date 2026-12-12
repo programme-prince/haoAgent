@@ -55,14 +55,18 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { CollaborationTimeline } from "./src/components/CollaborationTimeline.tsx";
-          const channel = { id: "main", type: "dm", memberBotIds: [] };
+          import { SubsessionCard } from "./src/components/SubsessionCard.tsx";
+          import { App } from "./src/App.tsx";
+          import { api } from "./src/api.ts";
+          const channel = { id: "main", type: "group", memberBotIds: ["lead", "helper"] };
           const start = Date.parse("2026-12-11T12:00:00Z");
           Date.now = () => start + 10000;
           const child = { id: "child", session: { taskProgress: {
             taskId: "task", createdAt: new Date(start).toISOString(), activity: "running", state: "running"
           } } };
           const messages = Array.from({ length: 85 }, (_, i) => ({
-            id: String(i), channelId: channel.id, senderType: i === 1 ? "bot" : "user", content: "message",
+            id: String(i), channelId: channel.id, senderType: "bot", senderBotId: i % 2 ? "helper" : "lead",
+            hopDepth: i % 2, content: i === 1 ? "failed relay" : "message",
             status: i === 1 ? "error" : "done", createdAt: "2026-12-11T12:00:00Z",
             attachments: [], blocks: [], toolCalls: []
           }));
@@ -72,8 +76,87 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
           let historyReads = 0;
           Object.defineProperty(messages[0], "content", { get() { historyReads++; return "message"; } });
           const root = createRoot(document.querySelector("#app"));
+          async function checkQuestions() {
+            let socket, desktopClick;
+            window.WebSocket = class {
+              constructor() { socket = this; setTimeout(() => this.onopen()); }
+              send() {}
+              close() {}
+            };
+            window.__HAOAGENT_ON_NOTIFICATION_CLICK__ = callback => { desktopClick = callback; return () => {}; };
+            const date = i => new Date(start + i).toISOString();
+            const approvals = ["A", "B", "C"].map((id, i) => ({
+              id, channelId: channel.id, botId: id, actionType: "human_input", status: "pending", createdAt: date(i),
+              detail: { toolName: "AskUserQuestion", input: { questions: [{ question: "Question " + id, options: [] }] } }
+            }));
+            const [a, b, c] = approvals;
+            const notices = approvals.map(request => ({
+              id: "notice-" + request.id, refId: request.id, kind: "approval_requested", channelId: channel.id,
+              botId: request.botId, title: "Notice " + request.id, body: "Question " + request.id,
+              actionable: true, meta: { question: true }, createdAt: request.createdAt, readAt: "", resolvedAt: ""
+            }));
+            const [noticeA, noticeB, noticeC] = notices;
+            let staleApprovals, staleNotices, approvalReads = 0, noticeReads = 0;
+            const resolvedC = { ...noticeC, resolvedAt: date(5) };
+            Object.assign(api, {
+              listBots: async () => ({ bots: [] }),
+              listChannels: async () => ({ channels: [{ ...channel, name: "Review", createdAt: date(0), updatedAt: date(0) }] }),
+              getRuntimesHealth: async () => ({ runtimes: [] }),
+              getSystemInfo: async () => ({ settings: {} }),
+              listMcpServers: async () => ({ servers: [] }),
+              listOffers: async () => ({ offers: [] }),
+              listMessages: async () => ({ messages: [] }),
+              listChannelQueue: async () => ({ queue: [] }),
+              markNotificationRead: async () => ({}),
+              markAllNotificationsRead: async () => ({}),
+              listPendingApprovals: () => {
+                if (++approvalReads === 1) return Promise.resolve({ approvals: [c, a] });
+                if (approvalReads === 2) return new Promise(resolve => { staleApprovals = resolve; });
+                return Promise.resolve({ approvals: [b, a] });
+              },
+              listNotifications: () => {
+                if (++noticeReads === 1) return Promise.resolve({ notifications: [noticeC, noticeA] });
+                if (noticeReads === 2) return new Promise(resolve => { staleNotices = resolve; });
+                return Promise.resolve({ notifications: [resolvedC, noticeB, noticeA] });
+              },
+            });
+            const until = async test => {
+              for (let attempt = 0; !test(); attempt++) {
+                if (attempt >= 30) throw new Error("Question fixture timed out");
+                await new Promise(resolve => setTimeout(resolve, 10));
+              }
+            };
+            const emit = event => socket.onmessage({ data: JSON.stringify({ channelId: channel.id, timestamp: date(6), event }) });
+            flushSync(() => root.render(React.createElement(App)));
+            await until(() => staleApprovals && staleNotices);
+            flushSync(() => {
+              emit({ type: "approval.requested", approval: b });
+              emit({ type: "notification.created", notification: noticeB });
+              emit({ type: "approval.resolved", approvalId: c.id });
+              emit({ type: "notification.updated", notification: resolvedC });
+              document.querySelector('button[aria-label^="通知 ("]').click();
+            });
+            const visibleQuestion = () => document.querySelector(".user-question-form:not([hidden] *) legend")?.textContent;
+            const notice = id => [...document.querySelectorAll(".notif-item")].find(item => item.textContent.includes("Notice " + id));
+            await until(() => notice("B"));
+            flushSync(() => [...notice("B").querySelectorAll("button")].find(button => button.textContent === "去回答").click());
+            await until(() => visibleQuestion() === "Question B");
+            const clicked = visibleQuestion();
+            staleApprovals({ approvals: [c, a] });
+            staleNotices({ notifications: [noticeC, noticeA] });
+            await until(() => approvalReads === 3 && noticeReads === 3);
+            flushSync(() => document.querySelector('button[aria-label^="通知 ("]').click());
+            const currentForms = [...document.querySelectorAll(".user-question-form legend")].map(node => node.textContent);
+            const pendingNotices = [...document.querySelectorAll(".notif-item.actionable .notif-item-title")].map(node => node.textContent).sort();
+            const afterRefresh = visibleQuestion();
+            flushSync(() => desktopClick({ channelId: channel.id, approvalId: "A" }));
+            const desktopTarget = visibleQuestion();
+            return { clicked, afterRefresh, currentForms, pendingNotices, desktopTarget };
+          }
+          let jumpedTo = "";
           const render = rows => flushSync(() => root.render(React.createElement(CollaborationTimeline, {
-            activeChannel: channel, messages: rows, channels: [channel, child], bots: []
+            activeChannel: channel, messages: rows, channels: [channel, child], bots: [],
+            onJumpToMessage: id => { jumpedTo = id; }
           })));
           render(messages);
           function geometry() {
@@ -90,11 +173,35 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
             const tick = { firstDuration, nextDuration: duration(), reads: historyReads - firstReads };
             flushSync(() => filters[2].click());
             const after = geometry();
+            const issue = document.querySelector(".tl-row .tl-card-summary").textContent;
             const pressed = filters.map(b => b.getAttribute("aria-pressed"));
+            const finding = { ...messages[4].blocks[0], kind: "blocker", title: "review", summary: "short summary" };
+            const fullText = "finding evidence ".repeat(12) + "specific remedy beyond the preview";
+            render([messages[4], { ...messages[1], id: "finding-source", senderType: "system", content: fullText, blocks: [finding] }]);
+            [...document.querySelectorAll(".tl-action-link")].find(b => b.textContent.includes("查看阻碍原文")).click();
+            const findingTarget = jumpedTo;
+            const report = { ...finding, kind: "report", state: "error" };
+            render([messages[4], { ...messages[1], id: "report-source", senderType: "system", content: fullText, blocks: [report] }]);
+            [...document.querySelectorAll(".tl-action-link")].find(b => b.textContent.includes("查看回报原文")).click();
+            const reportTarget = jumpedTo;
             render([]);
-            document.querySelector("pre").textContent = JSON.stringify({
-              before, after, pressed, tick, empty: document.querySelector(".tl-empty-title").textContent
-            });
+            const empty = document.querySelector(".tl-empty-title").textContent;
+            let sessionJumps = 0;
+            flushSync(() => root.render(React.createElement(SubsessionCard, {
+              block: { ...finding, taskId: undefined }, targetChannel: { ...child, session: { ...child.session, busy: true } },
+              fullText, revealFullText: reportTarget === "report-source",
+              onJumpToSession: () => { sessionJumps++; }
+            })));
+            setTimeout(async () => {
+              const revealed = document.querySelector(".subsession-card-body")?.textContent.includes(fullText);
+              const legacyLive = Boolean(document.querySelector(".subsession-live-pill"));
+              const expand = document.querySelector(".subsession-expand-btn");
+              const keyboardDefault = expand.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+              const result = { before, after, pressed, tick, issue, empty, findingTarget, reportTarget, revealed, legacyLive, keyboardDefault, sessionJumps };
+              try { result.questions = await checkQuestions(); }
+              catch (error) { result.questionError = String(error); }
+              document.querySelector("body > pre").textContent = JSON.stringify(result);
+            }, 100);
           }, 1500);
         `;
       },
@@ -122,7 +229,7 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
       const profile = await mkdtemp(join(tmpdir(), "hao-timeline-test-"));
       profiles.push(profile);
       const args = ["--headless=new", "--disable-gpu", "--disable-features=Vulkan", "--disable-dev-shm-usage",
-        "--no-first-run", "--disable-background-networking", "--user-data-dir=" + profile, "--virtual-time-budget=2500"];
+        "--no-first-run", "--disable-background-networking", "--user-data-dir=" + profile, "--virtual-time-budget=3500"];
       if (process.getuid?.() === 0 || attempt === 2) args.push("--no-sandbox");
       if (attempt === 2) args.push("--in-process-gpu");
       args.push("--dump-dom", "http://127.0.0.1:" + address.port);
@@ -148,6 +255,12 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
     expect(result).toBeTruthy();
     expect(result.before[0]).toBe(85);
     expect(result.after[0]).toBe(1);
+    expect(result.issue).toBe("failed relay");
+    expect(result).toMatchObject({ findingTarget: "finding-source", reportTarget: "report-source", revealed: true,
+      legacyLive: false, keyboardDefault: true, sessionJumps: 0 });
+    expect(result.questionError).toBeUndefined();
+    expect(result.questions).toEqual({ clicked: "Question B", afterRefresh: "Question B", currentForms: ["Question A", "Question B"],
+      pendingNotices: ["Notice A", "Notice B"], desktopTarget: "Question A" });
     expect(result.after[1]).toBeLessThan(result.before[1]);
     expect(result.after.slice(2)).toEqual([result.after[1], result.after[1]]);
     expect(result.pressed).toEqual(["false", "false", "true"]);

@@ -55,6 +55,10 @@ export function getChannelFileRawUrl(channelId: string, relPath: string): string
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}`;
 }
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
@@ -65,7 +69,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = (await res.json()) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw new ApiError(res.status, data.error || `HTTP ${res.status}`);
   }
   return data;
 }
@@ -355,10 +359,10 @@ export const api = {
     ),
 
   listPendingApprovals: () => request<{ approvals: ApprovalRecord[] }>("/api/v1/approvals/pending"),
-  decideApproval: (approvalId: string, decision: "allow" | "deny", note = "") =>
+  decideApproval: (approvalId: string, decision: "allow" | "deny", note = "", answers?: Record<string, string>) =>
     request<{ approval: ApprovalRecord }>(
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
-      { method: "POST", body: JSON.stringify({ decision, decidedBy: "desktop", note }) }
+      { method: "POST", body: JSON.stringify({ decision, decidedBy: "desktop", note, answers }) }
     ),
 
   listNotifications: (params?: { limit?: number; unreadOnly?: boolean }) => {

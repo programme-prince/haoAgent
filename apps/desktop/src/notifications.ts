@@ -5,6 +5,7 @@ interface NotifyPayload {
   title?: unknown;
   body?: unknown;
   channelId?: unknown;
+  approvalId?: unknown;
   silent?: unknown;
 }
 
@@ -229,6 +230,7 @@ export function registerNotificationBridge(
     const title = payload.title.slice(0, 120);
     const body = payload.body.slice(0, 300);
     const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
+    const approvalId = typeof payload.approvalId === "string" ? payload.approvalId : undefined;
     const silent = typeof payload.silent === "boolean" ? payload.silent : false;
 
     const notification = new Notification({
@@ -249,7 +251,7 @@ export function registerNotificationBridge(
       if (window.isMinimized()) window.restore();
       window.show();
       window.focus();
-      window.webContents.send("haoagent:notification-click", { channelId });
+      window.webContents.send("haoagent:notification-click", { channelId, approvalId });
     });
     notification.once("close", cleanup);
     notification.once("failed", cleanup);

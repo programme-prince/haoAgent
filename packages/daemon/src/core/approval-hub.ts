@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { hasQuestionAnswers, readUserQuestions } from "@haoagent/shared";
 import type { ApprovalActionType, ApprovalRecord, ApprovalStatus } from "@haoagent/shared";
 import type { DaemonEventBus } from "./event-bus.js";
 
@@ -22,10 +23,18 @@ export interface ApprovalResolution {
   status: "allowed" | "denied" | "expired";
   decidedBy: string;
   decisionNote: string;
+  answers?: Record<string, string>;
+  timedOut?: boolean;
+}
+
+interface ApprovalWaiter {
+  deciding: boolean;
+  applyDecision?: (resolution: ApprovalResolution) => Promise<void>;
+  finish: (resolution: ApprovalResolution) => void;
 }
 
 export class ApprovalHub {
-  private readonly waiters = new Map<string, (res: ApprovalResolution) => void>();
+  private readonly waiters = new Map<string, ApprovalWaiter>();
 
   constructor(
     private readonly db: DatabaseSync,
@@ -45,6 +54,7 @@ export class ApprovalHub {
     summary: string;
     detail?: Record<string, unknown>;
     timeoutSec?: number;
+    applyDecision?: (resolution: ApprovalResolution) => Promise<void>;
   }): { record: ApprovalRecord; promise: Promise<ApprovalResolution> } {
     const id = params.id || `apr_${crypto.randomBytes(6).toString("hex")}`;
     const now = new Date().toISOString();
@@ -80,58 +90,77 @@ export class ApprovalHub {
         record.createdAt
       );
 
-    this.bus.emit(record.channelId, record.traceId, {
-      type: "approval.requested",
-      approval: record,
-    });
-
     const timeoutMs = (params.timeoutSec ?? 600) * 1000;
     const promise = new Promise<ApprovalResolution>((resolve) => {
-      const expire = (note: string) => {
+      const expire = (note: string, timedOut = false) => {
         const waiter = this.waiters.get(id);
-        if (!waiter) return;
-        this.waiters.delete(id);
-        this.markResolved(id, "expired", "system", note);
-        waiter({ status: "expired", decidedBy: "system", decisionNote: note });
+        if (!waiter || waiter.deciding) return;
+        this.finishApproval(id, waiter, { status: "expired", decidedBy: "system", decisionNote: note, timedOut });
       };
       const onAbort = () => expire("轮次已结束");
-      const timer = setTimeout(() => expire("审批超时"), timeoutMs);
-      this.waiters.set(id, (res) => {
-        clearTimeout(timer);
-        params.signal?.removeEventListener("abort", onAbort);
-        resolve(res);
+      const timer = setTimeout(() => expire("审批超时", true), timeoutMs);
+      this.waiters.set(id, {
+        deciding: false,
+        applyDecision: params.applyDecision,
+        finish: (res) => {
+          clearTimeout(timer);
+          params.signal?.removeEventListener("abort", onAbort);
+          resolve(res);
+        },
       });
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+      this.bus.emit(record.channelId, record.traceId, { type: "approval.requested", approval: record });
       if (params.signal?.aborted) onAbort();
-      else params.signal?.addEventListener("abort", onAbort, { once: true });
     });
 
     return { record, promise };
   }
 
-  decide(
+  async decide(
     approvalId: string,
     decision: "allow" | "deny",
     decidedBy = "desktop",
-    decisionNote = ""
-  ): ApprovalRecord | null {
+    decisionNote = "",
+    answers?: Record<string, string>
+  ): Promise<ApprovalRecord | null> {
     const row = this.db
       .prepare("SELECT * FROM approvals WHERE id = ?")
       .get(approvalId) as ApprovalRow | undefined;
-    if (!row || row.status !== "pending") return null;
-
-    const status: "allowed" | "denied" = decision === "allow" ? "allowed" : "denied";
-    this.markResolved(approvalId, status, decidedBy, decisionNote);
-
     const waiter = this.waiters.get(approvalId);
-    if (waiter) {
-      this.waiters.delete(approvalId);
-      waiter({ status, decidedBy, decisionNote });
+    if (!row || row.status !== "pending" || !waiter || waiter.deciding) return null;
+    const { detail } = this.rowToRecord(row);
+    if (decision === "allow" && detail.toolName === "AskUserQuestion") {
+      if (!hasQuestionAnswers(readUserQuestions(detail.input), answers)) throw new Error("请先回答每个问题");
+      decisionNote = JSON.stringify(answers);
     }
+
+    const resolution: ApprovalResolution = {
+      status: decision === "allow" ? "allowed" : "denied", decidedBy, decisionNote,
+      ...(detail.toolName === "AskUserQuestion" && decision === "allow" && { answers }),
+    };
+    if (waiter.applyDecision) {
+      waiter.deciding = true;
+      try {
+        await waiter.applyDecision(resolution);
+      } catch {
+        this.finishApproval(approvalId, waiter, {
+          status: "expired", decidedBy: "system", decisionNote: "运行时已无法接收审批决定",
+        });
+        return null;
+      }
+    }
+    this.finishApproval(approvalId, waiter, resolution);
 
     const updated = this.db
       .prepare("SELECT * FROM approvals WHERE id = ?")
       .get(approvalId) as unknown as ApprovalRow;
     return this.rowToRecord(updated);
+  }
+
+  private finishApproval(approvalId: string, waiter: ApprovalWaiter, resolution: ApprovalResolution): void {
+    this.waiters.delete(approvalId);
+    this.markResolved(approvalId, resolution.status, resolution.decidedBy, resolution.decisionNote);
+    waiter.finish(resolution);
   }
 
   listPending(): ApprovalRecord[] {

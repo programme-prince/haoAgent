@@ -4,11 +4,12 @@ declare global {
       title: string;
       body: string;
       channelId?: string;
+      approvalId?: string;
       silent?: boolean;
     }) => Promise<boolean>;
     __HAOAGENT_SET_BADGE__?: (count: number) => Promise<void>;
     __HAOAGENT_ON_NOTIFICATION_CLICK__?: (
-      cb: (data: { channelId?: string }) => void
+      cb: (data: { channelId?: string; approvalId?: string }) => void
     ) => () => void;
   }
 }
@@ -38,6 +39,7 @@ export async function showSystemNotification(
     title: string;
     body: string;
     channelId?: string;
+    approvalId?: string;
     silent?: boolean;
   },
   onClick?: (channelId: string) => void
@@ -50,6 +52,7 @@ export async function showSystemNotification(
         title: payload.title,
         body: payload.body,
         channelId: payload.channelId,
+        approvalId: payload.approvalId,
         silent: payload.silent,
       });
     } catch {
@@ -90,13 +93,13 @@ export function setAppBadge(count: number): void {
   }
 }
 
-export function onDesktopNotificationClick(cb: (channelId: string) => void): () => void {
+export function onDesktopNotificationClick(cb: (channelId: string, approvalId?: string) => void): () => void {
   if (
     typeof window !== "undefined" &&
     typeof window.__HAOAGENT_ON_NOTIFICATION_CLICK__ === "function"
   ) {
     return window.__HAOAGENT_ON_NOTIFICATION_CLICK__((data) => {
-      if (data?.channelId) cb(data.channelId);
+      if (data?.channelId) cb(data.channelId, data.approvalId);
     });
   }
   return () => {};

@@ -44,6 +44,8 @@ import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTra
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
+import { UserQuestionForm } from "./components/UserQuestionForm.js";
+import { useLiveList } from "./use-live-list.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
@@ -250,6 +252,7 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
     if (b.type === "tool") score += 20;
     else if (b.type === "subsession") score += 25;
     else if (b.type === "bot_dispatch") score += 25;
+    else if (b.type === "plan") score += 20;
     else score += b.text.length;
   }
   return score;
@@ -325,9 +328,10 @@ export function App() {
   );
 
   const [creatingSession, setCreatingSession] = useState(false);
-  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const { list: approvals, update: setApprovals, refresh: refreshApprovals } = useLiveList<ApprovalRecord>();
+  const [selectedQuestionId, setSelectedQuestionId] = useState("");
   const [offers, setOffers] = useState<OfferRecord[]>([]);
-  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const { list: notifications, update: setNotifications, refresh: refreshNotifications } = useLiveList<NotificationRecord>();
   const [finishedChannels, setFinishedChannels] = useState<Set<string>>(() => new Set());
   const [showNotifications, setShowNotifications] = useState(false);
   const [channelQueues, setChannelQueues] = useState<Record<string, QueuedMessageRecord[]>>({});
@@ -681,6 +685,14 @@ export function App() {
     setActiveChannelId(channelId);
   };
   openChannelTabRef.current = openChannelTab;
+  const openNotificationChannel = (channelId: string, approvalId?: string) => {
+    if (approvalId) setSelectedQuestionId(approvalId);
+    if (channelId) openChannelTabRef.current(channelId);
+  };
+  const openNotification = (notification: NotificationRecord) => {
+    const approvalId = notification.kind === "approval_requested" && !notification.resolvedAt ? notification.refId : undefined;
+    openNotificationChannel(notification.channelId, approvalId);
+  };
 
   const jumpToSession = (channelId: string) => {
     const target = channelMap.get(channelId);
@@ -1071,26 +1083,26 @@ export function App() {
   const fileAvoidActive =
     workbenchFxActive && isFileTabVisible && bgfxPrefs.fileViewMode === "sides";
 
+  const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
+  const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
   const refreshCore = async (forceRuntimeRefresh = false) => {
     try {
-      const [bRes, cRes, rRes, aRes, sRes, mRes, oRes, nRes] = await Promise.all([
+      const [bRes, cRes, rRes, sRes, mRes, oRes] = await Promise.all([
         api.listBots(),
         api.listChannels(),
         api.getRuntimesHealth(forceRuntimeRefresh),
-        api.listPendingApprovals(),
         api.getSystemInfo(),
         api.listMcpServers(),
         api.listOffers({ status: "pending" }),
-        api.listNotifications({ limit: 200 }),
+        loadApprovals(),
+        loadNotifications(),
       ]);
       setBots(bRes.bots);
       setChannels(cRes.channels);
       setRuntimes(rRes.runtimes);
-      setApprovals(aRes.approvals);
       setSystemInfo(sRes);
       setMcpServers(mRes.servers);
       setOffers(oRes.offers);
-      setNotifications(nRes.notifications);
       setDaemonError("");
 
       // 清理已不存在的会话与文件标签页，并在当前激活标签被删时平滑回退到剩余有效标签
@@ -1192,6 +1204,7 @@ export function App() {
         setApprovals((prev) => [ev.approval, ...prev.filter((a) => a.id !== ev.approval.id)]);
       } else if (ev.type === "approval.resolved") {
         setApprovals((prev) => prev.filter((a) => a.id !== ev.approvalId));
+        setSelectedQuestionId(current => current === ev.approvalId ? "" : current);
       } else if (ev.type === "offer.created") {
         setOffers((prev) => [ev.offer, ...prev.filter((o) => o.id !== ev.offer.id)]);
       } else if (ev.type === "offer.resolved") {
@@ -1223,9 +1236,10 @@ export function App() {
                 title: n.title,
                 body: n.body,
                 channelId: n.channelId,
+                approvalId: n.kind === "approval_requested" ? n.refId : undefined,
                 silent: !notifPrefsRef.current.sound,
               },
-              (cid) => openChannelTabRef.current(cid)
+              () => openNotification(n)
             );
           }
         }
@@ -1353,6 +1367,8 @@ export function App() {
           if (currentChannelId) {
             void syncChannelState(currentChannelId, { scroll: false });
           }
+        } else {
+          void Promise.allSettled([loadApprovals(), loadNotifications()]);
         }
       } else {
         setWsReconnectedNotice(false);
@@ -1984,6 +2000,10 @@ export function App() {
 
   const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
   const activeApprovals = approvals.filter((approval) => approval.channelId === activeChannelId);
+  const toolApprovals = activeApprovals.filter(approval => approval.detail.toolName !== "AskUserQuestion");
+  const questionRequests = activeApprovals.filter(approval => approval.detail.toolName === "AskUserQuestion")
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const visibleQuestionId = questionRequests.find(approval => approval.id === selectedQuestionId)?.id ?? questionRequests[0]?.id;
   const activeDmBot =
     activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const activeRuntime = activeChannel?.session?.runtimeType;
@@ -2127,9 +2147,7 @@ export function App() {
   }, [approvals, pendingActionableList]);
 
   useEffect(() => {
-    return onDesktopNotificationClick((channelId) => {
-      openChannelTabRef.current(channelId);
-    });
+    return onDesktopNotificationClick(openNotificationChannel);
   }, []);
 
   const visibleChatUnreadCount = channelUnreadMap[visibleChatId] ?? 0;
@@ -3061,7 +3079,7 @@ export function App() {
                               )}
                               {!!channel.session?.pendingTasks && (
                                 <small className="task-activity">
-                                  等待 {channel.session.pendingTasks} 个分会话回报
+                                  分会话 · {channel.session.finishedPendingTasks ?? 0}/{channel.session.pendingTasks} 已结束
                                 </small>
                               )}
                             </span>
@@ -3446,9 +3464,9 @@ export function App() {
             </div>
           )}
 
-          {activeApprovals.length > 0 && (
+          {toolApprovals.length > 0 && (
             <div className="approval-strip">
-              {activeApprovals.map((apr) => {
+              {toolApprovals.map((apr) => {
                 const b = botMap.get(apr.botId);
                 const opts = Array.isArray(apr.detail.options) ? (apr.detail.options as string[]) : [];
                 return (
@@ -3977,6 +3995,7 @@ export function App() {
                             >
                               <SubsessionCard
                                 block={parsedNotice.block}
+                                revealFullText={highlightedMessageId === m.id}
                                 targetChannel={channelMap.get(parsedNotice.block.sessionId)}
                                 fullText={parsedNotice.fullText}
                                 mentionTokens={mentionTokens}
@@ -4238,6 +4257,19 @@ export function App() {
 
               {/* Floating Composer */}
               <div className="composer-outer">
+                {questionRequests.map(request => (
+                  <div key={request.id} hidden={request.id !== visibleQuestionId}>
+                    <UserQuestionForm
+                      request={request}
+                      botName={botMap.get(request.botId)?.name || request.botId}
+                      onResolved={(id, notice) => {
+                        setApprovals(prev => prev.filter(approval => approval.id !== id));
+                        setSelectedQuestionId(current => current === id ? "" : current);
+                        if (notice) showToastMsg(notice);
+                      }}
+                    />
+                  </div>
+                ))}
                 {showScrollBottom && messages.length > 0 && (
                   <button
                     type="button"
@@ -4719,6 +4751,7 @@ export function App() {
         {/* Right Inspector Panel */}
         {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
+            attentionChannels={attentionChannelSet}
             resizeHandle={<PanelResizeHandle side="right" onResize={setRightPanelWidth} />}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
@@ -4800,7 +4833,7 @@ export function App() {
         <div className="status-group">
           <span>Bots: {bots.length}</span>
           <span>群聊: {channels.filter((c) => c.type === "group").length}</span>
-          <span>待审批: {approvals.length}</span>
+          <span>待处理: {approvals.length}</span>
         </div>
       </footer>
 
@@ -4903,7 +4936,7 @@ export function App() {
         bots={bots}
         mutedChannelIds={notificationPrefs.mutedChannelIds}
         onClose={() => setShowNotifications(false)}
-        onOpenChannel={(channelId) => openChannelTab(channelId)}
+        onOpenNotification={openNotification}
         onOpenSettings={() => openSettings("notifications")}
         onRefresh={() => refreshCore()}
         showToast={showToastMsg}

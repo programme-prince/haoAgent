@@ -8,6 +8,27 @@ const { DatabaseSync } = require("node:sqlite") as {
   DatabaseSync: new (location: string) => DatabaseSyncType;
 };
 
+const SUBSESSION_TASK_COLUMNS = `
+    id TEXT PRIMARY KEY,
+    parent_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    child_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'running',
+    delivery TEXT NOT NULL,
+    batch_id TEXT,
+    wake_trace_id TEXT,
+    result TEXT NOT NULL DEFAULT '',
+    activity TEXT NOT NULL DEFAULT '已派发',
+    created_at TEXT,
+    report_recorded INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+`;
+
+const SUBSESSION_TASK_INDEXES = `
+CREATE INDEX IF NOT EXISTS idx_subtask_parent ON subsession_tasks(parent_id, delivery, state);
+CREATE INDEX IF NOT EXISTS idx_subtask_child ON subsession_tasks(child_id, id DESC);
+`;
+
 export const DAEMON_SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -88,21 +109,8 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
     UNIQUE (bot_id, channel_id)
 );
 
-CREATE TABLE IF NOT EXISTS subsession_tasks (
-    id TEXT PRIMARY KEY,
-    parent_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-    child_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'running',
-    delivery TEXT NOT NULL,
-    result TEXT NOT NULL DEFAULT '',
-    activity TEXT NOT NULL DEFAULT '已派发',
-    created_at TEXT,
-    report_recorded INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_subtask_parent ON subsession_tasks(parent_id, delivery, state);
-CREATE INDEX IF NOT EXISTS idx_subtask_child ON subsession_tasks(child_id, id DESC);
+CREATE TABLE IF NOT EXISTS subsession_tasks (${SUBSESSION_TASK_COLUMNS});
+${SUBSESSION_TASK_INDEXES}
 
 CREATE TABLE IF NOT EXISTS bot_dispatches (
     id TEXT PRIMARY KEY,
@@ -357,10 +365,15 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     db.exec("ALTER TABLE automation_runs ADD COLUMN channel_id TEXT NOT NULL DEFAULT ''");
   }
   const subtaskCols = db.prepare("PRAGMA table_info(subsession_tasks)").all();
-  if (!subtaskCols.some(({ name }) => name === "report_recorded")) {
+  const hasChildTaskCascade = () => db.prepare("PRAGMA foreign_key_list(subsession_tasks)").all()
+    .some(key => key.from === "child_id");
+  const taskUpgradeColumns = ["created_at", "report_recorded", "batch_id", "wake_trace_id"];
+  if (hasChildTaskCascade() || taskUpgradeColumns.some(col => !subtaskCols.some(({ name }) => name === col))) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const columns = db.prepare("PRAGMA table_info(subsession_tasks)").all();
+      if (!columns.some(({ name }) => name === "batch_id")) db.exec("ALTER TABLE subsession_tasks ADD COLUMN batch_id TEXT");
+      if (!columns.some(({ name }) => name === "wake_trace_id")) db.exec("ALTER TABLE subsession_tasks ADD COLUMN wake_trace_id TEXT");
       if (!columns.some(({ name }) => name === "created_at")) {
         // Legacy updated_at could be a heartbeat or a completion time. The start is unknown.
         db.exec("ALTER TABLE subsession_tasks ADD COLUMN created_at TEXT");
@@ -368,12 +381,28 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       if (!columns.some(({ name }) => name === "report_recorded")) {
         db.exec("ALTER TABLE subsession_tasks ADD COLUMN report_recorded INTEGER NOT NULL DEFAULT 0");
       }
+      // A completed receipt belongs to the parent until it has been delivered.
+      if (hasChildTaskCascade()) {
+        db.exec(`CREATE TABLE subsession_tasks_new (${SUBSESSION_TASK_COLUMNS});
+          INSERT INTO subsession_tasks_new (rowid, id, parent_id, child_id, title, state, delivery, batch_id,
+            wake_trace_id, result, activity, created_at, report_recorded, updated_at)
+          SELECT rowid, id, parent_id, child_id, title, state, delivery, batch_id,
+            wake_trace_id, result, activity, created_at, report_recorded, updated_at FROM subsession_tasks;
+          DROP TABLE subsession_tasks;
+          ALTER TABLE subsession_tasks_new RENAME TO subsession_tasks;
+          ${SUBSESSION_TASK_INDEXES}`);
+      }
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
   }
+  db.exec(`CREATE TRIGGER IF NOT EXISTS prune_deleted_child_tasks AFTER DELETE ON channels
+    BEGIN
+      DELETE FROM subsession_tasks WHERE child_id = OLD.id
+        AND (state = 'running' OR delivery NOT IN ('pending', 'sending'));
+    END;`);
   const dispatchCols = db.prepare("PRAGMA table_info(bot_dispatches)").all();
   if (!dispatchCols.some(({ name }) => name === "callback_attempts") ||
       !dispatchCols.some(({ name }) => name === "callback_retry_at_ms")) {

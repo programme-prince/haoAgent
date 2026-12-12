@@ -91,6 +91,65 @@ const project = (messages: MessageRecord[], children: ChannelRecord[] = []) =>
   buildCollaborationTimeline({ activeChannel: primary, messages, channels: [primary, ...children], bots: [] });
 
 describe("correlating collaboration history", () => {
+  it("includes group collaboration, ordinary failed and cancelled turns, and cancelled children", () => {
+    const replies = [carrier("first"), carrier("relay"), carrier("failed"), carrier("cancelled")];
+    replies[1].hopDepth = 1;
+    replies[2].status = "error";
+    replies[3].status = "cancelled";
+    const group = { ...primary, type: "group" as const, memberBotIds: ["lead", "helper"] };
+    const view = (activeChannel: ChannelRecord, filter: "collab" | "issues", channels: ChannelRecord[] = []) =>
+      buildCollaborationTimeline({ activeChannel, messages: replies, channels, bots: [], taskView: {}, filter }).nodes;
+    expect(view(group, "collab").map(n => n.messageId)).toEqual(["first", "relay", "failed", "cancelled"]);
+    expect(view(group, "issues").map(n => n.messageId)).toEqual(["failed", "cancelled"]);
+    const child = makeChannel({ id: "orphan", session: { ...primary.session!, primary: false, parentSessionId: primary.id,
+      taskProgress: { taskId: "missing-dispatch", state: "cancelled", activity: "", updatedAt: primary.createdAt } } });
+    expect(view(primary, "issues", [child])).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: child.id, statusText: "已中断", isIssue: true }),
+      expect.objectContaining({ messageId: "failed" }),
+      expect.objectContaining({ messageId: "cancelled", statusText: "已中断", isIssue: true }),
+    ]));
+  });
+
+  it("counts a cancelled current task even when only earlier tasks in its session are loaded", () => {
+    const child = makeChannel({ id: sub.sessionId, session: { ...primary.session!, primary: false, parentSessionId: primary.id,
+      taskProgress: { taskId: "current", state: "cancelled", activity: "", updatedAt: target.updatedAt } } });
+    const result = buildCollaborationTimeline({ activeChannel: primary, channels: [primary, child], bots: [], taskView: {},
+      filter: "issues", messages: [carrier("old-start", sub), carrier("old-report", { ...sub, kind: "report", state: "done" })] });
+    expect(result.counts.issues).toBe(1);
+    expect(result.nodes).toMatchObject([{ kind: "child_fork", sessionId: child.id, taskId: "current", statusText: "已中断" }]);
+  });
+
+  it("shows live plan progress only while its turn is active", () => {
+    const plan = carrier("plan", { type: "plan", steps: [
+      { title: "built", status: "completed" }, { title: "verify", status: "inProgress" },
+    ] });
+    const statuses = () => buildCollaborationTimeline({ activeChannel: primary, messages: [plan], channels: [primary], bots: [], taskView: {} })
+      .nodes.filter(n => n.kind === "local_task").map(n => n.statusText);
+    expect(statuses()).toEqual(["已完成", "回合已结束 · 未确认完成"]);
+    plan.status = "streaming";
+    expect(statuses()).toEqual(["已完成", "进行中"]);
+    plan.status = "cancelled";
+    expect(statuses()).toEqual(["已完成", "已中断"]);
+  });
+  it("tracks two reviews in place, distinguishes findings from input requests, and scopes local plans", () => {
+    const review = carrier("review", sub, { ...sub, title: "backend", taskId: "back", sessionId: "other" });
+    review.parentMessageId = "request";
+    const rows = [makeMessage({ id: "request", content: "审查代码" }), review, carrier("chat"),
+      carrier("result", { ...sub, kind: "report", state: "done", summary: "front result" }),
+      carrier("finding", { ...sub, taskId: "back", sessionId: "other", kind: "blocker", summary: "missing receipt" }),
+      carrier("local", { type: "plan", steps: [{ title: "汇总结论", status: "pending" }] }),
+      makeMessage({ ...carrier("foreign", { type: "plan", steps: [{ title: "hidden", status: "completed" }] }), channelId: "foreign" })];
+    const child = makeChannel({ id: "other", session: { ...primary.session!, primary: false, busy: true,
+      taskProgress: { taskId: "back", state: "running", activity: "审查中", updatedAt: target.updatedAt } } });
+    const build = (attentionChannels: Set<string>) => buildCollaborationTimeline({ activeChannel: primary, messages: rows,
+      channels: [primary, child, makeChannel({ id: "unused" })], bots: [], taskView: { attentionChannels } });
+    const data = build(new Set());
+    expect(data.counts).toEqual({ all: 3, collab: 2, issues: 1 });
+    expect(data.nodes.find(n => n.taskId === "old")).toMatchObject({ summary: "front result", batchLabel: "审查代码 · 1/2 已结束" });
+    expect(data.nodes.find(n => n.taskId === "back")).toMatchObject({ finding: "missing receipt", statusText: "仍在执行" });
+    expect(data.nodes.find(n => n.kind === "local_task")?.title).toBe("汇总结论");
+    expect(build(new Set(["other"])).nodes.find(n => n.taskId === "back")?.statusText).toBe("等待你处理");
+  });
   it.each([false, true])("closes a mirrored dispatch with out-of-order input (explicit reply: %s)", explicit => {
     const callback = carrier("callback", { ...sent, kind: "reply", targetMessageId: target.id });
     const rows = [target, ...(explicit ? [callback] : []), mirror, carrier("lead-turn", sent)];
@@ -115,6 +174,14 @@ describe("correlating collaboration history", () => {
       carrier("old-report", { ...sub, kind: "report", state: "error" })]);
     expect(data.nodes.find(n => n.kind === "subsession_dispatch")).toMatchObject({ isIssue: false });
     expect(data.edges.map(e => e.kind)).not.toContain("roundtrip");
+  });
+
+  it("keeps an unidentified finding separate from the latest dispatch on a reused session", () => {
+    const old = carrier("old-notice", { ...sub, kind: "blocker", taskId: undefined, summary: "earlier problem" });
+    const latest = carrier("next", { ...sub, kind: "reused", taskId: "next-task" });
+    const view = buildCollaborationTimeline({ activeChannel: primary, messages: [old, latest], channels: [primary], bots: [], taskView: {} });
+    expect(view.nodes.find(n => n.messageId === old.id)?.kind).toBe("subsession_blocker");
+    expect(view.nodes.find(n => n.messageId === latest.id)).toMatchObject({ isIssue: false });
   });
 
   it("applies latest progress only to its task, including a failure without a report", () => {

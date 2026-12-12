@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type {
   ChannelRecord,
   MessageRecord,
@@ -156,6 +156,7 @@ function renderRuntimeIcon(runtimeType?: RuntimeType) {
 }
 
 export function SubsessionCard(props: {
+  revealFullText?: boolean;
   block: SubsessionTimelineBlock;
   targetChannel?: ChannelRecord;
   fullText?: string;
@@ -164,9 +165,12 @@ export function SubsessionCard(props: {
 }) {
   const { block, targetChannel, fullText, mentionTokens = [], onJumpToSession } = props;
   const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (props.revealFullText) setExpanded(true);
+  }, [props.revealFullText]);
 
   const runtimeType = block.runtimeType ?? targetChannel?.session?.runtimeType;
-  const displayTitle = targetChannel?.name || block.title;
+  const displayTitle = block.title || targetChannel?.name;
   const canJump = Boolean(block.sessionId && targetChannel && onJumpToSession);
   const hasExpandableBody = Boolean(fullText && fullText.trim());
 
@@ -175,8 +179,10 @@ export function SubsessionCard(props: {
   const isError = block.state === "error";
   const isCancelled = block.state === "cancelled";
 
-  const liveBusy = isDispatch && Boolean(targetChannel?.session?.busy);
-  const liveProgress = isDispatch ? targetChannel?.session?.taskProgress : undefined;
+  const progress = targetChannel?.session?.taskProgress;
+  const sameTask = block.taskId ? progress?.taskId === block.taskId : !isBlocker;
+  const liveBusy = (isDispatch || (isBlocker && progress?.state === "running")) && sameTask && Boolean(targetChannel?.session?.busy);
+  const liveProgress = (isDispatch || isBlocker) && sameTask ? progress : undefined;
 
   let actionLabel = "分会话";
   let toneClass = "neutral";
@@ -187,7 +193,7 @@ export function SubsessionCard(props: {
     actionLabel = "已复用";
     toneClass = "dispatch";
   } else if (isBlocker) {
-    actionLabel = "阻断汇报";
+    actionLabel = "任务阻碍";
     toneClass = "blocker";
   } else if (isError) {
     actionLabel = "执行失败";
@@ -203,7 +209,7 @@ export function SubsessionCard(props: {
   let liveBadgeText = "";
   let liveBadgeTone = "";
   if (liveBusy) {
-    liveBadgeText = liveProgress?.activity ? `运行中 · ${liveProgress.activity}` : "运行中";
+    liveBadgeText = isBlocker ? "仍在执行" : liveProgress?.activity ? `运行中 · ${liveProgress.activity}` : "运行中";
     liveBadgeTone = "busy";
   } else if (isDispatch && liveProgress) {
     if (liveProgress.state === "done") {
@@ -241,7 +247,7 @@ export function SubsessionCard(props: {
         title={tooltip}
         onClick={handleJump}
         onKeyDown={(e) => {
-          if (canJump && (e.key === "Enter" || e.key === " ")) {
+          if (canJump && e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             handleJump();
           }

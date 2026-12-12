@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BotConfig, ChannelRecord, MessageRecord } from "@haoagent/shared";
+import type { BotConfig, ChannelRecord, MessageRecord, WorkItemRecord } from "@haoagent/shared";
 import {
   buildCollaborationTimeline,
   formatTimelineDuration,
@@ -100,6 +100,8 @@ function RunningDuration({ startedAt }: { startedAt: number }) {
 }
 
 export function CollaborationTimeline(props: {
+  items?: WorkItemRecord[];
+  attentionChannels?: ReadonlySet<string>;
   activeChannel: ChannelRecord | null;
   messages: MessageRecord[];
   channels: ChannelRecord[];
@@ -140,8 +142,9 @@ export function CollaborationTimeline(props: {
         channels,
         bots,
         filter,
+        taskView: { items: props.items, attentionChannels: props.attentionChannels },
       }),
-    [activeChannel, messages, channels, bots, filter]
+    [activeChannel, messages, channels, bots, filter, props.items, props.attentionChannels]
   );
 
   const railWidth =
@@ -163,9 +166,7 @@ export function CollaborationTimeline(props: {
           nextAnchors[node.id] = el.offsetTop + ANCHOR_OFFSET_Y;
         }
       }
-      const style = getComputedStyle(stage);
-      const nextHeight = Math.ceil(rows.getBoundingClientRect().height +
-        parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
+      const nextHeight = stage.clientHeight;
       setGeom((prev) => {
         if (prev.height === nextHeight) {
           const prevKeys = Object.keys(prev.anchors);
@@ -530,7 +531,7 @@ export function CollaborationTimeline(props: {
           aria-pressed={filter === "all"}
           onClick={() => setFilter("all")}
         >
-          <span>全部</span>
+          <span>任务</span>
           <span className="tl-filter-count">{data.counts.all}</span>
         </button>
         <button
@@ -539,7 +540,7 @@ export function CollaborationTimeline(props: {
           aria-pressed={filter === "collab"}
           onClick={() => setFilter("collab")}
         >
-          <span>仅协作</span>
+          <span>协作</span>
           <span className="tl-filter-count">{data.counts.collab}</span>
         </button>
         <button
@@ -550,7 +551,7 @@ export function CollaborationTimeline(props: {
           aria-pressed={filter === "issues"}
           onClick={() => setFilter("issues")}
         >
-          <span>仅异常</span>
+          <span>需关注</span>
           <span className="tl-filter-count">{data.counts.issues}</span>
         </button>
       </div>
@@ -566,14 +567,14 @@ export function CollaborationTimeline(props: {
               ? "已加载的记录中暂无协作分支"
               : filter === "issues"
                 ? "已加载的记录中没有异常"
-                : "开始对话后，这里会展示时间线"}
+                : "当前会话暂无任务"}
           </div>
           <div className="tl-empty-desc">
             {filter === "collab"
               ? "派发分会话、跨 Bot 委派或在群聊中接力协作时，分支轨迹会自动汇聚于此。"
               : filter === "issues"
-                ? "分会话阻断、发送失败或超时等异常都会自动标红追踪。"
-                : "普通问答沿主干排列，分会话派发与多 Bot 协作会以分支轨迹展开。"}
+                ? "任务阻碍、执行异常和待处理事项会显示在这里。"
+                : "工作项、执行计划和派发任务会显示在这里。"}
           </div>
           {filter !== "all" && data.counts.all > 0 && (
             <button
@@ -620,9 +621,11 @@ export function CollaborationTimeline(props: {
           {/* Right-side Event Rows */}
           <div className="tl-rows" ref={rowsRef} style={{ paddingLeft: railWidth }}>
             {data.nodes.map((node) => {
-              const isActive = Boolean(activeMessageId && node.messageId === activeMessageId);
+              const sourceMessageId = node.findingMessageId ?? node.reportMessageId ?? node.messageId;
+              const isActive = Boolean(activeMessageId &&
+                [node.messageId, node.findingMessageId, node.reportMessageId].includes(activeMessageId));
               const isHovered = hoveredNodeId === node.id;
-              const canJumpMsg = Boolean(node.messageId && onJumpToMessage);
+              const canJumpMsg = Boolean(sourceMessageId && onJumpToMessage);
               const canJumpSession = Boolean(node.sessionId && onJumpToSession);
               const showActions = isHovered || isActive;
 
@@ -644,10 +647,11 @@ export function CollaborationTimeline(props: {
                   <div
                     className={`tl-card ${canJumpMsg || canJumpSession ? "clickable" : ""}`}
                     onClick={() => {
-                      if (canJumpMsg) onJumpToMessage!(node.messageId!);
-                      else if (canJumpSession) onJumpToSession!(node.sessionId!);
+                      if (canJumpSession) onJumpToSession!(node.sessionId!);
+                      else if (canJumpMsg) onJumpToMessage!(sourceMessageId!);
                     }}
                   >
+                    {node.batchLabel && <div className="tl-batch-label">{node.batchLabel}</div>}
                     <div className="tl-card-head">
                       <span className="tl-card-title" title={node.title}>
                         {node.title}
@@ -669,6 +673,7 @@ export function CollaborationTimeline(props: {
                       </div>
                     )}
 
+                    {node.finding && <div className="tl-card-status tone-warning" title={node.finding}>任务阻碍 · {node.finding}</div>}
                     {node.statusText && (
                       <div className={`tl-card-status tone-${node.statusTone ?? node.tone}`}>
                         {node.statusText}
@@ -684,10 +689,16 @@ export function CollaborationTimeline(props: {
                           className="tl-action-link"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onJumpToMessage!(node.messageId!);
+                            onJumpToMessage!(sourceMessageId!);
                           }}
                         >
-                          ↳ 查看原消息
+                          {node.findingMessageId || node.kind === "subsession_blocker" ? "↳ 查看阻碍原文" :
+                            node.reportMessageId || (node.kind === "subsession_report" && node.isIssue) ? "↳ 查看回报原文" : "↳ 查看原消息"}
+                        </button>
+                      )}
+                      {node.findingMessageId && node.reportMessageId && onJumpToMessage && (
+                        <button type="button" className="tl-action-link" onClick={() => onJumpToMessage(node.reportMessageId!)}>
+                          ↳ 查看回报原文
                         </button>
                       )}
                       {canJumpSession && (

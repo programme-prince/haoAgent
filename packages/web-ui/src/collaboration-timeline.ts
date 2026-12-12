@@ -6,6 +6,7 @@ import type {
   RuntimeType,
   SubsessionTimelineBlock,
   ToolCallSnapshot,
+  WorkItemRecord,
 } from "@haoagent/shared";
 import { parseSystemSubsessionNotice, summarizeClientText } from "./components/SubsessionCard.js";
 
@@ -20,6 +21,7 @@ export type TimelineAvatar =
   | { kind: "system"; label: string };
 
 export type TimelineNodeKind =
+  | "local_task"
   | "user_message"
   | "bot_reply"
   | "subsession_dispatch"
@@ -49,6 +51,12 @@ export interface TimelineNode {
   timeLabel: string;
   messageId?: string;
   sessionId?: string;
+  taskId?: string;
+  reportMessageId?: string;
+  taskState?: string;
+  finding?: string;
+  findingMessageId?: string;
+  batchLabel?: string;
   avatar?: TimelineAvatar;
 }
 
@@ -119,6 +127,16 @@ export function formatTimelineDuration(ms?: number): string {
   if (min < 60) return `${Math.max(1, min)} 分钟`;
   const hours = (ms / 3_600_000).toFixed(1).replace(/\.0$/, "");
   return `${hours} 小时`;
+}
+
+function todoSteps(calls: ToolCallSnapshot[]): Array<{ title: string; status: string }> {
+  for (let i = calls.length - 1; i >= 0; i--) {
+    const call = calls[i];
+    if (call.toolName.toLowerCase() !== "todowrite" || call.status === "error" || !Array.isArray(call.args.todos)) continue;
+    return call.args.todos.flatMap(todo => typeof todo?.content === "string" ?
+      [{ title: todo.content, status: String(todo.status ?? "pending") }] : []);
+  }
+  return [];
 }
 
 function summarizeText(raw: string, maxLen = 72): string {
@@ -295,8 +313,9 @@ export function buildCollaborationTimeline(params: {
   channels: ChannelRecord[];
   bots: BotConfig[];
   filter?: TimelineFilter;
+  taskView?: { items?: WorkItemRecord[]; attentionChannels?: ReadonlySet<string> };
 }): CollaborationTimelineData {
-  const { activeChannel, messages, channels, bots, filter = "all" } = params;
+  const { activeChannel, messages, channels, bots, filter = "all", taskView } = params;
   if (!activeChannel) {
     return {
       nodes: [],
@@ -313,6 +332,7 @@ export function buildCollaborationTimeline(params: {
   const nodes: TimelineNode[] = [];
   const edges: TimelineEdge[] = [];
   const representedChildSessions = new Set<string>();
+  const representedTasks = new Set<string>();
   const history = messages.filter(message => message.channelId === activeChannel.id);
   const index = buildDispatchIndex(history);
   const botStarts = new Map<string, DispatchStart>();
@@ -322,6 +342,8 @@ export function buildCollaborationTimeline(params: {
   const taskStarts = new Map<string, DispatchStart>();
   const sessionStarts = new Map<string, DispatchStart[]>();
   const reports: SubsessionReport[] = [];
+  const findings: SubsessionReport[] = [];
+  const folded = new Set<string>();
   const predecessors = new Map<string, string[]>();
   const previousBlock = new Map<string, TimelineNode>();
 
@@ -355,6 +377,16 @@ export function buildCollaborationTimeline(params: {
     start.node.tone = end.tone;
     start.node.statusTone = end.tone;
     start.node.statusText = end.isIssue ? end.statusText : duration ? `已回复，用时 ${duration}` : "已回复";
+    if (taskView) {
+      folded.add(end.id);
+      start.node.isIssue = end.isIssue;
+      start.node.taskState = end.taskState ?? (end.isIssue ? "error" : "done");
+      start.node.summary = end.summary || start.node.summary;
+      if (end.isIssue && end.kind === "subsession_report" && end.messageId !== start.node.messageId) {
+        start.node.reportMessageId = end.messageId;
+      }
+      if (!end.isIssue) start.node.statusText = duration ? "已完成 · " + duration : "已完成";
+    }
     start.edge.kind = "roundtrip";
     start.edge.tone = end.tone;
     start.edge.endNodeId = end.id;
@@ -369,7 +401,7 @@ export function buildCollaborationTimeline(params: {
     const channel = channelMap.get(block.sessionId);
     const runtime = block.runtimeType ?? channel?.session?.runtimeType;
     const rt = runtimeDisplayLabel(runtime);
-    const name = channel?.name || block.title || "分会话";
+    const name = block.title || channel?.name || "分会话";
     const avatar = runtimeAvatar(runtime, name);
     const dispatch = block.kind === "dispatched" || block.kind === "reused";
     const blocker = block.kind === "blocker";
@@ -382,15 +414,20 @@ export function buildCollaborationTimeline(params: {
       kind: dispatch ? "subsession_dispatch" : blocker ? "subsession_blocker" : "subsession_report",
       isCollab: true, isIssue: issue, tone, dotStyle: dispatch ? "hollow" : "solid",
       title: dispatch ? (block.kind === "reused" ? "继续发给 " : "发给 ") + rt :
-        rt + (blocker ? " 报告阻断" : cancelled ? " 已中断" : issue ? " 执行失败" : " 回复"),
+        rt + (blocker ? " 报告任务阻碍" : cancelled ? " 已中断" : issue ? " 执行失败" : " 回复"),
       subtitle: "分会话 · " + name,
       summary: summarizeText(block.summary || fullText || (dispatch ? name : blocker ? "遇到阻断项" : "分会话已完成")),
-      statusText: dispatch ? "已派发" : blocker ? "需要关注处理" : cancelled ? "已中断" : issue ? "执行失败" : undefined,
+      statusText: dispatch ? "已派发" : blocker ? "任务阻碍" : cancelled ? "已中断" : issue ? "执行失败" : "已完成",
       statusTone: tone, timestamp, timeLabel: formatTimelineClock(timestamp), messageId: msg.id,
-      sessionId: block.sessionId || undefined, avatar,
+      sessionId: block.sessionId || undefined, taskId: block.taskId, taskState: block.state, avatar,
     });
     rememberOrder(msg, node);
     if (block.sessionId) representedChildSessions.add(block.sessionId);
+    if (!blocker && block.taskId) representedTasks.add(block.taskId);
+    if (taskView) {
+      node.title = name;
+      node.subtitle = rt;
+    }
     if (dispatch) {
       const start = { node, edge: branch(node, avatar, "outgoing"), taskId: block.taskId };
       if (block.taskId) taskStarts.set(block.taskId, start);
@@ -398,6 +435,7 @@ export function buildCollaborationTimeline(params: {
       if (starts) starts.push(start);
       else sessionStarts.set(block.sessionId, [start]);
     } else if (blocker) {
+      findings.push({ node, block });
       branch(node, avatar, "incoming");
     } else {
       reports.push({ node, block });
@@ -453,6 +491,7 @@ export function buildCollaborationTimeline(params: {
         continue;
       }
       // Generic system notice (skip empty)
+      if (taskView) continue;
       const sysSummary = summarizeText(msg.content);
       if (sysSummary) {
         pushNode({
@@ -475,6 +514,7 @@ export function buildCollaborationTimeline(params: {
     // 2. User messages
     if (msg.senderType === "user") {
       const isParentDispatch = msg.content.trim().startsWith("[主会话派发任务]");
+      if (taskView && !isParentDispatch) continue;
       const summary = summarizeText(msg.content) || (msg.attachments.length > 0 ? "(附件消息)" : "(空消息)");
 
       if (isParentDispatch) {
@@ -600,16 +640,17 @@ export function buildCollaborationTimeline(params: {
     }
 
     // 3g. Regular bot reply (skip empty turns that only dispatched subsessions/bots)
+    const isIssue = msg.status === "error" || msg.status === "blocked" || msg.status === "cancelled";
+    const isCollabBotReply = isGroup && (msg.hopDepth > 0 || activeChannel.memberBotIds.length > 1);
+    if (taskView && !isIssue && !isCollabBotReply) continue;
     const contentSummary = summarizeText(msg.content);
     const hasOnlyCollabBlocks = blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch") && !contentSummary;
     const isStreaming = msg.status === "streaming" || msg.status === "queued";
-    const isIssue = msg.status === "error" || msg.status === "blocked" || msg.status === "cancelled";
     if (hasOnlyCollabBlocks && !isStreaming && !isIssue) {
       continue;
     }
 
     const botAv = senderBotId ? botAvatar(senderBotId, botMap) : { kind: "system" as const, label: senderName };
-    const isCollabBotReply = isGroup && (msg.hopDepth > 0 || activeChannel.memberBotIds.length > 1);
     const tone: TimelineTone = isIssue
       ? "error"
       : isStreaming
@@ -725,7 +766,8 @@ export function buildCollaborationTimeline(params: {
     const tone = running ? "accent" : cancelled ? "warning" : issue ? "error" : "success";
     start.node.tone = start.node.statusTone = start.edge.tone = tone;
     start.node.isIssue = issue;
-    start.node.statusText = running ? (progress?.activity ? "运行中 · " + progress.activity : "运行中…") :
+    start.node.taskState = state;
+    start.node.statusText = running ? (!taskView && progress?.activity ? "运行中 · " + progress.activity : "运行中…") :
       cancelled ? "已中断" : issue ? "执行失败" : state === "done" ? "已完成" : "已派发";
     start.edge.kind = running ? "running" : issue ? "failed" : "outgoing";
     if (running) start.edge.runningSince = Date.parse(progress?.createdAt || start.node.timestamp);
@@ -738,30 +780,42 @@ export function buildCollaborationTimeline(params: {
         (c) =>
           c.type === "dm" &&
           !c.archived &&
+          (!taskView || Boolean(c.session?.taskProgress?.taskId)) &&
           c.session?.parentSessionId === activeChannel.id &&
-          !representedChildSessions.has(c.id)
+          (c.session.taskProgress?.taskId
+            ? !representedTasks.has(c.session.taskProgress.taskId)
+            : !representedChildSessions.has(c.id))
       )
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
     for (const child of childSessions) {
       const rt = child.session?.runtimeType;
       const avatar = runtimeAvatar(rt, child.name);
-      const isBusy = Boolean(child.session?.busy);
+      const progress = child.session?.taskProgress;
+      const isBusy = taskView ? progress?.state === "running" : Boolean(child.session?.busy);
+      const timestamp = taskView && progress ? progress.createdAt || progress.updatedAt : child.createdAt;
+      const needsInput = isBusy && taskView?.attentionChannels?.has(child.id);
+      const failed = progress?.state === "error" || progress?.state === "blocked";
+      const cancelled = progress?.state === "cancelled";
+      const tone = failed ? "error" : cancelled || needsInput ? "warning" : isBusy ? "accent" : "muted";
       const forkNode: TimelineNode = {
-        id: `fork-${child.id}`,
+        id: progress?.taskId ? `fork-${progress.taskId}` : `fork-${child.id}`,
         kind: "child_fork",
         isCollab: true,
-        isIssue: child.session?.taskProgress?.state === "error",
-        tone: isBusy ? "accent" : "muted",
+        isIssue: Boolean(failed || cancelled || needsInput),
+        tone,
         dotStyle: "hollow",
-        title: "你",
+        title: taskView ? child.name : "你",
         subtitle: `分会话 · ${child.name}`,
-        summary: child.session?.taskProgress?.activity || `${runtimeDisplayLabel(rt)} 独立分会话`,
-        statusText: isBusy ? "分会话运行中" : undefined,
-        statusTone: isBusy ? "accent" : undefined,
-        timestamp: child.createdAt,
-        timeLabel: formatTimelineClock(child.createdAt),
+        summary: taskView ? "" : progress?.activity || `${runtimeDisplayLabel(rt)} 独立分会话`,
+        statusText: needsInput ? "等待你处理" : isBusy ? "分会话运行中" : !taskView ? undefined :
+          failed ? "执行失败" : progress?.state === "done" ? "已完成" : "已中断",
+        statusTone: tone,
+        timestamp,
+        timeLabel: formatTimelineClock(timestamp),
         sessionId: child.id,
+        taskId: progress?.taskId,
+        taskState: progress?.state,
         avatar: { kind: "user" },
       };
 
@@ -770,7 +824,7 @@ export function buildCollaborationTimeline(params: {
       edges.push({
         id: `edge-${forkNode.id}`,
         kind: "fork",
-        tone: isBusy ? "accent" : "muted",
+        tone,
         lane: 1,
         startNodeId: forkNode.id,
         anchorNodeId: forkNode.id,
@@ -780,6 +834,56 @@ export function buildCollaborationTimeline(params: {
     }
   }
 
+  if (taskView) {
+    for (const { block, node } of findings) {
+      const start = block.taskId ? taskStarts.get(block.taskId) : undefined;
+      const task = start?.node ?? (block.taskId && (
+        reports.find(report => report.block.taskId === block.taskId)?.node ??
+        nodes.find(candidate => candidate.kind === "child_fork" && candidate.taskId === block.taskId)
+      ));
+      if (task) {
+        task.finding = node.summary;
+        task.findingMessageId = node.messageId;
+        task.isIssue = true;
+        if (task.taskState === "running") task.statusText = "仍在执行";
+        folded.add(node.id);
+      }
+    }
+    for (const [sessionId, starts] of sessionStarts) {
+      const progress = channelMap.get(sessionId)?.session?.taskProgress;
+      const current = progress?.taskId ? taskStarts.get(progress.taskId) : starts.length === 1 ? starts[0] : undefined;
+      if (current && !matchedTasks.has(current) && progress?.state === "running" && taskView.attentionChannels?.has(sessionId)) {
+        current.node.statusText = "等待你处理";
+        current.node.statusTone = "warning";
+        current.node.isIssue = true;
+      }
+    }
+    for (const item of taskView.items ?? []) {
+      if (item.channelId !== activeChannel.id) continue;
+      const labels = { in_progress: "进行中", waiting: "等待外部", needs_you: "等待你处理", done: "已完成", cancelled: "已取消" };
+      const tone = item.status === "needs_you" ? "warning" : item.status === "done" ? "success" : "neutral";
+      pushNode({ id: "work-" + item.id, kind: "local_task", isCollab: false, isIssue: item.status === "needs_you",
+        title: item.title, summary: item.waitingNote || item.closeReason || item.description, statusText: labels[item.status],
+        tone, statusTone: tone, dotStyle: "solid", timestamp: item.createdAt, timeLabel: formatTimelineClock(item.createdAt) });
+    }
+    for (const msg of history) {
+      if (msg.senderType !== "bot") continue;
+      const plan = msg.blocks?.find(block => block.type === "plan");
+      const steps = plan?.steps ?? todoSteps(msg.toolCalls);
+      for (const [i, step] of steps.entries()) {
+        const status = step.status.toLowerCase().replaceAll("_", "");
+        const done = status === "completed";
+        const interrupted = !done && (msg.status === "cancelled" || msg.status === "error");
+        const active = status === "inprogress" && msg.status === "streaming";
+        const unfinished = status === "inprogress" && msg.status === "done";
+        const tone = interrupted ? "warning" : done ? "success" : active ? "accent" : "muted";
+        pushNode({ id: "plan-" + msg.id + "-" + i, kind: "local_task", isCollab: false, isIssue: interrupted,
+          title: step.title, summary: "", statusText: interrupted ? "已中断" : done ? "已完成" : active ? "进行中" :
+            unfinished ? "回合已结束 · 未确认完成" : "待执行",
+          tone, statusTone: tone, dotStyle: "solid", messageId: msg.id, timestamp: msg.createdAt, timeLabel: formatTimelineClock(msg.createdAt) });
+      }
+    }
+  }
   // Chronological order, with original block order and dispatch-before-result taking precedence.
   const byNodeId = new Map(nodes.map(node => [node.id, node]));
   const placed = new Set<string>();
@@ -801,19 +905,40 @@ export function buildCollaborationTimeline(params: {
     }
   }
 
+  const rows = orderedNodes.filter(node => !folded.has(node.id));
   const counts = {
-    all: nodes.length,
-    collab: orderedNodes.filter((n) => n.isCollab).length,
-    issues: orderedNodes.filter((n) => n.isIssue).length,
+    all: rows.length,
+    collab: rows.filter((n) => n.isCollab).length,
+    issues: rows.filter((n) => n.isIssue).length,
   };
 
   // Apply filter
   const visibleNodes =
     filter === "collab"
-      ? orderedNodes.filter((n) => n.isCollab)
+      ? rows.filter((n) => n.isCollab)
       : filter === "issues"
-        ? orderedNodes.filter((n) => n.isIssue)
-        : orderedNodes;
+        ? rows.filter((n) => n.isIssue)
+        : rows;
+
+  if (taskView) {
+    const batches = new Map<string, TimelineNode[]>();
+    for (const node of rows) {
+      if (node.kind !== "subsession_dispatch" || !node.messageId) continue;
+      const batch = batches.get(node.messageId) ?? [];
+      batch.push(node);
+      batches.set(node.messageId, batch);
+    }
+    const visible = new Set(visibleNodes);
+    for (const [messageId, batch] of batches) {
+      const first = batch.find(node => visible.has(node));
+      if (!first) continue;
+      const parentId = index.byId.get(messageId)?.parentMessageId;
+      const request = parentId ? index.byId.get(parentId) : undefined;
+      const title = request?.senderType === "user" ? summarizeText(request.content, 40) : "";
+      const finished = batch.filter(node => node.taskState && node.taskState !== "running").length;
+      first.batchLabel = (title || "派发任务") + " · " + finished + "/" + batch.length + " 已结束";
+    }
+  }
 
   const nodeIndex = new Map<string, number>();
   visibleNodes.forEach((n, idx) => nodeIndex.set(n.id, idx));

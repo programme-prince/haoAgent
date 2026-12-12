@@ -34,6 +34,7 @@ export type RuntimeEvent =
   | {
       type: "approval_request";
       approvalId: string;
+      signal?: AbortSignal;
       actionType: ApprovalActionType;
       summary: string;
       detail: Record<string, unknown>;

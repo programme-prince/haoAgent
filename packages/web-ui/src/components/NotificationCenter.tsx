@@ -61,7 +61,7 @@ export function NotificationCenter(props: {
   bots: BotConfig[];
   mutedChannelIds: string[];
   onClose: () => void;
-  onOpenChannel: (channelId: string) => void;
+  onOpenNotification: (notification: NotificationRecord) => void;
   onOpenSettings: () => void;
   onRefresh?: () => Promise<void>;
   showToast: (msg: string) => void;
@@ -160,9 +160,7 @@ export function NotificationCenter(props: {
     if (!n.readAt) {
       void api.markNotificationRead(n.id).catch(() => {});
     }
-    if (n.channelId) {
-      props.onOpenChannel(n.channelId);
-    }
+    props.onOpenNotification(n);
     onClose();
   };
 
@@ -296,7 +294,9 @@ export function NotificationCenter(props: {
                     {n.body && <div className="notif-item-body">{n.body}</div>}
                   </button>
 
-                  {isActionable && n.kind === "approval_requested" && (
+                  {isActionable && n.kind === "approval_requested" && (n.meta.question === true || n.body === "AskUserQuestion" ? (
+                    <div className="notif-item-actions"><button type="button" className="btn xs" onClick={() => openItem(n)}>去回答</button></div>
+                  ) : (
                     <div className="notif-item-actions">
                       <button
                         type="button"
@@ -315,7 +315,7 @@ export function NotificationCenter(props: {
                         拒绝
                       </button>
                     </div>
-                  )}
+                  ))}
 
                   {isActionable && n.kind === "offer_requested" && (
                     <div className="notif-item-actions">
