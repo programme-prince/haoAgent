@@ -93,6 +93,16 @@ export interface GitChange {
   unstaged: boolean;
 }
 
+export interface RegisteredWorktree {
+  path: string;
+  branch: string;
+  main: boolean;
+  current?: boolean;
+  locked: boolean;
+  missing: boolean;
+  detached: boolean;
+}
+
 export interface GitWorkspace {
   directory: string;
   branch: string;
@@ -102,6 +112,7 @@ export interface GitWorkspace {
   baseBranch?: string;
   compareUrl?: string;
   worktrees: { path: string; branch: string }[];
+  registeredWorktrees?: RegisteredWorktree[];
   changes: GitChange[];
 }
 

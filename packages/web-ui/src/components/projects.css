@@ -137,7 +137,11 @@
 .project-trees summary small { color: var(--text-2); font-size: 12px; margin-left: auto; }
 .project-trees[open] summary svg:last-child { transform: rotate(90deg); }
 .project-trees .project-location { margin-top: var(--space-md); padding: var(--space-md) var(--space-lg); background: var(--bg-chrome); border-radius: var(--radius-md); user-select: text; }
-.project-trees .project-location div { font-family: var(--font-code-sm-family); }
+.project-worktree-path { font-family: var(--font-code-sm-family); }
+.project-worktree { display: flex; align-items: center; gap: var(--space-md); justify-content: space-between; }
+.project-worktree-info { min-width: 0; }
+.project-worktree .btn { flex: none; font-size: var(--font-label-sm-size); }
+.project-trees .project-error { margin-top: var(--space-md); }
 .project-visibility { justify-content: space-between; font-size: 13px; cursor: pointer; }
 .project-visibility input { appearance: none; background: var(--border-strong); border-radius: var(--radius-full); margin: 0; padding: 3px; width: 32px; cursor: pointer; }
 .project-visibility input:checked { background: var(--blue); }

@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { taskProject } from "./project-root.js";
 import fs from "node:fs";
 import path from "node:path";
+import { containsDirectory } from "./git-workspace.js";
 import type { DatabaseSync } from "node:sqlite";
 import {
   CreateAutomationInputSchema,
@@ -325,7 +326,8 @@ async function waitForCollaborationResult<T>(promise: Promise<T>, timeoutMs: num
 }
 
 export class CollabEngine implements HubBackendBridge {
-  private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController }>();
+  private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController; cwd?: string }>();
+  private readonly removingWorktrees = new Set<string>();
   private readonly activeTurnBlockAppenders = new Map<string, TurnBlockAppender>();
   private readonly scheduledDispatchCallbacks = new Set<string>();
   private readonly dispatchCallbackRetryTimers = new Map<string, { dueAt: number; timer: NodeJS.Timeout }>();
@@ -398,7 +400,7 @@ export class CollabEngine implements HubBackendBridge {
     botId: string,
     runtimeType: InteractiveRuntimeType,
     parentSessionId?: string,
-    binding?: { projectId?: string; workspaceRoot: string }
+    binding?: { projectId?: string; workspaceRoot: string; worktreeBranch?: string }
   ): ChannelRecord | null {
     const parent = parentSessionId ? this.getChannel(parentSessionId) : null;
     const root = binding?.workspaceRoot || parent?.workspaceRoot || this.botRegistry.getBot(botId)?.workspaceRoot ||
@@ -406,6 +408,7 @@ export class CollabEngine implements HubBackendBridge {
     const candidates = this.listChannels().filter(
       (channel) =>
         channel.projectId === (binding?.projectId ?? parent?.projectId) &&
+        channel.worktreeBranch === (binding?.worktreeBranch ?? parent?.worktreeBranch) &&
         !path.relative(root, channel.workspaceRoot) &&
         channel.type === "dm" &&
         !channel.archived &&
@@ -1148,6 +1151,7 @@ export class CollabEngine implements HubBackendBridge {
   }> {
     const channel = this.getChannel(channelId);
     if (!channel) throw new Error(`Channel not found: ${channelId}`);
+    this.assertWorkspaceAvailable(channel.workspaceRoot);
 
     const mode = input.mode ?? "normal";
     if (this.isSessionBusy(channelId)) {
@@ -1753,6 +1757,7 @@ export class CollabEngine implements HubBackendBridge {
     if (this.deliveryStopped) throw new Error("服务正在关闭");
     const channel = this.getChannel(params.channel.id);
     if (!channel) throw new Error("会话不存在");
+    this.assertWorkspaceAvailable(channel.workspaceRoot);
     const group = this.activeGroupReplies.get(channel.id);
     if (params.reservedReply) {
       group?.controller.signal.throwIfAborted();
@@ -1792,8 +1797,31 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   hasActiveWork(): boolean {
-    return this.activeTurns.size > 0 || this.activeGroupReplies.size > 0 ||
+    return this.removingWorktrees.size > 0 || this.activeTurns.size > 0 || this.activeGroupReplies.size > 0 ||
       [...this.channelQueues.values()].some(queue => queue.length > 0);
+  }
+
+  assertWorkspaceAvailable(cwd: string): void {
+    if (cwd && [...this.removingWorktrees].some(root => containsDirectory(root, cwd))) {
+      throw new Error("此 Worktree 正在移除，请稍后再试");
+    }
+  }
+
+  async withWorkspaceRemoval(cwd: string, remove: () => Promise<void>): Promise<void> {
+    this.assertWorkspaceAvailable(cwd);
+    const activeChannels = new Set([
+      ...this.activeGroupReplies.keys(), ...this.channelQueues.keys(),
+      ...[...this.activeTurns.values()].map(turn => turn.channelId),
+    ]);
+    const activePaths = [
+      ...[...this.activeTurns.values()].map(turn => turn.cwd),
+      ...[...activeChannels].map(id => this.getChannel(id)?.workspaceRoot),
+    ];
+    if (activePaths.some(directory => directory && containsDirectory(cwd, directory))) {
+      throw new Error("此 Worktree 有正在运行或排队的会话，请等待结束后再移除");
+    }
+    this.removingWorktrees.add(cwd);
+    try { await remove(); } finally { this.removingWorktrees.delete(cwd); }
   }
 
   private async executeBotTurn(params: BotTurnParams, signal: AbortSignal): Promise<BotTurnResult> {
@@ -1939,6 +1967,7 @@ export class CollabEngine implements HubBackendBridge {
         ? getGroupWorkspaceDir(params.channel.id, this.dataDir)
         : process.cwd();
       cwd = params.channel.workspaceRoot || defaultGroupWs;
+      this.assertWorkspaceAvailable(cwd);
       fs.mkdirSync(cwd, { recursive: true });
     } else {
       const fallbackWorkspace = this.dataDir
@@ -1953,10 +1982,13 @@ export class CollabEngine implements HubBackendBridge {
           : bot.workspaceRoot ||
             appSettings?.defaultWorkspaceRoot ||
             fallbackWorkspace);
+      this.assertWorkspaceAvailable(cwd);
       if (cwd === fallbackWorkspace && this.dataDir) {
         fs.mkdirSync(cwd, { recursive: true });
       }
     }
+    const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
+    if (activeTurn) activeTurn.cwd = cwd;
 
     const baseRuntimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
     const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];

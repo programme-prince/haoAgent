@@ -156,13 +156,20 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
   await expect(request(endpoint + "/diff?path=../test.db")).rejects.toThrow();
   const tree = await session({ projectId: project.id, worktree: { branch: "feature/test" } });
   expect(tree.worktreeBranch).toBe("feature/test");
-  expect(tree.workspaceRoot).not.toBe(root);
+  expect(tree.workspaceRoot).toBe(path.join(root, "worktree", "feature-test"));
   expect(tree.projectId).toBe(project.id);
+  expect(git("status", "--porcelain", "--", "worktree").toString()).toBe("");
+  expect(fs.readFileSync(path.join(root, ".gitignore"), "utf8")).toBe("out/\n");
+  fs.writeFileSync(path.join(root, "worktree", "notes.txt"), "user file");
+  expect(git("status", "--porcelain", "-uall", "--", "worktree").toString().trim()).toBe("?? worktree/notes.txt");
+  await expect(session({ projectId: project.id, worktree: { branch: "feature-test" } })).rejects.toThrow("目标目录已存在");
+  expect(git("branch", "--list", "feature-test").toString()).toBe("");
   expect(fs.readFileSync(path.join(tree.workspaceRoot, "a b.md"), "utf8")).toBe("initial\n");
   expect((await session({ parentSessionId: tree.id })).workspaceRoot).toBe(tree.workspaceRoot);
   expect((await session({ projectId: project.id, worktree: { path: tree.workspaceRoot } })).id).toBe(tree.id);
   expect((await session({ projectId: project.id })).id).toBe(main.id);
   const botTree = await session({ worktree: { branch: "bot/test" } });
+  expect(path.dirname(botTree.workspaceRoot!)).toBe(path.join(options().dataDir, "worktrees"));
   const runtime = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
     id: options.channelId,
     async *sendTurn() {
@@ -187,3 +194,116 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
   await expect(session({ worktree: { path: temp } })).rejects.toThrow("不属于");
   await expect(session({ worktree: { branch: "-bad" } })).rejects.toThrow("无效");
 }, 20000);
+
+it("creates project worktrees from an existing external checkout and retains the project subdirectory", async () => {
+  const projectRoot = path.join(root, "packages", "app");
+  fs.mkdirSync(projectRoot, { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, "base.txt"), "main\n");
+  git("add", "packages");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "add app");
+  const oldRoot = path.join(temp, "legacy");
+  git("worktree", "add", "-qb", "legacy/test", oldRoot);
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+    "commit", "--allow-empty", "-qm", "legacy HEAD"], { cwd: oldRoot, windowsHide: true });
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root: projectRoot });
+  const old = await session({ projectId: project.id, worktree: { path: path.join(oldRoot, "packages", "app") } });
+  expect(old.worktreeBranch).toBe("legacy/test");
+  const tree = await session({ sourceChannelId: old.id, worktree: { branch: "haohao/test" } });
+  const target = path.join(projectRoot, "worktree", "haohao-test");
+  expect(tree.workspaceRoot).toBe(path.join(target, "packages", "app"));
+  expect(tree.worktreeBranch).toBe("haohao/test");
+  expect(tree.projectId).toBe(project.id);
+  expect(git("rev-parse", "haohao/test").toString()).toBe(git("rev-parse", "legacy/test").toString());
+  expect(git("status", "--porcelain").toString()).toBe("");
+  expect(await session({ projectId: project.id, worktree: { path: tree.workspaceRoot } })).toMatchObject({ id: tree.id });
+  const exclude = path.join(root, ".git", "info", "exclude");
+  const rules = fs.readFileSync(exclude, "utf8");
+  await expect(session({ projectId: project.id, worktree: { branch: "legacy/test" } })).rejects.toThrow();
+  expect(fs.existsSync(path.join(projectRoot, "worktree", "legacy-test"))).toBe(false);
+  expect(fs.readFileSync(exclude, "utf8")).toBe(rules);
+}, 20000);
+
+it("removes one clean worktree while preserving its branch and conversation", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const endpoint = "projects/" + project.id + "/git";
+  const remove = (directory: string, missing = false) => request(endpoint + "/worktrees/remove", { path: directory, missing });
+  const tree = await session({ projectId: project.id, worktree: { branch: "remove/me" } });
+  const directory = tree.workspaceRoot!;
+  await expect(remove(root)).rejects.toThrow("主工作树");
+  await expect(remove(temp)).rejects.toThrow("不属于此仓库");
+  await expect(remove(directory, true)).rejects.toThrow("目录状态已变化");
+  git("worktree", "lock", "--", directory);
+  await expect(remove(directory)).rejects.toThrow("已锁定");
+  git("worktree", "unlock", "--", directory);
+  const linked = await request<{ project: ProjectRecord }>("projects", { root: directory });
+  await expect(remove(directory)).rejects.toThrow("仍是已添加项目的目录");
+  await request("projects/" + linked.project.id, undefined, "DELETE");
+
+  fs.writeFileSync(path.join(directory, "a b.md"), "edited\n");
+  await expect(remove(directory)).rejects.toThrow("未提交改动");
+  fs.writeFileSync(path.join(directory, "a b.md"), "initial\n");
+  const output = path.join(directory, "out");
+  fs.mkdirSync(output);
+  const ignored = path.join(output, "local.txt");
+  fs.writeFileSync(ignored, "local data");
+  await expect(remove(directory)).rejects.toThrow("本地文件");
+  expect(fs.readFileSync(ignored, "utf8")).toBe("local data");
+  fs.unlinkSync(ignored);
+  fs.rmdirSync(output);
+
+  let finish!: () => void;
+  const running = new Promise<void>(resolve => { finish = resolve; });
+  const runtime = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+    id: options.channelId,
+    async *sendTurn() {
+      await running;
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "worktree history" };
+    },
+    async resolveApproval() {}, async cancelTurn() {}, async close() {},
+  }));
+  const turn = daemon.collabEngine.runBotTurn({ channel: tree, botId: "dev", traceId: "active-worktree",
+    prompt: "check cwd", parentMessageId: null, hopDepth: 0 });
+  try {
+    await vi.waitFor(() => expect(runtime).toHaveBeenCalled());
+    await expect(remove(directory)).rejects.toThrow("正在运行或排队");
+  } finally {
+    finish();
+    await turn;
+  }
+
+  await expect(remove(directory)).resolves.toEqual({ removed: true });
+  expect(fs.existsSync(directory)).toBe(false);
+  expect(git("branch", "--list", "remove/me").toString().trim()).toBe("remove/me");
+  expect(daemon.collabEngine.getChannel(tree.id)?.workspaceRoot).toBe(directory);
+  expect(daemon.collabEngine.listMessages(tree.id).some(message => message.content === "worktree history")).toBe(true);
+  expect((await request<GitWorkspace>(endpoint)).registeredWorktrees).toEqual([
+    expect.objectContaining({ path: root, main: true, current: true, missing: false }),
+  ]);
+}, 30000);
+
+it("cleans a selected missing registration without pruning other worktrees", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const endpoint = "projects/" + project.id + "/git";
+  const tree = await session({ projectId: project.id, worktree: { branch: "gone/one" } });
+  const other = await session({ projectId: project.id, worktree: { branch: "gone/two" } });
+  const oldDir = tree.workspaceRoot!;
+  fs.renameSync(oldDir, path.join(temp, "backup-one"));
+  fs.renameSync(other.workspaceRoot!, path.join(temp, "backup-two"));
+  const before = await request<GitWorkspace>(endpoint);
+  expect(before.worktrees).toHaveLength(1);
+  expect(before.registeredWorktrees).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: oldDir, missing: true }),
+  ]));
+  await expect(request(endpoint + "/worktrees/remove", { path: oldDir, missing: false })).rejects.toThrow("目录状态已变化");
+  await expect(request(endpoint + "/worktrees/remove", { path: oldDir, missing: true })).resolves.toEqual({ removed: true });
+  expect((await request<GitWorkspace>(endpoint)).registeredWorktrees).toEqual([
+    expect.objectContaining({ path: root, main: true }),
+    expect.objectContaining({ path: other.workspaceRoot, missing: true }),
+  ]);
+  expect(fs.existsSync(path.join(temp, "backup-one", "a b.md"))).toBe(true);
+  expect(git("branch", "--list", "gone/one").toString().trim()).toBe("gone/one");
+  const replacement = await session({ projectId: project.id, worktree: { branch: "gone-one" } });
+  expect(replacement.workspaceRoot).toBe(oldDir);
+  expect(replacement.id).not.toBe(tree.id);
+  expect(replacement.worktreeBranch).toBe("gone-one");
+}, 30000);

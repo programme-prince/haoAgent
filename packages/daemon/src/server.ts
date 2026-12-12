@@ -55,7 +55,7 @@ import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { taskProject } from "./core/project-root.js";
-import { gitDiff, gitWorkspace, localDirectory, resolveWorktree } from "./core/git-workspace.js";
+import { containsDirectory, gitDiff, gitWorkspace, localDirectory, removeWorktree, resolveWorktree } from "./core/git-workspace.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
@@ -577,6 +577,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           ORDER BY m.id DESC LIMIT 31`).all(query, ...values, query);
         return sendJson(res, 200, { hits: hits.slice(0, 30), more: hits.length > 30 });
       }
+      const removeWorktreeMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/git\/worktrees\/remove$/);
+      if (removeWorktreeMatch && req.method === "POST") {
+        try {
+          const project = db.prepare("SELECT root FROM projects WHERE id = ?").get(decodeURIComponent(removeWorktreeMatch[1]));
+          const input = await readJsonBody(req) as { path?: unknown; missing?: unknown } | null;
+          if (typeof input?.path !== "string" || typeof input.missing !== "boolean") throw new Error("请选择有效的 Worktree");
+          await removeWorktree(localDirectory(project?.root), input.path, input.missing, (target, remove) => {
+            const projects = db.prepare("SELECT root FROM projects").all();
+            if (projects.some(({ root }) => typeof root === "string" && containsDirectory(target, root))) {
+              throw new Error("此 Worktree 仍是已添加项目的目录，请先从项目列表移除该项目");
+            }
+            return collabEngine.withWorkspaceRemoval(target, remove);
+          });
+          return sendJson(res, 200, { removed: true });
+        } catch (error) {
+          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法移除 Worktree" });
+        }
+      }
       const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(\/diff)?$/);
       if (gitMatch && req.method === "GET") {
         const [, scope, key, diff] = gitMatch;
@@ -594,7 +612,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           directory = bot.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(id, dataDir);
         }
         try {
-          return sendJson(res, 200, diff ? { diff: await gitDiff(directory, url.searchParams.get("path") || "") } : await gitWorkspace(directory));
+          return sendJson(res, 200, diff ? { diff: await gitDiff(directory, url.searchParams.get("path") || "") } : await gitWorkspace(directory, scope === "projects"));
         } catch (error) {
           return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取 Git 状态" });
         }
@@ -611,10 +629,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           throw new Error("来源会话不可用");
         }
         const projectId = source?.projectId ?? input.projectId;
-        const base = source ? previewRoot(source) : projectId ? localDirectory(db.prepare("SELECT root FROM projects WHERE id = ?").get(projectId)?.root)
-          : bot.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir);
-        const tree = input.worktree ? await resolveWorktree(base, input.worktree, dataDir) : undefined;
+        const projectRoot = projectId && (!source || (input.worktree && "branch" in input.worktree))
+          ? localDirectory(db.prepare("SELECT root FROM projects WHERE id = ?").get(projectId)?.root)
+          : undefined;
+        const base = source ? previewRoot(source) : projectRoot || bot.workspaceRoot ||
+          settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir);
+        const tree = input.worktree ? await resolveWorktree(base, input.worktree, dataDir, projectRoot) : undefined;
         const workspaceRoot = tree?.directory ?? base;
+        collabEngine.assertWorkspaceAvailable(workspaceRoot);
         const worktreeBranch = tree?.branch ?? source?.worktreeBranch;
         const binding = input.parentSessionId ? undefined : { projectId, workspaceRoot, worktreeBranch };
         const existingEmpty = input.reuseEmpty

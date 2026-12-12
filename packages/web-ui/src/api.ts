@@ -122,6 +122,10 @@ export const api = {
   removeProject: (id: string) => request<{ deleted: boolean }>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
   gitWorkspace: (scope: "channels" | "projects" | "bots", id: string) =>
     request<GitWorkspace>(`/api/v1/${scope}/${encodeURIComponent(id)}/git`),
+  removeWorktree: (projectId: string, path: string, missing: boolean) =>
+    request<{ removed: boolean }>(`/api/v1/projects/${encodeURIComponent(projectId)}/git/worktrees/remove`, {
+      method: "POST", body: JSON.stringify({ path, missing }),
+    }),
   gitDiff: (channelId: string, file: string) => request<{ diff: string }>(
     `/api/v1/channels/${encodeURIComponent(channelId)}/git/diff?path=${encodeURIComponent(file)}`),
   translateThought: (provider: "bing" | "google", target: string, text: string, signal: AbortSignal) =>

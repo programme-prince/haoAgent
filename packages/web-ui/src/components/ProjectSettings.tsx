@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import type { BotConfig, GitWorkspace, InteractiveRuntimeType, ProjectPreferences, ProjectRecord } from "@haoagent/shared";
+import type { BotConfig, GitWorkspace, InteractiveRuntimeType, ProjectPreferences, ProjectRecord, RegisteredWorktree } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconBot, IconCheck, IconChevronRight, IconClose, IconFolder, IconGitFork, IconRotateCcw, IconSparkles, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { BotAvatar } from "./BotAvatar.js";
@@ -28,6 +28,7 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
   const [prefs, setPrefs] = useState<ProjectPreferences>(project.preferences ?? {});
   const [git, setGit] = useState<GitWorkspace>();
   const [gitError, setGitError] = useState("");
+  const [worktreeError, setWorktreeError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -37,6 +38,24 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
   }, [project.id]);
   const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
   const update = (patch: ProjectPreferences) => setPrefs(prev => ({ ...prev, ...patch }));
+  const removeWorktree = async (tree: RegisteredWorktree) => {
+    const action = tree.missing ? "清理失效记录" : "删除工作目录";
+    const effect = tree.missing ? "将清理 Git 中的失效记录，保留分支与会话历史。"
+      : "将删除磁盘上的工作目录，保留分支与会话历史。原会话需要恢复目录才能继续使用。";
+    if (busy || !window.confirm(action + "「" + tree.branch + "」？\n" + tree.path + "\n\n" + effect)) return;
+    setBusy(true);
+    setWorktreeError("");
+    try {
+      await api.removeWorktree(project.id, tree.path, tree.missing);
+      setGit(previous => previous && {
+        ...previous, registeredWorktrees: previous.registeredWorktrees?.filter(item => item.path !== tree.path),
+      });
+    } catch (e) {
+      setWorktreeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy || !name.trim()) return;
@@ -76,10 +95,20 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
           </div>
         </div>
         {git ? <details className="project-trees">
-          <summary><IconGitFork /><span>仓库与工作树</span><small className="project-text">{git.branch} · {git.worktrees.length} 个工作树</small><IconChevronRight size={13} /></summary>
-          {git.worktrees.map(tree => <div key={tree.path} className="project-location">
-            <strong>{tree.branch}{tree.path === git.directory && " · 当前目录"}</strong><div>{tree.path}</div>
+          <summary><IconGitFork /><span>仓库与工作树</span><small className="project-text">{git.branch} · {git.registeredWorktrees?.length ?? git.worktrees.length} 个工作树</small><IconChevronRight size={13} /></summary>
+          {git.registeredWorktrees?.map(tree => <div key={tree.path} className="project-location project-worktree">
+            <div className="project-worktree-info">
+              <strong>{tree.branch}{tree.main ? " · 主工作树" : tree.current ? " · 当前目录" : ""}{tree.locked && " · 已锁定"}{tree.detached && " · 分离 HEAD"}{tree.missing && " · 目录已失效"}</strong>
+              <div className="project-worktree-path">{tree.path}</div>
+            </div>
+            {!tree.main && !tree.current && !tree.locked && !tree.detached &&
+              <button type="button" className="btn danger" disabled={busy} onClick={() => void removeWorktree(tree)}>
+                {tree.missing ? "清理记录" : "删除 Worktree"}
+              </button>}
+          </div>) ?? git.worktrees.map(tree => <div key={tree.path} className="project-location">
+            <strong>{tree.branch}{tree.path === git.directory && " · 当前目录"}</strong><div className="project-worktree-path">{tree.path}</div>
           </div>)}
+          {worktreeError && <div role="alert" className="project-error">{worktreeError}</div>}
         </details> : <div className="project-location project-path"><IconFolder />{gitError || "正在读取仓库…"}</div>}
         <label className="project-visibility">在侧栏中显示<input type="checkbox" role="switch" checked={!prefs.hidden} onChange={e => update({ hidden: !e.target.checked })} /></label>
         {error && <div role="alert" className="project-error">{error}</div>}
