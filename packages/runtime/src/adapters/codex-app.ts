@@ -1,3 +1,4 @@
+import { tokenUsage } from "../usage.js";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -177,6 +178,8 @@ class CodexAppSession implements RuntimeSession {
   private cancelled = false;
   private accumulatedText = "";
   private turnError = "";
+  private model?: string;
+  private lastUsageKey?: string;
   private readonly pendingApprovals = new Map<
     string,
     (decision: { decision: "allow" | "deny"; reason?: string }) => void
@@ -210,7 +213,15 @@ class CodexAppSession implements RuntimeSession {
         (this.activeTurnId && params.turnId && params.turnId !== this.activeTurnId)) return;
       if (method === "turn/started") this.activeTurnId = (params.turn as { id?: string })?.id ?? null;
 
-      if (method === "error") {
+      if (method === "thread/tokenUsage/updated") {
+        const counts = params.tokenUsage as { last?: unknown; total?: { totalTokens?: number } } | undefined;
+        const usage = tokenUsage("codex", counts?.last, this.model);
+        const key = counts?.total?.totalTokens?.toString();
+        if (usage && (!key || key !== this.lastUsageKey)) {
+          this.lastUsageKey = key;
+          queue.push({ type: "usage", usage, key });
+        }
+      } else if (method === "error") {
         const error = params.error as { message?: string; additionalDetails?: string } | undefined;
         const detail = [error?.message, error?.additionalDetails].filter(Boolean).join(" · ");
         if (params.willRetry !== true) this.turnError = detail || "Codex 请求失败";
@@ -237,6 +248,9 @@ class CodexAppSession implements RuntimeSession {
       } else if (method === "item/started" || method === "item/completed") {
         const item = (params.item as Record<string, unknown>) ?? {};
         const itemType = String(item.type || "");
+        if (itemType === "contextCompaction" && method === "item/completed") {
+          queue.push({ type: "compaction" });
+        }
         if (itemType === "commandExecution" || itemType === "mcpToolCall" || itemType === "fileChange") {
           queue.push({
             type: "tool_call",
@@ -313,7 +327,7 @@ class CodexAppSession implements RuntimeSession {
     const approvalsReviewer = automatic ? "auto_review" : "user";
     const sandbox = full ? "danger-full-access" : "workspace-write";
     const res = await this.rpc.request<{
-      thread?: { id?: string }; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
+      thread?: { id?: string }; model?: string; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
     }>(this.externalSessionId ? "thread/resume" : "thread/start", {
       ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: false }),
       model: this.options.runtimeConfig.model,
@@ -331,6 +345,7 @@ class CodexAppSession implements RuntimeSession {
       throw new Error("Codex 未返回预期的原生线程 ID");
     }
     this.externalSessionId = res.thread.id;
+    this.model = res.model ?? this.options.runtimeConfig.model;
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {

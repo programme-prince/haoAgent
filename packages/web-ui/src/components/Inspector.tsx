@@ -119,6 +119,8 @@ export function Inspector(props: {
   activeChannel: ChannelRecord | null;
   messages?: MessageRecord[];
   activeMessageId?: string;
+  project?: Awaited<ReturnType<typeof api.listChannelFiles>>;
+  onRefreshProject?: () => void;
   channels: ChannelRecord[];
   bots: BotConfig[];
   runtimes: RuntimeHealthInfo[];
@@ -135,7 +137,7 @@ export function Inspector(props: {
   onJumpToMessage?: (messageId: string) => void;
   onJumpToSession?: (sessionId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
-  onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean) => void;
+  onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel") => void;
   onFileTreeMutation?: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) => Promise<{ path: string }>;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
@@ -168,15 +170,16 @@ export function Inspector(props: {
   const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
 
   // File tree state
-  const [fileScope, setFileScope] = useState<"group" | "bot">(isGroup ? "group" : "bot");
+  const [fileScope, setFileScope] = useState<"group" | "project" | "bot">(isGroup ? "group" : "project");
+  const projectView = fileScope === "project" && props.activeChannel?.type === "dm";
   const groupFileChannel = isGroup && fileScope === "group" ? props.activeChannel : null;
   const groupFileId = groupFileChannel?.id;
-  const fileSource = groupFileId ? "group:" + groupFileId : "bot:" + inspectedBotId;
+  const fileSource = projectView ? "project:" + props.activeChannel?.id : groupFileId ? "group:" + groupFileId : "bot:" + inspectedBotId;
   const fileSourceRef = useRef(fileSource);
   fileSourceRef.current = fileSource;
   const fileRequest = useRef(0);
   const [listedFiles, setListedFiles] = useState<{ source: string; tree: BotFileNode[]; dir: string; managed: string[] } | null>(null);
-  const currentFiles = listedFiles?.source === fileSource ? listedFiles : null;
+  const currentFiles = projectView ? props.project && { ...props.project, managed: [] as string[] } : listedFiles?.source === fileSource ? listedFiles : null;
   const fileTree = currentFiles?.tree ?? [];
   const fileDirPath = currentFiles?.dir ?? "";
   const [fileFilter, setFileFilter] = useState("");
@@ -190,7 +193,7 @@ export function Inspector(props: {
   // Sync inspected target and reset transient UI when channel switches
   useEffect(() => {
     setInspectedBotId(defaultBotId);
-    setFileScope(isGroup ? "group" : "bot");
+    setFileScope(isGroup ? "group" : "project");
     setSubview(null);
     setOpenPopover(null);
     setShowCreateItem(false);
@@ -292,6 +295,7 @@ export function Inspector(props: {
   }, [isGroup, bot?.id]);
 
   const loadFiles = useCallback(async () => {
+    if (projectView) return;
     if (fileSourceRef.current !== fileSource || (!groupFileId && !inspectedBotId)) return;
     const requestId = ++fileRequest.current;
     try {
@@ -304,7 +308,7 @@ export function Inspector(props: {
     } catch {
       if (fileRequest.current === requestId) setListedFiles(null);
     }
-  }, [fileSource, groupFileId, inspectedBotId]);
+  }, [fileSource, groupFileId, inspectedBotId, projectView]);
 
   useEffect(() => {
     void loadWorkItems();
@@ -349,7 +353,8 @@ export function Inspector(props: {
   };
 
   const openTreeFile = (relativePath: string, pin: boolean) => {
-    if (groupFileChannel) props.onOpenChannelFile?.(groupFileChannel, relativePath, pin);
+    if (projectView) props.onOpenChannelFile?.(props.activeChannel!, relativePath, pin, "workspace");
+    else if (groupFileChannel) props.onOpenChannelFile?.(groupFileChannel, relativePath, pin);
     else if (bot) props.onOpenFile?.(bot, relativePath, pin);
   };
   const showFileMenu = (event: React.MouseEvent, node?: BotFileNode) => {
@@ -517,7 +522,7 @@ export function Inspector(props: {
 
   const hasActiveFilter = Boolean(filterBotId) || onlyNeedsYou;
 
-  const fileScopeLabel =
+  const fileScopeLabel = projectView ? fileDirPath.split(/[\\/]/).filter(Boolean).pop() || "会话工作区" :
     isGroup && fileScope === "group" && props.activeChannel
       ? props.activeChannel.name
       : bot?.id || "文件";
@@ -1156,7 +1161,7 @@ export function Inspector(props: {
                         className={`ins-icon-btn sm ${
                           openPopover === "fileScope" ? "active" : ""
                         }`}
-                        title={isGroup ? "切换群共享区或成员目录" : "切换 Bot 目录"}
+                        title={isGroup ? "切换群共享区或成员目录" : "切换会话工作区或 Bot 目录"}
                         aria-label="切换目录"
                         onClick={() =>
                           setOpenPopover((v) => (v === "fileScope" ? null : "fileScope"))
@@ -1166,6 +1171,13 @@ export function Inspector(props: {
                       </button>
                       {openPopover === "fileScope" && (
                         <div className="ins-popover align-right">
+                          {!isGroup && props.activeChannel && (
+                            <button type="button" className={`ins-popover-item ${projectView ? "selected" : ""}`}
+                              title={props.project?.dir} onClick={() => { setFileScope("project"); setOpenPopover(null); }}>
+                              <IconFolder size={13} /><span className="ins-popover-item-label">会话工作区</span>
+                              {projectView && <IconCheck size={13} />}
+                            </button>
+                          )}
                           {isGroup && props.activeChannel && (
                             <>
                               <button
@@ -1188,7 +1200,7 @@ export function Inspector(props: {
                           <div className="ins-popover-section-label">Bot 目录</div>
                           {(isGroup ? groupMembers : props.bots).map((b) => {
                             const active =
-                              (!isGroup || fileScope === "bot") &&
+                              fileScope === "bot" &&
                               inspectedBotId === b.id;
                             return (
                               <button
@@ -1216,7 +1228,7 @@ export function Inspector(props: {
                       className="ins-icon-btn sm"
                       title="刷新文件树"
                       aria-label="刷新文件树"
-                      onClick={() => void loadFiles()}
+                      onClick={() => projectView ? props.onRefreshProject?.() : void loadFiles()}
                     >
                       <IconRefresh size={13} />
                     </button>
@@ -1304,6 +1316,7 @@ export function Inspector(props: {
 
       {fileMenu && (
         <FileTreeMenu
+          readOnly={projectView}
           key={`${fileMenu.node?.path ?? ""}:${fileMenu.x}:${fileMenu.y}`}
           target={fileMenu}
           onClose={closeFileMenu}

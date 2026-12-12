@@ -136,7 +136,27 @@ export interface BotDispatchTimelineBlock {
   itemId?: string;
 }
 
+export type CompactionBlock = { type: "compaction"; before?: number; after?: number };
+
+export interface TokenUsage {
+  /** Input includes cache reads and writes. Output includes reasoning. */
+  input: number;
+  output: number;
+  cached: number | null;
+  model?: string;
+}
+
+export interface UsageRow extends TokenUsage {
+  botId: string;
+  channelId: string;
+  runtime: string;
+  model: string;
+  at: string;
+  records: number;
+}
+
 export type MessageTimelineBlock =
+  | CompactionBlock
   | { type: "plan"; steps: Array<{ title: string; status: string }> }
   | { type: "thought"; text: string }
   | { type: "text"; text: string }

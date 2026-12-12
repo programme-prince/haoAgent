@@ -96,6 +96,14 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_channel_time ON messages(channel_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_trace ON messages(trace_id);
 
+CREATE TABLE IF NOT EXISTS token_usage (
+    message_id TEXT NOT NULL, event_key TEXT NOT NULL,
+    channel_id TEXT NOT NULL, bot_id TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL,
+    input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER, at TEXT NOT NULL,
+    PRIMARY KEY (message_id, event_key)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_at ON token_usage(at);
+
 CREATE TABLE IF NOT EXISTS runtime_sessions (
     id                   TEXT PRIMARY KEY,
     bot_id               TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,

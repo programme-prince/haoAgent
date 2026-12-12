@@ -1,3 +1,4 @@
+import { claudeUsage, count } from "../usage.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -211,6 +212,14 @@ class ClaudeCodeSession implements RuntimeSession {
     setFinalFallback: (full: string) => void
   ): void {
     const type = String(msg.type || "");
+    if (type === "result") {
+      for (const event of claudeUsage(msg)) queue.push(event);
+    }
+    if (type === "system" && msg.subtype === "compact_boundary") {
+      const meta = msg.compact_metadata as Record<string, unknown> | undefined;
+      queue.push({ type: "compaction", before: count(meta?.pre_tokens), after: count(meta?.post_tokens) });
+      return;
+    }
 
     if (type === "system" && msg.subtype === "init" && typeof msg.session_id === "string") {
       this.externalSessionId = msg.session_id;

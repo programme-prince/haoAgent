@@ -8,6 +8,7 @@ const RichMarkdownEditor = lazy(() => import("./RichMarkdownEditor.js"));
 const MonacoCodeEditor = lazy(() => import("./MonacoCodeEditor.js"));
 
 export interface OpenFileTab {
+  jump?: { line: number };
   tabId: string;
   scope?: "bot" | "channel" | "workspace";
   botId: string;
@@ -47,7 +48,8 @@ export function FileEditorPane(props: {
 
   const dirty = !readonly && !isImage && content !== savedContent;
   const isEditing = viewMode !== "preview";
-  const formattedMarkdown = viewMode === "formatted";
+  const jumpMode = Boolean(props.tab.jump) && !isImage;
+  const formattedMarkdown = viewMode === "formatted" && !jumpMode;
 
   useEffect(() => {
     props.onDirtyChange(props.tab.tabId, dirty);
@@ -67,7 +69,7 @@ export function FileEditorPane(props: {
       setReadonly(res.readonly);
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
-      setViewMode(res.readonly ? "preview" : isMarkdown ? "formatted" : "edit");
+      setViewMode(res.readonly ? (props.tab.jump ? "edit" : "preview") : isMarkdown ? "formatted" : "edit");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -78,6 +80,11 @@ export function FileEditorPane(props: {
   useEffect(() => {
     void load();
   }, [props.tab.scope, props.tab.botId, props.tab.channelId, props.tab.relPath]);
+
+  // Reusing a tab with a line reference must reveal it even when the file was already open.
+  useEffect(() => {
+    if (props.tab.jump && !isImage) setViewMode("edit");
+  }, [props.tab.jump, isImage]);
 
   const handleSave = async () => {
     if (props.tab.scope === "workspace" || readonly || isImage || !dirty || saving) return;
@@ -217,7 +224,7 @@ export function FileEditorPane(props: {
         <div className="file-pane-image-wrap">
           <img src={dataUrl} alt={props.tab.fileName} />
         </div>
-      ) : viewMode === "preview" && isMarkdown ? (
+      ) : viewMode === "preview" && isMarkdown && !jumpMode ? (
         <div
           className="file-pane-scroll"
           onDoubleClick={() => {
@@ -246,8 +253,9 @@ export function FileEditorPane(props: {
           ) : isEditing || readonly ? (
             <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
               <MonacoCodeEditor
+                jump={props.tab.jump}
                 tabId={props.tab.tabId}
-                value={readonly ? displayCode : content}
+                value={readonly ? (jumpMode ? content : displayCode) : content}
                 fileName={props.tab.fileName}
                 wrap={wordWrap}
                 readOnly={readonly || saving}

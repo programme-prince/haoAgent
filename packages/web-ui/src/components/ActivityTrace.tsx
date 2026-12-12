@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChannelRecord,
+  CompactionBlock,
   MessageRecord,
   MessageStatus,
   MessageTimelineBlock,
@@ -45,7 +46,16 @@ interface ResolvedToolStep {
   effectiveStatus: ToolCallSnapshot["status"];
 }
 
+type CompactionItem = { kind: "compaction"; key: string; block: CompactionBlock };
+function renderCompaction({ key, block: { before, after } }: CompactionItem) {
+  const format = (n: number) => n >= 1000 ? `${Number((n / 1000).toFixed(1))}k` : String(n);
+  const detail = before != null && after != null ? `${format(before)} → ${format(after)}`
+    : before != null ? `压缩前 ${format(before)}` : after != null ? `压缩后 ${format(after)}` : "";
+  return <div key={key} className="context-compaction">上下文已压缩{detail && ` · ${detail} 个 token`}</div>;
+}
+
 type TimelineItem =
+  | CompactionItem
   | { kind: "thought"; key: string; text: string }
   | { kind: "text"; key: string; text: string }
   | { kind: "tool"; key: string; step: ResolvedToolStep }
@@ -56,6 +66,7 @@ type ProcessEntry =
   | { kind: "tool"; key: string; step: ResolvedToolStep };
 
 type TimelineSegment =
+  | CompactionItem
   | { kind: "process"; key: string; entries: ProcessEntry[] }
   | { kind: "text"; key: string; text: string }
   | { kind: "subsession"; key: string; block: SubsessionTimelineBlock };
@@ -514,6 +525,7 @@ export function MessageTimeline(props: {
   runtimeNotice?: string;
   runtimeNoticeMeta?: RuntimeNoticeMeta;
   workspace?: string;
+  fileIndex?: ChatFiles["index"];
   onOpenFile?: (path: string) => void;
   onReconnectNow?: () => void;
   onRefreshProgress?: () => void;
@@ -541,8 +553,8 @@ export function MessageTimeline(props: {
     return () => window.clearInterval(id);
   }, [isStreaming, props.runtimeNotice, noticeSinceMs]);
   const files = useMemo(() => props.onOpenFile && ({
-    root: props.workspace ?? "", paths: props.toolCalls.flatMap(toolFilePaths), open: props.onOpenFile,
-  }), [props.workspace, props.toolCalls, props.onOpenFile]);
+    root: props.workspace ?? "", paths: props.toolCalls.flatMap(toolFilePaths), open: props.onOpenFile, index: props.fileIndex,
+  }), [props.workspace, props.toolCalls, props.onOpenFile, props.fileIndex]);
 
   const steps = useMemo<ResolvedToolStep[]>(() => {
     return props.toolCalls.map((tc) => {
@@ -569,7 +581,9 @@ export function MessageTimeline(props: {
       const emittedCalls = new Set<string>();
       const hasExplicitSubsession = props.blocks.some((b) => b.type === "subsession");
       props.blocks.forEach((block, idx) => {
-        if (block.type === "thought") {
+        if (block.type === "compaction") {
+          result.push({ kind: "compaction", key: `compact-${idx}`, block });
+        } else if (block.type === "thought") {
           const text = block.text.trim();
           if (text) result.push({ kind: "thought", key: `b-th-${idx}`, text });
         } else if (block.type === "text") {
@@ -944,6 +958,7 @@ export function MessageTimeline(props: {
     return (
       <div className="msg-timeline msg-timeline-live">
         {segments.map((seg, segIdx) => {
+          if (seg.kind === "compaction") return renderCompaction(seg);
           if (seg.kind === "process") {
             const isLastSegment = segIdx === segments.length - 1;
             const isLiveGroup = isLastSegment && !isDisconnected;
@@ -1022,20 +1037,22 @@ export function MessageTimeline(props: {
     }
   }
   const rawProcessItems = lastProcessIdx >= 0 ? items.slice(0, lastProcessIdx + 1) : [];
-  const processItems = rawProcessItems.filter((item) => item.kind !== "subsession");
+  const processItems = rawProcessItems.filter((item) => item.kind !== "subsession" && item.kind !== "compaction");
   const pinnedSubsessions = rawProcessItems.filter(
     (item): item is { kind: "subsession"; key: string; block: SubsessionTimelineBlock } =>
       item.kind === "subsession"
   );
   const finalItems = lastProcessIdx >= 0 ? items.slice(lastProcessIdx + 1) : items;
+  // A compaction notice is a status divider, not a reply.
+  const replyItems = finalItems.filter((item) => item.kind !== "compaction");
 
   const hasIntermediateText = processItems.some((i) => i.kind === "text");
   const defaultOpen =
-    finalItems.length === 0 && pinnedSubsessions.length === 0 && hasIntermediateText;
+    replyItems.length === 0 && pinnedSubsessions.length === 0 && hasIntermediateText;
   const open = completedOpenOverride !== undefined ? completedOpenOverride : defaultOpen;
   const summaryText = buildProcessSummary(processItems);
   const hasResult =
-    finalItems.length > 0 || pinnedSubsessions.length > 0 || Boolean(props.hasAttachments);
+    replyItems.length > 0 || pinnedSubsessions.length > 0 || Boolean(props.hasAttachments);
   const outcome =
     props.status === "error"
       ? { tone: "err", label: "执行失败" }
@@ -1047,6 +1064,7 @@ export function MessageTimeline(props: {
 
   return (
     <div className="msg-timeline">
+      {rawProcessItems.filter(item => item.kind === "compaction").map(renderCompaction)}
       {processItems.length > 0 && (
         <div className={`activity-trace ${open ? "open" : ""}`}>
           <button
@@ -1110,6 +1128,7 @@ export function MessageTimeline(props: {
       {finalItems.length > 0 && (
         <div className="msg-bot-text">
           {finalItems.map((item) => {
+            if (item.kind === "compaction") return renderCompaction(item);
             if (item.kind === "text") {
               return (
                 <MarkdownContent

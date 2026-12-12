@@ -1,9 +1,27 @@
-import type { ToolCallSnapshot } from "@haoagent/shared";
+import type { BotFileNode, ToolCallSnapshot } from "@haoagent/shared";
+
+export function indexProject(root: string, tree: BotFileNode[]) {
+  const key = (value: string) => /^[a-z]:/i.test(root) ? value.toLowerCase() : value;
+  const names = new Map<string, string[]>();
+  const visit = (nodes: BotFileNode[]) => {
+    for (const node of nodes) {
+      if (node.type === "dir") visit(node.children ?? []);
+      else {
+        const name = key(node.name);
+        if (!names.has(name)) names.set(name, []);
+        names.get(name)!.push(node.path);
+      }
+    }
+  };
+  visit(tree);
+  return names;
+}
 
 export interface ChatFiles {
   root: string;
   paths: string[];
-  open: (absolutePath: string) => void;
+  index?: Map<string, string[]>;
+  open: (absolutePath: string, line?: number) => void;
 }
 
 export function toolFilePaths(tool: ToolCallSnapshot): string[] {
@@ -45,11 +63,22 @@ export function resolveChatFile(raw: string, files: ChatFiles): string | undefin
   const windows = /^[a-z]:\//i.test(root);
   const key = (p: string) => windows ? p.toLowerCase() : p;
   const suffix = key(path.replace(/^\.\//, ""));
-  const matches = [...new Set(paths.filter(p => key(p) === suffix || key(p).endsWith("/" + suffix)))];
+  const matches = [...new Map(paths.filter(p => key(p) === suffix || key(p).endsWith("/" + suffix))
+    .map(p => [key(p), p])).values()];
   if (!fileEnd.test(path) && !matches.length && !/^(?:[\w.-]+\/|[a-z]:\/|\/).+\.[a-z0-9]{1,12}$/i.test(path)) return;
   if (!absolute.test(path)) {
-    if (matches.length > 1) return;
-    path = matches[0] ?? path;
+    // An exact project-relative path outranks suffix hits from tool history.
+    const options = files.index?.get(suffix.split("/").pop()!) ?? [];
+    const candidates = options.filter(p => key(p) === suffix || key(p).endsWith("/" + suffix));
+    const exact = suffix.includes("/") ? candidates.find(p => key(p) === suffix) : undefined;
+    if (exact) path = exact;
+    else if (matches.length > 1) return;
+    else if (matches.length) path = matches[0];
+    else if (files.index) {
+      // The file tree is depth-limited, so an indexed miss cannot disprove a relative path.
+      if (candidates.length === 1) path = candidates[0];
+      else if (!suffix.includes("/")) return;
+    } else if (!suffix.includes("/")) return;
     if (!absolute.test(path)) {
       if (!absolute.test(root)) return;
       path = root + "/" + path;
@@ -68,12 +97,13 @@ interface Node {
 }
 
 export function remarkChatFiles(files: ChatFiles) {
-  const link = (target: string, children: Node[]): Node => ({
+  const link = (target: string, children: Node[], raw: string): Node => ({
     type: "chatFile", children, data: {
-      hName: "button", hProperties: { type: "button", className: "chat-file-link", title: target, "data-chat-file": target },
+      hName: "button", hProperties: { type: "button", className: "chat-file-link", title: target, "data-chat-file": target,
+        "data-chat-line": raw.match(/(?:#L|:)(\d+)(?:C\d+|:\d+|-L?\d+)?$/i)?.[1] ?? "" },
     },
   });
-  const plainPath = /(?:[A-Za-z]:[\\/])?(?:[\p{L}\p{N}_.@-]+[\\/])*[\p{L}\p{N}_@-]+(?:\.[\w-]+)+/gu;
+  const plainPath = /(?:[A-Za-z]:[\\/])?(?:[\p{L}\p{N}_.@-]+[\\/])*[\p{L}\p{N}_@-]+(?:\.[\w-]+)+(?:#L\d+(?:C\d+)?|:\d+(?::\d+)?)?/gu;
   const visit = (parent: Node) => {
     if (!parent.children) return;
     parent.children = parent.children.flatMap((node): Node[] => {
@@ -82,11 +112,11 @@ export function remarkChatFiles(files: ChatFiles) {
         let target = node.url;
         try { target = decodeURIComponent(target); } catch { return [node]; }
         const resolved = resolveChatFile(target, files);
-        return [resolved ? link(resolved, node.children ?? []) : node];
+        return [resolved ? link(resolved, node.children ?? [], target) : node];
       }
       if (node.type === "inlineCode" && node.value) {
         const target = resolveChatFile(node.value, files);
-        return [target ? link(target, [node]) : node];
+        return [target ? link(target, [node], node.value) : node];
       }
       if (node.type !== "text" || !node.value) {
         if (node.type !== "code") visit(node);
@@ -101,7 +131,7 @@ export function remarkChatFiles(files: ChatFiles) {
         const target = resolveChatFile(raw, files);
         if (!target || start < end) continue;
         if (start > end) pieces.push({ type: "text", value: node.value.slice(end, start) });
-        pieces.push(link(target, [{ type: "text", value: raw }]));
+        pieces.push(link(target, [{ type: "text", value: raw }], raw));
         end = match.index! + match[0].length;
       }
       if (!pieces.length) return [node];

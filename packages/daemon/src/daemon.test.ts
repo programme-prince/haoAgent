@@ -31,6 +31,38 @@ describe("haoAgent Daemon end-to-end", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it("keeps project cwd, file previews, compactions and usage attached to the dispatched session", async () => {
+    const root = path.join(tmpDir, "external project");
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, "package.json"), "{}");
+    const bot = daemon.botRegistry.createBot({ id: "project", name: "Project", role: "", persona: "", avatar: "",
+      runtimeType: "codex-app", runtimeConfig: {}, workspaceRoot: "", isMaster: true, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const ctx = { botId: bot.id, channelId: `ch_dm_${bot.id}`, traceId: "review", hopDepth: 0 };
+    const session = vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "usage",
+      async *sendTurn() {
+        for (let i=0;i<2;i++) yield { type: "usage", key: "1", usage: { input: 90, cached: 50, output: 10, model: "model" } };
+        yield { type: "compaction", before: 90, after: 20 };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "ok" };
+      }, async resolveApproval() {}, async close() {}, async cancelTurn() {} });
+    const task = { title: "review", task: `审查项目 “${root}”`, waitResult: true, notifyOnComplete: false, timeoutSec: 10 };
+    const { session_id } = await daemon.collabEngine.dispatchSubsession(ctx, task);
+    expect(session.mock.calls[0][1].cwd).toBe(root);
+    const get = async (suffix: string) => (await fetch(`${daemon.baseUrl}/api/v1/${suffix}`)).json();
+    expect(await get(`channels/${session_id}/files`)).toMatchObject({ dir: root });
+    expect(await get(`channels/${session_id}/file?scope=workspace&path=package.json`)).toMatchObject({ content: "{}", readonly: true });
+    expect(await get("usage?page=0")).toMatchObject({ rows: [{ channelId: session_id, botId: bot.id, model: "model", input: 90, cached: 50, output: 10, records: 1 }], details: [{ records: 1 }] });
+    expect(await get("usage?from=9998")).toEqual({ rows: [], details: [] });
+    const detail = (await get("usage?page=0")).details[0] as { at: string };
+    const second = detail.at.replace(/\.\d{3}Z$/, "Z");
+    // Second-precision bounds must match the stored millisecond timestamps at the boundary.
+    expect(await get(`usage?from=${encodeURIComponent(second)}`))
+      .toMatchObject({ rows: [{ channelId: session_id, input: 90 }] });
+    expect(await get(`usage?to=${encodeURIComponent(second)}`)).toEqual({ rows: [], details: [] });
+    expect(await get("usage?from=not-a-date")).toMatchObject({ error: "时间范围无效" });
+    expect(daemon.collabEngine.listMessages(String(session_id)).at(-1)?.blocks).toContainEqual({ type: "compaction", before: 90, after: 20 });
+    await expect(daemon.collabEngine.dispatchSubsession(ctx, { ...task, sessionId: String(session_id), workspaceRoot: tmpDir })).rejects.toThrow("新建分会话");
+  });
+
   it("keeps a Claude question pending until the desktop submits all answers and delivers them once", async () => {
     const bot = daemon.botRegistry.createBot({ id: "asking", name: "Asking", role: "", persona: "", avatar: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });

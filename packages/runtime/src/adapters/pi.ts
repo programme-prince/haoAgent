@@ -1,3 +1,4 @@
+import { tokenUsage } from "../usage.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
@@ -112,7 +113,11 @@ class PiSession implements RuntimeSession {
         }
 
         const evType = String(parsed.type || "");
-        if (evType === "message_update") {
+        if (evType === "message_end") {
+          const msg = parsed.message as Record<string, unknown> | undefined;
+          const usage = msg?.role === "assistant" && tokenUsage("pi", msg.usage, msg.model);
+          if (usage) queue.push({ type: "usage", usage });
+        } else if (evType === "message_update") {
           const ev = (parsed.assistantMessageEvent as Record<string, unknown>) ?? {};
           const kind = String(ev.type || "");
           if (kind === "text_delta" && typeof ev.delta === "string") {

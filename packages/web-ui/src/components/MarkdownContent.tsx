@@ -345,7 +345,7 @@ export function MarkdownContent(props: {
   const components = useMemo(
     () => ({
       button: ({ node: _node, ...p }: React.ButtonHTMLAttributes<HTMLButtonElement> & { node?: unknown; "data-chat-file"?: string }) => (
-        <button {...p} type="button" onClick={() => p["data-chat-file"] && props.files?.open(p["data-chat-file"])} />
+        <button {...p} type="button" onClick={event => p["data-chat-file"] && props.files?.open(p["data-chat-file"], Number(event.currentTarget.dataset.chatLine) || undefined)} />
       ),
       pre: ({ node: _node, ...p }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => (
         <CodeBlockPre {...p} />

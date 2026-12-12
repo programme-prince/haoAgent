@@ -10,7 +10,8 @@ export interface FileTreeMenuTarget {
   node?: BotFileNode;
 }
 
-export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReveal, managed }: {
+export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReveal, managed, readOnly }: {
+  readOnly?: boolean;
   target: FileTreeMenuTarget;
   onClose: () => void;
   onAction: (action: FileTreeAction) => void;
@@ -67,15 +68,17 @@ export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReve
         const current = items.indexOf(document.activeElement as HTMLButtonElement);
         items[(current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
       }}>
+      {!readOnly && <>
       {action("新建文件", <IconFile size={14} />, () => onAction("create-file"))}
       {action("新建文件夹", <IconFolder size={14} />, () => onAction("create-folder"))}
       {divider}
+      </>}
       {node && action(node.type === "file" ? "打开并固定" : "展开或折叠", <IconFile size={14} />, onOpen)}
       {action("复制路径", <IconCopy size={14} />, () => onCopy(false))}
       {node && action("复制相对路径", <IconCopy size={14} />, () => onCopy(true))}
-      {node?.type === "file" && !managed && action("创建副本", <IconCopy size={14} />, () => onAction("duplicate"))}
+      {node?.type === "file" && !managed && !readOnly && action("创建副本", <IconCopy size={14} />, () => onAction("duplicate"))}
       {onReveal && action("在文件资源管理器中显示", <IconExternalLink size={14} />, onReveal)}
-      {node && !managed && <>
+      {node && !managed && !readOnly && <>
         {divider}
         {action("重命名", <IconEdit size={14} />, () => onAction("rename"))}
         {action("删除", <IconTrash size={14} />, () => onAction("delete"), true)}

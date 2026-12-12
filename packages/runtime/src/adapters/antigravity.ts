@@ -1,3 +1,4 @@
+import { tokenUsage } from "../usage.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -147,6 +148,10 @@ class AntigravitySession implements RuntimeSession {
         }
 
         const evType = String(parsed.type || "");
+        if (evType === "result" || evType === "usage") {
+          const usage = tokenUsage("generic", parsed.usage ?? parsed, parsed.model);
+          if (usage) queue.push({ type: "usage", usage, key: "result" });
+        }
         if (evType === "thought" || evType === "thinking") {
           const text = String(parsed.text || parsed.delta || parsed.content || "");
           if (text) queue.push({ type: "thought_delta", text });

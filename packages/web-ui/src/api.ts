@@ -104,6 +104,7 @@ export interface RuntimeLoginResult {
 }
 
 export const api = {
+  usage: (params: URLSearchParams) => request<{ rows: import("@haoagent/shared").UsageRow[]; details: import("@haoagent/shared").UsageRow[] }>(`/api/v1/usage?${params}`),
   getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
     request<{ settings: AppSettings }>("/api/v1/settings", {

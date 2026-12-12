@@ -1,4 +1,5 @@
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
+import { UsagePanel } from "./UsagePanel.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
@@ -64,6 +65,7 @@ import { BG_TEXT_DEFAULT } from "../bgfx/text.js";
 import type { BgFxFileViewMode, BgFxIntensity, BgFxMode, BgFxScope } from "../bgfx/types.js";
 
 export type SettingsTab =
+  | "usage"
   | "runtimes"
   | "mcp"
   | "bots"
@@ -1150,7 +1152,7 @@ export function SettingsPage(props: {
         <div className="settings-topbar-left">
           <IconSettings size={16} />
           <h2>设置</h2>
-          <span className="settings-topbar-sub">智能体 CLI · MCP 服务器 · Bots 管理 · 通知 · 外观 · 本地存储路径</span>
+          <span className="settings-topbar-sub">智能体 CLI · MCP 服务器 · Bots 管理 · 通知 · 外观 · 用量 · 本地存储路径</span>
         </div>
         <button className="btn sm" onClick={props.onClose}>
           <IconClose size={13} /> 返回工作台
@@ -1199,6 +1201,9 @@ export function SettingsPage(props: {
             <IconSparkles size={15} />
             <span>外观</span>
           </button>
+          <button className={`settings-nav-item ${props.activeTab === "usage" ? "active" : ""}`} onClick={() => props.onTabChange("usage")}>
+            <IconPulse size={15} /><span>用量</span>
+          </button>
           <button
             className={`settings-nav-item ${props.activeTab === "storage" ? "active" : ""}`}
             onClick={() => props.onTabChange("storage")}
@@ -1209,6 +1214,7 @@ export function SettingsPage(props: {
         </aside>
 
         <section className="settings-content">
+          {props.activeTab === "usage" && <UsagePanel bots={props.bots} channels={props.channels} />}
           {/* ── Tab 1: 智能体 CLI ── */}
           {props.activeTab === "runtimes" && (
             <div className="settings-section">

@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, nativeImage, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeImage, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
 import { registerNotificationBridge } from "./notifications.js";
@@ -186,6 +186,16 @@ async function createMainWindow(): Promise<void> {
     void requestClose(win, "close");
   });
   win.on("closed", () => { mainWindow = null; });
+  win.webContents.on("context-menu", (_event, { isEditable, editFlags }) => {
+    if (!isEditable) return;
+    Menu.buildFromTemplate([
+      { label: "剪切", role: "cut", enabled: editFlags.canCut },
+      { label: "复制", role: "copy", enabled: editFlags.canCopy },
+      { label: "粘贴", role: "paste", enabled: editFlags.canPaste },
+      { type: "separator" },
+      { label: "全选", role: "selectAll", enabled: editFlags.canSelectAll },
+    ]).popup({ window: win });
+  });
   registerApplicationMenu(win, entryUrl.href, () => void requestClose(win, "relaunch"));
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   await mainWindow.loadURL(entryUrl.href);

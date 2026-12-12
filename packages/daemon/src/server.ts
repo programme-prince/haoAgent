@@ -36,6 +36,7 @@ import {
   UpdateGlobalMcpInputSchema,
   UpdateWorkItemInputSchema,
   type BotFileNode,
+  type ChannelRecord,
   type OfferStatus,
   type WorkItemStatus,
   type WsClientMessage,
@@ -49,6 +50,7 @@ import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
+import { taskProject } from "./core/project-root.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { NotificationService } from "./core/notification-service.js";
@@ -289,6 +291,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     watcher.start();
   }
 
+  function previewRoot(channel: ChannelRecord) {
+    if (channel.type === "group") return channel.workspaceRoot || getGroupWorkspaceDir(channel.id, dataDir);
+    const id = channel.memberBotIds[0];
+    if (!id) return channel.workspaceRoot || getGroupWorkspaceDir(channel.id, dataDir);
+    const fallback = getBotWorkspaceDir(id, dataDir);
+    const cwd = channel.workspaceRoot || botRegistry.getBot(id)?.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || fallback;
+    // Only legacy dispatched subsessions recover the project named by their task; normal DMs keep their bound cwd.
+    if (channel.session?.parentSessionId && [fallback, getBotDir(id, dataDir)].some(root => !path.relative(root, cwd))) {
+      const first = db.prepare(`SELECT content FROM messages WHERE channel_id = ? AND sender_type = 'user' ORDER BY id LIMIT 1`)
+        .get(channel.id) as { content: string } | undefined;
+      if (first) return taskProject(first.content) ?? cwd;
+    }
+    return cwd;
+  }
+
+  function normalizeAt(value: string | null, fallback: string): string | undefined {
+    if (value == null || value === "") return fallback;
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+  }
+
   const server = http.createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
@@ -304,6 +327,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     const pathname = url.pathname;
 
     try {
+      if (pathname === "/api/v1/usage" && req.method === "GET") {
+        const from = normalizeAt(url.searchParams.get("from"), "");
+        const to = normalizeAt(url.searchParams.get("to"), "9999");
+        const page = Number(url.searchParams.get("page") ?? 0);
+        if (from === undefined || to === undefined) return sendJson(res, 400, { error: "时间范围无效" });
+        if (!Number.isSafeInteger(page) || page < 0 || page > 1e8) return sendJson(res, 400, { error: "页码无效" });
+        const dimensions = "bot_id AS botId, channel_id AS channelId, runtime, model";
+        const range = "FROM token_usage WHERE at >= ? AND at < ?";
+        const rows = db.prepare(`SELECT ${dimensions}, strftime('%Y-%m-%dT%H:00:00Z',at) AS at,
+          SUM(input) AS input, SUM(output) AS output, SUM(cached) AS cached, COUNT(*) AS records
+          ${range} GROUP BY 1,2,3,4,5, cached IS NULL ORDER BY 5`).all(from, to);
+        const details = url.searchParams.has("page") ? db.prepare(`SELECT ${dimensions}, at, input, output, cached, 1 AS records
+          ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20) : [];
+        return sendJson(res, 200, { rows, details });
+      }
       // ── 内置 Hub MCP Streamable HTTP 端点 ──
       if (pathname === "/mcp" && req.method === "POST") {
         const caller = tokenRegistry.verify(req.headers.authorization);
@@ -759,7 +797,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      // ── 群聊专属工作区文件树浏览与文件读写 API ──
+      // Channel tree and session workspace previews
       const chFilesMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/files$/);
       if (chFilesMatch && req.method === "GET") {
         const channelId = decodeURIComponent(chFilesMatch[1]);
@@ -773,12 +811,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const useCustomDir =
           Boolean(channel.workspaceRoot) &&
           path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-        const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
+        const browseDir = channel.type === "dm" ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
         const tree = buildFileTree(browseDir);
         return sendJson(res, 200, {
           channelId,
           dir: browseDir,
-          workspaceDir: channel.workspaceRoot || defaultWs,
+          workspaceDir: channel.type === "dm" ? browseDir : channel.workspaceRoot || defaultWs,
           groupDir,
           tree,
         });
@@ -850,9 +888,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
         const workspacePreview = url.searchParams.get("scope") === "workspace";
         if (workspacePreview && req.method !== "GET") return sendJson(res, 405, { error: "文件引用仅供预览" });
-        const botId = channel.memberBotIds[0];
-        const workspace = channel.workspaceRoot || (channel.type === "group" ? defaultWs :
-          botRegistry.getBot(botId)?.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir));
+        const workspace = previewRoot(channel);
         const browseDir = workspacePreview ? workspace : useCustomDir ? channel.workspaceRoot : groupDir;
         const fullPath = resolveSafeBotPath(browseDir, relPath);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });

@@ -44,6 +44,8 @@ import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTra
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
+import { UsagePanel, UsageLink } from "./components/UsagePanel.js";
+import { indexProject } from "./chat-files.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { useLiveList } from "./use-live-list.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
@@ -252,7 +254,7 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
     if (b.type === "tool") score += 20;
     else if (b.type === "subsession") score += 25;
     else if (b.type === "bot_dispatch") score += 25;
-    else if (b.type === "plan") score += 20;
+    else if (b.type === "plan" || b.type === "compaction") score += 20;
     else score += b.text.length;
   }
   return score;
@@ -746,7 +748,7 @@ export function App() {
     setActiveFileTabId(tabId);
   };
 
-  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" = "channel") => {
+  const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" = "channel", line?: number) => {
     const tabId = `${scope === "workspace" ? "wsfile" : "chfile"}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     closeSettings();
@@ -754,14 +756,15 @@ export function App() {
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
-        if (pin && prev[existingIdx].isPreview) {
-          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false } : t));
+        if (line || (pin && prev[existingIdx].isPreview)) {
+          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line } : undefined } : t));
         }
         return prev;
       }
       const nextTab: OpenFileTab = {
         tabId,
         scope,
+        jump: line ? { line } : undefined,
         botId: "",
         botName: channel.name,
         channelId: channel.id,
@@ -2116,18 +2119,38 @@ export function App() {
     channel.workspaceRoot ||
     (systemInfo?.groupsDir ? `${systemInfo.groupsDir}\\${channel.id}\\workspace` : "");
 
-  const chatWorkspace = activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
-  const openChatFile = async (absolutePath: string) => {
+  const [project, setProject] = useState<{ key: string; data: Awaited<ReturnType<typeof api.listChannelFiles>> }>();
+  const [projectRefresh, refreshProject] = React.useReducer(n => n + 1, 0);
+  const dmId = activeChannel?.type === "dm" ? activeChannel.id : "";
+  const projectKey = `${dmId}|${activeChannel?.workspaceRoot ?? ""}`;
+  // Only a finished bot message can change the project tree; user edits and streaming do not.
+  const lastDone = [...messages].reverse().find(m => m.senderType === "bot" && m.status !== "streaming")?.id;
+  useEffect(() => {
+    if (!dmId) return;
+    let cancelled = false;
+    api.listChannelFiles(dmId).then(data => { if (!cancelled) setProject({ key: projectKey, data }); })
+      .catch(() => { if (!cancelled) setProject(undefined); });
+    return () => { cancelled = true; };
+  }, [projectKey, lastDone, projectRefresh]);
+  const currentProject = project?.key === projectKey ? project.data : undefined;
+  const fileIndex = useMemo(() => currentProject && indexProject(currentProject.dir, currentProject.tree), [currentProject]);
+  const chatWorkspace = currentProject?.dir || activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
+  const openChatFile = async (absolutePath: string, line?: number) => {
+    const root = chatWorkspace.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
+    const file = absolutePath.replaceAll("\\", "/");
+    const windows = /^[a-z]:/i.test(root);
+    const inProject = chatWorkspace && (windows ? file.toLowerCase().startsWith(root.toLowerCase()) : file.startsWith(root));
+    if (line && inProject && activeChannel) {
+      openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace", line);
+      return;
+    }
     const reveal = (window as Window & { __HAOAGENT_REVEAL_FILE__?: (file: string) => Promise<void> }).__HAOAGENT_REVEAL_FILE__;
     if (reveal) {
       try { await reveal(absolutePath); }
       catch { showToastMsg(`无法定位文件，请确认文件仍在 ${absolutePath}`); }
       return;
     }
-    const root = chatWorkspace.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
-    const file = absolutePath.replaceAll("\\", "/");
-    const windows = /^[a-z]:/i.test(root);
-    if (!activeChannel || !chatWorkspace || !(windows ? file.toLowerCase().startsWith(root.toLowerCase()) : file.startsWith(root))) {
+    if (!activeChannel || !inProject) {
       showToastMsg(`此文件位于工作区外，可在桌面端定位：${absolutePath}`);
       return;
     }
@@ -3857,6 +3880,7 @@ export function App() {
                         ? `当前群内共 ${activeGroupBots.length} 个 Bot：${activeGroupBots.map((b) => b.name).join("、")}。直接发消息由主 Bot 统筹，或输入 @ 点名任意 Bot、@所有人 通知全部成员。`
                         : activeDmBot?.role || "你的专属本地智能体助手"}
                     </p>
+                    <UsagePanel compact bots={bots} onOpen={() => openSettings("usage")} />
                     {activeChannel.type === "group" && (
                       <div className="welcome-actions">
                         {activeGroupBots.length > 1 && (
@@ -4074,6 +4098,7 @@ export function App() {
                               </div>
                               <MessageTimeline
                                 workspace={chatWorkspace}
+                                fileIndex={fileIndex}
                                 onOpenFile={openChatFile}
                                 messageId={m.id}
                                 status={m.status}
@@ -4701,6 +4726,7 @@ export function App() {
                           <IconChevronDown size={12} className="runtime-chip-chevron" />
                         </button>
                       ) : null}
+                      <UsageLink onOpen={() => openSettings("usage")} />
                       <ContextMeter
                         key={activeChannel.id}
                         channelId={activeChannel.id}
@@ -4751,6 +4777,8 @@ export function App() {
         {/* Right Inspector Panel */}
         {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
+            project={currentProject}
+            onRefreshProject={refreshProject}
             attentionChannels={attentionChannelSet}
             resizeHandle={<PanelResizeHandle side="right" onResize={setRightPanelWidth} />}
             activeTab={inspectorTab}

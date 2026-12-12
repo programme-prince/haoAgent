@@ -24,6 +24,8 @@ export interface ApprovalRecord {
 }
 
 export type RuntimeEvent =
+  | import("./channel.js").CompactionBlock
+  | { type: "usage"; usage: import("./channel.js").TokenUsage; key?: string }
   | { type: "runtime_notice"; message: string; meta?: RuntimeNoticeMeta }
   | { type: "runtime_activity" }
   | { type: "session_ready"; externalSessionId: string }

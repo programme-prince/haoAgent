@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ToolCallSnapshot } from "@haoagent/shared";
-import { resolveChatFile } from "./chat-files.js";
+import { indexProject, resolveChatFile } from "./chat-files.js";
 import { fileChangeRows, fileChanges } from "./file-changes.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { MessageTimeline } from "./components/ActivityTrace.js";
@@ -11,6 +11,43 @@ const files = { root: "D:\\bot", paths: ["D:\\论文集\\gcl_scan\\GCL论文清�
 const tool: ToolCallSnapshot = { callId: "write", toolName: "Write", args: {}, status: "completed" };
 
 describe("chat file references", () => {
+  it("resolves review shorthand from the project tree, never guessing missing or duplicate files", () => {
+    const root = "D:\\Desktop\\Agent\\haoAgent";
+    const paths = ["packages/web-ui/src/components/NotificationCenter.tsx", "a/App.tsx", "b/App.tsx"];
+    const project = { ...files, root, index: indexProject(root, paths.map(path => ({ type: "file", path, name: path.split("/").pop()! }))) };
+    expect(resolveChatFile("NotificationCenter.tsx:159", project)).toBe(root + "\\" + paths[0].replaceAll("/", "\\"));
+    expect(resolveChatFile("App.tsx:3", project)).toBeUndefined();
+    expect(resolveChatFile("a/App.tsx:4", project)).toBe(root + "\\a\\App.tsx");
+    expect(resolveChatFile("Missing.tsx", files)).toBeUndefined();
+  });
+  it.each(["streaming", "done"] as const)("shows compaction outside the %s process trace", status => {
+    const html = renderToStaticMarkup(React.createElement(MessageTimeline, {
+      messageId: "test", status, content: "ok", thought: "", toolCalls: [], mentionTokens: [],
+      blocks: [{ type: "compaction", before: 275700, after: 19600 }, { type: "thought", text: "step" }, { type: "text", text: "ok" }],
+    }));
+    expect(html).toContain("275.7k → 19.6k 个 token");
+  });
+  it("does not treat a compaction notice as the final reply", () => {
+    const html = renderToStaticMarkup(React.createElement(MessageTimeline, {
+      messageId: "test", status: "done", content: "", thought: "", toolCalls: [], mentionTokens: [],
+      blocks: [{ type: "thought", text: "step" }, { type: "compaction", before: 10, after: 2 }],
+    }));
+    expect(html).toContain("未生成回复");
+  });
+  it("keeps relative paths that the depth-limited project index has not seen", () => {
+    const root = "D:\\Desktop\\Agent\\haoAgent";
+    const index = indexProject(root, [{ type: "file", name: "App.tsx", path: "src/App.tsx" }]);
+    const project = { ...files, root, index };
+    expect(resolveChatFile("a/b/c/d/e/f/deep.ts:3", project)).toBe(root + "\\a\\b\\c\\d\\e\\f\\deep.ts");
+  });
+  it("prefers an exact project path over a tool suffix match", () => {
+    const root = "D:\\repo";
+    const project = {
+      ...files, root, paths: ["D:\\repo\\lib\\src\\A.ts"],
+      index: indexProject(root, [{ type: "file", name: "A.ts", path: "src/A.ts" }]),
+    };
+    expect(resolveChatFile("src/A.ts:23", project)).toBe(root + "\\src\\A.ts");
+  });
   it("resolves the actual tool path, including when the file is outside the session workspace", () => {
     expect(resolveChatFile("gcl_scan/GCL论文清单.md", files)).toBe(files.paths[0]);
     expect(resolveChatFile("源文件/我的 文件.md", files)).toBe("D:\\bot\\源文件\\我的 文件.md");

@@ -1,3 +1,4 @@
+import { tokenUsage } from "../usage.js";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -158,11 +159,13 @@ class AcpSession implements RuntimeSession {
     const fullPrompt = `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
 
     this.rpc
-      .request<{ stopReason?: string }>("session/prompt", {
+      .request<{ stopReason?: string; usage?: unknown }>("session/prompt", {
         sessionId: this.externalSessionId,
         prompt: [{ type: "text", text: fullPrompt }],
       })
       .then((res) => {
+        const usage = tokenUsage("acp", res.usage);
+        if (usage) queue.push({ type: "usage", usage });
         const stopReason =
           res.stopReason === "cancelled" || res.stopReason === "max_tokens"
             ? res.stopReason

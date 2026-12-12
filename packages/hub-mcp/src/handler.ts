@@ -187,7 +187,7 @@ export const HUB_MCP_TOOLS = [
         },
         workspace_root: {
           type: "string",
-          description: "可选：该分会话的工作目录；默认继承主会话当前工作目录",
+          description: "审查或修改项目时请传目标项目根目录的绝对路径；省略时继承主会话。切换项目须新建分会话。",
         },
         wait_result: {
           type: "boolean",

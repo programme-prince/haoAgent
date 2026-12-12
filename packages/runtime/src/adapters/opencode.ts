@@ -1,3 +1,4 @@
+import { tokenUsage } from "../usage.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -661,7 +662,10 @@ class OpenCodeSession implements RuntimeSession {
 
         const evType = String(parsed.type || "");
         const part = (parsed.part as Record<string, unknown>) ?? {};
-        if (evType === "reasoning" || evType === "thought") {
+        if (evType === "step_finish" || part.type === "step-finish") {
+          const usage = tokenUsage("opencode", part.tokens, part.modelID);
+          if (usage) queue.push({ type: "usage", usage, key: typeof part.id === "string" ? part.id : undefined });
+        } else if (evType === "reasoning" || evType === "thought") {
           const text = String(part.text || parsed.text || "");
           if (text) queue.push({ type: "thought_delta", text });
         } else if (evType === "text") {

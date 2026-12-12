@@ -1,5 +1,6 @@
 import { readClaudeContext } from "./claude-context.js";
 import crypto from "node:crypto";
+import { taskProject } from "./project-root.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -1744,6 +1745,7 @@ export class CollabEngine implements HubBackendBridge {
         }, { originalStart: botMessage.createdAt, publish: false });
         this.db.prepare("UPDATE bot_dispatches SET origin_message_id = ? WHERE origin_message_id = ?").run(message.id, oldId);
         this.db.prepare("UPDATE bot_dispatches SET target_message_id = ? WHERE target_message_id = ?").run(message.id, oldId);
+        this.db.prepare("UPDATE token_usage SET message_id = ? WHERE message_id = ?").run(message.id, oldId);
         this.db.prepare("DELETE FROM messages WHERE id = ?").run(oldId);
         return message;
       });
@@ -1856,6 +1858,7 @@ export class CollabEngine implements HubBackendBridge {
     let thought = "";
     const toolCallsMap = new Map<string, ToolCallSnapshot>();
     const blocks: MessageTimelineBlock[] = [];
+    let usageSequence = 0;
     let finalStatus: MessageRecord["status"] = "done";
     let lastPersistedAt = 0;
     let runtimeNotice: string | undefined;
@@ -2148,6 +2151,21 @@ export class CollabEngine implements HubBackendBridge {
         }
         if (ev.type === "session_ready" && ev.externalSessionId) {
           this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
+        } else if (ev.type === "usage") {
+          const { input, output, cached, model } = ev.usage;
+          try {
+            this.db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,at)
+              VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
+              input=excluded.input, output=excluded.output, cached=excluded.cached, model=excluded.model`)
+              .run(botMessage.id, ev.key == null ? `seq:${usageSequence++}` : `id:${ev.key}`, params.channel.id, bot.id,
+                runtimeType, model || effectiveRuntimeConfig.model || "未上报模型", input, output, cached, new Date().toISOString());
+          } catch (error) { console.warn("无法记录 Token 用量", error); }
+        } else if (ev.type === "compaction") {
+          blocks.push(ev);
+          syncLiveSnapshot("force");
+          this.eventBus.emit(params.channel.id, params.traceId, {
+            type: "message.block", messageId: botMessage.id, botId: bot.id, block: ev,
+          });
         } else if (ev.type === "text_delta") {
           if (!params.reservedReply && !content && ev.text.trim() && hasNewerChannelMessage(botMessage.id)) {
             repositionBotMessageToTail("streaming");
@@ -3006,6 +3024,16 @@ export class CollabEngine implements HubBackendBridge {
       );
     }
 
+    const project = params.workspaceRoot?.trim() || taskProject(params.task);
+    if (project) {
+      // On Windows a lone "\" or "/" prefix depends on the daemon's current drive, so require a drive or UNC path.
+      const complete = process.platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\)/i.test(project) : path.isAbsolute(project);
+      let exists = false;
+      if (complete && path.isAbsolute(project)) {
+        try { exists = Boolean(fs.statSync(project, { throwIfNoEntry: false })?.isDirectory()); } catch { exists = false; }
+      }
+      if (!exists) throw new Error(`分会话工作目录必须是存在的绝对目录：${project}`);
+    }
     if (params.sessionId) {
       const existing = this.getChannel(params.sessionId);
       if (
@@ -3019,6 +3047,9 @@ export class CollabEngine implements HubBackendBridge {
       }
       if (existing.session?.busy) {
         throw new Error(`分会话「${existing.name}」正在运行中，请先等待其完成或新建另一个分会话`);
+      }
+      if (project && path.relative(existing.workspaceRoot, project) !== "") {
+        throw new Error(`该分会话绑定 ${existing.workspaceRoot}，请为 ${project} 新建分会话`);
       }
       const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
       if (
@@ -3043,7 +3074,7 @@ export class CollabEngine implements HubBackendBridge {
       effectiveRuntime = params.runtimeType ?? fallbackRuntime;
       const appSettings = this.settingsStore?.getSettings();
       const primaryWorkspace =
-        params.workspaceRoot ||
+        project ||
         callerChannel.workspaceRoot ||
         bot.workspaceRoot ||
         appSettings?.defaultWorkspaceRoot ||
@@ -3106,6 +3137,7 @@ export class CollabEngine implements HubBackendBridge {
     const workerPrompt =
       `你正在作为「${bot.name}」主会话派出的独立分会话执行子任务。\n` +
       `任务标题：${params.title}\n` +
+      `工作目录：${targetChannel.workspaceRoot}。引用文件时请写相对该目录的完整路径或绝对路径，并保留行号。\n` +
       `任务要求：\n${params.task}\n\n` +
       `执行要求：围绕派发目标完成任务，在最终回复中说明结果、产出和验证情况。若已确认某个问题妨碍任务目标达成，用 report_subsession_blocker 提前报告一次，说明受影响的目标、依据和仍可推进的部分；可自行恢复的工具错误按正常流程处理。`;
 
@@ -3795,6 +3827,7 @@ export class CollabEngine implements HubBackendBridge {
           `你当前处于本 Bot 的**主会话（协调者）**。当用户交给你的任务适合分级协作（例如：强模型高推理先做架构/Plan → 经济或快速模型实现代码 → 强模型高推理做审查验收），或需要不同引擎（\`codex-app\` / \`claude-sdk\`）并行分工时，你可以主动调用 Hub MCP 分会话工具：\n` +
           `- \`dispatch_subsession\`：在当前主会话下新建（或通过 \`session_id\` 复用）分会话并派发子任务，支持自由指定：\n` +
           `  - \`runtime_type\`（\`"codex-app"\` / \`"claude-sdk"\`）\n` +
+          `  - \`workspace_root\`：审查或修改项目时传入目标项目根目录的绝对路径（HTTP 参数为 workspaceRoot），不要用 Bot 目录代替。不同项目请新建分会话。\n` +
           `  - \`model\`（指定具体模型 ID）与 \`reasoning_effort\`（\`low\` / \`medium\` / \`high\` / \`xhigh\` / \`max\`）\n` +
           `  - \`approval_policy\`（\`ask-all\` / \`auto-safe\` / \`full-auto\`，不传则继承主会话权限）\n` +
           `默认异步派发。同轮任务全部结束后，后台一次唤醒你并附上结果。派发后完成其他独立工作就结束本轮；开启自动回报时无需等待、列会话、读取子频道或执行命令检查进度。\n` +

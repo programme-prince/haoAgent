@@ -7,6 +7,7 @@ import { ensureMonacoConfigured, HAOAGENT_MONACO_THEME } from "./monaco-setup.js
 ensureMonacoConfigured();
 
 export interface MonacoCodeEditorProps {
+  jump?: { line: number };
   tabId: string;
   value: string;
   fileName: string;
@@ -22,6 +23,7 @@ function detectEol(text: string): "\r\n" | "\n" {
 }
 
 export default function MonacoCodeEditor({
+  jump,
   tabId,
   value,
   fileName,
@@ -41,6 +43,16 @@ export default function MonacoCodeEditor({
 
   const language = useMemo(() => detectMonacoLanguage(fileName), [fileName]);
   const modelPath = useMemo(() => buildMonacoModelPath(tabId, fileName), [tabId, fileName]);
+
+  function reveal(editor: MonacoEditorNS.IStandaloneCodeEditor, line: number) {
+    const lineNumber = Math.min(line, editor.getModel()?.getLineCount() ?? 1);
+    editor.setPosition({ lineNumber, column: 1 });
+    editor.revealLineInCenter(lineNumber);
+  }
+
+  useEffect(() => {
+    if (jump && editorRef.current) reveal(editorRef.current, jump.line);
+  }, [jump]);
 
   const handleMount: OnMount = (editor, monacoInstance) => {
     editorRef.current = editor;
@@ -65,6 +77,7 @@ export default function MonacoCodeEditor({
       }
     }
 
+    if (jump) reveal(editor, jump.line);
     editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, () => {
       callbacksRef.current.onSave?.();
     });
