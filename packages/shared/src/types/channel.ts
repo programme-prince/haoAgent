@@ -10,6 +10,12 @@ import {
 } from "./bot.js";
 
 export const CreateBotSessionInputSchema = z.object({
+  projectId: z.string().min(1).optional(),
+  sourceChannelId: z.string().min(1).optional(),
+  worktree: z.union([
+    z.object({ branch: z.string().trim().min(1).max(160) }),
+    z.object({ path: z.string().min(1) }),
+  ]).optional(),
   runtimeType: InteractiveRuntimeTypeSchema,
   name: z.string().trim().min(1).max(80).optional(),
   parentSessionId: z.string().min(1).optional(),
@@ -44,7 +50,35 @@ export interface ClaudeContextUsage {
   lastCompaction: { automatic: boolean; tokens: number | null } | null;
 }
 
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  root: string;
+}
+
+export interface GitChange {
+  path: string;
+  originalPath?: string;
+  status: "M" | "U" | "A" | "D" | "R" | "C" | "!" | "conflict";
+  staged: boolean;
+  unstaged: boolean;
+}
+
+export interface GitWorkspace {
+  directory: string;
+  branch: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  baseBranch?: string;
+  compareUrl?: string;
+  worktrees: { path: string; branch: string }[];
+  changes: GitChange[];
+}
+
 export interface ChannelRecord {
+  projectId?: string;
+  worktreeBranch?: string;
   /** Group channels have no DM session settings. */
   busy?: boolean;
   id: string;

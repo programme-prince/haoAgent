@@ -6,6 +6,8 @@ import {
   type AttachmentRecord,
   type BotConfig,
   type ChannelRecord,
+  type CreateBotSessionInput,
+  type ProjectRecord,
   type GlobalMcpServerRecord,
   type GroupReplyInput,
   type MessageRecord,
@@ -41,6 +43,7 @@ import {
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
+import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
 import { orderTaskNotices } from "./task-notice-order.js";
@@ -135,6 +138,7 @@ import {
   IconPrimarySession,
   IconRefresh,
   IconReply,
+  IconRotateCcw,
   IconSearch,
   IconSettings,
   IconSidebarLeft,
@@ -160,6 +164,17 @@ interface ReplyTarget {
   senderName: string;
   senderBotId?: string | null;
   preview: string;
+}
+
+function sidebarTime(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "";
+  const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时`;
+  if (minutes < 43200) return `${Math.floor(minutes / 1440)} 天`;
+  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
 function formatMessageTimestamp(iso?: string): string {
@@ -298,6 +313,8 @@ export function App() {
   const [mcpServers, setMcpServers] = useState<GlobalMcpServerRecord[]>([]);
   const [bots, setBots] = useState<BotConfig[]>([]);
   const [channels, setChannels] = useState<ChannelRecord[]>([]);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [workspaceTarget, setWorkspaceTarget] = useState<WorkspaceTarget | null>(null);
   const [archivedChannels, setArchivedChannels] = useState<ChannelRecord[]>([]);
   const initialWorkspaceTabsRef = useRef<ReturnType<typeof parsePersistedWorkspaceTabs> | null>(null);
   if (!initialWorkspaceTabsRef.current) {
@@ -366,7 +383,7 @@ export function App() {
   const chatStageRef = useRef<HTMLDivElement>(null);
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
-  const [groupsOpen, setGroupsOpen] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem("haoagent:collapsedRoots") || "{}") || {}; } catch { return {}; }
@@ -542,6 +559,7 @@ export function App() {
   };
 
   const expandBot = (botId: string) => {
+    setBotsOpen(true);
     setCollapsedBotIds((prev) => (prev[botId] ? { ...prev, [botId]: false } : prev));
   };
 
@@ -672,7 +690,7 @@ export function App() {
 
   useEffect(() => {
     const resolved = resolvePrimarySessionForChannel(activeChannel, channelMap);
-    if (!resolved) return;
+    if (!resolved || activeChannel?.projectId) return;
     setLastPrimarySessionByBot((prev) =>
       prev[resolved.botId] === resolved.primaryId
         ? prev
@@ -837,6 +855,7 @@ export function App() {
   const closeFileTab = (tabId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
     const closing = openFileTabs.find((t) => t.tabId === tabId);
+    if (closing?.isDirty && !window.confirm(`放弃「${closing.fileName}」未保存的修改？`)) return;
     if (closing) {
       recordClosedTabs([{ kind: "file", tab: { ...closing, isDirty: false } }]);
     }
@@ -867,6 +886,7 @@ export function App() {
     const remember = () => recordClosedTabs([{ kind: "channel", channelId }]);
     const channel = channelMap.get(channelId);
     if (channel?.type !== "dm" || !channel.session || channelId === `ch_dm_${channel.memberBotIds[0]}` ||
+        openFileTabs.some(tab => tab.channelId === channelId) ||
         drafts[channelId]?.trim() || pendingAttachments[channelId]?.length || pendingSends.current.has(channelId) ||
         messageRows.some(message => message.channelId === channelId)) {
       remember();
@@ -896,9 +916,10 @@ export function App() {
       const ch = channelMap.get(id);
       if (!ch) continue;
       const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
+      const projectName = ch.worktreeBranch || projects.find(p => p.id === ch.projectId)?.name;
       const title =
         dmBot && ch.id !== `ch_dm_${dmBot.id}`
-          ? `${dmBot.name} · ${ch.name}`
+          ? `${projectName || dmBot.name} · ${ch.name}`
           : dmBot?.name || ch.name;
       const active =
         !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
@@ -912,6 +933,7 @@ export function App() {
   }, [
     openTabIds,
     openFileTabs,
+    projects,
     channelMap,
     botMap,
     showSettings,
@@ -941,6 +963,8 @@ export function App() {
   const closeTabsByKeys = (keysToClose: string[], focusKey?: string) => {
     if (keysToClose.length === 0) return;
     const closeSet = new Set(keysToClose);
+    const dirty = openFileTabs.filter(t => t.isDirty && closeSet.has(fileTabKey(t.tabId)));
+    if (dirty.length && !window.confirm(`放弃 ${dirty.length} 个文件未保存的修改？`)) return;
     const closedEntries: Array<
       { kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }
     > = [];
@@ -1066,6 +1090,12 @@ export function App() {
   const activeFileTab = activeFileTabId
     ? openFileTabs.find((t) => t.tabId === activeFileTabId) ?? null
     : null;
+  const fileOwnerId = activeFileTab?.scope === "workspace" ? activeFileTab.channelId : undefined;
+  useEffect(() => {
+    if (!fileOwnerId || !channelMap.has(fileOwnerId) || fileOwnerId === activeChannelId) return;
+    setOpenTabIds(prev => prev.includes(fileOwnerId) ? prev : [...prev, fileOwnerId]);
+    setActiveChannelId(fileOwnerId);
+  }, [fileOwnerId, channelMap, activeChannelId]);
 
   const isChatWorkspace = !showSettings && workspaceView === "chat";
   const isFileTabVisible = isChatWorkspace && Boolean(activeFileTab);
@@ -1113,6 +1143,7 @@ export function App() {
       ]);
       setBots(bRes.bots);
       setChannels(cRes.channels);
+      setProjects(cRes.projects ?? []);
       setArchivedChannels(aRes.channels);
       setRuntimes(rRes.runtimes);
       setSystemInfo(sRes);
@@ -1183,7 +1214,7 @@ export function App() {
           ev.channel,
           ...previous.filter((item) => item.id !== ev.channel.id),
         ]);
-        if (ev.channel.type === "dm" && ev.channel.memberBotIds[0]) {
+        if (!ev.channel.projectId && ev.channel.type === "dm" && ev.channel.memberBotIds[0]) {
           const ownerBotId = ev.channel.memberBotIds[0];
           setCollapsedBotIds((prev) => {
             if (!prev[ownerBotId]) return prev;
@@ -2003,7 +2034,7 @@ export function App() {
   };
 
   const q = searchQuery.trim().toLowerCase();
-  const dmChannels = channels.filter((c) => c.type === "dm");
+  const dmChannels = channels.filter((c) => c.type === "dm" && !c.projectId);
   const filteredBots = bots.filter((b) => {
     if (!q) return true;
     if (b.name.toLowerCase().includes(q) || b.role.toLowerCase().includes(q)) return true;
@@ -2020,7 +2051,8 @@ export function App() {
   const filteredArchivedChannels = archivedChannels.filter((channel) => {
     if (!q) return true;
     const bot = botMap.get(channel.memberBotIds[0]);
-    return channel.name.toLowerCase().includes(q) || Boolean(bot?.name.toLowerCase().includes(q));
+    return [channel.name, bot?.name, channel.worktreeBranch, projects.find(p => p.id === channel.projectId)?.name]
+      .some(value => value?.toLowerCase().includes(q));
   });
 
   const translation = useThoughtTranslation(`${activeChannelId}:${activeChannel?.createdAt}`);
@@ -2047,10 +2079,12 @@ export function App() {
   const activeDmBot =
     activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const activeRuntime = activeChannel?.session?.runtimeType;
-  const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string) => {
+  const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
+    workspace?: Pick<CreateBotSessionInput, "projectId" | "worktree" | "sourceChannelId">) => {
     setCreatingSession(true);
     try {
       const { channel, reused } = await api.createBotSession(botId, {
+        ...workspace,
         runtimeType,
         parentSessionId,
         reuseEmpty: true,
@@ -2062,13 +2096,19 @@ export function App() {
       );
       if (parentSessionId) setCollapsedRoots(prev => ({ ...prev, [parentSessionId]: false }));
       setShowNewSessionMenu(false);
-      expandBot(botId);
+      if (!channel.projectId) expandBot(botId);
+      if (workspace) {
+        setWorkspaceTarget(null);
+        setShowInspector(true);
+        setInspectorTab(workspace.worktree ? "git" : "files");
+      }
       openChannelTab(channel.id);
       if (reused) {
         showToastMsg(`已切换到现有空会话「${channel.name}」`);
       }
       requestAnimationFrame(() => composerRef.current?.focus());
     } catch (error) {
+      if (workspace) throw error;
       showToastMsg(error instanceof Error ? error.message : String(error));
     } finally {
       setCreatingSession(false);
@@ -2283,6 +2323,11 @@ export function App() {
   };
 
   const handleArchiveChannel = async (channel: ChannelRecord) => {
+    if (openFileTabs.some(tab => tab.isDirty && tab.channelId && (tab.channelId === channel.id ||
+        channelMap.get(tab.channelId)?.session?.parentSessionId === channel.id))) {
+      showToastMsg("请先保存会话中的文件修改，再归档");
+      return;
+    }
     try {
       await api.archiveChannel(channel.id);
       if (activeChannelId === channel.id) cleanupDeletedChannelTabs(channel.id);
@@ -2296,6 +2341,7 @@ export function App() {
   const handleRestoreChannel = async (channel: ChannelRecord) => {
     try {
       await api.restoreChannel(channel.id);
+      if (!channel.projectId) expandBot(channel.memberBotIds[0]);
       showToastMsg(`已恢复「${channel.name}」`);
       await refreshCore();
     } catch (err) {
@@ -2330,6 +2376,13 @@ export function App() {
 
   const handleConfirmDelete = async () => {
     if (!deleteDialog) return;
+    if (openFileTabs.some(tab => tab.isDirty && (deleteDialog.kind === "channel"
+      ? tab.channelId === deleteDialog.id
+      : tab.botId === deleteDialog.id || (tab.channelId && channelMap.get(tab.channelId)?.memberBotIds[0] === deleteDialog.id)))) {
+      setDeleteDialog(null);
+      showToastMsg("请先保存文件修改，再删除");
+      return;
+    }
     if (deleteDialog.kind === "bot") {
       setDeleteBusy(true);
       try {
@@ -2524,7 +2577,7 @@ export function App() {
                   <button
                     className="tab-select"
                     aria-pressed={item.active}
-                    title={`${item.title}${pinned ? "（已固定 · 右键管理标签）" : "（右键管理标签 · 中键关闭）"}`}
+                    title={`${item.title}${ch.workspaceRoot ? "\n" + ch.workspaceRoot : ""}${pinned ? "（已固定 · 右键管理标签）" : "（右键管理标签 · 中键关闭）"}`}
                     onClick={() => openChannelTab(ch.id)}
                   >
                     {ch.type === "group" ? (
@@ -2632,7 +2685,11 @@ export function App() {
             title="新建主会话（选择智能体）"
             aria-expanded={showNewSessionMenu}
             aria-haspopup="menu"
-            onClick={() => setShowNewSessionMenu((v) => !v)}
+            onClick={() => {
+              if (activeChannel?.projectId || activeChannel?.worktreeBranch) {
+                setWorkspaceTarget({ kind: "channel", channel: activeChannel, current: true });
+              } else setShowNewSessionMenu((v) => !v);
+            }}
           >
             <IconPlus size={15} />
           </button>
@@ -2923,76 +2980,79 @@ export function App() {
         {showSidebar && (
           <aside className="sidebar">
             <PanelResizeHandle side="left" onResize={setLeftPanelWidth} />
-            <div className="sidebar-search-wrap">
-              <div className="sidebar-search">
-                <IconSearch size={14} />
-                <input
-                  aria-label="搜索侧栏"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索 Bot、会话或群聊"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="sidebar-search-clear"
-                    aria-label="清除搜索"
-                    onClick={() => setSearchQuery("")}
-                  >
-                    <IconClose size={12} />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div
-              className="sidebar-scroll"
-              onScroll={() => {
-                if (sidebarContextMenu) setSidebarContextMenu(null);
-              }}
-            >
-              {/* Bots Section */}
+            <div className="sidebar-scroll" onScroll={() => setSidebarContextMenu(null)}>
               <div className="sec-header">
-                <button
-                  type="button"
-                  className="sec-toggle"
-                  aria-expanded={botsOpen}
-                  onClick={() => setBotsOpen((v) => !v)}
-                >
-                  <IconChevronRight
-                    size={12}
-                    className={`disclosure-chevron ${botsOpen ? "open" : ""}`}
-                  />
+                <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
+                  <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
                   <span>Bots</span>
-                  <span className="sec-count">{filteredBots.length}</span>
                 </button>
                 <div className="sec-actions">
-                  <button
-                    type="button"
-                    className="sec-add-btn"
-                    title="创建 Bot"
-                    aria-label="创建 Bot"
-                    onClick={() => setShowCreateBot(true)}
-                  >
-                    <IconPlus size={14} />
-                  </button>
+                  <button className="sec-add-btn" title="搜索侧栏" aria-label="搜索侧栏" aria-expanded={searchOpen}
+                    onClick={() => { setSearchOpen(v => !v); setSearchQuery(""); }}><IconSearch /></button>
+                  <button className="sec-add-btn" title="新建协作群聊" aria-label="新建协作群聊"
+                    onClick={() => setShowCreateGroup(true)}><IconGroup size={15} /></button>
+                  <button className="sec-add-btn" title="创建 Bot" aria-label="创建 Bot"
+                    onClick={() => setShowCreateBot(true)}><IconPlus /></button>
                 </div>
               </div>
-
-              <Collapsible open={botsOpen} className="sec-collapsible">
+              {searchOpen && <div className="sidebar-search-wrap">
+                <div className="sidebar-search">
+                  <IconSearch size={14} />
+                  <input autoFocus aria-label="搜索侧栏" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+                    onKeyDown={e => { if (e.key === "Escape") { setSearchQuery(""); setSearchOpen(false); } }}
+                    placeholder="搜索 Bot、群聊、项目或会话" />
+                  <button className="sidebar-search-clear" aria-label="关闭搜索"
+                    onClick={() => { setSearchQuery(""); setSearchOpen(false); }}><IconClose size={12} /></button>
+                </div>
+              </div>}
+              <Collapsible open={botsOpen || !!q} className="sec-collapsible">
                 <div className="sec-list">
-                  {filteredBots.length === 0 ? (
-                    <div className="side-empty">
-                      <span>{bots.length === 0 ? "还没有创建任何 Bot" : "无匹配 Bot"}</span>
-                      {bots.length === 0 && (
+                  {filteredGroups.map((ch) => {
+                      const isActive = activeChannelId === ch.id;
+                      const isGroupContextOpen =
+                        sidebarContextMenu?.target.kind === "group" &&
+                        sidebarContextMenu.target.channel.id === ch.id;
+                      const memberBots = ch.memberBotIds.map(
+                        (id) => botMap.get(id) ?? { id, name: id }
+                      );
+                      return (
                         <button
-                          className="btn primary xs"
-                          onClick={() => setShowCreateBot(true)}
+                          key={ch.id}
+                          type="button"
+                          className={`bot-row group-card ${isActive ? "active" : ""} ${isGroupContextOpen ? "context-open" : ""} ${deletingChannelIds[ch.id] ? "is-deleting" : ""}`}
+                          onClick={() => openChannelTab(ch.id)}
+                          onContextMenu={(e) =>
+                            openSidebarContextMenu(e, { kind: "group", channel: ch })
+                          }
                         >
-                          <IconPlus size={12} /> 创建 Bot
+                          {memberBots.length >= 2 ? (
+                            <span className="sidebar-group-stack" aria-hidden="true">
+                              <BotAvatar value={botMap.get(ch.memberBotIds[1])?.avatar} size="xs" />
+                              <BotAvatar value={botMap.get(ch.memberBotIds[0])?.avatar} size="xs" />
+                            </span>
+                          ) : <GroupAvatar members={memberBots} size="md" />}
+                          <div className="bot-row-info">
+                            <div className="bot-row-top">
+                              <span className="bot-row-name">{ch.name}</span>
+                            </div>
+                            <div className="bot-row-sub">
+                              {memberBots.map((m) => m.name || m.id).join(", ")}
+                            </div>
+                          </div>
+                          {attentionChannelSet.has(ch.id) ? (
+                            <span className="session-attention-dot" title="等待审批或确认" />
+                          ) : ch.busy ? (
+                            <span className="activity-spinner" title="运行中" aria-label="运行中" />
+                          ) : finishedChannels.has(ch.id) ? (
+                            <span className="session-unread-dot" title="有新的任务结果" />
+                          ) : (channelUnreadMap[ch.id] ?? 0) > 0 ? (
+                            <span className="session-unread-dot" title="有未读通知" />
+                          ) : null}
                         </button>
-                      )}
-                    </div>
+                      );
+                    })}
+                  {filteredBots.length === 0 ? (
+                    !filteredGroups.length && <div className="sidebar-quiet">{bots.length ? "无匹配 Bot 或群聊" : "暂无 Bot"}</div>
                   ) : (
                     filteredBots.map((bot) => {
                       const dmId = `ch_dm_${bot.id}`;
@@ -3107,6 +3167,7 @@ export function App() {
                           opts?.isHome ? "默认主会话" : isPrimary ? "主会话" : "分会话",
                           progressLabel,
                           displayName,
+                          channel.workspaceRoot,
                           sessionRtLabel ? `引擎: ${sessionRtLabel}` : "",
                           channel.session?.model ? `模型: ${channel.session.model}` : "",
                           channel.session?.reasoningEffort
@@ -3179,7 +3240,7 @@ export function App() {
                               </span>
                             )}
                             <span className="bot-session-name">
-                              <span className="bot-session-title">{displayName}</span>
+                              <span className="bot-session-title">{channel.worktreeBranch && `${channel.worktreeBranch} · `}{displayName}</span>
                               {progressLabel && (
                                 <small className="task-activity">{progressLabel}</small>
                               )}
@@ -3236,6 +3297,7 @@ export function App() {
                         channels: dmChannels,
                         lastPrimarySessionByBot,
                       });
+                      const recent = sessions[0] && (!dmChannel || sessions[0].updatedAt > dmChannel.updatedAt) ? sessions[0] : dmChannel;
                       const openBot = async () => {
                         if (channelMap.has(targetBotSessionId)) return openChannelTab(targetBotSessionId);
                         try {
@@ -3319,9 +3381,10 @@ export function App() {
                                   <span className="bot-state-pill busy">运行中</span>
                                 ) : null}
                               </div>
-                              <div className="bot-row-sub">{bot.role}</div>
+                              <div className="bot-row-sub">{recent && recent.id !== dmId ? recent.name : bot.role}</div>
                             </div>
                             <div className="bot-row-controls">
+                              {recent && <time dateTime={recent.updatedAt} title={formatMessageTimestamp(recent.updatedAt)}>{sidebarTime(recent.updatedAt)}</time>}
                               {sessions.length > 0 && isCollapsed && (
                                 <span
                                   className={`bot-session-count ${hasAnyActiveSession ? "has-active" : ""}`}
@@ -3404,147 +3467,46 @@ export function App() {
                 </div>
               </Collapsible>
 
-              {archivedChannels.length > 0 && (
+              <div className="sec-divider" />
+              <ProjectSidebar projects={projects} channels={channels} bots={bots} query={q} active={activeChannel}
+                attention={attentionChannelSet} onOpen={openChannelTab} onNew={setWorkspaceTarget}
+                onMenu={(e, channel) => openSidebarContextMenu(e, { kind: "session", channel, bot: botMap.get(channel.memberBotIds[0]) })}
+                onError={showToastMsg} onRemove={async (id) => { await api.removeProject(id); await refreshCore(); }} />
+              {archivedChannels.length > 0 && (!q || filteredArchivedChannels.length > 0) && (
                 <>
                   <div className="sec-divider" />
                   <div className="sec-header">
-                    <button
-                      type="button"
-                      className="sec-toggle"
-                      aria-expanded={archivedOpen}
-                      onClick={() => setArchivedOpen((v) => !v)}
-                    >
-                      <IconChevronRight
-                        size={12}
-                        className={`disclosure-chevron ${archivedOpen ? "open" : ""}`}
-                      />
-                      <span>已归档</span>
-                      <span className="sec-count">{archivedChannels.length}</span>
+                    <button type="button" className="sec-toggle" aria-expanded={archivedOpen || !!q} onClick={() => setArchivedOpen(v => !v)}>
+                      <IconChevronRight size={12} className={`disclosure-chevron ${archivedOpen || q ? "open" : ""}`} />
+                      <span>已归档</span><span className="sec-count">{filteredArchivedChannels.length}</span>
                     </button>
                   </div>
-                  <Collapsible open={archivedOpen} className="sec-collapsible">
+                  <Collapsible open={archivedOpen || !!q} className="sec-collapsible">
                     <div className="sec-list">
-                      {filteredArchivedChannels.length === 0 ? (
-                        <div className="side-empty">没有匹配的归档会话</div>
-                      ) : (
-                        filteredArchivedChannels.map((channel) => {
-                          const bot = botMap.get(channel.memberBotIds[0]);
-                          return (
-                            <button
-                              key={channel.id}
-                              type="button"
-                              className="bot-session-row archived-session-row"
-                              title={`${channel.name} · ${bot?.name || channel.memberBotIds[0] || "未知 Bot"}`}
-                              onClick={() => void handleRestoreChannel(channel)}
-                              onContextMenu={(e) =>
-                                openSidebarContextMenu(e, { kind: "session", channel, bot })
-                              }
-                            >
-                              <span className="session-type-icon sub" aria-hidden="true">
-                                <IconFolder size={13} />
-                              </span>
-                              <span className="bot-session-name">
-                                <span className="bot-session-title">{channel.name}</span>
-                                <small className="task-activity">{bot?.name || channel.memberBotIds[0] || "未知 Bot"}</small>
-                              </span>
-                              <span className="archived-session-action">恢复</span>
-                            </button>
-                          );
-                        })
-                      )}
+                      {filteredArchivedChannels.map(channel => {
+                        const bot = botMap.get(channel.memberBotIds[0]);
+                        const source = [bot?.name || channel.memberBotIds[0], projects.find(p => p.id === channel.projectId)?.name,
+                          channel.worktreeBranch].filter(Boolean).join(" · ");
+                        return (
+                          <button key={channel.id} type="button" className="archived-session-row"
+                            aria-label={`恢复会话 ${channel.name} · ${source}`}
+                            title={`恢复会话「${channel.name}」\n${source} · ${formatMessageTimestamp(channel.updatedAt)}`}
+                            onClick={() => void handleRestoreChannel(channel)}
+                            onContextMenu={e => openSidebarContextMenu(e, { kind: "session", channel, bot })}>
+                            <BotAvatar value={bot?.avatar} size="sm" />
+                            <span className="bot-row-info">
+                              <span className="bot-row-name">{channel.name}</span>
+                              <span className="bot-row-sub">{source}</span>
+                            </span>
+                            <time dateTime={channel.updatedAt}>{sidebarTime(channel.updatedAt)}</time>
+                            <span className="archived-session-action"><IconRotateCcw size={14} /><span>恢复</span></span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </Collapsible>
                 </>
               )}
-
-              <div className="sec-divider" />
-
-              {/* Collaboration Groups Section */}
-              <div className="sec-header">
-                <button
-                  type="button"
-                  className="sec-toggle"
-                  aria-expanded={groupsOpen}
-                  onClick={() => setGroupsOpen((v) => !v)}
-                >
-                  <IconChevronRight
-                    size={12}
-                    className={`disclosure-chevron ${groupsOpen ? "open" : ""}`}
-                  />
-                  <span>协作群聊</span>
-                  <span className="sec-count">{filteredGroups.length}</span>
-                </button>
-                <div className="sec-actions">
-                  <button
-                    type="button"
-                    className="sec-add-btn"
-                    title="新建协作群聊"
-                    aria-label="新建协作群聊"
-                    onClick={() => setShowCreateGroup(true)}
-                  >
-                    <IconPlus size={14} />
-                  </button>
-                </div>
-              </div>
-
-              <Collapsible open={groupsOpen} className="sec-collapsible">
-                <div className="sec-list">
-                  {filteredGroups.length === 0 ? (
-                    <div className="side-empty">
-                      <span>新建群聊，把多个 Bot 拉进来协作</span>
-                      <button
-                        className="btn xs"
-                        onClick={() => setShowCreateGroup(true)}
-                      >
-                        <IconPlus size={12} /> 新建群聊
-                      </button>
-                    </div>
-                  ) : (
-                    filteredGroups.map((ch) => {
-                      const isActive = activeChannelId === ch.id;
-                      const isGroupContextOpen =
-                        sidebarContextMenu?.target.kind === "group" &&
-                        sidebarContextMenu.target.channel.id === ch.id;
-                      const memberBots = ch.memberBotIds.map(
-                        (id) => botMap.get(id) ?? { id, name: id }
-                      );
-                      return (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          className={`bot-row group-card ${isActive ? "active" : ""} ${isGroupContextOpen ? "context-open" : ""} ${deletingChannelIds[ch.id] ? "is-deleting" : ""}`}
-                          onClick={() => openChannelTab(ch.id)}
-                          onContextMenu={(e) =>
-                            openSidebarContextMenu(e, { kind: "group", channel: ch })
-                          }
-                        >
-                          <GroupAvatar members={memberBots} size="md" />
-                          <div className="bot-row-info">
-                            <div className="bot-row-top">
-                              <span className="bot-row-name">{ch.name}</span>
-                            </div>
-                            <div className="bot-row-sub">
-                              {memberBots.map((m) => m.name || m.id).join(" · ")}
-                            </div>
-                          </div>
-                          {attentionChannelSet.has(ch.id) ? (
-                            <span className="session-attention-dot" title="等待审批或确认" />
-                          ) : ch.busy ? (
-                            <span className="activity-spinner" title="运行中" aria-label="运行中" />
-                          ) : finishedChannels.has(ch.id) ? (
-                            <span className="session-unread-dot" title="有新的任务结果" />
-                          ) : (channelUnreadMap[ch.id] ?? 0) > 0 ? (
-                            <span className="session-unread-dot" title="有未读通知" />
-                          ) : null}
-                          <span className="group-member-count">
-                            {ch.memberBotIds.length} Bots
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </Collapsible>
             </div>
           </aside>
         )}
@@ -3778,9 +3740,12 @@ export function App() {
                   </svg>
                 </div>
                 <h1 className="empty-brand-title">haoAgent</h1>
-                <p className="empty-brand-sub">从侧边栏中选择一个 Bot 或协作群聊开始</p>
+                <p className="empty-brand-sub">选择项目、Bot 或协作群聊</p>
 
                 <div className="empty-actions">
+                  <button type="button" className="empty-action-btn" onClick={() => setWorkspaceTarget({ kind: "add" })}>
+                    <IconFolder size={15} /><span>添加项目</span>
+                  </button>
                   <button
                     type="button"
                     className="empty-action-btn"
@@ -4937,7 +4902,9 @@ export function App() {
               hidden={showSettings || workspaceView !== "chat" || tab !== activeFileTab}
               onClose={() => closeFileTab(tab.tabId)}
               onDirtyChange={setFileTabDirty}
-              onSaved={refreshCore}
+              workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
+                projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
+              onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}
               onToast={showToastMsg}
             />
           ))}
@@ -4946,6 +4913,7 @@ export function App() {
         {/* Right Inspector Panel */}
         {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
+            onWorktree={channel => setWorkspaceTarget({ kind: "channel", channel })}
             project={currentProject}
             onRefreshProject={refreshProject}
             attentionChannels={attentionChannelSet}
@@ -5035,6 +5003,12 @@ export function App() {
       </footer>
 
       {/* Modals */}
+      {workspaceTarget && <WorkspaceDialog target={workspaceTarget} bots={enabledBots} projects={projects}
+        runtimes={sessionRuntimes} busy={creatingSession} onClose={() => setWorkspaceTarget(null)}
+        onAdded={project => {
+          setProjects(prev => [project, ...prev.filter(p => p.id !== project.id)]);
+          setWorkspaceTarget({ kind: "project", project });
+        }} onCreate={(id, runtime, binding) => createSession(id, runtime, undefined, binding)} />}
       {showCreateBot && (
         <CreateBotModal
           runtimes={runtimes}
@@ -5084,6 +5058,7 @@ export function App() {
         sessionRuntimes={sessionRuntimes}
         creatingSession={creatingSession}
         onCreateSession={(bot, rt) => void createSession(bot.id, rt)}
+        onWorktree={bot => setWorkspaceTarget({ kind: "bot", bot })}
         onOpenBotSettings={(bot) => openSettings("bots", bot.id)}
         onToggleBotEnabled={(bot) => void handleToggleBotEnabled(bot)}
         onToggleBotCollapsed={(bot) => toggleBotCollapsed(bot.id)}

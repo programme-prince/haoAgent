@@ -23,6 +23,7 @@ export interface OpenFileTab {
 
 export function FileEditorPane(props: {
   tab: OpenFileTab;
+  workspaceLabel?: string;
   hidden: boolean;
   onClose: () => void;
   onDirtyChange: (tabId: string, dirty: boolean) => void;
@@ -87,12 +88,13 @@ export function FileEditorPane(props: {
   }, [props.tab.jump, isImage]);
 
   const handleSave = async () => {
-    if (props.tab.scope === "workspace" || readonly || isImage || !dirty || saving) return;
+    if (readonly || isImage || !dirty || saving || loading || error) return;
     setSaving(true);
     try {
       let persisted = content;
       if (isChannelScope) {
-        await api.writeChannelFile(props.tab.channelId!, props.tab.relPath, content);
+        await api.writeChannelFile(props.tab.channelId!, props.tab.relPath, content,
+          props.tab.scope === "workspace" ? savedContent : undefined);
       } else {
         const res = await api.writeBotFile(props.tab.botId, props.tab.relPath, content, savedContent);
         persisted = res.content ?? content;
@@ -146,10 +148,10 @@ export function FileEditorPane(props: {
       <div className="file-pane-header">
         <div className="file-pane-crumb">
           <IconFile size={14} />
-          <span className="file-pane-bot">
-            {isChannelScope
+          <span className="file-pane-bot" title={props.workspaceLabel}>
+            {props.workspaceLabel || (isChannelScope
               ? `#${props.tab.channelName || props.tab.channelId}`
-              : `@${props.tab.botId}`}
+              : `@${props.tab.botId}`)}
           </span>
           <span className="file-pane-sep">/</span>
           <span className="file-pane-path mono" title={props.tab.relPath}>{props.tab.relPath}</span>
@@ -196,7 +198,9 @@ export function FileEditorPane(props: {
               </button>
             </>
           )}
-          <button className="icon-btn" title="重新加载文件" disabled={loading || saving} onClick={() => void load()}>
+          <button className="icon-btn" title="重新加载文件" disabled={loading || saving} onClick={() => {
+            if (!dirty || window.confirm("重新加载将放弃未保存的修改，继续吗？")) void load();
+          }}>
             <IconRefresh size={14} />
           </button>
           {!readonly && !isImage && (

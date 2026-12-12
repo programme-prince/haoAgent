@@ -14,6 +14,7 @@ import type {
 import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { CollaborationTimeline } from "./CollaborationTimeline.js";
+import { GitMark, GitPanel, useGitWorkspace } from "./GitPanel.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
 import {
@@ -37,6 +38,8 @@ import {
   IconFilter,
   IconFolder,
   IconGroup,
+  IconGitFork,
+  IconCheckSquare,
   IconHome,
   IconListTree,
   IconMoreHorizontal,
@@ -50,7 +53,7 @@ import {
   IconZap,
 } from "../icons.js";
 
-export type InspectorTab = "overview" | "timeline" | "extensions" | "files";
+export type InspectorTab = "overview" | "timeline" | "extensions" | "files" | "git" | "pr";
 type InspectorSubview = null | "settings" | "memory" | "automations";
 type OpenPopover = null | "filter" | "more" | "fileScope" | "fileMore";
 
@@ -121,6 +124,7 @@ export function Inspector(props: {
   activeMessageId?: string;
   project?: Awaited<ReturnType<typeof api.listChannelFiles>>;
   onRefreshProject?: () => void;
+  onWorktree: (channel: ChannelRecord) => void;
   channels: ChannelRecord[];
   bots: BotConfig[];
   runtimes: RuntimeHealthInfo[];
@@ -226,8 +230,11 @@ export function Inspector(props: {
   }, [openPopover]);
 
   const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
-  const effectiveTab: InspectorTab =
-    isGroup && props.activeTab === "extensions" ? "overview" : props.activeTab;
+  const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
+  const effectiveTab: InspectorTab = (isGroup && props.activeTab === "extensions") ||
+    (!dm && (props.activeTab === "git" || props.activeTab === "pr")) ? "overview" : props.activeTab;
+  const git = useGitWorkspace(effectiveTab === "git" || effectiveTab === "pr" ||
+    (effectiveTab === "files" && projectView) ? dm?.id : undefined, props.project);
 
   // Data loaders
   const itemRequest = useRef(0);
@@ -405,6 +412,7 @@ export function Inspector(props: {
       const isDir = node.type === "dir";
       const isExpanded = Boolean(fileFilter.trim()) || Boolean(expandedDirs[node.path]);
       const isActive = !isDir && props.activeFilePath === node.path;
+      const mark = projectView ? git.marks.get(node.path) : undefined;
       return (
         <div key={node.path}>
           <button
@@ -428,7 +436,8 @@ export function Inspector(props: {
             <span className="ins-file-icon">
               {isDir ? <IconFolder size={14} /> : <IconFile size={14} />}
             </span>
-            <span className="ins-file-name">{node.name}</span>
+            <span className="ins-file-name" data-status={mark?.status}>{node.name}</span>
+            {mark && <GitMark change={mark} />}
           </button>
           {isDir && isExpanded && node.children && node.children.length > 0 && (
             <div>{renderTreeNodes(node.children, depth + 1)}</div>
@@ -545,12 +554,13 @@ export function Inspector(props: {
           </button>
         </div>
       ) : (
-        <div className="ins-topbar">
+        <div className={`ins-topbar ${dm ? "with-git" : ""}`}>
           <div className="ins-tab-strip" role="tablist">
             <button
               type="button"
               role="tab"
               aria-selected={effectiveTab === "overview"}
+              title="主页" aria-label="主页"
               className={`ins-pill-tab ${effectiveTab === "overview" ? "active" : ""}`}
               onClick={() => {
                 setSubview(null);
@@ -564,6 +574,7 @@ export function Inspector(props: {
               type="button"
               role="tab"
               aria-selected={effectiveTab === "timeline"}
+              title="时间线" aria-label="时间线"
               className={`ins-pill-tab ${effectiveTab === "timeline" ? "active" : ""}`}
               onClick={() => {
                 setSubview(null);
@@ -578,6 +589,7 @@ export function Inspector(props: {
                 type="button"
                 role="tab"
                 aria-selected={effectiveTab === "extensions"}
+                title="扩展" aria-label="扩展"
                 className={`ins-pill-tab ${effectiveTab === "extensions" ? "active" : ""}`}
                 onClick={() => {
                   setSubview(null);
@@ -592,6 +604,7 @@ export function Inspector(props: {
               type="button"
               role="tab"
               aria-selected={effectiveTab === "files"}
+              title="文件" aria-label="文件"
               className={`ins-pill-tab ${effectiveTab === "files" ? "active" : ""}`}
               onClick={() => {
                 setSubview(null);
@@ -601,6 +614,16 @@ export function Inspector(props: {
               <IconFile size={14} />
               <span>文件</span>
             </button>
+            {dm && <>
+              <button role="tab" aria-label="Git 更改" title="Git 更改" aria-selected={effectiveTab === "git"}
+                className={`ins-pill-tab ${effectiveTab === "git" ? "active" : ""}`} onClick={() => props.onTabChange("git")}>
+                <IconGitFork size={15} /><span>Git</span>
+              </button>
+              <button role="tab" aria-label="拉取请求" title="拉取请求" aria-selected={effectiveTab === "pr"}
+                className={`ins-pill-tab ${effectiveTab === "pr" ? "active" : ""}`} onClick={() => props.onTabChange("pr")}>
+                <IconCheckSquare size={15} /><span>PR</span>
+              </button>
+            </>}
           </div>
         </div>
       )}
@@ -665,6 +688,9 @@ export function Inspector(props: {
             onReload={loadAutomations}
             onToast={props.onToast}
           />
+        ) : dm && (effectiveTab === "git" || effectiveTab === "pr") ? (
+          <GitPanel key={dm.id} data={git} channelId={dm.id} pr={effectiveTab === "pr"}
+            onWorktree={() => props.onWorktree(dm)} onFile={file => props.onOpenChannelFile?.(dm, file, true, "workspace")} />
         ) : effectiveTab === "overview" ? (
           /* ── Tab 1: 主页 (Home) ── */
           isGroup && props.activeChannel ? (

@@ -53,7 +53,15 @@ CREATE TABLE IF NOT EXISTS bots (
     updated_at          TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS projects (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT NOT NULL,
+    root                TEXT NOT NULL UNIQUE
+);
+
 CREATE TABLE IF NOT EXISTS channels (
+    project_id          TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    worktree_branch     TEXT,
     id                  TEXT PRIMARY KEY,
     type                TEXT NOT NULL,
     name                TEXT NOT NULL,
@@ -321,6 +329,12 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   db.exec(DAEMON_SCHEMA_SQL);
   // Older installations had exactly one coordinator per bot. Backfill only once.
   const channelCols = db.prepare("PRAGMA table_info(channels)").all();
+  if (!channelCols.some(column => column.name === "worktree_branch")) {
+    db.exec("ALTER TABLE channels ADD COLUMN worktree_branch TEXT");
+  }
+  if (!channelCols.some(column => column.name === "project_id")) {
+    db.exec("ALTER TABLE channels ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL");
+  }
   if (!channelCols.some(column => column.name === "parent_session_id")) {
     db.exec(`BEGIN IMMEDIATE;
       ALTER TABLE channels ADD COLUMN parent_session_id TEXT REFERENCES channels(id) ON DELETE SET NULL;

@@ -81,6 +81,8 @@ const CONTEXT_VISIBLE_RECEIPT = `NOT (sender_type = 'system' AND trace_id GLOB '
 ))`;
 
 interface ChannelRow {
+  worktree_branch: string | null;
+  project_id: string | null;
   parent_session_id: string | null;
   id: string;
   type: ChannelRecord["type"];
@@ -395,10 +397,16 @@ export class CollabEngine implements HubBackendBridge {
   findReusableEmptyBotSession(
     botId: string,
     runtimeType: InteractiveRuntimeType,
-    parentSessionId?: string
+    parentSessionId?: string,
+    binding?: { projectId?: string; workspaceRoot: string }
   ): ChannelRecord | null {
+    const parent = parentSessionId ? this.getChannel(parentSessionId) : null;
+    const root = binding?.workspaceRoot || parent?.workspaceRoot || this.botRegistry.getBot(botId)?.workspaceRoot ||
+      this.settingsStore?.getSettings().defaultWorkspaceRoot || (this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : "");
     const candidates = this.listChannels().filter(
       (channel) =>
+        channel.projectId === (binding?.projectId ?? parent?.projectId) &&
+        !path.relative(root, channel.workspaceRoot) &&
         channel.type === "dm" &&
         !channel.archived &&
         channel.memberBotIds[0] === botId &&
@@ -423,7 +431,7 @@ export class CollabEngine implements HubBackendBridge {
   createBotSession(
     botId: string,
     input: CreateBotSessionInput,
-    internalOptions?: { workspaceRoot?: string; approvalPolicy?: ApprovalPolicy }
+    internalOptions?: { workspaceRoot?: string; approvalPolicy?: ApprovalPolicy; projectId?: string; worktreeBranch?: string }
   ): ChannelRecord {
     const bot = this.botRegistry.getBot(botId);
     if (!bot?.enabled) throw new Error("Bot 不可用");
@@ -431,8 +439,14 @@ export class CollabEngine implements HubBackendBridge {
     if (input.parentSessionId && (!parent?.session?.primary || parent.archived || parent.memberBotIds[0] !== botId)) {
       throw new Error("请选择当前 Bot 的主会话作为父会话");
     }
+    const projectId = parent?.projectId ?? internalOptions?.projectId ?? input.projectId;
+    const project = projectId ? this.db.prepare("SELECT root FROM projects WHERE id = ?").get(projectId) : null;
+    if (projectId && !project) throw new Error("项目已移除，请刷新");
+    const workspaceRoot = internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || String(project?.root ?? "") ||
+      bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || "");
+    if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error("项目工作目录不存在");
     if (input.reuseEmpty) {
-      const existing = this.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId);
+      const existing = this.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, { projectId, workspaceRoot });
       if (existing) return existing;
     }
     this.db.exec("BEGIN");
@@ -443,10 +457,11 @@ export class CollabEngine implements HubBackendBridge {
         name: input.name ?? `${label} 新会话`,
         masterBotId: botId,
         memberBotIds: [botId],
-        workspaceRoot: internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || ""),
+        workspaceRoot,
         maxHops: 4,
       });
-      if (parent) this.db.prepare("UPDATE channels SET parent_session_id = ? WHERE id = ?").run(parent.id, channel.id);
+      this.db.prepare("UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ? WHERE id = ?")
+        .run(parent?.id ?? null, projectId ?? null, parent?.worktreeBranch ?? internalOptions?.worktreeBranch ?? null, channel.id);
       const defaultPolicy = this.resolveDefaultApprovalPolicy(bot, input.runtimeType);
       const effectivePolicy =
         internalOptions?.approvalPolicy ?? input.approvalPolicy ?? defaultPolicy;
@@ -531,9 +546,8 @@ export class CollabEngine implements HubBackendBridge {
             source.session?.model ?? null,
             source.session?.reasoningEffort ?? null
           );
-        if (source.session?.parentSessionId) {
-          this.db.prepare("UPDATE channels SET parent_session_id = ? WHERE id = ?").run(source.session.parentSessionId, newChannel.id);
-        }
+        this.db.prepare("UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ? WHERE id = ?")
+          .run(source.session?.parentSessionId ?? null, source.projectId ?? null, source.worktreeBranch ?? null, newChannel.id);
       } else {
         const branchName = options?.name?.trim() || `${source.name} · 分支`;
         newChannel = this.createChannel({
@@ -838,6 +852,9 @@ export class CollabEngine implements HubBackendBridge {
   updateChannel(channelId: string, patch: UpdateChannelInput): ChannelRecord | null {
     const existing = this.getChannel(channelId);
     if (!existing) return null;
+    if ((existing.projectId || existing.worktreeBranch) && patch.workspaceRoot !== undefined && patch.workspaceRoot !== existing.workspaceRoot) {
+      throw new Error("项目会话不能更换工作目录，请新建会话");
+    }
     const now = new Date().toISOString();
 
     this.db
@@ -2083,6 +2100,9 @@ export class CollabEngine implements HubBackendBridge {
 
     try {
       signal.throwIfAborted();
+      if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error(`工作目录不存在，请检查项目或 Worktree：${cwd}`);
+      }
       session = await this.runtimeManager.createSession(runtimeType, {
         botId: bot.id,
         botName: bot.name,
@@ -3174,7 +3194,11 @@ export class CollabEngine implements HubBackendBridge {
       );
     }
 
-    const project = params.workspaceRoot?.trim() || taskProject(params.task);
+    const bound = callerChannel.projectId || callerChannel.worktreeBranch;
+    const project = params.workspaceRoot?.trim() || (bound ? callerChannel.workspaceRoot : taskProject(params.task));
+    if (bound && project && path.relative(callerChannel.workspaceRoot, project)) {
+      throw new Error("请在当前项目或 Worktree 目录派发分会话，其他目录请另开主会话");
+    }
     if (project) {
       // On Windows a lone "\" or "/" prefix depends on the daemon's current drive, so require a drive or UNC path.
       const complete = process.platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\)/i.test(project) : path.isAbsolute(project);
@@ -3867,6 +3891,9 @@ export class CollabEngine implements HubBackendBridge {
       `## 当前身份与人设（SOUL.md，优先级低于用户当前明确请求）\n- Bot ID: \`${bot.id}\`\n- 名称: ${bot.name}\n- 角色定位: ${bot.role}\n\n${bot.persona}`,
     ];
 
+    if (channel.projectId || channel.worktreeBranch) {
+      parts.push(`当前会话工作目录：${JSON.stringify(channel.workspaceRoot)}。请以此目录为项目根目录，分会话沿用此目录。`);
+    }
     // 增量热更新检测：会话进行中若外部修改了 SOUL.md 或 MEMORY.md，提醒模型以最新内容为准
     const cacheKey = `${bot.id}:${channel.id}`;
     const memoryRaw = this.memoryStore.readRawMarkdown(bot.id);
@@ -3926,6 +3953,8 @@ export class CollabEngine implements HubBackendBridge {
       .filter(
         (ch) =>
           ch.id !== channel.id &&
+          ch.projectId === channel.projectId &&
+          (!(channel.worktreeBranch || ch.worktreeBranch) || ch.workspaceRoot === channel.workspaceRoot) &&
           ch.updatedAt >= cutoffIso &&
           (bot.isMaster || ch.memberBotIds.includes(bot.id))
       )
@@ -4194,6 +4223,8 @@ export class CollabEngine implements HubBackendBridge {
         busy: this.isSessionBusy(row.id),
       } }),
       name: row.name,
+      projectId: row.project_id ?? undefined,
+      worktreeBranch: row.worktree_branch ?? undefined,
       masterBotId: row.master_bot_id,
       memberBotIds: memberRows.map((m) => m.bot_id),
       workspaceRoot: settings?.saved_cwd || row.workspace_root.trim() || (this.dataDir && row.type === "group"

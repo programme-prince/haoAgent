@@ -8,6 +8,7 @@ import {
   IconCopy,
   IconEdit,
   IconFolder,
+  IconGitFork,
   IconPause,
   IconPlay,
   IconPlus,
@@ -66,6 +67,7 @@ export function SidebarContextMenu(props: {
   onRenameBot: (bot: BotConfig) => void;
   onCreateChild: (botId: string, parentId: string, runtime: InteractiveRuntimeType) => void;
   onCreateSession: (bot: BotConfig, runtime: InteractiveRuntimeType) => void;
+  onWorktree: (bot: BotConfig) => void;
   sessionRuntimes: RuntimeChoice[];
   creatingSession: boolean;
   onOpenBotSettings: (bot: BotConfig) => void;
@@ -163,6 +165,8 @@ export function SidebarContextMenu(props: {
         disabled: !bot.enabled,
         create: rt => props.onCreateSession(bot, rt),
       },
+      ...(bot.enabled ? [{ key: "worktree", label: "在 Worktree 中新建会话", icon: <IconGitFork size={14} />,
+        onClick: () => props.onWorktree(bot) }] : []),
       {
         key: "settings",
         label: "Bot 设置...",

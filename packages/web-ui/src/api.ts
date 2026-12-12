@@ -18,6 +18,8 @@ import type {
   DiscoveredMcpServersResponse,
   ForgetMemoryResult,
   GlobalMcpServerRecord,
+  GitWorkspace,
+  ProjectRecord,
   LocalSkillsResponse,
   MemoryItem,
   MessageRecord,
@@ -104,6 +106,14 @@ export interface RuntimeLoginResult {
 }
 
 export const api = {
+  addProject: (root: string) => request<{ project: ProjectRecord }>("/api/v1/projects", {
+    method: "POST", body: JSON.stringify({ root }),
+  }),
+  removeProject: (id: string) => request<{ deleted: boolean }>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  gitWorkspace: (scope: "channels" | "projects" | "bots", id: string) =>
+    request<GitWorkspace>(`/api/v1/${scope}/${encodeURIComponent(id)}/git`),
+  gitDiff: (channelId: string, file: string) => request<{ diff: string }>(
+    `/api/v1/channels/${encodeURIComponent(channelId)}/git/diff?path=${encodeURIComponent(file)}`),
   translateThought: (provider: "bing" | "google", target: string, text: string, signal: AbortSignal) =>
     request<{ text: string }>("/api/v1/thought-translation", {
       method: "POST", body: JSON.stringify({ provider, target, text }), signal,
@@ -255,7 +265,7 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
-  listChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels"),
+  listChannels: () => request<{ channels: ChannelRecord[]; projects: ProjectRecord[] }>("/api/v1/channels"),
   listArchivedChannels: () => request<{ channels: ChannelRecord[] }>("/api/v1/channels/archived"),
   createChannel: (input: CreateChannelInput) =>
     request<{ channel: ChannelRecord }>("/api/v1/channels", {
@@ -298,10 +308,10 @@ export const api = {
     }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${workspacePreview ? "&scope=workspace" : ""}`
     ),
-  writeChannelFile: (channelId: string, relPath: string, content: string) =>
+  writeChannelFile: (channelId: string, relPath: string, content: string, workspaceOriginal?: string) =>
     request<{ ok: boolean; path: string }>(
-      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}`,
-      { method: "PUT", body: JSON.stringify({ content }) }
+      `/api/v1/channels/${encodeURIComponent(channelId)}/file?path=${encodeURIComponent(relPath)}${workspaceOriginal !== undefined ? "&scope=workspace" : ""}`,
+      { method: "PUT", body: JSON.stringify({ content, originalContent: workspaceOriginal }) }
     ),
   uploadChannelFiles: (
     channelId: string,

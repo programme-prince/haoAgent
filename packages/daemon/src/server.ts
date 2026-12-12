@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -51,6 +53,7 @@ import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { taskProject } from "./core/project-root.js";
+import { gitDiff, gitWorkspace, localDirectory, resolveWorktree } from "./core/git-workspace.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
@@ -118,7 +121,7 @@ function buildFileTree(rootDir: string, relDir = "", depth = 0): BotFileNode[] {
   const entries = fs.readdirSync(absDir, { withFileTypes: true });
   const nodes: BotFileNode[] = [];
   for (const entry of entries) {
-    if (entry.isDirectory() && IGNORED_TREE_DIRS.has(entry.name)) continue;
+    if (entry.name === ".git" || (entry.isDirectory() && IGNORED_TREE_DIRS.has(entry.name))) continue;
     const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       nodes.push({
@@ -299,7 +302,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     const fallback = getBotWorkspaceDir(id, dataDir);
     const cwd = channel.workspaceRoot || botRegistry.getBot(id)?.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || fallback;
     // Only legacy dispatched subsessions recover the project named by their task; normal DMs keep their bound cwd.
-    if (channel.session?.parentSessionId && [fallback, getBotDir(id, dataDir)].some(root => !path.relative(root, cwd))) {
+    if (!channel.projectId && channel.session?.parentSessionId && [fallback, getBotDir(id, dataDir)].some(root => !path.relative(root, cwd))) {
       const first = db.prepare(`SELECT content FROM messages WHERE channel_id = ? AND sender_type = 'user' ORDER BY id LIMIT 1`)
         .get(channel.id) as { content: string } | undefined;
       if (first) return taskProject(first.content) ?? cwd;
@@ -530,14 +533,67 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!id) return sendJson(res, 404, { error: "Bot not found" });
         return sendJson(res, 200, { channel: collabEngine.getChannel(id) });
       }
+      if (pathname === "/api/v1/projects") {
+        if (req.method === "GET") return sendJson(res, 200, { projects: db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all() });
+        if (req.method === "POST") {
+          const body = await readJsonBody(req) as { root?: unknown };
+          const root = localDirectory(body.root);
+          const existing = db.prepare("SELECT * FROM projects WHERE root = ?").get(root);
+          if (existing) return sendJson(res, 200, { project: existing });
+          const project = { id: randomUUID(), name: path.basename(root), root };
+          db.prepare("INSERT INTO projects (id, name, root) VALUES (?, ?, ?)").run(project.id, project.name, root);
+          return sendJson(res, 201, { project });
+        }
+      }
+      const removeProject = pathname.match(/^\/api\/v1\/projects\/([^/]+)$/);
+      if (removeProject && req.method === "DELETE") {
+        const removed = db.prepare("DELETE FROM projects WHERE id = ?").run(removeProject[1]);
+        return sendJson(res, 200, { deleted: Boolean(removed.changes) });
+      }
+      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(\/diff)?$/);
+      if (gitMatch && req.method === "GET") {
+        const [, scope, key, diff] = gitMatch;
+        const id = decodeURIComponent(key);
+        let directory: string;
+        if (scope === "channels") {
+          const channel = collabEngine.getChannel(id);
+          if (!channel) throw new Error("会话不存在");
+          directory = previewRoot(channel);
+        } else if (scope === "projects") {
+          directory = localDirectory(db.prepare("SELECT root FROM projects WHERE id = ?").get(id)?.root);
+        } else {
+          const bot = botRegistry.getBot(id);
+          if (!bot) throw new Error("Bot 不存在");
+          directory = bot.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(id, dataDir);
+        }
+        try {
+          return sendJson(res, 200, diff ? { diff: await gitDiff(directory, url.searchParams.get("path") || "") } : await gitWorkspace(directory));
+        } catch (error) {
+          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取 Git 状态" });
+        }
+      }
       const botSessionsMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/sessions$/);
       if (botSessionsMatch && req.method === "POST") {
         const botId = decodeURIComponent(botSessionsMatch[1]);
         const input = CreateBotSessionInputSchema.parse(await readJsonBody(req));
+        const bot = botRegistry.getBot(botId);
+        if (!bot?.enabled) throw new Error("Bot 不可用");
+        if (input.parentSessionId && (input.worktree || input.projectId || input.sourceChannelId)) throw new Error("分会话沿用主会话目录");
+        const source = input.sourceChannelId ? collabEngine.getChannel(input.sourceChannelId) : null;
+        if (input.sourceChannelId && (!source || source.type !== "dm" || source.archived || source.memberBotIds[0] !== botId || input.projectId)) {
+          throw new Error("来源会话不可用");
+        }
+        const projectId = source?.projectId ?? input.projectId;
+        const base = source ? previewRoot(source) : projectId ? localDirectory(db.prepare("SELECT root FROM projects WHERE id = ?").get(projectId)?.root)
+          : bot.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir);
+        const tree = input.worktree ? await resolveWorktree(base, input.worktree, dataDir) : undefined;
+        const workspaceRoot = tree?.directory ?? base;
+        const worktreeBranch = tree?.branch ?? source?.worktreeBranch;
+        const binding = input.parentSessionId ? undefined : { projectId, workspaceRoot, worktreeBranch };
         const existingEmpty = input.reuseEmpty
-          ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId)
+          ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, binding)
           : null;
-        const channel = existingEmpty ?? collabEngine.createBotSession(botId, input);
+        const channel = existingEmpty ?? collabEngine.createBotSession(botId, input, binding);
         return sendJson(res, existingEmpty ? 200 : 201, {
           channel,
           reused: Boolean(existingEmpty),
@@ -786,7 +842,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       // ── Channels & Messages API ──
       if (pathname === "/api/v1/channels" && req.method === "GET") {
-        sendJson(res, 200, { channels: collabEngine.listChannels() });
+        sendJson(res, 200, { channels: collabEngine.listChannels(), projects: db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all() });
         return;
       }
       if (pathname === "/api/v1/channels/archived" && req.method === "GET") {
@@ -924,18 +980,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const useCustomDir =
           Boolean(channel.workspaceRoot) &&
           path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-        const workspacePreview = url.searchParams.get("scope") === "workspace";
-        if (workspacePreview && req.method !== "GET") return sendJson(res, 405, { error: "文件引用仅供预览" });
-        const workspace = previewRoot(channel);
-        const browseDir = workspacePreview ? workspace : useCustomDir ? channel.workspaceRoot : groupDir;
+        const workspaceFile = url.searchParams.get("scope") === "workspace";
+        if (channel.type === "dm" && !workspaceFile) return sendJson(res, 400, { error: "请指定会话工作区" });
+        const browseDir = workspaceFile ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
         const fullPath = resolveSafeBotPath(browseDir, relPath);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
 
         const normRel = relPath.replace(/\\/g, "/");
         const isManagedReadonly =
-          !useCustomDir && (normRel === "group.json" || normRel === "transcript.jsonl");
+          !workspaceFile && !useCustomDir && (normRel === "group.json" || normRel === "transcript.jsonl");
+        if (req.method === "GET" || (workspaceFile && req.method === "PUT")) {
+          const body = req.method === "PUT" ? await readJsonBody(req) as { content?: unknown; originalContent?: unknown } : null;
+          if (req.method === "PUT" && (!body || typeof body.content !== "string" || typeof body.originalContent !== "string")) {
+            return sendJson(res, 400, { error: "缺少原始内容，请重新加载文件" });
+          }
 
-        if (req.method === "GET") {
           if (!fs.existsSync(fullPath)) {
             return sendJson(res, 404, { error: `File not found: ${relPath}` });
           }
@@ -943,12 +1002,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (stat.isDirectory()) {
             return sendJson(res, 400, { error: "Target path is a directory" });
           }
-          if (workspacePreview) {
-            const relative = path.relative(fs.realpathSync(workspace), fs.realpathSync(fullPath));
+          let readonly = isManagedReadonly;
+          if (workspaceFile) {
+            const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
             if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
               return sendJson(res, 403, { error: "文件位于当前工作区外" });
             }
             if (stat.size > 12 * 1024 * 1024) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            // A task can mention a different repository. Only edit explicitly bound workspaces.
+            const parentId = channel.session?.parentSessionId;
+            const parent = parentId && collabEngine.getChannel(parentId);
+            const inferred = parentId && !channel.projectId && !channel.worktreeBranch &&
+              (!parent || !parent.workspaceRoot || path.relative(parent.workspaceRoot, browseDir) !== "");
+            readonly = channel.type !== "dm" || channel.archived || Boolean(inferred) || stat.nlink !== 1 ||
+              fs.lstatSync(fullPath).isSymbolicLink() || normRel.split("/").some(part => /^\.git$/i.test(part) || part.includes(":")) ||
+              relative.split(path.sep).some(part => /^\.git$/i.test(part));
+            if (body && (readonly || getImageMime(fullPath))) return sendJson(res, 403, { error: "该文件仅供预览" });
           }
           const mime = getImageMime(fullPath);
           if (mime) {
@@ -962,14 +1031,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               content: "",
             });
           }
-          const content = fs.readFileSync(fullPath, "utf-8");
-          if (workspacePreview && (content.includes("\0") || content.startsWith("%PDF-"))) {
+          const bytes = fs.readFileSync(fullPath);
+          const content = bytes.toString("utf8");
+          if (workspaceFile && (!isUtf8(bytes) || content.includes("\0") || content.startsWith("%PDF-"))) {
             return sendJson(res, 415, { error: "此文件格式请在桌面端定位后打开" });
+          }
+          if (body && typeof body.content === "string") {
+            if (body.originalContent !== content) return sendJson(res, 409, { error: "磁盘文件已更改，未覆盖。请先保留你的修改，再重新加载文件。" });
+            if (body.content.includes("\0") || Buffer.byteLength(body.content) > 12 * 1024 * 1024) {
+              return sendJson(res, 413, { error: "仅支持保存 12 MB 以内的文本文件" });
+            }
+            fs.writeFileSync(fullPath, body.content, "utf8");
+            return sendJson(res, 200, { ok: true, path: normRel });
           }
           return sendJson(res, 200, {
             path: relPath,
             name: path.basename(fullPath),
-            readonly: workspacePreview || isManagedReadonly,
+            readonly,
             isImage: false,
             content,
           });

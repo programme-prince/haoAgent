@@ -170,6 +170,13 @@ async function createMainWindow(): Promise<void> {
     fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
   ));
   const win = mainWindow;
+  win.webContents.ipc.handle("haoagent:choose-project", async (event) => {
+    if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href) {
+      throw new Error("无法选择项目目录");
+    }
+    const result = await dialog.showOpenDialog(win, { title: "添加项目", properties: ["openDirectory"] });
+    return result.filePaths[0] ?? null;
+  });
   win.webContents.ipc.handle("haoagent:reveal-file", async (event, file: unknown) => {
     if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href ||
         typeof file !== "string" || !path.isAbsolute(file) ||

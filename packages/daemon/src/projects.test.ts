@@ -1,0 +1,148 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ChannelRecord, GitWorkspace, ProjectRecord } from "@haoagent/shared";
+import { startDaemonServer, type DaemonInstance } from "./server.js";
+
+let temp: string, root: string, daemon: DaemonInstance;
+const git = (...args: string[]) => execFileSync("git", args, { cwd: root, windowsHide: true });
+async function request<T>(endpoint: string, body?: unknown, method = body ? "POST" : "GET"): Promise<T> {
+  const result = await fetch(daemon.baseUrl + "/api/v1/" + endpoint, { method, body: JSON.stringify(body) });
+  const json = await result.json() as T & { error?: string };
+  if (!result.ok) throw new Error(json.error);
+  return json;
+}
+const session = async (options: object) => (await request<{ channel: ChannelRecord }>("bots/dev/sessions", {
+  runtimeType: "codex-app", reuseEmpty: true, ...options,
+})).channel;
+const options = () => ({ dataDir: path.join(temp, "data"), dbPath: path.join(temp, "test.db"), port: 0,
+  seedDefaults: false, startAutomationScheduler: false, watchMemoryFiles: false });
+beforeEach(async () => {
+  temp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-project-"));
+  root = path.join(temp, "项目 repo");
+  fs.mkdirSync(root);
+  git("init", "-q", "-b", "main");
+  git("config", "core.autocrlf", "false");
+  fs.writeFileSync(path.join(root, "a b.md"), "initial\n");
+  fs.writeFileSync(path.join(root, ".gitignore"), "out/\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "initial");
+  daemon = await startDaemonServer(options());
+  daemon.botRegistry.createBot({ id: "dev", name: "Dev", role: "", avatar: "", persona: "", runtimeType: "mock",
+    runtimeConfig: {}, workspaceRoot: root, isMaster: true, extraMcpServers: [], approvalPolicy: "ask-all" });
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await daemon.close();
+  fs.rmSync(temp, { recursive: true, force: true });
+});
+
+it("retains project bindings across restart, forks and children without capturing ordinary Bot sessions", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  expect(await request("projects", { root })).toEqual({ project });
+  const plain = await session({});
+  const primary = await session({ projectId: project.id });
+  expect(primary.id).not.toBe(plain.id);
+  expect((await session({ projectId: project.id })).id).toBe(primary.id);
+  expect((await session({})).id).toBe(plain.id);
+  const other = path.join(temp, "plain");
+  fs.mkdirSync(other);
+  const second = await request<{ project: ProjectRecord }>("projects", { root: other });
+  const different = await session({ projectId: second.project.id });
+  expect(different.workspaceRoot).toBe(other);
+  expect(different.id).not.toBe(primary.id);
+  const child = await session({ parentSessionId: primary.id });
+  const fork = daemon.collabEngine.forkChannelSession(primary.id).channel;
+  await daemon.close();
+  daemon = await startDaemonServer(options());
+  for (const ch of [primary, child, fork]) expect(daemon.collabEngine.getChannel(ch.id)).toMatchObject({ workspaceRoot: root, projectId: project.id });
+  await request("projects/" + project.id, undefined, "DELETE");
+  expect(daemon.collabEngine.getChannel(primary.id)?.projectId).toBeUndefined();
+  expect(daemon.collabEngine.getChannel(primary.id)?.workspaceRoot).toBe(root);
+  expect(fs.existsSync(root)).toBe(true);
+});
+
+it("saves bound UTF-8 text, rejects stale writes, missing files and protected paths", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const current = await session({ projectId: project.id });
+  const bot = await session({});
+  const file = (channel: ChannelRecord, name: string) => `channels/${channel.id}/file?scope=workspace&path=${encodeURIComponent(name)}`;
+  const save = (name: string, originalContent?: string) => request(file(current, name), { content: "编辑后\n", originalContent }, "PUT");
+  expect(await request(file(bot, "a b.md"))).toMatchObject({ readonly: false });
+  expect(await request(file(current, "a b.md"))).toMatchObject({ readonly: false, content: "initial\n" });
+  await save("a b.md", "initial\n");
+  expect(fs.readFileSync(path.join(root, "a b.md"), "utf8")).toBe("编辑后\n");
+  fs.writeFileSync(path.join(root, "a b.md"), "other change");
+  await expect(save("a b.md", "编辑后\n")).rejects.toThrow("磁盘文件已更改");
+  await expect(save("a b.md")).rejects.toThrow("原始内容");
+  expect(fs.readFileSync(path.join(root, "a b.md"), "utf8")).toBe("other change");
+  await expect(save("missing.ts", "")).rejects.toThrow();
+  await expect(save(".git/config", "")).rejects.toThrow("仅供预览");
+  fs.writeFileSync(path.join(root, "image.png"), "image");
+  await expect(save("image.png", "image")).rejects.toThrow("仅供预览");
+  fs.writeFileSync(path.join(root, "data.bin"), Buffer.from([255, 0]));
+  await expect(save("data.bin", "")).rejects.toThrow("文件格式");
+  fs.writeFileSync(path.join(temp, "outside.txt"), "external");
+  fs.symlinkSync(temp, path.join(root, "link"), "junction");
+  await expect(save("link/outside.txt", "external")).rejects.toThrow("工作区外");
+  await expect(save("../outside.txt", "external")).rejects.toThrow();
+  expect(fs.readFileSync(path.join(temp, "outside.txt"), "utf8")).toBe("external");
+});
+
+it("creates isolated project and Bot worktrees, validates selections and reads real changes", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  fs.writeFileSync(path.join(root, "a b.md"), "staged\n");
+  git("add", "a b.md");
+  fs.writeFileSync(path.join(root, "a b.md"), "changed\n");
+  fs.writeFileSync(path.join(root, "新增 文件.ts"), "test\n");
+  fs.mkdirSync(path.join(root, "out"));
+  fs.writeFileSync(path.join(root, "out", "build"), "ignored");
+  const main = await session({ projectId: project.id });
+  const endpoint = `channels/${main.id}/git`;
+  const result = await request<GitWorkspace>(endpoint);
+  expect(result.branch).toBe("main");
+  expect(result.changes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: "a b.md", status: "M", staged: true, unstaged: true }),
+    expect.objectContaining({ path: "新增 文件.ts", status: "U" }),
+    expect.objectContaining({ path: "out", status: "!" }),
+  ]));
+  const diff = (await request<{ diff: string }>(endpoint + "/diff?path=a%20b.md")).diff;
+  expect(diff).toContain("+changed");
+  expect(diff).toContain("+staged");
+  expect(await request(endpoint + "/diff?path=" + encodeURIComponent("新增 文件.ts"))).toMatchObject({ diff: expect.stringContaining("+test") });
+  await expect(request(endpoint + "/diff?path=../test.db")).rejects.toThrow();
+  const tree = await session({ projectId: project.id, worktree: { branch: "feature/test" } });
+  expect(tree.worktreeBranch).toBe("feature/test");
+  expect(tree.workspaceRoot).not.toBe(root);
+  expect(tree.projectId).toBe(project.id);
+  expect(fs.readFileSync(path.join(tree.workspaceRoot, "a b.md"), "utf8")).toBe("initial\n");
+  expect((await session({ parentSessionId: tree.id })).workspaceRoot).toBe(tree.workspaceRoot);
+  expect((await session({ projectId: project.id, worktree: { path: tree.workspaceRoot } })).id).toBe(tree.id);
+  expect((await session({ projectId: project.id })).id).toBe(main.id);
+  const botTree = await session({ worktree: { branch: "bot/test" } });
+  const runtime = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_, options) => ({
+    id: options.channelId,
+    async *sendTurn() {
+      yield { type: "session_ready", externalSessionId: "native-" + options.channelId };
+      yield { type: "turn_complete", stopReason: "end_turn", finalText: "done" };
+    },
+    async resolveApproval() {}, async cancelTurn() {}, async close() {},
+  }));
+  for (const channel of [tree, botTree, main, tree]) {
+    await daemon.collabEngine.runBotTurn({ channel, botId: "dev", traceId: "verify-" + runtime.mock.calls.length,
+      prompt: "check cwd", parentMessageId: null, hopDepth: 0 });
+    expect(runtime.mock.calls.at(-1)?.[1].cwd).toBe(channel.workspaceRoot);
+  }
+  expect(runtime.mock.calls.at(-1)?.[1].resumeExternalSessionId).toBe("native-" + tree.id);
+  expect(botTree.projectId).toBeUndefined();
+  expect(botTree.workspaceRoot).not.toBe(root);
+  expect(await request(`channels/${botTree.id}/git`)).toMatchObject({ branch: "bot/test", changes: [] });
+  await request(`channels/${botTree.id}/file?scope=workspace&path=a%20b.md`,
+    { originalContent: "initial\n", content: "isolated" }, "PUT");
+  expect(fs.readFileSync(path.join(botTree.workspaceRoot, "a b.md"), "utf8")).toBe("isolated");
+  expect(fs.readFileSync(path.join(root, "a b.md"), "utf8")).toBe("changed\n");
+  await expect(session({ worktree: { path: temp } })).rejects.toThrow("不属于");
+  await expect(session({ worktree: { branch: "-bad" } })).rejects.toThrow("无效");
+}, 20000);

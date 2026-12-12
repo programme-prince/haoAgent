@@ -100,7 +100,8 @@ it("shrinks the measured rail and exposes the selected filter after filtering", 
             const resolvedC = { ...noticeC, resolvedAt: date(5) };
             Object.assign(api, {
               listBots: async () => ({ bots: [] }),
-              listChannels: async () => ({ channels: [{ ...channel, name: "Review", createdAt: date(0), updatedAt: date(0) }] }),
+              listChannels: async () => ({ projects: [], channels: [{ ...channel, name: "Review", createdAt: date(0), updatedAt: date(0) }] }),
+              listArchivedChannels: async () => ({ channels: [] }),
               getRuntimesHealth: async () => ({ runtimes: [] }),
               getSystemInfo: async () => ({ settings: {} }),
               listMcpServers: async () => ({ servers: [] }),
