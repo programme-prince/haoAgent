@@ -42,10 +42,14 @@
   background: color-mix(in srgb, var(--tint) 14%, var(--color-surface-elevated));
 }
 .project-row > button, .project-session > svg, .git-filename > svg, .git-branch > svg { flex-shrink: 0; }
-.project-action { opacity: 0; }
-.project-action[aria-expanded="true"] { opacity: 1; background: var(--bg-active); }
-@media (hover: none) { .project-row .project-action { opacity: 1; } }
-.project-row:hover .project-action, .project-row:focus-within .project-action, .project-row.active .project-action { opacity: 1; }
+.project-action { opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
+.project-action[aria-haspopup="menu"][aria-expanded="true"] { opacity: 1; pointer-events: auto; background: var(--bg-active); }
+@media (hover: none) { .project-row .project-action { opacity: 1; pointer-events: auto; } }
+.project-row:hover .project-action, .project-row:focus-within .project-action { opacity: 1; pointer-events: auto; }
+.sec-hover-action { opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
+.sec-header:hover .sec-hover-action, .sec-header:focus-within .sec-hover-action,
+.sec-hover-action[aria-haspopup="menu"][aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .sec-header .sec-hover-action { opacity: 1; pointer-events: auto; } }
 .project-text, .project-session small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .project-session { padding: var(--space-sm) var(--space-md) var(--space-sm) 36px; font-size: 12px; }
 .project-session.child { padding-left: 54px; color: var(--text-2); }

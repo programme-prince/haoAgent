@@ -59,12 +59,14 @@ function ModelBreakdown({ rows, ranks, sum, last, span }: {
       </div>
     </div>
     <div className="usage-models">
-      {series.slice(0, expanded ? undefined : 6).map(({ name, value, output, color }) =>
-        <div key={name} title={`${name} · 输入 ${(value-output).toLocaleString()} · 输出 ${output.toLocaleString()}`}>
-          <i style={{ background: color }} /><span>{name}</span>
-          <small>{format(value-output)} in · {format(output)} out</small>
-          <span>{(100 * value / (sum || 1)).toFixed(1)}%</span>
-        </div>)}
+      <div className={`usage-models-list${expanded ? " expanded" : ""}`}>
+        {series.slice(0, expanded ? undefined : 6).map(({ name, value, output, color }) =>
+          <div key={name} title={`${name} · 输入 ${(value-output).toLocaleString()} · 输出 ${output.toLocaleString()}`}>
+            <i style={{ background: color }} /><span>{name}</span>
+            <small>{format(value-output)} in · {format(output)} out</small>
+            <span>{(100 * value / (sum || 1)).toFixed(1)}%</span>
+          </div>)}
+      </div>
       {series.length > 6 && <button className="usage-all" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? "收起" : `再显示 ${series.length-6} 个`}</button>}
     </div>

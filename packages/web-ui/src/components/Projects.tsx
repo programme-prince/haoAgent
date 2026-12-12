@@ -58,7 +58,7 @@ export function ProjectSidebar(props: {
           {project.preferences?.hidden && <small>已隐藏</small>}
         </button>
         {!shown && all.some(c => props.attention.has(c.id)) && <span className="session-unread-dot" />}
-        {!!all.length && !query && <button className="sec-add-btn" aria-label={`展开或收起 ${project.name}`} aria-expanded={!!shown}
+        {!!all.length && !query && <button className="sec-add-btn project-action" aria-label={`展开或收起 ${project.name}`} aria-expanded={!!shown}
           onClick={() => setExpanded(prev => ({ ...prev, [project.id]: !shown }))}>
           <IconChevronRight size={12} className={`disclosure-chevron ${shown ? "open" : ""}`} />
         </button>}
@@ -88,14 +88,14 @@ export function ProjectSidebar(props: {
         <IconChevronRight size={12} className={`disclosure-chevron ${open || query ? "open" : ""}`} />项目
       </button>
       <div className="sec-actions">
-        <SidebarMenu title="项目选项" icon={<IconFilter size={15} />} entries={[
+        <SidebarMenu className="sec-hover-action" title="项目选项" icon={<IconFilter size={15} />} entries={[
           { label: "按名称排序", checked: sort, icon: <IconListTree />, run: () => setSort(!sort) },
           { label: "显示隐藏的项目", checked: showHidden, icon: <IconEye />, run: () => { setOpen(true); setShowHidden(!showHidden); } },
           { label: anyExpanded ? "折叠所有项目" : "展开所有项目", icon: <IconChevronRight />, run: () => {
             setOpen(true); setExpanded(anyExpanded ? {} : Object.fromEntries(visibleProjects.map(p => [p.id, true])));
           } },
         ]} />
-        <button className="sec-add-btn" title="添加项目" aria-label="添加项目" onClick={() => props.onNew({ kind: "add" })}><IconFolder /></button>
+        <button className="sec-add-btn sec-hover-action" title="添加项目" aria-label="添加项目" onClick={() => props.onNew({ kind: "add" })}><IconFolder /></button>
         <button className="sec-add-btn" title="新建项目会话" aria-label="新建项目会话" onClick={() => {
           const project = visibleProjects.find(p => p.id === active?.projectId) ?? visibleProjects[0];
           props.onNew(project ? { kind: "project", project } : { kind: "add" });

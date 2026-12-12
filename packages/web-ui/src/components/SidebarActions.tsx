@@ -60,12 +60,12 @@ export function BotActions(props: {
   collapsed: boolean; toggleAll: () => void; search: () => void; addBot: () => void; addGroup: () => void;
 }) {
   return <div className="sec-actions">
-    <SidebarMenu title="Bot 选项" icon={<IconFilter size={15} />} entries={[
+    <SidebarMenu className="sec-hover-action" title="Bot 选项" icon={<IconFilter size={15} />} entries={[
       { label: "按名称排序", icon: <IconListTree />, checked: props.sorted, run: props.toggleSort },
       { label: "隐藏已暂停的 Bot", icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
       { label: props.collapsed ? "展开所有会话" : "折叠所有会话", icon: <IconBot />, run: props.toggleAll },
     ]} />
-    <button className="sec-add-btn" title="筛选侧栏" aria-label="筛选侧栏" onClick={props.search}><IconSearch /></button>
+    <button className="sec-add-btn sec-hover-action" title="筛选侧栏" aria-label="筛选侧栏" onClick={props.search}><IconSearch /></button>
     <SidebarMenu title="新建 Bot 或群聊" icon={<IconPlus />} entries={[
       { label: "创建 Bot", icon: <IconBot />, run: props.addBot },
       { label: "新建协作群聊", icon: <IconGroup />, run: props.addGroup },
