@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotConfig, ChannelRecord, UsageRow } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconPulse, IconRefresh, IconChevronLeft, IconChevronRight } from "../icons.js";
+import { IconRefresh, IconChevronLeft, IconChevronRight } from "../icons.js";
 import "./usage.css";
 
 const format = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format;
@@ -16,10 +16,6 @@ function ranking(rows: UsageRow[], by: Dimension) {
   const sums = new Map<string, number>();
   for (const row of rows) sums.set(row[by], (sums.get(row[by]) ?? 0) + total(row));
   return [...sums].sort((a,b) => b[1] - a[1]);
-}
-
-export function UsageLink({ onOpen }: { onOpen: () => void }) {
-  return <button type="button" className="usage-icon" title="所有 Bot 的 Token 用量" aria-label="查看用量" onClick={onOpen}><IconPulse size={16} /></button>;
 }
 
 const modelColors = ["var(--color-usage-leaf)", "var(--color-usage-orange)", "var(--color-usage-jade)",

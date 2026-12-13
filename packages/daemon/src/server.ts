@@ -56,7 +56,23 @@ import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { taskProject } from "./core/project-root.js";
-import { containsDirectory, gitDiff, gitWorkspace, localDirectory, removeWorktree, resolveWorktree } from "./core/git-workspace.js";
+import {
+  containsDirectory,
+  gitCommit,
+  gitCompare,
+  gitDiff,
+  gitDiscard,
+  gitLog,
+  gitRefs,
+  gitStage,
+  gitSuggestCommitMessage,
+  gitSync,
+  gitUnstage,
+  gitWorkspace,
+  localDirectory,
+  removeWorktree,
+  resolveWorktree,
+} from "./core/git-workspace.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
@@ -596,9 +612,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法移除 Worktree" });
         }
       }
-      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(\/diff)?$/);
-      if (gitMatch && req.method === "GET") {
-        const [, scope, key, diff] = gitMatch;
+      const gitMatch = pathname.match(/^\/api\/v1\/(projects|channels|bots)\/([^/]+)\/git(?:\/(diff|refs|compare|log|stage|unstage|discard|commit|sync|suggest-message))?$/);
+      if (gitMatch && (req.method === "GET" || req.method === "POST")) {
+        const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
         let directory: string;
         if (scope === "channels") {
@@ -613,9 +629,62 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           directory = bot.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(id, dataDir);
         }
         try {
-          return sendJson(res, 200, diff ? { diff: await gitDiff(directory, url.searchParams.get("path") || "") } : await gitWorkspace(directory, scope === "projects"));
+          if (req.method === "GET") {
+            if (!action) return sendJson(res, 200, await gitWorkspace(directory, scope === "projects"));
+            if (action === "diff") {
+              const sectionParam = url.searchParams.get("section");
+              const section = sectionParam === "staged" || sectionParam === "unstaged" ? sectionParam : "all";
+              const base = url.searchParams.get("base") || undefined;
+              const commit = url.searchParams.get("commit") || undefined;
+              return sendJson(res, 200, { diff: await gitDiff(directory, url.searchParams.get("path") || "", { section, base, commit }) });
+            }
+            if (action === "refs") return sendJson(res, 200, await gitRefs(directory));
+            if (action === "compare") return sendJson(res, 200, await gitCompare(directory, url.searchParams.get("base") || ""));
+            if (action === "log") {
+              const limit = Number(url.searchParams.get("limit") || 50);
+              return sendJson(res, 200, { commits: await gitLog(directory, limit) });
+            }
+          } else if (req.method === "POST" && scope === "channels") {
+            const body = (await readJsonBody(req)) as Record<string, unknown> | null;
+            if (action === "stage") {
+              await gitStage(directory, Array.isArray(body?.paths) ? body.paths as string[] : undefined);
+              return sendJson(res, 200, await gitWorkspace(directory));
+            }
+            if (action === "unstage") {
+              await gitUnstage(directory, Array.isArray(body?.paths) ? body.paths as string[] : undefined);
+              return sendJson(res, 200, await gitWorkspace(directory));
+            }
+            if (action === "discard") {
+              await gitDiscard(directory, Array.isArray(body?.paths) ? body.paths as string[] : undefined);
+              return sendJson(res, 200, await gitWorkspace(directory));
+            }
+            if (action === "commit") {
+              const result = await gitCommit(directory, {
+                message: typeof body?.message === "string" ? body.message : "",
+                stageAll: Boolean(body?.stageAll),
+                amend: Boolean(body?.amend),
+                push: Boolean(body?.push),
+              });
+              const workspace = await gitWorkspace(directory);
+              return sendJson(res, 200, { ...result, workspace });
+            }
+            if (action === "sync") {
+              const syncAction = body?.action;
+              if (syncAction !== "push" && syncAction !== "pull" && syncAction !== "fetch") {
+                throw new Error("不支持的 Git 同步操作");
+              }
+              const result = await gitSync(directory, syncAction);
+              const workspace = await gitWorkspace(directory);
+              return sendJson(res, 200, { ...result, workspace });
+            }
+            if (action === "suggest-message") {
+              const message = await gitSuggestCommitMessage(directory);
+              return sendJson(res, 200, { message });
+            }
+          }
+          return sendJson(res, 405, { error: "不支持的 Git 请求" });
         } catch (error) {
-          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取 Git 状态" });
+          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法执行 Git 操作" });
         }
       }
       const botSessionsMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/sessions$/);

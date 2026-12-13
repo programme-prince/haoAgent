@@ -15,6 +15,7 @@ import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { CollaborationTimeline } from "./CollaborationTimeline.js";
 import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
+import type { GitChangesScope } from "./GitChangesPane.js";
 import { useIdleScrollbar } from "../use-idle-scrollbar.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
@@ -144,6 +145,7 @@ export function Inspector(props: {
   onJumpToSession?: (sessionId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel") => void;
+  onOpenGitChanges?: (channel: ChannelRecord, opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
   onFileTreeMutation?: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) => Promise<{ path: string }>;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
@@ -695,8 +697,16 @@ export function Inspector(props: {
             onToast={props.onToast}
           />
         ) : dm && (effectiveTab === "git" || effectiveTab === "pr") ? (
-          <GitPanel key={dm.id} data={git} channelId={dm.id} pr={effectiveTab === "pr"}
-            onWorktree={() => props.onWorktree(dm)} onFile={file => props.onOpenChannelFile?.(dm, file, true, "workspace")} />
+          <GitPanel
+            key={dm.id}
+            data={git}
+            channelId={dm.id}
+            pr={effectiveTab === "pr"}
+            onWorktree={() => props.onWorktree(dm)}
+            onFile={(file) => props.onOpenChannelFile?.(dm, file, true, "workspace")}
+            onOpenChanges={(opts) => props.onOpenGitChanges?.(dm, opts)}
+            onToast={props.onToast}
+          />
         ) : effectiveTab === "overview" ? (
           /* ── Tab 1: 主页 (Home) ── */
           isGroup && props.activeChannel ? (

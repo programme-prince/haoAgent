@@ -53,12 +53,13 @@ import { orderTaskNotices } from "./task-notice-order.js";
 import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtTranslation.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
-import { UsagePanel, UsageLink } from "./components/UsagePanel.js";
+import { UsagePanel } from "./components/UsagePanel.js";
 import { indexProject } from "./chat-files.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
 import { useGitWorkspace } from "./components/GitPanel.js";
+import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPane.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
@@ -837,6 +838,44 @@ export function App() {
           return next;
         }
       }
+      return [...prev, nextTab];
+    });
+    setActiveFileTabId(tabId);
+  };
+
+  const openGitChangesInCenter = (
+    channel: ChannelRecord,
+    opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }
+  ) => {
+    const tabId = `gitchanges:${channel.id}`;
+    const gitChanges = {
+      scope: opts.scope,
+      baseRef: opts.baseRef,
+      focusPath: opts.focusPath,
+      focusNonce: Date.now(),
+    };
+    closeSettings();
+    setWorkspaceView("chat");
+    setOpenFileTabs((prev) => {
+      const existingIdx = prev.findIndex((t) => t.tabId === tabId);
+      if (existingIdx !== -1) {
+        return prev.map((t, i) =>
+          i === existingIdx ? { ...t, isPreview: false, gitChanges } : t
+        );
+      }
+      const nextTab: OpenFileTab = {
+        tabId,
+        scope: "git-changes",
+        botId: "",
+        botName: channel.name,
+        channelId: channel.id,
+        channelName: channel.name,
+        relPath: "__git_changes__",
+        fileName: "Changes",
+        isPreview: false,
+        isDirty: false,
+        gitChanges,
+      };
       return [...prev, nextTab];
     });
     setActiveFileTabId(tabId);
@@ -2328,7 +2367,10 @@ export function App() {
   const projectKey = `${dmId}|${workspaceDir}`;
   // Only a finished bot message can change the project tree; user edits and streaming do not.
   const lastDone = [...messages].reverse().find(m => m.senderType === "bot" && m.status !== "streaming")?.id;
-  const git = useGitWorkspace(isChatWorkspace && (showInspector || !activeFileTab) ? activeChannel?.id : undefined,
+  // The Git changes tab renders from this shared fetch, so keep it alive while that tab is open.
+  const git = useGitWorkspace(
+    isChatWorkspace && (showInspector || !activeFileTab || activeFileTab.scope === "git-changes")
+      ? activeChannel?.id : undefined,
     workspaceDir, `${lastDone ?? ""}|${projectRefresh}`);
   useEffect(() => {
     if (!dmId) return;
@@ -2767,7 +2809,11 @@ export function App() {
                 <button
                   className="tab-select"
                   aria-pressed={item.active}
-                  title={`${ft.botId ? `${ft.botId}/` : ""}${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}${pinned ? " · 已固定" : ""}`}
+                  title={
+                    ft.scope === "git-changes"
+                      ? `${ft.channelName || ft.channelId} · Git 更改${pinned ? " · 已固定" : ""}`
+                      : `${ft.botId ? `${ft.botId}/` : ""}${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}${pinned ? " · 已固定" : ""}`
+                  }
                   onClick={() => {
                     closeSettings();
                     setWorkspaceView("chat");
@@ -2775,7 +2821,7 @@ export function App() {
                   }}
                   onDoubleClick={() => pinFileTab(ft.tabId)}
                 >
-                  <IconFile size={14} />
+                  {ft.scope === "git-changes" ? <IconGitFork size={14} /> : <IconFile size={14} />}
                   <span className="tab-label">{ft.fileName}</span>
                   {ft.isDirty && <span className="file-dirty-dot" />}
                 </button>
@@ -5022,7 +5068,6 @@ export function App() {
                           <IconChevronDown size={12} className="runtime-chip-chevron" />
                         </button>
                       ) : null}
-                      <UsageLink onOpen={() => openSettings("usage")} />
                       <ContextMeter
                         key={activeChannel.id}
                         channelId={activeChannel.id}
@@ -5063,19 +5108,38 @@ export function App() {
           )}
             </>
           )}
-          {openFileTabs.filter(tab => tab.isDirty || tab === activeFileTab).map(tab => (
-            <FileEditorPane
-              key={tab.tabId}
-              tab={tab}
-              hidden={showSettings || workspaceView !== "chat" || tab !== activeFileTab}
-              onClose={() => closeFileTab(tab.tabId)}
-              onDirtyChange={setFileTabDirty}
-              workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
-                projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
-              onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}
-              onToast={showToastMsg}
-            />
-          ))}
+          {openFileTabs.filter(tab => tab.isDirty || tab === activeFileTab).map(tab => {
+            const isHidden = showSettings || workspaceView !== "chat" || tab !== activeFileTab;
+            if (tab.scope === "git-changes" && tab.channelId) {
+              const targetChannel = channelMap.get(tab.channelId);
+              return (
+                <GitChangesTabHost
+                  key={tab.tabId}
+                  tab={tab}
+                  channel={targetChannel}
+                  sharedGit={tab.channelId === activeChannelId ? git : undefined}
+                  hidden={isHidden}
+                  onOpenFile={(relPath) => {
+                    if (targetChannel) openChannelFileInCenter(targetChannel, relPath, true, "workspace");
+                  }}
+                  onToast={showToastMsg}
+                />
+              );
+            }
+            return (
+              <FileEditorPane
+                key={tab.tabId}
+                tab={tab}
+                hidden={isHidden}
+                onClose={() => closeFileTab(tab.tabId)}
+                onDirtyChange={setFileTabDirty}
+                workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
+                  projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
+                onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}
+                onToast={showToastMsg}
+              />
+            );
+          })}
         </main>
 
         {/* Right Inspector Panel */}
@@ -5115,6 +5179,7 @@ export function App() {
             onJumpToSession={jumpToSession}
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
+            onOpenGitChanges={openGitChangesInCenter}
             onFileTreeMutation={handleFileTreeMutation}
             onChannelDeleted={cleanupDeletedChannelTabs}
             onBotDeleted={cleanupDeletedBotTabs}
@@ -5475,5 +5540,34 @@ export function App() {
       }} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
+  );
+}
+
+function GitChangesTabHost(props: {
+  tab: OpenFileTab;
+  channel?: ChannelRecord;
+  sharedGit?: ReturnType<typeof useGitWorkspace>;
+  hidden: boolean;
+  onOpenFile: (relPath: string) => void;
+  onToast: (msg: string) => void;
+}) {
+  const ownGit = useGitWorkspace(
+    props.sharedGit ? undefined : props.tab.channelId,
+    props.channel?.workspaceRoot || "",
+    ""
+  );
+  const git = props.sharedGit ?? ownGit;
+  return (
+    <GitChangesPane
+      channelId={props.tab.channelId!}
+      git={git}
+      scope={props.tab.gitChanges?.scope ?? "all"}
+      baseRef={props.tab.gitChanges?.baseRef}
+      focusPath={props.tab.gitChanges?.focusPath}
+      focusNonce={props.tab.gitChanges?.focusNonce}
+      hidden={props.hidden}
+      onOpenFile={props.onOpenFile}
+      onToast={props.onToast}
+    />
   );
 }

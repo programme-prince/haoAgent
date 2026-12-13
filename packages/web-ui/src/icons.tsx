@@ -624,3 +624,63 @@ export const IconUser = ({ size = 14, className }: IconProps) => (
     <path d="M5.5 19.5a6.5 6.5 0 0 1 13 0" />
   </svg>
 );
+
+export const IconMinus = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <line x1="5" y1="12" x2="19" y2="12" />
+  </svg>
+);
+
+export const IconUndo = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polyline points="9 14 4 9 9 4" />
+    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+  </svg>
+);
+
+export const IconFolderTree = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <line x1="4" y1="6" x2="20" y2="6" />
+    <line x1="9" y1="12" x2="20" y2="12" />
+    <line x1="9" y1="18" x2="20" y2="18" />
+    <path d="M5 6v12h3" />
+    <line x1="5" y1="12" x2="8" y2="12" />
+  </svg>
+);
+
+export const IconGitGraph = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="6" cy="6" r="2.2" />
+    <circle cx="6" cy="18" r="2.2" />
+    <circle cx="18" cy="9" r="2.2" />
+    <line x1="6" y1="8.2" x2="6" y2="15.8" />
+    <path d="M18 11.2v1.3a3.5 3.5 0 0 1-3.5 3.5H8.2" />
+  </svg>
+);
+
+export const IconSliders = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <line x1="4" y1="7" x2="10" y2="7" />
+    <line x1="14" y1="7" x2="20" y2="7" />
+    <circle cx="12" cy="7" r="2" />
+    <line x1="4" y1="17" x2="14" y2="17" />
+    <line x1="18" y1="17" x2="20" y2="17" />
+    <circle cx="16" cy="17" r="2" />
+  </svg>
+);
+
+export const IconColumns = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <line x1="12" y1="4" x2="12" y2="20" />
+  </svg>
+);
+
+export const IconWrapText = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <line x1="3" y1="6" x2="21" y2="6" />
+    <path d="M3 12h15a3 3 0 1 1 0 6h-4" />
+    <polyline points="16 16 14 18 16 20" />
+    <line x1="3" y1="18" x2="9" y2="18" />
+  </svg>
+);

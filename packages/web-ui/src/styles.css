@@ -14584,36 +14584,74 @@ body,
 /* ── Inline Message Selection, Ask/Revise Popover & Revision Marks ── */
 
 .msg-revision-mark {
-  background: var(--color-accent-soft);
-  color: inherit;
-  border-bottom: 1.5px dashed var(--color-accent);
+  background: var(--color-revision-bg);
+  color: var(--color-error);
   border-radius: var(--radius-xs);
-  padding: 0 2px;
+  box-shadow: inset 0 -1.5px 0 var(--color-revision-border);
+  padding: 1px 4px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
   cursor: pointer;
   transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
-    border-color var(--motion-state-change-duration) var(--motion-state-change-easing);
+    box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing);
 }
 
 .msg-revision-mark:hover,
 .msg-revision-mark:focus-visible {
-  background: var(--color-accent-ring);
+  background: var(--color-revision-bg-hover);
+  box-shadow: inset 0 -2px 0 var(--color-error);
   outline: none;
 }
 
-.msg-revision-mark[data-revision-end="true"]::after {
-  content: "已改";
-  display: inline-block;
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: var(--radius-full);
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-ring);
-  color: var(--color-accent);
+.msg-revision-hover-tip {
+  position: fixed;
+  z-index: 62;
+  max-width: min(320px, calc(100vw - 24px));
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  box-shadow: var(--shadow-card);
   font-size: var(--font-label-xs-size);
-  font-weight: 500;
-  line-height: 1.45;
-  vertical-align: middle;
-  user-select: none;
+  line-height: 1.35;
+  pointer-events: none;
+  animation: rev-pop-in var(--motion-surface-enter-duration) var(--motion-surface-enter-easing);
+}
+
+.msg-revision-hover-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-revision-border);
+}
+
+.msg-revision-hover-label {
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.msg-revision-hover-sep {
+  flex-shrink: 0;
+  opacity: 0.45;
+}
+
+.msg-revision-hover-old {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.86;
+  text-decoration: line-through;
+}
+
+.msg-revision-hover-hint {
+  flex-shrink: 0;
+  opacity: 0.62;
+  margin-left: 2px;
 }
 
 .msg-selection-toolbar {
@@ -14817,7 +14855,7 @@ body,
   gap: 5px;
   font-size: var(--font-label-sm-size);
   font-weight: 600;
-  color: var(--color-accent);
+  color: var(--color-error);
 }
 
 .msg-inspect-time {
@@ -14898,7 +14936,7 @@ body,
 }
 
 .msg-revision-toggle.has-active {
-  color: var(--color-accent);
+  color: var(--color-error);
 }
 
 .msg-revision-toggle:hover {
@@ -14945,8 +14983,8 @@ body,
 }
 
 .msg-revision-status.applied {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
+  background: var(--color-revision-bg);
+  color: var(--color-error);
 }
 
 .msg-revision-status.reverted {
@@ -15010,8 +15048,8 @@ body,
   display: inline-block;
   padding: 1px 5px;
   border-radius: var(--radius-xs);
-  background: var(--color-error-soft);
-  color: var(--color-error);
+  background: var(--color-surface-hover);
+  color: var(--color-muted);
   text-decoration: line-through;
   font-size: var(--font-body-sm-size);
   word-break: break-word;
@@ -15026,8 +15064,8 @@ body,
   display: inline-block;
   padding: 1px 5px;
   border-radius: var(--radius-xs);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
+  background: var(--color-revision-bg);
+  color: var(--color-error);
   font-weight: 500;
   font-size: var(--font-body-sm-size);
   word-break: break-word;

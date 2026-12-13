@@ -91,6 +91,39 @@ export interface GitChange {
   status: "M" | "U" | "A" | "D" | "R" | "C" | "!" | "conflict";
   staged: boolean;
   unstaged: boolean;
+  additions?: number;
+  deletions?: number;
+  stagedAdditions?: number;
+  stagedDeletions?: number;
+  unstagedAdditions?: number;
+  unstagedDeletions?: number;
+}
+
+export interface GitCommitEntry {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: string;
+  date: string;
+  subject: string;
+  refs: string[];
+}
+
+export interface GitRefList {
+  current: string;
+  branches: string[];
+  remoteBranches: string[];
+  tags: string[];
+}
+
+export interface GitCompareResult {
+  baseRef: string;
+  headRef: string;
+  ahead: number;
+  behind: number;
+  changes: GitChange[];
+  totalAdditions: number;
+  totalDeletions: number;
 }
 
 export interface RegisteredWorktree {
@@ -115,6 +148,8 @@ export interface GitWorkspace {
   worktrees: { path: string; branch: string }[];
   registeredWorktrees?: RegisteredWorktree[];
   changes: GitChange[];
+  totalAdditions?: number;
+  totalDeletions?: number;
 }
 
 export interface ChannelRecord {

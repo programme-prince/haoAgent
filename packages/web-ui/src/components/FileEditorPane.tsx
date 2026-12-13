@@ -10,7 +10,7 @@ const MonacoCodeEditor = lazy(() => import("./MonacoCodeEditor.js"));
 export interface OpenFileTab {
   jump?: { line: number };
   tabId: string;
-  scope?: "bot" | "channel" | "workspace";
+  scope?: "bot" | "channel" | "workspace" | "git-changes";
   botId: string;
   botName: string;
   channelId?: string;
@@ -19,6 +19,12 @@ export interface OpenFileTab {
   fileName: string;
   isPreview?: boolean;
   isDirty?: boolean;
+  gitChanges?: {
+    scope: "all" | "staged" | "unstaged" | "compare";
+    baseRef?: string;
+    focusPath?: string;
+    focusNonce?: number;
+  };
 }
 
 export function FileEditorPane(props: {

@@ -18,6 +18,9 @@ import type {
   DiscoveredMcpServersResponse,
   ForgetMemoryResult,
   GlobalMcpServerRecord,
+  GitCommitEntry,
+  GitCompareResult,
+  GitRefList,
   GitWorkspace,
   ProjectRecord,
   LocalSkillsResponse,
@@ -129,8 +132,50 @@ export const api = {
     request<{ removed: boolean }>(`/api/v1/projects/${encodeURIComponent(projectId)}/git/worktrees/remove`, {
       method: "POST", body: JSON.stringify({ path, missing }),
     }),
-  gitDiff: (channelId: string, file: string) => request<{ diff: string }>(
-    `/api/v1/channels/${encodeURIComponent(channelId)}/git/diff?path=${encodeURIComponent(file)}`),
+  gitDiff: (
+    channelId: string,
+    file: string,
+    options?: { section?: "all" | "staged" | "unstaged"; base?: string; commit?: string }
+  ) => {
+    const params = new URLSearchParams();
+    if (file) params.set("path", file);
+    if (options?.section) params.set("section", options.section);
+    if (options?.base) params.set("base", options.base);
+    if (options?.commit) params.set("commit", options.commit);
+    return request<{ diff: string }>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/diff?${params.toString()}`);
+  },
+  gitStage: (channelId: string, paths?: string[]) =>
+    request<GitWorkspace>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/stage`, {
+      method: "POST", body: JSON.stringify(paths ? { paths } : {}),
+    }),
+  gitUnstage: (channelId: string, paths?: string[]) =>
+    request<GitWorkspace>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/unstage`, {
+      method: "POST", body: JSON.stringify(paths ? { paths } : {}),
+    }),
+  gitDiscard: (channelId: string, paths?: string[]) =>
+    request<GitWorkspace>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/discard`, {
+      method: "POST", body: JSON.stringify(paths ? { paths } : {}),
+    }),
+  gitCommit: (channelId: string, input: { message: string; stageAll?: boolean; amend?: boolean; push?: boolean }) =>
+    request<{ hash: string; pushed: boolean; workspace: GitWorkspace }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/git/commit`,
+      { method: "POST", body: JSON.stringify(input) }
+    ),
+  gitSync: (channelId: string, action: "push" | "pull" | "fetch") =>
+    request<{ output: string; workspace: GitWorkspace }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/git/sync`,
+      { method: "POST", body: JSON.stringify({ action }) }
+    ),
+  gitRefs: (channelId: string) =>
+    request<GitRefList>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/refs`),
+  gitCompare: (channelId: string, base: string) =>
+    request<GitCompareResult>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/compare?base=${encodeURIComponent(base)}`),
+  gitLog: (channelId: string, limit = 50) =>
+    request<{ commits: GitCommitEntry[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/log?limit=${limit}`),
+  gitSuggestMessage: (channelId: string) =>
+    request<{ message: string }>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/suggest-message`, {
+      method: "POST", body: JSON.stringify({}),
+    }),
   translateThought: (provider: "bing" | "google", target: string, text: string, signal: AbortSignal) =>
     request<{ text: string }>("/api/v1/thought-translation", {
       method: "POST", body: JSON.stringify({ provider, target, text }), signal,

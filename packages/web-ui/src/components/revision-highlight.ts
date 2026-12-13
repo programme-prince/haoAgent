@@ -223,7 +223,7 @@ export function rehypeRevisionHighlights(revisions: MessageRevisionRecord[]) {
               ...(isEndSegment ? { dataRevisionEnd: "true" } : {}),
               tabIndex: 0,
               role: "button",
-              title: "已修订 · 点击查看对比或撤销",
+              ariaLabel: "已修订，点击查看对比或撤销",
             },
             children: [{ type: "text", value: val.slice(relStart, relEnd) }],
           });

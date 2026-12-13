@@ -73,6 +73,9 @@ colors:
   error: "#be123c"
   error-soft: "rgba(190, 18, 60, 0.07)"
   error-border: "#fecdd3"
+  revision-bg: "#fef3c7"
+  revision-bg-hover: "#fde68a"
+  revision-border: "#f59e0b"
   timeline-spine: "#b87a62"
   # 用量图表专用色：蓝色热力层级、模型分类色，不用于交互状态。
   usage-heat: "#5682cf"

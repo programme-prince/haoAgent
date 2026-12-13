@@ -3,14 +3,23 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { CreateBotSessionInput, GitChange, GitWorkspace, RegisteredWorktree } from "@haoagent/shared";
+import type {
+  CreateBotSessionInput,
+  GitChange,
+  GitCommitEntry,
+  GitCompareResult,
+  GitRefList,
+  GitWorkspace,
+  RegisteredWorktree,
+} from "@haoagent/shared";
 
 const run = promisify(execFile);
-async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024) {
+async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, timeoutMs?: number) {
   try {
     const pathspec = args[0] === "check-ignore" ? [] : ["--literal-pathspecs"];
+    const defaultTimeout = args[0] === "worktree" && ["add", "remove"].includes(args[1]) ? 120000 : 15000;
     const { stdout } = await run("git", ["--no-optional-locks", ...pathspec, "-c", "core.fsmonitor=false", ...args], {
-      cwd, windowsHide: true, maxBuffer, timeout: args[0] === "worktree" && ["add", "remove"].includes(args[1]) ? 120000 : 15000,
+      cwd, windowsHide: true, maxBuffer, timeout: timeoutMs ?? defaultTimeout,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
     return stdout;
@@ -205,30 +214,372 @@ async function status(directory: string, prefix: string) {
   return parseStatus(output, prefix);
 }
 
+function parseNumstat(output: string, prefix: string) {
+  const stats = new Map<string, { additions: number; deletions: number }>();
+  const relative = (file: string) => !prefix ? file : file.startsWith(prefix + "/") ? file.slice(prefix.length + 1) : "";
+  const records = output.split("\0");
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (!record) continue;
+    const firstTab = record.indexOf("\t");
+    if (firstTab === -1) continue;
+    const secondTab = record.indexOf("\t", firstTab + 1);
+    if (secondTab === -1) continue;
+    const addRaw = record.slice(0, firstTab);
+    const delRaw = record.slice(firstTab + 1, secondTab);
+    let file = record.slice(secondTab + 1);
+    if (!file) {
+      // Rename/copy entry in --numstat -z: <add>\t<del>\t\0<old>\0<new>\0
+      i += 2;
+      file = records[i] || "";
+    }
+    const rel = relative(file);
+    if (!rel) continue;
+    const additions = addRaw === "-" ? 0 : Number(addRaw) || 0;
+    const deletions = delRaw === "-" ? 0 : Number(delRaw) || 0;
+    const prev = stats.get(rel);
+    stats.set(rel, {
+      additions: (prev?.additions ?? 0) + additions,
+      deletions: (prev?.deletions ?? 0) + deletions,
+    });
+  }
+  return stats;
+}
+
+async function countUntrackedLines(directory: string, file: string): Promise<number> {
+  const full = path.join(directory, file);
+  const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size === 0 || stat.size > 512 * 1024) return 0;
+  try {
+    const buf = await fs.promises.readFile(full);
+    if (buf.includes(0)) return 0;
+    const text = buf.toString("utf8");
+    const lines = text.split(/\r?\n/);
+    return text.endsWith("\n") ? Math.max(0, lines.length - 1) : lines.length;
+  } catch {
+    return 0;
+  }
+}
+
+function normalizeRelPaths(directory: string, paths: unknown): string[] {
+  if (!Array.isArray(paths)) throw new Error("文件路径列表无效");
+  const normalized: string[] = [];
+  for (const item of paths) {
+    if (typeof item !== "string") throw new Error("文件路径无效");
+    const cleaned = item.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    if (!cleaned || path.isAbsolute(cleaned) || /^[a-z]:/i.test(cleaned)) {
+      throw new Error("文件路径必须为工作区内相对路径");
+    }
+    const parts = cleaned.split("/");
+    if (parts.some(part => !part || part === "." || part === ".." || /^\.git$/i.test(part))) {
+      throw new Error("文件路径包含不允许的片段");
+    }
+    const resolved = path.resolve(directory, cleaned);
+    if (!containsDirectory(directory, resolved)) {
+      throw new Error("文件路径超出当前工作区");
+    }
+    normalized.push(cleaned);
+  }
+  return normalized;
+}
+
+function validateGitRef(ref: unknown): string {
+  if (typeof ref !== "string") throw new Error("请提供有效的 Git 引用");
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed.length > 256 || trimmed.startsWith("-") || /[\s\0]/.test(trimmed) || trimmed.includes("..")) {
+    throw new Error("Git 引用名称无效");
+  }
+  return trimmed;
+}
+
+async function hasHeadCommit(directory: string): Promise<boolean> {
+  return git(directory, ["rev-parse", "--verify", "HEAD"]).then(() => true, () => false);
+}
+
 export async function gitWorkspace(directory: string, includeRegistered = false): Promise<GitWorkspace> {
   const { root, prefix } = await repository(directory);
-  const [state, registered, head, remote] = await Promise.all([
+  const [state, registered, head, remote, unstagedNumstatRaw, stagedNumstatRaw] = await Promise.all([
     status(directory, prefix), registeredWorktrees(root),
     git(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).catch(() => ""),
     git(root, ["remote", "get-url", "origin"]).catch(() => ""),
+    git(directory, ["diff", "--numstat", "-z", "--", "."]).catch(() => ""),
+    git(directory, ["diff", "--cached", "--numstat", "-z", "--", "."]).catch(() => ""),
   ]);
+  const unstagedStats = parseNumstat(unstagedNumstatRaw, prefix);
+  const stagedStats = parseNumstat(stagedNumstatRaw, prefix);
+  let untrackedCounted = 0;
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+  const enrichedChanges = await Promise.all(state.changes.map(async (change) => {
+    if (change.status === "!") return change;
+    const sStat = change.staged ? stagedStats.get(change.path) : undefined;
+    let uAdd = change.unstaged ? (unstagedStats.get(change.path)?.additions ?? 0) : 0;
+    const uDel = change.unstaged ? (unstagedStats.get(change.path)?.deletions ?? 0) : 0;
+    if (change.status === "U" && untrackedCounted < 200) {
+      untrackedCounted++;
+      uAdd = await countUntrackedLines(directory, change.path);
+    }
+    const sAdd = sStat?.additions ?? 0;
+    const sDel = sStat?.deletions ?? 0;
+    const additions = sAdd + uAdd;
+    const deletions = sDel + uDel;
+    totalAdditions += additions;
+    totalDeletions += deletions;
+    return {
+      ...change,
+      additions,
+      deletions,
+      ...(change.staged ? { stagedAdditions: sAdd, stagedDeletions: sDel } : {}),
+      ...(change.unstaged ? { unstagedAdditions: uAdd, unstagedDeletions: uDel } : {}),
+    };
+  }));
   const worktrees = availableWorktrees(registered, prefix);
   const baseBranch = head.trim().replace(/^origin\//, "") || worktrees.find(t => /^(main|master)$/.test(t.branch))?.branch;
   const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)$/.exec(remote.trim())?.[1].replace(/\.git$/, "");
   const compareUrl = repo && baseBranch !== state.branch && state.branch !== "(detached)"
     ? `https://github.com/${repo}/compare/${baseBranch ? encodeURIComponent(baseBranch) + "..." : ""}${encodeURIComponent(state.branch)}?expand=1` : undefined;
   return {
-    directory, ...state, worktrees, baseBranch, compareUrl,
+    directory, ...state, changes: enrichedChanges, totalAdditions, totalDeletions, worktrees, baseBranch, compareUrl,
     mainWorktree: registered.find(tree => !path.relative(root, tree.path))?.main,
     registeredWorktrees: includeRegistered ? registered.map(tree => ({ ...tree, current: !path.relative(root, tree.path) })) : undefined,
   };
 }
 
-export async function gitDiff(directory: string, file: string) {
+export async function gitStage(directory: string, paths?: string[]) {
+  await repository(directory);
+  if (!paths || paths.length === 0) {
+    await git(directory, ["add", "-A", "--", "."]);
+    return;
+  }
+  const safePaths = normalizeRelPaths(directory, paths);
+  await git(directory, ["add", "-A", "--", ...safePaths]);
+}
+
+export async function gitUnstage(directory: string, paths?: string[]) {
+  await repository(directory);
+  const hasHead = await hasHeadCommit(directory);
+  if (!paths || paths.length === 0) {
+    if (hasHead) await git(directory, ["reset", "HEAD", "--", "."]);
+    else await git(directory, ["rm", "--cached", "-r", "-f", "--", "."]).catch(() => {});
+    return;
+  }
+  const safePaths = normalizeRelPaths(directory, paths);
+  if (hasHead) await git(directory, ["reset", "HEAD", "--", ...safePaths]);
+  else await git(directory, ["rm", "--cached", "-r", "-f", "--", ...safePaths]);
+}
+
+export async function gitDiscard(directory: string, paths?: string[]) {
   const { prefix } = await repository(directory);
+  const current = await status(directory, prefix);
+  const targetSet = paths && paths.length > 0 ? new Set(normalizeRelPaths(directory, paths)) : null;
+  const targets = current.changes.filter(c =>
+    c.status !== "!" && c.unstaged && (!targetSet || targetSet.has(c.path))
+  );
+  const trackedPaths = targets.filter(c => c.status !== "U").map(c => c.path);
+  const untrackedPaths = targets.filter(c => c.status === "U").map(c => c.path);
+  if (trackedPaths.length > 0) {
+    await git(directory, ["checkout", "--", ...trackedPaths]);
+  }
+  if (untrackedPaths.length > 0) {
+    await git(directory, ["clean", "-fd", "--", ...untrackedPaths]);
+  }
+}
+
+export async function gitCommit(
+  directory: string,
+  options: { message: string; stageAll?: boolean; amend?: boolean; push?: boolean }
+): Promise<{ hash: string; pushed: boolean }> {
+  await repository(directory);
+  const message = typeof options.message === "string" ? options.message.trim() : "";
+  if (!message) throw new Error("请输入提交信息");
+  if (options.stageAll) {
+    await git(directory, ["add", "-A", "--", "."]);
+  }
+  const args = ["commit"];
+  if (options.amend) args.push("--amend");
+  args.push("-m", message);
+  await git(directory, args, undefined, 30000);
+  const hash = (await git(directory, ["rev-parse", "--short", "HEAD"])).trim();
+  let pushed = false;
+  if (options.push) {
+    await git(directory, ["push"], undefined, 60000);
+    pushed = true;
+  }
+  return { hash, pushed };
+}
+
+export async function gitSync(directory: string, action: "push" | "pull" | "fetch"): Promise<{ output: string }> {
+  await repository(directory);
+  const args = action === "push" ? ["push"] : action === "pull" ? ["pull"] : ["fetch", "--prune"];
+  const output = await git(directory, args, undefined, 60000);
+  return { output: output.trim() };
+}
+
+export async function gitRefs(directory: string): Promise<GitRefList> {
+  const { root } = await repository(directory);
+  const [currentRaw, branchesRaw, remotesRaw, tagsRaw] = await Promise.all([
+    git(root, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "HEAD"),
+    git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]).catch(() => ""),
+    git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes"]).catch(() => ""),
+    git(root, ["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)", "refs/tags"]).catch(() => ""),
+  ]);
+  const splitLines = (raw: string) => raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  return {
+    current: currentRaw.trim() || "HEAD",
+    branches: splitLines(branchesRaw),
+    remoteBranches: splitLines(remotesRaw).filter(r => !r.endsWith("/HEAD")),
+    tags: splitLines(tagsRaw).slice(0, 60),
+  };
+}
+
+export async function gitCompare(directory: string, baseRefInput: string): Promise<GitCompareResult> {
+  const { prefix } = await repository(directory);
+  const baseRef = validateGitRef(baseRefInput);
+  await git(directory, ["rev-parse", "--verify", `${baseRef}^{commit}`]).catch(() => {
+    throw new Error(`找不到基础参考：${baseRef}`);
+  });
+  const [headRefRaw, countsRaw, nameStatusRaw, numstatRaw] = await Promise.all([
+    git(directory, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "HEAD"),
+    git(directory, ["rev-list", "--left-right", "--count", `${baseRef}...HEAD`]).catch(() => "0\t0"),
+    git(directory, ["diff", "--name-status", "-z", baseRef, "--", "."]),
+    git(directory, ["diff", "--numstat", "-z", baseRef, "--", "."]),
+  ]);
+  const [behindStr = "0", aheadStr = "0"] = countsRaw.trim().split(/\s+/);
+  const stats = parseNumstat(numstatRaw, prefix);
+  const relative = (file: string) => !prefix ? file : file.startsWith(prefix + "/") ? file.slice(prefix.length + 1) : "";
+  const tokens = nameStatusRaw.split("\0");
+  const changes: GitChange[] = [];
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
+    const letter = code[0];
+    let originalPath: string | undefined;
+    let filePath = "";
+    if (letter === "R" || letter === "C") {
+      originalPath = relative(tokens[++i] || "");
+      filePath = relative(tokens[++i] || "");
+    } else {
+      filePath = relative(tokens[++i] || "");
+    }
+    if (!filePath) continue;
+    const statusMap: Record<string, GitChange["status"]> = {
+      A: "A", M: "M", D: "D", R: "R", C: "C", U: "conflict",
+    };
+    const st = statusMap[letter] || "M";
+    const fileStat = stats.get(filePath);
+    const additions = fileStat?.additions ?? 0;
+    const deletions = fileStat?.deletions ?? 0;
+    totalAdditions += additions;
+    totalDeletions += deletions;
+    changes.push({
+      path: filePath,
+      originalPath,
+      status: st,
+      staged: false,
+      unstaged: true,
+      additions,
+      deletions,
+    });
+  }
+  return {
+    baseRef,
+    headRef: headRefRaw.trim() || "HEAD",
+    ahead: Number(aheadStr) || 0,
+    behind: Number(behindStr) || 0,
+    changes,
+    totalAdditions,
+    totalDeletions,
+  };
+}
+
+export async function gitLog(directory: string, limit = 50): Promise<GitCommitEntry[]> {
+  await repository(directory);
+  const count = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+  const raw = await git(directory, [
+    "log",
+    "--all",
+    "--decorate=short",
+    "--parents",
+    "--date=iso-strict",
+    `--max-count=${count}`,
+    "--format=%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%D%x1e",
+  ]).catch(() => "");
+  const commits: GitCommitEntry[] = [];
+  for (const record of raw.split("\x1e")) {
+    const trimmed = record.replace(/^\r?\n/, "");
+    if (!trimmed) continue;
+    const [hash = "", shortHash = "", parentsRaw = "", author = "", date = "", subject = "", refsRaw = ""] = trimmed.split("\x1f");
+    if (!hash) continue;
+    const parents = parentsRaw.trim() ? parentsRaw.trim().split(/\s+/) : [];
+    const refs = refsRaw.trim()
+      ? refsRaw.split(",").map(r => r.trim()).filter(Boolean)
+      : [];
+    commits.push({ hash, shortHash, parents, author, date, subject, refs });
+  }
+  return commits;
+}
+
+export async function gitSuggestCommitMessage(directory: string): Promise<string> {
+  const { prefix } = await repository(directory);
+  const { changes } = await status(directory, prefix);
+  const active = changes.filter(c => c.status !== "!");
+  if (!active.length) throw new Error("当前没有可提交的更改");
+  const staged = active.filter(c => c.staged);
+  const scopeFiles = staged.length > 0 ? staged : active;
+
+  const statuses = new Set(scopeFiles.map(c => c.status));
+  const onlyAdded = [...statuses].every(s => s === "A" || s === "U");
+  const onlyDeleted = [...statuses].every(s => s === "D");
+  const verb = onlyAdded ? "feat" : onlyDeleted ? "chore" : scopeFiles.every(c => /\.(test|spec)\./i.test(c.path)) ? "test" : scopeFiles.every(c => /\.md$/i.test(c.path)) ? "docs" : "feat";
+
+  const topSegments = scopeFiles.map(c => {
+    const parts = c.path.split("/");
+    if (parts[0] === "packages" && parts[1]) return parts[1];
+    if (parts[0] === "apps" && parts[1]) return parts[1];
+    return parts.length > 1 ? parts[0] : "";
+  }).filter(Boolean);
+  const uniqueScopes = [...new Set(topSegments)];
+  const scope = uniqueScopes.length === 1 ? `(${uniqueScopes[0]})` : "";
+
+  const names = scopeFiles.map(c => path.posix.basename(c.path));
+  const actionWord = onlyAdded ? "add" : onlyDeleted ? "remove" : "update";
+  const summary = names.length <= 2
+    ? `${actionWord} ${names.join(" and ")}`
+    : `${actionWord} ${names.slice(0, 2).join(", ")} and ${names.length - 2} more files`;
+
+  return `${verb}${scope}: ${summary}`;
+}
+
+export async function gitDiff(
+  directory: string,
+  file: string,
+  options?: { section?: "all" | "staged" | "unstaged"; base?: string; commit?: string }
+) {
+  const { prefix } = await repository(directory);
+  if (options?.commit) {
+    const commitRef = validateGitRef(options.commit);
+    const args = ["show", "--no-ext-diff", "--no-textconv", "--no-color", commitRef];
+    if (file) {
+      const [safeFile] = normalizeRelPaths(directory, [file]);
+      args.push("--", safeFile);
+    } else {
+      args.splice(1, 0, "--stat");
+    }
+    return (await git(directory, args, 512 * 1024)) || "没有可显示的文本差异";
+  }
+  if (options?.base) {
+    const baseRef = validateGitRef(options.base);
+    const [safeFile] = normalizeRelPaths(directory, [file]);
+    const diffOut = await git(directory, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", baseRef, "--", safeFile], 512 * 1024);
+    return diffOut || "没有可显示的文本差异";
+  }
   const change = (await status(directory, prefix)).changes.find(c => c.path === file && c.status !== "!");
   if (!change) throw new Error("文件状态已变化，请刷新");
+  const section = options?.section || "all";
   if (change.status === "U") {
+    if (section === "staged") return "没有可显示的文本差异";
     const full = path.join(directory, file);
     const stat = fs.lstatSync(full);
     if (!stat.isFile() || stat.size > 512 * 1024) throw new Error("仅预览 512 KB 以内的普通文本文件");
@@ -238,6 +589,12 @@ export async function gitDiff(directory: string, file: string) {
   }
   const paths = change.originalPath ? [change.originalPath, file] : [file];
   const diff = (args: string[]) => git(directory, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", ...args, "--", ...paths], 512 * 1024);
+  if (section === "staged") {
+    return (change.staged ? await diff(["--cached"]) : "") || "没有可显示的文本差异";
+  }
+  if (section === "unstaged") {
+    return (change.unstaged ? await diff([]) : "") || "没有可显示的文本差异";
+  }
   const staged = change.staged ? await diff(["--cached"]) : "";
   const unstaged = change.unstaged ? await diff([]) : "";
   return [staged && "已暂存\n" + staged, unstaged && "未暂存\n" + unstaged].filter(Boolean).join("\n") || "没有可显示的文本差异";

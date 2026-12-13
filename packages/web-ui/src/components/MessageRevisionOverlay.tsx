@@ -165,6 +165,12 @@ export function MessageRevisionOverlay(props: {
   onNotify: (msg: string) => void;
 }) {
   const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorInfo | null>(null);
+  const [hoveredRevision, setHoveredRevision] = useState<{
+    messageId: string;
+    revisionId: string;
+    patchIndex: number;
+    rect: DOMRect;
+  } | null>(null);
   const [askDialog, setAskDialog] = useState<AskDialogState | null>(null);
   const [instruction, setInstruction] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -186,11 +192,56 @@ export function MessageRevisionOverlay(props: {
   // 切换频道时清理浮窗
   useEffect(() => {
     setSelectionAnchor(null);
+    setHoveredRevision(null);
     setAskDialog(null);
     setInstruction("");
     setErrorText("");
     setAnswerReply(null);
   }, [props.channelId]);
+
+  // 监听已修订高亮片段的悬停预览（position: fixed，不受表格横向滚动容器裁剪）
+  useEffect(() => {
+    const container = props.scrollContainerRef.current;
+    if (!container) return;
+
+    const handleMouseOver = (e: MouseEvent) => {
+      if (askDialog || props.inspectedRevision) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const mark = target?.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
+      if (!mark || !container.contains(mark)) return;
+      const msgRow = mark.closest<HTMLElement>("[data-msg-id]");
+      const messageId = msgRow?.dataset.msgId;
+      const revisionId = mark.dataset.revisionId;
+      if (!messageId || !revisionId) return;
+      const patchIndex = Number(mark.dataset.revisionPatch ?? 0) || 0;
+      setHoveredRevision({
+        messageId,
+        revisionId,
+        patchIndex,
+        rect: mark.getBoundingClientRect(),
+      });
+    };
+
+    const handleMouseOut = (e: MouseEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const fromMark = target?.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
+      if (!fromMark) return;
+      const related = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
+      if (related && fromMark.contains(related)) return;
+      setHoveredRevision(null);
+    };
+
+    const handleScrollClear = () => setHoveredRevision(null);
+
+    container.addEventListener("mouseover", handleMouseOver);
+    container.addEventListener("mouseout", handleMouseOut);
+    container.addEventListener("scroll", handleScrollClear, { passive: true });
+    return () => {
+      container.removeEventListener("mouseover", handleMouseOver);
+      container.removeEventListener("mouseout", handleMouseOut);
+      container.removeEventListener("scroll", handleScrollClear);
+    };
+  }, [props.scrollContainerRef, askDialog, props.inspectedRevision]);
 
   // 监听聊天区域划词选区
   useEffect(() => {
@@ -357,6 +408,23 @@ export function MessageRevisionOverlay(props: {
     return { message, revision };
   }, [props.inspectedRevision, messageMap]);
 
+  const hoveredData = useMemo(() => {
+    if (!hoveredRevision || askDialog || props.inspectedRevision || selectionAnchor) return null;
+    const msg = messageMap.get(hoveredRevision.messageId);
+    const rev = msg?.revisions?.find((r) => r.id === hoveredRevision.revisionId);
+    if (!rev) return null;
+    const patch = rev.patches[hoveredRevision.patchIndex] ?? rev.patches[0];
+    if (!patch) return null;
+    return {
+      originalText: patch.originalText,
+      rect: hoveredRevision.rect,
+    };
+  }, [hoveredRevision, askDialog, props.inspectedRevision, selectionAnchor, messageMap]);
+
+  const hoverTipPos = hoveredData
+    ? clampPopoverPosition(hoveredData.rect, 280, 34, true)
+    : null;
+
   const toolbarPos = selectionAnchor
     ? clampPopoverPosition(selectionAnchor.rect, 142, 34, true)
     : null;
@@ -379,6 +447,22 @@ export function MessageRevisionOverlay(props: {
 
   return (
     <>
+      {hoveredData && hoverTipPos && (
+        <div
+          className="msg-revision-hover-tip"
+          style={{ top: hoverTipPos.top, left: hoverTipPos.left }}
+          role="tooltip"
+        >
+          <span className="msg-revision-hover-dot" aria-hidden="true" />
+          <span className="msg-revision-hover-label">已修订</span>
+          <span className="msg-revision-hover-sep" aria-hidden="true">·</span>
+          <span className="msg-revision-hover-old" title={hoveredData.originalText}>
+            原：{hoveredData.originalText}
+          </span>
+          <span className="msg-revision-hover-hint">点击对比</span>
+        </div>
+      )}
+
       {selectionAnchor && toolbarPos && !askDialog && (
         <div
           ref={toolbarRef}
