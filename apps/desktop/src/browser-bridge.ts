@@ -65,6 +65,37 @@ function sanitizeCaptureRect(raw: unknown): Rectangle | undefined {
   };
 }
 
+export type WebviewShortcutAction =
+  | "find"
+  | "hard-reload"
+  | "toggle-grab"
+  | "zoom-in"
+  | "zoom-out"
+  | "zoom-reset";
+
+export function matchWebviewShortcut(input: {
+  type?: string;
+  key?: string;
+  control?: boolean;
+  meta?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+}): WebviewShortcutAction | null {
+  if (input.type !== "keyDown") return null;
+  const key = (input.key || "").toLowerCase();
+  const primary = Boolean(input.control || input.meta);
+  const shift = Boolean(input.shift);
+  const alt = Boolean(input.alt);
+
+  if (primary && !alt && !shift && key === "f") return "find";
+  if (primary && !alt && shift && key === "r") return "hard-reload";
+  if (alt && !primary && !shift && key === "c") return "toggle-grab";
+  if (primary && !alt && !shift && (key === "=" || key === "+")) return "zoom-in";
+  if (primary && !alt && !shift && key === "-") return "zoom-out";
+  if (primary && !alt && !shift && key === "0") return "zoom-reset";
+  return null;
+}
+
 export function resolveExternalTarget(raw: string):
   | { kind: "url"; url: string }
   | { kind: "file"; filePath: string }
@@ -117,6 +148,15 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
           void contents.loadURL(url).catch(() => {});
         }
         return { action: "deny" };
+      });
+      // Forward browser-chrome shortcuts while focus is inside the embedded guest <webview>.
+      contents.on("before-input-event", (event, input) => {
+        const action = matchWebviewShortcut(input);
+        if (!action) return;
+        const host = contents.hostWebContents;
+        if (!host || host.isDestroyed()) return;
+        event.preventDefault();
+        host.send("haoagent:browser-shortcut", { guestId: contents.id, action });
       });
     });
   }

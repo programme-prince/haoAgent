@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isAllowedBrowserExternalUrl,
   isAllowedWebviewAttachUrl,
+  matchWebviewShortcut,
   resolveExternalTarget,
   sanitizeWebviewPartition,
 } from "./browser-bridge.js";
@@ -45,5 +46,18 @@ describe("browser-bridge security helpers", () => {
       url: "https://example.com/a",
     });
     expect(resolveExternalTarget("javascript:alert(1)")).toBeNull();
+  });
+
+  it("matches browser-chrome shortcuts on keyDown while ignoring normal typing", () => {
+    expect(matchWebviewShortcut({ type: "keyDown", key: "f", control: true })).toBe("find");
+    expect(matchWebviewShortcut({ type: "keyDown", key: "F", meta: true })).toBe("find");
+    expect(matchWebviewShortcut({ type: "keyDown", key: "r", control: true, shift: true })).toBe("hard-reload");
+    expect(matchWebviewShortcut({ type: "keyDown", key: "c", alt: true })).toBe("toggle-grab");
+    expect(matchWebviewShortcut({ type: "keyDown", key: "+", control: true })).toBe("zoom-in");
+    expect(matchWebviewShortcut({ type: "keyDown", key: "-", control: true })).toBe("zoom-out");
+    expect(matchWebviewShortcut({ type: "keyDown", key: "0", control: true })).toBe("zoom-reset");
+    expect(matchWebviewShortcut({ type: "keyUp", key: "f", control: true })).toBeNull();
+    expect(matchWebviewShortcut({ type: "keyDown", key: "c", control: true })).toBeNull();
+    expect(matchWebviewShortcut({ type: "keyDown", key: "a" })).toBeNull();
   });
 });

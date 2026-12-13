@@ -97,6 +97,7 @@ export interface DaemonInstance {
   readonly port: number;
   readonly host: string;
   readonly baseUrl: string;
+  readonly previewBaseUrl: string;
   readonly botRegistry: BotRegistry;
   readonly memoryStore: BotMemoryStore;
   readonly collabEngine: CollabEngine;
@@ -294,32 +295,41 @@ function getStaticWebMime(filePath: string): string {
   }
 }
 
+function sendPreviewError(res: ServerResponse, statusCode: number, message: string): void {
+  res.writeHead(statusCode, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+  });
+  res.end(message);
+}
+
 function serveStaticPreviewFile(res: ServerResponse, baseDir: string, rawRelPath: string): void {
   const relPath = decodeRelPathSegments(rawRelPath);
   if (!relPath) {
-    sendJson(res, 400, { error: "Invalid file path" });
+    sendPreviewError(res, 400, "Invalid file path");
     return;
   }
   const fullPath = resolveSafeBotPath(baseDir, relPath);
   if (!fullPath) {
-    sendJson(res, 400, { error: "Invalid file path" });
+    sendPreviewError(res, 400, "Invalid file path");
     return;
   }
   if (!fs.existsSync(fullPath)) {
-    sendJson(res, 404, { error: `File not found: ${relPath}` });
+    sendPreviewError(res, 404, `File not found: ${relPath}`);
     return;
   }
   const stat = fs.statSync(fullPath);
   if (stat.isDirectory()) {
-    sendJson(res, 400, { error: "Target path is a directory" });
+    sendPreviewError(res, 400, "Target path is a directory");
     return;
   }
   if (!isWithinRealDir(baseDir, fullPath, stat)) {
-    sendJson(res, 403, { error: "文件位于当前工作区外" });
+    sendPreviewError(res, 403, "文件位于当前工作区外");
     return;
   }
   if (stat.size > MAX_MODEL3D_FILE_BYTES) {
-    sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+    sendPreviewError(res, 413, "文件过大，请在桌面端定位查看");
     return;
   }
   const content = fs.readFileSync(fullPath);
@@ -426,6 +436,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const tokenRegistry = new HubTokenRegistry();
 
   let actualPort = requestedPort;
+  let previewPort = 0;
+  const getPreviewOrigin = () => `http://${host}:${previewPort}`;
   const collabEngine = new CollabEngine(
     db,
     botRegistry,
@@ -1001,16 +1013,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      const botPreviewMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/preview\/(.+)$/);
-      if (botPreviewMatch && req.method === "GET") {
-        const botId = decodeURIComponent(botPreviewMatch[1]);
-        const bot = botRegistry.getBot(botId);
-        if (!bot) return sendJson(res, 404, { error: "Bot not found" });
-        const botDir = getBotDir(botId, dataDir);
-        serveStaticPreviewFile(res, botDir, botPreviewMatch[2]);
-        return;
-      }
-
       const botFileRawMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/file\/raw$/);
       if (botFileRawMatch && req.method === "GET") {
         const botId = decodeURIComponent(botFileRawMatch[1]);
@@ -1101,7 +1103,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             ...(htmlFile
               ? {
                   isHtml: true,
-                  previewUrl: `/api/v1/bots/${encodeURIComponent(botId)}/preview/${encodeRelPathSegments(relPath)}`,
+                  previewUrl: `${getPreviewOrigin()}/preview/bots/${encodeURIComponent(botId)}/${encodeRelPathSegments(relPath)}`,
                   localFileUrl: pathToFileURL(fullPath).href,
                 }
               : {}),
@@ -1242,29 +1244,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           groupDir,
           tree,
         });
-      }
-
-      const chPreviewMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/preview\/(workspace|channel)\/(.+)$/);
-      if (chPreviewMatch && req.method === "GET") {
-        const channelId = decodeURIComponent(chPreviewMatch[1]);
-        const scope = chPreviewMatch[2];
-        const channel = collabEngine.getChannel(channelId);
-        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
-        if (channel.type === "group") {
-          collabEngine.ensureGroupScaffold(channelId);
-        }
-        const groupDir = getGroupDir(channelId, dataDir);
-        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
-        const useCustomDir =
-          Boolean(channel.workspaceRoot) &&
-          path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
-        const baseDir = scope === "workspace"
-          ? previewRoot(channel)
-          : channel.type === "dm"
-            ? previewRoot(channel)
-            : useCustomDir ? channel.workspaceRoot : groupDir;
-        serveStaticPreviewFile(res, baseDir, chPreviewMatch[3]);
-        return;
       }
 
       const chFileRawMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file\/raw$/);
@@ -1439,7 +1418,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             ...(htmlFile
               ? {
                   isHtml: true,
-                  previewUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/preview/${workspaceFile ? "workspace" : "channel"}/${encodeRelPathSegments(relPath)}`,
+                  previewUrl: `${getPreviewOrigin()}/preview/channels/${encodeURIComponent(channelId)}/${workspaceFile ? "workspace" : "channel"}/${encodeRelPathSegments(relPath)}`,
                   localFileUrl: pathToFileURL(fullPath).href,
                 }
               : {}),
@@ -1819,11 +1798,80 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     }
   });
 
+  // ── 独立源静态 HTML 预览服务（与 Daemon API 端口隔离，不暴露任何控制面接口）──
+  const previewServer = http.createServer((req, res) => {
+    try {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        sendPreviewError(res, 405, "Method Not Allowed");
+        return;
+      }
+      const url = new URL(req.url || "/", `http://${host}:${previewPort || 0}`);
+      const pathname = url.pathname;
+
+      const botPreviewMatch = pathname.match(/^\/preview\/bots\/([^/]+)\/(.+)$/);
+      if (botPreviewMatch) {
+        const botId = decodeURIComponent(botPreviewMatch[1]);
+        const bot = botRegistry.getBot(botId);
+        if (!bot) {
+          sendPreviewError(res, 404, "Bot not found");
+          return;
+        }
+        serveStaticPreviewFile(res, getBotDir(botId, dataDir), botPreviewMatch[2]);
+        return;
+      }
+
+      const chPreviewMatch = pathname.match(/^\/preview\/channels\/([^/]+)\/(workspace|channel)\/(.+)$/);
+      if (chPreviewMatch) {
+        const channelId = decodeURIComponent(chPreviewMatch[1]);
+        const scope = chPreviewMatch[2];
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) {
+          sendPreviewError(res, 404, "Channel not found");
+          return;
+        }
+        if (channel.type === "group") {
+          collabEngine.ensureGroupScaffold(channelId);
+        }
+        const groupDir = getGroupDir(channelId, dataDir);
+        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
+        const useCustomDir =
+          Boolean(channel.workspaceRoot) &&
+          path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+        const baseDir = scope === "workspace"
+          ? previewRoot(channel)
+          : channel.type === "dm"
+            ? previewRoot(channel)
+            : useCustomDir ? channel.workspaceRoot : groupDir;
+        serveStaticPreviewFile(res, baseDir, chPreviewMatch[3]);
+        return;
+      }
+
+      sendPreviewError(res, 404, "Not found");
+    } catch (err) {
+      // Malformed encoded IDs or filesystem races must not take down the daemon.
+      console.error("[daemon] preview request failed:", err);
+      if (res.headersSent) {
+        res.end();
+      } else {
+        sendPreviewError(res, 400, "Invalid preview request");
+      }
+    }
+  });
+
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(requestedPort, host, () => {
       const addr = server.address() as AddressInfo | null;
       if (addr) actualPort = addr.port;
+      resolve();
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    previewServer.once("error", reject);
+    previewServer.listen(0, host, () => {
+      const addr = previewServer.address() as AddressInfo | null;
+      if (addr) previewPort = addr.port;
       resolve();
     });
   });
@@ -1836,6 +1884,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     host,
     get baseUrl() {
       return `http://${host}:${actualPort}`;
+    },
+    get previewBaseUrl() {
+      return `http://${host}:${previewPort}`;
     },
     botRegistry,
     memoryStore,
@@ -1856,6 +1907,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (watcher) await watcher.stop();
       for (const ws of wsSubs.keys()) ws.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => previewServer.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();
     },

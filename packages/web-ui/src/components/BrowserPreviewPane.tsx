@@ -32,6 +32,7 @@ interface DesktopBrowserBridge {
     guestId: number,
     rect?: { x: number; y: number; width: number; height: number }
   ) => Promise<string>;
+  onShortcut?: (cb: (data: { guestId: number; action: string }) => void) => () => void;
 }
 
 interface ElectronWebviewElement extends HTMLElement {
@@ -538,7 +539,7 @@ export function BrowserPreviewPane(props: {
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (props.hidden) return;
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "f") {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       if (!isElectron) {
         props.onToast("页内查找在桌面端内置浏览器中可用");
@@ -546,18 +547,69 @@ export function BrowserPreviewPane(props: {
       }
       setFindOpen(true);
       setTimeout(() => findInputRef.current?.focus(), 0);
-    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "r") {
+    } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "r") {
       e.preventDefault();
       handleReload(true);
-    } else if (e.altKey && e.key.toLowerCase() === "c") {
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
       if (grabActive) void cancelGrabMode();
       else void startGrabMode();
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "=" || e.key === "+")) {
+      e.preventDefault();
+      setZoomFactor((z) => stepZoomFactor(z, "in"));
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "-") {
+      e.preventDefault();
+      setZoomFactor((z) => stepZoomFactor(z, "out"));
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "0") {
+      e.preventDefault();
+      setZoomFactor(1);
     } else if (e.key === "Escape" && grabActive) {
       e.preventDefault();
       void cancelGrabMode();
     }
   };
+
+  // Receive shortcuts forwarded from Electron main process when focus is inside the guest <webview>.
+  const shortcutDispatchRef = useRef<(action: string) => void>(() => {});
+  shortcutDispatchRef.current = (action: string) => {
+    if (props.hidden) return;
+    switch (action) {
+      case "find":
+        setFindOpen(true);
+        setTimeout(() => findInputRef.current?.focus(), 0);
+        break;
+      case "hard-reload":
+        handleReload(true);
+        break;
+      case "toggle-grab":
+        if (grabActive) void cancelGrabMode();
+        else void startGrabMode();
+        break;
+      case "zoom-in":
+        setZoomFactor((z) => stepZoomFactor(z, "in"));
+        break;
+      case "zoom-out":
+        setZoomFactor((z) => stepZoomFactor(z, "out"));
+        break;
+      case "zoom-reset":
+        setZoomFactor(1);
+        break;
+    }
+  };
+
+  useEffect(() => {
+    if (!isElectron || !desktopBridge?.onShortcut) return;
+    return desktopBridge.onShortcut((data) => {
+      const wv = webviewRef.current;
+      if (!wv) return;
+      try {
+        if (wv.getWebContentsId() !== data.guestId) return;
+      } catch {
+        return;
+      }
+      shortcutDispatchRef.current(data.action);
+    });
+  }, [isElectron, desktopBridge]);
 
   const sendGrabbedToChat = () => {
     if (!grabbedElement || !props.onSendToChat) return;

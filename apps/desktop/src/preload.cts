@@ -42,6 +42,15 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
   openDevTools: (guestId: number) => ipcRenderer.invoke("haoagent:browser-open-devtools", guestId),
   capturePage: (guestId: number, rect?: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.invoke("haoagent:browser-capture-page", { guestId, rect }),
+  onShortcut: (cb: (data: { guestId: number; action: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: { guestId: number; action: string }) => {
+      cb(data);
+    };
+    ipcRenderer.on("haoagent:browser-shortcut", handler);
+    return () => {
+      ipcRenderer.removeListener("haoagent:browser-shortcut", handler);
+    };
+  },
 });
 
 contextBridge.exposeInMainWorld(

@@ -392,33 +392,48 @@ it("serves HTML preview metadata and relative static assets inside workspace and
     content: string;
   }>(`channels/${current.id}/file?scope=workspace&path=${encodeURIComponent("report/外企汇总.html")}`);
   expect(meta.isHtml).toBe(true);
-  expect(meta.previewUrl).toContain(`/api/v1/channels/${current.id}/preview/workspace/report/`);
+  expect(meta.previewUrl).toBeTruthy();
+  const previewParsed = new URL(meta.previewUrl!);
+  expect(previewParsed.origin).toBe(daemon.previewBaseUrl);
+  expect(previewParsed.origin).not.toBe(new URL(daemon.baseUrl).origin);
+  expect(previewParsed.pathname).toContain(`/preview/channels/${current.id}/workspace/report/`);
   expect(meta.localFileUrl).toMatch(/^file:\/\/\//);
   expect(meta.content).toContain("assets/style.css");
 
-  const htmlRes = await fetch(`${daemon.baseUrl}${meta.previewUrl}`);
+  const htmlRes = await fetch(meta.previewUrl!);
   expect(htmlRes.status).toBe(200);
   expect(htmlRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(htmlRes.headers.get("access-control-allow-origin")).toBeNull();
   expect(await htmlRes.text()).toContain("<body>Hi</body>");
 
-  const cssUrl = new URL("assets/style.css", `${daemon.baseUrl}${meta.previewUrl}`).toString();
+  const cssUrl = new URL("assets/style.css", meta.previewUrl!).toString();
   const cssRes = await fetch(cssUrl);
   expect(cssRes.status).toBe(200);
   expect(cssRes.headers.get("content-type")).toBe("text/css; charset=utf-8");
   expect(await cssRes.text()).toContain("#14262b");
 
+  // Preview origin must not expose any daemon API routes.
+  const apiOnPreview = await fetch(`${daemon.previewBaseUrl}/api/v1/channels`);
+  expect(apiOnPreview.status).toBe(404);
+
   fs.writeFileSync(path.join(temp, "secret.html"), "<h1>secret</h1>");
   fs.symlinkSync(temp, path.join(root, "html-escape"), "junction");
   const escaped = await fetch(
-    `${daemon.baseUrl}/api/v1/channels/${current.id}/preview/workspace/html-escape/secret.html`
+    `${daemon.previewBaseUrl}/preview/channels/${current.id}/workspace/html-escape/secret.html`
   );
   expect(escaped.status).toBe(403);
+
+  // Malformed percent-encoded ids must be rejected without taking down the preview service.
+  const malformed = await fetch(`${daemon.previewBaseUrl}/preview/bots/%E0%A4%A/escape.html`);
+  expect(malformed.status).toBe(400);
+  expect((await fetch(`${daemon.baseUrl}/api/v1/health`)).status).toBe(200);
 
   const botDir = path.join(options().dataDir, "bots", "dev");
   fs.writeFileSync(path.join(botDir, "demo.html"), "<h1>Bot Demo</h1>");
   const botMeta = await request<{ isHtml?: boolean; previewUrl?: string }>(`bots/dev/file?path=demo.html`);
   expect(botMeta.isHtml).toBe(true);
-  const botHtml = await fetch(`${daemon.baseUrl}${botMeta.previewUrl}`);
+  expect(new URL(botMeta.previewUrl!).origin).toBe(daemon.previewBaseUrl);
+  const botHtml = await fetch(botMeta.previewUrl!);
   expect(botHtml.status).toBe(200);
   expect(await botHtml.text()).toBe("<h1>Bot Demo</h1>");
 });
