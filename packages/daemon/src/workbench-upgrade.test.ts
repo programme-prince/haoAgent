@@ -289,6 +289,64 @@ describe("haoAgent workbench architecture upgrade", () => {
     expect(decideRes.status).toBe(200);
     expect(daemon.botRegistry.getBot("bot_fe_review")?.name).toBe("前端审校");
 
+    // 2b. Bot 通过标准 mcpServers JSON 提议配置 MCP 服务器，确认后写入并支持同名覆盖更新
+    const mcpOfferRes = await callHubTool(daemon.baseUrl, token, "propose_action", {
+      kind: "add_mcp_server",
+      title: "配置 kimi-cu MCP",
+      payload: {
+        mcpServers: {
+          "kimi-cu": {
+            command: "C:\\Users\\毛毛\\AppData\\Local\\Kimi Computer Use\\kimi-cu.exe",
+            args: ["mcp"],
+            type: "stdio",
+          },
+        },
+      },
+    });
+    expect(mcpOfferRes.isError).toBeFalsy();
+    const mcpOffer = mcpOfferRes.data.offer as { id: string; payload: { servers?: Array<{ name: string; transport: string }> } };
+    expect(mcpOffer.payload.servers?.[0]).toMatchObject({ name: "kimi-cu", transport: "stdio" });
+
+    const decideMcpRes = await fetch(`${daemon.baseUrl}/api/v1/offers/${mcpOffer.id}/decide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "accept" }),
+    });
+    expect(decideMcpRes.status).toBe(200);
+    expect(daemon.settingsStore.listMcpServers()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "kimi-cu",
+          transport: "stdio",
+          command: "C:\\Users\\毛毛\\AppData\\Local\\Kimi Computer Use\\kimi-cu.exe",
+          args: ["mcp"],
+          enabled: true,
+        }),
+      ])
+    );
+
+    // 再次提交同名配置应原地更新而不是重复新增
+    const mcpUpdateOffer = await callHubTool(daemon.baseUrl, token, "propose_action", {
+      kind: "add_mcp_server",
+      title: "更新 kimi-cu 参数",
+      payload: {
+        name: "kimi-cu",
+        type: "stdio",
+        command: "C:\\Users\\毛毛\\AppData\\Local\\Kimi Computer Use\\kimi-cu.exe",
+        args: ["mcp", "--verbose"],
+      },
+    });
+    const updateOfferId = (mcpUpdateOffer.data.offer as { id: string }).id;
+    const decideUpdateRes = await fetch(`${daemon.baseUrl}/api/v1/offers/${updateOfferId}/decide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision: "accept" }),
+    });
+    expect(decideUpdateRes.status).toBe(200);
+    const kimiEntries = daemon.settingsStore.listMcpServers().filter((s) => s.name === "kimi-cu");
+    expect(kimiEntries).toHaveLength(1);
+    expect(kimiEntries[0]?.args).toEqual(["mcp", "--verbose"]);
+
     // 3. 发送 HTML Artifact 富文件卡片
     const artRes = await callHubTool(daemon.baseUrl, token, "send_artifact", {
       filename: "audit-report.html",

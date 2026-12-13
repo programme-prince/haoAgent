@@ -1,4 +1,4 @@
-import type { CreateGlobalMcpInput } from "./types/settings.js";
+import { CreateGlobalMcpInputSchema, type CreateGlobalMcpInput } from "./types/settings.js";
 
 export interface ParsedMcpResult {
   ok: boolean;
@@ -106,6 +106,16 @@ function normalizeStringRecord(val: unknown): Record<string, string> | undefined
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function isDirectExecutablePath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  // Windows or POSIX path pointing directly to an executable binary (e.g. C:\Users\...\kimi-cu.exe)
+  if (/\.(?:exe|cmd|bat|ps1|com|appimage|bin|sh)$/i.test(trimmed) && !/\s-+[a-z0-9]/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
 function parseServerObject(obj: Record<string, unknown>, fallbackName?: string): CreateGlobalMcpInput | null {
   const rawUrl =
     typeof obj.url === "string"
@@ -137,7 +147,7 @@ function parseServerObject(obj: Record<string, unknown>, fallbackName?: string):
   if (rawCommand) {
     let command = rawCommand;
     let args = rawArgs;
-    if (args.length === 0 && /\s/.test(rawCommand)) {
+    if (args.length === 0 && /\s/.test(rawCommand) && !isDirectExecutablePath(rawCommand)) {
       const parts = splitShellArgs(rawCommand);
       if (parts.length > 0) {
         command = parts[0];
@@ -156,6 +166,101 @@ function parseServerObject(obj: Record<string, unknown>, fallbackName?: string):
   }
 
   return null;
+}
+
+function extractServersFromObject(parsed: unknown): CreateGlobalMcpInput[] {
+  if (!parsed || typeof parsed !== "object") return [];
+
+  if (Array.isArray(parsed)) {
+    const out: CreateGlobalMcpInput[] = [];
+    for (const item of parsed) {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const srv = parseServerObject(item as Record<string, unknown>);
+        if (srv) out.push(srv);
+      }
+    }
+    return out;
+  }
+
+  const record = parsed as Record<string, unknown>;
+
+  // String shorthand inside object payload, e.g. { config: "{ \"mcpServers\": ... }" } or { raw: "npx ..." }
+  for (const key of ["config", "raw", "json"] as const) {
+    if (typeof record[key] === "string" && record[key].trim()) {
+      const res = parseMcpServerInput(record[key]);
+      if (res.ok && res.servers.length > 0) return res.servers;
+    }
+  }
+
+  // { servers: [...] } array form
+  if (Array.isArray(record.servers)) {
+    const arr = extractServersFromObject(record.servers);
+    if (arr.length > 0) return arr;
+  }
+
+  // Direct single server object
+  const direct = parseServerObject(record);
+  if (direct) return [direct];
+
+  // { mcpServers: { ... } } or { servers: { ... } } or unwrapped { "kimi-cu": { ... } }
+  const container =
+    (record.mcpServers && typeof record.mcpServers === "object" && !Array.isArray(record.mcpServers)
+      ? (record.mcpServers as Record<string, unknown>)
+      : null) ??
+    (record.servers && typeof record.servers === "object" && !Array.isArray(record.servers)
+      ? (record.servers as Record<string, unknown>)
+      : null) ??
+    record;
+
+  const out: CreateGlobalMcpInput[] = [];
+  for (const [key, value] of Object.entries(container)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const srv = parseServerObject(value as Record<string, unknown>, key);
+    if (srv) out.push(srv);
+  }
+  return out;
+}
+
+/**
+ * 将 Offer Card / 工具调用 / JSON 对象中的任意 MCP 配置格式标准化为 CreateGlobalMcpInput[]。
+ * 兼容：单条对象（含 type/transport）、{ mcpServers: { ... } }、{ servers: [...] }、以及原始字符串配置。
+ */
+export function normalizeMcpServerPayload(payload: unknown): CreateGlobalMcpInput[] {
+  let rawServers: CreateGlobalMcpInput[] = [];
+  if (typeof payload === "string") {
+    const parsed = parseMcpServerInput(payload);
+    if (!parsed.ok) {
+      throw new Error(parsed.error || "无法解析 MCP 服务器配置");
+    }
+    rawServers = parsed.servers;
+  } else {
+    rawServers = extractServersFromObject(payload);
+  }
+
+  if (rawServers.length === 0) {
+    throw new Error("未识别到有效的 MCP 服务器配置（需包含 command 或 url，支持 mcpServers 包装结构）");
+  }
+
+  const deduped = new Map<string, CreateGlobalMcpInput>();
+  for (const srv of rawServers) {
+    const validated = CreateGlobalMcpInputSchema.parse(srv);
+    const trimmedName = validated.name.trim();
+    if (trimmedName === "haoagent-hub") {
+      throw new Error("名称 haoagent-hub 为内置协作服务保留，请更换其他名称");
+    }
+    if (validated.transport === "http" && !validated.url?.trim()) {
+      throw new Error(`MCP 服务器「${trimmedName}」缺少 url`);
+    }
+    if (validated.transport === "stdio" && !validated.command?.trim()) {
+      throw new Error(`MCP 服务器「${trimmedName}」缺少启动命令 command`);
+    }
+    deduped.set(trimmedName.toLowerCase(), {
+      ...validated,
+      name: trimmedName,
+    });
+  }
+
+  return Array.from(deduped.values());
 }
 
 function tryParseJsonConfig(raw: string): CreateGlobalMcpInput[] | null {

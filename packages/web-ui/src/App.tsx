@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
   EMPTY_REPLY_NOTICE,
+  normalizeMcpServerPayload,
   type ApprovalRecord,
   type AttachmentRecord,
   type BotConfig,
   type ChannelRecord,
   type CreateBotSessionInput,
+  type CreateGlobalMcpInput,
   type ProjectRecord,
   type GlobalMcpServerRecord,
   type GroupReplyInput,
@@ -3896,24 +3898,77 @@ export function App() {
           )}
 
           {offers.length > 0 && (
-            <div className="approval-strip" style={{ background: "#eff6ff", borderColor: "#bfdbfe" }}>
+            <div className="approval-strip offer-strip">
               {offers.map((ofr) => {
                 const b = botMap.get(ofr.botId);
                 const opts = Array.isArray(ofr.payload.options)
                   ? (ofr.payload.options as string[])
                   : [];
+                const offerKindLabel: Record<OfferRecord["kind"], string> = {
+                  create_bot: "创建 Bot",
+                  create_group: "创建群聊",
+                  add_mcp_server: "配置 MCP",
+                  create_automation: "创建自动化",
+                  human_decision: "确认决策",
+                  draft_issue: "产品反馈",
+                };
+                let mcpPreviewServers: CreateGlobalMcpInput[] = [];
+                if (ofr.kind === "add_mcp_server") {
+                  try {
+                    mcpPreviewServers = normalizeMcpServerPayload(ofr.payload);
+                  } catch {
+                    mcpPreviewServers = [];
+                  }
+                }
+                const existingMcpNameSet = new Set(mcpServers.map((s) => s.name.trim().toLowerCase()));
                 return (
-                  <div key={ofr.id} className="approval-row">
-                    <div style={{ flex: 1 }}>
-                      <strong>{b?.name || ofr.botId}</strong> 提议（{ofr.kind}）：
-                      <strong>{ofr.title}</strong>
+                  <div key={ofr.id} className="approval-row offer-row">
+                    <div className="offer-row-main">
+                      <div className="offer-row-title-line">
+                        <span className="pill-tag">{offerKindLabel[ofr.kind] || ofr.kind}</span>
+                        <strong>{b?.name || ofr.botId}</strong>
+                        <span>提议：</span>
+                        <strong>{ofr.title}</strong>
+                      </div>
                       {ofr.summary && (
-                        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 2 }}>
-                          {ofr.summary}
+                        <div className="offer-row-summary">{ofr.summary}</div>
+                      )}
+                      {mcpPreviewServers.length > 0 && (
+                        <div className="offer-mcp-preview-list">
+                          {mcpPreviewServers.map((srv) => {
+                            const willUpdate = existingMcpNameSet.has(srv.name.trim().toLowerCase());
+                            const endpointText =
+                              srv.transport === "http"
+                                ? srv.url || ""
+                                : [srv.command, ...(srv.args ?? [])].filter(Boolean).join(" ");
+                            const envKeys = Object.keys(srv.env ?? {});
+                            const headerKeys = Object.keys(srv.headers ?? {});
+                            return (
+                              <div key={srv.name} className="offer-mcp-preview-item">
+                                <div className="offer-mcp-preview-head">
+                                  <strong className="mono">{srv.name}</strong>
+                                  <span className="pill-tag">{srv.transport}</span>
+                                  {willUpdate && <span className="status-pill">将更新同名配置</span>}
+                                </div>
+                                {endpointText && (
+                                  <div className="offer-mcp-preview-cmd mono" title={endpointText}>
+                                    {endpointText}
+                                  </div>
+                                )}
+                                {(envKeys.length > 0 || headerKeys.length > 0) && (
+                                  <div className="offer-mcp-preview-meta mono">
+                                    {envKeys.length > 0 && `ENV: ${envKeys.join(", ")}`}
+                                    {envKeys.length > 0 && headerKeys.length > 0 && " · "}
+                                    {headerKeys.length > 0 && `Headers: ${headerKeys.join(", ")}`}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <div className="offer-row-actions">
                       {ofr.kind === "draft_issue" ? (
                         <button className="btn primary xs" onClick={() => setFeedback({
                           offerId: ofr.id, title: ofr.title, body: String(ofr.payload.body || ofr.summary),
@@ -3939,13 +3994,17 @@ export function App() {
                               await api.decideOffer(ofr.id, "accept");
                               await refreshCore();
                               setAutomationsRefreshSignal((n) => n + 1);
-                              showToastMsg(`已执行提议：${ofr.title}`);
+                              showToastMsg(
+                                ofr.kind === "add_mcp_server"
+                                  ? `已配置 MCP（新会话或重置当前会话后生效）`
+                                  : `已执行提议：${ofr.title}`
+                              );
                             } catch (err) {
                               showToastMsg(err instanceof Error ? err.message : String(err));
                             }
                           }}
                         >
-                          一键确认执行
+                          {ofr.kind === "add_mcp_server" ? "一键确认配置" : "一键确认执行"}
                         </button>
                       )}
                       <button

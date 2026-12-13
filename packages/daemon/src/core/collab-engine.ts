@@ -9,7 +9,6 @@ import {
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateChannelInputSchema,
-  CreateGlobalMcpInputSchema,
   DEFAULT_MAX_BOT_TURNS,
   EMPTY_REPLY_NOTICE,
   NO_REPLY_TOKEN,
@@ -17,6 +16,7 @@ import {
   getBotWorkspaceDir,
   getGroupDir,
   getGroupWorkspaceDir,
+  normalizeMcpServerPayload,
   SHARED_SYSTEM_PROMPT_BASE,
   type AnswerWorkItemInput,
   type ApprovalPolicy,
@@ -1883,9 +1883,31 @@ export class CollabEngine implements HubBackendBridge {
       result = { channelId: createdChannel.id, channelName: createdChannel.name };
     } else if (offer.kind === "add_mcp_server") {
       if (!this.settingsStore) throw new Error("SettingsStore 未初始化");
-      const parsed = CreateGlobalMcpInputSchema.parse(payload);
-      const server = this.settingsStore.createMcpServer(parsed);
-      result = { mcpServerId: server.id, name: server.name };
+      const servers = normalizeMcpServerPayload(payload);
+      const existingByName = new Map(
+        this.settingsStore.listMcpServers().map((s) => [s.name.trim().toLowerCase(), s])
+      );
+      const applied: Array<{ id: string; name: string; action: "created" | "updated" }> = [];
+      for (const srv of servers) {
+        const existing = existingByName.get(srv.name.trim().toLowerCase());
+        if (existing) {
+          const updated = this.settingsStore.updateMcpServer(existing.id, srv);
+          if (updated) {
+            existingByName.set(updated.name.trim().toLowerCase(), updated);
+            applied.push({ id: updated.id, name: updated.name, action: "updated" });
+          }
+        } else {
+          const created = this.settingsStore.createMcpServer(srv);
+          existingByName.set(created.name.trim().toLowerCase(), created);
+          applied.push({ id: created.id, name: created.name, action: "created" });
+        }
+      }
+      result = {
+        count: applied.length,
+        servers: applied,
+        mcpServerId: applied[0]?.id ?? "",
+        name: applied[0]?.name ?? "",
+      };
     } else if (offer.kind === "create_automation") {
       if (!this.automationEngine) throw new Error("AutomationEngine 未初始化");
       const parsed = CreateAutomationInputSchema.parse(payload);
@@ -4027,13 +4049,23 @@ export class CollabEngine implements HubBackendBridge {
 
   async proposeAction(ctx: HubCallerContext, input: CreateOfferInput): Promise<OfferRecord> {
     if (!this.offerHub) throw new Error("OfferHub 未初始化");
+    let normalizedPayload = input.payload;
+    let summary = input.summary;
+    if (input.kind === "add_mcp_server") {
+      const servers = normalizeMcpServerPayload(input.payload);
+      normalizedPayload = { servers };
+      if (!summary?.trim()) {
+        const names = servers.map((s) => s.name).join("、");
+        summary = `将配置 ${servers.length} 个全局 MCP 服务器：${names}（确认后对新会话或重置会话生效）`;
+      }
+    }
     return this.offerHub.createOffer({
       channelId: ctx.channelId,
       botId: ctx.botId,
       kind: input.kind,
       title: input.title,
-      summary: input.summary,
-      payload: input.payload,
+      summary,
+      payload: normalizedPayload,
     });
   }
 
@@ -4411,6 +4443,11 @@ export class CollabEngine implements HubBackendBridge {
           `你当前处于本 Bot 的**分会话**（${channel.name}，引擎: \`${channel.session?.runtimeType ?? bot.runtimeType}\`）。请专注完成本会话中的具体任务，并在最终回复中清晰总结结果、改动清单与验证情况；跨分会话的拆解与编排由主会话统一负责。`
       );
     }
+
+    parts.push(
+      `## 平台自助配置能力（MCP 服务器）\n` +
+        `当用户发送 MCP 服务器配置（如 \`{ "mcpServers": { ... } }\` JSON、HTTP/SSE URL 或 \`npx\`/\`uvx\`/本地可执行命令）并希望配置到 haoAgent 时，主动调用 \`propose_action\`（\`kind: "add_mcp_server"\`），将解析后的配置传入 \`payload\`（可直接传 \`{ mcpServers: { ... } }\` 或标准单条/多条服务器对象），向用户呈现一键确认卡片；同名服务器会自动更新。确认写入后提醒用户：新会话或重置当前会话后该 MCP 工具即生效。`
+    );
 
     return parts.join("\n\n");
   }

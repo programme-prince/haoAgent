@@ -6,6 +6,7 @@ import {
   CreateGlobalMcpInputSchema,
   CreateOfferInputSchema,
   mergeNotificationPreferences,
+  normalizeMcpServerPayload,
   normalizeNotificationPreferences,
   parseMcpServerInput,
   slugifyBotId,
@@ -134,5 +135,55 @@ describe("linear-time slug and MCP parsing", () => {
 
     const hostile = parseMcpServerInput(`${"```"}${" ".repeat(20_000)}not-closed`);
     expect(hostile.ok).toBe(false);
+  });
+
+  it("normalizes standard mcpServers JSON payloads including Windows executable paths with spaces", () => {
+    const normalized = normalizeMcpServerPayload({
+      mcpServers: {
+        "kimi-cu": {
+          command: "C:\\Users\\毛毛\\AppData\\Local\\Kimi Computer Use\\kimi-cu.exe",
+          args: ["mcp"],
+          type: "stdio",
+        },
+      },
+    });
+    expect(normalized).toEqual([
+      {
+        name: "kimi-cu",
+        transport: "stdio",
+        command: "C:\\Users\\毛毛\\AppData\\Local\\Kimi Computer Use\\kimi-cu.exe",
+        args: ["mcp"],
+        description: "",
+        enabled: true,
+      },
+    ]);
+
+    // Windows executable with spaces and no args must not be split into bogus args
+    const noArgs = normalizeMcpServerPayload({
+      mcpServers: {
+        "kimi-cu": {
+          command: "C:\\Users\\毛毛\\AppData\\Local\\Kimi Computer Use\\kimi-cu.exe",
+          type: "stdio",
+        },
+      },
+    });
+    expect(noArgs[0]?.command).toBe("C:\\Users\\毛毛\\AppData\\Local\\Kimi Computer Use\\kimi-cu.exe");
+    expect(noArgs[0]?.args).toBeUndefined();
+
+    // Multi-server JSON + raw config string wrapper
+    const multi = normalizeMcpServerPayload({
+      config: JSON.stringify({
+        mcpServers: {
+          local: { command: "npx", args: ["-y", "demo-mcp"], type: "stdio" },
+          remote: { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer tok" } },
+        },
+      }),
+    });
+    expect(multi.map((s) => `${s.name}:${s.transport}`)).toEqual(["local:stdio", "remote:http"]);
+
+    expect(() =>
+      normalizeMcpServerPayload({ mcpServers: { "haoagent-hub": { url: "http://127.0.0.1:18790/mcp" } } })
+    ).toThrow("保留");
+    expect(() => normalizeMcpServerPayload({})).toThrow("未识别");
   });
 });

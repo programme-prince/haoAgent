@@ -354,7 +354,7 @@ export const HUB_MCP_TOOLS = [
   {
     name: "propose_action",
     description:
-      "向用户呈现可视化确认卡片（Offer Card），用户一键确认后由 Daemon 执行。支持 create_bot / create_group / add_mcp_server / create_automation / human_decision / draft_issue（将 haoAgent 产品反馈整理为可编辑 GitHub Issue 草稿，title 为问题标题，payload.body 为正文）。",
+      "向用户呈现可视化确认卡片（Offer Card），用户一键确认后由 Daemon 执行。支持 create_bot / create_group / add_mcp_server（配置全局 MCP 服务器，自动兼容标准 mcpServers JSON、单条对象或命令行，同名覆盖更新）/ create_automation / human_decision / draft_issue（将 haoAgent 产品反馈整理为可编辑 GitHub Issue 草稿，title 为问题标题，payload.body 为正文）。",
     inputSchema: {
       type: "object",
       required: ["kind", "title"],
@@ -367,7 +367,8 @@ export const HUB_MCP_TOOLS = [
         summary: { type: "string", description: "向用户解释提议背景与影响" },
         payload: {
           type: "object",
-          description: "执行所需的参数对象（例如 create_bot 的 name/role/persona/runtimeType，或 human_decision 的 options）",
+          description:
+            "执行所需的参数对象。create_bot 传 name/role/persona/runtimeType；add_mcp_server 支持直接传 { mcpServers: { \"name\": { command, args, env, type/transport, url, headers } } } 或单条 { name, transport, command, args, env, url, headers, description }；human_decision 传 { options: [...] }",
         },
       },
     },
