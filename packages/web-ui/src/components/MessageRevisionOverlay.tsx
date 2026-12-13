@@ -59,6 +59,7 @@ export function MessageRevisionDrawer(props: {
   message: MessageRecord;
   busy?: boolean;
   onRevert: (messageId: string, revisionId: string) => Promise<void>;
+  onLocateRevision?: (messageId: string, revisionId: string, patchIndex?: number) => void;
 }) {
   const revisions = props.message.revisions ?? [];
   const [open, setOpen] = useState(false);
@@ -96,47 +97,84 @@ export function MessageRevisionDrawer(props: {
 
       {open && (
         <div className="msg-revision-timeline" role="region" aria-label="原位修订记录">
-          {revisions.map((rev) => (
-            <div
-              key={rev.id}
-              className={`msg-revision-item ${rev.status === "reverted" ? "reverted" : ""}`}
-            >
-              <div className="msg-revision-item-head">
-                <span className={`msg-revision-status ${rev.status}`}>
-                  {rev.status === "applied" ? "已生效" : "已撤销"}
-                </span>
-                <span className="msg-revision-time">{formatRevisionTime(rev.createdAt)}</span>
-                {rev.status === "applied" && (
-                  <button
-                    type="button"
-                    className="msg-revision-undo-link"
-                    disabled={props.busy || revertingId === rev.id}
-                    onClick={() => void handleRevert(rev.id)}
-                  >
-                    {revertingId === rev.id ? "撤销中…" : "撤销"}
-                  </button>
+          {revisions.map((rev) => {
+            const canLocate = rev.status === "applied" && Boolean(props.onLocateRevision);
+            return (
+              <div
+                key={rev.id}
+                className={`msg-revision-item ${rev.status === "reverted" ? "reverted" : ""} ${canLocate ? "locatable" : ""}`.trim()}
+                onClick={
+                  canLocate
+                    ? () => props.onLocateRevision?.(props.message.id, rev.id, 0)
+                    : undefined
+                }
+                title={canLocate ? "点击跳转到原文对应位置" : undefined}
+              >
+                <div className="msg-revision-item-head">
+                  <span className={`msg-revision-status ${rev.status}`}>
+                    {rev.status === "applied" ? "已生效" : "已撤销"}
+                  </span>
+                  <span className="msg-revision-time">{formatRevisionTime(rev.createdAt)}</span>
+                  {rev.status === "applied" && (
+                    <div className="msg-revision-head-actions">
+                      {props.onLocateRevision && (
+                        <button
+                          type="button"
+                          className="msg-revision-locate-link"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onLocateRevision?.(props.message.id, rev.id, 0);
+                          }}
+                        >
+                          定位原文
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="msg-revision-undo-link"
+                        disabled={props.busy || revertingId === rev.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleRevert(rev.id);
+                        }}
+                      >
+                        {revertingId === rev.id ? "撤销中…" : "撤销"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {rev.userInstruction && (
+                  <div className="msg-revision-instruction">「{rev.userInstruction}」</div>
+                )}
+
+                <div className="msg-revision-patches">
+                  {rev.patches.map((patch, idx) => (
+                    <div
+                      key={idx}
+                      className={`msg-revision-diff-row ${canLocate ? "locatable" : ""}`.trim()}
+                      onClick={
+                        canLocate
+                          ? (e) => {
+                              e.stopPropagation();
+                              props.onLocateRevision?.(props.message.id, rev.id, idx);
+                            }
+                          : undefined
+                      }
+                    >
+                      <span className="msg-revision-old">{patch.originalText}</span>
+                      <span className="msg-revision-arrow" aria-hidden="true">→</span>
+                      <span className="msg-revision-new">{patch.revisedText}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {rev.assistantNote && (
+                  <div className="msg-revision-note">{rev.assistantNote}</div>
                 )}
               </div>
-
-              {rev.userInstruction && (
-                <div className="msg-revision-instruction">「{rev.userInstruction}」</div>
-              )}
-
-              <div className="msg-revision-patches">
-                {rev.patches.map((patch, idx) => (
-                  <div key={idx} className="msg-revision-diff-row">
-                    <span className="msg-revision-old">{patch.originalText}</span>
-                    <span className="msg-revision-arrow" aria-hidden="true">→</span>
-                    <span className="msg-revision-new">{patch.revisedText}</span>
-                  </div>
-                ))}
-              </div>
-
-              {rev.assistantNote && (
-                <div className="msg-revision-note">{rev.assistantNote}</div>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

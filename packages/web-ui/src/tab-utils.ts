@@ -59,6 +59,12 @@ export interface PersistedWorkspaceFileTab {
   fileName: string;
   isPreview?: boolean;
   isDirty?: boolean;
+  gitChanges?: {
+    scope: "all" | "staged" | "unstaged" | "compare";
+    baseRef?: string;
+    focusPath?: string;
+    focusNonce?: number;
+  };
 }
 
 export interface PersistedWorkspaceTabsState {
@@ -77,6 +83,19 @@ const EMPTY_WORKSPACE_TABS: PersistedWorkspaceTabsState = {
 
 function isValidFileScope(value: unknown): value is "bot" | "channel" | "workspace" | "git-changes" {
   return value === "bot" || value === "channel" || value === "workspace" || value === "git-changes";
+}
+
+function parsePersistedGitChanges(
+  value: unknown
+): PersistedWorkspaceFileTab["gitChanges"] | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const scope = raw.scope;
+  if (scope !== "all" && scope !== "staged" && scope !== "unstaged" && scope !== "compare") {
+    return undefined;
+  }
+  const baseRef = typeof raw.baseRef === "string" && raw.baseRef.trim() ? raw.baseRef.trim() : undefined;
+  return { scope, ...(baseRef ? { baseRef } : {}) };
 }
 
 export function parsePersistedWorkspaceTabs(raw: string | null): PersistedWorkspaceTabsState {
@@ -113,6 +132,7 @@ export function parsePersistedWorkspaceTabs(raw: string | null): PersistedWorksp
         ) {
           continue;
         }
+        const gitChanges = tab.scope === "git-changes" ? parsePersistedGitChanges(tab.gitChanges) : undefined;
         seenFileTabIds.add(tab.tabId);
         openFileTabs.push({
           tabId: tab.tabId,
@@ -125,6 +145,7 @@ export function parsePersistedWorkspaceTabs(raw: string | null): PersistedWorksp
           fileName: tab.fileName,
           isPreview: Boolean(tab.isPreview),
           isDirty: false,
+          ...(gitChanges ? { gitChanges } : {}),
         });
       }
     }
@@ -152,10 +173,14 @@ export function serializePersistedWorkspaceTabs(state: PersistedWorkspaceTabsSta
   return JSON.stringify({
     openTabIds: state.openTabIds,
     activeChannelId: state.activeChannelId,
-    openFileTabs: state.openFileTabs.map(({ isDirty: _ignored, ...rest }) => ({
-      ...rest,
-      isDirty: false,
-    })),
+    openFileTabs: state.openFileTabs.map(({ isDirty: _ignored, gitChanges, ...rest }) => {
+      const persistedGitChanges = rest.scope === "git-changes" ? parsePersistedGitChanges(gitChanges) : undefined;
+      return {
+        ...rest,
+        isDirty: false,
+        ...(persistedGitChanges ? { gitChanges: persistedGitChanges } : {}),
+      };
+    }),
     activeFileTabId: state.activeFileTabId,
   });
 }

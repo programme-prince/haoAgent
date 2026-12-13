@@ -692,8 +692,13 @@ export function GitPanel(props: GitPanelProps) {
       });
       applyGit(res.workspace);
       setCommitMsg("");
-      notify(res.pushed ? `已提交 ${res.hash} 并推送` : `已提交 ${res.hash}`);
       if (viewMode === "compare") setCompareRev((n) => n + 1);
+      if (res.pushError) {
+        setActionError(`已提交 ${res.hash}，但推送失败：${res.pushError}`);
+        notify(`已提交 ${res.hash}，推送失败可重试推送`);
+      } else {
+        notify(res.pushed ? `已提交 ${res.hash} 并推送` : `已提交 ${res.hash}`);
+      }
     });
   };
 

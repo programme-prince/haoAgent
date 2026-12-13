@@ -388,7 +388,7 @@ export async function gitDiscard(directory: string, paths?: string[]) {
 export async function gitCommit(
   directory: string,
   options: { message: string; stageAll?: boolean; amend?: boolean; push?: boolean }
-): Promise<{ hash: string; pushed: boolean }> {
+): Promise<{ hash: string; pushed: boolean; pushError?: string }> {
   await repository(directory);
   const message = typeof options.message === "string" ? options.message.trim() : "";
   if (!message) throw new Error("请输入提交信息");
@@ -401,11 +401,16 @@ export async function gitCommit(
   await git(directory, args, undefined, 30000);
   const hash = (await git(directory, ["rev-parse", "--short", "HEAD"])).trim();
   let pushed = false;
+  let pushError: string | undefined;
   if (options.push) {
-    await git(directory, ["push"], undefined, 60000);
-    pushed = true;
+    try {
+      await git(directory, ["push"], undefined, 60000);
+      pushed = true;
+    } catch (error) {
+      pushError = error instanceof Error ? error.message : "推送失败";
+    }
   }
-  return { hash, pushed };
+  return { hash, pushed, ...(pushError ? { pushError } : {}) };
 }
 
 export async function gitSync(directory: string, action: "push" | "pull" | "fetch"): Promise<{ output: string }> {

@@ -157,7 +157,7 @@ export const api = {
       method: "POST", body: JSON.stringify(paths ? { paths } : {}),
     }),
   gitCommit: (channelId: string, input: { message: string; stageAll?: boolean; amend?: boolean; push?: boolean }) =>
-    request<{ hash: string; pushed: boolean; workspace: GitWorkspace }>(
+    request<{ hash: string; pushed: boolean; pushError?: string; workspace: GitWorkspace }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/git/commit`,
       { method: "POST", body: JSON.stringify(input) }
     ),

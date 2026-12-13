@@ -2062,6 +2062,41 @@ export function App() {
     }
   };
 
+  const handleLocateRevision = (messageId: string, revisionId: string, patchIndex = 0) => {
+    const container = chatScrollRef.current;
+    if (!container) return;
+    const msgEl = container.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(messageId)}"]`);
+    if (!msgEl) return;
+
+    const revEsc = CSS.escape(revisionId);
+    const exactMarks = Array.from(
+      msgEl.querySelectorAll<HTMLElement>(
+        `.msg-revision-mark[data-revision-id="${revEsc}"][data-revision-patch="${patchIndex}"]`
+      )
+    );
+    const marks =
+      exactMarks.length > 0
+        ? exactMarks
+        : Array.from(msgEl.querySelectorAll<HTMLElement>(`.msg-revision-mark[data-revision-id="${revEsc}"]`));
+
+    if (marks.length === 0) {
+      jumpToMessageById(messageId);
+      showToastMsg("该处修订已被后续修改覆盖，已定位到对应消息");
+      return;
+    }
+
+    autoFollowRef.current = false;
+    marks[0].scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+    marks.forEach((mark) => {
+      mark.classList.remove("msg-revision-locate-pulse");
+      void mark.offsetWidth;
+      mark.classList.add("msg-revision-locate-pulse");
+      window.setTimeout(() => {
+        mark.classList.remove("msg-revision-locate-pulse");
+      }, 1700);
+    });
+  };
+
   const handleForkFromMessage = async (message: MessageRecord) => {
     if (!activeChannel || forkingMessageId) return;
     setForkingMessageId(message.id);
@@ -4586,6 +4621,7 @@ export function App() {
                                   message={m}
                                   busy={isStreaming}
                                   onRevert={handleRevertRevision}
+                                  onLocateRevision={handleLocateRevision}
                                 />
                               )}
                             </div>

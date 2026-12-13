@@ -123,4 +123,15 @@ describe("git-workspace actions, stats, compare, and log", () => {
     const commitDiff = await gitDiff(root, "", { commit: commits[0].hash });
     expect(commitDiff).toContain("feat: update index");
   }, 30000);
+
+  it("returns commit hash and pushError separately when push fails after commit succeeds", async () => {
+    fs.writeFileSync(path.join(root, "alpha.txt"), "line1\npush-fail-test\n");
+    const res = await gitCommit(root, { message: "feat: commit without remote", stageAll: true, push: true });
+    expect(res.hash).toMatch(/^[0-9a-f]+$/);
+    expect(res.pushed).toBe(false);
+    expect(res.pushError).toBeTruthy();
+
+    const ws = await gitWorkspace(root);
+    expect(ws.changes.filter((c) => c.status !== "!")).toHaveLength(0);
+  }, 30000);
 });

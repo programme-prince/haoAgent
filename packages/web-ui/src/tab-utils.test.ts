@@ -122,4 +122,39 @@ describe("tab-utils", () => {
     expect(reconciled.openFileTabs.map((t) => t.tabId)).toEqual(["file:bot_ok:a.ts"]);
     expect(reconciled.activeFileTabId).toBe("");
   });
+
+  it("persists and restores git-changes tab scope and baseRef without transient focus state", () => {
+    const raw = serializePersistedWorkspaceTabs({
+      openTabIds: ["ch_1"],
+      activeChannelId: "ch_1",
+      openFileTabs: [
+        {
+          tabId: "gitchanges:ch_1",
+          scope: "git-changes",
+          botId: "",
+          botName: "Demo",
+          channelId: "ch_1",
+          channelName: "Demo",
+          relPath: "__git_changes__",
+          fileName: "Changes",
+          isPreview: false,
+          isDirty: false,
+          gitChanges: {
+            scope: "compare",
+            baseRef: "origin/main",
+            focusPath: "src/index.ts",
+            focusNonce: 12345,
+          },
+        },
+      ],
+      activeFileTabId: "gitchanges:ch_1",
+    });
+
+    const restored = parsePersistedWorkspaceTabs(raw);
+    expect(restored.openFileTabs).toHaveLength(1);
+    expect(restored.openFileTabs[0].gitChanges).toEqual({
+      scope: "compare",
+      baseRef: "origin/main",
+    });
+  });
 });

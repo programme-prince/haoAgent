@@ -14603,6 +14603,32 @@ body,
   outline: none;
 }
 
+.msg-revision-mark.msg-revision-locate-pulse {
+  animation: rev-locate-pulse 1.6s ease-out;
+}
+
+@keyframes rev-locate-pulse {
+  0% {
+    background: var(--color-revision-bg-hover);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-error) 28%, transparent),
+      inset 0 -2px 0 var(--color-error);
+  }
+  35% {
+    background: var(--color-revision-bg-hover);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-revision-border) 55%, transparent),
+      inset 0 -2px 0 var(--color-error);
+  }
+  65% {
+    background: var(--color-revision-bg-hover);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-error) 22%, transparent),
+      inset 0 -2px 0 var(--color-error);
+  }
+  100% {
+    background: var(--color-revision-bg);
+    box-shadow: inset 0 -1.5px 0 var(--color-revision-border);
+  }
+}
+
 .msg-revision-hover-tip {
   position: fixed;
   z-index: 62;
@@ -14963,6 +14989,17 @@ body,
   border-radius: var(--radius-md);
   background: var(--color-surface-elevated);
   border: 1px solid var(--color-border);
+  transition: border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    background var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.msg-revision-item.locatable {
+  cursor: pointer;
+}
+
+.msg-revision-item.locatable:hover {
+  border-color: var(--color-revision-border);
+  background: var(--color-surface-subtle);
 }
 
 .msg-revision-item.reverted {
@@ -14973,6 +15010,32 @@ body,
   display: flex;
   align-items: center;
   gap: var(--space-sm);
+}
+
+.msg-revision-head-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.msg-revision-locate-link {
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font-family: inherit;
+  font-size: var(--font-label-xs-size);
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.msg-revision-locate-link:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-hover);
 }
 
 .msg-revision-status {
@@ -14999,7 +15062,6 @@ body,
 }
 
 .msg-revision-undo-link {
-  margin-left: auto;
   border: none;
   background: transparent;
   color: var(--color-secondary);
