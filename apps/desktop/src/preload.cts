@@ -33,6 +33,17 @@ contextBridge.exposeInMainWorld("__HAOAGENT_SET_BADGE__", (count: number) =>
   ipcRenderer.invoke("haoagent:set-badge", count)
 );
 
+contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
+  supported: true,
+  openExternal: async (url: string) => {
+    if (!navigator.userActivation.isActive) throw new Error("请通过点击按钮打开外部链接");
+    return ipcRenderer.invoke("haoagent:browser-open-external", url);
+  },
+  openDevTools: (guestId: number) => ipcRenderer.invoke("haoagent:browser-open-devtools", guestId),
+  capturePage: (guestId: number, rect?: { x: number; y: number; width: number; height: number }) =>
+    ipcRenderer.invoke("haoagent:browser-capture-page", { guestId, rect }),
+});
+
 contextBridge.exposeInMainWorld(
   "__HAOAGENT_ON_NOTIFICATION_CLICK__",
   (cb: (data: { channelId?: string; approvalId?: string }) => void) => {

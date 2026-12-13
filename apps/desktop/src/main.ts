@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
+import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerNotificationBridge } from "./notifications.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -114,6 +115,7 @@ async function createMainWindow(): Promise<void> {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: true,
     },
   });
 
@@ -204,6 +206,7 @@ async function createMainWindow(): Promise<void> {
     ]).popup({ window: win });
   });
   registerApplicationMenu(win, entryUrl.href, () => void requestClose(win, "relaunch"));
+  registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   await mainWindow.loadURL(entryUrl.href);
 }

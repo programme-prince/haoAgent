@@ -3,6 +3,7 @@ import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AddressInfo } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -216,6 +217,117 @@ function getRawPreviewMime(filePath: string): string | null {
 function isWithinRealDir(baseDir: string, fullPath: string, stat: fs.Stats): boolean {
   const relative = path.relative(fs.realpathSync(baseDir), fs.realpathSync(fullPath));
   return !(relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile());
+}
+
+function isHtmlFile(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext === ".html" || ext === ".htm";
+}
+
+function encodeRelPathSegments(relPath: string): string {
+  return relPath
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
+function decodeRelPathSegments(rawPath: string): string | null {
+  try {
+    return rawPath
+      .split("/")
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
+  } catch {
+    return null;
+  }
+}
+
+function getStaticWebMime(filePath: string): string {
+  const imageMime = getImageMime(filePath);
+  if (imageMime) return imageMime;
+  const model3d = getModel3dInfo(filePath);
+  if (model3d) return model3d.mime;
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case ".html":
+    case ".htm":
+      return "text/html; charset=utf-8";
+    case ".css":
+      return "text/css; charset=utf-8";
+    case ".js":
+    case ".mjs":
+    case ".cjs":
+      return "text/javascript; charset=utf-8";
+    case ".json":
+    case ".map":
+      return "application/json; charset=utf-8";
+    case ".xml":
+      return "application/xml; charset=utf-8";
+    case ".txt":
+    case ".md":
+    case ".csv":
+      return "text/plain; charset=utf-8";
+    case ".woff":
+      return "font/woff";
+    case ".woff2":
+      return "font/woff2";
+    case ".ttf":
+      return "font/ttf";
+    case ".otf":
+      return "font/otf";
+    case ".wasm":
+      return "application/wasm";
+    case ".mp4":
+      return "video/mp4";
+    case ".webm":
+      return "video/webm";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".wav":
+      return "audio/wav";
+    case ".ogg":
+      return "audio/ogg";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+function serveStaticPreviewFile(res: ServerResponse, baseDir: string, rawRelPath: string): void {
+  const relPath = decodeRelPathSegments(rawRelPath);
+  if (!relPath) {
+    sendJson(res, 400, { error: "Invalid file path" });
+    return;
+  }
+  const fullPath = resolveSafeBotPath(baseDir, relPath);
+  if (!fullPath) {
+    sendJson(res, 400, { error: "Invalid file path" });
+    return;
+  }
+  if (!fs.existsSync(fullPath)) {
+    sendJson(res, 404, { error: `File not found: ${relPath}` });
+    return;
+  }
+  const stat = fs.statSync(fullPath);
+  if (stat.isDirectory()) {
+    sendJson(res, 400, { error: "Target path is a directory" });
+    return;
+  }
+  if (!isWithinRealDir(baseDir, fullPath, stat)) {
+    sendJson(res, 403, { error: "文件位于当前工作区外" });
+    return;
+  }
+  if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+    sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+    return;
+  }
+  const content = fs.readFileSync(fullPath);
+  res.statusCode = 200;
+  res.setHeader("Content-Type", getStaticWebMime(fullPath));
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(content);
 }
 
 const botJsonPatchSchema = UpdateBotInputSchema.pick({
@@ -889,6 +1001,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
+      const botPreviewMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/preview\/(.+)$/);
+      if (botPreviewMatch && req.method === "GET") {
+        const botId = decodeURIComponent(botPreviewMatch[1]);
+        const bot = botRegistry.getBot(botId);
+        if (!bot) return sendJson(res, 404, { error: "Bot not found" });
+        const botDir = getBotDir(botId, dataDir);
+        serveStaticPreviewFile(res, botDir, botPreviewMatch[2]);
+        return;
+      }
+
       const botFileRawMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/file\/raw$/);
       if (botFileRawMatch && req.method === "GET") {
         const botId = decodeURIComponent(botFileRawMatch[1]);
@@ -970,11 +1092,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           }
           const content = managedConfig ? botRegistry.getBotJsonContent(bot) : fs.readFileSync(fullPath, "utf-8");
+          const htmlFile = isHtmlFile(fullPath);
           return sendJson(res, 200, {
             path: relPath,
             name: path.basename(fullPath),
             readonly: false,
             isImage: false,
+            ...(htmlFile
+              ? {
+                  isHtml: true,
+                  previewUrl: `/api/v1/bots/${encodeURIComponent(botId)}/preview/${encodeRelPathSegments(relPath)}`,
+                  localFileUrl: pathToFileURL(fullPath).href,
+                }
+              : {}),
             content,
           });
         }
@@ -1112,6 +1242,29 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           groupDir,
           tree,
         });
+      }
+
+      const chPreviewMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/preview\/(workspace|channel)\/(.+)$/);
+      if (chPreviewMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(chPreviewMatch[1]);
+        const scope = chPreviewMatch[2];
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        if (channel.type === "group") {
+          collabEngine.ensureGroupScaffold(channelId);
+        }
+        const groupDir = getGroupDir(channelId, dataDir);
+        const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
+        const useCustomDir =
+          Boolean(channel.workspaceRoot) &&
+          path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
+        const baseDir = scope === "workspace"
+          ? previewRoot(channel)
+          : channel.type === "dm"
+            ? previewRoot(channel)
+            : useCustomDir ? channel.workspaceRoot : groupDir;
+        serveStaticPreviewFile(res, baseDir, chPreviewMatch[3]);
+        return;
       }
 
       const chFileRawMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/file\/raw$/);
@@ -1277,11 +1430,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             fs.writeFileSync(fullPath, body.content, "utf8");
             return sendJson(res, 200, { ok: true, path: normRel });
           }
+          const htmlFile = isHtmlFile(fullPath);
           return sendJson(res, 200, {
             path: relPath,
             name: path.basename(fullPath),
             readonly,
             isImage: false,
+            ...(htmlFile
+              ? {
+                  isHtml: true,
+                  previewUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/preview/${workspaceFile ? "workspace" : "channel"}/${encodeRelPathSegments(relPath)}`,
+                  localFileUrl: pathToFileURL(fullPath).href,
+                }
+              : {}),
             content,
           });
         }

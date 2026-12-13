@@ -2,6 +2,8 @@ import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { api, resolveApiUrl } from "../api.js";
 import { IconCheck, IconClose, IconCopy, IconFile, IconRefresh } from "../icons.js";
+import { BrowserPreviewPane, type BrowserChatCapturePayload } from "./BrowserPreviewPane.js";
+import { isHtmlFileName } from "./browser-utils.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { detectModel3dFormat, type Model3dFormat } from "./model3d-utils.js";
 
@@ -36,20 +38,26 @@ export function FileEditorPane(props: {
   onClose: () => void;
   onDirtyChange: (tabId: string, dirty: boolean) => void;
   onSaved: () => Promise<void>;
+  onSendToChat?: (payload: BrowserChatCapturePayload) => void;
   onToast: (msg: string) => void;
 }) {
   const lowerName = props.tab.fileName.toLowerCase();
   const isMarkdown = lowerName.endsWith(".md") || lowerName.endsWith(".markdown");
   const isJson = lowerName.endsWith(".json");
+  const isHtmlByName = isHtmlFileName(props.tab.fileName);
   const langMeta = useMemo(() => detectLanguage(props.tab.fileName), [props.tab.fileName]);
 
-  const [viewMode, setViewMode] = useState<"preview" | "formatted" | "edit">("preview");
+  const [viewMode, setViewMode] = useState<"browser" | "preview" | "formatted" | "edit">("preview");
   const [wordWrap, setWordWrap] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
   const [readonly, setReadonly] = useState(false);
   const [isImage, setIsImage] = useState(false);
+  const [isHtml, setIsHtml] = useState(isHtmlByName);
+  const [htmlPreviewUrl, setHtmlPreviewUrl] = useState("");
+  const [htmlLocalFileUrl, setHtmlLocalFileUrl] = useState("");
+  const [browserReloadNonce, setBrowserReloadNonce] = useState(0);
   const [isModel3d, setIsModel3d] = useState(false);
   const [modelFormat, setModelFormat] = useState<Model3dFormat>("glb");
   const [modelUrl, setModelUrl] = useState("");
@@ -60,8 +68,9 @@ export function FileEditorPane(props: {
   const [error, setError] = useState("");
 
   const isVisualPreview = isImage || isModel3d;
+  const isBrowserView = isHtml && Boolean(htmlPreviewUrl) && viewMode === "browser";
   const dirty = !readonly && !isVisualPreview && content !== savedContent;
-  const isEditing = viewMode !== "preview";
+  const isEditing = viewMode === "formatted" || viewMode === "edit";
   const jumpMode = Boolean(props.tab.jump) && !isVisualPreview;
   const formattedMarkdown = viewMode === "formatted" && !jumpMode;
 
@@ -84,6 +93,13 @@ export function FileEditorPane(props: {
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
       const model3d = Boolean(res.isModel3d && res.rawUrl);
+      const htmlPreview = Boolean((res.isHtml || isHtmlByName) && res.previewUrl);
+      setIsHtml(htmlPreview);
+      setHtmlPreviewUrl(htmlPreview && res.previewUrl ? resolveApiUrl(res.previewUrl) : "");
+      setHtmlLocalFileUrl(htmlPreview && res.localFileUrl ? res.localFileUrl : "");
+      if (htmlPreview) {
+        setBrowserReloadNonce((n) => n + 1);
+      }
       setIsModel3d(model3d);
       if (model3d && res.rawUrl) {
         const fmt = res.modelFormat || detectModel3dFormat(props.tab.fileName) || "glb";
@@ -96,7 +112,17 @@ export function FileEditorPane(props: {
         setModelUrl("");
         setModelFileSize(undefined);
       }
-      setViewMode(res.readonly ? (props.tab.jump && !model3d ? "edit" : "preview") : isMarkdown ? "formatted" : "edit");
+      setViewMode(
+        htmlPreview && !props.tab.jump
+          ? "browser"
+          : res.readonly
+            ? props.tab.jump && !model3d
+              ? "edit"
+              : "preview"
+            : isMarkdown
+              ? "formatted"
+              : "edit"
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -127,6 +153,7 @@ export function FileEditorPane(props: {
       }
       setSavedContent(persisted);
       setContent(current => current === content ? persisted : current);
+      if (isHtml) setBrowserReloadNonce((n) => n + 1);
       await props.onSaved();
       props.onToast(`已保存 ${props.tab.relPath}`);
     } catch (err) {
@@ -185,7 +212,25 @@ export function FileEditorPane(props: {
           {readonly && <span className="pill-tag">只读</span>}
         </div>
         <div className="file-pane-actions">
-          {!loading && !error && !isVisualPreview && !readonly && (
+          {!loading && !error && !isVisualPreview && isHtml && htmlPreviewUrl && (
+            <div className="mode-segmented">
+              <button
+                type="button"
+                className={viewMode === "browser" ? "active" : ""}
+                onClick={() => setViewMode("browser")}
+              >
+                浏览器
+              </button>
+              <button
+                type="button"
+                className={viewMode !== "browser" ? "active" : ""}
+                onClick={() => setViewMode("edit")}
+              >
+                源码
+              </button>
+            </div>
+          )}
+          {!loading && !error && !isVisualPreview && !isHtml && !readonly && (
             <div className="mode-segmented">
               {isMarkdown && (
                 <button
@@ -212,7 +257,7 @@ export function FileEditorPane(props: {
               </button>
             </div>
           )}
-          {!loading && !error && !isVisualPreview && (
+          {!loading && !error && !isVisualPreview && !isBrowserView && (
             <>
               {!formattedMarkdown && !(viewMode === "preview" && isMarkdown) && (
                 <button type="button" className="icon-btn file-wrap-btn" title="自动换行"
@@ -229,7 +274,7 @@ export function FileEditorPane(props: {
           }}>
             <IconRefresh size={14} />
           </button>
-          {!readonly && !isVisualPreview && (
+          {!readonly && !isVisualPreview && !isBrowserView && (
             <button
               className="icon-btn" title="保存 (Ctrl+S)" aria-label="保存文件"
               disabled={!dirty || saving}
@@ -264,6 +309,18 @@ export function FileEditorPane(props: {
             hidden={props.hidden}
           />
         </Suspense>
+      ) : isBrowserView ? (
+        <BrowserPreviewPane
+          initialUrl={htmlPreviewUrl}
+          localFileUrl={htmlLocalFileUrl || undefined}
+          sourceRelPath={props.tab.relPath}
+          fileName={props.tab.fileName}
+          reloadSignal={browserReloadNonce}
+          hidden={props.hidden}
+          onOpenSource={() => setViewMode("edit")}
+          onSendToChat={props.onSendToChat}
+          onToast={props.onToast}
+        />
       ) : viewMode === "preview" && isMarkdown && !jumpMode ? (
         <div
           className="file-pane-scroll"

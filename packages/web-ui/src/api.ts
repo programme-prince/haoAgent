@@ -302,6 +302,9 @@ export const api = {
       name: string;
       readonly: boolean;
       isImage?: boolean;
+      isHtml?: boolean;
+      previewUrl?: string;
+      localFileUrl?: string;
       isModel3d?: boolean;
       modelFormat?: "glb" | "gltf" | "stl" | "obj";
       fileSize?: number;
@@ -374,6 +377,9 @@ export const api = {
       name: string;
       readonly: boolean;
       isImage?: boolean;
+      isHtml?: boolean;
+      previewUrl?: string;
+      localFileUrl?: string;
       isModel3d?: boolean;
       modelFormat?: "glb" | "gltf" | "stl" | "obj";
       fileSize?: number;

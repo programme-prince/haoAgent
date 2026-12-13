@@ -62,6 +62,8 @@ import { useGitWorkspace } from "./components/GitPanel.js";
 import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPane.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
+import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
+import { dataUrlToFile } from "./components/browser-utils.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
@@ -1859,6 +1861,31 @@ export function App() {
       images: imgEntries.map((e) => e.item),
       index: matchedIdx,
     });
+  };
+
+  const handleBrowserSendToChat = (payload: BrowserChatCapturePayload) => {
+    if (!activeChannelId) {
+      showToastMsg("请先打开一个会话再附带内容");
+      return;
+    }
+    if (payload.text?.trim()) {
+      const snippet = payload.text.trim();
+      setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${snippet}` : snippet));
+    }
+    if (payload.imageDataUrl) {
+      try {
+        const file = dataUrlToFile(
+          payload.imageDataUrl,
+          payload.imageFileName || `browser-capture-${Date.now()}.png`
+        );
+        void handleUploadFiles([file]);
+      } catch {
+        showToastMsg("截图附件生成失败，已保留文本信息");
+      }
+    }
+    setActiveFileTabId("");
+    setTimeout(() => composerRef.current?.focus(), 60);
+    showToastMsg("已附带到当前会话输入框");
   };
 
   const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
@@ -5172,6 +5199,7 @@ export function App() {
                 workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
                   projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
                 onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}
+                onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
                 onToast={showToastMsg}
               />
             );

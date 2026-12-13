@@ -374,3 +374,51 @@ it("serves 3D model metadata and raw binary bytes for workspace and bot files", 
   expect(botRaw.headers.get("content-type")).toBe("model/gltf-binary");
   expect(Buffer.from(await botRaw.arrayBuffer())).toEqual(glbBytes);
 });
+
+it("serves HTML preview metadata and relative static assets inside workspace and bot directories", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const current = await session({ projectId: project.id });
+  fs.mkdirSync(path.join(root, "report", "assets"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "report", "外企汇总.html"),
+    '<!doctype html><html><head><link rel="stylesheet" href="assets/style.css"></head><body>Hi</body></html>'
+  );
+  fs.writeFileSync(path.join(root, "report", "assets", "style.css"), "body { color: #14262b; }");
+
+  const meta = await request<{
+    isHtml?: boolean;
+    previewUrl?: string;
+    localFileUrl?: string;
+    content: string;
+  }>(`channels/${current.id}/file?scope=workspace&path=${encodeURIComponent("report/外企汇总.html")}`);
+  expect(meta.isHtml).toBe(true);
+  expect(meta.previewUrl).toContain(`/api/v1/channels/${current.id}/preview/workspace/report/`);
+  expect(meta.localFileUrl).toMatch(/^file:\/\/\//);
+  expect(meta.content).toContain("assets/style.css");
+
+  const htmlRes = await fetch(`${daemon.baseUrl}${meta.previewUrl}`);
+  expect(htmlRes.status).toBe(200);
+  expect(htmlRes.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  expect(await htmlRes.text()).toContain("<body>Hi</body>");
+
+  const cssUrl = new URL("assets/style.css", `${daemon.baseUrl}${meta.previewUrl}`).toString();
+  const cssRes = await fetch(cssUrl);
+  expect(cssRes.status).toBe(200);
+  expect(cssRes.headers.get("content-type")).toBe("text/css; charset=utf-8");
+  expect(await cssRes.text()).toContain("#14262b");
+
+  fs.writeFileSync(path.join(temp, "secret.html"), "<h1>secret</h1>");
+  fs.symlinkSync(temp, path.join(root, "html-escape"), "junction");
+  const escaped = await fetch(
+    `${daemon.baseUrl}/api/v1/channels/${current.id}/preview/workspace/html-escape/secret.html`
+  );
+  expect(escaped.status).toBe(403);
+
+  const botDir = path.join(options().dataDir, "bots", "dev");
+  fs.writeFileSync(path.join(botDir, "demo.html"), "<h1>Bot Demo</h1>");
+  const botMeta = await request<{ isHtml?: boolean; previewUrl?: string }>(`bots/dev/file?path=demo.html`);
+  expect(botMeta.isHtml).toBe(true);
+  const botHtml = await fetch(`${daemon.baseUrl}${botMeta.previewUrl}`);
+  expect(botHtml.status).toBe(200);
+  expect(await botHtml.text()).toBe("<h1>Bot Demo</h1>");
+});
