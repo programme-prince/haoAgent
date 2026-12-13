@@ -38,10 +38,14 @@ import {
   type InteractiveRuntimeType,
   type McpServerConfig,
   type MessageRecord,
+  type MessageRevisionPatch,
+  type MessageRevisionRecord,
   type MessageTimelineBlock,
   type OfferRecord,
   type QueuedMessageRecord,
   type ReasoningEffort,
+  type ReviseMessageInput,
+  type ReviseMessageResult,
   type RuntimeNoticeMeta,
   type RuntimeEvent,
   type RuntimeType,
@@ -74,6 +78,13 @@ import type { WorkItemStore } from "./item-store.js";
 import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
 import { syncBotSkills } from "./skills-sync.js";
+import {
+  applyRevisionPatches,
+  buildSilentRevisionPrompt,
+  buildUnsyncedRevisionsNotice,
+  parseRevisionResponse,
+  revertRevisionPatches,
+} from "./message-revision.js";
 
 const GROUP_REPLY_CONCURRENCY = 3;
 // Reports can already be visible in chat while the coordinator is waiting for the rest of the batch.
@@ -115,6 +126,20 @@ interface MessageRow {
   source_gateway: GatewaySource;
   created_at: string;
   updated_at: string;
+}
+
+interface MessageRevisionRow {
+  id: string;
+  message_id: string;
+  channel_id: string;
+  selected_text: string;
+  user_instruction: string;
+  assistant_note: string;
+  patches_json: string;
+  status: "applied" | "reverted";
+  synced_to_runtime: number;
+  created_at: string;
+  reverted_at: string;
 }
 
 function makeSortableId(prefix: string): string {
@@ -1055,6 +1080,324 @@ export class CollabEngine implements HubBackendBridge {
       return earlier.concat(rows).map((row) => this.rowToMessage(row));
     }
     return rows.map((r) => this.rowToMessage(r));
+  }
+
+  // ── 消息原位修订与局部追问 ─────────────────────────────────────
+
+  async reviseMessage(
+    channelId: string,
+    messageId: string,
+    input: ReviseMessageInput
+  ): Promise<ReviseMessageResult> {
+    if (this.deliveryStopped) throw new Error("服务正在关闭");
+    const channel = this.getChannel(channelId);
+    if (!channel) throw new Error("会话不存在");
+    this.assertWorkspaceAvailable(channel.workspaceRoot);
+
+    if (this.isSessionBusy(channelId)) {
+      throw new Error("当前会话正在处理中，请等待本轮完成后再修订");
+    }
+
+    const msgRow = this.db
+      .prepare("SELECT * FROM messages WHERE id = ? AND channel_id = ?")
+      .get(messageId, channelId) as unknown as MessageRow | undefined;
+    if (!msgRow) throw new Error("目标消息不存在");
+    if (msgRow.sender_type !== "bot") throw new Error("仅支持对智能体回复发起原位提问或修订");
+    if (msgRow.status !== "done") throw new Error("仅支持对已完成的回复发起原位提问或修订");
+    if (!msgRow.content.trim()) throw new Error("目标消息没有可修订的文本内容");
+
+    const botId = msgRow.sender_bot_id || channel.memberBotIds[0] || channel.masterBotId;
+    const bot = botId ? this.botRegistry.getBot(botId) : null;
+    if (!bot || !bot.enabled) throw new Error("对应的 Bot 当前不可用");
+
+    const key = JSON.stringify([channel.id, bot.id]);
+    if (this.activeTurns.has(key)) throw new Error("此代理在该会话已有活动轮次");
+
+    const traceId = makeSortableId("rev");
+    const controller = new AbortController();
+    this.activeTurns.set(key, { botId: bot.id, channelId: channel.id, controller });
+    this.botRegistry.setBusy(bot.id, true);
+    this.emitTurnState(channel.id, bot.id, traceId, true);
+
+    let session: RuntimeSession | null = null;
+    try {
+      const runtimeType = channel.session?.runtimeType ?? bot.runtimeType;
+      const existingSession = this.db
+        .prepare(
+          "SELECT external_session_id, cwd FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
+        )
+        .get(bot.id, channel.id, runtimeType) as { external_session_id: string; cwd: string } | undefined;
+
+      const appSettings = this.settingsStore?.getSettings();
+      let cwd: string;
+      if (channel.type === "group") {
+        this.ensureGroupScaffold(channel.id);
+        const defaultGroupWs = this.dataDir
+          ? getGroupWorkspaceDir(channel.id, this.dataDir)
+          : process.cwd();
+        cwd = channel.workspaceRoot || defaultGroupWs;
+        this.assertWorkspaceAvailable(cwd);
+        fs.mkdirSync(cwd, { recursive: true });
+      } else {
+        const fallbackWorkspace = this.dataDir
+          ? getBotWorkspaceDir(bot.id, this.dataDir)
+          : process.cwd();
+        cwd =
+          existingSession?.cwd ||
+          channel.workspaceRoot ||
+          (channel.session && !channel.session.primary && this.dataDir
+            ? getBotDir(bot.id, this.dataDir)
+            : bot.workspaceRoot || appSettings?.defaultWorkspaceRoot || fallbackWorkspace);
+        this.assertWorkspaceAvailable(cwd);
+        if (cwd === fallbackWorkspace && this.dataDir) {
+          fs.mkdirSync(cwd, { recursive: true });
+        }
+      }
+      const activeTurn = this.activeTurns.get(key);
+      if (activeTurn) activeTurn.cwd = cwd;
+
+      const baseRuntimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
+      const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];
+      const sessionModel = channel.session?.model;
+      const sessionEffort = channel.session?.reasoningEffort;
+      const effectiveRuntimeConfig = {
+        ...baseRuntimeConfig,
+        ...(sessionModel ? { model: sessionModel } : {}),
+        ...(sessionEffort ? { reasoningEffort: sessionEffort } : {}),
+        binary: baseRuntimeConfig.binary || binaryOverride,
+      };
+
+      const systemPrompt = await this.assembleSystemPrompt(bot, channel, input.instruction, 0);
+      const revisionSystemPrompt = `${systemPrompt}\n\n[原位修订模式] 本轮为纯文本原位修订/局部追问，禁止调用任何工具、命令或修改文件，只输出约定的 JSON 结构。`;
+
+      session = await this.runtimeManager.createSession(runtimeType, {
+        botId: bot.id,
+        botName: bot.name,
+        channelId: channel.id,
+        cwd,
+        systemPrompt: revisionSystemPrompt,
+        mcpServers: [],
+        resumeExternalSessionId: existingSession?.external_session_id,
+        runtimeConfig: effectiveRuntimeConfig,
+        approvalPolicy: "ask-all",
+      });
+      this.trackSession(channel.id, session);
+
+      let revisionPrompt = buildSilentRevisionPrompt({
+        messageId,
+        messageContent: msgRow.content,
+        selectedText: input.selectedText,
+        prefixContext: input.prefixContext,
+        suffixContext: input.suffixContext,
+        instruction: input.instruction,
+      });
+
+      const unsynced = this.listUnsyncedRevisions(channel.id);
+      if (!existingSession) {
+        const priorRows = this.db
+          .prepare(
+            `SELECT sender_type, sender_bot_id, content FROM (
+               SELECT id, sender_type, sender_bot_id, content
+               FROM messages
+               WHERE channel_id = ? AND status = 'done' AND content != ''
+                 AND ${CONTEXT_VISIBLE_RECEIPT}
+               ORDER BY id DESC LIMIT 20
+             ) ORDER BY id ASC`
+          )
+          .all(channel.id) as Array<{
+          sender_type: string;
+          sender_bot_id: string | null;
+          content: string;
+        }>;
+        const lines: string[] = [];
+        let budget = 8000;
+        for (const row of priorRows) {
+          const senderBot = row.sender_bot_id ? this.botRegistry.getBot(row.sender_bot_id) : null;
+          const who = row.sender_type === "user" ? "用户" : senderBot?.name || row.sender_bot_id || "助手";
+          const snippet = row.content.length > 1000 ? `${row.content.slice(0, 1000)}…` : row.content;
+          const entry = `[${who}]: ${snippet}`;
+          if (budget - entry.length < 0 && lines.length > 0) break;
+          budget -= entry.length;
+          lines.push(entry);
+        }
+        if (lines.length > 0) {
+          revisionPrompt = `[以下为本会话的历史对话上下文]\n<<<\n${lines.join("\n\n")}\n>>>\n\n${revisionPrompt}`;
+        }
+      } else if (unsynced.length > 0) {
+        revisionPrompt = `${buildUnsyncedRevisionsNotice(unsynced)}\n\n${revisionPrompt}`;
+      }
+
+      let streamedText = "";
+      let finalText = "";
+      for await (const event of session.sendTurn(revisionPrompt)) {
+        controller.signal.throwIfAborted();
+        if (event.type === "session_ready" && event.externalSessionId) {
+          this.saveRuntimeSession(bot.id, channel.id, runtimeType, event.externalSessionId, cwd);
+        } else if (event.type === "text_delta") {
+          streamedText += event.text;
+        } else if (event.type === "approval_request") {
+          await session.resolveApproval(
+            event.approvalId,
+            "deny",
+            "原位修订模式不允许调用工具，请直接返回 JSON 修订结果"
+          );
+        } else if (event.type === "turn_complete") {
+          if (event.finalText?.trim()) finalText = event.finalText;
+        } else if (event.type === "error") {
+          throw new Error(event.message || "原位修订执行失败");
+        }
+      }
+
+      if (unsynced.length > 0) {
+        this.markRevisionsSynced(unsynced.map((r) => r.id));
+      }
+
+      const rawOutput = (finalText || streamedText).trim();
+      const parsed = parseRevisionResponse(rawOutput);
+
+      if (parsed.mode === "revise" && parsed.patches.length > 0) {
+        const currentMsg = this.rowToMessage(msgRow);
+        const currentBlocks = currentMsg.blocks ?? [];
+        const applied = applyRevisionPatches(currentMsg.content, currentBlocks, parsed.patches, {
+          selectedText: input.selectedText,
+          prefixContext: input.prefixContext,
+          suffixContext: input.suffixContext,
+        });
+
+        if (applied.appliedPatches.length > 0) {
+          const revisionId = makeSortableId("rev");
+          const now = new Date().toISOString();
+          this.writeTimelineTransaction(() => {
+            this.db
+              .prepare("UPDATE messages SET content = ?, blocks_json = ? WHERE id = ?")
+              .run(applied.content, JSON.stringify(applied.blocks), messageId);
+            this.db
+              .prepare(
+                `INSERT INTO message_revisions
+                 (id, message_id, channel_id, selected_text, user_instruction, assistant_note,
+                  patches_json, status, synced_to_runtime, created_at, reverted_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'applied', 1, ?, '')`
+              )
+              .run(
+                revisionId,
+                messageId,
+                channel.id,
+                input.selectedText,
+                input.instruction,
+                parsed.reply,
+                JSON.stringify(applied.appliedPatches),
+                now
+              );
+          });
+
+          if (channel.type === "group") {
+            this.syncGroupChatLog(channel.id);
+          }
+
+          const updatedRow = this.db
+            .prepare("SELECT * FROM messages WHERE id = ?")
+            .get(messageId) as unknown as MessageRow;
+          const updatedMessage = this.rowToMessage(updatedRow);
+          const revision = updatedMessage.revisions?.find((r) => r.id === revisionId);
+          this.eventBus.emit(channel.id, traceId, { type: "message.updated", message: updatedMessage });
+          return {
+            mode: "revise",
+            reply: parsed.reply,
+            message: updatedMessage,
+            ...(revision ? { revision } : {}),
+          };
+        }
+      }
+
+      const latestRow = this.db
+        .prepare("SELECT * FROM messages WHERE id = ?")
+        .get(messageId) as unknown as MessageRow;
+      return {
+        mode: "answer",
+        reply: parsed.reply,
+        message: this.rowToMessage(latestRow),
+      };
+    } finally {
+      if (session) {
+        this.untrackSession(channel.id, session);
+        await session.close().catch(() => {});
+      }
+      this.activeTurns.delete(key);
+      this.botRegistry.setBusy(
+        bot.id,
+        [...this.activeTurns.values()].some((turn) => turn.botId === bot.id)
+      );
+      this.emitTurnState(channel.id, bot.id, traceId, false);
+      if (!this.deliveryStopped && !controller.signal.aborted && !this.isSessionBusy(channel.id)) {
+        this.drainChannelQueue(channel.id);
+      }
+    }
+  }
+
+  revertMessageRevision(
+    channelId: string,
+    messageId: string,
+    revisionId: string
+  ): { message: MessageRecord; revision: MessageRevisionRecord } {
+    const channel = this.getChannel(channelId);
+    if (!channel) throw new Error("会话不存在");
+    if (this.isSessionBusy(channelId)) {
+      throw new Error("当前会话正在处理中，请稍候再撤销修订");
+    }
+
+    const msgRow = this.db
+      .prepare("SELECT * FROM messages WHERE id = ? AND channel_id = ?")
+      .get(messageId, channelId) as unknown as MessageRow | undefined;
+    if (!msgRow) throw new Error("目标消息不存在");
+
+    const revRow = this.db
+      .prepare("SELECT * FROM message_revisions WHERE id = ? AND message_id = ? AND channel_id = ?")
+      .get(revisionId, messageId, channelId) as unknown as MessageRevisionRow | undefined;
+    if (!revRow) throw new Error("修订记录不存在");
+    if (revRow.status === "reverted") throw new Error("该修订已撤销");
+
+    const revisionRecord = this.rowToRevision(revRow);
+    const currentMsg = this.rowToMessage(msgRow);
+    const reverted = revertRevisionPatches(
+      currentMsg.content,
+      currentMsg.blocks ?? [],
+      revisionRecord.patches
+    );
+    if (reverted.revertedCount === 0) {
+      throw new Error("原文已被后续修订覆盖，请先撤销更新的修订记录");
+    }
+
+    const now = new Date().toISOString();
+    this.writeTimelineTransaction(() => {
+      this.db
+        .prepare("UPDATE messages SET content = ?, blocks_json = ? WHERE id = ?")
+        .run(reverted.content, JSON.stringify(reverted.blocks), messageId);
+      this.db
+        .prepare(
+          "UPDATE message_revisions SET status = 'reverted', reverted_at = ?, synced_to_runtime = 0 WHERE id = ?"
+        )
+        .run(now, revisionId);
+    });
+
+    if (channel.type === "group") {
+      this.syncGroupChatLog(channel.id);
+    }
+
+    const updatedRow = this.db
+      .prepare("SELECT * FROM messages WHERE id = ?")
+      .get(messageId) as unknown as MessageRow;
+    const updatedMessage = this.rowToMessage(updatedRow);
+    const updatedRevision = updatedMessage.revisions?.find((r) => r.id === revisionId) ?? {
+      ...revisionRecord,
+      status: "reverted",
+      revertedAt: now,
+      syncedToRuntime: false,
+    };
+    this.eventBus.emit(channel.id, makeSortableId("rev"), {
+      type: "message.updated",
+      message: updatedMessage,
+    });
+    return { message: updatedMessage, revision: updatedRevision };
   }
 
   // ── 人类发消息入口（支持排队 queue 与打断介入 steer） ───────────
@@ -2254,6 +2597,13 @@ export class CollabEngine implements HubBackendBridge {
         if (lines.length > 0) {
           turnPrompt = `[自你上次发言以来，群内新增的对话记录（供同步上下文，并非重复指令）]\n<<<\n${lines.join("\n\n")}\n>>>\n\n${turnPrompt}`;
         }
+      }
+      const unsyncedRevisions = this.listUnsyncedRevisions(params.channel.id);
+      if (unsyncedRevisions.length > 0) {
+        if (existingSession) {
+          turnPrompt = `${buildUnsyncedRevisionsNotice(unsyncedRevisions)}\n\n${turnPrompt}`;
+        }
+        this.markRevisionsSynced(unsyncedRevisions.map((r) => r.id));
       }
       if (params.attachments && params.attachments.length > 0) {
         const attachmentLines = params.attachments.map((att) => {
@@ -4278,6 +4628,52 @@ export class CollabEngine implements HubBackendBridge {
     };
   }
 
+  private rowToRevision(row: MessageRevisionRow): MessageRevisionRecord {
+    let patches: MessageRevisionPatch[] = [];
+    try {
+      patches = JSON.parse(row.patches_json) as MessageRevisionPatch[];
+    } catch {
+      patches = [];
+    }
+    return {
+      id: row.id,
+      messageId: row.message_id,
+      channelId: row.channel_id,
+      selectedText: row.selected_text,
+      userInstruction: row.user_instruction,
+      assistantNote: row.assistant_note,
+      patches,
+      status: row.status,
+      syncedToRuntime: row.synced_to_runtime === 1,
+      createdAt: row.created_at,
+      ...(row.reverted_at ? { revertedAt: row.reverted_at } : {}),
+    };
+  }
+
+  private listRevisionsForMessage(messageId: string): MessageRevisionRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM message_revisions WHERE message_id = ? ORDER BY id ASC")
+      .all(messageId) as unknown as MessageRevisionRow[];
+    return rows.map((row) => this.rowToRevision(row));
+  }
+
+  private listUnsyncedRevisions(channelId: string): MessageRevisionRecord[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM message_revisions WHERE channel_id = ? AND synced_to_runtime = 0 ORDER BY id ASC"
+      )
+      .all(channelId) as unknown as MessageRevisionRow[];
+    return rows.map((row) => this.rowToRevision(row));
+  }
+
+  private markRevisionsSynced(ids: string[]): void {
+    if (ids.length === 0) return;
+    const placeholders = ids.map(() => "?").join(", ");
+    this.db
+      .prepare(`UPDATE message_revisions SET synced_to_runtime = 1 WHERE id IN (${placeholders})`)
+      .run(...ids);
+  }
+
   private rowToMessage(row: MessageRow): MessageRecord {
     let toolCalls: ToolCallSnapshot[] = [];
     let blocks: MessageTimelineBlock[] = [];
@@ -4299,6 +4695,7 @@ export class CollabEngine implements HubBackendBridge {
     }
     const live = row.status === "streaming" ? this.liveStreamingMessages.get(row.id) : undefined;
     const effectiveBlocks = live ? live.blocks.map((b) => ({ ...b })) : blocks;
+    const revisions = row.sender_type === "bot" ? this.listRevisionsForMessage(row.id) : [];
     return {
       id: row.id,
       channelId: row.channel_id,
@@ -4315,6 +4712,7 @@ export class CollabEngine implements HubBackendBridge {
       thought: live ? live.thought : row.thought,
       toolCalls: live ? live.toolCalls.map((tc) => ({ ...tc })) : toolCalls,
       ...(effectiveBlocks.length > 0 ? { blocks: effectiveBlocks } : {}),
+      ...(revisions.length > 0 ? { revisions } : {}),
       attachments,
       status: row.status,
       sourceGateway: row.source_gateway,

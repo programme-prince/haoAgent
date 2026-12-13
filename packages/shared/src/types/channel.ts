@@ -267,6 +267,44 @@ export interface RuntimeNoticeMeta {
   toolName?: string;
 }
 
+export interface MessageRevisionPatch {
+  originalMarkdown: string;
+  revisedMarkdown: string;
+  originalText: string;
+  revisedText: string;
+  prefixContext: string;
+  suffixContext: string;
+}
+
+export interface MessageRevisionRecord {
+  id: string;
+  messageId: string;
+  channelId: string;
+  selectedText: string;
+  userInstruction: string;
+  assistantNote: string;
+  patches: MessageRevisionPatch[];
+  status: "applied" | "reverted";
+  syncedToRuntime: boolean;
+  createdAt: string;
+  revertedAt?: string;
+}
+
+export const ReviseMessageInputSchema = z.object({
+  selectedText: z.string().trim().min(1).max(4000),
+  prefixContext: z.string().max(400).optional().default(""),
+  suffixContext: z.string().max(400).optional().default(""),
+  instruction: z.string().trim().min(1).max(4000),
+});
+export type ReviseMessageInput = z.infer<typeof ReviseMessageInputSchema>;
+
+export interface ReviseMessageResult {
+  mode: "revise" | "answer";
+  reply: string;
+  message: MessageRecord;
+  revision?: MessageRevisionRecord;
+}
+
 export interface MessageRecord {
   /** Live upstream status, available while the runtime is waiting or retrying. */
   runtimeNotice?: string;
@@ -286,6 +324,8 @@ export interface MessageRecord {
   toolCalls: ToolCallSnapshot[];
   /** Chronological timeline of thought, text, and tool call blocks emitted during the turn. */
   blocks?: MessageTimelineBlock[];
+  /** Inline revisions applied to (or reverted from) this message. */
+  revisions?: MessageRevisionRecord[];
   attachments: AttachmentRecord[];
   status: MessageStatus;
   sourceGateway: GatewaySource;

@@ -23,12 +23,15 @@ import type {
   LocalSkillsResponse,
   MemoryItem,
   MessageRecord,
+  MessageRevisionRecord,
   MessageHit,
   MessageSearch,
   NotificationRecord,
   OfferRecord,
   QueuedMessageRecord,
   GroupReplyInput,
+  ReviseMessageInput,
+  ReviseMessageResult,
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
@@ -396,6 +399,16 @@ export const api = {
     request<{ channel: ChannelRecord; copiedCount: number }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/fork`,
       { method: "POST", body: JSON.stringify({ upToMessageId, name }) }
+    ),
+  reviseMessage: (channelId: string, messageId: string, input: ReviseMessageInput) =>
+    request<ReviseMessageResult>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/revise`,
+      { method: "POST", body: JSON.stringify(input) }
+    ),
+  revertMessageRevision: (channelId: string, messageId: string, revisionId: string) =>
+    request<{ message: MessageRecord; revision: MessageRevisionRecord }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/revisions/${encodeURIComponent(revisionId)}/revert`,
+      { method: "POST" }
     ),
 
   listPendingApprovals: () => request<{ approvals: ApprovalRecord[] }>("/api/v1/approvals/pending"),

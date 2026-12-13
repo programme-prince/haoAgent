@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import type { MessageRevisionRecord } from "@haoagent/shared";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
@@ -6,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { IconCheck } from "../icons.js";
 import { remarkChatFiles, type ChatFiles } from "../chat-files.js";
+import { rehypeRevisionHighlights } from "./revision-highlight.js";
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -330,6 +332,8 @@ export function MarkdownContent(props: {
   className?: string;
   preserveLineBreaks?: boolean;
   files?: ChatFiles;
+  revisions?: MessageRevisionRecord[];
+  onClickRevision?: (revisionId: string, rect: DOMRect) => void;
 }) {
   const mentionTokens = props.mentionTokens ?? [];
   const normalized = useMemo(() => normalizeLatexDelimiters(props.content), [props.content]);
@@ -341,6 +345,17 @@ export function MarkdownContent(props: {
     },
     [props.preserveLineBreaks, props.files]
   );
+  const rehypePlugins = useMemo(() => {
+    const base: Array<unknown> = [
+      [rehypeKatex, { strict: false, throwOnError: false }],
+      [rehypeHighlight, { detect: false, ignoreMissing: true }],
+    ];
+    const revisions = props.revisions;
+    if (revisions && revisions.some((r) => r.status === "applied")) {
+      base.push(() => rehypeRevisionHighlights(revisions));
+    }
+    return base as React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"];
+  }, [props.revisions]);
 
   const components = useMemo(
     () => ({
@@ -404,14 +419,33 @@ export function MarkdownContent(props: {
     [mentionTokens, props.files]
   );
 
+  const handleRevisionTrigger = (target: EventTarget | null) => {
+    if (!props.onClickRevision || !(target instanceof HTMLElement)) return;
+    const mark = target.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
+    const revisionId = mark?.dataset.revisionId;
+    if (!mark || !revisionId) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    props.onClickRevision(revisionId, mark.getBoundingClientRect());
+  };
+
   return (
-    <div className={`md-body ${props.className || ""}`.trim()}>
+    <div
+      className={`md-body ${props.className || ""}`.trim()}
+      onClick={(e) => handleRevisionTrigger(e.target)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          const target = e.target as HTMLElement | null;
+          if (target?.classList.contains("msg-revision-mark")) {
+            e.preventDefault();
+            handleRevisionTrigger(target);
+          }
+        }
+      }}
+    >
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
-        rehypePlugins={[
-          [rehypeKatex, { strict: false, throwOnError: false }],
-          [rehypeHighlight, { detect: false, ignoreMissing: true }],
-        ]}
+        rehypePlugins={rehypePlugins}
         components={components}
       >
         {normalized}

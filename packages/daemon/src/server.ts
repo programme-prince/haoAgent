@@ -29,6 +29,7 @@ import {
   getGroupsDir,
   getGroupWorkspaceDir,
   RuntimeTypeSchema,
+  ReviseMessageInputSchema,
   SearchMemoryInputSchema,
   MessageSearchSchema,
   UpdateProjectSchema,
@@ -1240,6 +1241,28 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           });
           return sendJson(res, 201, result);
         }
+      }
+
+      const msgReviseMatch = pathname.match(
+        /^\/api\/v1\/channels\/([^/]+)\/messages\/([^/]+)\/revise$/
+      );
+      if (msgReviseMatch && req.method === "POST") {
+        const channelId = decodeURIComponent(msgReviseMatch[1]);
+        const messageId = decodeURIComponent(msgReviseMatch[2]);
+        const body = ReviseMessageInputSchema.parse(await readJsonBody(req));
+        const result = await collabEngine.reviseMessage(channelId, messageId, body);
+        return sendJson(res, 200, result);
+      }
+
+      const msgRevisionRevertMatch = pathname.match(
+        /^\/api\/v1\/channels\/([^/]+)\/messages\/([^/]+)\/revisions\/([^/]+)\/revert$/
+      );
+      if (msgRevisionRevertMatch && req.method === "POST") {
+        const channelId = decodeURIComponent(msgRevisionRevertMatch[1]);
+        const messageId = decodeURIComponent(msgRevisionRevertMatch[2]);
+        const revisionId = decodeURIComponent(msgRevisionRevertMatch[3]);
+        const result = collabEngine.revertMessageRevision(channelId, messageId, revisionId);
+        return sendJson(res, 200, result);
       }
 
       // ── Bot Memory Forget API ──

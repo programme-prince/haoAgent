@@ -20,9 +20,38 @@ class MockSession implements RuntimeSession {
       text: `[${this.options.botName}] 正在分析请求并检查独立记忆...`,
     };
 
-    const reply = prompt.includes("[FORCE_NO_REPLY]")
-      ? "NO_REPLY"
-      : `【${this.options.botName} (Mock)】已收到指令：「${prompt.slice(0, 120)}」。当前工作区：\`${this.options.cwd || "未设置"}\`，已挂载 ${this.options.mcpServers.length} 个 MCP 服务。`;
+    let reply: string;
+    if (prompt.includes("[HAOAGENT_INLINE_REVISION]")) {
+      const selectedMatch = prompt.match(/选中片段：(.+)/);
+      const instructionMatch = prompt.match(/【用户提问 \/ 修改意见】\n([\s\S]*?)\n\n【原回复 Markdown】/);
+      const selected = selectedMatch?.[1]?.trim() ?? "";
+      const instruction = instructionMatch?.[1]?.trim() ?? "";
+      const quotedReplacement =
+        instruction.match(/[“"「『]([^“”"「」『』]+)[”"」』]/)?.[1]?.trim() ??
+        instruction.match(/(?:改成|改为|换成|变成|应该是)\s*([^\n。！？!?]+)/)?.[1]?.trim() ??
+        "";
+      const looksLikeQuestionOnly =
+        !quotedReplacement &&
+        (/[？?]$/.test(instruction) || /^(为什么|怎么|什么是|能否|请问)/.test(instruction));
+
+      if (!looksLikeQuestionOnly && selected && quotedReplacement && quotedReplacement !== selected) {
+        reply = JSON.stringify({
+          mode: "revise",
+          reply: `已将「${selected}」修订为「${quotedReplacement}」，后续将按新版本执行。`,
+          patches: [{ find: selected, replace: quotedReplacement }],
+        });
+      } else {
+        reply = JSON.stringify({
+          mode: "answer",
+          reply: `（Mock 说明）针对「${selected || "选中内容"}」：${instruction || "已收到追问"}。`,
+          patches: [],
+        });
+      }
+    } else if (prompt.includes("[FORCE_NO_REPLY]")) {
+      reply = "NO_REPLY";
+    } else {
+      reply = `【${this.options.botName} (Mock)】已收到指令：「${prompt.slice(0, 120)}」。当前工作区：\`${this.options.cwd || "未设置"}\`，已挂载 ${this.options.mcpServers.length} 个 MCP 服务。`;
+    }
 
     const chunks = reply.match(/.{1,12}/g) ?? [reply];
     for (const chunk of chunks) {

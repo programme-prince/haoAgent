@@ -3,6 +3,7 @@ import type {
   ChannelRecord,
   CompactionBlock,
   MessageRecord,
+  MessageRevisionRecord,
   MessageStatus,
   MessageTimelineBlock,
   RuntimeNoticeMeta,
@@ -518,6 +519,8 @@ export function MessageTimeline(props: {
   thought: string;
   toolCalls: ToolCallSnapshot[];
   blocks?: MessageTimelineBlock[];
+  revisions?: MessageRevisionRecord[];
+  onClickRevision?: (revisionId: string, rect: DOMRect) => void;
   hasAttachments?: boolean;
   mentionTokens: string[];
   channelMap?: Map<string, ChannelRecord>;
@@ -1143,7 +1146,10 @@ export function MessageTimeline(props: {
       )}
 
       {finalItems.length > 0 && (
-        <div className="msg-bot-text">
+        <div
+          className="msg-bot-text"
+          data-revisable-body={props.status === "done" ? "true" : undefined}
+        >
           {finalItems.map((item) => {
             if (item.kind === "compaction") return renderCompaction(item);
             if (item.kind === "text") {
@@ -1153,6 +1159,8 @@ export function MessageTimeline(props: {
                   key={item.key}
                   content={item.text}
                   mentionTokens={props.mentionTokens}
+                  revisions={props.revisions}
+                  onClickRevision={props.onClickRevision}
                 />
               );
             }

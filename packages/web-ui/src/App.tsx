@@ -64,6 +64,11 @@ import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
+import {
+  MessageRevisionDrawer,
+  MessageRevisionOverlay,
+  type InspectedRevisionState,
+} from "./components/MessageRevisionOverlay.js";
 import { RichComposer, type RichComposerHandle } from "./components/RichComposer.js";
 import { BotAvatar, GroupAvatar } from "./components/BotAvatar.js";
 import { PanelResizeHandle, usePanelWidth } from "./components/PanelResizeHandle.js";
@@ -472,6 +477,7 @@ export function App() {
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [forkingMessageId, setForkingMessageId] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [inspectedRevision, setInspectedRevision] = useState<InspectedRevisionState | null>(null);
   const [activeJumpMsgId, setActiveJumpMsgId] = useState<string>("");
   const [uploadingFiles, setUploadingFiles] = useState(false);
   const [composerDragOver, setComposerDragOver] = useState(false);
@@ -1964,6 +1970,57 @@ export function App() {
       },
     }));
     requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const handleQuoteSelection = (message: MessageRecord, selectedText: string) => {
+    if (!activeChannelId) return;
+    const senderName =
+      (message.senderBotId ? botMap.get(message.senderBotId)?.name : null) ||
+      message.senderBotId ||
+      "助手";
+    const normalized = selectedText.replace(/\s+/g, " ").trim();
+    if (!normalized) return;
+    const preview = normalized.length > 260 ? `${normalized.slice(0, 260)}…` : normalized;
+    setReplyTargets((prev) => ({
+      ...prev,
+      [activeChannelId]: {
+        messageId: message.id,
+        senderName,
+        senderBotId: message.senderBotId,
+        preview,
+      },
+    }));
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const handleMoveQuestionToComposer = (
+    message: MessageRecord,
+    selectedText: string,
+    question: string
+  ) => {
+    handleQuoteSelection(message, selectedText);
+    if (question.trim()) {
+      setDraft((prev) => (prev.trim() ? `${prev}\n${question.trim()}` : question.trim()));
+    }
+  };
+
+  const handleMessageUpdatedLocally = (updated: MessageRecord) => {
+    setMessages((prev) =>
+      prev.some((item) => item.id === updated.id)
+        ? prev.map((item) => (item.id === updated.id ? updated : item))
+        : prev
+    );
+  };
+
+  const handleRevertRevision = async (messageId: string, revisionId: string) => {
+    if (!activeChannelId) return;
+    try {
+      const res = await api.revertMessageRevision(activeChannelId, messageId, revisionId);
+      handleMessageUpdatedLocally(res.message);
+      showToastMsg("已撤销原位修订，后续对话将按原内容执行");
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : "撤销修订失败");
+    }
   };
 
   const handleForkFromMessage = async (message: MessageRecord) => {
@@ -4318,6 +4375,10 @@ export function App() {
                                 thought={m.thought}
                                 toolCalls={m.toolCalls}
                                 blocks={m.blocks}
+                                revisions={m.revisions}
+                                onClickRevision={(revisionId, rect) =>
+                                  setInspectedRevision({ messageId: m.id, revisionId, rect })
+                                }
                                 hasAttachments={m.attachments.length > 0}
                                 mentionTokens={mentionTokens}
                                 channelMap={channelMap}
@@ -4474,6 +4535,13 @@ export function App() {
                                   </span>
                                 </div>
                               )}
+                              {m.status === "done" && m.revisions && m.revisions.length > 0 && (
+                                <MessageRevisionDrawer
+                                  message={m}
+                                  busy={isStreaming}
+                                  onRevert={handleRevertRevision}
+                                />
+                              )}
                             </div>
                           </div>
                         </div>
@@ -4489,6 +4557,21 @@ export function App() {
                     userMessages={userMessages}
                     activeMessageId={activeJumpMsgId}
                     onJump={jumpToMessageById}
+                  />
+                )}
+                {activeChannelId && (
+                  <MessageRevisionOverlay
+                    channelId={activeChannelId}
+                    messages={messages}
+                    scrollContainerRef={chatScrollRef}
+                    disabled={isStreaming}
+                    inspectedRevision={inspectedRevision}
+                    onCloseInspectedRevision={() => setInspectedRevision(null)}
+                    onQuoteSelection={handleQuoteSelection}
+                    onMoveQuestionToComposer={handleMoveQuestionToComposer}
+                    onMessageUpdated={handleMessageUpdatedLocally}
+                    onRevertRevision={handleRevertRevision}
+                    onNotify={showToastMsg}
                   />
                 )}
               </div>

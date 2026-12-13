@@ -105,6 +105,23 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_channel_time ON messages(channel_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_trace ON messages(trace_id);
 
+CREATE TABLE IF NOT EXISTS message_revisions (
+    id                  TEXT PRIMARY KEY,
+    message_id          TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    selected_text       TEXT NOT NULL DEFAULT '',
+    user_instruction    TEXT NOT NULL DEFAULT '',
+    assistant_note      TEXT NOT NULL DEFAULT '',
+    patches_json        TEXT NOT NULL DEFAULT '[]',
+    status              TEXT NOT NULL DEFAULT 'applied',
+    synced_to_runtime   INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT NOT NULL,
+    reverted_at         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_message_revisions_msg ON message_revisions(message_id, id);
+CREATE INDEX IF NOT EXISTS idx_message_revisions_channel_sync ON message_revisions(channel_id, synced_to_runtime, id);
+
 CREATE TABLE IF NOT EXISTS token_usage (
     message_id TEXT NOT NULL, event_key TEXT NOT NULL,
     channel_id TEXT NOT NULL, bot_id TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL,
