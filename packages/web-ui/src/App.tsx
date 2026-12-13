@@ -57,6 +57,9 @@ import { UsagePanel, UsageLink } from "./components/UsagePanel.js";
 import { indexProject } from "./chat-files.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { useLiveList } from "./use-live-list.js";
+import { useIdleScrollbar } from "./use-idle-scrollbar.js";
+import { useGitWorkspace } from "./components/GitPanel.js";
+import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
@@ -505,6 +508,8 @@ export function App() {
   const bellBtnRef = useRef<HTMLButtonElement>(null);
   const sidebarBeforeSettingsRef = useRef<boolean | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const bindChatScroll = useIdleScrollbar(chatScrollRef);
+  const bindSidebarScroll = useIdleScrollbar();
   const scrollRafRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
   const highlightTimerRef = useRef<number | null>(null);
@@ -2261,9 +2266,13 @@ export function App() {
   const [project, setProject] = useState<{ key: string; data: Awaited<ReturnType<typeof api.listChannelFiles>> }>();
   const [projectRefresh, refreshProject] = React.useReducer(n => n + 1, 0);
   const dmId = activeChannel?.type === "dm" ? activeChannel.id : "";
-  const projectKey = `${dmId}|${activeChannel?.workspaceRoot ?? ""}`;
+  const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
+    activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
+  const projectKey = `${dmId}|${workspaceDir}`;
   // Only a finished bot message can change the project tree; user edits and streaming do not.
   const lastDone = [...messages].reverse().find(m => m.senderType === "bot" && m.status !== "streaming")?.id;
+  const git = useGitWorkspace(isChatWorkspace && (showInspector || !activeFileTab) ? activeChannel?.id : undefined,
+    workspaceDir, `${lastDone ?? ""}|${projectRefresh}`);
   useEffect(() => {
     if (!dmId) return;
     let cancelled = false;
@@ -2273,7 +2282,7 @@ export function App() {
   }, [projectKey, lastDone, projectRefresh]);
   const currentProject = project?.key === projectKey ? project.data : undefined;
   const fileIndex = useMemo(() => currentProject && indexProject(currentProject.dir, currentProject.tree), [currentProject]);
-  const chatWorkspace = currentProject?.dir || activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
+  const chatWorkspace = currentProject?.dir || workspaceDir;
   const openChatFile = async (absolutePath: string, line?: number) => {
     const root = chatWorkspace.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
     const file = absolutePath.replaceAll("\\", "/");
@@ -3045,7 +3054,7 @@ export function App() {
             <button className="session-search-trigger" title="搜索会话内容 (Ctrl+Shift+F)" onClick={() => setSearchScope("")}>
               <IconSearch size={15} />搜索会话内容
             </button>
-            <div className="sidebar-scroll" onScroll={() => setSidebarContextMenu(null)}>
+            <div className="sidebar-scroll" ref={bindSidebarScroll} onScroll={() => setSidebarContextMenu(null)}>
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
                   <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
@@ -4054,7 +4063,7 @@ export function App() {
                   />
                 )}
                 <div
-                  ref={chatScrollRef}
+                  ref={bindChatScroll}
                   className="canvas-scroll"
                   onScroll={handleChatScroll}
                 >
@@ -4959,7 +4968,13 @@ export function App() {
                     </div>
                   </div>
                 </div>
-
+                <ComposerWorkspace
+                  bot={activeDmBot?.name}
+                  directory={git.git?.directory || chatWorkspace}
+                  git={git.git}
+                  onCopy={copyPathToClipboard}
+                  onOpenGit={dmId ? () => { setShowInspector(true); setInspectorTab("git"); } : undefined}
+                />
               </div>
             </>
           )}
@@ -4983,6 +4998,7 @@ export function App() {
         {/* Right Inspector Panel */}
         {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
+            git={git}
             onWorktree={channel => setWorkspaceTarget({ kind: "channel", channel })}
             project={currentProject}
             onRefreshProject={refreshProject}

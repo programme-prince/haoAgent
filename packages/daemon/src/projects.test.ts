@@ -144,6 +144,7 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
   const endpoint = `channels/${main.id}/git`;
   const result = await request<GitWorkspace>(endpoint);
   expect(result.branch).toBe("main");
+  expect(result.mainWorktree).toBe(true);
   expect(result.changes).toEqual(expect.arrayContaining([
     expect.objectContaining({ path: "a b.md", status: "M", staged: true, unstaged: true }),
     expect.objectContaining({ path: "新增 文件.ts", status: "U" }),
@@ -156,6 +157,7 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
   await expect(request(endpoint + "/diff?path=../test.db")).rejects.toThrow();
   const tree = await session({ projectId: project.id, worktree: { branch: "feature/test" } });
   expect(tree.worktreeBranch).toBe("feature/test");
+  expect(await request(`channels/${tree.id}/git`)).toMatchObject({ mainWorktree: false, branch: "feature/test" });
   expect(tree.workspaceRoot).toBe(path.join(root, "worktree", "feature-test"));
   expect(tree.projectId).toBe(project.id);
   expect(git("status", "--porcelain", "--", "worktree").toString()).toBe("");

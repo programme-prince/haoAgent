@@ -14,7 +14,8 @@ import type {
 import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { CollaborationTimeline } from "./CollaborationTimeline.js";
-import { GitMark, GitPanel, useGitWorkspace } from "./GitPanel.js";
+import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
+import { useIdleScrollbar } from "../use-idle-scrollbar.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
 import {
@@ -123,6 +124,7 @@ export function Inspector(props: {
   messages?: MessageRecord[];
   activeMessageId?: string;
   project?: Awaited<ReturnType<typeof api.listChannelFiles>>;
+  git: ReturnType<typeof useGitWorkspace>;
   onRefreshProject?: () => void;
   onWorktree: (channel: ChannelRecord) => void;
   channels: ChannelRecord[];
@@ -206,6 +208,10 @@ export function Inspector(props: {
     setFileFilter("");
   }, [defaultBotId, isGroup, props.activeChannel?.id]);
   useEffect(() => {
+    // The composer can open Git while a nested inspector view is showing.
+    setSubview(null);
+  }, [props.activeTab]);
+  useEffect(() => {
     setFileMenu(null);
     setFileAction(null);
   }, [props.activeTab, props.activeChannel?.id, fileScope, inspectedBotId]);
@@ -233,8 +239,8 @@ export function Inspector(props: {
   const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
   const effectiveTab: InspectorTab = (isGroup && props.activeTab === "extensions") ||
     (!dm && (props.activeTab === "git" || props.activeTab === "pr")) ? "overview" : props.activeTab;
-  const git = useGitWorkspace(effectiveTab === "git" || effectiveTab === "pr" ||
-    (effectiveTab === "files" && projectView) ? dm?.id : undefined, props.project);
+  const { git } = props;
+  const scrollRef = useIdleScrollbar();
 
   // Data loaders
   const itemRequest = useRef(0);
@@ -629,7 +635,7 @@ export function Inspector(props: {
       )}
 
       {/* Body */}
-      <div className="ins-scroll-body">
+      <div className="ins-scroll-body" ref={scrollRef}>
         {/* ── In-Panel Subviews ── */}
         {subview === "settings" && isGroup && props.activeChannel ? (
           <InspectorGroupSettingsSubview

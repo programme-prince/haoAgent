@@ -1268,16 +1268,17 @@ body,
   scrollbar-gutter: stable;
 }
 
-.canvas-scroll::-webkit-scrollbar {
-  width: 6px;
-}
+/* Keep the native gutter and drag target stable while each pane is idle. */
+@media (forced-colors: none) {
+  :is(.sidebar-scroll, .canvas-scroll, .ins-scroll-body):not([data-scroll-active])::-webkit-scrollbar-thumb:vertical:not(:active) {
+    background: transparent;
+  }
 
-.canvas-scroll::-webkit-scrollbar-thumb {
-  background: rgba(20, 38, 43, 0.1);
-}
-
-.canvas-scroll:hover::-webkit-scrollbar-thumb {
-  background: rgba(20, 38, 43, 0.22);
+  @supports not selector(::-webkit-scrollbar) {
+    :is(.sidebar-scroll, .canvas-scroll, .ins-scroll-body):not([data-scroll-active]) {
+      scrollbar-color: transparent transparent;
+    }
+  }
 }
 
 /* ── Right-Edge Message Jump Rail & Preview Popover ── */
@@ -3133,6 +3134,10 @@ body,
   position: relative;
 }
 
+.composer-outer:has(.composer-foot) {
+  padding-bottom: var(--space-sm);
+}
+
 .mention-menu {
   position: absolute;
   bottom: calc(100% - 4px);
@@ -3353,6 +3358,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  column-gap: var(--space-sm);
+  container-type: inline-size;
   margin-top: 6px;
 }
 
@@ -3363,20 +3370,53 @@ body,
   gap: 6px;
 }
 
+.composer-right,
+.composer-right :is(.ag-model-picker, .ag-model-trigger, .runtime-chip) {
+  min-width: 0;
+}
+
+.composer-right :is(.ctx-meter, .send-circle) { flex-shrink: 0; }
+
+@container (max-width: 365px) {
+  .composer-right .ag-trigger-effort { display: none; }
+  .composer-right .ag-model-trigger { gap: var(--space-xs); padding-inline: var(--space-sm); }
+}
+
 .composer-foot {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 7px;
-  padding: 0 4px;
-  font-size: 11.5px;
-  color: var(--muted);
+  min-width: 0;
+  gap: var(--space-lg);
+  margin-top: var(--space-sm);
+  padding: 0 var(--space-lg);
+  font-size: var(--font-label-xs-size);
+  line-height: var(--font-body-sm-line-height);
+  color: var(--text-2);
 }
 
-.composer-foot span {
+.composer-foot > * {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  min-width: 0;
+  gap: var(--space-xs);
+  white-space: nowrap;
+}
+
+.composer-foot button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.composer-foot button:hover { color: var(--blue); }
+.composer-foot .composer-bot { max-width: 24%; flex-shrink: 0; }
+.composer-foot svg, .composer-tree-kind { flex: none; }
+.composer-foot .mono {
+  font-family: var(--font-code-sm-family);
+  font-weight: var(--font-headline-sm-weight);
 }
 
 .send-circle {
@@ -9954,9 +9994,6 @@ body,
   align-items: center;
   justify-content: center;
 }
-
-.composer-foot > span { flex-shrink: 0; }
-.composer-foot button.mono { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
 
 .task-activity { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; line-height: 1.25; font-weight: normal; color: var(--muted); }
 

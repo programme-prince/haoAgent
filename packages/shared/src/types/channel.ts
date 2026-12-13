@@ -105,6 +105,7 @@ export interface RegisteredWorktree {
 
 export interface GitWorkspace {
   directory: string;
+  mainWorktree?: boolean;
   branch: string;
   upstream?: string;
   ahead: number;

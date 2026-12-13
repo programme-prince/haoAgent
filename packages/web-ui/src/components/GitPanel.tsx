@@ -11,22 +11,23 @@ export function GitMark({ change }: { change: GitChange }) {
   </span>;
 }
 
-export function useGitWorkspace(channelId: string | undefined, trigger: unknown) {
-  const [result, setResult] = useState<{ id: string; git?: GitWorkspace; error?: string }>();
+export function useGitWorkspace(channelId: string | undefined, directory: string, trigger: string) {
+  const [result, setResult] = useState<{ id: string; directory: string; git?: GitWorkspace; error?: string }>();
   const [revision, refresh] = React.useReducer(n => n + 1, 0);
   useEffect(() => {
     if (!channelId) return;
-    let live = true;
+    let request = 0;
     const load = () => {
+      const token = ++request;
       api.gitWorkspace("channels", channelId).then(git => {
-        if (live) setResult({ id: channelId, git });
-      }).catch(e => { if (live) setResult({ id: channelId, error: e.message }); });
+        if (token === request) setResult({ id: channelId, directory, git });
+      }).catch(e => { if (token === request) setResult({ id: channelId, directory, error: e.message }); });
     };
     load();
     window.addEventListener("focus", load);
-    return () => { live = false; window.removeEventListener("focus", load); };
-  }, [channelId, trigger, revision]);
-  const current = result?.id === channelId ? result : undefined;
+    return () => { request++; window.removeEventListener("focus", load); };
+  }, [channelId, directory, trigger, revision]);
+  const current = result?.id === channelId && result?.directory === directory ? result : undefined;
   const marks = useMemo(() => {
     const map = new Map<string, GitChange>();
     for (const change of current?.git?.changes || []) {
