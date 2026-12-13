@@ -188,6 +188,36 @@ function getImageMime(filePath: string): string | null {
   return null;
 }
 
+type Model3dFormat = "glb" | "gltf" | "stl" | "obj";
+
+const MAX_WORKSPACE_FILE_BYTES = 12 * 1024 * 1024;
+const MAX_MODEL3D_FILE_BYTES = 50 * 1024 * 1024;
+
+function getModel3dInfo(filePath: string): { format: Model3dFormat; mime: string } | null {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".glb") return { format: "glb", mime: "model/gltf-binary" };
+  if (ext === ".gltf") return { format: "gltf", mime: "model/gltf+json" };
+  if (ext === ".stl") return { format: "stl", mime: "model/stl" };
+  if (ext === ".obj") return { format: "obj", mime: "model/obj" };
+  return null;
+}
+
+function getRawPreviewMime(filePath: string): string | null {
+  const imageMime = getImageMime(filePath);
+  if (imageMime) return imageMime;
+  const model3d = getModel3dInfo(filePath);
+  if (model3d) return model3d.mime;
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".bin") return "application/octet-stream";
+  if (ext === ".mtl") return "text/plain; charset=utf-8";
+  return null;
+}
+
+function isWithinRealDir(baseDir: string, fullPath: string, stat: fs.Stats): boolean {
+  const relative = path.relative(fs.realpathSync(baseDir), fs.realpathSync(fullPath));
+  return !(relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile());
+}
+
 const botJsonPatchSchema = UpdateBotInputSchema.pick({
   name: true,
   role: true,
@@ -859,6 +889,38 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
+      const botFileRawMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/file\/raw$/);
+      if (botFileRawMatch && req.method === "GET") {
+        const botId = decodeURIComponent(botFileRawMatch[1]);
+        const bot = botRegistry.getBot(botId);
+        if (!bot) return sendJson(res, 404, { error: "Bot not found" });
+        const relPath = url.searchParams.get("path") || "";
+        const botDir = getBotDir(botId, dataDir);
+        const fullPath = resolveSafeBotPath(botDir, relPath);
+        if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
+        if (!fs.existsSync(fullPath)) {
+          return sendJson(res, 404, { error: `File not found: ${relPath}` });
+        }
+        const stat = fs.statSync(fullPath);
+        if (stat.isDirectory()) {
+          return sendJson(res, 400, { error: "Target path is a directory" });
+        }
+        if (!isWithinRealDir(botDir, fullPath, stat)) {
+          return sendJson(res, 403, { error: "文件位于当前工作区外" });
+        }
+        if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+          return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+        }
+        const mime = getRawPreviewMime(fullPath);
+        const content = fs.readFileSync(fullPath);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mime ?? "application/octet-stream");
+        if (mime) res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Cache-Control", "no-store");
+        res.end(content);
+        return;
+      }
+
       const botFileQueryMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/file$/);
       if (botFileQueryMatch) {
         const botId = decodeURIComponent(botFileQueryMatch[1]);
@@ -887,6 +949,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               readonly: true,
               isImage: true,
               dataUrl: `data:${mime};base64,${b64}`,
+              content: "",
+            });
+          }
+          const model3d = getModel3dInfo(fullPath);
+          if (model3d) {
+            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            }
+            return sendJson(res, 200, {
+              path: relPath,
+              name: path.basename(fullPath),
+              readonly: true,
+              isImage: false,
+              isModel3d: true,
+              modelFormat: model3d.format,
+              fileSize: stat.size,
+              rawUrl: `/api/v1/bots/${encodeURIComponent(botId)}/file/raw?path=${encodeURIComponent(relPath)}`,
               content: "",
             });
           }
@@ -1041,8 +1120,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
         const relPath = url.searchParams.get("path") || "";
+        const workspaceFile = url.searchParams.get("scope") === "workspace";
         let fullPath: string | null = null;
-        if (channel.type === "group") {
+        let containmentDir: string | null = null;
+        if (workspaceFile) {
+          if (channel.type === "group") {
+            collabEngine.ensureGroupScaffold(channelId);
+          }
+          containmentDir = previewRoot(channel);
+          fullPath = resolveSafeBotPath(containmentDir, relPath);
+        } else if (channel.type === "group") {
           collabEngine.ensureGroupScaffold(channelId);
           const groupDir = getGroupDir(channelId, dataDir);
           const defaultWs = getGroupWorkspaceDir(channelId, dataDir);
@@ -1050,6 +1137,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             Boolean(channel.workspaceRoot) &&
             path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
           const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
+          containmentDir = browseDir;
           fullPath = resolveSafeBotPath(browseDir, relPath);
         } else {
           const botId = channel.memberBotIds[0];
@@ -1058,10 +1146,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const candidateBot = resolveSafeBotPath(botDir, relPath);
           if (candidateBot && fs.existsSync(candidateBot)) {
             fullPath = candidateBot;
+            containmentDir = botDir;
           } else if (channel.workspaceRoot) {
             const candidateWs = resolveSafeBotPath(channel.workspaceRoot, relPath);
             if (candidateWs && fs.existsSync(candidateWs)) {
               fullPath = candidateWs;
+              containmentDir = channel.workspaceRoot;
             }
           }
           if (!fullPath) fullPath = candidateBot;
@@ -1074,13 +1164,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (stat.isDirectory()) {
           return sendJson(res, 400, { error: "Target path is a directory" });
         }
-        const mime = getImageMime(fullPath);
+        if (workspaceFile && containmentDir && !isWithinRealDir(containmentDir, fullPath, stat)) {
+          return sendJson(res, 403, { error: "文件位于当前工作区外" });
+        }
+        if (workspaceFile && stat.size > MAX_MODEL3D_FILE_BYTES) {
+          return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+        }
+        const mime = getRawPreviewMime(fullPath);
         const content = fs.readFileSync(fullPath);
         res.statusCode = 200;
         res.setHeader("Content-Type", mime ?? "application/octet-stream");
-        // The renderer fetches the original image bytes for clipboard and download actions.
+        // The renderer fetches original image and 3D model bytes for preview, clipboard, and download actions.
         if (mime) res.setHeader("Access-Control-Allow-Origin", "*");
-        res.setHeader("Cache-Control", "private, max-age=3600");
+        res.setHeader("Cache-Control", workspaceFile ? "no-store" : "private, max-age=3600");
         res.end(content);
         return;
       }
@@ -1122,12 +1218,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendJson(res, 400, { error: "Target path is a directory" });
           }
           let readonly = isManagedReadonly;
+          const model3d = getModel3dInfo(fullPath);
           if (workspaceFile) {
             const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
             if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
               return sendJson(res, 403, { error: "文件位于当前工作区外" });
             }
-            if (stat.size > 12 * 1024 * 1024) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            const maxBytes = model3d ? MAX_MODEL3D_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
+            if (stat.size > maxBytes) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
             // A task can mention a different repository. Only edit explicitly bound workspaces.
             const parentId = channel.session?.parentSessionId;
             const parent = parentId && collabEngine.getChannel(parentId);
@@ -1136,7 +1234,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             readonly = channel.type !== "dm" || channel.archived || Boolean(inferred) || stat.nlink !== 1 ||
               fs.lstatSync(fullPath).isSymbolicLink() || normRel.split("/").some(part => /^\.git$/i.test(part) || part.includes(":")) ||
               relative.split(path.sep).some(part => /^\.git$/i.test(part));
-            if (body && (readonly || getImageMime(fullPath))) return sendJson(res, 403, { error: "该文件仅供预览" });
+            if (body && (readonly || getImageMime(fullPath) || model3d)) return sendJson(res, 403, { error: "该文件仅供预览" });
           }
           const mime = getImageMime(fullPath);
           if (mime) {
@@ -1147,6 +1245,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               readonly: true,
               isImage: true,
               dataUrl: `data:${mime};base64,${b64}`,
+              content: "",
+            });
+          }
+          if (model3d) {
+            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            }
+            return sendJson(res, 200, {
+              path: relPath,
+              name: path.basename(fullPath),
+              readonly: true,
+              isImage: false,
+              isModel3d: true,
+              modelFormat: model3d.format,
+              fileSize: stat.size,
+              rawUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${workspaceFile ? "&scope=workspace" : ""}`,
               content: "",
             });
           }

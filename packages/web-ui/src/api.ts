@@ -65,6 +65,11 @@ export function getChannelFileRawUrl(channelId: string, relPath: string): string
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}`;
 }
 
+export function resolveApiUrl(pathOrUrl: string): string {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  return `${getApiBase()}${pathOrUrl.startsWith("/") ? pathOrUrl : `/${pathOrUrl}`}`;
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
@@ -297,6 +302,10 @@ export const api = {
       name: string;
       readonly: boolean;
       isImage?: boolean;
+      isModel3d?: boolean;
+      modelFormat?: "glb" | "gltf" | "stl" | "obj";
+      fileSize?: number;
+      rawUrl?: string;
       dataUrl?: string;
       content: string;
     }>(
@@ -365,6 +374,10 @@ export const api = {
       name: string;
       readonly: boolean;
       isImage?: boolean;
+      isModel3d?: boolean;
+      modelFormat?: "glb" | "gltf" | "stl" | "obj";
+      fileSize?: number;
+      rawUrl?: string;
       dataUrl?: string;
       content: string;
     }>(

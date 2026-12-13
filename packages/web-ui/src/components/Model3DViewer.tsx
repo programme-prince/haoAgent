@@ -1,0 +1,574 @@
+import React, { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+import {
+  computeCameraFit,
+  formatDimension,
+  formatModelCount,
+  formatModelFileSize,
+  resolveModelRelativeAssetUrl,
+  type CameraFit,
+  type Model3dFormat,
+} from "./model3d-utils.js";
+
+type BackdropTheme = "porcelain" | "ink";
+
+interface ModelStats {
+  meshes: number;
+  triangles: number;
+  dimensions: { x: number; y: number; z: number };
+  animationCount: number;
+}
+
+const BACKDROP_PALETTE: Record<BackdropTheme, { bg: number; gridPrimary: number; gridSecondary: number }> = {
+  // Matched to DESIGN.md: surface-chrome (#f8f8f6), border-strong (#dcdad2), border (#ebeae4)
+  porcelain: { bg: 0xf8f8f6, gridPrimary: 0xcbc8be, gridSecondary: 0xe6e4dc },
+  // Matched to DESIGN.md: primary (#14262b) deep ink studio backdrop
+  ink: { bg: 0x14262b, gridPrimary: 0x2b454d, gridSecondary: 0x1e343b },
+};
+
+function disposeObject3D(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (mesh.geometry) {
+      geometries.add(mesh.geometry);
+    }
+    const mat = mesh.material;
+    const matList = Array.isArray(mat) ? mat : mat ? [mat] : [];
+    for (const m of matList) {
+      materials.add(m);
+      for (const value of Object.values(m as unknown as Record<string, unknown>)) {
+        if (value && typeof value === "object" && (value as { isTexture?: boolean }).isTexture) {
+          textures.add(value as THREE.Texture);
+        }
+      }
+    }
+  });
+
+  for (const tex of textures) tex.dispose();
+  for (const mat of materials) mat.dispose();
+  for (const geom of geometries) geom.dispose();
+}
+
+function collectModelStats(root: THREE.Object3D, animationCount: number): ModelStats {
+  let meshes = 0;
+  let triangles = 0;
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    meshes += 1;
+    const geom = mesh.geometry;
+    if (geom.index) {
+      triangles += Math.floor(geom.index.count / 3);
+    } else {
+      const pos = geom.getAttribute("position");
+      if (pos) triangles += Math.floor(pos.count / 3);
+    }
+  });
+
+  const box = new THREE.Box3().setFromObject(root);
+  const size = new THREE.Vector3();
+  if (!box.isEmpty()) {
+    box.getSize(size);
+  }
+  return {
+    meshes,
+    triangles,
+    dimensions: { x: size.x, y: size.y, z: size.z },
+    animationCount,
+  };
+}
+
+function setWireframeOnModel(root: THREE.Object3D | null, enabled: boolean): void {
+  if (!root) return;
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if ("wireframe" in m) {
+        (m as THREE.MeshStandardMaterial).wireframe = enabled;
+      }
+    }
+  });
+}
+
+function createStudioMaterial(): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({
+    color: 0xd4d9dc,
+    metalness: 0.12,
+    roughness: 0.42,
+  });
+}
+
+export default function Model3DViewer(props: {
+  url: string;
+  format: Model3dFormat;
+  fileName: string;
+  fileSize?: number;
+  hidden?: boolean;
+}) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const hiddenRef = useRef(Boolean(props.hidden));
+  hiddenRef.current = Boolean(props.hidden);
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [stats, setStats] = useState<ModelStats | null>(null);
+  const [backdrop, setBackdrop] = useState<BackdropTheme>("porcelain");
+  const [showGrid, setShowGrid] = useState(true);
+  const [wireframe, setWireframe] = useState(false);
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [playingAnim, setPlayingAnim] = useState(true);
+
+  const backdropRef = useRef(backdrop);
+  backdropRef.current = backdrop;
+  const showGridRef = useRef(showGrid);
+  showGridRef.current = showGrid;
+  const wireframeRef = useRef(wireframe);
+  wireframeRef.current = wireframe;
+  const autoRotateRef = useRef(autoRotate);
+  autoRotateRef.current = autoRotate;
+  const playingAnimRef = useRef(playingAnim);
+  playingAnimRef.current = playingAnim;
+
+  const sceneRefs = useRef<{
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    modelGroup: THREE.Object3D | null;
+    grid: THREE.GridHelper | null;
+    fit: CameraFit | null;
+    rebuildGrid: (theme: BackdropTheme, visible: boolean) => void;
+    resetView: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    const container = stageRef.current;
+    if (!container) return;
+
+    let disposed = false;
+    let rafId = 0;
+    let renderer: THREE.WebGLRenderer | null = null;
+    let pmremGenerator: THREE.PMREMGenerator | null = null;
+    let envRenderTarget: THREE.WebGLRenderTarget | null = null;
+    let controls: OrbitControls | null = null;
+    let mixer: THREE.AnimationMixer | null = null;
+    let loadedModel: THREE.Object3D | null = null;
+    let gridHelper: THREE.GridHelper | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+
+    setLoading(true);
+    setError("");
+    setStats(null);
+
+    const abortController = new AbortController();
+
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: false,
+        powerPreference: "high-performance",
+      });
+    } catch (err) {
+      setLoading(false);
+      setError(`当前环境无法初始化 WebGL 渲染器：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    renderer.domElement.className = "model3d-canvas";
+    container.innerHTML = "";
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(BACKDROP_PALETTE[backdropRef.current].bg);
+
+    pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    envRenderTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envRenderTarget.texture;
+    roomEnv.dispose();
+
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8d9aa0, 0.7);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+    keyLight.position.set(6, 10, 8);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0xdff5f2, 0.55);
+    rimLight.position.set(-7, 5, -6);
+    scene.add(rimLight);
+
+    const width = Math.max(container.clientWidth, 1);
+    const height = Math.max(container.clientHeight, 1);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.01, 1000);
+    camera.position.set(2.4, 1.8, 2.4);
+    renderer.setSize(width, height, false);
+
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.autoRotate = autoRotateRef.current;
+    controls.autoRotateSpeed = 1.4;
+    controls.screenSpacePanning = true;
+
+    let currentFit: CameraFit | null = null;
+
+    const rebuildGrid = (theme: BackdropTheme, visible: boolean) => {
+      if (gridHelper) {
+        scene.remove(gridHelper);
+        gridHelper.geometry.dispose();
+        const mats = Array.isArray(gridHelper.material) ? gridHelper.material : [gridHelper.material];
+        mats.forEach((m) => m.dispose());
+        gridHelper = null;
+      }
+      const size = currentFit?.gridSize ?? 6;
+      const palette = BACKDROP_PALETTE[theme];
+      gridHelper = new THREE.GridHelper(size, 16, palette.gridPrimary, palette.gridSecondary);
+      gridHelper.visible = visible;
+      scene.add(gridHelper);
+      if (sceneRefs.current) {
+        sceneRefs.current.grid = gridHelper;
+      }
+    };
+
+    const applyCameraFit = (fit: CameraFit) => {
+      camera.near = fit.near;
+      camera.far = fit.far;
+      camera.position.set(fit.position[0], fit.position[1], fit.position[2]);
+      camera.updateProjectionMatrix();
+      if (controls) {
+        controls.target.set(fit.target[0], fit.target[1], fit.target[2]);
+        controls.minDistance = fit.distance * 0.08;
+        controls.maxDistance = fit.distance * 8;
+        controls.update();
+      }
+    };
+
+    sceneRefs.current = {
+      scene,
+      camera,
+      controls,
+      modelGroup: null,
+      grid: null,
+      fit: null,
+      rebuildGrid,
+      resetView: () => {
+        if (currentFit) applyCameraFit(currentFit);
+      },
+    };
+
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      if (!disposed) {
+        setError("WebGL 渲染上下文已丢失，请点击右上角重新加载按钮恢复预览。");
+      }
+    };
+    renderer.domElement.addEventListener("webglcontextlost", handleContextLost, false);
+
+    const resize = () => {
+      if (!renderer || !container) return;
+      const w = Math.max(container.clientWidth, 1);
+      const h = Math.max(container.clientHeight, 1);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    };
+    resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(container);
+
+    const clock = new THREE.Clock();
+    const animate = () => {
+      if (disposed) return;
+      rafId = window.requestAnimationFrame(animate);
+      if (hiddenRef.current) return;
+      const delta = Math.min(clock.getDelta(), 0.1);
+      if (mixer && playingAnimRef.current) {
+        mixer.update(delta);
+      }
+      controls?.update();
+      renderer?.render(scene, camera);
+    };
+    animate();
+
+    const loadModel = async () => {
+      try {
+        const response = await fetch(props.url, { signal: abortController.signal });
+        if (!response.ok) {
+          let message = `HTTP ${response.status}`;
+          try {
+            const payload = (await response.json()) as { error?: string };
+            if (payload?.error) message = payload.error;
+          } catch {
+            // Non-JSON error body; keep HTTP status.
+          }
+          throw new Error(message);
+        }
+
+        const buffer = await response.arrayBuffer();
+        if (disposed) return;
+
+        let root: THREE.Object3D;
+        let animations: THREE.AnimationClip[] = [];
+
+        if (props.format === "glb" || props.format === "gltf") {
+          const manager = new THREE.LoadingManager();
+          manager.setURLModifier((requestedUrl) =>
+            resolveModelRelativeAssetUrl(props.url, requestedUrl)
+          );
+          const loader = new GLTFLoader(manager);
+          loader.setMeshoptDecoder(MeshoptDecoder);
+          const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>(
+            (resolve, reject) => {
+              loader.parse(buffer, "", resolve, reject);
+            }
+          );
+          root = gltf.scene || new THREE.Group();
+          animations = gltf.animations || [];
+        } else if (props.format === "stl") {
+          const loader = new STLLoader();
+          const geometry = loader.parse(buffer);
+          if (!geometry.getAttribute("normal")) {
+            geometry.computeVertexNormals();
+          }
+          const mesh = new THREE.Mesh(geometry, createStudioMaterial());
+          root = new THREE.Group();
+          root.add(mesh);
+        } else {
+          const loader = new OBJLoader();
+          const text = new TextDecoder("utf-8").decode(buffer);
+          root = loader.parse(text);
+          const fallbackMat = createStudioMaterial();
+          let usedFallback = false;
+          root.traverse((node) => {
+            const mesh = node as THREE.Mesh;
+            if (!mesh.isMesh) return;
+            if (!mesh.geometry.getAttribute("normal")) {
+              mesh.geometry.computeVertexNormals();
+            }
+            if (!mesh.material || (Array.isArray(mesh.material) && mesh.material.length === 0)) {
+              mesh.material = fallbackMat;
+              usedFallback = true;
+            }
+          });
+          if (!usedFallback) fallbackMat.dispose();
+        }
+
+        if (disposed) {
+          disposeObject3D(root);
+          return;
+        }
+
+        // Measure original dimensions before centering onto the ground plane.
+        const modelStats = collectModelStats(root, animations.length);
+        const rawBox = new THREE.Box3().setFromObject(root);
+        const wrapper = new THREE.Group();
+        if (!rawBox.isEmpty()) {
+          const center = new THREE.Vector3();
+          rawBox.getCenter(center);
+          root.position.x -= center.x;
+          root.position.y -= rawBox.min.y;
+          root.position.z -= center.z;
+        }
+        wrapper.add(root);
+        loadedModel = wrapper;
+        scene.add(wrapper);
+
+        const fit = computeCameraFit(modelStats.dimensions, camera.fov);
+        currentFit = fit;
+        if (sceneRefs.current) {
+          sceneRefs.current.modelGroup = wrapper;
+          sceneRefs.current.fit = fit;
+        }
+        rebuildGrid(backdropRef.current, showGridRef.current);
+        applyCameraFit(fit);
+        setWireframeOnModel(wrapper, wireframeRef.current);
+
+        if (animations.length > 0) {
+          mixer = new THREE.AnimationMixer(root);
+          const action = mixer.clipAction(animations[0]);
+          action.play();
+        }
+
+        setStats(modelStats);
+        setLoading(false);
+      } catch (err) {
+        if (disposed || abortController.signal.aborted) return;
+        setLoading(false);
+        const detail = err instanceof Error ? err.message : String(err);
+        setError(`3D 模型解析失败：${detail}`);
+      }
+    };
+
+    void loadModel();
+
+    return () => {
+      disposed = true;
+      abortController.abort();
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      renderer?.domElement.removeEventListener("webglcontextlost", handleContextLost);
+      if (mixer) {
+        mixer.stopAllAction();
+      }
+      if (loadedModel) {
+        scene.remove(loadedModel);
+        disposeObject3D(loadedModel);
+      }
+      if (gridHelper) {
+        scene.remove(gridHelper);
+        gridHelper.geometry.dispose();
+        const mats = Array.isArray(gridHelper.material) ? gridHelper.material : [gridHelper.material];
+        mats.forEach((m) => m.dispose());
+      }
+      controls?.dispose();
+      envRenderTarget?.dispose();
+      pmremGenerator?.dispose();
+      renderer?.dispose();
+      sceneRefs.current = null;
+      if (container) {
+        container.innerHTML = "";
+      }
+    };
+  }, [props.url, props.format]);
+
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    refs.scene.background = new THREE.Color(BACKDROP_PALETTE[backdrop].bg);
+    refs.rebuildGrid(backdrop, showGrid);
+  }, [backdrop, showGrid]);
+
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    setWireframeOnModel(refs.modelGroup, wireframe);
+  }, [wireframe]);
+
+  useEffect(() => {
+    const refs = sceneRefs.current;
+    if (!refs) return;
+    refs.controls.autoRotate = autoRotate;
+  }, [autoRotate]);
+
+  const sizeLabel = formatModelFileSize(props.fileSize);
+  const dimText = stats
+    ? `${formatDimension(stats.dimensions.x)} × ${formatDimension(stats.dimensions.y)} × ${formatDimension(stats.dimensions.z)}`
+    : "";
+
+  return (
+    <div className={`model3d-wrap ${backdrop === "ink" ? "is-ink" : ""}`}>
+      <div className="model3d-stage" ref={stageRef} aria-label={`3D 模型预览：${props.fileName}`} />
+
+      {loading && !error && (
+        <div className="model3d-overlay">
+          <div className="model3d-status-card">正在解析 {props.fileName}…</div>
+        </div>
+      )}
+
+      {error && (
+        <div className="model3d-overlay">
+          <div className="model3d-status-card is-error">{error}</div>
+        </div>
+      )}
+
+      {!loading && !error && stats && (
+        <>
+          <div className="model3d-hud-meta">
+            <span className="model3d-format-badge">{props.format.toUpperCase()}</span>
+            <span className="model3d-meta-item mono">{formatModelCount(stats.meshes)} 网格</span>
+            <span className="model3d-meta-sep" aria-hidden="true">·</span>
+            <span className="model3d-meta-item mono">{formatModelCount(stats.triangles)} 面</span>
+            {dimText && (
+              <>
+                <span className="model3d-meta-sep" aria-hidden="true">·</span>
+                <span className="model3d-meta-item mono" title="原始包围盒尺寸 (宽 × 高 × 深)">
+                  {dimText}
+                </span>
+              </>
+            )}
+            {sizeLabel && (
+              <>
+                <span className="model3d-meta-sep" aria-hidden="true">·</span>
+                <span className="model3d-meta-item mono">{sizeLabel}</span>
+              </>
+            )}
+          </div>
+
+          <div className="model3d-hud-controls" role="toolbar" aria-label="3D 视图控制">
+            <button
+              type="button"
+              className="model3d-ctrl-btn"
+              onClick={() => sceneRefs.current?.resetView()}
+              title="重置相机视角"
+            >
+              重置视角
+            </button>
+            <button
+              type="button"
+              className={`model3d-ctrl-btn ${autoRotate ? "active" : ""}`}
+              aria-pressed={autoRotate}
+              onClick={() => setAutoRotate((v) => !v)}
+              title="切换自动旋转"
+            >
+              自动旋转
+            </button>
+            <button
+              type="button"
+              className={`model3d-ctrl-btn ${wireframe ? "active" : ""}`}
+              aria-pressed={wireframe}
+              onClick={() => setWireframe((v) => !v)}
+              title="切换线框模式"
+            >
+              线框
+            </button>
+            <button
+              type="button"
+              className={`model3d-ctrl-btn ${showGrid ? "active" : ""}`}
+              aria-pressed={showGrid}
+              onClick={() => setShowGrid((v) => !v)}
+              title="显示或隐藏参考网格"
+            >
+              网格
+            </button>
+            <button
+              type="button"
+              className="model3d-ctrl-btn"
+              onClick={() => setBackdrop((b) => (b === "porcelain" ? "ink" : "porcelain"))}
+              title="切换背景色（宣纸 / 深墨）"
+            >
+              {backdrop === "porcelain" ? "深墨背景" : "宣纸背景"}
+            </button>
+            {stats.animationCount > 0 && (
+              <button
+                type="button"
+                className={`model3d-ctrl-btn ${playingAnim ? "active" : ""}`}
+                aria-pressed={playingAnim}
+                onClick={() => setPlayingAnim((v) => !v)}
+                title="播放或暂停模型动画"
+              >
+                {playingAnim ? "暂停动画" : "播放动画"}
+              </button>
+            )}
+          </div>
+
+          <div className="model3d-hud-hint">左键旋转 · 右键平移 · 滚轮缩放</div>
+        </>
+      )}
+    </div>
+  );
+}

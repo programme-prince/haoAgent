@@ -1,11 +1,13 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
-import { api } from "../api.js";
+import { api, resolveApiUrl } from "../api.js";
 import { IconCheck, IconClose, IconCopy, IconFile, IconRefresh } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+import { detectModel3dFormat, type Model3dFormat } from "./model3d-utils.js";
 
 const RichMarkdownEditor = lazy(() => import("./RichMarkdownEditor.js"));
 const MonacoCodeEditor = lazy(() => import("./MonacoCodeEditor.js"));
+const Model3DViewer = lazy(() => import("./Model3DViewer.js"));
 
 export interface OpenFileTab {
   jump?: { line: number };
@@ -48,14 +50,19 @@ export function FileEditorPane(props: {
   const [savedContent, setSavedContent] = useState("");
   const [readonly, setReadonly] = useState(false);
   const [isImage, setIsImage] = useState(false);
+  const [isModel3d, setIsModel3d] = useState(false);
+  const [modelFormat, setModelFormat] = useState<Model3dFormat>("glb");
+  const [modelUrl, setModelUrl] = useState("");
+  const [modelFileSize, setModelFileSize] = useState<number | undefined>(undefined);
   const [dataUrl, setDataUrl] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const dirty = !readonly && !isImage && content !== savedContent;
+  const isVisualPreview = isImage || isModel3d;
+  const dirty = !readonly && !isVisualPreview && content !== savedContent;
   const isEditing = viewMode !== "preview";
-  const jumpMode = Boolean(props.tab.jump) && !isImage;
+  const jumpMode = Boolean(props.tab.jump) && !isVisualPreview;
   const formattedMarkdown = viewMode === "formatted" && !jumpMode;
 
   useEffect(() => {
@@ -76,7 +83,20 @@ export function FileEditorPane(props: {
       setReadonly(res.readonly);
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
-      setViewMode(res.readonly ? (props.tab.jump ? "edit" : "preview") : isMarkdown ? "formatted" : "edit");
+      const model3d = Boolean(res.isModel3d && res.rawUrl);
+      setIsModel3d(model3d);
+      if (model3d && res.rawUrl) {
+        const fmt = res.modelFormat || detectModel3dFormat(props.tab.fileName) || "glb";
+        const fullRaw = resolveApiUrl(res.rawUrl);
+        const sep = fullRaw.includes("?") ? "&" : "?";
+        setModelFormat(fmt);
+        setModelUrl(`${fullRaw}${sep}v=${Date.now()}`);
+        setModelFileSize(res.fileSize);
+      } else {
+        setModelUrl("");
+        setModelFileSize(undefined);
+      }
+      setViewMode(res.readonly ? (props.tab.jump && !model3d ? "edit" : "preview") : isMarkdown ? "formatted" : "edit");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -90,11 +110,11 @@ export function FileEditorPane(props: {
 
   // Reusing a tab with a line reference must reveal it even when the file was already open.
   useEffect(() => {
-    if (props.tab.jump && !isImage) setViewMode("edit");
-  }, [props.tab.jump, isImage]);
+    if (props.tab.jump && !isVisualPreview) setViewMode("edit");
+  }, [props.tab.jump, isVisualPreview]);
 
   const handleSave = async () => {
-    if (readonly || isImage || !dirty || saving || loading || error) return;
+    if (readonly || isVisualPreview || !dirty || saving || loading || error) return;
     setSaving(true);
     try {
       let persisted = content;
@@ -126,9 +146,9 @@ export function FileEditorPane(props: {
   }, [isJson, content, isEditing]);
 
   const highlightedLines = useMemo(() => {
-    if (isEditing || readonly || isMarkdown || isImage || !displayCode) return [];
+    if (isEditing || readonly || isMarkdown || isVisualPreview || !displayCode) return [];
     return highlightCodeLines(displayCode, langMeta.hljsLang);
-  }, [displayCode, isMarkdown, isImage, langMeta.hljsLang, isEditing, readonly]);
+  }, [displayCode, isMarkdown, isVisualPreview, langMeta.hljsLang, isEditing, readonly]);
 
   const handleCopyCode = async () => {
     try {
@@ -165,7 +185,7 @@ export function FileEditorPane(props: {
           {readonly && <span className="pill-tag">只读</span>}
         </div>
         <div className="file-pane-actions">
-          {!loading && !error && !isImage && !readonly && (
+          {!loading && !error && !isVisualPreview && !readonly && (
             <div className="mode-segmented">
               {isMarkdown && (
                 <button
@@ -192,7 +212,7 @@ export function FileEditorPane(props: {
               </button>
             </div>
           )}
-          {!loading && !error && !isImage && (
+          {!loading && !error && !isVisualPreview && (
             <>
               {!formattedMarkdown && !(viewMode === "preview" && isMarkdown) && (
                 <button type="button" className="icon-btn file-wrap-btn" title="自动换行"
@@ -209,7 +229,7 @@ export function FileEditorPane(props: {
           }}>
             <IconRefresh size={14} />
           </button>
-          {!readonly && !isImage && (
+          {!readonly && !isVisualPreview && (
             <button
               className="icon-btn" title="保存 (Ctrl+S)" aria-label="保存文件"
               disabled={!dirty || saving}
@@ -234,6 +254,16 @@ export function FileEditorPane(props: {
         <div className="file-pane-image-wrap">
           <img src={dataUrl} alt={props.tab.fileName} />
         </div>
+      ) : isModel3d && modelUrl ? (
+        <Suspense fallback={<div className="file-pane-empty">正在加载 3D 预览器…</div>}>
+          <Model3DViewer
+            url={modelUrl}
+            format={modelFormat}
+            fileName={props.tab.fileName}
+            fileSize={modelFileSize}
+            hidden={props.hidden}
+          />
+        </Suspense>
       ) : viewMode === "preview" && isMarkdown && !jumpMode ? (
         <div
           className="file-pane-scroll"

@@ -5990,6 +5990,171 @@ body,
   box-shadow: var(--shadow-card);
 }
 
+.model3d-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--color-surface-chrome);
+  overflow: hidden;
+  user-select: none;
+}
+
+.model3d-wrap.is-ink {
+  background: var(--color-primary);
+}
+
+.model3d-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.model3d-stage:active {
+  cursor: grabbing;
+}
+
+.model3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.model3d-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-xl);
+  pointer-events: none;
+}
+
+.model3d-status-card {
+  max-width: 460px;
+  padding: var(--space-lg) var(--space-xl);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-card);
+  color: var(--color-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: auto;
+}
+
+.model3d-status-card.is-error {
+  color: var(--color-error);
+  border-color: var(--color-error-border);
+  background: var(--color-surface-elevated);
+}
+
+.model3d-hud-meta {
+  position: absolute;
+  top: var(--space-lg);
+  left: var(--space-lg);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  max-width: calc(100% - 24px);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-card);
+  color: var(--color-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+  pointer-events: auto;
+}
+
+.model3d-format-badge {
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-xs);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.model3d-meta-item {
+  color: var(--color-secondary);
+  font-size: 11px;
+}
+
+.model3d-meta-sep {
+  color: var(--color-muted);
+}
+
+.model3d-hud-controls {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-xl);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  max-width: calc(100% - 24px);
+  padding: var(--space-xs);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-card);
+  overflow-x: auto;
+}
+
+.model3d-ctrl-btn {
+  padding: var(--space-xs) var(--space-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.model3d-ctrl-btn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.model3d-ctrl-btn.active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border-color: var(--color-accent-ring);
+}
+
+.model3d-hud-hint {
+  position: absolute;
+  right: var(--space-lg);
+  bottom: var(--space-lg);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+@media (max-width: 820px) {
+  .model3d-hud-hint {
+    display: none;
+  }
+}
+
 /* ── Right Overview Dashboard & Expandable File Tree ─────── */
 
 .overview-hero {

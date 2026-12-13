@@ -309,3 +309,68 @@ it("cleans a selected missing registration without pruning other worktrees", asy
   expect(replacement.id).not.toBe(tree.id);
   expect(replacement.worktreeBranch).toBe("gone-one");
 }, 30000);
+
+it("serves 3D model metadata and raw binary bytes for workspace and bot files", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const current = await session({ projectId: project.id });
+  const glbBytes = Buffer.from([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00, 0x00, 0xff]);
+  const stlBytes = Buffer.from([0x00, 0x01, 0x02, 0x03, 0x00, 0x00]);
+  fs.mkdirSync(path.join(root, "fused"), { recursive: true });
+  fs.writeFileSync(path.join(root, "fused", "douyin_logo.glb"), glbBytes);
+  fs.writeFileSync(path.join(root, "fused", "douyin_logo.stl"), stlBytes);
+
+  const meta = await request<{
+    isModel3d?: boolean;
+    modelFormat?: string;
+    readonly: boolean;
+    fileSize?: number;
+    rawUrl?: string;
+  }>(`channels/${current.id}/file?scope=workspace&path=${encodeURIComponent("fused/douyin_logo.glb")}`);
+  expect(meta).toMatchObject({
+    isModel3d: true,
+    modelFormat: "glb",
+    readonly: true,
+    fileSize: glbBytes.length,
+  });
+  expect(meta.rawUrl).toContain("/file/raw?");
+
+  const rawRes = await fetch(`${daemon.baseUrl}${meta.rawUrl}`);
+  expect(rawRes.status).toBe(200);
+  expect(rawRes.headers.get("content-type")).toBe("model/gltf-binary");
+  expect(rawRes.headers.get("access-control-allow-origin")).toBe("*");
+  expect(Buffer.from(await rawRes.arrayBuffer())).toEqual(glbBytes);
+
+  const stlMeta = await request<{ isModel3d?: boolean; modelFormat?: string; rawUrl?: string }>(
+    `channels/${current.id}/file?scope=workspace&path=${encodeURIComponent("fused/douyin_logo.stl")}`
+  );
+  expect(stlMeta).toMatchObject({ isModel3d: true, modelFormat: "stl" });
+  const stlRaw = await fetch(`${daemon.baseUrl}${stlMeta.rawUrl}`);
+  expect(stlRaw.status).toBe(200);
+  expect(stlRaw.headers.get("content-type")).toBe("model/stl");
+
+  await expect(
+    request(
+      `channels/${current.id}/file?scope=workspace&path=${encodeURIComponent("fused/douyin_logo.glb")}`,
+      { content: "overwrite", originalContent: "" },
+      "PUT"
+    )
+  ).rejects.toThrow("仅供预览");
+
+  fs.writeFileSync(path.join(temp, "outside.glb"), glbBytes);
+  fs.symlinkSync(temp, path.join(root, "escape-link"), "junction");
+  const escapedRaw = await fetch(
+    `${daemon.baseUrl}/api/v1/channels/${current.id}/file/raw?scope=workspace&path=${encodeURIComponent("escape-link/outside.glb")}`
+  );
+  expect(escapedRaw.status).toBe(403);
+
+  const botDir = path.join(options().dataDir, "bots", "dev");
+  fs.writeFileSync(path.join(botDir, "logo.glb"), glbBytes);
+  const botMeta = await request<{ isModel3d?: boolean; modelFormat?: string; rawUrl?: string }>(
+    `bots/dev/file?path=logo.glb`
+  );
+  expect(botMeta).toMatchObject({ isModel3d: true, modelFormat: "glb" });
+  const botRaw = await fetch(`${daemon.baseUrl}${botMeta.rawUrl}`);
+  expect(botRaw.status).toBe(200);
+  expect(botRaw.headers.get("content-type")).toBe("model/gltf-binary");
+  expect(Buffer.from(await botRaw.arrayBuffer())).toEqual(glbBytes);
+});
