@@ -304,6 +304,11 @@ describe("haoAgent workbench architecture upgrade", () => {
       },
     });
     expect(mcpOfferRes.isError).toBeFalsy();
+    expect(mcpOfferRes.data).toMatchObject({
+      offered: true, executionStatus: "pending_confirmation", requiresConfirmation: true, applied: false,
+      offer: { status: "pending" },
+    });
+    expect(daemon.settingsStore.listEnabledMcpConfigs()).toEqual([]);
     const mcpOffer = mcpOfferRes.data.offer as { id: string; payload: { servers?: Array<{ name: string; transport: string }> } };
     expect(mcpOffer.payload.servers?.[0]).toMatchObject({ name: "kimi-cu", transport: "stdio" });
 
@@ -313,6 +318,7 @@ describe("haoAgent workbench architecture upgrade", () => {
       body: JSON.stringify({ decision: "accept" }),
     });
     expect(decideMcpRes.status).toBe(200);
+    expect(daemon.offerHub.getOffer(mcpOffer.id)?.status).toBe("accepted");
     expect(daemon.settingsStore.listMcpServers()).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

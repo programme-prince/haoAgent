@@ -1666,6 +1666,214 @@ body,
   gap: 18px;
 }
 
+/* ── Session Change Summary ──────────────────────────────── */
+
+.session-changes-card {
+  align-self: stretch;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-subtle);
+  overflow: hidden;
+}
+
+.session-changes-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-lg);
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--font-label-sm-size);
+  font-weight: var(--font-label-sm-weight);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.session-changes-head:hover {
+  background: var(--bg-hover);
+}
+
+.session-changes-head > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.session-changes-count {
+  color: var(--text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.session-changes-scope {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-xs-weight);
+  white-space: nowrap;
+}
+
+.session-changes-total {
+  font-size: var(--font-label-xs-size);
+}
+
+.session-changes-spacer {
+  flex: 1;
+  min-width: 0;
+}
+
+.session-changes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-xs-weight);
+  white-space: nowrap;
+}
+
+.session-changes-toggle > svg {
+  transition: transform var(--motion-state-change-duration, 120ms) ease;
+}
+
+.session-changes-toggle > svg.open {
+  transform: rotate(180deg);
+}
+
+.session-changes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--space-xs);
+  border-top: 1px solid var(--border);
+}
+
+.session-change-item {
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.session-change-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.session-change-row:hover,
+.session-change-row:focus-within {
+  background: var(--bg-hover);
+}
+
+.session-change-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 5px var(--space-md);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-label-sm-size);
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-change-main > svg:first-child {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.session-change-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 58%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.session-change-dir {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-label-xs-size);
+}
+
+.session-change-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  flex-shrink: 0;
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-label-xs-size);
+  font-weight: 600;
+}
+
+.session-change-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  opacity: 0.7;
+  transition: transform var(--motion-state-change-duration, 120ms) ease;
+}
+
+.session-change-item.open .session-change-chevron {
+  transform: rotate(90deg);
+}
+
+.session-change-open {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-inline-end: var(--space-xs);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.5;
+  cursor: pointer;
+  transition: opacity var(--motion-state-change-duration, 120ms) ease,
+    background var(--motion-state-change-duration, 120ms) ease;
+}
+
+.session-change-row:hover .session-change-open,
+.session-change-row:focus-within .session-change-open,
+.session-change-open:hover,
+.session-change-open:focus-visible {
+  opacity: 1;
+}
+
+.session-change-open:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.session-change-diff {
+  margin: 0 var(--space-xs) var(--space-xs);
+  border-top: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.session-change-diff .file-change-lines {
+  max-height: 260px;
+  background: var(--color-surface);
+}
+
 .msg-row {
   display: flex;
   flex-direction: column;
@@ -3733,6 +3941,28 @@ body,
 .status-dot.ok { background: var(--green); }
 .status-dot.err { background: var(--red); }
 .status-dot.busy { background: var(--amber); }
+
+.status-runtimes {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.status-runtime {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  opacity: 0.88;
+}
+
+.status-runtime:hover {
+  opacity: 1;
+}
+
+.status-runtime > svg {
+  display: block;
+}
 
 /* ── Reusable Controls & Pills ────────────────────────────── */
 

@@ -846,7 +846,16 @@ export class HubMcpHandler {
               ? (args.payload as Record<string, unknown>)
               : {},
         });
-        return { offered: true, offer };
+        return {
+          offered: true,
+          executionStatus: "pending_confirmation",
+          requiresConfirmation: true,
+          applied: false,
+          message: kind === "add_mcp_server"
+            ? "已创建待确认卡片，尚未写入。请用户点击「一键确认配置」。此返回值不反映后续确认结果。"
+            : "已创建待确认卡片，尚未执行。",
+          offer,
+        };
       }
       case "send_artifact": {
         return this.bridge.sendArtifact(ctx, {

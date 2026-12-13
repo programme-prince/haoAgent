@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import type {
+  McpServerConfig,
   ReasoningEffort,
   RuntimeEvent,
   RuntimeHealthInfo,
@@ -81,6 +82,35 @@ function readCodexConfigInfo(): {
   } catch {
     return {};
   }
+}
+
+function buildCodexMcpConfig(mcpServers: McpServerConfig[]) {
+  const configured: Record<string, Record<string, unknown>> = Object.create(null);
+  let hubToken: string | undefined;
+  for (const server of mcpServers) {
+    if (server.name === "haoagent-hub") {
+      // Keep the per-turn Hub credential out of the thread configuration.
+      if (server.transport !== "http" || !server.url?.trim()) continue;
+      hubToken = server.headers?.Authorization?.match(/^Bearer (.+)$/)?.[1];
+      if (hubToken) configured[server.name] = { url: server.url, bearer_token_env_var: "HAOAGENT_HUB_TOKEN" };
+    } else if (server.transport === "http") {
+      if (!server.url?.trim()) continue;
+      configured[server.name] = {
+        url: server.url,
+        ...(server.headers && Object.keys(server.headers).length > 0
+          ? { http_headers: server.headers }
+          : {}),
+      };
+    } else {
+      if (!server.command?.trim()) continue;
+      configured[server.name] = {
+        command: server.command,
+        ...(server.args?.length ? { args: server.args } : {}),
+        ...(server.env && Object.keys(server.env).length > 0 ? { env: server.env } : {}),
+      };
+    }
+  }
+  return { config: Object.keys(configured).length ? { mcp_servers: configured } : undefined, hubToken };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -172,7 +202,7 @@ class CodexAppSession implements RuntimeSession {
   externalSessionId?: string;
 
   private readonly rpc: StdioJsonRpcClient;
-  private readonly hubConfig?: Record<string, unknown>;
+  private readonly mcpConfig?: Record<string, unknown>;
   private activeQueue: AsyncEventQueue<RuntimeEvent> | null = null;
   private activeTurnId: string | null = null;
   private cancelled = false;
@@ -188,14 +218,11 @@ class CodexAppSession implements RuntimeSession {
   constructor(private readonly options: StartSessionOptions) {
     const binary = options.runtimeConfig.binary || "codex";
     const args = options.runtimeConfig.args?.length ? options.runtimeConfig.args : ["app-server"];
-    const hub = options.mcpServers.find(server => server.name === "haoagent-hub" && server.transport === "http");
-    const token = hub?.headers?.Authorization?.match(/^Bearer (.+)$/)?.[1];
-    if (hub?.url && token) {
-      this.hubConfig = { mcp_servers: { [hub.name]: { url: hub.url, bearer_token_env_var: "HAOAGENT_HUB_TOKEN" } } };
-    }
+    const { config, hubToken } = buildCodexMcpConfig(options.mcpServers);
+    this.mcpConfig = config;
     this.rpc = new StdioJsonRpcClient(binary, args, {
       cwd: options.cwd || process.cwd(),
-      env: token ? { ...options.runtimeConfig.env, HAOAGENT_HUB_TOKEN: token } : options.runtimeConfig.env,
+      env: hubToken ? { ...options.runtimeConfig.env, HAOAGENT_HUB_TOKEN: hubToken } : options.runtimeConfig.env,
     });
     this.externalSessionId = options.resumeExternalSessionId;
   }
@@ -333,7 +360,7 @@ class CodexAppSession implements RuntimeSession {
       model: this.options.runtimeConfig.model,
       cwd: this.options.cwd,
       approvalPolicy, approvalsReviewer, sandbox,
-      config: this.hubConfig,
+      config: this.mcpConfig,
     });
     const sandboxType = full ? "dangerFullAccess" : "workspaceWrite";
     if (res.approvalPolicy !== approvalPolicy || res.sandbox?.type !== sandboxType ||

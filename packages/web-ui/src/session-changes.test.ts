@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import type { MessageRecord, ToolCallSnapshot } from "@haoagent/shared";
+import { collectSessionChanges } from "./session-changes.js";
+
+const root = "D:\\repo";
+
+function summary(changes: ReturnType<typeof collectSessionChanges>) {
+  return changes.map(({ key, path, relPath, additions, deletions }) => ({ key, path, relPath, additions, deletions }));
+}
+
+function message(id: string, senderType: MessageRecord["senderType"], toolCalls: ToolCallSnapshot[] = []): MessageRecord {
+  return {
+    id,
+    channelId: "ch",
+    traceId: "trace",
+    parentMessageId: null,
+    senderType,
+    senderBotId: senderType === "bot" ? "bot" : null,
+    targetBotId: null,
+    hopDepth: 0,
+    content: "",
+    thought: "",
+    toolCalls,
+    attachments: [],
+    status: "done",
+    sourceGateway: "desktop",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function edit(callId: string, filePath: string, oldText: string, newText: string): ToolCallSnapshot {
+  return {
+    callId,
+    toolName: "Edit",
+    args: { file_path: filePath, old_string: oldText, new_string: newText },
+    status: "completed",
+  };
+}
+
+function fileChange(callId: string, filePath: string, diff: string): ToolCallSnapshot {
+  return {
+    callId,
+    toolName: "fileChange",
+    args: { changes: [{ path: filePath, kind: { type: "update" }, diff }] },
+    status: "completed",
+  };
+}
+
+describe("collectSessionChanges", () => {
+  it("summarizes file edits across the whole loaded session", () => {
+    const changes = collectSessionChanges([
+      message("u1", "user"),
+      message("b1", "bot", [edit("first", "src/first.ts", "a", "b")]),
+      message("u2", "user"),
+      message("b2", "bot", [edit("second", "D:\\repo\\src\\second.ts", "a", "b")]),
+    ], root);
+
+    expect(summary(changes)).toEqual([
+      { key: "src/first.ts", path: "src/first.ts", relPath: "src/first.ts", additions: 1, deletions: 1 },
+      { key: "src/second.ts", path: "D:\\repo\\src\\second.ts", relPath: "src/second.ts", additions: 1, deletions: 1 },
+    ]);
+  });
+
+  it("merges repeated edits to the same file and normalizes relative and absolute paths", () => {
+    const changes = collectSessionChanges([
+      message("u", "user"),
+      message("b", "bot", [
+        edit("a", "D:\\repo\\src\\a.ts", "one", "two"),
+        edit("b", "src/a.ts", "keep\nleft", "keep\nright"),
+        fileChange("c", "src/b.ts", "--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n-lost\n+won\n"),
+      ]),
+    ], root);
+
+    expect(summary(changes)).toEqual([
+      { key: "src/a.ts", path: "D:\\repo\\src\\a.ts", relPath: "src/a.ts", additions: 2, deletions: 2 },
+      { key: "src/b.ts", path: "src/b.ts", relPath: "src/b.ts", additions: 1, deletions: 1 },
+    ]);
+    // Both patches are retained so the card can expand the full change inline.
+    expect(changes[0].changes).toHaveLength(2);
+  });
+
+  it("counts only applied changes", () => {
+    const changes = collectSessionChanges([
+      message("u", "user"),
+      message("b", "bot", [
+        { ...edit("failed", "src/failed.ts", "a", "b"), status: "error" },
+        { ...edit("running", "src/running.ts", "a", "b"), status: "running" },
+        {
+          ...edit("staged", "src/staged.ts", "a", "b"),
+          filePatch: { kind: "update", path: "src/staged.ts", lines: ["-a", "+b"], staged: true },
+        },
+        {
+          callId: "written",
+          toolName: "Write",
+          args: { file_path: "src/created.ts", content: "one\ntwo\n" },
+          status: "completed",
+          resultPreview: "File created successfully at: src/created.ts",
+        },
+      ]),
+    ], root);
+
+    expect(summary(changes)).toEqual([
+      { key: "src/created.ts", path: "src/created.ts", relPath: "src/created.ts", additions: 2, deletions: 0 },
+    ]);
+  });
+
+  it("lists standalone writes without inventing line deltas when the previous contents are unknown", () => {
+    const changes = collectSessionChanges([
+      message("u", "user"),
+      message("b", "bot", [{
+        callId: "write",
+        toolName: "Write",
+        args: { file_path: "src/overwritten.ts", content: "one\ntwo\n" },
+        status: "completed",
+      }]),
+    ], root);
+
+    expect(summary(changes)).toEqual([
+      { key: "src/overwritten.ts", path: "src/overwritten.ts", relPath: "src/overwritten.ts", additions: 0, deletions: 0 },
+    ]);
+  });
+});

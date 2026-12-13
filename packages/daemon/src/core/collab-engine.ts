@@ -2324,6 +2324,9 @@ export class CollabEngine implements HubBackendBridge {
       if (srv.name !== hubMcpServer.name) mergedMcpMap.set(srv.name, srv);
     }
     const mcpServers = Array.from(mergedMcpMap.values());
+    const mcpContext = runtimeType === "codex-app"
+      ? `\n\n本轮 haoAgent 传给 Codex 的 MCP 名称（仅配置数据，不代表已连接）：${JSON.stringify(mcpServers.map(s => s.name))}`
+      : "";
 
     let cwd: string;
     if (params.channel.type === "group") {
@@ -2514,7 +2517,7 @@ export class CollabEngine implements HubBackendBridge {
         botName: bot.name,
         channelId: params.channel.id,
         cwd,
-        systemPrompt,
+        systemPrompt: systemPrompt + mcpContext,
         mcpServers,
         resumeExternalSessionId: existingSession?.external_session_id,
         runtimeConfig: effectiveRuntimeConfig,
@@ -4446,7 +4449,8 @@ export class CollabEngine implements HubBackendBridge {
 
     parts.push(
       `## 平台自助配置能力（MCP 服务器）\n` +
-        `当用户发送 MCP 服务器配置（如 \`{ "mcpServers": { ... } }\` JSON、HTTP/SSE URL 或 \`npx\`/\`uvx\`/本地可执行命令）并希望配置到 haoAgent 时，主动调用 \`propose_action\`（\`kind: "add_mcp_server"\`），将解析后的配置传入 \`payload\`（可直接传 \`{ mcpServers: { ... } }\` 或标准单条/多条服务器对象），向用户呈现一键确认卡片；同名服务器会自动更新。确认写入后提醒用户：新会话或重置当前会话后该 MCP 工具即生效。`
+        `用户要求配置 MCP（mcpServers JSON、URL 或启动命令）时，调用 \`propose_action\`（kind: "add_mcp_server"），将配置传入 payload。确认后写入，同名更新。\n` +
+        `历史卡片的 pending 只是创建时的快照。检查可用性时以本轮工具列表或实际调用为准；资源或模板列表为空不能证明工具未加载，也不能据此推断用户未确认。`
     );
 
     return parts.join("\n\n");

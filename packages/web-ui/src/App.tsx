@@ -56,7 +56,9 @@ import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtT
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
-import { indexProject } from "./chat-files.js";
+import { indexProject, resolveChatFile } from "./chat-files.js";
+import { collectSessionChanges, type SessionFileChange } from "./session-changes.js";
+import { SessionChangesCard } from "./components/SessionChangesCard.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
@@ -2446,13 +2448,21 @@ export function App() {
   const currentProject = project?.key === projectKey ? project.data : undefined;
   const fileIndex = useMemo(() => currentProject && indexProject(currentProject.dir, currentProject.tree), [currentProject]);
   const chatWorkspace = currentProject?.dir || workspaceDir;
-  const openChatFile = async (absolutePath: string, line?: number) => {
+  const openChatFile = async (
+    absolutePath: string,
+    line?: number,
+    mode: "reveal" | "editor" = "reveal"
+  ) => {
     const root = chatWorkspace.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
     const file = absolutePath.replaceAll("\\", "/");
     const windows = /^[a-z]:/i.test(root);
     const inProject = chatWorkspace && (windows ? file.toLowerCase().startsWith(root.toLowerCase()) : file.startsWith(root));
     if (line && inProject && activeChannel) {
       openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace", line);
+      return;
+    }
+    if (mode === "editor" && inProject && activeChannel) {
+      openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace");
       return;
     }
     const reveal = (window as Window & { __HAOAGENT_REVEAL_FILE__?: (file: string) => Promise<void> }).__HAOAGENT_REVEAL_FILE__;
@@ -2466,6 +2476,27 @@ export function App() {
       return;
     }
     openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace");
+  };
+
+  // The summary stays put across follow-up turns and only hides while a turn is running.
+  const sessionChanges = useMemo(
+    () => (isStreaming ? [] : collectSessionChanges(messages, chatWorkspace)),
+    [isStreaming, messages, chatWorkspace]
+  );
+  const openSessionChange = (change: SessionFileChange) => {
+    if (!activeChannel) return;
+    const resolved =
+      resolveChatFile(change.path, { root: chatWorkspace, paths: [], index: fileIndex, open: () => {} }) ??
+      (/^(?:[a-z]:[\\/]|\/)/i.test(change.path)
+        ? change.path
+        : chatWorkspace
+          ? `${chatWorkspace.replace(/[\\/]+$/, "")}/${change.relPath}`
+          : undefined);
+    if (!resolved) {
+      showToastMsg(`无法定位文件：${change.relPath}`);
+      return;
+    }
+    void openChatFile(resolved, undefined, "editor");
   };
 
   const totalUnreadNotifications = useMemo(() => unreadCount(notifications), [notifications]);
@@ -2732,9 +2763,21 @@ export function App() {
     .filter(type => runtimes.some(runtime => runtime.type === type && runtime.available))
     .map(type => ({ type, label: RUNTIME_SHORT_LABELS[type] }));
 
-  const availableRuntimeNames = runtimes
+  const availableRuntimes = runtimes
     .filter((r) => r.available && r.type !== "mock")
-    .map((r) => `${RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type} ✓`);
+    .map((r) => ({
+      type: r.type,
+      label: RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type,
+    }));
+  const developerMode = systemInfo?.settings.developerMode ?? false;
+  const daemonEndpointLabel = (() => {
+    try {
+      const url = new URL(getApiBase());
+      return url.port ? `:${url.port}` : url.host;
+    } catch {
+      return getApiBase();
+    }
+  })();
 
   return (
     <div className={`shell${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}
@@ -3926,6 +3969,9 @@ export function App() {
                     <div className="offer-row-main">
                       <div className="offer-row-title-line">
                         <span className="pill-tag">{offerKindLabel[ofr.kind] || ofr.kind}</span>
+                        <span className="status-pill">
+                          待确认 · {ofr.kind === "add_mcp_server" ? "尚未写入" : "尚未执行"}
+                        </span>
                         <strong>{b?.name || ofr.botId}</strong>
                         <span>提议：</span>
                         <strong>{ofr.title}</strong>
@@ -4715,6 +4761,9 @@ export function App() {
                         </div>
                       );
                     }} />
+                    {!isStreaming && sessionChanges.length > 0 && (
+                      <SessionChangesCard changes={sessionChanges} onOpenChange={openSessionChange} />
+                    )}
                     </ThoughtTranslation.Provider>
                     <div ref={bottomRef} />
                   </div>
@@ -5321,7 +5370,7 @@ export function App() {
             title={
               wsState.phase === "connected"
                 ? `Daemon 在线 (${getApiBase()})`
-                : wsState.lastError || "点击尝试重新连接 Daemon"
+                : wsState.lastError || `点击尝试重新连接${developerMode ? " Daemon" : "本地服务"}`
             }
             onClick={() => {
               if (wsState.phase !== "connected") handleReconnectNow();
@@ -5339,23 +5388,36 @@ export function App() {
             <span>
               {wsState.phase === "connected"
                 ? wsReconnectedNotice
-                  ? "已重新连接 · Daemon 在线"
-                  : "Daemon 在线 :18790"
+                  ? developerMode
+                    ? `已重新连接 · Daemon 在线 · ${daemonEndpointLabel}`
+                    : "已重新连接"
+                  : developerMode
+                    ? `Daemon 在线 · ${daemonEndpointLabel}`
+                    : "已连接"
                 : wsState.phase === "reconnecting"
                   ? `连接断开，正在重连 (${Math.max(1, wsState.attempt)}/${wsState.maxAttempts})…`
                   : wsState.phase === "connecting"
-                    ? "正在连接 Daemon…"
-                    : "Daemon 连接中断（点击重连）"}
+                    ? developerMode ? "正在连接 Daemon…" : "正在连接本地服务…"
+                    : developerMode ? "Daemon 连接中断（点击重连）" : "本地服务连接中断（点击重连）"}
             </span>
           </button>
-          {availableRuntimeNames.length > 0 && (
-            <span>{availableRuntimeNames.join(" · ")}</span>
+          {availableRuntimes.length > 0 && (
+            <span
+              className="status-runtimes"
+              aria-label={`可用运行时：${availableRuntimes.map((runtime) => runtime.label).join("、")}`}
+            >
+              {availableRuntimes.map((runtime) => (
+                <span key={runtime.type} className="status-runtime" title={`${runtime.label} · 可用`}>
+                  <RuntimeBrandIcon type={runtime.type} size={12} />
+                </span>
+              ))}
+            </span>
           )}
         </div>
         <div className="status-group">
-          <span>Bots: {bots.length}</span>
-          <span>群聊: {channels.filter((c) => c.type === "group").length}</span>
-          <span>待处理: {approvals.length}</span>
+          {developerMode && <span>Bots: {bots.length}</span>}
+          {developerMode && <span>群聊: {channels.filter((c) => c.type === "group").length}</span>}
+          {(developerMode || approvals.length > 0) && <span>待处理: {approvals.length}</span>}
         </div>
       </footer>
 
