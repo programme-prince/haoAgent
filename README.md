@@ -12,7 +12,7 @@
 
 ## 快速开始
 
-请先安装 Node.js 22.12.0 或更新版本和 pnpm 10。如果缺少 pnpm，或 Corepack 报 `Cannot find matching keyid`，请运行 `npm install --global pnpm@10`。如果 npm 提示 Corepack 创建的 pnpm 命令已存在，可先运行 `corepack disable pnpm`，再重试安装。
+桌面端需要 Node.js 22.12.0 或更新版本，以及 pnpm 10。如果当前使用 Node.js 20，请先升级 Node.js。缺少 pnpm 或 Corepack 报 `Cannot find matching keyid` 时，运行 `npm install --global pnpm@10`。如果 npm 提示 Corepack 创建的 pnpm 命令已存在，先运行 `corepack disable pnpm`，再重试安装。
 
 ```bash
 # 安装依赖
@@ -34,7 +34,7 @@ pnpm dev:web
 pnpm dev:desktop
 ```
 
-首次启动桌面端时，Electron 可能需要下载二进制。如果从 GitHub 下载长时间卡住，可以在同一个 PowerShell 窗口设置镜像后重新启动。
+首次启动桌面端时，Electron 可能需要下载二进制。如果从 GitHub 下载时长时间没有进度，按 `Ctrl+C` 停止，然后在同一个 PowerShell 窗口运行以下命令，通过镜像重新下载。
 
 ```powershell
 $env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'

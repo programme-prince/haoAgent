@@ -17,7 +17,9 @@ const APP_ICON = app.isPackaged
   ? path.join(process.resourcesPath, "haoagent.ico")
   : path.resolve(__dirname, "../assets/haoagent.ico");
 
-const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagent.desktop.dev";
+// Windows can keep the Electron taskbar icon registered under the old dev ID.
+const LEGACY_DEV_APP_USER_MODEL_ID = "com.haoagent.desktop.dev";
+const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagent.desktop.development";
 
 let daemonProc: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -215,20 +217,9 @@ function ensureDevStartMenuShortcut(): void {
   if (process.platform !== "win32" || app.isPackaged || !fs.existsSync(APP_ICON)) return;
   try {
     const programsDir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
-    const rogueElectronLnk = path.join(programsDir, "Electron.lnk");
-    if (fs.existsSync(rogueElectronLnk)) {
-      try {
-        const info = shell.readShortcutLink(rogueElectronLnk);
-        if (info.target?.toLowerCase() === process.execPath.toLowerCase()) {
-          fs.unlinkSync(rogueElectronLnk);
-        }
-      } catch {
-        // Ignore unreadable shortcut
-      }
-    }
     const appEntryDir = path.resolve(__dirname, "..");
     const devShortcutPath = path.join(programsDir, "haoAgent (Dev).lnk");
-    shell.writeShortcutLink(devShortcutPath, "replace", {
+    const wroteShortcut = shell.writeShortcutLink(devShortcutPath, "create", {
       target: process.execPath,
       args: `"${appEntryDir}"`,
       cwd: appEntryDir,
@@ -237,6 +228,19 @@ function ensureDevStartMenuShortcut(): void {
       iconIndex: 0,
       appUserModelId: APP_USER_MODEL_ID,
     });
+    if (!wroteShortcut) throw new Error(`Could not write ${devShortcutPath}`);
+
+    const legacyShortcutPath = path.join(programsDir, "Electron.lnk");
+    if (!fs.existsSync(legacyShortcutPath)) return;
+    const legacy = shell.readShortcutLink(legacyShortcutPath);
+    const isHaoAgentShortcut = legacy.appUserModelId === LEGACY_DEV_APP_USER_MODEL_ID ||
+      legacy.appUserModelId === APP_USER_MODEL_ID;
+    if (!isHaoAgentShortcut || !legacy.target || !fs.existsSync(legacy.target)) return;
+
+    // The pnpm package link and process.execPath may point at the same executable.
+    const legacyTarget = fs.realpathSync.native(legacy.target).toLowerCase();
+    const currentTarget = fs.realpathSync.native(process.execPath).toLowerCase();
+    if (legacyTarget === currentTarget) fs.unlinkSync(legacyShortcutPath);
   } catch (err) {
     console.warn("[haoAgent Desktop] Failed to update dev Start Menu shortcut:", err);
   }

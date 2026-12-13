@@ -27,6 +27,7 @@ echo [haoAgent] Could not start pnpm. Older versions of Corepack may fail to ver
 :install_pnpm
 echo [haoAgent] The desktop client requires Node.js 22.12.0 or later. 1>&2
 echo [haoAgent] Install pnpm with npm install --global pnpm@10, then run this launcher again. 1>&2
+echo [haoAgent] If npm reports that a Corepack pnpm command already exists, run corepack disable pnpm and retry the install. 1>&2
 set "exitCode=1"
 goto pause_and_exit
 
