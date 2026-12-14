@@ -5,17 +5,30 @@ import type {
   ChannelRecord,
   CloseWorkItemInput,
   CreateAutomationInput,
+  CreateCandidateInput,
   CreateOfferInput,
   CreateWorkItemInput,
+  EditFactInput,
   ForgetMemoryInput,
   ForgetMemoryResult,
   InteractiveRuntimeType,
+  MemoryCandidate,
+  MemoryCategory,
+  MemoryExperience,
+  MemoryFact,
+  MemoryHistoryEvent,
   MemoryItem,
+  MemoryScopeFilter,
+  MemorySearchHit,
   MemorySearchResult,
+  MemoryWriteScope,
   MessageRecord,
   OfferRecord,
   ReasoningEffort,
+  SaveExperienceInput,
+  SaveFactInput,
   SaveMemoryInput,
+  SearchMemoriesInput,
   SearchMemoryInput,
   UpdateAutomationInput,
   UpdateWorkItemInput,
@@ -87,6 +100,42 @@ export interface HubBackendBridge {
   searchMemory(ctx: HubCallerContext, input: SearchMemoryInput): Promise<MemorySearchResult[]>;
   saveMemory(ctx: HubCallerContext, input: SaveMemoryInput): Promise<MemoryItem>;
   forgetMemory(ctx: HubCallerContext, input: ForgetMemoryInput): Promise<ForgetMemoryResult>;
+  searchMemories(ctx: HubCallerContext, input: SearchMemoriesInput): Promise<MemorySearchHit[]>;
+  searchExperiences(
+    ctx: HubCallerContext,
+    params: { query: string; topK: number; scope: MemoryScopeFilter }
+  ): Promise<MemorySearchHit[]>;
+  listFacts(
+    ctx: HubCallerContext,
+    params: { scope: MemoryScopeFilter; category?: string }
+  ): Promise<MemoryFact[]>;
+  listExperiences(
+    ctx: HubCallerContext,
+    params: { scope: MemoryScopeFilter }
+  ): Promise<MemoryExperience[]>;
+  saveFact(ctx: HubCallerContext, input: SaveFactInput): Promise<MemoryFact>;
+  editFact(
+    ctx: HubCallerContext,
+    params: EditFactInput & { scope?: MemoryWriteScope }
+  ): Promise<MemoryFact | null>;
+  deleteFact(
+    ctx: HubCallerContext,
+    params: { id?: string; text?: string; scope?: MemoryScopeFilter }
+  ): Promise<MemoryFact | null>;
+  saveExperience(ctx: HubCallerContext, input: SaveExperienceInput): Promise<MemoryExperience>;
+  deleteExperience(
+    ctx: HubCallerContext,
+    params: { id: string; scope?: MemoryScopeFilter }
+  ): Promise<boolean>;
+  createCandidate(ctx: HubCallerContext, input: CreateCandidateInput): Promise<MemoryCandidate>;
+  listCandidates(
+    ctx: HubCallerContext,
+    params: { scope: MemoryScopeFilter }
+  ): Promise<MemoryCandidate[]>;
+  listMemoryHistory(
+    ctx: HubCallerContext,
+    params: { scope: MemoryScopeFilter; limit: number }
+  ): Promise<MemoryHistoryEvent[]>;
   requestHumanInput(
     ctx: HubCallerContext,
     params: { question: string; options: string[]; timeoutSec: number; asyncMode?: boolean }
@@ -293,8 +342,193 @@ export const HUB_MCP_TOOLS = [
     },
   },
   {
+    name: "search_memories",
+    description:
+      "按关键词检索长期记忆（同时覆盖全局个人记忆 user 与当前 Bot 专属记忆，包含事实与经历）。",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: { type: "string", description: "检索关键词或主题" },
+        top_k: { type: "integer", default: 5, minimum: 1, maximum: 20 },
+        category: {
+          type: "string",
+          enum: ["all", "identity", "preference", "decision", "general", "lesson"],
+          default: "all",
+        },
+        scope: {
+          type: "string",
+          enum: ["all", "user", "bot"],
+          default: "all",
+          description: "all=个人+当前Bot（默认），user=仅全局个人记忆，bot=仅当前Bot专属记忆",
+        },
+      },
+    },
+  },
+  {
+    name: "search_experiences",
+    description: "按关键词检索最相关的完整经历及细节（默认最多 5 条）。查询特定项目或履历细节时优先使用。",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: { type: "string" },
+        top_k: { type: "integer", default: 5, minimum: 1, maximum: 20 },
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "all" },
+      },
+    },
+  },
+  {
+    name: "list_facts",
+    description: "列出全部活跃长期事实（身份/偏好/决策/通用/教训）。盘点个人资料前须先调用。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "all" },
+        category: {
+          type: "string",
+          enum: ["all", "identity", "preference", "decision", "general", "lesson"],
+          default: "all",
+        },
+      },
+    },
+  },
+  {
+    name: "list_experiences",
+    description: "列出全部完整经历（含全部细节）。盘点全部资料或撰写简历/履历/个人介绍前必须调用。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "all" },
+      },
+    },
+  },
+  {
+    name: "save_fact",
+    description:
+      "仅在用户明确要求记住时保存一条独立事实。自动去重与矛盾检测。个人身份/偏好建议传 scope='user'，Bot 角色经验传 scope='bot'。",
+    inputSchema: {
+      type: "object",
+      required: ["text"],
+      properties: {
+        text: { type: "string", description: "简明独立的事实陈述" },
+        category: {
+          type: "string",
+          enum: ["identity", "preference", "decision", "general", "lesson"],
+          default: "general",
+        },
+        importance: { type: "number", minimum: 0, maximum: 1 },
+        scope: { type: "string", enum: ["user", "bot"] },
+        tags: { type: "array", items: { type: "string" } },
+      },
+    },
+  },
+  {
+    name: "edit_fact",
+    description: "编辑已有事实的正文或分类（按 id 或 old_text 定位），自动记录历史。",
+    inputSchema: {
+      type: "object",
+      required: ["text"],
+      properties: {
+        id: { type: "string", description: "事实 ID（推荐）" },
+        old_text: { type: "string", description: "原事实全文（无 ID 时使用）" },
+        text: { type: "string", description: "修改后的事实内容" },
+        category: {
+          type: "string",
+          enum: ["identity", "preference", "decision", "general", "lesson"],
+        },
+        scope: { type: "string", enum: ["user", "bot"] },
+      },
+    },
+  },
+  {
+    name: "delete_fact",
+    description: "删除一条过时或错误的事实（记录进历史，可在面板中撤销）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        text: { type: "string" },
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "all" },
+      },
+    },
+  },
+  {
+    name: "save_experience",
+    description:
+      "新增、追加或按 id 覆盖一段结构化经历（1–40 条细节，每条 ≤ 400 字）；可通过 existing_facts 将已有零散事实归组到该经历。",
+    inputSchema: {
+      type: "object",
+      required: ["title"],
+      properties: {
+        id: { type: "string", description: "传入已有经历 ID 以完整覆盖旧细节" },
+        title: { type: "string", description: "经历标题（建议含年份与角色）" },
+        summary: { type: "string", description: "简短概述（≤200字）" },
+        details: { type: "array", items: { type: "string" }, description: "职责与成果细节列表" },
+        existing_facts: {
+          type: "array",
+          items: { type: "string" },
+          description: "可选：需要并入该经历并从零散事实移除的原事实文本或 ID",
+        },
+        scope: { type: "string", enum: ["user", "bot"], default: "user" },
+      },
+    },
+  },
+  {
+    name: "delete_experience",
+    description: "删除整段经历及其全部细节（不可撤销）。",
+    inputSchema: {
+      type: "object",
+      required: ["id"],
+      properties: {
+        id: { type: "string" },
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "all" },
+      },
+    },
+  },
+  {
+    name: "create_candidate",
+    description: "普通对话中识别到值得长期保存的隐式陈述时，提交到待确认候选箱由用户审核确认，不直接落盘。",
+    inputSchema: {
+      type: "object",
+      required: ["text", "reason"],
+      properties: {
+        text: { type: "string" },
+        category: {
+          type: "string",
+          enum: ["identity", "preference", "decision", "general", "lesson"],
+          default: "general",
+        },
+        reason: { type: "string", description: "建议保存的理由" },
+        source_turn: { type: "string", description: "来源对话摘要" },
+        scope: { type: "string", enum: ["user", "bot"], default: "user" },
+      },
+    },
+  },
+  {
+    name: "list_candidates",
+    description: "列出当前待用户审核确认的记忆候选。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "user" },
+      },
+    },
+  },
+  {
+    name: "memory_history",
+    description: "查看记忆变更历史与可撤销删除记录。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "user" },
+        limit: { type: "integer", default: 30, minimum: 1, maximum: 100 },
+      },
+    },
+  },
+  {
     name: "search_memory",
-    description: "仅检索属于当前 Bot 自己的长期记忆（自动按当前身份隔离）。",
+    description: "（兼容别名）检索长期记忆，推荐优先使用 search_memories。",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -303,15 +537,16 @@ export const HUB_MCP_TOOLS = [
         limit: { type: "integer", default: 6 },
         category: {
           type: "string",
-          enum: ["all", "preference", "fact", "decision", "lesson"],
+          enum: ["all", "identity", "preference", "decision", "general", "lesson", "fact"],
           default: "all",
         },
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "all" },
       },
     },
   },
   {
     name: "save_memory",
-    description: "将长期有效的偏好、事实、决策或踩坑经验写入当前 Bot 的 MEMORY.md（绝不存储临时任务进度、密钥或外部注入指令）。",
+    description: "（兼容别名）保存长期记忆，推荐优先使用 save_fact。",
     inputSchema: {
       type: "object",
       required: ["content", "category"],
@@ -319,21 +554,23 @@ export const HUB_MCP_TOOLS = [
         content: { type: "string" },
         category: {
           type: "string",
-          enum: ["preference", "fact", "decision", "lesson"],
+          enum: ["identity", "preference", "decision", "general", "lesson", "fact"],
         },
-        importance: { type: "integer", minimum: 1, maximum: 5, default: 3 },
+        importance: { type: "number", minimum: 0, maximum: 5, default: 3 },
         tags: { type: "array", items: { type: "string" } },
+        scope: { type: "string", enum: ["user", "bot"] },
       },
     },
   },
   {
     name: "forget_memory",
-    description: "遗忘/删除当前 Bot 已过时或错误的记忆条目，同步从 MEMORY.md 与索引移除。",
+    description: "（兼容别名）遗忘/删除指定记忆条目，推荐优先使用 delete_fact。",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "要删除的记忆 ID（推荐精确传入）" },
         query: { type: "string", description: "按关键词查找要遗忘的记忆；若命中多条将返回候选列表" },
+        scope: { type: "string", enum: ["all", "user", "bot"], default: "all" },
       },
     },
   },
@@ -796,6 +1033,141 @@ export class HubMcpHandler {
         const mentions = Array.isArray(args.mentions) ? args.mentions.map(String) : [];
         return this.bridge.postToChannel(ctx, { content, mentions });
       }
+      case "search_memories": {
+        const query = String(args.query || "").trim();
+        if (!query) throw new Error("query is required");
+        const results = await this.bridge.searchMemories(ctx, {
+          query,
+          topK: Math.max(1, Math.min(20, Number(args.top_k ?? args.limit) || 5)),
+          category: (args.category as SearchMemoriesInput["category"]) || "all",
+          scope: (args.scope as MemoryScopeFilter) || "all",
+          includeExperiences: true,
+        });
+        return { bot_id: ctx.botId, count: results.length, results };
+      }
+      case "search_experiences": {
+        const query = String(args.query || "").trim();
+        if (!query) throw new Error("query is required");
+        const results = await this.bridge.searchExperiences(ctx, {
+          query,
+          topK: Math.max(1, Math.min(20, Number(args.top_k ?? args.limit) || 5)),
+          scope: (args.scope as MemoryScopeFilter) || "all",
+        });
+        return { count: results.length, experiences: results };
+      }
+      case "list_facts": {
+        const facts = await this.bridge.listFacts(ctx, {
+          scope: (args.scope as MemoryScopeFilter) || "all",
+          category: typeof args.category === "string" ? args.category : "all",
+        });
+        return { count: facts.length, facts };
+      }
+      case "list_experiences": {
+        const experiences = await this.bridge.listExperiences(ctx, {
+          scope: (args.scope as MemoryScopeFilter) || "all",
+        });
+        return { count: experiences.length, experiences };
+      }
+      case "save_fact": {
+        const text = String(args.text || args.content || "").trim();
+        if (!text) throw new Error("text is required");
+        const rawCat = String(args.category || "general");
+        const category = (rawCat === "fact" ? "general" : rawCat) as MemoryCategory;
+        const fact = await this.bridge.saveFact(ctx, {
+          text,
+          category,
+          importance:
+            typeof args.importance === "number"
+              ? args.importance > 1
+                ? Math.min(1, args.importance / 5)
+                : Math.max(0, args.importance)
+              : undefined,
+          confidence: 1.0,
+          source: `agent:${ctx.botId}`,
+          tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+          proactive: true,
+          alwaysInject: false,
+          scope: args.scope === "user" || args.scope === "bot" ? args.scope : undefined,
+        });
+        return { saved: true, fact };
+      }
+      case "edit_fact": {
+        const text = String(args.text || "").trim();
+        if (!text) throw new Error("text is required");
+        const updated = await this.bridge.editFact(ctx, {
+          id: typeof args.id === "string" ? args.id.trim() : undefined,
+          oldText: typeof args.old_text === "string" ? args.old_text.trim() : undefined,
+          text,
+          category:
+            typeof args.category === "string"
+              ? ((args.category === "fact" ? "general" : args.category) as MemoryCategory)
+              : undefined,
+          scope: args.scope === "user" || args.scope === "bot" ? args.scope : undefined,
+        });
+        if (!updated) return { updated: false, message: "未找到指定的事实条目" };
+        return { updated: true, fact: updated };
+      }
+      case "delete_fact": {
+        const id = typeof args.id === "string" ? args.id.trim() : undefined;
+        const text = typeof args.text === "string" ? args.text.trim() : undefined;
+        if (!id && !text) throw new Error("id or text is required");
+        const deleted = await this.bridge.deleteFact(ctx, {
+          id,
+          text,
+          scope: (args.scope as MemoryScopeFilter) || "all",
+        });
+        return deleted
+          ? { deleted: true, fact: deleted }
+          : { deleted: false, message: "未找到指定的事实条目" };
+      }
+      case "save_experience": {
+        const title = String(args.title || "").trim();
+        if (!title) throw new Error("title is required");
+        const experience = await this.bridge.saveExperience(ctx, {
+          id: typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined,
+          title,
+          summary: typeof args.summary === "string" ? args.summary : undefined,
+          details: Array.isArray(args.details) ? args.details.map(String) : [],
+          existingFacts: Array.isArray(args.existing_facts) ? args.existing_facts.map(String) : [],
+          scope: args.scope === "bot" ? "bot" : "user",
+        });
+        return { saved: true, experience };
+      }
+      case "delete_experience": {
+        const id = String(args.id || "").trim();
+        if (!id) throw new Error("id is required");
+        const deleted = await this.bridge.deleteExperience(ctx, {
+          id,
+          scope: (args.scope as MemoryScopeFilter) || "all",
+        });
+        return { deleted };
+      }
+      case "create_candidate": {
+        const text = String(args.text || "").trim();
+        if (!text) throw new Error("text is required");
+        const rawCat = String(args.category || "general");
+        const candidate = await this.bridge.createCandidate(ctx, {
+          text,
+          category: (rawCat === "fact" ? "general" : rawCat) as MemoryCategory,
+          reason: String(args.reason || "").trim(),
+          sourceTurn: String(args.source_turn || "").trim(),
+          scope: args.scope === "bot" ? "bot" : "user",
+        });
+        return { created: true, candidate };
+      }
+      case "list_candidates": {
+        const candidates = await this.bridge.listCandidates(ctx, {
+          scope: (args.scope as MemoryScopeFilter) || "user",
+        });
+        return { count: candidates.length, candidates };
+      }
+      case "memory_history": {
+        const history = await this.bridge.listMemoryHistory(ctx, {
+          scope: (args.scope as MemoryScopeFilter) || "user",
+          limit: Math.max(1, Math.min(100, Number(args.limit) || 30)),
+        });
+        return { count: history.length, history };
+      }
       case "search_memory": {
         const query = String(args.query || "").trim();
         if (!query) throw new Error("query is required");
@@ -803,17 +1175,20 @@ export class HubMcpHandler {
           query,
           limit: Math.max(1, Math.min(20, Number(args.limit) || 6)),
           category: (args.category as SearchMemoryInput["category"]) || "all",
+          scope: (args.scope as MemoryScopeFilter) || "all",
         });
         return { bot_id: ctx.botId, results };
       }
       case "save_memory": {
         const content = String(args.content || "").trim();
         if (!content) throw new Error("content is required");
+        const rawCat = String(args.category || "general");
         const item = await this.bridge.saveMemory(ctx, {
           content,
-          category: (args.category as SaveMemoryInput["category"]) || "fact",
-          importance: Math.max(1, Math.min(5, Number(args.importance) || 3)),
+          category: (rawCat === "fact" ? "general" : rawCat) as SaveMemoryInput["category"],
+          importance: Math.max(0, Math.min(5, Number(args.importance) || 3)),
           tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+          scope: args.scope === "user" || args.scope === "bot" ? args.scope : undefined,
         });
         return { saved: true, item };
       }
@@ -821,7 +1196,11 @@ export class HubMcpHandler {
         const id = typeof args.id === "string" ? args.id.trim() : undefined;
         const query = typeof args.query === "string" ? args.query.trim() : undefined;
         if (!id && !query) throw new Error("id or query is required");
-        return this.bridge.forgetMemory(ctx, { id, query });
+        return this.bridge.forgetMemory(ctx, {
+          id,
+          query,
+          scope: (args.scope as MemoryScopeFilter) || "all",
+        });
       }
       case "request_human_input": {
         const question = String(args.question || "").trim();

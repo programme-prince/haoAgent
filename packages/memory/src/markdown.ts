@@ -11,7 +11,18 @@ export interface ParsedMemoryEntry {
   contentHash: string;
 }
 
-const VALID_CATEGORIES = new Set<MemoryCategory>(["preference", "fact", "decision", "lesson"]);
+const VALID_CATEGORIES = new Set<MemoryCategory>([
+  "identity",
+  "preference",
+  "decision",
+  "general",
+  "lesson",
+]);
+
+function normalizeParsedCategory(raw: string): MemoryCategory {
+  if (raw === "fact") return "general";
+  return VALID_CATEGORIES.has(raw as MemoryCategory) ? (raw as MemoryCategory) : "general";
+}
 
 const META_COMMENT_RE =
   /^<!--\s*mem:([^\s|]+)\s*\|\s*cat:([^\s|]+)\s*\|\s*imp:(\d+)\s*\|\s*tags:([^|]*)\|\s*at:([^\s]+)\s*-->$/;
@@ -59,7 +70,7 @@ export function parseMemoryMarkdown(markdown: string, fallbackNow = new Date().t
       currentMeta = null;
       return;
     }
-    const category: MemoryCategory = currentMeta?.category ?? "fact";
+    const category: MemoryCategory = currentMeta?.category ?? "general";
     const contentHash = hashMemoryContent(category, content);
     const id = currentMeta?.id || `mem_manual_${contentHash}`;
     entries.push({
@@ -83,7 +94,7 @@ export function parseMemoryMarkdown(markdown: string, fallbackNow = new Date().t
       const match = trimmed.match(META_COMMENT_RE);
       if (match) {
         const [, id, catRaw, impRaw, tagsRaw, at] = match;
-        const cat = VALID_CATEGORIES.has(catRaw as MemoryCategory) ? (catRaw as MemoryCategory) : "fact";
+        const cat = normalizeParsedCategory(catRaw);
         const imp = Math.max(1, Math.min(5, Number(impRaw) || 3));
         const tags = tagsRaw
           .split(",")

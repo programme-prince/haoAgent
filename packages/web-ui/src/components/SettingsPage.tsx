@@ -2342,9 +2342,9 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconBrain size={15} />
                       </span>
-                      <span className="bot-ios-row-label">记忆</span>
+                      <span className="bot-ios-row-label">Bot 专属记忆</span>
                       <span className="bot-ios-row-val">
-                        {botMemories.length > 0 ? `${botMemories.length} 条记录` : "1 个文件"}
+                        {botMemories.length > 0 ? `${botMemories.length} 条记录` : "SQLite 托管"}
                       </span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
@@ -2352,21 +2352,12 @@ export function SettingsPage(props: {
                     {showMemoryPreview && (
                       <div className="bot-detail-drawer">
                         <div className="path-row" style={{ marginBottom: 8 }}>
-                          <span className="path-label">MEMORY.md</span>
-                          <code className="path-val">{selectedBot.memoryPath}</code>
-                          <button
-                            type="button"
-                            className="btn-link"
-                            onClick={() =>
-                              void copyText(selectedBot.memoryPath, "已复制记忆文件路径")
-                            }
-                          >
-                            复制
-                          </button>
+                          <span className="path-label">存储引擎</span>
+                          <code className="path-val">SQLite 双层记忆（全局个人 + Bot 专属）</code>
                         </div>
                         {botMemories.length === 0 ? (
                           <div className="bot-memory-empty">
-                            暂无结构化长期记忆，Bot 在对话中会自动沉淀偏好与经验。
+                            暂无 Bot 专属记忆。可在右侧检查器「长期记忆」面板管理全局个人记忆或导入 DSH 备份。
                           </div>
                         ) : (
                           <div className="bot-memory-list">

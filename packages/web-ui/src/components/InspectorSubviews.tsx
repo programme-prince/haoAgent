@@ -9,8 +9,6 @@ import type {
   ChannelRecord,
   GlobalMcpServerRecord,
   LocalSkillInfo,
-  MemoryCategory,
-  MemoryItem,
   ReasoningEffort,
   RuntimeHealthInfo,
   RuntimeType,
@@ -18,6 +16,7 @@ import type {
   WorkItemRecord,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { MemoryPanel } from "./MemoryPanel.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import {
@@ -75,13 +74,6 @@ const APPROVAL_SHORT: Record<ApprovalPolicy, string> = {
   "ask-all": "请求批准",
   "auto-safe": "替我批准",
   "full-auto": "完全权限",
-};
-
-const MEMORY_CATEGORY_LABELS: Record<MemoryCategory, string> = {
-  preference: "偏好",
-  fact: "事实",
-  decision: "决策",
-  lesson: "教训",
 };
 
 export function formatRelativeTime(iso?: string): string {
@@ -930,119 +922,20 @@ export function InspectorCapabilitiesTab(props: {
   );
 }
 
-/* ── 3. Memory Drill-Down Subview (← Bot / 记忆) ────────────────────── */
+/* ── 3. Memory Drill-Down Subview (← 长期记忆，默认全局个人记忆) ─────── */
 
 export function InspectorMemorySubview(props: {
-  bot: BotConfig;
-  items: MemoryItem[];
+  bot: BotConfig | null;
   onReload: () => Promise<void>;
-  onOpenSourceFile: () => void;
   onToast: (msg: string) => void;
 }) {
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<"all" | MemoryCategory>("all");
-  const [deletingId, setDeletingId] = useState("");
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return props.items.filter((m) => {
-      if (category !== "all" && m.category !== category) return false;
-      if (!q) return true;
-      return (
-        m.content.toLowerCase().includes(q) ||
-        m.tags.some((t) => t.toLowerCase().includes(q))
-      );
-    });
-  }, [props.items, query, category]);
-
-  const handleForget = async (id: string) => {
-    setDeletingId(id);
-    try {
-      await api.forgetBotMemory(props.bot.id, id);
-      await props.onReload();
-      props.onToast("已遗忘该条记忆");
-    } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "遗忘失败");
-    } finally {
-      setDeletingId("");
-    }
-  };
-
   return (
-    <div className="ins-subview-body">
-      <div className="ins-mem-toolbar">
-        <div className="ins-search-pill">
-          <IconSearch size={13} />
-          <input
-            placeholder="搜索长期记忆…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-        <button
-          type="button"
-          className="ins-source-btn"
-          title="在中间编辑器打开 MEMORY.md"
-          onClick={props.onOpenSourceFile}
-        >
-          <IconFile size={12} /> 源文件
-        </button>
-      </div>
-
-      <div className="ins-filter-chips">
-        {(["all", "preference", "fact", "decision", "lesson"] as const).map((cat) => (
-          <button
-            key={cat}
-            type="button"
-            className={`ins-filter-chip ${category === cat ? "active" : ""}`}
-            onClick={() => setCategory(cat)}
-          >
-            {cat === "all" ? `全部 (${props.items.length})` : MEMORY_CATEGORY_LABELS[cat]}
-          </button>
-        ))}
-      </div>
-
-      {filtered.length === 0 ? (
-        <div className="ins-quiet-note" style={{ marginTop: 12 }}>
-          {props.items.length === 0
-            ? "暂无沉淀记忆，对话中 Bot 会自动记录偏好与关键决策。"
-            : "没有匹配的记忆条目"}
-        </div>
-      ) : (
-        <div className="ins-mem-cards">
-          {filtered.map((item) => (
-            <div key={item.id} className="ins-mem-card">
-              <div className="ins-mem-card-top">
-                <span className={`ins-mem-cat ${item.category}`}>
-                  {MEMORY_CATEGORY_LABELS[item.category] ?? item.category}
-                </span>
-                <span className="ins-mem-date">
-                  {formatRelativeTime(item.updatedAt || item.createdAt)}
-                </span>
-                <button
-                  type="button"
-                  className="ins-mem-del"
-                  title="遗忘该条记忆"
-                  disabled={deletingId === item.id}
-                  onClick={() => void handleForget(item.id)}
-                >
-                  <IconTrash size={12} />
-                </button>
-              </div>
-              <div className="ins-mem-content">{item.content}</div>
-              {item.tags.length > 0 && (
-                <div className="ins-mem-tags">
-                  {item.tags.slice(0, 4).map((tag) => (
-                    <span key={tag} className="ins-mem-tag">
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+    <div className="ins-subview-body mem-subview-wrap">
+      <MemoryPanel
+        bot={props.bot}
+        onChanged={() => void props.onReload()}
+        onToast={props.onToast}
+      />
     </div>
   );
 }

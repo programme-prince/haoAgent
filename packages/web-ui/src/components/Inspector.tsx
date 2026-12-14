@@ -5,7 +5,6 @@ import type {
   BotFileNode,
   ChannelRecord,
   GlobalMcpServerRecord,
-  MemoryItem,
   MessageRecord,
   RuntimeHealthInfo,
   SystemInfoResponse,
@@ -176,7 +175,7 @@ export function Inspector(props: {
   // Data state
   const [workItems, setWorkItems] = useState<WorkItemRecord[]>([]);
   const [automations, setAutomations] = useState<AutomationRecord[]>([]);
-  const [memoryItems, setMemoryItems] = useState<MemoryItem[]>([]);
+  const [globalMemoryCount, setGlobalMemoryCount] = useState<number>(0);
 
   // File tree state
   const [fileScope, setFileScope] = useState<"group" | "project" | "bot">(isGroup ? "group" : "project");
@@ -298,17 +297,13 @@ export function Inspector(props: {
   }, [isGroup, props.activeChannel?.id, bot?.id]);
 
   const loadMemory = useCallback(async () => {
-    if (isGroup || !bot) {
-      setMemoryItems([]);
-      return;
-    }
     try {
-      const res = await api.getBotMemory(bot.id);
-      setMemoryItems(res.items);
+      const snap = await api.getMemorySnapshot("user");
+      setGlobalMemoryCount(snap.counts.facts + snap.counts.experiences);
     } catch {
-      setMemoryItems([]);
+      setGlobalMemoryCount(0);
     }
-  }, [isGroup, bot?.id]);
+  }, []);
 
   const loadFiles = useCallback(async () => {
     if (projectView) return;
@@ -661,7 +656,7 @@ export function Inspector(props: {
             activeChannel={props.activeChannel}
             runtimes={props.runtimes}
             systemInfo={props.systemInfo}
-            memoryCount={memoryItems.length}
+            memoryCount={globalMemoryCount}
             onRefresh={props.onRefresh}
             onOpenMemory={() => setSubview("memory")}
             onOpenFile={(relPath) => props.onOpenFile?.(bot, relPath, false)}
@@ -671,12 +666,10 @@ export function Inspector(props: {
             onBack={() => setSubview(null)}
             onToast={props.onToast}
           />
-        ) : subview === "memory" && bot ? (
+        ) : subview === "memory" ? (
           <InspectorMemorySubview
             bot={bot}
-            items={memoryItems}
             onReload={loadMemory}
-            onOpenSourceFile={() => props.onOpenFile?.(bot, "MEMORY.md", false)}
             onToast={props.onToast}
           />
         ) : subview === "automations" ? (
@@ -920,6 +913,20 @@ export function Inspector(props: {
                   </span>
                   <IconChevronRight size={13} />
                 </button>
+                <button
+                  type="button"
+                  className="ins-drill-row"
+                  onClick={() => setSubview("memory")}
+                >
+                  <span className="ins-drill-left">
+                    <IconBrain size={13} className="ins-drill-icon" />
+                    <span>长期记忆</span>
+                    {globalMemoryCount > 0 && (
+                      <span className="ins-muted-count">{globalMemoryCount}</span>
+                    )}
+                  </span>
+                  <IconChevronRight size={13} />
+                </button>
               </div>
             </div>
           ) : bot ? (
@@ -1125,8 +1132,8 @@ export function Inspector(props: {
                   <span className="ins-drill-left">
                     <IconBrain size={13} className="ins-drill-icon" />
                     <span>长期记忆</span>
-                    {memoryItems.length > 0 && (
-                      <span className="ins-muted-count">{memoryItems.length}</span>
+                    {globalMemoryCount > 0 && (
+                      <span className="ins-muted-count">{globalMemoryCount}</span>
                     )}
                   </span>
                   <IconChevronRight size={13} />

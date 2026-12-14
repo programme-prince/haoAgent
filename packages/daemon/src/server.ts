@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
@@ -15,7 +16,17 @@ import {
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateBotSessionInputSchema,
+  CreateCandidateInputSchema,
+  DeleteSelectedMemoryInputSchema,
   DispatchTaskSchema,
+  EditFactInputSchema,
+  ResolveCandidateInputSchema,
+  SaveExperienceInputSchema,
+  SaveFactInputSchema,
+  SearchMemoriesInputSchema,
+  UpdateFactQualityInputSchema,
+  USER_MEMORY_SCOPE,
+  botMemoryScope,
   UpdateSessionConfigInputSchema,
   UpdateSessionPermissionsInputSchema,
   CreateChannelInputSchema,
@@ -453,9 +464,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const eventBus = new DaemonEventBus();
   const settingsStore = new SettingsStore(db);
   const notificationService = new NotificationService(db, eventBus, settingsStore);
+  const envEmbeddingConfig =
+    process.env.HAOAGENT_EMBEDDING_BASE_URL &&
+    process.env.HAOAGENT_EMBEDDING_API_KEY &&
+    process.env.HAOAGENT_EMBEDDING_MODEL
+      ? {
+          baseUrl: process.env.HAOAGENT_EMBEDDING_BASE_URL,
+          apiKey: process.env.HAOAGENT_EMBEDDING_API_KEY,
+          model: process.env.HAOAGENT_EMBEDDING_MODEL,
+        }
+      : undefined;
   const memoryStore = new BotMemoryStore({
     db,
     resolveMemoryPath: (botId) => path.join(getBotDir(botId, dataDir), "MEMORY.md"),
+    embeddingConfig: envEmbeddingConfig,
   });
   const botRegistry = new BotRegistry(db, dataDir, memoryStore);
   const runtimeManager = new RuntimeManager();
@@ -492,10 +514,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   if (options.seedDefaults === true) {
     botRegistry.seedDefaultsIfEmpty();
   }
+  // 一次性幂等迁移旧版各 Bot 的 MEMORY.md 到 SQLite（SQLite 为唯一真相源）
+  memoryStore.migrateAllLegacyMarkdown(botRegistry.listBots().map((b) => b.id));
   collabEngine.ensureAllGroupScaffolds();
 
   let watcher: MemoryFileWatcher | null = null;
-  if (options.watchMemoryFiles !== false) {
+  // SQLite 已作为唯一真相源，仅在显式开启 watchMemoryFiles === true 时兼容旧文件监听
+  if (options.watchMemoryFiles === true) {
     watcher = new MemoryFileWatcher(path.join(dataDir, "bots"), memoryStore);
     watcher.start();
   }
@@ -995,7 +1020,198 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      // ── Bot 独立记忆 API ──
+      // ── 双层长期记忆统一 API（SQLite 唯一真相源：全局 user + Bot 专属 bot:<botId>）──
+      if (pathname === "/api/v1/memory" && req.method === "GET") {
+        const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
+        return sendJson(res, 200, memoryStore.getSnapshot(scope));
+      }
+      if (pathname === "/api/v1/memory" && req.method === "DELETE") {
+        const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
+        memoryStore.clearScope(scope);
+        return sendJson(res, 200, { ok: true, scope });
+      }
+      if (pathname === "/api/v1/memory/facts" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const scope =
+          typeof body.scope === "string" && body.scope.trim()
+            ? body.scope.trim()
+            : USER_MEMORY_SCOPE;
+        const parsed = SaveFactInputSchema.parse({
+          ...body,
+          scope: body.scope === "user" || body.scope === "bot" ? body.scope : undefined,
+        });
+        const fact = await memoryStore.saveFact(scope, parsed);
+        return sendJson(res, 201, { fact });
+      }
+      const memFactQualityMatch = pathname.match(/^\/api\/v1\/memory\/facts\/([^/]+)\/quality$/);
+      if (memFactQualityMatch && req.method === "PATCH") {
+        const factId = decodeURIComponent(memFactQualityMatch[1]);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const scope =
+          typeof body.scope === "string" && body.scope.trim()
+            ? body.scope.trim()
+            : USER_MEMORY_SCOPE;
+        const parsed = UpdateFactQualityInputSchema.parse(body);
+        const fact = memoryStore.updateFactQuality(scope, factId, parsed);
+        if (!fact) return sendJson(res, 404, { error: "事实不存在" });
+        return sendJson(res, 200, { fact });
+      }
+      const memFactMatch = pathname.match(/^\/api\/v1\/memory\/facts\/([^/]+)$/);
+      if (memFactMatch) {
+        const factId = decodeURIComponent(memFactMatch[1]);
+        if (req.method === "PATCH") {
+          const body = (await readJsonBody(req)) as Record<string, unknown>;
+          const scope =
+            typeof body.scope === "string" && body.scope.trim()
+              ? body.scope.trim()
+              : USER_MEMORY_SCOPE;
+          const parsed = EditFactInputSchema.parse({ ...body, id: factId });
+          const fact = await memoryStore.editFact(scope, parsed);
+          if (!fact) return sendJson(res, 404, { error: "事实不存在" });
+          return sendJson(res, 200, { fact });
+        }
+        if (req.method === "DELETE") {
+          const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
+          const deleted = memoryStore.deleteFact(scope, { id: factId });
+          if (!deleted) return sendJson(res, 404, { error: "事实不存在" });
+          return sendJson(res, 200, { deleted: true, fact: deleted });
+        }
+      }
+      if (pathname === "/api/v1/memory/experiences" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const scope =
+          typeof body.scope === "string" && body.scope.trim()
+            ? body.scope.trim()
+            : USER_MEMORY_SCOPE;
+        const parsed = SaveExperienceInputSchema.parse({
+          ...body,
+          scope: body.scope === "user" || body.scope === "bot" ? body.scope : undefined,
+        });
+        const experience = memoryStore.saveExperience(scope, parsed);
+        return sendJson(res, 200, { experience });
+      }
+      const memExpMatch = pathname.match(/^\/api\/v1\/memory\/experiences\/([^/]+)$/);
+      if (memExpMatch && req.method === "DELETE") {
+        const expId = decodeURIComponent(memExpMatch[1]);
+        const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
+        const deleted = memoryStore.deleteExperience(scope, expId);
+        return sendJson(res, deleted ? 200 : 404, { deleted });
+      }
+      if (pathname === "/api/v1/memory/candidates" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const scope =
+          typeof body.scope === "string" && body.scope.trim()
+            ? body.scope.trim()
+            : USER_MEMORY_SCOPE;
+        const parsed = CreateCandidateInputSchema.parse({
+          ...body,
+          scope: body.scope === "user" || body.scope === "bot" ? body.scope : undefined,
+        });
+        const candidate = memoryStore.addCandidate(scope, parsed);
+        return sendJson(res, 201, { candidate });
+      }
+      const memCandResolveMatch = pathname.match(/^\/api\/v1\/memory\/candidates\/([^/]+)\/resolve$/);
+      if (memCandResolveMatch && req.method === "POST") {
+        const candId = decodeURIComponent(memCandResolveMatch[1]);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const scope =
+          typeof body.scope === "string" && body.scope.trim()
+            ? body.scope.trim()
+            : USER_MEMORY_SCOPE;
+        const parsed = ResolveCandidateInputSchema.parse(body);
+        const result = await memoryStore.resolveCandidate(scope, candId, parsed);
+        if (!result.resolved) return sendJson(res, 404, { error: "候选不存在" });
+        return sendJson(res, 200, result);
+      }
+      if (pathname === "/api/v1/memory/delete-selected" && req.method === "POST") {
+        const parsed = DeleteSelectedMemoryInputSchema.parse(await readJsonBody(req));
+        const result = memoryStore.deleteSelected(parsed);
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+      const memRestoreMatch = pathname.match(/^\/api\/v1\/memory\/history\/([^/]+)\/restore$/);
+      if (memRestoreMatch && req.method === "POST") {
+        const eventId = decodeURIComponent(memRestoreMatch[1]);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const scope =
+          typeof body.scope === "string" && body.scope.trim()
+            ? body.scope.trim()
+            : USER_MEMORY_SCOPE;
+        const fact = memoryStore.restoreDeleted(scope, eventId);
+        if (!fact) return sendJson(res, 404, { error: "无法恢复该记录（可能已恢复或已存在同内容事实）" });
+        return sendJson(res, 200, { restored: true, fact });
+      }
+      if (pathname === "/api/v1/memory/history" && req.method === "DELETE") {
+        const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
+        const cleared = memoryStore.clearHistory(scope);
+        return sendJson(res, 200, { ok: true, cleared });
+      }
+      if (pathname === "/api/v1/memory/export" && req.method === "GET") {
+        const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
+        const format = url.searchParams.get("format") || "json";
+        if (format === "markdown") {
+          const markdown = memoryStore.exportMarkdown(scope);
+          return sendJson(res, 200, { format: "markdown", scope, markdown });
+        }
+        return sendJson(res, 200, { format: "json", scope, data: memoryStore.exportBackup(scope) });
+      }
+      if (pathname === "/api/v1/memory/import/preview" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as {
+          scope?: string;
+          mode?: "merge" | "replace";
+          source?: "dsh" | "upload";
+          data?: unknown;
+        };
+        const scope = body.scope?.trim() || USER_MEMORY_SCOPE;
+        const mode = body.mode === "replace" ? "replace" : "merge";
+        const preview =
+          body.source === "dsh"
+            ? memoryStore.importFromDshFile({ scope, mode, previewOnly: true })
+            : memoryStore.previewImport(body.data, { scope, mode });
+        return sendJson(res, 200, { preview });
+      }
+      if (pathname === "/api/v1/memory/import" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as {
+          scope?: string;
+          mode?: "merge" | "replace";
+          source?: "dsh" | "upload";
+          data?: unknown;
+        };
+        const scope = body.scope?.trim() || USER_MEMORY_SCOPE;
+        const mode = body.mode === "replace" ? "replace" : "merge";
+        const result =
+          body.source === "dsh"
+            ? memoryStore.importFromDshFile({ scope, mode, previewOnly: false })
+            : memoryStore.importBackup(body.data, { scope, mode });
+        return sendJson(res, 200, { ok: true, result });
+      }
+      if (pathname === "/api/v1/memory/open-folder" && req.method === "POST") {
+        fs.mkdirSync(dataDir, { recursive: true });
+        try {
+          const cmd =
+            process.platform === "win32"
+              ? "explorer"
+              : process.platform === "darwin"
+                ? "open"
+                : "xdg-open";
+          const child = spawn(cmd, [dataDir], { detached: true, stdio: "ignore" });
+          child.unref();
+          return sendJson(res, 200, { ok: true });
+        } catch (err) {
+          return sendJson(res, 500, {
+            error: err instanceof Error ? err.message : "无法打开记忆文件夹",
+          });
+        }
+      }
+      if (pathname === "/api/v1/memory/search" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const botId = typeof body.botId === "string" ? body.botId.trim() : undefined;
+        const parsed = SearchMemoriesInputSchema.parse(body);
+        const scopes = memoryStore.resolveTargetScopes(botId, parsed.scope);
+        const results = await memoryStore.searchMemories(scopes, parsed);
+        return sendJson(res, 200, { results });
+      }
+
+      // ── Bot 独立记忆 API（兼容保留） ──
       const memMatch = pathname.match(/^\/api\/v1\/bots\/([^/]+)\/memory(?:\/(raw|search))?$/);
       if (memMatch) {
         const botId = decodeURIComponent(memMatch[1]);
@@ -1005,6 +1221,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             botId,
             items: memoryStore.listMemories(botId),
             raw: memoryStore.readRawMarkdown(botId),
+            snapshot: memoryStore.getSnapshot(botMemoryScope(botId)),
           });
         }
         if (sub === "raw" && req.method === "PUT") {

@@ -1,17 +1,304 @@
 import { z } from "zod";
 
+export const USER_MEMORY_SCOPE = "user";
+
+export function botMemoryScope(botId: string): string {
+  return `bot:${botId}`;
+}
+
+export function isBotMemoryScope(scope: string): boolean {
+  return scope.startsWith("bot:") && scope.length > 4;
+}
+
+export function parseBotIdFromScope(scope: string): string | null {
+  return isBotMemoryScope(scope) ? scope.slice(4) : null;
+}
+
 export const MemoryCategorySchema = z.enum([
+  "identity",
   "preference",
-  "fact",
   "decision",
+  "general",
   "lesson",
 ]);
 export type MemoryCategory = z.infer<typeof MemoryCategorySchema>;
 
+/** Accepts legacy "fact" category and normalizes it to "general". */
+export const FlexibleMemoryCategorySchema = z
+  .enum(["identity", "preference", "decision", "general", "lesson", "fact"])
+  .transform((val): MemoryCategory => (val === "fact" ? "general" : val));
+
+export const MemoryScopeFilterSchema = z.enum(["all", "user", "bot"]);
+export type MemoryScopeFilter = z.infer<typeof MemoryScopeFilterSchema>;
+
+export const MemoryWriteScopeSchema = z.enum(["user", "bot"]);
+export type MemoryWriteScope = z.infer<typeof MemoryWriteScopeSchema>;
+
+// ── Structured v2 Memory Entities ──────────────────────────────────────────
+
+export interface MemoryFact {
+  id: string;
+  scope: string;
+  botId: string;
+  category: MemoryCategory;
+  text: string;
+  importance: number; // 0.0 - 1.0
+  confidence: number; // 0.0 - 1.0
+  source: string;
+  tags: string[];
+  proactive: boolean;
+  alwaysInject: boolean;
+  recallCount: number;
+  lastConfirmedAt: string;
+  supersededBy?: string;
+  supersededAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemoryExperience {
+  id: string;
+  scope: string;
+  title: string;
+  summary: string;
+  details: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemoryCandidate {
+  id: string;
+  scope: string;
+  text: string;
+  category: MemoryCategory;
+  reason: string;
+  sourceTurn: string;
+  createdAt: string;
+}
+
+export type MemoryHistoryAction =
+  | "created"
+  | "edited"
+  | "deleted"
+  | "restored"
+  | "superseded"
+  | "quality_changed"
+  | "candidate_rejected"
+  | "imported"
+  | "experience_saved"
+  | "experience_grouped"
+  | "experience_deleted";
+
+export interface MemoryHistoryEvent {
+  id: string;
+  scope: string;
+  action: MemoryHistoryAction | string;
+  at: string;
+  fact?: Record<string, unknown>;
+  experienceId?: string;
+  newText?: string;
+  replacedBy?: string;
+  restored?: boolean;
+  count?: number;
+}
+
+export interface MemorySearchHit {
+  type: "fact" | "experience";
+  id: string;
+  scope: string;
+  category?: MemoryCategory;
+  text: string;
+  title?: string;
+  summary?: string;
+  details?: string[];
+  matchedDetail?: string;
+  score: number;
+  matchedBy: Array<"lexical" | "vector">;
+  fact?: MemoryFact;
+  experience?: MemoryExperience;
+}
+
+export interface DshMigrationSourceInfo {
+  path: string;
+  factCount: number;
+  experienceCount: number;
+  candidateCount: number;
+  historyCount: number;
+}
+
+export interface MemorySnapshotResponse {
+  scope: string;
+  facts: MemoryFact[];
+  experiences: MemoryExperience[];
+  candidates: MemoryCandidate[];
+  history: MemoryHistoryEvent[];
+  counts: {
+    facts: number;
+    experiences: number;
+    candidates: number;
+    history: number;
+    byCategory: Record<string, number>;
+  };
+  dshMigrationAvailable?: DshMigrationSourceInfo | null;
+}
+
+export interface MemoryBackupPayload {
+  version: number;
+  facts: Array<{
+    id?: string;
+    text: string;
+    category?: string;
+    importance?: number;
+    confidence?: number;
+    source?: string;
+    tags?: string[];
+    last_confirmed?: string;
+    proactive?: boolean;
+    always_inject?: boolean;
+    recall_count?: number;
+    superseded_by?: string;
+    superseded_at?: string;
+    created_at?: string;
+    updated_at?: string;
+    embedding?: unknown;
+  }>;
+  experiences?: Array<{
+    id?: string;
+    title: string;
+    summary?: string;
+    details: string[];
+    created_at?: string;
+    updated_at?: string;
+  }>;
+  candidates?: Array<{
+    id?: string;
+    text: string;
+    category?: string;
+    reason?: string;
+    source_turn?: string;
+    created_at?: string;
+  }>;
+  history?: Array<{
+    id?: string;
+    action: string;
+    at?: string;
+    fact?: Record<string, unknown>;
+    experience_id?: string;
+    new_text?: string;
+    replaced_by?: string;
+    restored?: boolean;
+    count?: number;
+  }>;
+}
+
+export interface MemoryImportPreview {
+  mode: "merge" | "replace";
+  scope: string;
+  factCount: number;
+  experienceCount: number;
+  candidateCount: number;
+  historyCount: number;
+  currentFactCount: number;
+  currentExperienceCount: number;
+  sample: string[];
+  sourceLabel?: string;
+}
+
+export interface MemoryImportResult extends MemoryImportPreview {
+  importedFacts: number;
+  skippedFacts: number;
+  importedExperiences: number;
+  skippedExperiences: number;
+  importedCandidates: number;
+  importedHistory: number;
+}
+
+// ── Input Schemas ──────────────────────────────────────────────────────────
+
+export const SaveFactInputSchema = z.object({
+  text: z.string().min(1).max(1000),
+  category: FlexibleMemoryCategorySchema.optional().default("general"),
+  importance: z.number().min(0).max(1).optional(),
+  confidence: z.number().min(0).max(1).optional().default(1.0),
+  source: z.string().max(300).optional().default("manual"),
+  tags: z.array(z.string()).optional().default([]),
+  proactive: z.boolean().optional().default(true),
+  alwaysInject: z.boolean().optional().default(false),
+  scope: MemoryWriteScopeSchema.optional(),
+});
+export type SaveFactInput = z.input<typeof SaveFactInputSchema>;
+
+export const EditFactInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  oldText: z.string().min(1).optional(),
+  text: z.string().min(1).max(1000),
+  category: FlexibleMemoryCategorySchema.optional(),
+  tags: z.array(z.string()).optional(),
+});
+export type EditFactInput = z.infer<typeof EditFactInputSchema>;
+
+export const UpdateFactQualityInputSchema = z.object({
+  source: z.string().max(300).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  importance: z.number().min(0).max(1).optional(),
+  proactive: z.boolean().optional(),
+  alwaysInject: z.boolean().optional(),
+  confirmed: z.boolean().optional(),
+});
+export type UpdateFactQualityInput = z.infer<typeof UpdateFactQualityInputSchema>;
+
+export const SaveExperienceInputSchema = z.object({
+  id: z.string().max(64).optional(),
+  title: z.string().min(1).max(100),
+  summary: z.string().max(200).optional(),
+  details: z.array(z.string().min(1).max(400)).max(40).default([]),
+  existingFacts: z.array(z.string().min(1)).optional().default([]),
+  scope: MemoryWriteScopeSchema.optional(),
+});
+export type SaveExperienceInput = z.input<typeof SaveExperienceInputSchema>;
+
+export const CreateCandidateInputSchema = z.object({
+  text: z.string().min(1).max(500),
+  category: FlexibleMemoryCategorySchema.optional().default("general"),
+  reason: z.string().max(300).optional().default(""),
+  sourceTurn: z.string().max(500).optional().default(""),
+  scope: MemoryWriteScopeSchema.optional(),
+});
+export type CreateCandidateInput = z.input<typeof CreateCandidateInputSchema>;
+
+export const ResolveCandidateInputSchema = z.object({
+  accept: z.boolean(),
+  editedText: z.string().max(1000).optional(),
+  category: FlexibleMemoryCategorySchema.optional(),
+});
+export type ResolveCandidateInput = z.infer<typeof ResolveCandidateInputSchema>;
+
+export const DeleteSelectedMemoryInputSchema = z.object({
+  scope: z.string().min(1).default(USER_MEMORY_SCOPE),
+  factIds: z.array(z.string().min(1)).default([]),
+  experienceIds: z.array(z.string().min(1)).default([]),
+});
+export type DeleteSelectedMemoryInput = z.input<typeof DeleteSelectedMemoryInputSchema>;
+
+export const SearchMemoriesInputSchema = z.object({
+  query: z.string().min(1),
+  topK: z.number().int().min(1).max(20).optional().default(5),
+  category: z
+    .enum(["all", "identity", "preference", "decision", "general", "lesson", "fact"])
+    .optional()
+    .default("all"),
+  scope: MemoryScopeFilterSchema.optional().default("all"),
+  includeExperiences: z.boolean().optional().default(true),
+});
+export type SearchMemoriesInput = z.input<typeof SearchMemoriesInputSchema>;
+
+// ── Legacy Compatibility Types (save_memory / search_memory / forget_memory) ──
+
 export interface MemoryItem {
   id: string;
   botId: string;
-  category: MemoryCategory;
+  scope?: string;
+  category: MemoryCategory | "fact";
   content: string;
   tags: string[];
   importance: number;
@@ -21,18 +308,23 @@ export interface MemoryItem {
 
 export const SaveMemoryInputSchema = z.object({
   content: z.string().min(1).max(4000),
-  category: MemoryCategorySchema.default("fact"),
-  importance: z.number().int().min(1).max(5).optional().default(3),
+  category: FlexibleMemoryCategorySchema.default("general"),
+  importance: z.number().min(0).max(5).optional().default(3),
   tags: z.array(z.string()).optional().default([]),
+  scope: MemoryWriteScopeSchema.optional(),
 });
-export type SaveMemoryInput = z.infer<typeof SaveMemoryInputSchema>;
+export type SaveMemoryInput = z.input<typeof SaveMemoryInputSchema>;
 
 export const SearchMemoryInputSchema = z.object({
   query: z.string().min(1),
   limit: z.number().int().min(1).max(20).optional().default(6),
-  category: z.enum(["all", "preference", "fact", "decision", "lesson"]).optional().default("all"),
+  category: z
+    .enum(["all", "identity", "preference", "decision", "general", "lesson", "fact"])
+    .optional()
+    .default("all"),
+  scope: MemoryScopeFilterSchema.optional().default("all"),
 });
-export type SearchMemoryInput = z.infer<typeof SearchMemoryInputSchema>;
+export type SearchMemoryInput = z.input<typeof SearchMemoryInputSchema>;
 
 export interface MemorySearchResult {
   item: MemoryItem;
@@ -43,8 +335,9 @@ export interface MemorySearchResult {
 export const ForgetMemoryInputSchema = z.object({
   id: z.string().min(1).optional(),
   query: z.string().min(1).optional(),
+  scope: MemoryScopeFilterSchema.optional().default("all"),
 });
-export type ForgetMemoryInput = z.infer<typeof ForgetMemoryInputSchema>;
+export type ForgetMemoryInput = z.input<typeof ForgetMemoryInputSchema>;
 
 export interface ForgetMemoryResult {
   removed: boolean;

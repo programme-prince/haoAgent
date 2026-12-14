@@ -24,7 +24,15 @@ import type {
   GitWorkspace,
   ProjectRecord,
   LocalSkillsResponse,
+  MemoryBackupPayload,
+  MemoryCandidate,
+  MemoryCategory,
+  MemoryExperience,
+  MemoryFact,
+  MemoryImportPreview,
+  MemoryImportResult,
   MemoryItem,
+  MemorySnapshotResponse,
   MessageRecord,
   MessageRevisionRecord,
   MessageHit,
@@ -293,6 +301,151 @@ export const api = {
       `/api/v1/bots/${encodeURIComponent(botId)}/memory/${encodeURIComponent(memoryId)}`,
       { method: "DELETE" }
     ),
+
+  // ── Unified Dual-Scope SQLite Memory API ──
+  getMemorySnapshot: (scope = "user") =>
+    request<MemorySnapshotResponse>(`/api/v1/memory?scope=${encodeURIComponent(scope)}`),
+  saveMemoryFact: (input: {
+    scope: string;
+    text: string;
+    category: MemoryCategory;
+    importance?: number;
+    source?: string;
+    tags?: string[];
+  }) =>
+    request<{ fact: MemoryFact }>("/api/v1/memory/facts", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  editMemoryFact: (
+    factId: string,
+    input: { scope: string; text: string; category?: MemoryCategory }
+  ) =>
+    request<{ fact: MemoryFact }>(`/api/v1/memory/facts/${encodeURIComponent(factId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  updateMemoryFactQuality: (
+    factId: string,
+    input: {
+      scope: string;
+      source?: string;
+      confidence?: number;
+      importance?: number;
+      proactive?: boolean;
+      alwaysInject?: boolean;
+      confirmed?: boolean;
+    }
+  ) =>
+    request<{ fact: MemoryFact }>(
+      `/api/v1/memory/facts/${encodeURIComponent(factId)}/quality`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      }
+    ),
+  deleteMemoryFact: (factId: string, scope = "user") =>
+    request<{ deleted: boolean; fact: MemoryFact }>(
+      `/api/v1/memory/facts/${encodeURIComponent(factId)}?scope=${encodeURIComponent(scope)}`,
+      { method: "DELETE" }
+    ),
+  saveMemoryExperience: (input: {
+    scope: string;
+    id?: string;
+    title: string;
+    summary?: string;
+    details: string[];
+    existingFacts?: string[];
+  }) =>
+    request<{ experience: MemoryExperience }>("/api/v1/memory/experiences", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  deleteMemoryExperience: (expId: string, scope = "user") =>
+    request<{ deleted: boolean }>(
+      `/api/v1/memory/experiences/${encodeURIComponent(expId)}?scope=${encodeURIComponent(scope)}`,
+      { method: "DELETE" }
+    ),
+  createMemoryCandidate: (input: {
+    scope: string;
+    text: string;
+    category: MemoryCategory;
+    reason?: string;
+    sourceTurn?: string;
+  }) =>
+    request<{ candidate: MemoryCandidate }>("/api/v1/memory/candidates", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  resolveMemoryCandidate: (
+    candidateId: string,
+    input: { scope: string; accept: boolean; editedText?: string; category?: MemoryCategory }
+  ) =>
+    request<{ resolved: boolean; fact?: MemoryFact }>(
+      `/api/v1/memory/candidates/${encodeURIComponent(candidateId)}/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    ),
+  deleteSelectedMemories: (input: {
+    scope: string;
+    factIds: string[];
+    experienceIds: string[];
+  }) =>
+    request<{ ok: boolean; deletedFacts: number; deletedExperiences: number }>(
+      "/api/v1/memory/delete-selected",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    ),
+  restoreMemoryEvent: (eventId: string, scope = "user") =>
+    request<{ restored: boolean; fact: MemoryFact }>(
+      `/api/v1/memory/history/${encodeURIComponent(eventId)}/restore`,
+      {
+        method: "POST",
+        body: JSON.stringify({ scope }),
+      }
+    ),
+  clearMemoryHistory: (scope = "user") =>
+    request<{ ok: boolean; cleared: number }>(
+      `/api/v1/memory/history?scope=${encodeURIComponent(scope)}`,
+      { method: "DELETE" }
+    ),
+  clearMemoryScope: (scope = "user") =>
+    request<{ ok: boolean }>(`/api/v1/memory?scope=${encodeURIComponent(scope)}`, {
+      method: "DELETE",
+    }),
+  exportMemory: (scope = "user", format: "json" | "markdown" = "json") =>
+    request<{ format: string; scope: string; data?: MemoryBackupPayload; markdown?: string }>(
+      `/api/v1/memory/export?scope=${encodeURIComponent(scope)}&format=${format}`
+    ),
+  previewMemoryImport: (input: {
+    scope: string;
+    mode: "merge" | "replace";
+    source: "dsh" | "upload";
+    data?: unknown;
+  }) =>
+    request<{ preview: MemoryImportPreview }>("/api/v1/memory/import/preview", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  importMemory: (input: {
+    scope: string;
+    mode: "merge" | "replace";
+    source: "dsh" | "upload";
+    data?: unknown;
+  }) =>
+    request<{ ok: boolean; result: MemoryImportResult }>("/api/v1/memory/import", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  openMemoryFolder: () =>
+    request<{ ok: boolean }>("/api/v1/memory/open-folder", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
 
   listBotFiles: (botId: string) =>
     request<{ botId: string; dir: string; tree: BotFileNode[]; files: BotFileEntry[] }>(
