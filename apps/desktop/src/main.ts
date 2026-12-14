@@ -239,6 +239,12 @@ async function createMainWindow(): Promise<void> {
   mainWindow.webContents.on("console-message", (_ev, level, message) => {
     if (level >= 2) console.error(`[haoAgent Renderer] ${message}`);
   });
+  mainWindow.on("unresponsive", () => {
+    console.warn("[haoAgent Desktop] Main window became unresponsive");
+  });
+  mainWindow.on("responsive", () => {
+    console.log("[haoAgent Desktop] Main window recovered responsiveness");
+  });
 
   setTimeout(() => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
@@ -259,6 +265,35 @@ async function createMainWindow(): Promise<void> {
     fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
   ));
   const win = mainWindow;
+  win.webContents.on("will-navigate", (event, targetUrl) => {
+    if (targetUrl === entryUrl.href) return;
+    console.warn(`[haoAgent Desktop] Blocked unexpected main-frame navigation to ${targetUrl}`);
+    event.preventDefault();
+  });
+  win.webContents.on("render-process-gone", (_event, details) => {
+    console.error(
+      `[haoAgent Desktop] render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`
+    );
+    if (details.reason === "clean-exit" || win.isDestroyed()) return;
+    void dialog
+      .showMessageBox(win, {
+        type: "error",
+        message: "haoAgent 界面渲染进程异常退出",
+        detail: `原因：${details.reason}（退出码 ${details.exitCode}）。可能是大文件渲染或内存压力导致，点击「重新加载」可恢复界面，后台运行中的会话不会丢失。`,
+        buttons: ["重新加载", "暂不处理"],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      })
+      .then(({ response }) => {
+        if (response === 0 && !win.isDestroyed()) {
+          void win.loadURL(entryUrl.href);
+        }
+      })
+      .catch(() => {
+        // ignore dialog errors during shutdown
+      });
+  });
   win.webContents.ipc.handle("haoagent:choose-project", async (event) => {
     if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href) {
       throw new Error("无法选择项目目录");

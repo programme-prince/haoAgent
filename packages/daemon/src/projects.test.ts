@@ -436,4 +436,15 @@ it("serves HTML preview metadata and relative static assets inside workspace and
   const botHtml = await fetch(botMeta.previewUrl!);
   expect(botHtml.status).toBe(200);
   expect(await botHtml.text()).toBe("<h1>Bot Demo</h1>");
+
+  // Binary and oversized text files in bot directories must be rejected cleanly instead of sent to the code editor.
+  fs.writeFileSync(path.join(botDir, "raw.sculta"), Buffer.from([0x00, 0xff, 0xfe, 0x01]));
+  const botBinaryRes = await fetch(`${daemon.baseUrl}/api/v1/bots/dev/file?path=raw.sculta`);
+  expect(botBinaryRes.status).toBe(415);
+
+  const hugePath = path.join(botDir, "huge.sculta");
+  fs.writeFileSync(hugePath, "a");
+  fs.truncateSync(hugePath, 12 * 1024 * 1024 + 1);
+  const botHugeRes = await fetch(`${daemon.baseUrl}/api/v1/bots/dev/file?path=huge.sculta`);
+  expect(botHugeRes.status).toBe(413);
 });

@@ -1,7 +1,8 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { api, resolveApiUrl } from "../api.js";
 import { IconCheck, IconClose, IconCopy, IconRefresh } from "../icons.js";
+import { ErrorBoundary } from "./ErrorBoundary.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { BrowserPreviewPane, type BrowserChatCapturePayload } from "./BrowserPreviewPane.js";
 import { isHtmlFileName } from "./browser-utils.js";
@@ -11,6 +12,7 @@ import { detectModel3dFormat, type Model3dFormat } from "./model3d-utils.js";
 const RichMarkdownEditor = lazy(() => import("./RichMarkdownEditor.js"));
 const MonacoCodeEditor = lazy(() => import("./MonacoCodeEditor.js"));
 const Model3DViewer = lazy(() => import("./Model3DViewer.js"));
+const MAX_PREVIEW_LINES_CHARS = 250_000;
 
 export interface OpenFileTab {
   jump?: { line: number };
@@ -32,7 +34,7 @@ export interface OpenFileTab {
   };
 }
 
-export function FileEditorPane(props: {
+export const FileEditorPane = memo(function FileEditorPane(props: {
   tab: OpenFileTab;
   workspaceLabel?: string;
   hidden: boolean;
@@ -80,17 +82,21 @@ export function FileEditorPane(props: {
   }, [props.tab.tabId, dirty]);
 
   const isChannelScope = Boolean(props.tab.channelId);
+  const loadSeqRef = useRef(0);
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError("");
     try {
       const res = isChannelScope
         ? await api.readChannelFile(props.tab.channelId!, props.tab.relPath, props.tab.scope === "workspace")
         : await api.readBotFile(props.tab.botId, props.tab.relPath);
-      setContent(res.content);
-      setSavedContent(res.content);
-      setReadonly(res.readonly);
+      if (seq !== loadSeqRef.current) return;
+      const safeContent = typeof res.content === "string" ? res.content : "";
+      setContent(safeContent);
+      setSavedContent(safeContent);
+      setReadonly(Boolean(res.readonly));
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
       const model3d = Boolean(res.isModel3d && res.rawUrl);
@@ -125,14 +131,18 @@ export function FileEditorPane(props: {
               : "edit"
       );
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [props.tab.scope, props.tab.botId, props.tab.channelId, props.tab.relPath]);
 
   // Reusing a tab with a line reference must reveal it even when the file was already open.
@@ -173,10 +183,13 @@ export function FileEditorPane(props: {
     }
   }, [isJson, content, isEditing]);
 
+  const isLargePlainPreview =
+    !isEditing && !readonly && !isMarkdown && !isVisualPreview && displayCode.length > MAX_PREVIEW_LINES_CHARS;
+
   const highlightedLines = useMemo(() => {
-    if (isEditing || readonly || isMarkdown || isVisualPreview || !displayCode) return [];
+    if (isEditing || readonly || isMarkdown || isVisualPreview || !displayCode || isLargePlainPreview) return [];
     return highlightCodeLines(displayCode, langMeta.hljsLang);
-  }, [displayCode, isMarkdown, isVisualPreview, langMeta.hljsLang, isEditing, readonly]);
+  }, [displayCode, isMarkdown, isVisualPreview, langMeta.hljsLang, isEditing, readonly, isLargePlainPreview]);
 
   const handleCopyCode = async () => {
     try {
@@ -301,15 +314,23 @@ export function FileEditorPane(props: {
           <img src={dataUrl} alt={props.tab.fileName} />
         </div>
       ) : isModel3d && modelUrl ? (
-        <Suspense fallback={<div className="file-pane-empty">正在加载 3D 预览器…</div>}>
-          <Model3DViewer
-            url={modelUrl}
-            format={modelFormat}
-            fileName={props.tab.fileName}
-            fileSize={modelFileSize}
-            hidden={props.hidden}
-          />
-        </Suspense>
+        <ErrorBoundary
+          variant="pane"
+          resetKey={`${props.tab.tabId}:${modelUrl}`}
+          title="3D 预览器加载失败"
+          onRetry={() => void load()}
+          onClose={props.onClose}
+        >
+          <Suspense fallback={<div className="file-pane-empty">正在加载 3D 预览器…</div>}>
+            <Model3DViewer
+              url={modelUrl}
+              format={modelFormat}
+              fileName={props.tab.fileName}
+              fileSize={modelFileSize}
+              hidden={props.hidden}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : isBrowserView ? (
         <BrowserPreviewPane
           initialUrl={htmlPreviewUrl}
@@ -340,35 +361,53 @@ export function FileEditorPane(props: {
       ) : (
         <div className="code-preview-container">
           {formattedMarkdown ? (
-            <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
-              <RichMarkdownEditor
-                value={content}
-                readOnly={readonly || saving}
-                onChange={setContent}
-                onSave={() => void handleSave()}
-              />
-            </Suspense>
+            <ErrorBoundary
+              variant="pane"
+              resetKey={`${props.tab.tabId}:md`}
+              title="Markdown 编辑器加载失败"
+              onRetry={() => void load()}
+              onClose={props.onClose}
+            >
+              <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
+                <RichMarkdownEditor
+                  value={content}
+                  readOnly={readonly || saving}
+                  onChange={setContent}
+                  onSave={() => void handleSave()}
+                />
+              </Suspense>
+            </ErrorBoundary>
           ) : isEditing || readonly ? (
-            <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
-              <MonacoCodeEditor
-                jump={props.tab.jump}
-                tabId={props.tab.tabId}
-                value={readonly ? (jumpMode ? content : displayCode) : content}
-                fileName={props.tab.fileName}
-                wrap={wordWrap}
-                readOnly={readonly || saving}
-                hidden={props.hidden}
-                onChange={readonly ? undefined : setContent}
-                onSave={readonly ? undefined : () => void handleSave()}
-              />
-            </Suspense>
+            <ErrorBoundary
+              variant="pane"
+              resetKey={`${props.tab.tabId}:monaco`}
+              title="代码编辑器加载失败"
+              onRetry={() => void load()}
+              onClose={props.onClose}
+            >
+              <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
+                <MonacoCodeEditor
+                  jump={props.tab.jump}
+                  tabId={props.tab.tabId}
+                  value={readonly ? (jumpMode ? content : displayCode) : content}
+                  fileName={props.tab.fileName}
+                  wrap={wordWrap}
+                  readOnly={readonly || saving}
+                  hidden={props.hidden}
+                  onChange={readonly ? undefined : setContent}
+                  onSave={readonly ? undefined : () => void handleSave()}
+                />
+              </Suspense>
+            </ErrorBoundary>
           ) : <div
             className={`code-preview-scroll ${wordWrap ? "wrap" : ""}`}
             onDoubleClick={() => {
               if (!readonly) setViewMode("edit");
             }}
           >
-            {highlightedLines.length === 0 ? (
+            {isLargePlainPreview ? (
+              <pre className="code-preview-large-pre mono">{displayCode}</pre>
+            ) : highlightedLines.length === 0 ? (
               <div className="code-preview-empty">（空文件）</div>
             ) : (
               <div className={`code-lines hljs language-${langMeta.hljsLang}`}>
@@ -390,4 +429,4 @@ export function FileEditorPane(props: {
       )}
     </div>
   );
-}
+});

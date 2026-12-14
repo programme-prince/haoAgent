@@ -993,13 +993,18 @@ export function App() {
   };
 
   const setFileTabDirty = (tabId: string, dirty: boolean) => {
-    setOpenFileTabs((prev) =>
-      prev.map((t) =>
-        t.tabId === tabId
-          ? { ...t, isDirty: dirty, ...(dirty ? { isPreview: false } : {}) }
-          : t
-      )
-    );
+    setOpenFileTabs((prev) => {
+      const idx = prev.findIndex((t) => t.tabId === tabId);
+      if (idx === -1) return prev;
+      const current = prev[idx];
+      const nextPreview = dirty ? false : current.isPreview;
+      if (Boolean(current.isDirty) === dirty && current.isPreview === nextPreview) {
+        return prev;
+      }
+      return prev.map((t, i) =>
+        i === idx ? { ...t, isDirty: dirty, isPreview: nextPreview } : t
+      );
+    });
   };
 
   const recordClosedTabs = (

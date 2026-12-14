@@ -2,12 +2,37 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "katex/dist/katex.min.css";
 import { App } from "./App.js";
+import { ErrorBoundary } from "./components/ErrorBoundary.js";
+import { WORKSPACE_TABS_STORAGE_KEY } from "./tab-utils.js";
 import "./tokens.css";
 import "./styles.css";
 import "./bgfx/bgfx.css";
 
+function clearPersistedFileTabsAndReload(): void {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") {
+        parsed.openFileTabs = [];
+        parsed.activeFileTabId = "";
+        localStorage.setItem(WORKSPACE_TABS_STORAGE_KEY, JSON.stringify(parsed));
+      }
+    }
+  } catch {
+    try {
+      localStorage.removeItem(WORKSPACE_TABS_STORAGE_KEY);
+    } catch {
+      // ignore storage failures
+    }
+  }
+  window.location.reload();
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <ErrorBoundary variant="app" onResetWorkspace={clearPersistedFileTabsAndReload}>
+      <App />
+    </ErrorBoundary>
   </React.StrictMode>
 );

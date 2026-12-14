@@ -1,10 +1,12 @@
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { buildMonacoModelPath, detectMonacoLanguage } from "./monaco-language.js";
 import { ensureMonacoConfigured, HAOAGENT_MONACO_THEME } from "./monaco-setup.js";
 
 ensureMonacoConfigured();
+
+const LARGE_FILE_CHAR_THRESHOLD = 512 * 1024;
 
 export interface MonacoCodeEditorProps {
   jump?: { line: number };
@@ -18,11 +20,11 @@ export interface MonacoCodeEditorProps {
   onSave?: () => void;
 }
 
-function detectEol(text: string): "\r\n" | "\n" {
-  return text.includes("\r\n") ? "\r\n" : "\n";
+function detectEol(text: unknown): "\r\n" | "\n" {
+  return typeof text === "string" && text.includes("\r\n") ? "\r\n" : "\n";
 }
 
-export default function MonacoCodeEditor({
+function MonacoCodeEditorImpl({
   jump,
   tabId,
   value,
@@ -33,13 +35,17 @@ export default function MonacoCodeEditor({
   onChange,
   onSave,
 }: MonacoCodeEditorProps) {
+  const safeValue = typeof value === "string" ? value : "";
+  const isLargeFile = safeValue.length > LARGE_FILE_CHAR_THRESHOLD;
   const editorRef = useRef<MonacoEditorNS.IStandaloneCodeEditor | null>(null);
   const isSyncingRef = useRef(false);
-  const latestValueRef = useRef(value);
-  latestValueRef.current = value;
-  const eolRef = useRef<"\r\n" | "\n">(detectEol(value));
+  const latestValueRef = useRef(safeValue);
+  latestValueRef.current = safeValue;
+  const eolRef = useRef<"\r\n" | "\n" | null>(null);
   const callbacksRef = useRef({ onChange, onSave });
   callbacksRef.current = { onChange, onSave };
+  const jumpRef = useRef(jump);
+  jumpRef.current = jump;
 
   const language = useMemo(() => detectMonacoLanguage(fileName), [fileName]);
   const modelPath = useMemo(() => buildMonacoModelPath(tabId, fileName), [tabId, fileName]);
@@ -54,7 +60,7 @@ export default function MonacoCodeEditor({
     if (jump && editorRef.current) reveal(editorRef.current, jump.line);
   }, [jump]);
 
-  const handleMount: OnMount = (editor, monacoInstance) => {
+  const handleMount: OnMount = useCallback((editor, monacoInstance) => {
     editorRef.current = editor;
     const model = editor.getModel();
     const currentValue = latestValueRef.current;
@@ -77,21 +83,21 @@ export default function MonacoCodeEditor({
       }
     }
 
-    if (jump) reveal(editor, jump.line);
+    if (jumpRef.current) reveal(editor, jumpRef.current.line);
     editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, () => {
       callbacksRef.current.onSave?.();
     });
-  };
+  }, []);
 
   // Sync external value updates (e.g. file reload or server-normalized save) without resetting typing.
   useEffect(() => {
     const editor = editorRef.current;
     const model = editor?.getModel();
     if (!model) return;
-    if (model.getValue() === value) return;
+    if (model.getValue() === safeValue) return;
 
     const monacoInstance = ensureMonacoConfigured();
-    const nextEol = detectEol(value);
+    const nextEol = detectEol(safeValue);
     eolRef.current = nextEol;
     isSyncingRef.current = true;
     try {
@@ -101,12 +107,12 @@ export default function MonacoCodeEditor({
           ? monacoInstance.editor.EndOfLineSequence.CRLF
           : monacoInstance.editor.EndOfLineSequence.LF,
       );
-      model.setValue(value);
+      model.setValue(safeValue);
       if (viewState) editor?.restoreViewState(viewState);
     } finally {
       isSyncingRef.current = false;
     }
-  }, [value, modelPath]);
+  }, [safeValue, modelPath]);
 
   useEffect(() => {
     if (!hidden && editorRef.current) {
@@ -114,10 +120,16 @@ export default function MonacoCodeEditor({
     }
   }, [hidden]);
 
+  const handleEditorChange = useCallback((next: string | undefined) => {
+    if (isSyncingRef.current || next === undefined) return;
+    callbacksRef.current.onChange?.(next);
+  }, []);
+
   const options = useMemo<MonacoEditorNS.IStandaloneEditorConstructionOptions>(
     () => ({
       readOnly,
-      wordWrap: wrap ? "on" : "off",
+      wordWrap: wrap && !isLargeFile ? "on" : "off",
+      largeFileOptimizations: true,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       fontSize: 13,
       lineHeight: 20,
@@ -125,15 +137,15 @@ export default function MonacoCodeEditor({
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       automaticLayout: true,
-      smoothScrolling: true,
+      smoothScrolling: !isLargeFile,
       lineNumbers: "on",
       lineNumbersMinChars: 4,
       glyphMargin: false,
-      folding: true,
-      foldingHighlight: true,
-      renderLineHighlight: "line",
-      bracketPairColorization: { enabled: true },
-      guides: { indentation: true, bracketPairs: false },
+      folding: !isLargeFile,
+      foldingHighlight: !isLargeFile,
+      renderLineHighlight: isLargeFile ? "none" : "line",
+      bracketPairColorization: { enabled: !isLargeFile },
+      guides: { indentation: !isLargeFile, bracketPairs: false },
       tabSize: 2,
       insertSpaces: true,
       padding: { top: 10, bottom: 16 },
@@ -148,7 +160,7 @@ export default function MonacoCodeEditor({
         useShadows: false,
       },
     }),
-    [readOnly, wrap],
+    [readOnly, wrap, isLargeFile],
   );
 
   return (
@@ -158,16 +170,15 @@ export default function MonacoCodeEditor({
         width="100%"
         path={modelPath}
         language={language}
-        defaultValue={value}
+        defaultValue={safeValue}
         theme={HAOAGENT_MONACO_THEME}
         options={options}
         loading={<div className="file-pane-empty">正在加载编辑器…</div>}
         onMount={handleMount}
-        onChange={(next) => {
-          if (isSyncingRef.current || next === undefined) return;
-          callbacksRef.current.onChange?.(next);
-        }}
+        onChange={handleEditorChange}
       />
     </div>
   );
 }
+
+export default memo(MonacoCodeEditorImpl);

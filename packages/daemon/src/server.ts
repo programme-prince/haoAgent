@@ -197,6 +197,34 @@ type Model3dFormat = "glb" | "gltf" | "stl" | "obj";
 const MAX_WORKSPACE_FILE_BYTES = 12 * 1024 * 1024;
 const MAX_MODEL3D_FILE_BYTES = 50 * 1024 * 1024;
 
+const TRANSIENT_FILE_READ_CODES = new Set(["EBUSY", "EPERM", "EACCES", "EAGAIN", "ENOENT"]);
+
+async function readFileBytesWithRetry(fullPath: string, retries = 3): Promise<Buffer> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      return await fs.promises.readFile(fullPath);
+    } catch (err) {
+      lastErr = err;
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (!code || !TRANSIENT_FILE_READ_CODES.has(code) || attempt === retries - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function isTransientFileLockError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EBUSY" || code === "EPERM" || code === "EACCES" || code === "EAGAIN";
+}
+
+function isBinaryOrUnsupportedText(bytes: Buffer, content: string): boolean {
+  return !isUtf8(bytes) || content.includes("\0") || content.startsWith("%PDF-");
+}
+
 function getModel3dInfo(filePath: string): { format: Model3dFormat; mime: string } | null {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === ".glb") return { format: "glb", mime: "model/gltf-binary" };
@@ -1076,7 +1104,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           const mime = getImageMime(fullPath);
           if (mime) {
-            const b64 = fs.readFileSync(fullPath).toString("base64");
+            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            }
+            const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
             return sendJson(res, 200, {
               path: relPath,
               name: path.basename(fullPath),
@@ -1103,7 +1134,27 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               content: "",
             });
           }
-          const content = managedConfig ? botRegistry.getBotJsonContent(bot) : fs.readFileSync(fullPath, "utf-8");
+          let content: string;
+          if (managedConfig) {
+            content = botRegistry.getBotJsonContent(bot);
+          } else {
+            if (stat.size > MAX_WORKSPACE_FILE_BYTES) {
+              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            }
+            let bytes: Buffer;
+            try {
+              bytes = await readFileBytesWithRetry(fullPath);
+            } catch (err) {
+              if (isTransientFileLockError(err)) {
+                return sendJson(res, 409, { error: "文件正在被写入，请稍后重试" });
+              }
+              throw err;
+            }
+            content = bytes.toString("utf8");
+            if (isBinaryOrUnsupportedText(bytes, content)) {
+              return sendJson(res, 415, { error: "此文件格式请在桌面端定位后打开" });
+            }
+          }
           const htmlFile = isHtmlFile(fullPath);
           return sendJson(res, 200, {
             path: relPath,
@@ -1380,7 +1431,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           const mime = getImageMime(fullPath);
           if (mime) {
-            const b64 = fs.readFileSync(fullPath).toString("base64");
+            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+              return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+            }
+            const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
             return sendJson(res, 200, {
               path: relPath,
               name: path.basename(fullPath),
@@ -1406,9 +1460,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               content: "",
             });
           }
-          const bytes = fs.readFileSync(fullPath);
+          if (stat.size > MAX_WORKSPACE_FILE_BYTES) {
+            return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
+          }
+          let bytes: Buffer;
+          try {
+            bytes = await readFileBytesWithRetry(fullPath);
+          } catch (err) {
+            if (isTransientFileLockError(err)) {
+              return sendJson(res, 409, { error: "文件正在被写入，请稍后重试" });
+            }
+            throw err;
+          }
           const content = bytes.toString("utf8");
-          if (workspaceFile && (!isUtf8(bytes) || content.includes("\0") || content.startsWith("%PDF-"))) {
+          if (isBinaryOrUnsupportedText(bytes, content)) {
             return sendJson(res, 415, { error: "此文件格式请在桌面端定位后打开" });
           }
           if (body && typeof body.content === "string") {
