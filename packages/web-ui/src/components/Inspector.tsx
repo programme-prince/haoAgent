@@ -669,6 +669,7 @@ export function Inspector(props: {
         ) : subview === "memory" ? (
           <InspectorMemorySubview
             bot={bot}
+            channelId={props.activeChannel?.id ?? null}
             onReload={loadMemory}
             onToast={props.onToast}
           />

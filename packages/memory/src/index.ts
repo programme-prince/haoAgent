@@ -6,4 +6,5 @@ export * from "./search.js";
 export * from "./injection.js";
 export * from "./migration.js";
 export * from "./store.js";
+export * from "./privacy.js";
 export * from "./watcher.js";

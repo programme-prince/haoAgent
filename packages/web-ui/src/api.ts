@@ -32,7 +32,10 @@ import type {
   MemoryImportPreview,
   MemoryImportResult,
   MemoryItem,
+  MemoryPrivacyAuditEntry,
+  MemoryPrivacyGrant,
   MemorySnapshotResponse,
+  MemoryVaultStatus,
   MessageRecord,
   MessageRevisionRecord,
   MessageHit,
@@ -312,6 +315,8 @@ export const api = {
     importance?: number;
     source?: string;
     tags?: string[];
+    isPrivate?: boolean;
+    privateLabel?: string;
   }) =>
     request<{ fact: MemoryFact }>("/api/v1/memory/facts", {
       method: "POST",
@@ -319,12 +324,63 @@ export const api = {
     }),
   editMemoryFact: (
     factId: string,
-    input: { scope: string; text: string; category?: MemoryCategory }
+    input: { scope: string; text: string; category?: MemoryCategory; privateLabel?: string }
   ) =>
     request<{ fact: MemoryFact }>(`/api/v1/memory/facts/${encodeURIComponent(factId)}`, {
       method: "PATCH",
       body: JSON.stringify(input),
     }),
+  setMemoryFactPrivacy: (
+    factId: string,
+    input: { scope: string; isPrivate: boolean; privateLabel?: string }
+  ) =>
+    request<{ fact: MemoryFact }>(`/api/v1/memory/facts/${encodeURIComponent(factId)}/privacy`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  batchPrivatizeMemories: (input: { scope: string; factIds: string[] }) =>
+    request<{ ok: boolean; count: number; facts: MemoryFact[] }>(
+      "/api/v1/memory/facts/batch-privatize",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    ),
+  revealPrivateMemoryFact: (factId: string) =>
+    request<{ id: string; privateLabel: string; category: MemoryCategory; text: string }>(
+      `/api/v1/memory/facts/${encodeURIComponent(factId)}/reveal`,
+      { method: "POST" }
+    ),
+  revealPrivateMemoryCandidate: (candidateId: string) =>
+    request<{ id: string; privateLabel: string; category: MemoryCategory; text: string }>(
+      `/api/v1/memory/candidates/${encodeURIComponent(candidateId)}/reveal`,
+      { method: "POST" }
+    ),
+  getMemoryPrivacyGrants: (channelId: string, botId?: string) =>
+    request<{ grants: MemoryPrivacyGrant[]; vaultStatus: MemoryVaultStatus }>(
+      `/api/v1/memory/privacy/grants?channelId=${encodeURIComponent(channelId)}${
+        botId ? `&botId=${encodeURIComponent(botId)}` : ""
+      }`
+    ),
+  grantPrivateMemory: (input: {
+    channelId: string;
+    botId: string;
+    factIds: string[];
+    ttlMinutes?: number;
+  }) =>
+    request<{ grants: MemoryPrivacyGrant[] }>("/api/v1/memory/privacy/grants", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  revokePrivateMemoryGrants: (input: { channelId: string; botId?: string; factId?: string }) =>
+    request<{ ok: boolean; revoked: number }>("/api/v1/memory/privacy/grants/revoke", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  getMemoryPrivacyAudit: (limit = 50) =>
+    request<{ entries: MemoryPrivacyAuditEntry[] }>(
+      `/api/v1/memory/privacy/audit?limit=${encodeURIComponent(String(limit))}`
+    ),
   updateMemoryFactQuality: (
     factId: string,
     input: {
@@ -379,7 +435,14 @@ export const api = {
     }),
   resolveMemoryCandidate: (
     candidateId: string,
-    input: { scope: string; accept: boolean; editedText?: string; category?: MemoryCategory }
+    input: {
+      scope: string;
+      accept: boolean;
+      editedText?: string;
+      category?: MemoryCategory;
+      asPrivate?: boolean;
+      privateLabel?: string;
+    }
   ) =>
     request<{ resolved: boolean; fact?: MemoryFact }>(
       `/api/v1/memory/candidates/${encodeURIComponent(candidateId)}/resolve`,
@@ -417,9 +480,11 @@ export const api = {
     request<{ ok: boolean }>(`/api/v1/memory?scope=${encodeURIComponent(scope)}`, {
       method: "DELETE",
     }),
-  exportMemory: (scope = "user", format: "json" | "markdown" = "json") =>
+  exportMemory: (scope = "user", format: "json" | "markdown" = "json", includePrivate = false) =>
     request<{ format: string; scope: string; data?: MemoryBackupPayload; markdown?: string }>(
-      `/api/v1/memory/export?scope=${encodeURIComponent(scope)}&format=${format}`
+      `/api/v1/memory/export?scope=${encodeURIComponent(scope)}&format=${format}${
+        includePrivate ? "&includePrivate=1" : ""
+      }`
     ),
   previewMemoryImport: (input: {
     scope: string;

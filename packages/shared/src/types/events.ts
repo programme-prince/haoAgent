@@ -5,7 +5,7 @@ import type { OfferRecord } from "./offer.js";
 import type { AutomationRecord, AutomationRunRecord } from "./automation.js";
 import type { NotificationRecord } from "./notification.js";
 
-export type ApprovalActionType = "command" | "file_write" | "mcp_tool" | "human_input" | "other";
+export type ApprovalActionType = "command" | "file_write" | "mcp_tool" | "human_input" | "private_memory" | "other";
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "expired";
 
 export interface ApprovalRecord {

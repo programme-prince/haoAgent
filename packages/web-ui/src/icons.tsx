@@ -684,3 +684,31 @@ export const IconWrapText = ({ size = 14, className }: IconProps) => (
     <line x1="3" y1="18" x2="9" y2="18" />
   </svg>
 );
+
+export const IconLock = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <rect x="4" y="11" width="16" height="10" rx="2" />
+    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+  </svg>
+);
+
+export const IconUnlock = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <rect x="4" y="11" width="16" height="10" rx="2" />
+    <path d="M8 11V7a4 4 0 0 1 7.6-1.7" />
+  </svg>
+);
+
+export const IconEyeOff = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a19.7 19.7 0 0 1 5.06-5.94" />
+    <path d="M9.9 4.24A10.9 10.9 0 0 1 12 4c6.5 0 10 8 10 8a19.8 19.8 0 0 1-2.16 3.19" />
+    <line x1="2" y1="2" x2="22" y2="22" />
+  </svg>
+);
+
+export const IconShield = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
+  </svg>
+);

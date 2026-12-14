@@ -19,10 +19,14 @@ import {
   type MemoryImportPreview,
   type MemoryImportResult,
   type MemoryItem,
+  type MemoryPrivacyAuditEntry,
+  type MemoryPrivacyGrant,
   type MemoryScopeFilter,
   type MemorySearchHit,
   type MemorySearchResult,
   type MemorySnapshotResponse,
+  type MemoryVaultStatus,
+  type PrivacyGrantMode,
   type SaveExperienceInput,
   type SaveFactInput,
   type SaveMemoryInput,
@@ -52,6 +56,12 @@ import {
   parseDshBackupPayload,
   renderReadableMarkdownExport,
 } from "./migration.js";
+import {
+  FULL_MASK_PLACEHOLDER,
+  MemoryPrivacyVault,
+  inferPrivacyLabel,
+  initNodePrivacyVault,
+} from "./privacy.js";
 import {
   extractLocalQueries,
   rankMemoryCandidates,
@@ -85,6 +95,8 @@ CREATE TABLE IF NOT EXISTS memory_facts (
     source              TEXT NOT NULL DEFAULT 'manual',
     proactive           INTEGER NOT NULL DEFAULT 1,
     always_inject       INTEGER NOT NULL DEFAULT 0,
+    is_private          INTEGER NOT NULL DEFAULT 0,
+    private_label       TEXT NOT NULL DEFAULT '',
     recall_count        INTEGER NOT NULL DEFAULT 0,
     last_confirmed_at   TEXT NOT NULL,
     superseded_by       TEXT DEFAULT NULL,
@@ -117,6 +129,8 @@ CREATE TABLE IF NOT EXISTS memory_candidates (
     category            TEXT NOT NULL DEFAULT 'general',
     reason              TEXT NOT NULL DEFAULT '',
     source_turn         TEXT NOT NULL DEFAULT '',
+    suggested_private   INTEGER NOT NULL DEFAULT 0,
+    private_label       TEXT NOT NULL DEFAULT '',
     created_at          TEXT NOT NULL
 );
 
@@ -160,10 +174,39 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     vector_blob         BLOB NOT NULL,
     updated_at          TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS memory_privacy_grants (
+    id                  TEXT PRIMARY KEY,
+    channel_id          TEXT NOT NULL,
+    bot_id              TEXT NOT NULL,
+    fact_id             TEXT NOT NULL,
+    grant_mode          TEXT NOT NULL DEFAULT 'session',
+    expires_at          TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    revoked_at          TEXT DEFAULT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_privacy_grants_chan_bot ON memory_privacy_grants(channel_id, bot_id, revoked_at);
+
+CREATE TABLE IF NOT EXISTS memory_privacy_audit (
+    id                  TEXT PRIMARY KEY,
+    channel_id          TEXT NOT NULL,
+    bot_id              TEXT NOT NULL,
+    fact_id             TEXT DEFAULT NULL,
+    private_label       TEXT NOT NULL DEFAULT '',
+    reason              TEXT NOT NULL DEFAULT '',
+    decision            TEXT NOT NULL,
+    grant_mode          TEXT DEFAULT NULL,
+    at                  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_privacy_audit_at ON memory_privacy_audit(at DESC);
 `;
 
 export interface MemoryStoreOptions {
   db: SqliteDatabaseLike;
+  dataDir?: string;
+  privacyVault?: MemoryPrivacyVault;
   resolveMemoryPath?: (botId: string) => string;
   embeddingConfig?: EmbeddingConfig;
   maxFactsPerScope?: number;
@@ -181,6 +224,8 @@ interface FactRow {
   source: string;
   proactive: number;
   always_inject: number;
+  is_private?: number;
+  private_label?: string;
   recall_count: number;
   last_confirmed_at: string;
   superseded_by: string | null;
@@ -207,7 +252,33 @@ interface CandidateRow {
   category: string;
   reason: string;
   source_turn: string;
+  suggested_private?: number;
+  private_label?: string;
   created_at: string;
+}
+
+interface PrivacyGrantRow {
+  id: string;
+  channel_id: string;
+  bot_id: string;
+  fact_id: string;
+  private_label?: string;
+  grant_mode: string;
+  expires_at: string;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+interface PrivacyAuditRow {
+  id: string;
+  channel_id: string;
+  bot_id: string;
+  fact_id: string | null;
+  private_label: string;
+  reason: string;
+  decision: string;
+  grant_mode: string | null;
+  at: string;
 }
 
 interface HistoryRow {
@@ -245,6 +316,7 @@ function hashScopedText(text: string): string {
 
 export class BotMemoryStore {
   private readonly db: SqliteDatabaseLike;
+  private readonly privacyVault: MemoryPrivacyVault;
   private readonly resolveMemoryPath?: (botId: string) => string;
   private readonly maxFactsPerScope: number;
   private readonly dshMemoryPath?: string;
@@ -252,12 +324,47 @@ export class BotMemoryStore {
 
   constructor(options: MemoryStoreOptions) {
     this.db = options.db;
+    this.privacyVault = options.privacyVault ?? initNodePrivacyVault(options.dataDir);
     this.resolveMemoryPath = options.resolveMemoryPath;
     this.embeddingConfig = options.embeddingConfig;
     this.maxFactsPerScope = options.maxFactsPerScope ?? DEFAULT_MAX_FACTS_PER_SCOPE;
     this.dshMemoryPath = options.dshMemoryPath;
     this.db.exec(MEMORY_SCHEMA_SQL);
+    this.ensurePrivacyColumns();
     this.migrateLegacySqliteTableIfPresent();
+  }
+
+  getPrivacyVault(): MemoryPrivacyVault {
+    return this.privacyVault;
+  }
+
+  setPrivacyKey(key: Buffer, mode: Exclude<MemoryVaultStatus["encryptionMode"], "locked">): void {
+    this.privacyVault.setKey(key, mode);
+  }
+
+  getVaultStatus(): MemoryVaultStatus {
+    return this.privacyVault.getStatus();
+  }
+
+  private ensurePrivacyColumns(): void {
+    const factCols = (this.db.prepare("PRAGMA table_info(memory_facts)").all() as Array<{ name: string }>).map(
+      (c) => c.name
+    );
+    if (!factCols.includes("is_private")) {
+      this.db.exec("ALTER TABLE memory_facts ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!factCols.includes("private_label")) {
+      this.db.exec("ALTER TABLE memory_facts ADD COLUMN private_label TEXT NOT NULL DEFAULT ''");
+    }
+    const candCols = (this.db.prepare("PRAGMA table_info(memory_candidates)").all() as Array<{ name: string }>).map(
+      (c) => c.name
+    );
+    if (!candCols.includes("suggested_private")) {
+      this.db.exec("ALTER TABLE memory_candidates ADD COLUMN suggested_private INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!candCols.includes("private_label")) {
+      this.db.exec("ALTER TABLE memory_candidates ADD COLUMN private_label TEXT NOT NULL DEFAULT ''");
+    }
   }
 
   setEmbeddingConfig(config?: EmbeddingConfig): void {
@@ -419,7 +526,7 @@ export class BotMemoryStore {
   // ── Snapshot (For UI Panel) ──────────────────────────────────────────────
 
   getSnapshot(scope = USER_MEMORY_SCOPE): MemorySnapshotResponse {
-    const facts = this.listFacts(scope);
+    const facts = this.listFacts(scope, { includePrivate: scope === USER_MEMORY_SCOPE });
     const experiences = this.listExperiences(scope);
     const candidates = this.listCandidates(scope);
     const history = this.listHistory(scope, 100);
@@ -431,8 +538,13 @@ export class BotMemoryStore {
       general: 0,
       lesson: 0,
     };
+    let privateFacts = 0;
     for (const f of facts) {
-      byCategory[f.category] = (byCategory[f.category] ?? 0) + 1;
+      if (f.isPrivate) {
+        privateFacts++;
+      } else {
+        byCategory[f.category] = (byCategory[f.category] ?? 0) + 1;
+      }
     }
 
     let dshMigrationAvailable =
@@ -457,12 +569,14 @@ export class BotMemoryStore {
       candidates,
       history,
       counts: {
-        facts: facts.length,
+        facts: facts.length - privateFacts,
+        privateFacts,
         experiences: experiences.length,
         candidates: candidates.length,
         history: history.length,
         byCategory,
       },
+      vaultStatus: this.getVaultStatus(),
       dshMigrationAvailable,
     };
   }
@@ -473,6 +587,10 @@ export class BotMemoryStore {
     const now = new Date().toISOString();
     const text = normalizeTextKey(input.text);
     if (!text) throw new Error("事实内容不能为空");
+    const isPrivate = Boolean(input.isPrivate);
+    if (isPrivate && scope !== USER_MEMORY_SCOPE) {
+      throw new Error("隐私信息仅允许保存在全局个人记忆中");
+    }
     const category = normalizeMemoryCategory(input.category);
     const importance = Number(
       Math.max(0, Math.min(1, input.importance ?? CATEGORY_DEFAULT_IMPORTANCE[category] ?? 0.5)).toFixed(4)
@@ -480,8 +598,50 @@ export class BotMemoryStore {
     const confidence = Number(Math.max(0, Math.min(1, input.confidence ?? 1.0)).toFixed(4));
     const source = (input.source || "manual").slice(0, 300);
     const tags = Array.isArray(input.tags) ? input.tags.map((t) => t.trim()).filter(Boolean) : [];
-    const proactive = input.proactive !== false;
-    const alwaysInject = category === "identity" && Boolean(input.alwaysInject);
+    const proactive = isPrivate ? false : input.proactive !== false;
+    const alwaysInject = isPrivate ? false : category === "identity" && Boolean(input.alwaysInject);
+
+    if (isPrivate) {
+      const privateLabel = (input.privateLabel || "").trim().slice(0, 80) || inferPrivacyLabel(text);
+      const contentHash = hashScopedText(text);
+      const existing = this.db
+        .prepare(
+          "SELECT * FROM memory_facts WHERE scope = ? AND is_private = 1 AND content_hash = ? AND superseded_by IS NULL LIMIT 1"
+        )
+        .get(USER_MEMORY_SCOPE, contentHash) as FactRow | undefined;
+      if (existing) {
+        this.db
+          .prepare("UPDATE memory_facts SET private_label = ?, updated_at = ?, last_confirmed_at = ? WHERE id = ?")
+          .run(privateLabel, now, now, existing.id);
+        return this.getFactById(existing.id)!;
+      }
+
+      const encryptedText = this.privacyVault.encrypt(text);
+      const id = `mem_${crypto.randomBytes(6).toString("hex")}`;
+      this.insertFactRow({
+        id,
+        scope: USER_MEMORY_SCOPE,
+        category,
+        text: encryptedText,
+        plainContentHash: contentHash,
+        tags,
+        importance,
+        confidence,
+        source,
+        proactive: false,
+        alwaysInject: false,
+        isPrivate: true,
+        privateLabel,
+        recallCount: 0,
+        lastConfirmedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const created = this.getFactById(id)!;
+      this.recordHistory(USER_MEMORY_SCOPE, "created", { fact: this.factToSnapshot(created) });
+      return created;
+    }
 
     const activeFacts = this.listFacts(scope);
 
@@ -542,6 +702,8 @@ export class BotMemoryStore {
       source,
       proactive,
       alwaysInject,
+      isPrivate: false,
+      privateLabel: "",
       recallCount: 0,
       lastConfirmedAt: now,
       createdAt: now,
@@ -569,11 +731,17 @@ export class BotMemoryStore {
     return row ? this.rowToFact(row) : null;
   }
 
-  listFacts(scope = USER_MEMORY_SCOPE, options: { includeSuperseded?: boolean; category?: string } = {}): MemoryFact[] {
+  listFacts(
+    scope = USER_MEMORY_SCOPE,
+    options: { includeSuperseded?: boolean; category?: string; includePrivate?: boolean } = {}
+  ): MemoryFact[] {
     const clauses = ["scope = ?"];
     const params: unknown[] = [scope];
     if (!options.includeSuperseded) {
       clauses.push("superseded_by IS NULL");
+    }
+    if (!options.includePrivate) {
+      clauses.push("COALESCE(is_private, 0) = 0");
     }
     if (options.category && options.category !== "all") {
       clauses.push("category = ?");
@@ -596,7 +764,7 @@ export class BotMemoryStore {
     }
     const rows = this.db
       .prepare(
-        `SELECT * FROM memory_facts WHERE scope IN (${placeholders}) AND superseded_by IS NULL${catClause} ORDER BY updated_at DESC, rowid DESC`
+        `SELECT * FROM memory_facts WHERE scope IN (${placeholders}) AND superseded_by IS NULL AND COALESCE(is_private, 0) = 0${catClause} ORDER BY updated_at DESC, rowid DESC`
       )
       .all(...params) as FactRow[];
     return rows.map((r) => this.rowToFact(r));
@@ -610,33 +778,88 @@ export class BotMemoryStore {
       .slice(0, topK);
   }
 
-  async editFact(scope: string, input: EditFactInput): Promise<MemoryFact | null> {
+  async editFact(
+    scope: string,
+    input: EditFactInput,
+    options: { allowPrivate?: boolean } = {}
+  ): Promise<MemoryFact | null> {
     const newText = normalizeTextKey(input.text);
     if (!newText) throw new Error("事实内容不能为空");
 
-    let target: MemoryFact | null = null;
+    let targetRow: FactRow | undefined;
     if (input.id) {
-      const f = this.getFactById(input.id);
-      if (f && f.scope === scope && !f.supersededBy) target = f;
-    } else if (input.oldText) {
       const row = this.db
-        .prepare("SELECT * FROM memory_facts WHERE scope = ? AND text = ? AND superseded_by IS NULL LIMIT 1")
+        .prepare("SELECT * FROM memory_facts WHERE id = ? AND scope = ? AND superseded_by IS NULL LIMIT 1")
+        .get(input.id, scope) as FactRow | undefined;
+      targetRow = row;
+    } else if (input.oldText) {
+      targetRow = this.db
+        .prepare(
+          "SELECT * FROM memory_facts WHERE scope = ? AND text = ? AND superseded_by IS NULL AND COALESCE(is_private, 0) = 0 LIMIT 1"
+        )
         .get(scope, input.oldText.trim()) as FactRow | undefined;
-      if (row) target = this.rowToFact(row);
     }
-    if (!target) return null;
+    if (!targetRow) return null;
 
-    // Prevent duplicate text within scope
-    if (newText !== target.text) {
-      const dup = this.db
-        .prepare("SELECT id FROM memory_facts WHERE scope = ? AND text = ? AND superseded_by IS NULL AND id != ? LIMIT 1")
-        .get(scope, newText, target.id) as { id: string } | undefined;
-      if (dup) throw new Error("已存在相同内容的事实");
+    const target = this.rowToFact(targetRow);
+    if (target.isPrivate && !options.allowPrivate) {
+      throw new Error("隐私信息仅支持用户在记忆面板中手动编辑");
     }
 
     const nextCategory = input.category ? normalizeMemoryCategory(input.category) : target.category;
     const nextTags = input.tags ?? target.tags;
     const now = new Date().toISOString();
+
+    if (target.isPrivate) {
+      const nextLabel =
+        input.privateLabel !== undefined
+          ? input.privateLabel.trim().slice(0, 80) || target.privateLabel || inferPrivacyLabel(newText)
+          : target.privateLabel || inferPrivacyLabel(newText);
+      const contentHash = hashScopedText(newText);
+      const dup = this.db
+        .prepare(
+          "SELECT id FROM memory_facts WHERE scope = ? AND is_private = 1 AND content_hash = ? AND superseded_by IS NULL AND id != ? LIMIT 1"
+        )
+        .get(scope, contentHash, target.id) as { id: string } | undefined;
+      if (dup) throw new Error("隐私信息中已存在相同内容");
+
+      const encrypted = this.privacyVault.encrypt(newText);
+      this.recordHistory(scope, "edited", {
+        fact: this.factToSnapshot(target),
+        newText: FULL_MASK_PLACEHOLDER,
+      });
+      this.db
+        .prepare(
+          `UPDATE memory_facts
+           SET text = ?, category = ?, tags_json = ?, private_label = ?, tokenized_content = '', content_hash = ?,
+               proactive = 0, always_inject = 0, updated_at = ?, last_confirmed_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          encrypted,
+          nextCategory,
+          JSON.stringify(nextTags),
+          nextLabel,
+          contentHash,
+          now,
+          now,
+          target.id
+        );
+      this.db.prepare("DELETE FROM memory_fts_v2 WHERE entity_id = ?").run(target.id);
+      this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(target.id);
+      return this.getFactById(target.id);
+    }
+
+    // Prevent duplicate text within scope
+    if (newText !== target.text) {
+      const dup = this.db
+        .prepare(
+          "SELECT id FROM memory_facts WHERE scope = ? AND text = ? AND superseded_by IS NULL AND COALESCE(is_private, 0) = 0 AND id != ? LIMIT 1"
+        )
+        .get(scope, newText, target.id) as { id: string } | undefined;
+      if (dup) throw new Error("已存在相同内容的事实");
+    }
+
     const tokenized = tokenizeForFts(`${newText} ${nextTags.join(" ")}`);
     const contentHash = hashScopedText(newText);
 
@@ -691,9 +914,14 @@ export class BotMemoryStore {
       input.importance !== undefined
         ? Number(Math.max(0, Math.min(1, input.importance)).toFixed(4))
         : target.importance;
-    const proactive = input.proactive !== undefined ? input.proactive : target.proactive;
-    const alwaysInject =
-      input.alwaysInject !== undefined
+    const proactive = target.isPrivate
+      ? false
+      : input.proactive !== undefined
+        ? input.proactive
+        : target.proactive;
+    const alwaysInject = target.isPrivate
+      ? false
+      : input.alwaysInject !== undefined
         ? target.category === "identity" && input.alwaysInject
         : target.alwaysInject;
     const lastConfirmedAt = input.confirmed ? now : target.lastConfirmedAt;
@@ -719,24 +947,416 @@ export class BotMemoryStore {
     return this.getFactById(target.id);
   }
 
-  deleteFact(scope: string, target: { id?: string; text?: string }): MemoryFact | null {
+  deleteFact(
+    scope: string,
+    target: { id?: string; text?: string },
+    options: { allowPrivate?: boolean } = {}
+  ): MemoryFact | null {
     let found: MemoryFact | null = null;
     if (target.id) {
       const f = this.getFactById(target.id);
       if (f && f.scope === scope && !f.supersededBy) found = f;
     } else if (target.text) {
       const row = this.db
-        .prepare("SELECT * FROM memory_facts WHERE scope = ? AND text = ? AND superseded_by IS NULL LIMIT 1")
+        .prepare(
+          "SELECT * FROM memory_facts WHERE scope = ? AND text = ? AND superseded_by IS NULL AND COALESCE(is_private, 0) = 0 LIMIT 1"
+        )
         .get(scope, target.text.trim()) as FactRow | undefined;
       if (row) found = this.rowToFact(row);
     }
     if (!found) return null;
+    if (found.isPrivate && !options.allowPrivate) {
+      throw new Error("隐私信息不允许通过工具删除，请由用户在记忆面板中手动删除");
+    }
 
     this.recordHistory(scope, "deleted", { fact: this.factToSnapshot(found) });
     this.db.prepare("DELETE FROM memory_facts WHERE id = ?").run(found.id);
     this.db.prepare("DELETE FROM memory_fts_v2 WHERE entity_id = ?").run(found.id);
     this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(found.id);
+    if (found.isPrivate) {
+      this.db.prepare("DELETE FROM memory_privacy_grants WHERE fact_id = ?").run(found.id);
+    }
     return found;
+  }
+
+  // ── Privacy Vault Operations (Global `user` scope only) ──────────────────
+
+  setFactPrivacy(
+    sourceScope: string,
+    factId: string,
+    input: { isPrivate: boolean; privateLabel?: string }
+  ): MemoryFact | null {
+    const row = this.db
+      .prepare("SELECT * FROM memory_facts WHERE id = ? AND scope = ? AND superseded_by IS NULL LIMIT 1")
+      .get(factId, sourceScope) as FactRow | undefined;
+    if (!row) return null;
+
+    const now = new Date().toISOString();
+    const currentlyPrivate = Boolean(row.is_private);
+
+    if (input.isPrivate) {
+      const plaintext = currentlyPrivate ? this.privacyVault.decrypt(row.text) : row.text;
+      const label =
+        (input.privateLabel || "").trim().slice(0, 80) ||
+        row.private_label ||
+        inferPrivacyLabel(plaintext);
+      const contentHash = hashScopedText(plaintext);
+      const encrypted = this.privacyVault.encrypt(plaintext);
+
+      this.db
+        .prepare(
+          `UPDATE memory_facts
+           SET scope = ?, is_private = 1, private_label = ?, text = ?, tokenized_content = '',
+               content_hash = ?, proactive = 0, always_inject = 0, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(USER_MEMORY_SCOPE, label, encrypted, contentHash, now, factId);
+
+      this.db.prepare("DELETE FROM memory_fts_v2 WHERE entity_id = ?").run(factId);
+      this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(factId);
+      this.redactHistoryForFact(factId, label);
+
+      const updated = this.getFactById(factId)!;
+      this.recordHistory(USER_MEMORY_SCOPE, "privatized", {
+        fact: this.factToSnapshot(updated),
+      });
+      return updated;
+    }
+
+    if (!currentlyPrivate) {
+      return this.rowToFact(row);
+    }
+
+    const plaintext = this.privacyVault.decrypt(row.text);
+    const dup = this.db
+      .prepare(
+        "SELECT id FROM memory_facts WHERE scope = ? AND text = ? AND superseded_by IS NULL AND COALESCE(is_private, 0) = 0 AND id != ? LIMIT 1"
+      )
+      .get(USER_MEMORY_SCOPE, plaintext, factId) as { id: string } | undefined;
+    if (dup) {
+      throw new Error("普通记忆中已存在相同内容，无法直接移出隐私");
+    }
+
+    let tags: string[] = [];
+    try {
+      tags = JSON.parse(row.tags_json || "[]") as string[];
+    } catch {
+      tags = [];
+    }
+    const tokenized = tokenizeForFts(`${plaintext} ${tags.join(" ")}`);
+    const contentHash = hashScopedText(plaintext);
+
+    this.db
+      .prepare(
+        `UPDATE memory_facts
+         SET is_private = 0, private_label = '', text = ?, tokenized_content = ?, content_hash = ?,
+             proactive = 1, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(plaintext, tokenized, contentHash, now, factId);
+
+    this.upsertFtsRow(factId, "fact", USER_MEMORY_SCOPE, tokenized, tags.join(" "));
+    if (this.embeddingConfig) {
+      void this.tryIndexEmbedding(factId, USER_MEMORY_SCOPE, plaintext);
+    }
+    this.db
+      .prepare("UPDATE memory_privacy_grants SET revoked_at = ? WHERE fact_id = ? AND revoked_at IS NULL")
+      .run(now, factId);
+
+    const restored = this.getFactById(factId)!;
+    this.recordHistory(USER_MEMORY_SCOPE, "unprivatized", {
+      fact: this.factToSnapshot(restored),
+    });
+    return restored;
+  }
+
+  batchPrivatize(sourceScope: string, factIds: string[]): MemoryFact[] {
+    const uniqueIds = Array.from(new Set(factIds));
+    const results: MemoryFact[] = [];
+    for (const id of uniqueIds) {
+      const updated = this.setFactPrivacy(sourceScope, id, { isPrivate: true });
+      if (updated) results.push(updated);
+    }
+    return results;
+  }
+
+  revealPrivateFact(factId: string): {
+    id: string;
+    privateLabel: string;
+    category: MemoryCategory;
+    text: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM memory_facts WHERE id = ? AND scope = ? AND is_private = 1 AND superseded_by IS NULL LIMIT 1"
+      )
+      .get(factId, USER_MEMORY_SCOPE) as FactRow | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      privateLabel: row.private_label || "隐私信息",
+      category: normalizeMemoryCategory(row.category),
+      text: this.privacyVault.decrypt(row.text),
+    };
+  }
+
+  revealPrivateCandidate(candidateId: string): {
+    id: string;
+    privateLabel: string;
+    category: MemoryCategory;
+    text: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM memory_candidates WHERE id = ? AND scope = ? AND COALESCE(suggested_private, 0) = 1 LIMIT 1"
+      )
+      .get(candidateId, USER_MEMORY_SCOPE) as CandidateRow | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      privateLabel: row.private_label || "隐私信息",
+      category: normalizeMemoryCategory(row.category),
+      text: this.privacyVault.decrypt(row.text),
+    };
+  }
+
+  listPrivateMeta(): Array<{
+    id: string;
+    privateLabel: string;
+    category: MemoryCategory;
+    updatedAt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT id, private_label, category, updated_at
+         FROM memory_facts
+         WHERE scope = ? AND is_private = 1 AND superseded_by IS NULL
+         ORDER BY updated_at DESC, rowid DESC`
+      )
+      .all(USER_MEMORY_SCOPE) as Array<{
+      id: string;
+      private_label: string;
+      category: string;
+      updated_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      privateLabel: r.private_label || "隐私信息",
+      category: normalizeMemoryCategory(r.category),
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  decryptPrivateFactsByIds(factIds: string[]): Array<{
+    id: string;
+    privateLabel: string;
+    category: MemoryCategory;
+    text: string;
+  }> {
+    const uniqueIds = Array.from(new Set(factIds.map((id) => id.trim()).filter(Boolean)));
+    const out: Array<{ id: string; privateLabel: string; category: MemoryCategory; text: string }> = [];
+    for (const id of uniqueIds) {
+      const revealed = this.revealPrivateFact(id);
+      if (revealed) out.push(revealed);
+    }
+    return out;
+  }
+
+  createPrivacyGrants(params: {
+    channelId: string;
+    botId: string;
+    factIds: string[];
+    grantMode: PrivacyGrantMode;
+    ttlMinutes?: number;
+  }): MemoryPrivacyGrant[] {
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const ttlMin = Math.max(1, Math.min(240, params.ttlMinutes ?? 30));
+    const expiresAt = new Date(
+      nowMs + (params.grantMode === "once" ? 60_000 : ttlMin * 60_000)
+    ).toISOString();
+
+    const metaMap = new Map(this.listPrivateMeta().map((m) => [m.id, m]));
+    const created: MemoryPrivacyGrant[] = [];
+    for (const factId of Array.from(new Set(params.factIds))) {
+      const meta = metaMap.get(factId);
+      if (!meta) continue;
+      // Supersede any existing active grant for the same triple
+      this.db
+        .prepare(
+          `UPDATE memory_privacy_grants
+           SET revoked_at = ?
+           WHERE channel_id = ? AND bot_id = ? AND fact_id = ? AND revoked_at IS NULL`
+        )
+        .run(now, params.channelId, params.botId, factId);
+
+      const id = `pgr_${crypto.randomBytes(6).toString("hex")}`;
+      this.db
+        .prepare(
+          `INSERT INTO memory_privacy_grants
+           (id, channel_id, bot_id, fact_id, grant_mode, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(id, params.channelId, params.botId, factId, params.grantMode, expiresAt, now);
+
+      created.push({
+        id,
+        channelId: params.channelId,
+        botId: params.botId,
+        factId,
+        privateLabel: meta.privateLabel,
+        grantMode: params.grantMode,
+        expiresAt,
+        createdAt: now,
+      });
+    }
+    return created;
+  }
+
+  listActivePrivacyGrants(channelId: string, botId?: string): MemoryPrivacyGrant[] {
+    const now = new Date().toISOString();
+    const clauses = [
+      "g.channel_id = ?",
+      "g.grant_mode = 'session'",
+      "g.revoked_at IS NULL",
+      "g.expires_at > ?",
+      "f.scope = ?",
+      "f.is_private = 1",
+      "f.superseded_by IS NULL",
+    ];
+    const params: unknown[] = [channelId, now, USER_MEMORY_SCOPE];
+    if (botId) {
+      clauses.push("g.bot_id = ?");
+      params.push(botId);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT g.*, f.private_label
+         FROM memory_privacy_grants g
+         INNER JOIN memory_facts f ON f.id = g.fact_id
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY g.created_at DESC`
+      )
+      .all(...params) as PrivacyGrantRow[];
+
+    return rows.map((r) => ({
+      id: r.id,
+      channelId: r.channel_id,
+      botId: r.bot_id,
+      factId: r.fact_id,
+      privateLabel: r.private_label || "隐私信息",
+      grantMode: r.grant_mode === "once" ? "once" : "session",
+      expiresAt: r.expires_at,
+      createdAt: r.created_at,
+      revokedAt: r.revoked_at ?? undefined,
+    }));
+  }
+
+  revokePrivacyGrants(params: { channelId: string; botId?: string; factId?: string }): number {
+    const now = new Date().toISOString();
+    const clauses = ["channel_id = ?", "revoked_at IS NULL"];
+    const args: unknown[] = [now, params.channelId];
+    if (params.botId) {
+      clauses.push("bot_id = ?");
+      args.push(params.botId);
+    }
+    if (params.factId) {
+      clauses.push("fact_id = ?");
+      args.push(params.factId);
+    }
+    const res = this.db
+      .prepare(`UPDATE memory_privacy_grants SET revoked_at = ? WHERE ${clauses.join(" AND ")}`)
+      .run(...args) as { changes?: number };
+    const revoked = Number(res?.changes ?? 0);
+    if (revoked > 0) {
+      this.recordPrivacyAudit({
+        channelId: params.channelId,
+        botId: params.botId || "*",
+        factId: params.factId,
+        privateLabel: params.factId ? this.listPrivateMeta().find((m) => m.id === params.factId)?.privateLabel || "隐私信息" : "全部已授权项",
+        reason: "用户手动收回授权",
+        decision: "revoked",
+      });
+    }
+    return revoked;
+  }
+
+  recordPrivacyAudit(entry: Omit<MemoryPrivacyAuditEntry, "id" | "at">): MemoryPrivacyAuditEntry {
+    const id = `paud_${crypto.randomBytes(6).toString("hex")}`;
+    const at = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO memory_privacy_audit
+         (id, channel_id, bot_id, fact_id, private_label, reason, decision, grant_mode, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        entry.channelId,
+        entry.botId,
+        entry.factId ?? null,
+        entry.privateLabel.slice(0, 80),
+        entry.reason.slice(0, 300),
+        entry.decision,
+        entry.grantMode ?? null,
+        at
+      );
+    // Keep most recent 500 audit records
+    this.db
+      .prepare(
+        `DELETE FROM memory_privacy_audit
+         WHERE id NOT IN (SELECT id FROM memory_privacy_audit ORDER BY at DESC, rowid DESC LIMIT 500)`
+      )
+      .run();
+    return { id, at, ...entry };
+  }
+
+  listPrivacyAudit(limit = 50): MemoryPrivacyAuditEntry[] {
+    const rows = this.db
+      .prepare("SELECT * FROM memory_privacy_audit ORDER BY at DESC, rowid DESC LIMIT ?")
+      .all(Math.max(1, Math.min(200, limit))) as PrivacyAuditRow[];
+    return rows.map((r) => ({
+      id: r.id,
+      channelId: r.channel_id,
+      botId: r.bot_id,
+      factId: r.fact_id ?? undefined,
+      privateLabel: r.private_label,
+      reason: r.reason,
+      decision: r.decision as MemoryPrivacyAuditEntry["decision"],
+      grantMode: r.grant_mode === "once" || r.grant_mode === "session" ? r.grant_mode : undefined,
+      at: r.at,
+    }));
+  }
+
+  private redactHistoryForFact(factId: string, label: string): void {
+    const rows = this.db
+      .prepare("SELECT id, fact_json, new_text, replaced_by FROM memory_history WHERE fact_json LIKE ?")
+      .all(`%${factId}%`) as Array<{
+      id: string;
+      fact_json: string | null;
+      new_text: string | null;
+      replaced_by: string | null;
+    }>;
+    for (const row of rows) {
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = row.fact_json ? (JSON.parse(row.fact_json) as Record<string, unknown>) : null;
+      } catch {
+        parsed = null;
+      }
+      if (!parsed || parsed.id !== factId) continue;
+      parsed.text = FULL_MASK_PLACEHOLDER;
+      parsed.isPrivate = true;
+      parsed.privateLabel = label;
+      this.db
+        .prepare("UPDATE memory_history SET fact_json = ?, new_text = ?, replaced_by = ? WHERE id = ?")
+        .run(
+          JSON.stringify(parsed),
+          row.new_text ? FULL_MASK_PLACEHOLDER : null,
+          row.replaced_by ? FULL_MASK_PLACEHOLDER : null,
+          row.id
+        );
+    }
   }
 
   // ── Experiences CRUD ─────────────────────────────────────────────────────
@@ -886,39 +1506,67 @@ export class BotMemoryStore {
     const text = normalizeTextKey(input.text).slice(0, 500);
     if (!text) throw new Error("候选事实内容不能为空");
 
-    const existing = this.listCandidates(scope);
-    if (existing.some((c) => c.text === text)) {
-      throw new Error("候选事实已存在");
+    const suggestedPrivate = Boolean(input.suggestedPrivate);
+    const targetScope = suggestedPrivate ? USER_MEMORY_SCOPE : scope;
+    const existingRows = this.db
+      .prepare("SELECT * FROM memory_candidates WHERE scope = ? ORDER BY created_at DESC, rowid DESC")
+      .all(targetScope) as CandidateRow[];
+
+    for (const row of existingRows) {
+      let existingPlain = row.text;
+      if (row.suggested_private) {
+        try {
+          existingPlain = this.privacyVault.decrypt(row.text);
+        } catch {
+          existingPlain = "";
+        }
+      }
+      if (existingPlain === text) {
+        throw new Error("候选事实已存在");
+      }
     }
-    if (existing.length >= MAX_CANDIDATES_PER_SCOPE) {
+    if (existingRows.length >= MAX_CANDIDATES_PER_SCOPE) {
       throw new Error("候选箱已满，请先处理现有候选");
     }
 
     const id = crypto.randomBytes(16).toString("hex");
     const category = normalizeMemoryCategory(input.category);
     const now = new Date().toISOString();
+    const privateLabel = suggestedPrivate
+      ? (input.privateLabel || "").trim().slice(0, 80) || inferPrivacyLabel(text)
+      : "";
+    const storedText = suggestedPrivate ? this.privacyVault.encrypt(text) : text;
+    const reason = (input.reason || "").trim().slice(0, 300);
+    const sourceTurn = (input.sourceTurn || "").trim().slice(0, 500);
+
     this.db
       .prepare(
-        `INSERT INTO memory_candidates (id, scope, text, category, reason, source_turn, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO memory_candidates
+         (id, scope, text, category, reason, source_turn, suggested_private, private_label, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
-        scope,
-        text,
+        targetScope,
+        storedText,
         category,
-        (input.reason || "").trim().slice(0, 300),
-        (input.sourceTurn || "").trim().slice(0, 500),
+        reason,
+        sourceTurn,
+        suggestedPrivate ? 1 : 0,
+        privateLabel,
         now
       );
 
     return {
       id,
-      scope,
-      text,
+      scope: targetScope,
+      text: suggestedPrivate ? FULL_MASK_PLACEHOLDER : text,
       category,
-      reason: (input.reason || "").trim().slice(0, 300),
-      sourceTurn: (input.sourceTurn || "").trim().slice(0, 500),
+      reason,
+      sourceTurn,
+      suggestedPrivate: suggestedPrivate || undefined,
+      privateLabel: privateLabel || undefined,
+      masked: suggestedPrivate || undefined,
       createdAt: now,
     };
   }
@@ -926,31 +1574,51 @@ export class BotMemoryStore {
   async resolveCandidate(
     scope: string,
     candidateId: string,
-    options: { accept: boolean; editedText?: string; category?: MemoryCategory }
+    options: {
+      accept: boolean;
+      editedText?: string;
+      category?: MemoryCategory;
+      asPrivate?: boolean;
+      privateLabel?: string;
+    }
   ): Promise<{ resolved: boolean; fact?: MemoryFact }> {
     const row = this.db
       .prepare("SELECT * FROM memory_candidates WHERE id = ? AND scope = ? LIMIT 1")
       .get(candidateId, scope) as CandidateRow | undefined;
     if (!row) return { resolved: false };
 
+    const isSuggestedPrivate = Boolean(row.suggested_private);
+    const plainText = isSuggestedPrivate ? this.privacyVault.decrypt(row.text) : row.text;
     const candidate = this.rowToCandidate(row);
     let savedFact: MemoryFact | undefined;
 
     if (options.accept) {
-      const text = (options.editedText || candidate.text).trim();
+      const text = (options.editedText || plainText).trim();
       const category = options.category ?? candidate.category;
-      savedFact = await this.saveFact(scope, {
+      const saveAsPrivate = options.asPrivate ?? isSuggestedPrivate;
+      const targetScope = saveAsPrivate ? USER_MEMORY_SCOPE : scope;
+      const privateLabel = saveAsPrivate
+        ? (options.privateLabel || row.private_label || "").trim() || inferPrivacyLabel(text)
+        : "";
+      savedFact = await this.saveFact(targetScope, {
         text,
         category,
         confidence: 1.0,
         source: candidate.sourceTurn || "conversation",
         tags: [],
-        proactive: true,
+        proactive: !saveAsPrivate,
         alwaysInject: false,
+        isPrivate: saveAsPrivate,
+        privateLabel,
       });
     } else {
       this.recordHistory(scope, "candidate_rejected", {
-        fact: { text: candidate.text, category: candidate.category, reason: candidate.reason },
+        fact: {
+          text: isSuggestedPrivate ? FULL_MASK_PLACEHOLDER : candidate.text,
+          category: candidate.category,
+          reason: candidate.reason,
+          ...(isSuggestedPrivate ? { isPrivate: true, privateLabel: row.private_label || "隐私信息" } : {}),
+        },
       });
     }
 
@@ -979,6 +1647,12 @@ export class BotMemoryStore {
     try {
       snap = JSON.parse(row.fact_json) as Record<string, unknown>;
     } catch {
+      return null;
+    }
+
+    const snapIsPrivate = Boolean(snap.isPrivate);
+    if (snapIsPrivate) {
+      // Private facts do not store plaintext in history snapshots, so they cannot be restored from history.
       return null;
     }
 
@@ -1066,6 +1740,9 @@ export class BotMemoryStore {
       this.db.prepare("DELETE FROM memory_facts WHERE id = ?").run(f.id);
       this.db.prepare("DELETE FROM memory_fts_v2 WHERE entity_id = ?").run(f.id);
       this.db.prepare("DELETE FROM memory_embeddings WHERE memory_id = ?").run(f.id);
+      if (f.isPrivate) {
+        this.db.prepare("DELETE FROM memory_privacy_grants WHERE fact_id = ?").run(f.id);
+      }
     }
 
     for (const e of targetExperiences) {
@@ -1088,6 +1765,9 @@ export class BotMemoryStore {
     this.db.prepare("DELETE FROM memory_history WHERE scope = ?").run(scope);
     this.db.prepare("DELETE FROM memory_fts_v2 WHERE scope = ?").run(scope);
     this.db.prepare("DELETE FROM memory_embeddings WHERE bot_id = ?").run(scope);
+    if (scope === USER_MEMORY_SCOPE) {
+      this.db.prepare("DELETE FROM memory_privacy_grants").run();
+    }
   }
 
   // ── Search & Auto-Injection ──────────────────────────────────────────────
@@ -1242,8 +1922,9 @@ export class BotMemoryStore {
     const scopes = this.resolveTargetScopes(params.botId, "all");
     const allFacts = this.listFactsAcrossScopes(scopes).filter((f) => isFactInjectable(f, nowMs));
     const allExperiences = this.listExperiencesAcrossScopes(scopes);
+    const lockedPrivateLabels = this.listPrivateMeta().map((m) => m.privateLabel);
 
-    if (allFacts.length === 0 && allExperiences.length === 0) {
+    if (allFacts.length === 0 && allExperiences.length === 0 && lockedPrivateLabels.length === 0) {
       return { text: "", inventoryMode: false, units: [], chars: 0, estimatedTokens: 0 };
     }
 
@@ -1319,17 +2000,32 @@ export class BotMemoryStore {
       allInjectableFacts: allFacts,
       allExperiences,
       searchHits,
+      lockedPrivateLabels,
       nowMs,
     });
   }
 
   // ── Export / Import / DSH Migration ──────────────────────────────────────
 
-  exportBackup(scope = USER_MEMORY_SCOPE): MemoryBackupPayload {
+  exportBackup(
+    scope = USER_MEMORY_SCOPE,
+    options: { includePrivate?: boolean } = {}
+  ): MemoryBackupPayload {
+    const facts = this.listFacts(scope, { includeSuperseded: false, includePrivate: false });
+    if (options.includePrivate && scope === USER_MEMORY_SCOPE) {
+      const privateRows = this.db
+        .prepare(
+          "SELECT * FROM memory_facts WHERE scope = ? AND is_private = 1 AND superseded_by IS NULL ORDER BY updated_at DESC, rowid DESC"
+        )
+        .all(USER_MEMORY_SCOPE) as FactRow[];
+      for (const r of privateRows) {
+        facts.push(this.rowToFact(r, { unmaskPrivate: true }));
+      }
+    }
     return buildDshBackupPayload({
-      facts: this.listFacts(scope, { includeSuperseded: false }),
+      facts,
       experiences: this.listExperiences(scope),
-      candidates: this.listCandidates(scope),
+      candidates: this.listCandidates(scope).filter((c) => !c.suggestedPrivate),
       history: this.listHistory(scope, MAX_HISTORY_PER_SCOPE).reverse(),
     });
   }
@@ -1676,6 +2372,9 @@ export class BotMemoryStore {
       if (!fact || !scopes.includes(fact.scope) || fact.supersededBy) {
         return { removed: false, message: `未找到属于当前作用域的记忆条目: ${id}` };
       }
+      if (fact.isPrivate) {
+        return { removed: false, message: "隐私信息不允许通过工具遗忘，请由用户在记忆面板中手动管理" };
+      }
       this.deleteFact(fact.scope, { id: fact.id });
       return {
         removed: true,
@@ -1768,25 +2467,29 @@ export class BotMemoryStore {
     scope: string;
     category: MemoryCategory;
     text: string;
+    plainContentHash?: string;
     tags: string[];
     importance: number;
     confidence: number;
     source: string;
     proactive: boolean;
     alwaysInject: boolean;
+    isPrivate?: boolean;
+    privateLabel?: string;
     recallCount: number;
     lastConfirmedAt: string;
     createdAt: string;
     updatedAt: string;
   }): void {
-    const tokenized = tokenizeForFts(`${params.text} ${params.tags.join(" ")}`);
-    const contentHash = hashScopedText(params.text);
+    const isPrivate = Boolean(params.isPrivate);
+    const tokenized = isPrivate ? "" : tokenizeForFts(`${params.text} ${params.tags.join(" ")}`);
+    const contentHash = params.plainContentHash ?? hashScopedText(params.text);
     this.db
       .prepare(
         `INSERT INTO memory_facts
          (id, scope, category, text, tokenized_content, tags_json, importance, confidence, source,
-          proactive, always_inject, recall_count, last_confirmed_at, content_hash, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          proactive, always_inject, is_private, private_label, recall_count, last_confirmed_at, content_hash, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         params.id,
@@ -1798,15 +2501,19 @@ export class BotMemoryStore {
         params.importance,
         params.confidence,
         params.source,
-        params.proactive ? 1 : 0,
-        params.alwaysInject ? 1 : 0,
+        isPrivate ? 0 : params.proactive ? 1 : 0,
+        isPrivate ? 0 : params.alwaysInject ? 1 : 0,
+        isPrivate ? 1 : 0,
+        isPrivate ? params.privateLabel || "隐私信息" : "",
         params.recallCount,
         params.lastConfirmedAt,
         contentHash,
         params.createdAt,
         params.updatedAt
       );
-    this.upsertFtsRow(params.id, "fact", params.scope, tokenized, params.tags.join(" "));
+    if (!isPrivate) {
+      this.upsertFtsRow(params.id, "fact", params.scope, tokenized, params.tags.join(" "));
+    }
   }
 
   private upsertFtsRow(
@@ -1926,7 +2633,7 @@ export class BotMemoryStore {
   private factToSnapshot(fact: MemoryFact): Record<string, unknown> {
     return {
       id: fact.id,
-      text: fact.text,
+      text: fact.isPrivate ? FULL_MASK_PLACEHOLDER : fact.text,
       category: fact.category,
       importance: fact.importance,
       confidence: fact.confidence,
@@ -1934,6 +2641,7 @@ export class BotMemoryStore {
       tags: fact.tags,
       proactive: fact.proactive,
       alwaysInject: fact.alwaysInject,
+      ...(fact.isPrivate ? { isPrivate: true, privateLabel: fact.privateLabel || "隐私信息" } : {}),
       recallCount: fact.recallCount,
       lastConfirmedAt: fact.lastConfirmedAt,
       createdAt: fact.createdAt,
@@ -1941,25 +2649,43 @@ export class BotMemoryStore {
     };
   }
 
-  private rowToFact(row: FactRow): MemoryFact {
+  private rowToFact(row: FactRow, options: { unmaskPrivate?: boolean } = {}): MemoryFact {
     let tags: string[] = [];
     try {
       tags = JSON.parse(row.tags_json || "[]") as string[];
     } catch {
       tags = [];
     }
+    const isPrivate = Boolean(row.is_private);
+    let text = row.text;
+    let masked = false;
+    if (isPrivate) {
+      if (options.unmaskPrivate) {
+        text = this.privacyVault.decrypt(row.text);
+      } else {
+        text = FULL_MASK_PLACEHOLDER;
+        masked = true;
+      }
+    }
     return {
       id: row.id,
       scope: row.scope,
       botId: parseBotIdFromScope(row.scope) ?? "",
       category: normalizeMemoryCategory(row.category),
-      text: row.text,
+      text,
       importance: Number(row.importance),
       confidence: Number(row.confidence),
       source: row.source,
       tags,
-      proactive: Boolean(row.proactive),
-      alwaysInject: Boolean(row.always_inject),
+      proactive: isPrivate ? false : Boolean(row.proactive),
+      alwaysInject: isPrivate ? false : Boolean(row.always_inject),
+      ...(isPrivate
+        ? {
+            isPrivate: true,
+            privateLabel: row.private_label || "隐私信息",
+            masked,
+          }
+        : {}),
       recallCount: Number(row.recall_count || 0),
       lastConfirmedAt: row.last_confirmed_at,
       supersededBy: row.superseded_by ?? undefined,
@@ -1988,13 +2714,21 @@ export class BotMemoryStore {
   }
 
   private rowToCandidate(row: CandidateRow): MemoryCandidate {
+    const suggestedPrivate = Boolean(row.suggested_private);
     return {
       id: row.id,
       scope: row.scope,
-      text: row.text,
+      text: suggestedPrivate ? FULL_MASK_PLACEHOLDER : row.text,
       category: normalizeMemoryCategory(row.category),
       reason: row.reason,
       sourceTurn: row.source_turn,
+      ...(suggestedPrivate
+        ? {
+            suggestedPrivate: true,
+            privateLabel: row.private_label || "隐私信息",
+            masked: true,
+          }
+        : {}),
       createdAt: row.created_at,
     };
   }

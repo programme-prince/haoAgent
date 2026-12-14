@@ -17210,3 +17210,105 @@ body,
   gap: 8px;
   margin-top: 4px;
 }
+
+/* ── Privacy Memory Vault & Approval Card ── */
+.mem-privacy-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mem-privacy-hint {
+  font-size: var(--font-label-xs-size);
+  color: var(--color-muted);
+  padding: 2px 4px 4px;
+  line-height: 1.4;
+}
+
+.mem-privacy-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-md);
+  font-size: var(--font-body-sm-size);
+  line-height: 1.4;
+  border: 1px solid var(--color-border);
+}
+
+.mem-privacy-banner.accent {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-ring);
+  color: var(--color-accent);
+}
+
+.mem-privacy-banner.warn {
+  background: var(--color-warning-soft);
+  border-color: var(--color-border-strong);
+  color: var(--color-warning);
+}
+
+.mem-private-card {
+  background: var(--color-surface-subtle);
+  border-color: var(--color-border-strong);
+}
+
+.mem-private-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mem-private-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--font-label-sm-size);
+  font-weight: 500;
+  color: var(--color-primary);
+}
+
+.mem-masked-text {
+  font-family: var(--font-code-sm-family);
+  letter-spacing: 0.16em;
+  color: var(--color-muted);
+  user-select: none;
+}
+
+.priv-q-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+  color: var(--color-primary);
+}
+
+.priv-q-option-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.priv-q-option {
+  flex: 1;
+  min-width: 0;
+}
+
+.priv-q-mask {
+  font-family: var(--font-code-sm-family);
+  letter-spacing: 0.16em;
+  user-select: none;
+}
+
+.priv-q-eye {
+  flex: none;
+}
+
+.priv-q-empty {
+  margin: 0;
+  padding: var(--space-sm) var(--space-xs);
+  color: var(--color-secondary);
+  font-size: var(--font-body-sm-size);
+}

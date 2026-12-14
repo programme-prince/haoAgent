@@ -53,6 +53,7 @@ import {
   type GroupReplyInput,
   type InteractiveRuntimeType,
   type McpServerConfig,
+  type MemoryCategory,
   type MessageRecord,
   type MessageRevisionPatch,
   type MessageRevisionRecord,
@@ -84,7 +85,7 @@ import type {
   HubCallerContext,
   HubTokenRegistry,
 } from "@haoagent/hub-mcp";
-import type { BotMemoryStore } from "@haoagent/memory";
+import { detectSensitiveMemory, inferPrivacyLabel, type BotMemoryStore } from "@haoagent/memory";
 import type { RuntimeManager, RuntimeSession } from "@haoagent/runtime";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
@@ -1773,6 +1774,9 @@ export class CollabEngine implements HubBackendBridge {
   ): { reset: number; channelId: string } {
     const channel = this.getChannel(channelId);
     if (!channel) throw new Error(`Channel not found: ${channelId}`);
+
+    // Revoke session-scoped privacy memory grants when session resets
+    this.memoryStore.revokePrivacyGrants({ channelId, botId: options?.botId });
 
     let res: { changes?: number };
     if (options?.botId) {
@@ -4108,7 +4112,54 @@ export class CollabEngine implements HubBackendBridge {
     return this.memoryStore.searchMemory(ctx.botId, input);
   }
 
+  private interceptSensitiveMemoryWrite(
+    ctx: HubCallerContext,
+    params: { text: string; category?: MemoryCategory; reason?: string }
+  ): { interceptedAsPrivateCandidate: true; candidate: MemoryCandidate; message: string } | null {
+    const detected = detectSensitiveMemory(params.text);
+    if (!detected.sensitive) return null;
+    const label = detected.label || inferPrivacyLabel(params.text);
+    let candidate: MemoryCandidate;
+    try {
+      candidate = this.memoryStore.addCandidate(USER_MEMORY_SCOPE, {
+        text: params.text,
+        category: params.category ?? "identity",
+        reason: params.reason || `自动拦截疑似敏感隐私信息（${label}），等待用户确认后加密存入全局隐私区`,
+        sourceTurn: `agent:${ctx.botId}`,
+        suggestedPrivate: true,
+        privateLabel: label,
+      });
+    } catch {
+      const existing = this.memoryStore
+        .listCandidates(USER_MEMORY_SCOPE)
+        .find((c) => c.suggestedPrivate && c.privateLabel === label);
+      candidate =
+        existing ?? {
+          id: "existing",
+          scope: USER_MEMORY_SCOPE,
+          text: "••••••••",
+          category: params.category ?? "identity",
+          reason: "已存在同类待确认隐私候选",
+          sourceTurn: `agent:${ctx.botId}`,
+          suggestedPrivate: true,
+          privateLabel: label,
+          masked: true,
+          createdAt: new Date().toISOString(),
+        };
+    }
+    return {
+      interceptedAsPrivateCandidate: true,
+      candidate,
+      message: `检测到敏感隐私信息（${label}），已拦截禁止写入普通记忆或 Bot 专属记忆，并已加密暂存至全局「待确认隐私候选」。请提醒用户在右侧「全局个人记忆」面板确认归入隐私信息库或拒绝销毁。`,
+    };
+  }
+
   async saveMemory(ctx: HubCallerContext, input: Parameters<HubBackendBridge["saveMemory"]>[1]) {
+    const intercepted = this.interceptSensitiveMemoryWrite(ctx, {
+      text: input.content,
+      category: input.category === "fact" ? "general" : input.category,
+    });
+    if (intercepted) return intercepted;
     return this.memoryStore.saveMemory(ctx.botId, input);
   }
 
@@ -4145,9 +4196,236 @@ export class CollabEngine implements HubBackendBridge {
     return this.memoryStore.listExperiencesAcrossScopes(scopes);
   }
 
-  async saveFact(ctx: HubCallerContext, input: SaveFactInput): Promise<MemoryFact> {
+  async saveFact(
+    ctx: HubCallerContext,
+    input: SaveFactInput
+  ): Promise<
+    | MemoryFact
+    | { interceptedAsPrivateCandidate: true; candidate: MemoryCandidate; message: string }
+  > {
+    if (input.isPrivate) {
+      const label = (input.privateLabel || "").trim() || inferPrivacyLabel(input.text);
+      const candidate = this.memoryStore.addCandidate(USER_MEMORY_SCOPE, {
+        text: input.text,
+        category: input.category === "fact" ? "general" : (input.category ?? "identity"),
+        reason: `Bot 不可直接写入隐私信息（${label}），已自动转为全局待确认隐私候选`,
+        sourceTurn: `agent:${ctx.botId}`,
+        suggestedPrivate: true,
+        privateLabel: label,
+      });
+      return {
+        interceptedAsPrivateCandidate: true,
+        candidate,
+        message: `Bot 无权直接保存隐私信息，已加密暂存至全局「待确认隐私候选」（${label}），请提示用户在记忆面板确认。`,
+      };
+    }
+    const intercepted = this.interceptSensitiveMemoryWrite(ctx, {
+      text: input.text,
+      category: input.category === "fact" ? "general" : input.category,
+    });
+    if (intercepted) return intercepted;
     const scope = this.memoryStore.resolveWriteScope(ctx.botId, input.scope, input.category);
-    return this.memoryStore.saveFact(scope, input);
+    return this.memoryStore.saveFact(scope, { ...input, isPrivate: false });
+  }
+
+  async requestPrivateMemory(
+    ctx: HubCallerContext,
+    params: { reason: string; labels?: string[] }
+  ): Promise<Record<string, unknown>> {
+    const vaultStatus = this.memoryStore.getVaultStatus();
+    if (!vaultStatus.unlocked) {
+      return {
+        granted: false,
+        items: [],
+        message: "用户的本地隐私保险库当前处于锁定状态，请提醒用户通过 haoAgent 桌面端解锁后再试。",
+      };
+    }
+
+    const allPrivate = this.memoryStore.listPrivateMeta();
+    if (allPrivate.length === 0) {
+      return {
+        granted: false,
+        items: [],
+        message: "全局隐私信息库中暂无记录。如需相关敏感信息，请直接向用户询问。",
+      };
+    }
+
+    const requestedLabels = (params.labels ?? []).map((l) => l.trim()).filter(Boolean);
+    let matched = allPrivate;
+    if (requestedLabels.length > 0) {
+      const filtered = allPrivate.filter((m) => {
+        const ml = m.privateLabel.toLowerCase();
+        return requestedLabels.some((rl) => {
+          const r = rl.toLowerCase();
+          return ml.includes(r) || r.includes(ml);
+        });
+      });
+      if (filtered.length > 0) matched = filtered;
+    }
+
+    // Check active session grants strictly bound to (ctx.channelId, ctx.botId)
+    const activeGrants = this.memoryStore.listActivePrivacyGrants(ctx.channelId, ctx.botId);
+    const activeGrantIds = new Set(activeGrants.map((g) => g.factId));
+    if (requestedLabels.length > 0) {
+      const allCovered = matched.every((m) => activeGrantIds.has(m.id));
+      if (allCovered) {
+        const decrypted = this.memoryStore.decryptPrivateFactsByIds(matched.map((m) => m.id));
+        for (const item of decrypted) {
+          this.memoryStore.recordPrivacyAudit({
+            channelId: ctx.channelId,
+            botId: ctx.botId,
+            factId: item.id,
+            privateLabel: item.privateLabel,
+            reason: params.reason,
+            decision: "allowed",
+            grantMode: "session",
+          });
+        }
+        return {
+          granted: true,
+          grant_mode: "session",
+          items: decrypted.map((d) => ({ id: d.id, label: d.privateLabel, content: d.text })),
+          note: "以上为当前会话已授权的隐私信息，仅用于完成当前任务，请勿写入普通记忆或泄露给无关会话。",
+        };
+      }
+    } else if (activeGrants.length > 0) {
+      const grantedIds = activeGrants.map((g) => g.factId);
+      const decrypted = this.memoryStore.decryptPrivateFactsByIds(grantedIds);
+      if (decrypted.length > 0) {
+        for (const item of decrypted) {
+          this.memoryStore.recordPrivacyAudit({
+            channelId: ctx.channelId,
+            botId: ctx.botId,
+            factId: item.id,
+            privateLabel: item.privateLabel,
+            reason: params.reason,
+            decision: "allowed",
+            grantMode: "session",
+          });
+        }
+        const remainingLabels = allPrivate
+          .filter((m) => !activeGrantIds.has(m.id))
+          .map((m) => m.privateLabel);
+        return {
+          granted: true,
+          grant_mode: "session",
+          items: decrypted.map((d) => ({ id: d.id, label: d.privateLabel, content: d.text })),
+          remaining_locked_labels: remainingLabels,
+          note: "已返回当前会话已授权的隐私信息；如还需其他锁定标签，请在 labels 参数中指定具体标签重新申请。",
+        };
+      }
+    }
+
+    // Request interactive user approval via ApprovalHub (never leaks plaintext to chat/model)
+    const { record, promise } = this.approvalHub.requestApproval({
+      traceId: ctx.traceId,
+      channelId: ctx.channelId,
+      botId: ctx.botId,
+      actionType: "private_memory",
+      summary: params.reason,
+      detail: {
+        reason: params.reason,
+        requestedLabels,
+        candidates: allPrivate.map((m) => ({
+          id: m.id,
+          privateLabel: m.privateLabel,
+          category: m.category,
+          preselected: matched.some((x) => x.id === m.id),
+        })),
+      },
+      timeoutSec: 300,
+    });
+
+    const res = await promise;
+    if (res.status !== "allowed") {
+      this.memoryStore.recordPrivacyAudit({
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        privateLabel: requestedLabels.join("、") || "隐私信息",
+        reason: params.reason,
+        decision: "denied",
+      });
+      return {
+        approval_id: record.id,
+        granted: false,
+        status: res.status,
+        items: [],
+        message: "用户未授权读取隐私信息，请使用占位符（如 [手机号]、[邮箱]）继续完成任务。",
+      };
+    }
+
+    let selectedFactIds = matched.map((m) => m.id);
+    let grantMode: "once" | "session" = "once";
+    let ttlMinutes = 30;
+    if (res.decisionNote) {
+      try {
+        const parsed = JSON.parse(res.decisionNote) as {
+          selectedFactIds?: unknown;
+          grantMode?: unknown;
+          ttlMinutes?: unknown;
+        };
+        if (Array.isArray(parsed.selectedFactIds)) {
+          selectedFactIds = parsed.selectedFactIds.map((x) => String(x || "").trim()).filter(Boolean);
+        }
+        if (parsed.grantMode === "session" || parsed.grantMode === "once") {
+          grantMode = parsed.grantMode;
+        }
+        if (typeof parsed.ttlMinutes === "number" && Number.isFinite(parsed.ttlMinutes)) {
+          ttlMinutes = Math.max(1, Math.min(240, Math.floor(parsed.ttlMinutes)));
+        }
+      } catch {
+        // Fallback to matched items with once mode
+      }
+    }
+
+    const validIdSet = new Set(allPrivate.map((m) => m.id));
+    selectedFactIds = selectedFactIds.filter((id) => validIdSet.has(id));
+    if (selectedFactIds.length === 0) {
+      this.memoryStore.recordPrivacyAudit({
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        privateLabel: requestedLabels.join("、") || "隐私信息",
+        reason: params.reason,
+        decision: "denied",
+      });
+      return {
+        approval_id: record.id,
+        granted: false,
+        items: [],
+        message: "用户未勾选任何隐私条目，请使用占位符继续完成任务。",
+      };
+    }
+
+    if (grantMode === "session") {
+      this.memoryStore.createPrivacyGrants({
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        factIds: selectedFactIds,
+        grantMode: "session",
+        ttlMinutes,
+      });
+    }
+
+    const decrypted = this.memoryStore.decryptPrivateFactsByIds(selectedFactIds);
+    for (const item of decrypted) {
+      this.memoryStore.recordPrivacyAudit({
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        factId: item.id,
+        privateLabel: item.privateLabel,
+        reason: params.reason,
+        decision: "allowed",
+        grantMode,
+      });
+    }
+
+    return {
+      approval_id: record.id,
+      granted: true,
+      grant_mode: grantMode,
+      items: decrypted.map((d) => ({ id: d.id, label: d.privateLabel, content: d.text })),
+      note: "以上为用户本次授权的隐私信息，仅用于完成当前任务，请勿写入普通记忆或泄露给无关会话。",
+    };
   }
 
   async editFact(
@@ -4193,6 +4471,17 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   async createCandidate(ctx: HubCallerContext, input: CreateCandidateInput): Promise<MemoryCandidate> {
+    const detected = detectSensitiveMemory(input.text);
+    if (detected.sensitive || input.suggestedPrivate) {
+      const label = (input.privateLabel || "").trim() || detected.label || inferPrivacyLabel(input.text);
+      return this.memoryStore.addCandidate(USER_MEMORY_SCOPE, {
+        ...input,
+        scope: "user",
+        suggestedPrivate: true,
+        privateLabel: label,
+        reason: input.reason || `检测到疑似敏感信息（${label}），建议确认后加密归入全局隐私库`,
+      });
+    }
     const scope = input.scope === "bot" ? botMemoryScope(ctx.botId) : USER_MEMORY_SCOPE;
     return this.memoryStore.addCandidate(scope, input);
   }

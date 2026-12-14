@@ -48,6 +48,9 @@ export interface MemoryFact {
   tags: string[];
   proactive: boolean;
   alwaysInject: boolean;
+  isPrivate?: boolean;
+  privateLabel?: string;
+  masked?: boolean;
   recallCount: number;
   lastConfirmedAt: string;
   supersededBy?: string;
@@ -73,6 +76,9 @@ export interface MemoryCandidate {
   category: MemoryCategory;
   reason: string;
   sourceTurn: string;
+  suggestedPrivate?: boolean;
+  privateLabel?: string;
+  masked?: boolean;
   createdAt: string;
 }
 
@@ -87,7 +93,41 @@ export type MemoryHistoryAction =
   | "imported"
   | "experience_saved"
   | "experience_grouped"
-  | "experience_deleted";
+  | "experience_deleted"
+  | "privatized"
+  | "unprivatized"
+  | "privacy_accessed";
+
+export type PrivacyGrantMode = "once" | "session";
+
+export interface MemoryPrivacyGrant {
+  id: string;
+  channelId: string;
+  botId: string;
+  factId: string;
+  privateLabel: string;
+  grantMode: PrivacyGrantMode;
+  expiresAt: string;
+  createdAt: string;
+  revokedAt?: string;
+}
+
+export interface MemoryPrivacyAuditEntry {
+  id: string;
+  channelId: string;
+  botId: string;
+  factId?: string;
+  privateLabel: string;
+  reason: string;
+  decision: "allowed" | "denied" | "manual_grant" | "revoked";
+  grantMode?: PrivacyGrantMode;
+  at: string;
+}
+
+export interface MemoryVaultStatus {
+  unlocked: boolean;
+  encryptionMode: "safeStorage" | "dev_keyfile" | "env" | "locked";
+}
 
 export interface MemoryHistoryEvent {
   id: string;
@@ -134,11 +174,13 @@ export interface MemorySnapshotResponse {
   history: MemoryHistoryEvent[];
   counts: {
     facts: number;
+    privateFacts?: number;
     experiences: number;
     candidates: number;
     history: number;
     byCategory: Record<string, number>;
   };
+  vaultStatus?: MemoryVaultStatus;
   dshMigrationAvailable?: DshMigrationSourceInfo | null;
 }
 
@@ -224,6 +266,8 @@ export const SaveFactInputSchema = z.object({
   tags: z.array(z.string()).optional().default([]),
   proactive: z.boolean().optional().default(true),
   alwaysInject: z.boolean().optional().default(false),
+  isPrivate: z.boolean().optional().default(false),
+  privateLabel: z.string().max(80).optional().default(""),
   scope: MemoryWriteScopeSchema.optional(),
 });
 export type SaveFactInput = z.input<typeof SaveFactInputSchema>;
@@ -234,6 +278,7 @@ export const EditFactInputSchema = z.object({
   text: z.string().min(1).max(1000),
   category: FlexibleMemoryCategorySchema.optional(),
   tags: z.array(z.string()).optional(),
+  privateLabel: z.string().max(80).optional(),
 });
 export type EditFactInput = z.infer<typeof EditFactInputSchema>;
 
@@ -262,6 +307,8 @@ export const CreateCandidateInputSchema = z.object({
   category: FlexibleMemoryCategorySchema.optional().default("general"),
   reason: z.string().max(300).optional().default(""),
   sourceTurn: z.string().max(500).optional().default(""),
+  suggestedPrivate: z.boolean().optional().default(false),
+  privateLabel: z.string().max(80).optional().default(""),
   scope: MemoryWriteScopeSchema.optional(),
 });
 export type CreateCandidateInput = z.input<typeof CreateCandidateInputSchema>;
@@ -270,8 +317,38 @@ export const ResolveCandidateInputSchema = z.object({
   accept: z.boolean(),
   editedText: z.string().max(1000).optional(),
   category: FlexibleMemoryCategorySchema.optional(),
+  asPrivate: z.boolean().optional(),
+  privateLabel: z.string().max(80).optional(),
 });
 export type ResolveCandidateInput = z.infer<typeof ResolveCandidateInputSchema>;
+
+export const SetFactPrivacyInputSchema = z.object({
+  scope: z.string().min(1).default(USER_MEMORY_SCOPE),
+  isPrivate: z.boolean(),
+  privateLabel: z.string().max(80).optional(),
+});
+export type SetFactPrivacyInput = z.input<typeof SetFactPrivacyInputSchema>;
+
+export const BatchPrivatizeInputSchema = z.object({
+  scope: z.string().min(1).default(USER_MEMORY_SCOPE),
+  factIds: z.array(z.string().min(1)).min(1),
+});
+export type BatchPrivatizeInput = z.input<typeof BatchPrivatizeInputSchema>;
+
+export const GrantPrivateMemoryInputSchema = z.object({
+  channelId: z.string().min(1),
+  botId: z.string().min(1),
+  factIds: z.array(z.string().min(1)).min(1),
+  ttlMinutes: z.number().int().min(1).max(240).optional().default(30),
+});
+export type GrantPrivateMemoryInput = z.input<typeof GrantPrivateMemoryInputSchema>;
+
+export const RevokePrivacyGrantsInputSchema = z.object({
+  channelId: z.string().min(1),
+  botId: z.string().min(1).optional(),
+  factId: z.string().min(1).optional(),
+});
+export type RevokePrivacyGrantsInput = z.input<typeof RevokePrivacyGrantsInputSchema>;
 
 export const DeleteSelectedMemoryInputSchema = z.object({
   scope: z.string().min(1).default(USER_MEMORY_SCOPE),

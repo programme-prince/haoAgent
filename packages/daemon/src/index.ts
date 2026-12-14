@@ -1,5 +1,6 @@
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
-import { startDaemonServer } from "./server.js";
+import { parsePrivacyKeyString } from "@haoagent/memory";
+import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 export * from "./server.js";
 export * from "./db/schema.js";
@@ -17,30 +18,60 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
   const host = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
   const port = Number(process.env.HAOAGENT_PORT || DEFAULT_DAEMON_PORT);
 
+  let activeDaemon: DaemonInstance | null = null;
+  let pendingPrivacyKey: { keyBase64: string; mode: "safeStorage" | "dev_keyfile" | "env" } | null = null;
+  let shuttingDown = false;
+
+  const applyPrivacyKeyMessage = (msg: { keyBase64?: unknown; mode?: unknown }) => {
+    if (typeof msg.keyBase64 !== "string" || !msg.keyBase64.trim()) return;
+    const mode =
+      msg.mode === "safeStorage" || msg.mode === "env" || msg.mode === "dev_keyfile"
+        ? msg.mode
+        : "safeStorage";
+    if (activeDaemon) {
+      try {
+        activeDaemon.memoryStore.setPrivacyKey(parsePrivacyKeyString(msg.keyBase64), mode);
+      } catch (err) {
+        console.error("[haoAgent Daemon] failed to apply IPC privacy key:", err);
+      }
+    } else {
+      pendingPrivacyKey = { keyBase64: msg.keyBase64, mode };
+    }
+  };
+
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log("\n[haoAgent Daemon] shutting down...");
+    try {
+      if (activeDaemon) await activeDaemon.close();
+    } finally {
+      process.exit(0);
+    }
+  };
+
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  process.on("message", (msg: unknown) => {
+    if (!msg || typeof msg !== "object") return;
+    const payload = msg as { type?: string; keyBase64?: unknown; mode?: unknown };
+    if (payload.type === "shutdown") {
+      void shutdown();
+    } else if (payload.type === "privacy_vault_key") {
+      applyPrivacyKeyMessage(payload);
+    }
+  });
+
   startDaemonServer({ host, port })
     .then((daemon) => {
+      activeDaemon = daemon;
+      if (pendingPrivacyKey) {
+        applyPrivacyKeyMessage(pendingPrivacyKey);
+        pendingPrivacyKey = null;
+      }
       console.log(`[haoAgent Daemon] listening on ${daemon.baseUrl}`);
       console.log(`[haoAgent Daemon] Hub MCP endpoint: ${daemon.baseUrl}/mcp`);
       console.log(`[haoAgent Daemon] WebSocket bus:   ws://${daemon.host}:${daemon.port}/ws`);
-
-      let shuttingDown = false;
-      const shutdown = async () => {
-        if (shuttingDown) return;
-        shuttingDown = true;
-        console.log("\n[haoAgent Daemon] shutting down...");
-        try {
-          await daemon.close();
-        } finally {
-          process.exit(0);
-        }
-      };
-      process.on("SIGINT", () => void shutdown());
-      process.on("SIGTERM", () => void shutdown());
-      process.on("message", (msg: unknown) => {
-        if (msg && typeof msg === "object" && (msg as { type?: string }).type === "shutdown") {
-          void shutdown();
-        }
-      });
     })
     .catch((err) => {
       console.error("[haoAgent Daemon] failed to start:", err);

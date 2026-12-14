@@ -68,6 +68,7 @@ import { collectSessionChanges, type SessionFileChange } from "./session-changes
 import { SessionChangesCard } from "./components/SessionChangesCard.js";
 import { FileTypeIcon, resolveFileIconKind } from "./components/FileTypeIcon.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
+import { PrivateMemoryApprovalCard } from "./components/PrivateMemoryApprovalCard.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
 import {
@@ -2601,7 +2602,13 @@ export function App() {
     };
   };
   const activeApprovals = approvals.filter((approval) => approval.channelId === activeChannelId);
-  const toolApprovals = activeApprovals.filter(approval => approval.detail.toolName !== "AskUserQuestion");
+  const privateMemoryRequests = activeApprovals
+    .filter((approval) => approval.actionType === "private_memory")
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const toolApprovals = activeApprovals.filter(
+    (approval) =>
+      approval.detail.toolName !== "AskUserQuestion" && approval.actionType !== "private_memory"
+  );
   const questionRequests = activeApprovals.filter(approval => approval.detail.toolName === "AskUserQuestion")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const visibleQuestionId = questionRequests.find(approval => approval.id === selectedQuestionId)?.id ?? questionRequests[0]?.id;
@@ -5210,6 +5217,17 @@ export function App() {
                     />
                   </div>
                 ))}
+                {privateMemoryRequests.length > 0 && questionRequests.length === 0 && (
+                  <PrivateMemoryApprovalCard
+                    key={privateMemoryRequests[0].id}
+                    approval={privateMemoryRequests[0]}
+                    botName={botMap.get(privateMemoryRequests[0].botId)?.name || privateMemoryRequests[0].botId}
+                    onResolved={(id, notice) => {
+                      setApprovals(prev => prev.filter(approval => approval.id !== id));
+                      if (notice) showToastMsg(notice);
+                    }}
+                  />
+                )}
                 {showScrollBottom && messages.length > 0 && (
                   <button
                     type="button"

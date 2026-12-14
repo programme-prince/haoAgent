@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AnswerWorkItemInputSchema,
+  BatchPrivatizeInputSchema,
   CelebrateTokenMilestoneInputSchema,
   CloseWorkItemInputSchema,
   CommentWorkItemInputSchema,
@@ -20,10 +21,13 @@ import {
   DeleteSelectedMemoryInputSchema,
   DispatchTaskSchema,
   EditFactInputSchema,
+  GrantPrivateMemoryInputSchema,
   ResolveCandidateInputSchema,
+  RevokePrivacyGrantsInputSchema,
   SaveExperienceInputSchema,
   SaveFactInputSchema,
   SearchMemoriesInputSchema,
+  SetFactPrivacyInputSchema,
   UpdateFactQualityInputSchema,
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -476,6 +480,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       : undefined;
   const memoryStore = new BotMemoryStore({
     db,
+    dataDir,
     resolveMemoryPath: (botId) => path.join(getBotDir(botId, dataDir), "MEMORY.md"),
     embeddingConfig: envEmbeddingConfig,
   });
@@ -1056,6 +1061,73 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!fact) return sendJson(res, 404, { error: "事实不存在" });
         return sendJson(res, 200, { fact });
       }
+      if (pathname === "/api/v1/memory/facts/batch-privatize" && req.method === "POST") {
+        const parsed = BatchPrivatizeInputSchema.parse(await readJsonBody(req));
+        const facts = memoryStore.batchPrivatize(parsed.scope, parsed.factIds);
+        return sendJson(res, 200, { ok: true, count: facts.length, facts });
+      }
+      const memFactPrivacyMatch = pathname.match(/^\/api\/v1\/memory\/facts\/([^/]+)\/privacy$/);
+      if (memFactPrivacyMatch && req.method === "POST") {
+        const factId = decodeURIComponent(memFactPrivacyMatch[1]);
+        const parsed = SetFactPrivacyInputSchema.parse(await readJsonBody(req));
+        const fact = memoryStore.setFactPrivacy(parsed.scope, factId, {
+          isPrivate: parsed.isPrivate,
+          privateLabel: parsed.privateLabel,
+        });
+        if (!fact) return sendJson(res, 404, { error: "事实不存在" });
+        return sendJson(res, 200, { fact });
+      }
+      const memFactRevealMatch = pathname.match(/^\/api\/v1\/memory\/facts\/([^/]+)\/reveal$/);
+      if (memFactRevealMatch && req.method === "POST") {
+        const factId = decodeURIComponent(memFactRevealMatch[1]);
+        const revealed = memoryStore.revealPrivateFact(factId);
+        if (!revealed) return sendJson(res, 404, { error: "隐私条目不存在" });
+        return sendJson(res, 200, revealed);
+      }
+      const memCandRevealMatch = pathname.match(/^\/api\/v1\/memory\/candidates\/([^/]+)\/reveal$/);
+      if (memCandRevealMatch && req.method === "POST") {
+        const candId = decodeURIComponent(memCandRevealMatch[1]);
+        const revealed = memoryStore.revealPrivateCandidate(candId);
+        if (!revealed) return sendJson(res, 404, { error: "隐私候选不存在" });
+        return sendJson(res, 200, revealed);
+      }
+      if (pathname === "/api/v1/memory/privacy/grants" && req.method === "GET") {
+        const channelId = url.searchParams.get("channelId")?.trim() || "";
+        const botId = url.searchParams.get("botId")?.trim() || undefined;
+        const grants = channelId ? memoryStore.listActivePrivacyGrants(channelId, botId) : [];
+        return sendJson(res, 200, { grants, vaultStatus: memoryStore.getVaultStatus() });
+      }
+      if (pathname === "/api/v1/memory/privacy/grants" && req.method === "POST") {
+        const parsed = GrantPrivateMemoryInputSchema.parse(await readJsonBody(req));
+        const grants = memoryStore.createPrivacyGrants({
+          channelId: parsed.channelId,
+          botId: parsed.botId,
+          factIds: parsed.factIds,
+          grantMode: "session",
+          ttlMinutes: parsed.ttlMinutes,
+        });
+        for (const g of grants) {
+          memoryStore.recordPrivacyAudit({
+            channelId: parsed.channelId,
+            botId: parsed.botId,
+            factId: g.factId,
+            privateLabel: g.privateLabel,
+            reason: "用户在记忆面板手动临时授权",
+            decision: "manual_grant",
+            grantMode: "session",
+          });
+        }
+        return sendJson(res, 201, { grants });
+      }
+      if (pathname === "/api/v1/memory/privacy/grants/revoke" && req.method === "POST") {
+        const parsed = RevokePrivacyGrantsInputSchema.parse(await readJsonBody(req));
+        const revoked = memoryStore.revokePrivacyGrants(parsed);
+        return sendJson(res, 200, { ok: true, revoked });
+      }
+      if (pathname === "/api/v1/memory/privacy/audit" && req.method === "GET") {
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50));
+        return sendJson(res, 200, { entries: memoryStore.listPrivacyAudit(limit) });
+      }
       const memFactMatch = pathname.match(/^\/api\/v1\/memory\/facts\/([^/]+)$/);
       if (memFactMatch) {
         const factId = decodeURIComponent(memFactMatch[1]);
@@ -1066,13 +1138,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               ? body.scope.trim()
               : USER_MEMORY_SCOPE;
           const parsed = EditFactInputSchema.parse({ ...body, id: factId });
-          const fact = await memoryStore.editFact(scope, parsed);
+          const fact = await memoryStore.editFact(scope, parsed, { allowPrivate: true });
           if (!fact) return sendJson(res, 404, { error: "事实不存在" });
           return sendJson(res, 200, { fact });
         }
         if (req.method === "DELETE") {
           const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
-          const deleted = memoryStore.deleteFact(scope, { id: factId });
+          const deleted = memoryStore.deleteFact(scope, { id: factId }, { allowPrivate: true });
           if (!deleted) return sendJson(res, 404, { error: "事实不存在" });
           return sendJson(res, 200, { deleted: true, fact: deleted });
         }
@@ -1148,11 +1220,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/memory/export" && req.method === "GET") {
         const scope = url.searchParams.get("scope")?.trim() || USER_MEMORY_SCOPE;
         const format = url.searchParams.get("format") || "json";
+        const includePrivate = url.searchParams.get("includePrivate") === "1";
         if (format === "markdown") {
           const markdown = memoryStore.exportMarkdown(scope);
           return sendJson(res, 200, { format: "markdown", scope, markdown });
         }
-        return sendJson(res, 200, { format: "json", scope, data: memoryStore.exportBackup(scope) });
+        return sendJson(res, 200, {
+          format: "json",
+          scope,
+          data: memoryStore.exportBackup(scope, { includePrivate }),
+        });
       }
       if (pathname === "/api/v1/memory/import/preview" && req.method === "POST") {
         const body = (await readJsonBody(req)) as {

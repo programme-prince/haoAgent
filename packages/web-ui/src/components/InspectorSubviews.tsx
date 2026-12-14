@@ -926,6 +926,7 @@ export function InspectorCapabilitiesTab(props: {
 
 export function InspectorMemorySubview(props: {
   bot: BotConfig | null;
+  channelId?: string | null;
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
@@ -933,6 +934,7 @@ export function InspectorMemorySubview(props: {
     <div className="ins-subview-body mem-subview-wrap">
       <MemoryPanel
         bot={props.bot}
+        channelId={props.channelId}
         onChanged={() => void props.onReload()}
         onToast={props.onToast}
       />

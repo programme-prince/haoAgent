@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeImage, shell } from "electron";
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
+import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
+import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, getDataDir } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerNotificationBridge } from "./notifications.js";
@@ -146,6 +147,52 @@ async function isDaemonHealthy(): Promise<boolean> {
   }
 }
 
+function ensureDesktopPrivacyKey(): { keyBase64: string; mode: "safeStorage" } | null {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) {
+      return null;
+    }
+    const dataDir = getDataDir();
+    fs.mkdirSync(dataDir, { recursive: true });
+    const encPath = path.join(dataDir, "privacy.key.enc");
+    const devPath = path.join(dataDir, "privacy.key");
+
+    if (fs.existsSync(encPath)) {
+      const encrypted = fs.readFileSync(encPath);
+      const keyBase64 = safeStorage.decryptString(encrypted).trim();
+      if (Buffer.from(keyBase64, "base64").length === 32) {
+        return { keyBase64, mode: "safeStorage" };
+      }
+    }
+
+    // Migrate existing dev key if present so previously encrypted dev records remain readable
+    let keyBase64 = "";
+    if (fs.existsSync(devPath)) {
+      const candidate = fs.readFileSync(devPath, "utf8").trim();
+      if (Buffer.from(candidate, "base64").length === 32) {
+        keyBase64 = candidate;
+      }
+    }
+    if (!keyBase64) {
+      keyBase64 = crypto.randomBytes(32).toString("base64");
+    }
+
+    const encrypted = safeStorage.encryptString(keyBase64);
+    fs.writeFileSync(encPath, encrypted, { mode: 0o600 });
+    if (fs.existsSync(devPath)) {
+      try {
+        fs.unlinkSync(devPath);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    return { keyBase64, mode: "safeStorage" };
+  } catch (err) {
+    console.warn("[haoAgent Desktop] Failed to prepare safeStorage privacy key:", err);
+    return null;
+  }
+}
+
 async function ensureDaemonRunning(): Promise<void> {
   if (await isDaemonHealthy()) return;
 
@@ -156,6 +203,7 @@ async function ensureDaemonRunning(): Promise<void> {
     return;
   }
 
+  const desktopKey = ensureDesktopPrivacyKey();
   const proc = spawn(process.execPath, [daemonEntry], {
     env: {
       ...process.env,
@@ -163,10 +211,22 @@ async function ensureDaemonRunning(): Promise<void> {
       HAOAGENT_RUN_DAEMON: "1",
       HAOAGENT_HOST: DAEMON_HOST,
       HAOAGENT_PORT: String(DAEMON_PORT),
+      ...(desktopKey ? { HAOAGENT_EXPECT_IPC_PRIVACY_KEY: "1" } : {}),
     },
     stdio: ["inherit", "inherit", "inherit", "ipc"],
   });
   daemonProc = proc;
+  if (desktopKey && proc.connected) {
+    try {
+      proc.send({
+        type: "privacy_vault_key",
+        keyBase64: desktopKey.keyBase64,
+        mode: desktopKey.mode,
+      });
+    } catch {
+      // ignore if IPC channel already closed
+    }
+  }
   proc.once("exit", () => {
     if (daemonProc === proc) daemonProc = null;
   });

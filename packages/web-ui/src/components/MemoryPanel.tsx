@@ -8,6 +8,8 @@ import {
   type MemoryExperience,
   type MemoryFact,
   type MemoryImportPreview,
+  type MemoryPrivacyAuditEntry,
+  type MemoryPrivacyGrant,
   type MemorySnapshotResponse,
 } from "@haoagent/shared";
 import { api } from "../api.js";
@@ -16,13 +18,18 @@ import {
   IconCheckSquare,
   IconChevronRight,
   IconClock,
+  IconEye,
+  IconEyeOff,
   IconFolder,
   IconListTree,
+  IconLock,
   IconMoreHorizontal,
   IconPlus,
   IconRefresh,
+  IconShield,
   IconSparkles,
   IconTrash,
+  IconUnlock,
   IconUpload,
 } from "../icons.js";
 
@@ -54,7 +61,46 @@ const HISTORY_ACTION_LABELS: Record<string, string> = {
   experience_saved: "保存经历",
   experience_grouped: "归入经历",
   experience_deleted: "删除经历",
+  privatized: "归入隐私",
+  unprivatized: "移出隐私",
+  privacy_accessed: "隐私访问",
 };
+
+const AUDIT_DECISION_LABELS: Record<string, string> = {
+  allowed: "已放行",
+  denied: "已拒绝",
+  manual_grant: "手动授权",
+  revoked: "已收回",
+};
+
+const REVEAL_AUTO_HIDE_MS = 30_000;
+
+function guessPrivacyLabel(text: string): string {
+  const clean = (text || "").trim();
+  if (!clean) return "隐私信息";
+  if (/(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/.test(clean)) {
+    return "身份证号";
+  }
+  if (/(?<!\d)1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/.test(clean)) return "手机号";
+  if (/\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/.test(clean)) return "个人邮箱";
+  if (/(?:银行卡|卡号|信用卡|储蓄卡)/i.test(clean)) return "银行卡号";
+  if (/(?:家庭住址|居住地址|详细地址|收货地址|现居地址)/i.test(clean)) return "家庭住址";
+  if (/(?:微信号|wechat|vx)\s*[:：=]/i.test(clean)) return "微信号";
+  if (/(?:sk-[a-zA-Z0-9_-]{20,}|api[_-]?key|password|密码|口令)/i.test(clean)) return "密钥/密码";
+  const prefix = clean.match(/^([^\s:：=]{1,14})\s*[:：=]/);
+  if (prefix && prefix[1]) {
+    const label = prefix[1].replace(/^我的/, "").trim();
+    if (label.length >= 1 && label.length <= 16) return label;
+  }
+  return "隐私信息";
+}
+
+function formatRemainingMinutes(expiresAt: string): string {
+  const diffMs = Date.parse(expiresAt) - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return "即将过期";
+  const mins = Math.max(1, Math.ceil(diffMs / 60_000));
+  return `${mins} 分钟`;
+}
 
 const PREFERENCE_STALE_MS = 180 * 86_400_000;
 
@@ -108,6 +154,8 @@ export function computeCollapsedGroupScrollTop(params: {
 type ActiveModal =
   | null
   | { kind: "propose" }
+  | { kind: "create-private" }
+  | { kind: "privatize"; fact: MemoryFact }
   | { kind: "edit-fact"; fact: MemoryFact }
   | { kind: "quality"; fact: MemoryFact }
   | { kind: "experience"; experience?: MemoryExperience }
@@ -122,6 +170,7 @@ type ActiveModal =
 
 export function MemoryPanel(props: {
   bot?: BotConfig | null;
+  channelId?: string | null;
   onChanged?: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -131,7 +180,18 @@ export function MemoryPanel(props: {
 
   const [snapshot, setSnapshot] = useState<MemorySnapshotResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<"main" | "history">("main");
+  const [view, setView] = useState<"main" | "history" | "audit">("main");
+
+  // Privacy vault state (full-masked by default; local reveals auto-hide after 30s)
+  const [activeGrants, setActiveGrants] = useState<MemoryPrivacyGrant[]>([]);
+  const [auditEntries, setAuditEntries] = useState<MemoryPrivacyAuditEntry[]>([]);
+  const [revealedFacts, setRevealedFacts] = useState<Record<string, string>>({});
+  const [revealedCandidates, setRevealedCandidates] = useState<Record<string, string>>({});
+  const revealTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; fact: MemoryFact } | null>(
+    null
+  );
+  const contextMenuRef = useRef<HTMLDivElement>(null);
 
   // Accordion expansion states (collapsed by default, preserved across refreshes)
   const [openedGroups, setOpenedGroups] = useState<Set<string>>(() => new Set());
@@ -150,6 +210,7 @@ export function MemoryPanel(props: {
   // Dialog form fields
   const [formText, setFormText] = useState("");
   const [formCategory, setFormCategory] = useState<MemoryCategory>("general");
+  const [formPrivateLabel, setFormPrivateLabel] = useState("");
   const [formReason, setFormReason] = useState("");
   const [formSourceTurn, setFormSourceTurn] = useState("");
   const [formSaveDirect, setFormSaveDirect] = useState(false);
@@ -187,6 +248,45 @@ export function MemoryPanel(props: {
     };
   }, [openMenu]);
 
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    const onScroll = () => setContextMenu(null);
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [contextMenu]);
+
+  const clearAllReveals = useCallback(() => {
+    for (const timer of revealTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    revealTimersRef.current.clear();
+    setRevealedFacts({});
+    setRevealedCandidates({});
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of revealTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      revealTimersRef.current.clear();
+    };
+  }, []);
+
   const setGroupRef = (key: string, el: HTMLDivElement | null) => {
     if (el) groupRefs.current.set(key, el);
     else groupRefs.current.delete(key);
@@ -199,29 +299,67 @@ export function MemoryPanel(props: {
     }
   }, [props.bot, scopeMode]);
 
+  const loadGrants = useCallback(async () => {
+    if (!props.channelId) {
+      setActiveGrants([]);
+      return;
+    }
+    try {
+      const res = await api.getMemoryPrivacyGrants(props.channelId, props.bot?.id);
+      setActiveGrants(res.grants ?? []);
+    } catch {
+      setActiveGrants([]);
+    }
+  }, [props.channelId, props.bot?.id]);
+
+  const loadAudit = useCallback(async () => {
+    try {
+      const res = await api.getMemoryPrivacyAudit(80);
+      setAuditEntries(res.entries ?? []);
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : "读取隐私审计日志失败");
+    }
+  }, [props.onToast]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const data = await api.getMemorySnapshot(activeScope);
       setSnapshot(data);
+      if (activeScope === USER_MEMORY_SCOPE) {
+        await loadGrants();
+      }
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : "读取记忆失败");
     } finally {
       setLoading(false);
     }
-  }, [activeScope, props.onToast]);
+  }, [activeScope, loadGrants, props.onToast]);
 
   useEffect(() => {
     setSelecting(false);
     setSelectedFacts(new Set());
     setSelectedExps(new Set());
+    clearAllReveals();
     void load();
-  }, [load]);
+  }, [load, clearAllReveals]);
+
+  useEffect(() => {
+    if (view === "audit") {
+      void loadAudit();
+    }
+  }, [view, loadAudit]);
 
   const facts = snapshot?.facts ?? [];
+  const privateFacts = useMemo(() => facts.filter((f) => f.isPrivate), [facts]);
+  const normalFacts = useMemo(() => facts.filter((f) => !f.isPrivate), [facts]);
   const experiences = snapshot?.experiences ?? [];
   const candidates = snapshot?.candidates ?? [];
   const history = snapshot?.history ?? [];
+  const activeGrantMap = useMemo(
+    () => new Map(activeGrants.map((g) => [g.factId, g])),
+    [activeGrants]
+  );
 
   const groupedFacts = useMemo(() => {
     const map: Record<MemoryCategory, MemoryFact[]> = {
@@ -231,12 +369,12 @@ export function MemoryPanel(props: {
       general: [],
       lesson: [],
     };
-    for (const f of facts) {
+    for (const f of normalFacts) {
       const bucket = map[f.category] ?? map.general;
       bucket.push(f);
     }
     return map;
-  }, [facts]);
+  }, [normalFacts]);
 
   const visibleCategories = useMemo(() => {
     const base: MemoryCategory[] = ["identity", "preference", "decision", "general"];
@@ -267,7 +405,93 @@ export function MemoryPanel(props: {
     if (next.closing && key === "experiences") {
       setOpenedExps(next.openedExps);
     }
+    if (next.closing && key === "privacy") {
+      setRevealedFacts({});
+    }
   };
+
+  const toggleRevealFact = async (factId: string) => {
+    const timerKey = `fact:${factId}`;
+    if (revealedFacts[factId] !== undefined) {
+      const prevTimer = revealTimersRef.current.get(timerKey);
+      if (prevTimer) clearTimeout(prevTimer);
+      revealTimersRef.current.delete(timerKey);
+      setRevealedFacts((prev) => {
+        const next = { ...prev };
+        delete next[factId];
+        return next;
+      });
+      return;
+    }
+    try {
+      const res = await api.revealPrivateMemoryFact(factId);
+      setRevealedFacts((prev) => ({ ...prev, [factId]: res.text }));
+      const prevTimer = revealTimersRef.current.get(timerKey);
+      if (prevTimer) clearTimeout(prevTimer);
+      revealTimersRef.current.set(
+        timerKey,
+        setTimeout(() => {
+          revealTimersRef.current.delete(timerKey);
+          setRevealedFacts((prev) => {
+            const next = { ...prev };
+            delete next[factId];
+            return next;
+          });
+        }, REVEAL_AUTO_HIDE_MS)
+      );
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : "解密预览失败");
+    }
+  };
+
+  const toggleRevealCandidate = async (candidateId: string) => {
+    const timerKey = `cand:${candidateId}`;
+    if (revealedCandidates[candidateId] !== undefined) {
+      const prevTimer = revealTimersRef.current.get(timerKey);
+      if (prevTimer) clearTimeout(prevTimer);
+      revealTimersRef.current.delete(timerKey);
+      setRevealedCandidates((prev) => {
+        const next = { ...prev };
+        delete next[candidateId];
+        return next;
+      });
+      return;
+    }
+    try {
+      const res = await api.revealPrivateMemoryCandidate(candidateId);
+      setRevealedCandidates((prev) => ({ ...prev, [candidateId]: res.text }));
+      const prevTimer = revealTimersRef.current.get(timerKey);
+      if (prevTimer) clearTimeout(prevTimer);
+      revealTimersRef.current.set(
+        timerKey,
+        setTimeout(() => {
+          revealTimersRef.current.delete(timerKey);
+          setRevealedCandidates((prev) => {
+            const next = { ...prev };
+            delete next[candidateId];
+            return next;
+          });
+        }, REVEAL_AUTO_HIDE_MS)
+      );
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : "解密预览失败");
+    }
+  };
+
+  const openFactContextMenu = (e: React.MouseEvent, fact: MemoryFact) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 196;
+    const menuHeight = 200;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
+    setContextMenu({ x, y, fact });
+  };
+
+  const selectedNonPrivateFactIds = useMemo(() => {
+    const nonPrivSet = new Set(normalFacts.map((f) => f.id));
+    return Array.from(selectedFacts).filter((id) => nonPrivSet.has(id));
+  }, [normalFacts, selectedFacts]);
 
   const toggleExp = (id: string) => {
     setOpenedExps((prev) => {
@@ -317,15 +541,44 @@ export function MemoryPanel(props: {
   const openProposeModal = () => {
     setFormText("");
     setFormCategory("general");
+    setFormPrivateLabel("");
     setFormReason("");
     setFormSourceTurn("");
     setFormSaveDirect(false);
     setModal({ kind: "propose" });
   };
 
-  const openEditFactModal = (fact: MemoryFact) => {
+  const openCreatePrivateModal = () => {
+    setFormText("");
+    setFormPrivateLabel("");
+    setFormCategory("identity");
+    setModal({ kind: "create-private" });
+  };
+
+  const openPrivatizeModal = (fact: MemoryFact) => {
+    setFormPrivateLabel(guessPrivacyLabel(fact.text));
+    setModal({ kind: "privatize", fact });
+  };
+
+  const openEditFactModal = async (fact: MemoryFact) => {
+    if (fact.isPrivate) {
+      setBusy(true);
+      try {
+        const revealed = await api.revealPrivateMemoryFact(fact.id);
+        setFormText(revealed.text);
+        setFormCategory(fact.category);
+        setFormPrivateLabel(revealed.privateLabel || fact.privateLabel || "隐私信息");
+        setModal({ kind: "edit-fact", fact });
+      } catch (err) {
+        props.onToast(err instanceof Error ? err.message : "解密失败，无法编辑");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setFormText(fact.text);
     setFormCategory(fact.category);
+    setFormPrivateLabel("");
     setModal({ kind: "edit-fact", fact });
   };
 
@@ -423,6 +676,68 @@ export function MemoryPanel(props: {
     }
   };
 
+  const handleBatchPrivatize = () => {
+    if (selectedNonPrivateFactIds.length === 0) return;
+    setModal({
+      kind: "confirm",
+      title: `将把已选的 ${selectedNonPrivateFactIds.length} 条记忆加密归入「全局隐私信息」并从普通检索与自动注入中移除。确认归并？`,
+      onConfirm: async () => {
+        await runMutation(async () => {
+          await api.batchPrivatizeMemories({
+            scope: activeScope,
+            factIds: selectedNonPrivateFactIds,
+          });
+          setSelecting(false);
+          setSelectedFacts(new Set());
+          setSelectedExps(new Set());
+          setScopeMode("user");
+          setOpenedGroups((prev) => new Set(prev).add("privacy"));
+        }, "已加密归入全局隐私信息");
+      },
+    });
+  };
+
+  const handleGrantFactForSession = async (fact: MemoryFact) => {
+    if (!props.channelId || !props.bot) {
+      props.onToast("请在具体对话会话中使用临时授权");
+      return;
+    }
+    await runMutation(async () => {
+      await api.grantPrivateMemory({
+        channelId: props.channelId!,
+        botId: props.bot!.id,
+        factIds: [fact.id],
+        ttlMinutes: 30,
+      });
+    }, `已临时授权「${fact.privateLabel || "隐私信息"}」给 ${props.bot.name}（30 分钟）`);
+  };
+
+  const handleRevokeGrants = async (factId?: string) => {
+    if (!props.channelId) return;
+    await runMutation(async () => {
+      await api.revokePrivateMemoryGrants({
+        channelId: props.channelId!,
+        botId: props.bot?.id,
+        factId,
+      });
+    }, factId ? "已收回该条隐私授权" : "已收回当前对话的全部隐私授权");
+  };
+
+  const handleUnprivatizeFact = (fact: MemoryFact) => {
+    setModal({
+      kind: "confirm",
+      title: `确定将「${fact.privateLabel || "隐私信息"}」移出隐私区？移出后将以明文恢复到「${CATEGORY_LABELS[fact.category] || "通用"}」分组，Agent 可再次正常检索。`,
+      onConfirm: async () => {
+        await runMutation(async () => {
+          await api.setMemoryFactPrivacy(fact.id, {
+            scope: USER_MEMORY_SCOPE,
+            isPrivate: false,
+          });
+        }, "已移出隐私信息");
+      },
+    });
+  };
+
   const handleDeleteSelected = () => {
     if (!selectedCount) return;
     setModal({
@@ -504,18 +819,57 @@ export function MemoryPanel(props: {
       return;
     }
 
+    if (modal.kind === "create-private") {
+      const text = formText.trim();
+      if (!text) return;
+      const label = formPrivateLabel.trim() || guessPrivacyLabel(text);
+      setModal(null);
+      await runMutation(async () => {
+        await api.saveMemoryFact({
+          scope: USER_MEMORY_SCOPE,
+          text,
+          category: formCategory,
+          source: "manual",
+          isPrivate: true,
+          privateLabel: label,
+        });
+        setOpenedGroups((prev) => new Set(prev).add("privacy"));
+      }, `已加密存入隐私信息（${label}）`);
+      return;
+    }
+
+    if (modal.kind === "privatize") {
+      const target = modal.fact;
+      const label = formPrivateLabel.trim() || guessPrivacyLabel(target.text);
+      setModal(null);
+      await runMutation(async () => {
+        await api.setMemoryFactPrivacy(target.id, {
+          scope: activeScope,
+          isPrivate: true,
+          privateLabel: label,
+        });
+        if (scopeMode === "bot") {
+          setScopeMode("user");
+        }
+        setOpenedGroups((prev) => new Set(prev).add("privacy"));
+      }, `已加密归入全局隐私信息（${label}）`);
+      return;
+    }
+
     if (modal.kind === "edit-fact") {
       const text = formText.trim();
       if (!text) return;
       const target = modal.fact;
+      const nextPrivateLabel = target.isPrivate ? formPrivateLabel.trim() : undefined;
       setModal(null);
       await runMutation(async () => {
         await api.editMemoryFact(target.id, {
           scope: activeScope,
           text,
           category: formCategory,
+          ...(target.isPrivate ? { privateLabel: nextPrivateLabel } : {}),
         });
-      }, "已更新事实");
+      }, target.isPrivate ? "已更新并重新加密隐私信息" : "已更新事实");
       return;
     }
 
@@ -633,6 +987,20 @@ export function MemoryPanel(props: {
                     <IconListTree size={14} />
                     <span className="ins-popover-item-label">新增经历</span>
                   </button>
+                  {scopeMode === "user" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ins-popover-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        openCreatePrivateModal();
+                      }}
+                    >
+                      <IconLock size={14} />
+                      <span className="ins-popover-item-label">新增隐私信息</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -681,6 +1049,18 @@ export function MemoryPanel(props: {
                     {history.length > 0 && (
                       <span className="ins-popover-count">{history.length}</span>
                     )}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`ins-popover-item ${view === "audit" ? "selected" : ""}`}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setView((v) => (v === "audit" ? "main" : "audit"));
+                    }}
+                  >
+                    <IconShield size={14} />
+                    <span className="ins-popover-item-label">隐私访问审计</span>
                   </button>
                   <button
                     type="button"
@@ -798,6 +1178,16 @@ export function MemoryPanel(props: {
               >
                 删除已选 ({selectedCount})
               </button>
+              {selectedNonPrivateFactIds.length > 0 && (
+                <button
+                  type="button"
+                  className="mem-pill-btn"
+                  disabled={busy}
+                  onClick={handleBatchPrivatize}
+                >
+                  归入隐私 ({selectedNonPrivateFactIds.length})
+                </button>
+              )}
             </div>
             <button type="button" className="mem-pill-btn" onClick={toggleSelectMode}>
               完成
@@ -829,6 +1219,22 @@ export function MemoryPanel(props: {
               }
             >
               清空历史
+            </button>
+          </div>
+        )}
+
+        {view === "audit" && (
+          <div className="mem-context-bar">
+            <button type="button" className="mem-pill-btn" onClick={() => setView("main")}>
+              ← 返回列表
+            </button>
+            <button
+              type="button"
+              className="mem-pill-btn"
+              disabled={busy}
+              onClick={() => void loadAudit()}
+            >
+              刷新审计
             </button>
           </div>
         )}
@@ -895,7 +1301,7 @@ export function MemoryPanel(props: {
                     {typeof ev.count === "number" && (
                       <div className="mem-item-sub">共导入 {ev.count} 项</div>
                     )}
-                    {ev.action === "deleted" && !ev.restored && (
+                    {ev.action === "deleted" && !ev.restored && !ev.fact?.isPrivate && (
                       <div className="mem-item-actions">
                         <button
                           type="button"
@@ -915,6 +1321,41 @@ export function MemoryPanel(props: {
                   </div>
                 );
               })}
+            </div>
+          )
+        ) : view === "audit" ? (
+          auditEntries.length === 0 ? (
+            <div className="mem-status">暂无隐私访问记录。</div>
+          ) : (
+            <div className="mem-history-list">
+              {auditEntries.map((entry) => (
+                <div key={entry.id} className="mem-item-card">
+                  <div className="mem-history-head">
+                    <span
+                      className={`mem-badge ${
+                        entry.decision === "allowed" || entry.decision === "manual_grant"
+                          ? "accent"
+                          : entry.decision === "denied"
+                            ? "warn"
+                            : "muted"
+                      }`}
+                    >
+                      {AUDIT_DECISION_LABELS[entry.decision] || entry.decision}
+                    </span>
+                    <span className="mem-item-meta">{formatShortTime(entry.at)}</span>
+                  </div>
+                  <div className="mem-item-text">
+                    {entry.privateLabel}
+                    {entry.grantMode
+                      ? ` · ${entry.grantMode === "session" ? "本会话授权" : "单次放行"}`
+                      : ""}
+                  </div>
+                  <div className="mem-item-meta">
+                    Bot: {entry.botId}
+                    {entry.reason ? ` · ${entry.reason}` : ""}
+                  </div>
+                </div>
+              ))}
             </div>
           )
         ) : (
@@ -939,48 +1380,248 @@ export function MemoryPanel(props: {
                 </button>
                 {openedGroups.has("candidates") && (
                   <div className="mem-group-body">
-                    {candidates.map((cand) => (
-                      <div key={cand.id} className="mem-item-card">
-                        <div className="mem-item-text">{cand.text}</div>
-                        <div className="mem-item-meta">
-                          {CATEGORY_LABELS[cand.category] || cand.category}
-                          {cand.reason ? ` · ${cand.reason}` : ""}
-                          {cand.sourceTurn ? ` · 来源: ${cand.sourceTurn}` : ""}
+                    {candidates.map((cand) => {
+                      const isPrivCand = Boolean(cand.suggestedPrivate);
+                      const revealedText = revealedCandidates[cand.id];
+                      return (
+                        <div
+                          key={cand.id}
+                          className={`mem-item-card ${isPrivCand ? "mem-private-card" : ""}`}
+                        >
+                          {isPrivCand ? (
+                            <div className="mem-private-head">
+                              <span className="mem-badge accent">
+                                <IconLock size={11} /> 疑似隐私 · {cand.privateLabel || "隐私信息"}
+                              </span>
+                              <button
+                                type="button"
+                                className="mem-icon-btn"
+                                title={revealedText !== undefined ? "隐藏明文" : "本地查看明文"}
+                                aria-label={revealedText !== undefined ? "隐藏明文" : "本地查看明文"}
+                                onClick={() => void toggleRevealCandidate(cand.id)}
+                              >
+                                {revealedText !== undefined ? (
+                                  <IconEyeOff size={13} />
+                                ) : (
+                                  <IconEye size={13} />
+                                )}
+                              </button>
+                            </div>
+                          ) : null}
+                          <div className={`mem-item-text ${isPrivCand && revealedText === undefined ? "mem-masked-text" : ""}`}>
+                            {isPrivCand ? (revealedText ?? "••••••••") : cand.text}
+                          </div>
+                          <div className="mem-item-meta">
+                            {CATEGORY_LABELS[cand.category] || cand.category}
+                            {cand.reason ? ` · ${cand.reason}` : ""}
+                            {cand.sourceTurn ? ` · 来源: ${cand.sourceTurn}` : ""}
+                          </div>
+                          <div className="mem-item-actions">
+                            <button
+                              type="button"
+                              className="mem-mini-btn accent"
+                              disabled={busy}
+                              onClick={() =>
+                                void runMutation(async () => {
+                                  await api.resolveMemoryCandidate(cand.id, {
+                                    scope: activeScope,
+                                    accept: true,
+                                    ...(isPrivCand
+                                      ? { asPrivate: true, privateLabel: cand.privateLabel }
+                                      : {}),
+                                  });
+                                  if (isPrivCand) {
+                                    setOpenedGroups((prev) => new Set(prev).add("privacy"));
+                                  }
+                                }, isPrivCand ? "已加密存入全局隐私信息" : "已确认保存为长期事实")
+                              }
+                            >
+                              {isPrivCand ? "加密存入隐私库" : "确认保存"}
+                            </button>
+                            <button
+                              type="button"
+                              className="mem-mini-btn danger"
+                              disabled={busy}
+                              onClick={() =>
+                                void runMutation(async () => {
+                                  await api.resolveMemoryCandidate(cand.id, {
+                                    scope: activeScope,
+                                    accept: false,
+                                  });
+                                }, isPrivCand ? "已拒绝并销毁隐私候选" : "已拒绝候选")
+                              }
+                            >
+                              {isPrivCand ? "拒绝销毁" : "拒绝"}
+                            </button>
+                          </div>
                         </div>
-                        <div className="mem-item-actions">
-                          <button
-                            type="button"
-                            className="mem-mini-btn accent"
-                            disabled={busy}
-                            onClick={() =>
-                              void runMutation(async () => {
-                                await api.resolveMemoryCandidate(cand.id, {
-                                  scope: activeScope,
-                                  accept: true,
-                                });
-                              }, "已确认保存为长期事实")
-                            }
-                          >
-                            确认保存
-                          </button>
-                          <button
-                            type="button"
-                            className="mem-mini-btn danger"
-                            disabled={busy}
-                            onClick={() =>
-                              void runMutation(async () => {
-                                await api.resolveMemoryCandidate(cand.id, {
-                                  scope: activeScope,
-                                  accept: false,
-                                });
-                              }, "已拒绝候选")
-                            }
-                          >
-                            拒绝
-                          </button>
-                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 隐私信息 Accordion Row — Global user scope ONLY, full-masked & encrypted */}
+            {scopeMode === "user" && (
+              <div
+                ref={(el) => setGroupRef("privacy", el)}
+                className={`mem-group mem-group-privacy ${openedGroups.has("privacy") ? "open" : ""}`}
+              >
+                <button
+                  type="button"
+                  className="mem-group-head"
+                  aria-expanded={openedGroups.has("privacy")}
+                  onClick={() => toggleGroup("privacy")}
+                >
+                  <span className="mem-group-title mem-privacy-title">
+                    <IconLock size={13} />
+                    <span>隐私信息</span>
+                  </span>
+                  <span className="mem-group-count">{privateFacts.length}</span>
+                  {activeGrants.length > 0 && (
+                    <span className="mem-group-count accent">已授权 {activeGrants.length}</span>
+                  )}
+                  <span className="mem-chevron">
+                    <IconChevronRight size={14} />
+                  </span>
+                </button>
+                {openedGroups.has("privacy") && (
+                  <div className="mem-group-body">
+                    {snapshot?.vaultStatus && !snapshot.vaultStatus.unlocked && (
+                      <div className="mem-privacy-banner warn">
+                        本地隐私保险库当前已锁定，请通过 haoAgent 桌面端打开以解锁加密存储。
                       </div>
-                    ))}
+                    )}
+                    {activeGrants.length > 0 && props.channelId && (
+                      <div className="mem-privacy-banner accent">
+                        <span>
+                          已向当前对话临时授权 {activeGrants.length} 项（剩余{" "}
+                          {formatRemainingMinutes(activeGrants[0].expiresAt)}）
+                        </span>
+                        <button
+                          type="button"
+                          className="mem-mini-btn danger"
+                          disabled={busy}
+                          onClick={() => void handleRevokeGrants()}
+                        >
+                          立即收回
+                        </button>
+                      </div>
+                    )}
+                    <div className="mem-privacy-hint">
+                      本地加密存储 · 默认全遮罩且禁止工具调用 · 右键其他记忆可归入此处
+                    </div>
+                    {privateFacts.length === 0 ? (
+                      <div className="mem-empty-group">
+                        暂无隐私信息（右键任意记忆选择「归入隐私信息」，或点右上角 + 新增）
+                      </div>
+                    ) : (
+                      privateFacts.map((fact) => {
+                        const checked = selectedFacts.has(fact.id);
+                        const revealedText = revealedFacts[fact.id];
+                        const grant = activeGrantMap.get(fact.id);
+                        return (
+                          <div
+                            key={fact.id}
+                            className={`mem-item-card mem-private-card ${selecting ? "selecting" : ""}`}
+                            onContextMenu={(e) => openFactContextMenu(e, fact)}
+                          >
+                            {selecting && (
+                              <input
+                                type="checkbox"
+                                className="mem-select-box"
+                                checked={checked}
+                                aria-label={`选择隐私：${fact.privateLabel || "隐私信息"}`}
+                                onChange={(e) => {
+                                  setSelectedFacts((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) next.add(fact.id);
+                                    else next.delete(fact.id);
+                                    return next;
+                                  });
+                                }}
+                              />
+                            )}
+                            <div className="mem-private-head">
+                              <span className="mem-private-label">
+                                <IconLock size={11} />
+                                {fact.privateLabel || "隐私信息"}
+                              </span>
+                              <button
+                                type="button"
+                                className="mem-icon-btn"
+                                title={revealedText !== undefined ? "隐藏明文" : "本地查看明文（30秒后自动遮罩）"}
+                                aria-label={revealedText !== undefined ? "隐藏明文" : "本地查看明文"}
+                                onClick={() => void toggleRevealFact(fact.id)}
+                              >
+                                {revealedText !== undefined ? (
+                                  <IconEyeOff size={13} />
+                                ) : (
+                                  <IconEye size={13} />
+                                )}
+                              </button>
+                            </div>
+                            <div
+                              className={`mem-item-text ${revealedText === undefined ? "mem-masked-text" : ""}`}
+                            >
+                              {revealedText ?? "••••••••"}
+                            </div>
+                            <div className="mem-badge-row">
+                              <span className="mem-badge muted">
+                                原分类：{CATEGORY_LABELS[fact.category] || fact.category}
+                              </span>
+                              {grant ? (
+                                <span className="mem-badge accent">
+                                  本会话已授权 · 剩余 {formatRemainingMinutes(grant.expiresAt)}
+                                </span>
+                              ) : (
+                                <span className="mem-badge muted">已锁定</span>
+                              )}
+                            </div>
+                            <div className="mem-item-actions">
+                              {props.channelId && props.bot && (
+                                grant ? (
+                                  <button
+                                    type="button"
+                                    className="mem-mini-btn danger"
+                                    disabled={busy}
+                                    onClick={() => void handleRevokeGrants(fact.id)}
+                                  >
+                                    收回授权
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="mem-mini-btn accent"
+                                    disabled={busy}
+                                    onClick={() => void handleGrantFactForSession(fact)}
+                                  >
+                                    临时授权
+                                  </button>
+                                )
+                              )}
+                              <button
+                                type="button"
+                                className="mem-mini-btn"
+                                disabled={busy}
+                                onClick={() => void openEditFactModal(fact)}
+                              >
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                className="mem-mini-btn"
+                                disabled={busy}
+                                onClick={() => handleUnprivatizeFact(fact)}
+                              >
+                                移出隐私
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 )}
               </div>
@@ -1128,6 +1769,7 @@ export function MemoryPanel(props: {
                             <div
                               key={fact.id}
                               className={`mem-item-card ${selecting ? "selecting" : ""}`}
+                              onContextMenu={(e) => openFactContextMenu(e, fact)}
                             >
                               {selecting && (
                                 <input
@@ -1167,7 +1809,7 @@ export function MemoryPanel(props: {
                                 <button
                                   type="button"
                                   className="mem-mini-btn"
-                                  onClick={() => openEditFactModal(fact)}
+                                  onClick={() => void openEditFactModal(fact)}
                                 >
                                   编辑
                                 </button>
@@ -1315,11 +1957,113 @@ export function MemoryPanel(props: {
               </>
             )}
 
+            {modal.kind === "create-private" && (
+              <>
+                <h4 className="mem-dialog-title">新增隐私信息</h4>
+                <p className="mem-dialog-desc">
+                  将使用本地 AES-256-GCM 加密存入全局隐私库，侧边栏默认全遮罩且禁止 Agent 直接调用。
+                </p>
+                <label className="mem-field">
+                  <span>标签（对外脱敏名称）</span>
+                  <input
+                    type="text"
+                    maxLength={80}
+                    value={formPrivateLabel}
+                    onChange={(e) => setFormPrivateLabel(e.target.value)}
+                    placeholder="如：手机号、个人邮箱、家庭住址（留空自动识别）"
+                  />
+                </label>
+                <label className="mem-field">
+                  <span>隐私内容</span>
+                  <textarea
+                    required
+                    maxLength={1000}
+                    value={formText}
+                    onChange={(e) => setFormText(e.target.value)}
+                    placeholder="输入敏感内容，如：手机号 138-xxxx-xxxx"
+                  />
+                </label>
+                <label className="mem-field">
+                  <span>原属分类（移出隐私时恢复）</span>
+                  <select
+                    value={formCategory}
+                    onChange={(e) => setFormCategory(e.target.value as MemoryCategory)}
+                  >
+                    {FACT_CATEGORY_ORDER.map((c) => (
+                      <option key={c} value={c}>
+                        {CATEGORY_LABELS[c]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="mem-dialog-actions">
+                  <button
+                    type="button"
+                    className="mem-pill-btn"
+                    onClick={() => setModal(null)}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" className="mem-pill-btn primary" disabled={busy}>
+                    加密保存
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modal.kind === "privatize" && (
+              <>
+                <h4 className="mem-dialog-title">
+                  {scopeMode === "bot" ? "移入全局隐私信息" : "归入隐私信息"}
+                </h4>
+                <p className="mem-dialog-desc">
+                  归入后将加密存储、从自动注入与普通检索中移除，并在侧边栏以全遮罩方式展示；仅在你明确授权后 Agent 才可临时读取。
+                </p>
+                <label className="mem-field">
+                  <span>隐私标签（仅此标签用于索引与授权提示）</span>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={formPrivateLabel}
+                    onChange={(e) => setFormPrivateLabel(e.target.value)}
+                    placeholder="如：手机号、个人邮箱、家庭住址"
+                  />
+                </label>
+                <div className="mem-dialog-actions">
+                  <button
+                    type="button"
+                    className="mem-pill-btn"
+                    onClick={() => setModal(null)}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" className="mem-pill-btn primary" disabled={busy}>
+                    确认归入隐私
+                  </button>
+                </div>
+              </>
+            )}
+
             {modal.kind === "edit-fact" && (
               <>
-                <h4 className="mem-dialog-title">编辑事实</h4>
+                <h4 className="mem-dialog-title">
+                  {modal.fact.isPrivate ? "编辑隐私信息" : "编辑事实"}
+                </h4>
+                {modal.fact.isPrivate && (
+                  <label className="mem-field">
+                    <span>隐私标签</span>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={formPrivateLabel}
+                      onChange={(e) => setFormPrivateLabel(e.target.value)}
+                    />
+                  </label>
+                )}
                 <label className="mem-field">
-                  <span>事实内容</span>
+                  <span>{modal.fact.isPrivate ? "隐私内容（保存后重新加密）" : "事实内容"}</span>
                   <textarea
                     required
                     maxLength={1000}
@@ -1533,6 +2277,189 @@ export function MemoryPanel(props: {
               </>
             )}
           </form>
+        </div>
+      )}
+      {/* Right-Click Context Menu for Facts */}
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          role="menu"
+          className="sidebar-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {contextMenu.fact.isPrivate ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  void toggleRevealFact(target.id);
+                }}
+              >
+                <span className="sidebar-context-icon">
+                  {revealedFacts[contextMenu.fact.id] !== undefined ? (
+                    <IconEyeOff size={14} />
+                  ) : (
+                    <IconEye size={14} />
+                  )}
+                </span>
+                <span className="sidebar-context-label">
+                  {revealedFacts[contextMenu.fact.id] !== undefined ? "隐藏明文" : "查看明文"}
+                </span>
+              </button>
+              {props.channelId && props.bot && (
+                activeGrantMap.has(contextMenu.fact.id) ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="sidebar-context-item danger"
+                    onClick={() => {
+                      const target = contextMenu.fact;
+                      setContextMenu(null);
+                      void handleRevokeGrants(target.id);
+                    }}
+                  >
+                    <span className="sidebar-context-icon"><IconLock size={14} /></span>
+                    <span className="sidebar-context-label">收回当前对话授权</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="sidebar-context-item"
+                    onClick={() => {
+                      const target = contextMenu.fact;
+                      setContextMenu(null);
+                      void handleGrantFactForSession(target);
+                    }}
+                  >
+                    <span className="sidebar-context-icon"><IconUnlock size={14} /></span>
+                    <span className="sidebar-context-label">临时授权给当前对话</span>
+                  </button>
+                )
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  handleUnprivatizeFact(target);
+                }}
+              >
+                <span className="sidebar-context-icon"><IconUnlock size={14} /></span>
+                <span className="sidebar-context-label">移出隐私信息</span>
+              </button>
+              <div className="sidebar-context-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  void openEditFactModal(target);
+                }}
+              >
+                <span className="sidebar-context-icon"><IconSparkles size={14} /></span>
+                <span className="sidebar-context-label">编辑隐私信息</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item danger"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  setModal({
+                    kind: "confirm",
+                    danger: true,
+                    title: `确定永久删除隐私信息「${target.privateLabel || "隐私信息"}」？删除后无法从历史恢复。`,
+                    onConfirm: async () => {
+                      await runMutation(async () => {
+                        await api.deleteMemoryFact(target.id, USER_MEMORY_SCOPE);
+                      }, "已删除隐私信息");
+                    },
+                  });
+                }}
+              >
+                <span className="sidebar-context-icon"><IconTrash size={14} /></span>
+                <span className="sidebar-context-label">删除</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  openPrivatizeModal(target);
+                }}
+              >
+                <span className="sidebar-context-icon"><IconLock size={14} /></span>
+                <span className="sidebar-context-label">
+                  {scopeMode === "bot" ? "移入全局隐私信息" : "归入隐私信息"}
+                </span>
+              </button>
+              <div className="sidebar-context-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  void openEditFactModal(target);
+                }}
+              >
+                <span className="sidebar-context-icon"><IconSparkles size={14} /></span>
+                <span className="sidebar-context-label">编辑</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  openQualityModal(target);
+                }}
+              >
+                <span className="sidebar-context-icon"><IconShield size={14} /></span>
+                <span className="sidebar-context-label">质量设置</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="sidebar-context-item danger"
+                onClick={() => {
+                  const target = contextMenu.fact;
+                  setContextMenu(null);
+                  setModal({
+                    kind: "confirm",
+                    danger: true,
+                    title: "确定删除这条记忆？（可在「历史与撤销」中恢复）",
+                    onConfirm: async () => {
+                      await runMutation(async () => {
+                        await api.deleteMemoryFact(target.id, activeScope);
+                      }, "已删除事实");
+                    },
+                  });
+                }}
+              >
+                <span className="sidebar-context-icon"><IconTrash size={14} /></span>
+                <span className="sidebar-context-label">删除</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

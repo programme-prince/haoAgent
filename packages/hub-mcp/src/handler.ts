@@ -98,7 +98,13 @@ export interface HubBackendBridge {
     params: { content: string; mentions: string[] }
   ): Promise<Record<string, unknown>>;
   searchMemory(ctx: HubCallerContext, input: SearchMemoryInput): Promise<MemorySearchResult[]>;
-  saveMemory(ctx: HubCallerContext, input: SaveMemoryInput): Promise<MemoryItem>;
+  saveMemory(
+    ctx: HubCallerContext,
+    input: SaveMemoryInput
+  ): Promise<
+    | MemoryItem
+    | { interceptedAsPrivateCandidate: true; candidate: MemoryCandidate; message: string }
+  >;
   forgetMemory(ctx: HubCallerContext, input: ForgetMemoryInput): Promise<ForgetMemoryResult>;
   searchMemories(ctx: HubCallerContext, input: SearchMemoriesInput): Promise<MemorySearchHit[]>;
   searchExperiences(
@@ -113,7 +119,17 @@ export interface HubBackendBridge {
     ctx: HubCallerContext,
     params: { scope: MemoryScopeFilter }
   ): Promise<MemoryExperience[]>;
-  saveFact(ctx: HubCallerContext, input: SaveFactInput): Promise<MemoryFact>;
+  saveFact(
+    ctx: HubCallerContext,
+    input: SaveFactInput
+  ): Promise<
+    | MemoryFact
+    | { interceptedAsPrivateCandidate: true; candidate: MemoryCandidate; message: string }
+  >;
+  requestPrivateMemory(
+    ctx: HubCallerContext,
+    params: { reason: string; labels?: string[] }
+  ): Promise<Record<string, unknown>>;
   editFact(
     ctx: HubCallerContext,
     params: EditFactInput & { scope?: MemoryWriteScope }
@@ -380,7 +396,8 @@ export const HUB_MCP_TOOLS = [
   },
   {
     name: "list_facts",
-    description: "列出全部活跃长期事实（身份/偏好/决策/通用/教训）。盘点个人资料前须先调用。",
+    description:
+      "列出全部活跃的非隐私长期事实（身份/偏好/决策/通用/教训）。盘点个人资料前须先调用。注意：隐私信息不会在此返回，如需使用请调用 request_private_memory。",
     inputSchema: {
       type: "object",
       properties: {
@@ -389,6 +406,23 @@ export const HUB_MCP_TOOLS = [
           type: "string",
           enum: ["all", "identity", "preference", "decision", "general", "lesson"],
           default: "all",
+        },
+      },
+    },
+  },
+  {
+    name: "request_private_memory",
+    description:
+      "向用户申请临时授权读取全局「隐私信息」库中的指定敏感信息（如手机号、个人邮箱、家庭住址等）。只有在当前任务确实需要（例如写简历、填联系方式）时调用，必须提供清晰的用途 reason；系统会在聊天区弹出审批卡片，仅返回用户勾选放行的条目。",
+    inputSchema: {
+      type: "object",
+      required: ["reason"],
+      properties: {
+        reason: { type: "string", description: "向用户说明需要读取隐私信息的具体用途" },
+        labels: {
+          type: "array",
+          items: { type: "string" },
+          description: "希望申请的隐私标签列表（可选，如 ['手机号', '个人邮箱']）",
         },
       },
     },
@@ -1198,7 +1232,7 @@ export class HubMcpHandler {
         if (!text) throw new Error("text is required");
         const rawCat = String(args.category || "general");
         const category = (rawCat === "fact" ? "general" : rawCat) as MemoryCategory;
-        const fact = await this.bridge.saveFact(ctx, {
+        const result = await this.bridge.saveFact(ctx, {
           text,
           category,
           importance:
@@ -1214,7 +1248,23 @@ export class HubMcpHandler {
           alwaysInject: false,
           scope: args.scope === "user" || args.scope === "bot" ? args.scope : undefined,
         });
-        return { saved: true, fact };
+        if ("interceptedAsPrivateCandidate" in result) {
+          return {
+            saved: false,
+            intercepted_as_private_candidate: true,
+            candidate: result.candidate,
+            message: result.message,
+          };
+        }
+        return { saved: true, fact: result };
+      }
+      case "request_private_memory": {
+        const reason = String(args.reason || "").trim();
+        if (!reason) throw new Error("reason is required");
+        const labels = Array.isArray(args.labels)
+          ? args.labels.map((x) => String(x || "").trim()).filter(Boolean)
+          : undefined;
+        return this.bridge.requestPrivateMemory(ctx, { reason, labels });
       }
       case "edit_fact": {
         const text = String(args.text || "").trim();
@@ -1308,14 +1358,22 @@ export class HubMcpHandler {
         const content = String(args.content || "").trim();
         if (!content) throw new Error("content is required");
         const rawCat = String(args.category || "general");
-        const item = await this.bridge.saveMemory(ctx, {
+        const result = await this.bridge.saveMemory(ctx, {
           content,
           category: (rawCat === "fact" ? "general" : rawCat) as SaveMemoryInput["category"],
           importance: Math.max(0, Math.min(5, Number(args.importance) || 3)),
           tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
           scope: args.scope === "user" || args.scope === "bot" ? args.scope : undefined,
         });
-        return { saved: true, item };
+        if ("interceptedAsPrivateCandidate" in result) {
+          return {
+            saved: false,
+            intercepted_as_private_candidate: true,
+            candidate: result.candidate,
+            message: result.message,
+          };
+        }
+        return { saved: true, item: result };
       }
       case "forget_memory": {
         const id = typeof args.id === "string" ? args.id.trim() : undefined;
