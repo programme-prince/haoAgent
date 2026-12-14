@@ -41,8 +41,13 @@ const LOGIN_SPECS: Partial<
   "claude-sdk": { defaultBin: "claude", args: ["auth", "login"], title: "Claude Code 登录" },
   "codex-app": { defaultBin: "codex", args: ["login"], title: "OpenAI Codex 登录" },
   antigravity: { defaultBin: "agy", args: ["login"], title: "Antigravity CLI 登录" },
-  opencode: { defaultBin: "opencode", args: ["auth", "login"], title: "OpenCode CLI 登录" },
-  pi: { defaultBin: "pi", args: [], title: "Pi CLI 登录", preferTerminal: true },
+  opencode: {
+    defaultBin: "opencode",
+    args: ["auth", "login"],
+    title: "OpenCode 凭证配置",
+    preferTerminal: true,
+  },
+  pi: { defaultBin: "pi", args: [], title: "Pi CLI 凭证配置", preferTerminal: true },
 };
 
 const LATEST_VERSION_TTL_MS = 5 * 60 * 1000;
@@ -272,6 +277,7 @@ export class RuntimeManager {
       canInstall,
       canUpdate: canInstall,
       canLogin: Boolean(LOGIN_SPECS[type]),
+      loginPreferTerminal: Boolean(LOGIN_SPECS[type]?.preferTerminal),
     };
     this.lastHealthCache.set(type, result);
     return result;

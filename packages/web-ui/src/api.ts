@@ -210,10 +210,10 @@ export const api = {
     request<RuntimeInstallResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/update`, {
       method: "POST",
     }),
-  loginRuntime: (type: RuntimeType, mode: RuntimeLoginMode = "link") =>
+  loginRuntime: (type: RuntimeType, mode?: RuntimeLoginMode) =>
     request<RuntimeLoginResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/login`, {
       method: "POST",
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify(mode ? { mode } : {}),
     }),
   getRuntimeLoginStatus: (type: RuntimeType) =>
     request<{ login: RuntimeLoginResult | null }>(

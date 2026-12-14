@@ -7848,6 +7848,18 @@ body,
   border: 1px solid rgba(21, 128, 61, 0.22);
 }
 
+.cli-auth-badge.is-configured {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border: 1px solid var(--color-accent-ring);
+}
+
+.cli-auth-badge.is-free {
+  color: var(--color-secondary);
+  background: var(--color-surface-hover);
+  border: 1px solid var(--color-border-strong);
+}
+
 .cli-auth-badge.is-unauthenticated {
   color: var(--color-warning);
   background: var(--color-warning-soft);

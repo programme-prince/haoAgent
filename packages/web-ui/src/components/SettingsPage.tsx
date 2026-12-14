@@ -799,6 +799,43 @@ export function SettingsPage(props: {
     const log = actionLogs[rt.type];
     const pathOpen = expandedPathRuntime === rt.type;
     const menuOpen = openRuntimeMenu === rt.type;
+    const isCredentialCli = rt.type === "opencode" || rt.type === "pi";
+    const preferTerminalLogin = rt.loginPreferTerminal ?? isCredentialCli;
+    const authBadgeLabel =
+      rt.authStatus === "authenticated"
+        ? rt.authLabel || "已登录"
+        : rt.authStatus === "configured"
+          ? rt.authLabel || "已配置接口"
+          : rt.authStatus === "free"
+            ? rt.authLabel || "免费可用"
+            : rt.authStatus === "unauthenticated"
+              ? rt.authLabel || "未登录"
+              : null;
+    const loginButtonText = isLoggingIn
+      ? preferTerminalLogin
+        ? "打开终端中..."
+        : "获取链接中..."
+      : rt.authStatus === "authenticated"
+        ? "重新登录"
+        : isCredentialCli
+          ? "配置凭证"
+          : rt.authStatus === "configured"
+            ? "官方登录"
+            : "登录";
+    const loginButtonTitle =
+      rt.authStatus === "authenticated"
+        ? rt.authDetail
+          ? `${rt.authDetail} · 点击重新登录或切换官方账号`
+          : "重新登录或切换官方账号"
+        : isCredentialCli
+          ? rt.authDetail
+            ? `${rt.authDetail} · 打开终端配置或管理供应商凭证`
+            : "打开终端配置或管理供应商凭证"
+          : rt.authStatus === "configured"
+            ? rt.authDetail
+              ? `${rt.authDetail} · 如需改用官方账号可点击登录`
+              : "当前使用自定义配置，如需改用官方账号可点击登录"
+            : "发起 CLI 官方登录授权";
 
     return (
       <div key={rt.type} className="cli-row-wrap">
@@ -813,20 +850,12 @@ export function SettingsPage(props: {
               {installed && rt.version && (
                 <span className="cli-version-badge mono">{formatShortVersion(rt.version)}</span>
               )}
-              {installed && rt.authStatus === "authenticated" && (
+              {installed && authBadgeLabel && rt.authStatus && rt.authStatus !== "unknown" && (
                 <span
-                  className="cli-auth-badge is-authenticated"
-                  title={rt.authDetail || "已登录"}
+                  className={`cli-auth-badge is-${rt.authStatus}`}
+                  title={rt.authDetail || authBadgeLabel}
                 >
-                  已登录
-                </span>
-              )}
-              {installed && rt.authStatus === "unauthenticated" && (
-                <span
-                  className="cli-auth-badge is-unauthenticated"
-                  title={rt.authDetail || "尚未登录"}
-                >
-                  未登录
+                  {authBadgeLabel}
                 </span>
               )}
               {installed && rt.hasUpdate && rt.latestVersion && (
@@ -861,21 +890,13 @@ export function SettingsPage(props: {
                     type="button"
                     className="btn sm"
                     disabled={busyRuntime !== null}
-                    title={
-                      rt.authStatus === "authenticated"
-                        ? rt.authDetail
-                          ? `${rt.authDetail} · 点击重新登录或切换账号`
-                          : "重新登录或切换账号"
-                        : "发起 CLI 登录授权"
+                    title={loginButtonTitle}
+                    onClick={() =>
+                      void handleRuntimeLogin(rt, preferTerminalLogin ? "terminal" : "link")
                     }
-                    onClick={() => void handleRuntimeLogin(rt, "link")}
                   >
-                    <IconLink size={13} />
-                    {isLoggingIn
-                      ? "获取链接中..."
-                      : rt.authStatus === "authenticated"
-                        ? "重新登录"
-                        : "登录"}
+                    {preferTerminalLogin ? <IconTerminal size={13} /> : <IconLink size={13} />}
+                    {loginButtonText}
                   </button>
                 )}
               </>

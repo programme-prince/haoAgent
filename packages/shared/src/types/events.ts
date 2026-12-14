@@ -62,7 +62,12 @@ export interface RuntimeModelOption {
   defaultReasoningEffort?: ReasoningEffort;
 }
 
-export type RuntimeAuthStatus = "authenticated" | "unauthenticated" | "unknown";
+export type RuntimeAuthStatus =
+  | "authenticated"
+  | "configured"
+  | "free"
+  | "unauthenticated"
+  | "unknown";
 
 export interface RuntimeHealthInfo {
   automaticApproval?: { available: boolean; reason?: string };
@@ -76,7 +81,9 @@ export interface RuntimeHealthInfo {
   canInstall?: boolean;
   canUpdate?: boolean;
   canLogin?: boolean;
+  loginPreferTerminal?: boolean;
   authStatus?: RuntimeAuthStatus;
+  authLabel?: string;
   authDetail?: string;
   binaryPath?: string;
   hint?: string;

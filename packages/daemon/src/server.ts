@@ -626,7 +626,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const mode =
             body?.mode === "device" || body?.mode === "terminal" || body?.mode === "link"
               ? body.mode
-              : "link";
+              : undefined;
           const result = await runtimeManager.launchLogin(rtType, overrides[rtType], { mode });
           sendJson(res, result.ok ? 200 : 500, result);
           return;

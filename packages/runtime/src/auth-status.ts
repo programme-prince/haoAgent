@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 
 export interface RuntimeAuthProbeResult {
   authStatus: RuntimeAuthStatus;
+  authLabel?: string;
   authDetail?: string;
 }
 
@@ -18,22 +19,58 @@ function stripAnsi(raw: string): string {
   return raw.replace(ANSI_RE, "");
 }
 
-function readJsonObjectKeys(filePath: string): string[] {
+function readJsonObject(filePath: string): Record<string, unknown> | null {
   try {
-    if (!fs.existsSync(filePath)) return [];
+    if (!fs.existsSync(filePath)) return null;
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-    return Object.entries(parsed as Record<string, unknown>)
-      .filter(([, val]) => {
-        if (val == null) return false;
-        if (typeof val === "string") return val.trim().length > 0;
-        if (typeof val === "object") return Object.keys(val as Record<string, unknown>).length > 0;
-        return Boolean(val);
-      })
-      .map(([k]) => k);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
   } catch {
-    return [];
+    return null;
   }
+}
+
+function readJsonObjectKeys(filePath: string): string[] {
+  const parsed = readJsonObject(filePath);
+  if (!parsed) return [];
+  return Object.entries(parsed)
+    .filter(([, val]) => {
+      if (val == null) return false;
+      if (typeof val === "string") return val.trim().length > 0;
+      if (typeof val === "object") return Object.keys(val as Record<string, unknown>).length > 0;
+      return Boolean(val);
+    })
+    .map(([k]) => k);
+}
+
+function extractHostLabel(rawUrl?: string): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).host || null;
+  } catch {
+    return null;
+  }
+}
+
+function isOfficialAnthropicBaseUrl(rawUrl?: string): boolean {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return true;
+  const host = extractHostLabel(trimmed)?.toLowerCase();
+  return host === "api.anthropic.com";
+}
+
+function readClaudeSettingsEnv(homeDir: string): Record<string, string> {
+  const settings = readJsonObject(path.join(homeDir, ".claude", "settings.json"));
+  const envObj = settings?.env;
+  if (!envObj || typeof envObj !== "object" || Array.isArray(envObj)) return {};
+  const result: Record<string, string> = {};
+  for (const [k, v] of Object.entries(envObj as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim()) {
+      result[k] = v.trim();
+    }
+  }
+  return result;
 }
 
 export function parseClaudeAuthStatusOutput(raw: string): RuntimeAuthProbeResult | null {
@@ -47,21 +84,29 @@ export function parseClaudeAuthStatusOutput(raw: string): RuntimeAuthProbeResult
       apiProvider?: string;
     };
     if (parsed.loggedIn === true) {
+      if (parsed.authMethod && /api[_-]?key/i.test(parsed.authMethod)) {
+        return {
+          authStatus: "configured",
+          authLabel: "API Key",
+          authDetail: "已配置 Anthropic API Key",
+        };
+      }
       const tag = parsed.email || parsed.authMethod || parsed.apiProvider;
       return {
         authStatus: "authenticated",
-        authDetail: tag ? `已登录（${tag}）` : "已登录",
+        authLabel: "已登录",
+        authDetail: tag ? `官方账号已登录（${tag}）` : "官方账号已登录",
       };
     }
     if (parsed.loggedIn === false) {
-      return { authStatus: "unauthenticated", authDetail: "尚未登录" };
+      return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
     }
   } catch {
     if (/logged\s+in/i.test(cleaned) && !/not\s+logged\s+in/i.test(cleaned)) {
-      return { authStatus: "authenticated", authDetail: "已登录" };
+      return { authStatus: "authenticated", authLabel: "已登录", authDetail: "官方账号已登录" };
     }
     if (/not\s+logged\s+in|logged\s+out/i.test(cleaned)) {
-      return { authStatus: "unauthenticated", authDetail: "尚未登录" };
+      return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
     }
   }
   return null;
@@ -69,42 +114,133 @@ export function parseClaudeAuthStatusOutput(raw: string): RuntimeAuthProbeResult
 
 export async function probeClaudeAuthStatus(
   executable: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = os.homedir()
 ): Promise<RuntimeAuthProbeResult> {
+  const settingsEnv = readClaudeSettingsEnv(homeDir);
+  const effectiveBaseUrl = env.ANTHROPIC_BASE_URL?.trim() || settingsEnv.ANTHROPIC_BASE_URL;
+  const effectiveApiKey = env.ANTHROPIC_API_KEY?.trim() || settingsEnv.ANTHROPIC_API_KEY;
+  const effectiveAuthToken = env.ANTHROPIC_AUTH_TOKEN?.trim() || settingsEnv.ANTHROPIC_AUTH_TOKEN;
+  const hasCustomBaseUrl = Boolean(effectiveBaseUrl && !isOfficialAnthropicBaseUrl(effectiveBaseUrl));
+  const customHost = extractHostLabel(effectiveBaseUrl) || effectiveBaseUrl;
+  const credKeys = readJsonObjectKeys(path.join(homeDir, ".claude", ".credentials.json"));
+  const hasLocalOAuthCreds = credKeys.length > 0;
+
+  if (hasCustomBaseUrl && (effectiveApiKey || effectiveAuthToken)) {
+    return {
+      authStatus: "configured",
+      authLabel: "自定义接口",
+      authDetail: `第三方接口（${customHost}），非官方账号`,
+    };
+  }
+
   try {
     const { stdout, stderr } = await execFileAsync(executable, ["auth", "status"], {
       timeout: 3500,
       windowsHide: true,
     });
-    const parsed = parseClaudeAuthStatusOutput(stdout || stderr);
-    if (parsed?.authStatus === "authenticated") return parsed;
+    const rawOut = stdout || stderr;
+    const parsed = parseClaudeAuthStatusOutput(rawOut);
+    if (parsed?.authStatus === "authenticated") {
+      if (hasCustomBaseUrl) {
+        return {
+          authStatus: "configured",
+          authLabel: "自定义接口",
+          authDetail: `第三方接口（${customHost}），非官方账号`,
+        };
+      }
+      // `claude auth status` reports `loggedIn: true, authMethod: "oauth_token"` even when
+      // only `ANTHROPIC_AUTH_TOKEN` is injected via settings.json/env without a local OAuth login.
+      let hasEmail = false;
+      try {
+        const json = JSON.parse(stripAnsi(rawOut).trim()) as { email?: string };
+        hasEmail = Boolean(json.email?.trim());
+      } catch {
+        // ignore non-JSON output
+      }
+      if (!hasLocalOAuthCreds && !hasEmail && (effectiveAuthToken || effectiveApiKey)) {
+        return {
+          authStatus: "configured",
+          authLabel: "API Key",
+          authDetail: "已配置认证 Token / API Key（非官方 OAuth 登录）",
+        };
+      }
+      return parsed;
+    }
+    if (parsed?.authStatus === "configured") {
+      if (hasCustomBaseUrl) {
+        return {
+          authStatus: "configured",
+          authLabel: "自定义接口",
+          authDetail: `第三方接口（${customHost}），非官方账号`,
+        };
+      }
+      return parsed;
+    }
     if (parsed?.authStatus === "unauthenticated") {
-      if (env.ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim()) {
-        return { authStatus: "authenticated", authDetail: "已配置 API Key（环境变量）" };
+      if (effectiveApiKey || effectiveAuthToken) {
+        return {
+          authStatus: "configured",
+          authLabel: "API Key",
+          authDetail: "已配置 API Key / Token",
+        };
       }
       return parsed;
     }
   } catch {
     // Older Claude CLI without `auth status`
   }
-  if (env.ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim()) {
-    return { authStatus: "authenticated", authDetail: "已配置 API Key（环境变量）" };
+
+  if (effectiveApiKey || effectiveAuthToken) {
+    return {
+      authStatus: "configured",
+      authLabel: "API Key",
+      authDetail: "已配置 API Key / Token",
+    };
   }
-  const credKeys = readJsonObjectKeys(path.join(os.homedir(), ".claude", ".credentials.json"));
-  if (credKeys.length > 0) {
-    return { authStatus: "authenticated", authDetail: "已检测到本地登录凭证" };
+  if (hasCustomBaseUrl && hasLocalOAuthCreds) {
+    return {
+      authStatus: "configured",
+      authLabel: "自定义接口",
+      authDetail: `第三方接口（${customHost}），非官方账号`,
+    };
+  }
+  if (hasLocalOAuthCreds) {
+    return {
+      authStatus: "authenticated",
+      authLabel: "已登录",
+      authDetail: "已检测到官方本地登录凭证",
+    };
   }
   return { authStatus: "unknown" };
 }
 
-export function parseCodexCustomProvider(tomlContent: string): string | null {
+export interface CodexCustomProviderInfo {
+  provider: string;
+  baseUrl?: string;
+}
+
+export function parseCodexCustomProviderInfo(tomlContent: string): CodexCustomProviderInfo | null {
   const match = tomlContent.match(/^\s*model_provider\s*=\s*["']([^"']+)["']/m);
   if (!match) return null;
   const provider = match[1].trim();
   if (!provider || provider === "openai") return null;
   const escaped = provider.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const hasSection = new RegExp(`^\\s*\\[model_providers\\.${escaped}\\]`, "m").test(tomlContent);
-  return hasSection ? provider : null;
+  const sectionRe = new RegExp(`^\\s*\\[model_providers\\.${escaped}\\][^\\r\\n]*`, "m");
+  const sectionMatch = sectionRe.exec(tomlContent);
+  if (!sectionMatch) return null;
+  const afterHeader = tomlContent.slice(sectionMatch.index + sectionMatch[0].length);
+  const nextSectionIdx = afterHeader.search(/^\s*\[/m);
+  const sectionBody = nextSectionIdx >= 0 ? afterHeader.slice(0, nextSectionIdx) : afterHeader;
+  const baseUrlMatch = sectionBody.match(/^\s*base_url\s*=\s*["']([^"']+)["']/m);
+  return {
+    provider,
+    baseUrl: baseUrlMatch?.[1]?.trim() || undefined,
+  };
+}
+
+export function parseCodexCustomProvider(tomlContent: string): string | null {
+  return parseCodexCustomProviderInfo(tomlContent)?.provider ?? null;
 }
 
 export async function probeCodexAuthStatus(
@@ -112,6 +248,28 @@ export async function probeCodexAuthStatus(
   env: NodeJS.ProcessEnv = process.env,
   homeDir = os.homedir()
 ): Promise<RuntimeAuthProbeResult> {
+  const codexDir = env.CODEX_HOME?.trim() || path.join(homeDir, ".codex");
+
+  // Custom model_provider in config.toml routes Codex away from official OpenAI OAuth
+  try {
+    const cfgPath = path.join(codexDir, "config.toml");
+    if (fs.existsSync(cfgPath)) {
+      const customInfo = parseCodexCustomProviderInfo(fs.readFileSync(cfgPath, "utf8"));
+      if (customInfo) {
+        const host = extractHostLabel(customInfo.baseUrl);
+        return {
+          authStatus: "configured",
+          authLabel: "自定义接口",
+          authDetail: host
+            ? `自定义供应商（${customInfo.provider} · ${host}）`
+            : `自定义供应商（${customInfo.provider}）`,
+        };
+      }
+    }
+  } catch {
+    // ignore malformed config
+  }
+
   try {
     const { stdout, stderr } = await execFileAsync(bin, ["login", "status"], {
       shell: process.platform === "win32",
@@ -120,41 +278,49 @@ export async function probeCodexAuthStatus(
     });
     const text = stripAnsi(`${stdout || ""}\n${stderr || ""}`).trim();
     if (/logged\s+in/i.test(text) && !/not\s+logged\s+in/i.test(text)) {
+      const firstLine = text.split(/\r?\n/)[0]?.trim();
+      if (/api\s*key/i.test(text)) {
+        return {
+          authStatus: "configured",
+          authLabel: "API Key",
+          authDetail: firstLine || "已配置 OpenAI API Key",
+        };
+      }
       return {
         authStatus: "authenticated",
-        authDetail: text.split(/\r?\n/)[0]?.trim() || "已登录",
+        authLabel: "已登录",
+        authDetail: firstLine || "官方账号已登录",
       };
     }
   } catch {
     // `codex login status` exits non-zero when not logged in via official OAuth
   }
 
-  const codexDir = env.CODEX_HOME?.trim() || path.join(homeDir, ".codex");
   const authKeys = readJsonObjectKeys(path.join(codexDir, "auth.json"));
-  if (authKeys.some((k) => k === "OPENAI_API_KEY" || k === "tokens")) {
-    return { authStatus: "authenticated", authDetail: "已配置本地凭证（auth.json）" };
+  if (authKeys.includes("tokens")) {
+    return {
+      authStatus: "authenticated",
+      authLabel: "已登录",
+      authDetail: "已检测到官方本地凭证（auth.json）",
+    };
   }
-
-  try {
-    const cfgPath = path.join(codexDir, "config.toml");
-    if (fs.existsSync(cfgPath)) {
-      const customProvider = parseCodexCustomProvider(fs.readFileSync(cfgPath, "utf8"));
-      if (customProvider) {
-        return {
-          authStatus: "authenticated",
-          authDetail: `已配置自定义供应商（${customProvider}）`,
-        };
-      }
-    }
-  } catch {
-    // ignore malformed config
+  if (authKeys.includes("OPENAI_API_KEY")) {
+    return {
+      authStatus: "configured",
+      authLabel: "API Key",
+      authDetail: "已配置 API Key（auth.json）",
+    };
   }
 
   if (env.OPENAI_API_KEY?.trim()) {
-    return { authStatus: "authenticated", authDetail: "已配置 OPENAI_API_KEY" };
+    return {
+      authStatus: "configured",
+      authLabel: "API Key",
+      authDetail: "已配置环境变量 OPENAI_API_KEY",
+    };
   }
 
-  return { authStatus: "unauthenticated", authDetail: "尚未登录" };
+  return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
 }
 
 export function parseOpenCodeAuthListOutput(raw: string): string[] {
@@ -200,10 +366,10 @@ export function parseOpenCodeAuthListOutput(raw: string): string[] {
   return providers;
 }
 
-function readOpenCodeLocalAuthProviders(
+function readOpenCodeLocalAuthEntries(
   homeDir = os.homedir(),
   env: NodeJS.ProcessEnv = process.env
-): string[] {
+): { providers: string[]; hasOfficialOAuth: boolean } {
   const candidates = [
     path.join(homeDir, ".local", "share", "opencode", "auth.json"),
     env.APPDATA ? path.join(env.APPDATA, "opencode", "auth.json") : "",
@@ -212,15 +378,31 @@ function readOpenCodeLocalAuthProviders(
 
   const providers: string[] = [];
   const seen = new Set<string>();
+  let hasOfficialOAuth = false;
   for (const filePath of candidates) {
-    for (const key of readJsonObjectKeys(filePath)) {
+    const obj = readJsonObject(filePath);
+    if (!obj) continue;
+    for (const [key, val] of Object.entries(obj)) {
+      if (val == null) continue;
+      if (typeof val === "string" && !val.trim()) continue;
+      if (typeof val === "object" && Object.keys(val as Record<string, unknown>).length === 0) {
+        continue;
+      }
       if (!seen.has(key)) {
         seen.add(key);
         providers.push(key);
       }
+      if (
+        /^opencode$/i.test(key) &&
+        typeof val === "object" &&
+        !Array.isArray(val) &&
+        (val as { type?: string }).type === "oauth"
+      ) {
+        hasOfficialOAuth = true;
+      }
     }
   }
-  return providers;
+  return { providers, hasOfficialOAuth };
 }
 
 export async function probeOpenCodeAuthStatus(
@@ -243,22 +425,37 @@ export async function probeOpenCodeAuthStatus(
     // Fallback to auth.json check below
   }
 
-  const localProviders = readOpenCodeLocalAuthProviders(homeDir, env);
-  for (const name of localProviders) {
+  const local = readOpenCodeLocalAuthEntries(homeDir, env);
+  for (const name of local.providers) {
     if (!providers.includes(name)) providers.push(name);
+  }
+
+  if (local.hasOfficialOAuth) {
+    const preview = providers.slice(0, 3).join("、");
+    const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
+    return {
+      authStatus: "authenticated",
+      authLabel: "已登录",
+      authDetail: `已登录 OpenCode 官方账号（凭证：${preview}${suffix}）`,
+    };
   }
 
   if (providers.length > 0) {
     const preview = providers.slice(0, 3).join("、");
     const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
     return {
-      authStatus: "authenticated",
-      authDetail: `已配置凭证：${preview}${suffix}`,
+      authStatus: "configured",
+      authLabel: "已配置凭证",
+      authDetail: `已配置供应商凭证：${preview}${suffix}`,
     };
   }
 
   if (cliSucceeded) {
-    return { authStatus: "unauthenticated", authDetail: "尚未登录或配置凭证" };
+    return {
+      authStatus: "unauthenticated",
+      authLabel: "未登录",
+      authDetail: "尚未配置供应商凭证",
+    };
   }
   return { authStatus: "unknown" };
 }
@@ -272,10 +469,10 @@ export async function probeAntigravityAuthStatus(bin: string): Promise<RuntimeAu
     });
     const text = stripAnsi(`${stdout || ""}\n${stderr || ""}`).trim();
     if (/logged\s+in|authenticated|signed\s+in/i.test(text) && !/not\s+(logged|signed)\s+in/i.test(text)) {
-      return { authStatus: "authenticated", authDetail: "已登录" };
+      return { authStatus: "authenticated", authLabel: "已登录", authDetail: "官方账号已登录" };
     }
     if (/not\s+(logged|signed)\s+in|unauthenticated/i.test(text)) {
-      return { authStatus: "unauthenticated", authDetail: "尚未登录" };
+      return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
     }
   } catch {
     // ignore unsupported subcommand
@@ -291,12 +488,17 @@ export function probePiAuthStatus(
   if (keys.length > 0) {
     const preview = keys.slice(0, 3).join("、");
     return {
-      authStatus: "authenticated",
-      authDetail: `已配置凭证：${preview}${keys.length > 3 ? ` 等 ${keys.length} 项` : ""}`,
+      authStatus: "configured",
+      authLabel: "已配置凭证",
+      authDetail: `已配置供应商凭证：${preview}${keys.length > 3 ? ` 等 ${keys.length} 项` : ""}`,
     };
   }
   if (env.ANTHROPIC_API_KEY?.trim() || env.OPENAI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim()) {
-    return { authStatus: "authenticated", authDetail: "已检测到环境变量 API Key" };
+    return {
+      authStatus: "configured",
+      authLabel: "API Key",
+      authDetail: "已检测到环境变量 API Key",
+    };
   }
   return { authStatus: "unknown" };
 }

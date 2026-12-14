@@ -1998,11 +1998,27 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
           // fallback to bin
         }
       })();
-      const [models, auth] = await Promise.all([
+      const [models, rawAuth] = await Promise.all([
         discoverOpenCodeModels(bin),
         probeOpenCodeAuthStatus(bin),
         locatePromise,
       ]);
+      const hasBuiltInFreeModels = models.some((m) => m.id.startsWith("opencode/"));
+      let auth = rawAuth;
+      if (hasBuiltInFreeModels) {
+        if (rawAuth.authStatus === "unauthenticated" || rawAuth.authStatus === "unknown") {
+          auth = {
+            authStatus: "free",
+            authLabel: "免费可用",
+            authDetail: "未配置付费凭证，可直接使用 OpenCode 内置免费模型",
+          };
+        } else if (rawAuth.authStatus === "configured" && rawAuth.authDetail) {
+          auth = {
+            ...rawAuth,
+            authDetail: `${rawAuth.authDetail}（另含内置免费模型）`,
+          };
+        }
+      }
       const version = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim() || "installed";
       return { ...meta, available: true, version, binaryPath: resolvedPath, models, ...auth };
     } catch {
