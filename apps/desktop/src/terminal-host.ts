@@ -33,9 +33,11 @@ function start({ cwd, shell: kind, cols, rows }: TerminalStart) {
     if (/^(ELECTRON_|HAOAGENT_|NODE_CHANNEL_|NODE_OPTIONS$)/i.test(name)) delete env[name];
   }
   const system = join(env.SystemRoot || "C:\\Windows", "System32");
-  const file = kind === "cmd" ? join(system, "cmd.exe") : kind === "powershell"
+  // wsl --cd accepts a Windows path as one argv entry, including nonstandard mount roots.
+  const file = kind === "wsl" ? join(system, "wsl.exe") : kind === "git-bash" ? process.env.HAOAGENT_GIT_BASH! : kind === "cmd" ? join(system, "cmd.exe") : kind === "powershell"
     ? join(system, "WindowsPowerShell", "v1.0", "powershell.exe") : env.SHELL || "/bin/sh";
-  const args = kind === "powershell" ? ["-NoLogo"] : kind === "cmd" ? ["/d"] : [];
+  if (kind === "git-bash") env.CHERE_INVOKING = "1";
+  const args = kind === "wsl" ? ["--cd", cwd] : kind === "git-bash" ? ["--login", "-i"] : kind === "powershell" ? ["-NoLogo"] : kind === "cmd" ? ["/d"] : [];
   // The bundled ConPTY closes the whole console without racing node-pty's
   // separate AttachConsole helper against an already exiting shell.
   shell = spawn(file, args, { cwd, cols, rows, env, name: env.TERM, useConptyDll: process.platform === "win32" });

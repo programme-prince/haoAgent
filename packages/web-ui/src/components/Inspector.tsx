@@ -1,3 +1,4 @@
+import { fileDrag } from "../terminal-files.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AutomationRecord,
@@ -146,6 +147,7 @@ export function Inspector(props: {
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
   onOpenChannelFile?: (channel: ChannelRecord, relPath: string, pin?: boolean, scope?: "workspace" | "channel") => void;
   onOpenGitChanges?: (channel: ChannelRecord, opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
+  onTerminal?: (directory: string) => void;
   onFileTreeMutation?: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) => Promise<{ path: string }>;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
@@ -426,6 +428,8 @@ export function Inspector(props: {
             title={isDir ? node.name : `${node.path}（单击预览 · 双击固定）`}
             onClick={() => isDir ? toggleDir(node.path) : openTreeFile(node.path, false)}
             onDoubleClick={() => { if (!isDir) openTreeFile(node.path, true); }}
+            draggable={!!props.onTerminal}
+            onDragStart={event => event.dataTransfer.setData(fileDrag, fileMenuAbsolutePath(node.path))}
             onContextMenu={event => showFileMenu(event, node)}
           >
             <span className="ins-file-chevron">
@@ -1370,6 +1374,7 @@ export function Inspector(props: {
           readOnly={projectView}
           key={`${fileMenu.node?.path ?? ""}:${fileMenu.x}:${fileMenu.y}`}
           target={fileMenu}
+          onTerminal={props.onTerminal && fileMenu.node?.type !== "file" ? () => props.onTerminal?.(fileMenuAbsolutePath(fileMenu.node?.path)) : undefined}
           onClose={closeFileMenu}
           managed={Boolean(fileMenu.node && !fileMenu.node.path.includes("/") &&
             currentFiles?.managed.includes(fileMenu.node.name.toLowerCase()))}

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BotFileNode } from "@haoagent/shared";
 import type { FileTreeAction } from "../api.js";
-import { IconCopy, IconEdit, IconExternalLink, IconFile, IconFolder, IconTrash } from "../icons.js";
+import { IconTerminal, IconCopy, IconEdit, IconExternalLink, IconFile, IconFolder, IconTrash } from "../icons.js";
 
 export interface FileTreeMenuTarget {
   x: number;
@@ -10,13 +10,14 @@ export interface FileTreeMenuTarget {
   node?: BotFileNode;
 }
 
-export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReveal, managed, readOnly }: {
+export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReveal, onTerminal, managed, readOnly }: {
   readOnly?: boolean;
   target: FileTreeMenuTarget;
   onClose: () => void;
   onAction: (action: FileTreeAction) => void;
   onOpen: () => void;
   onCopy: (relative: boolean) => void;
+  onTerminal?: () => void;
   onReveal?: () => void;
   managed: boolean;
 }) {
@@ -77,6 +78,7 @@ export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReve
       {action("复制路径", <IconCopy size={14} />, () => onCopy(false))}
       {node && action("复制相对路径", <IconCopy size={14} />, () => onCopy(true))}
       {node?.type === "file" && !managed && !readOnly && action("创建副本", <IconCopy size={14} />, () => onAction("duplicate"))}
+      {onTerminal && action("在此打开终端", <IconTerminal />, onTerminal)}
       {onReveal && action("在文件资源管理器中显示", <IconExternalLink size={14} />, onReveal)}
       {node && !managed && !readOnly && <>
         {divider}

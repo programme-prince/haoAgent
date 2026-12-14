@@ -1,0 +1,50 @@
+import type { TerminalShell } from "@haoagent/shared";
+import type { Terminal, ILink } from "@xterm/xterm";
+import { resolveChatFile } from "./chat-files.js";
+
+export const fileDrag = "application/x-haoagent-file";
+export function quotedPath(path: string, shell: TerminalShell) {
+  if (!path || /[\x00-\x1f\x7f]/.test(path)) return "";
+  if (shell === "cmd") return /["%!]/.test(path) ? "" : `"${path}"`;
+  if (shell === "powershell") return `'${path.replace(/['‘’‚‛]/g, "''")}'`;
+  const prefix = shell === "wsl" ? "/mnt/" : "/";
+  if (shell === "wsl" || shell === "git-bash") {
+    path = path.replaceAll("\\", "/").replace(/^([A-Z]):\//i, (_, d) => `${prefix}${d.toLowerCase()}/`);
+  }
+  return `'${path.replaceAll("'", "'\\''")}'`;
+}
+
+export type OpenTerminalFile = (path: string, line?: number) => void;
+export function fileLinks(term: Terminal, row: number, cwd: string, open: OpenTerminalFile): ILink[] {
+  const buffer = term.buffer.active;
+  let first = row - 1;
+  while (first > 0 && buffer.getLine(first)?.isWrapped && row - first < 64) first--;
+  // UTF-16 indices do not correspond to xterm columns for wide or combined glyphs.
+  const cells: { x: number; y: number }[] = [];
+  let text = "";
+  for (let y = first; y < first + 64; y++) {
+    const line = buffer.getLine(y);
+    if (!line || (y > first && !line.isWrapped)) break;
+    for (let x = 0; x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (!cell?.getWidth()) continue;
+      const chars = cell.getChars() || " ";
+      text += chars;
+      for (let i = 0; i < chars.length; i++) cells.push({ x: x + 1, y: y + 1 });
+    }
+  }
+  const links: ILink[] = [];
+  const pattern = /(?<![^\s('"`\[])(?:[a-z]:[\\/]|\/(?:mnt\/)?[a-z]\/)[^<>:"|?*\r\n]+?\.[a-z0-9]{1,12}(?=$|[\s)'"`,:;#\]])|(?<![^\s('"`\[])(?:[\w.\-\u0080-\uffff]+[\\/])*[\w.\-\u0080-\uffff]+\.[a-z0-9]{1,12}/gi;
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index;
+    const suffix = /^(?:(?::|#L)(\d+)(?::\d+)?)?(?=$|[\s)'"`,:;\]])/.exec(text.slice(index + match[0].length));
+    if (!suffix) continue;
+    const raw = match[0] + suffix[0];
+    const file = match[0].replace(/^\/(?:mnt\/)?([a-z])\//i, "$1:/");
+    const path = resolveChatFile(/^(?:[a-z]:|\/)/i.test(file) ? file : `${cwd}/${file}`, { root: cwd, paths: [], open });
+    if (!path) continue;
+    links.push({ text: raw, range: { start: cells[index], end: cells[index + raw.length - 1] },
+      activate: () => open(path, Number(suffix[1]) || undefined) });
+  }
+  return links;
+}

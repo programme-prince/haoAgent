@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 const port = process.env.HAOAGENT_PORT || "18790";
 const host = process.env.HAOAGENT_HOST || "127.0.0.1";
@@ -71,6 +71,10 @@ contextBridge.exposeInMainWorld(
 if (process.isMainFrame && location.protocol === "file:") {
   contextBridge.exposeInMainWorld("__HAOAGENT_TERMINAL__", {
     windows: process.platform === "win32",
+    shells: () => ipcRenderer.invoke("haoagent:terminal-shells"),
+    filePath: file => webUtils.getPathForFile(file as File),
+    home: () => ipcRenderer.invoke("haoagent:terminal-home"),
+    shortcutFree: key => ipcRenderer.invoke("haoagent:terminal-shortcut", key),
     start: options => ipcRenderer.invoke("haoagent:terminal-start", options),
     send: (id, action) => ipcRenderer.send("haoagent:terminal-action", id, action),
     listen(callback) {

@@ -49,6 +49,7 @@ import {
   readFileAsDataUrl,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
+import { useTerminalPreferences } from "./terminal-preferences.js";
 import { useTerminals, type ShellTab } from "./use-terminals.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
@@ -549,8 +550,22 @@ export function App() {
   const activeDmBot = activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
     activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
+  const terminalPrefs = useTerminalPreferences();
+  const floating = useTerminals("floating", terminalPrefs.value.directory || terminalPrefs.home, true, terminalPrefs.value.shell, true);
+  useEffect(() => {
+    if (!floating.available || !terminalPrefs.value.key) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.getModifierState("AltGraph") || e.metaKey || e.shiftKey || !e.ctrlKey || !e.altKey ||
+        e.code !== `Key${terminalPrefs.value.key}` || document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) floating.toggle();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
   const terminals = useTerminals(activeChannelId, activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir,
-    !showSettings && workspaceView === "chat");
+    !showSettings && workspaceView === "chat", terminalPrefs.value.shell);
   const expandedTerminal = terminals.active && terminals.expanded ? terminals.active.id : "";
   const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal
     ? activeChannelId
@@ -1150,7 +1165,7 @@ export function App() {
     if (!channel) return showToastMsg("原会话已不存在，请关闭此终端");
     const owner = channel.type === "dm" ? botMap.get(channel.memberBotIds[0]) : undefined;
     const path = channel.type === "group" ? resolveChannelWorkspacePath(channel) : channel.workspaceRoot || (owner ? resolveBotWorkspacePath(owner) : "");
-    if (tab.cwd !== path) return showToastMsg("会话目录已变更，请关闭旧终端并新建终端");
+    if (tab.root !== path) return showToastMsg("会话目录已变更，请关闭旧终端并新建终端");
     openChannelTab(tab.channelId);
     terminals.setExpanded(tab.id);
   };
@@ -2819,6 +2834,25 @@ export function App() {
     }
   };
 
+  const insertTerminalSelection = activeChannel ? (text: string) => {
+    if (!text.trim()) return;
+    // Treat output as literal code, including embedded markdown and backtick fences.
+    const fence = "`".repeat((text.match(/`+/g) ?? []).reduce<number>((n, run) => Math.max(n, run.length + 1), 3));
+    if (floating.active) floating.select("");
+    if (terminals.active) terminals.select("");
+    openChannelTab(activeChannel.id);
+    setDraft(prior => `${prior}${prior ? "\n\n" : ""}${fence}text\n${text}\n${fence}\n`);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  } : undefined;
+
+  const openTerminalFile = (absolutePath: string, line?: number) => {
+    const plan = planChatFileOpen({ absolutePath, workspace: workspaceDir, line,
+      hasActiveChannel: !!activeChannel, hasDesktopReveal: false });
+    if (plan.action !== "center" || !activeChannel) return showToastMsg("仅可打开当前工作区内的文件");
+    if (floating.active) floating.select("");
+    openChannelFileInCenter(activeChannel, plan.relPath, true, "workspace", line);
+  };
+
   // The summary stays put across follow-up turns and only hides while a turn is running.
   const sessionChanges = useMemo(
     () => (isStreaming ? [] : collectSessionChanges(messages, chatWorkspace)),
@@ -3413,6 +3447,8 @@ export function App() {
           )}
         </div>
         <div className="topbar-drag-space" />
+        {floating.available && <button className="chrome-button" aria-label="浮动终端" aria-expanded={!!floating.active}
+          title={`浮动终端${terminalPrefs.value.key ? ` (Ctrl + Alt + ${terminalPrefs.value.key})` : ""}`} onClick={floating.toggle}><IconExternalLink size={16} /></button>}
         {terminals.available && <button className="chrome-button" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={!!terminals.active}
           onClick={terminals.toggle}><IconTerminal size={17} /></button>}
         {!showSettings && workspaceView === "chat" && (
@@ -5786,9 +5822,10 @@ export function App() {
               />
             );
           })}
-          {terminals.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={terminals} /></React.Suspense>}
+          {terminals.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={terminals} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         </main>
 
+        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
         {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
@@ -5827,6 +5864,7 @@ export function App() {
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
             onOpenGitChanges={openGitChangesInCenter}
+            onTerminal={terminals.available ? path => terminals.create(undefined, path) : undefined}
             onFileTreeMutation={handleFileTreeMutation}
             onChannelDeleted={cleanupDeletedChannelTabs}
             onBotDeleted={cleanupDeletedBotTabs}
@@ -5903,7 +5941,7 @@ export function App() {
           setSearchTarget(id ? { channelId: channel.id, id } : null);
         }} />}
       {projectSettings && <ProjectSettings project={projectSettings} bots={enabledBots} runtimes={sessionRuntimes}
-        terminalInUse={terminals.inUse}
+        terminalInUse={path => terminals.inUse(path) || floating.inUse(path)}
         onSave={saveProject} onRemove={() => void removeProject(projectSettings)} onClose={() => setProjectSettings(null)} />}
       {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind}
         target={workspaceTarget} bots={enabledBots} projects={projects} onProject={project => setWorkspaceTarget({ kind: "project", project })}

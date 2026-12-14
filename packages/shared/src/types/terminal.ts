@@ -1,4 +1,4 @@
-export type TerminalShell = "powershell" | "cmd" | "shell";
+export type TerminalShell = "powershell" | "cmd" | "wsl" | "git-bash" | "shell";
 export type TerminalStart = { id: string; cwd: string; shell: TerminalShell; cols: number; rows: number };
 export type TerminalAction =
   | { type: "input"; data: string }
@@ -12,6 +12,10 @@ export type TerminalEvent =
 
 export interface DesktopTerminal {
   windows: boolean;
+  shells(): Promise<TerminalShell[]>;
+  filePath(file: unknown): string;
+  home(): Promise<string>;
+  shortcutFree(key: string): Promise<boolean>;
   start(options: TerminalStart): Promise<void>;
   send(id: string, action: TerminalAction): void;
   listen(callback: (id: string, event: TerminalEvent) => void): () => void;
