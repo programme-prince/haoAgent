@@ -184,7 +184,8 @@ interface MeterProps {
 }
 
 export function ContextMeter(props: MeterProps) {
-  const isClaude = props.runtimeType === "claude-sdk";
+  const hasNativeContext =
+    props.runtimeType === "claude-sdk" || props.runtimeType === "opencode";
   const [usage, setUsage] = useState<ClaudeContextUsage | null>(null);
   const lastNotice = props.messages.reduce(
     (id, m) => (m.senderType === "system" ? m.id : id),
@@ -192,7 +193,7 @@ export function ContextMeter(props: MeterProps) {
   );
 
   useEffect(() => {
-    if (!isClaude) {
+    if (!hasNativeContext) {
       setUsage(null);
       return;
     }
@@ -213,7 +214,7 @@ export function ContextMeter(props: MeterProps) {
       current = false;
       clearTimeout(timer);
     };
-  }, [isClaude, props.channelId, props.busy, props.messages.length, lastNotice]);
+  }, [hasNativeContext, props.channelId, props.busy, props.messages.length, lastNotice]);
 
   const breakdown = useMemo(
     () =>
@@ -223,8 +224,8 @@ export function ContextMeter(props: MeterProps) {
         runtimeType: props.runtimeType,
         systemPromptText: props.systemPromptText,
         mcpServerCount: props.mcpServerCount,
-        actualTokens: isClaude ? usage?.tokens ?? null : null,
-        declaredWindow: isClaude ? usage?.window ?? null : null,
+        actualTokens: hasNativeContext ? usage?.tokens ?? null : null,
+        declaredWindow: hasNativeContext ? usage?.window ?? null : null,
       }),
     [
       props.messages,
@@ -232,7 +233,7 @@ export function ContextMeter(props: MeterProps) {
       props.runtimeType,
       props.systemPromptText,
       props.mcpServerCount,
-      isClaude,
+      hasNativeContext,
       usage?.tokens,
       usage?.window,
     ]

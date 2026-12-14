@@ -530,7 +530,7 @@ export function MessageTimeline(props: {
   runtimeNoticeMeta?: RuntimeNoticeMeta;
   workspace?: string;
   fileIndex?: ChatFiles["index"];
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, line?: number) => void;
   onReconnectNow?: () => void;
   onRefreshProgress?: () => void;
   onCopyPartial?: () => void;

@@ -10,6 +10,7 @@
 .usage-panel h3 { font-size: 17px; }
 .usage-panel small, .usage-panel p { color: var(--text-2); font-size: 12px; }
 .usage-panel p { padding: 24px 0; text-align: center; }
+.usage-panel p.usage-error { padding: 6px 0; text-align: left; color: var(--color-error); }
 .usage-compact {
   --usage-cell: color-mix(in srgb, var(--text) 11%, var(--bg-chrome));
   width: min(100%, 480px); gap: 10px; padding: 12px; margin: 6px auto;
@@ -88,7 +89,8 @@
 .usage-rank small { text-align: right; }
 .usage-rank > div { grid-column: 1/-1; background: var(--bg-hover); }
 .usage-rank i { display: block; height: 4px; border-radius: 4px; }
-.usage-table { overflow: auto; }
+.usage-table { overflow: auto; transition: opacity var(--motion-state-change-duration) var(--motion-state-change-easing); }
+.usage-table.is-loading { opacity: 0.6; }
 .usage-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .usage-table th, .usage-table td { display: table-cell; padding: 9px 6px; text-align: left; border-bottom: 1px solid var(--border); max-width: 160px; white-space: nowrap; }
 .usage-table :is(th,td):nth-child(n+4) { text-align: right; }

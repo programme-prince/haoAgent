@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ToolCallSnapshot } from "@haoagent/shared";
-import { indexProject, resolveChatFile } from "./chat-files.js";
+import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import { fileChangeRows, fileChanges } from "./file-changes.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { MessageTimeline } from "./components/ActivityTrace.js";
@@ -68,6 +68,56 @@ describe("chat file references", () => {
     expect(codeBlock).toContain('class="hljs language-sh"');
     expect(codeBlock).toContain("docs/notes.md");
     expect(codeBlock).not.toContain("chat-file-link");
+  });
+
+  it("opens workspace text/code files in a center tab by default on desktop, falling back to reveal outside workspace or for binary formats", () => {
+    const workspace = "D:\\Desktop\\Agent\\haoAgent";
+    expect(planChatFileOpen({
+      absolutePath: "D:\\Desktop\\Agent\\haoAgent\\start-desktop.bat",
+      workspace,
+      hasActiveChannel: true,
+      hasDesktopReveal: true,
+    })).toEqual({ action: "center", relPath: "start-desktop.bat", line: undefined });
+
+    expect(planChatFileOpen({
+      absolutePath: "d:\\desktop\\agent\\haoagent\\apps\\desktop\\src\\main.ts",
+      workspace,
+      hasActiveChannel: true,
+      hasDesktopReveal: true,
+      line: 184,
+    })).toEqual({ action: "center", relPath: "apps/desktop/src/main.ts", line: 184 });
+
+    expect(planChatFileOpen({
+      absolutePath: "D:\\Desktop\\Agent\\haoAgent\\docs\\report.pdf",
+      workspace,
+      hasActiveChannel: true,
+      hasDesktopReveal: true,
+    })).toEqual({ action: "reveal", path: "D:\\Desktop\\Agent\\haoAgent\\docs\\report.pdf" });
+
+    expect(planChatFileOpen({
+      absolutePath: "D:\\论文集\\gcl_scan\\GCL论文清单.md",
+      workspace,
+      hasActiveChannel: true,
+      hasDesktopReveal: true,
+    })).toEqual({ action: "reveal", path: "D:\\论文集\\gcl_scan\\GCL论文清单.md" });
+
+    expect(planChatFileOpen({
+      absolutePath: "D:\\论文集\\gcl_scan\\GCL论文清单.md",
+      workspace,
+      hasActiveChannel: true,
+      hasDesktopReveal: false,
+    })).toEqual({
+      action: "toast",
+      message: "此文件位于工作区外，可在桌面端定位：D:\\论文集\\gcl_scan\\GCL论文清单.md",
+    });
+
+    expect(planChatFileOpen({
+      absolutePath: "D:\\Desktop\\Agent\\haoAgent\\README.md",
+      workspace,
+      hasActiveChannel: true,
+      hasDesktopReveal: true,
+      mode: "reveal",
+    })).toEqual({ action: "reveal", path: "D:\\Desktop\\Agent\\haoAgent\\README.md" });
   });
 });
 

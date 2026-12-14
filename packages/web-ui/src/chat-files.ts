@@ -36,7 +36,52 @@ export function toolFilePaths(tool: ToolCallSnapshot): string[] {
 }
 
 const fileEnd = /\.(?:md|markdown|txt|log|csv|tsv|json[l5c]?|ya?ml|toml|ini|cfg|xml|html?|css|scss|[cm]?[jt]sx?|vue|svelte|py|ipynb|r|rs|go|java|kt|c|h|cpp|hpp|cs|rb|sh|ps1|bat|cmd|sql|tex|bib|pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|svg|zip)$/i;
+const desktopOnlyBinaryEnd = /\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|tar|gz|exe|msi|dmg|pkg)$/i;
 const absolute = /^(?:[a-z]:\/|\/(?!\/))/i;
+
+export type ChatFileOpenPlan =
+  | { action: "center"; relPath: string; line?: number }
+  | { action: "reveal"; path: string }
+  | { action: "toast"; message: string };
+
+export function planChatFileOpen(opts: {
+  absolutePath: string;
+  workspace: string;
+  hasActiveChannel: boolean;
+  hasDesktopReveal: boolean;
+  line?: number;
+  mode?: "editor" | "reveal";
+}): ChatFileOpenPlan {
+  const root = opts.workspace.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
+  const file = opts.absolutePath.replaceAll("\\", "/");
+  const windows = /^[a-z]:/i.test(root);
+  const inProject = Boolean(opts.workspace) && (
+    windows ? file.toLowerCase().startsWith(root.toLowerCase()) : file.startsWith(root)
+  );
+  const relPath = inProject ? file.slice(root.length) : "";
+  const validRelFile = Boolean(relPath) && !relPath.endsWith("/");
+  const mode = opts.mode ?? "editor";
+  const preferCenter =
+    mode === "editor" &&
+    inProject &&
+    opts.hasActiveChannel &&
+    validRelFile &&
+    !(desktopOnlyBinaryEnd.test(file) && opts.hasDesktopReveal && !opts.line);
+
+  if (preferCenter) {
+    return { action: "center", relPath, line: opts.line };
+  }
+  if (opts.hasDesktopReveal) {
+    return { action: "reveal", path: opts.absolutePath };
+  }
+  if (inProject && opts.hasActiveChannel && validRelFile) {
+    return { action: "center", relPath, line: opts.line };
+  }
+  return {
+    action: "toast",
+    message: `此文件位于工作区外，可在桌面端定位：${opts.absolutePath}`,
+  };
+}
 
 function normalize(path: string): string {
   const prefix = path.match(/^[a-z]:\/|^\//i)?.[0] ?? "";

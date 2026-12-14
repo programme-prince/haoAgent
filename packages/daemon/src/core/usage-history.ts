@@ -38,11 +38,52 @@ async function nativeEntries(session: Session, dirs: Sources, until: string) {
   const id = session.external_session_id;
   if (session.runtime_type === "opencode" && fs.existsSync(dirs.opencode)) {
     const oc = new DatabaseSync(dirs.opencode, { readOnly: true });
+    const fmtModel = (prov: unknown, mod: unknown) => {
+      const m = typeof mod === "string" ? mod.trim() : "";
+      if (!m) return undefined;
+      const p = typeof prov === "string" ? prov.trim() : "";
+      return p && !m.includes("/") ? `${p}/${m}` : m;
+    };
     try {
-      const rows = oc.prepare(`SELECT id, time_created, json_extract(data,'$.modelID') model,
-        json_extract(data,'$.tokens') tokens FROM message WHERE session_id=? AND json_extract(data,'$.role')='assistant'`);
-      for (const row of rows.all(id)) {
-        if (typeof row.tokens === "string") add(new Date(Number(row.time_created)).toISOString(), String(row.id), tokenUsage("opencode", JSON.parse(row.tokens), row.model));
+      let foundV2 = false;
+      try {
+        const v2Rows = oc.prepare(`SELECT id, time_created,
+          json_extract(data,'$.model.providerID') provider,
+          json_extract(data,'$.model.id') model,
+          json_extract(data,'$.tokens') tokens
+          FROM session_message WHERE session_id=? AND type='assistant'`);
+        for (const row of v2Rows.all(id)) {
+          if (typeof row.tokens === "string") {
+            foundV2 = true;
+            add(
+              new Date(Number(row.time_created)).toISOString(),
+              String(row.id),
+              tokenUsage("opencode", JSON.parse(row.tokens), fmtModel(row.provider, row.model))
+            );
+          }
+        }
+      } catch {
+        // older OpenCode DB without session_message table
+      }
+      if (!foundV2) {
+        try {
+          const rows = oc.prepare(`SELECT id, time_created,
+            json_extract(data,'$.providerID') provider,
+            json_extract(data,'$.modelID') model,
+            json_extract(data,'$.tokens') tokens
+            FROM message WHERE session_id=? AND json_extract(data,'$.role')='assistant'`);
+          for (const row of rows.all(id)) {
+            if (typeof row.tokens === "string") {
+              add(
+                new Date(Number(row.time_created)).toISOString(),
+                String(row.id),
+                tokenUsage("opencode", JSON.parse(row.tokens), fmtModel(row.provider, row.model))
+              );
+            }
+          }
+        } catch {
+          // ignore missing legacy message table
+        }
       }
     } finally { oc.close(); }
     return entries;
@@ -123,4 +164,143 @@ export async function backfillUsage(db: DatabaseSync, dirs: Sources, apply = fal
     throw error;
   }
   return { apply, until, stats, skipped };
+}
+
+/**
+ * Repairs historical OpenCode token_usage rows recorded with `"未上报模型"` by resolving
+ * the actual `providerID/modelID` from OpenCode's local SQLite DB via linked `runtime_sessions`.
+ */
+export function repairOpenCodeUnknownModels(
+  db: DatabaseSync,
+  opencodeDbPath: string,
+  apply = false
+): { apply: boolean; candidates: number; repaired: number; byModel: Record<string, number> } {
+  const byModel: Record<string, number> = {};
+  const unknownRows = db
+    .prepare(
+      `SELECT rowid, channel_id, bot_id, event_key, at
+       FROM token_usage
+       WHERE runtime = 'opencode' AND (model = '未上报模型' OR model = '' OR model IS NULL)`
+    )
+    .all() as Array<{ rowid: number; channel_id: string; bot_id: string; event_key: string; at: string }>;
+
+  if (unknownRows.length === 0 || !fs.existsSync(opencodeDbPath)) {
+    return { apply, candidates: unknownRows.length, repaired: 0, byModel };
+  }
+
+  const oc = new DatabaseSync(opencodeDbPath, { readOnly: true });
+  const fmtModel = (prov: unknown, mod: unknown): string | undefined => {
+    const m = typeof mod === "string" ? mod.trim() : "";
+    if (!m) return undefined;
+    const p = typeof prov === "string" ? prov.trim() : "";
+    return p && !m.includes("/") ? `${p}/${m}` : m;
+  };
+
+  try {
+    // Load linked external_session_ids per (channel_id, bot_id)
+    const sessionRows = db
+      .prepare(
+        `SELECT channel_id, bot_id, external_session_id, created_at
+         FROM runtime_sessions
+         WHERE runtime_type = 'opencode'
+         ORDER BY created_at DESC`
+      )
+      .all() as Array<{ channel_id: string; bot_id: string; external_session_id: string; created_at: string }>;
+
+    const sessionsByKey = new Map<string, string[]>();
+    for (const s of sessionRows) {
+      const k = `${s.channel_id}\0${s.bot_id}`;
+      const list = sessionsByKey.get(k) ?? [];
+      if (!list.includes(s.external_session_id)) list.push(s.external_session_id);
+      sessionsByKey.set(k, list);
+    }
+
+    const sessionModelCache = new Map<string, Array<{ at: number; model: string }>>();
+    const loadSessionModels = (sid: string): Array<{ at: number; model: string }> => {
+      const cached = sessionModelCache.get(sid);
+      if (cached) return cached;
+      const entries: Array<{ at: number; model: string }> = [];
+      try {
+        const v2 = oc
+          .prepare(
+            `SELECT time_created,
+                    json_extract(data,'$.model.providerID') AS provider,
+                    json_extract(data,'$.model.id') AS model
+             FROM session_message
+             WHERE session_id = ? AND type = 'assistant'
+               AND json_extract(data,'$.model.id') IS NOT NULL
+             ORDER BY time_created ASC`
+          )
+          .all(sid) as Array<{ time_created: number; provider: unknown; model: unknown }>;
+        for (const r of v2) {
+          const m = fmtModel(r.provider, r.model);
+          if (m) entries.push({ at: Number(r.time_created) || 0, model: m });
+        }
+      } catch {
+        // ignore if v2 table missing
+      }
+      if (entries.length === 0) {
+        try {
+          const v1 = oc
+            .prepare(
+              `SELECT time_created,
+                      json_extract(data,'$.providerID') AS provider,
+                      json_extract(data,'$.modelID') AS model
+               FROM message
+               WHERE session_id = ? AND json_extract(data,'$.role') = 'assistant'
+                 AND json_extract(data,'$.modelID') IS NOT NULL
+               ORDER BY time_created ASC`
+            )
+            .all(sid) as Array<{ time_created: number; provider: unknown; model: unknown }>;
+          for (const r of v1) {
+            const m = fmtModel(r.provider, r.model);
+            if (m) entries.push({ at: Number(r.time_created) || 0, model: m });
+          }
+        } catch {
+          // ignore if v1 table missing
+        }
+      }
+      sessionModelCache.set(sid, entries);
+      return entries;
+    };
+
+    const updates: Array<{ rowid: number; model: string }> = [];
+    for (const row of unknownRows) {
+      const sids = sessionsByKey.get(`${row.channel_id}\0${row.bot_id}`) ?? [];
+      const rowTime = Date.parse(row.at) || 0;
+      let bestModel: string | undefined;
+      let bestDist = Number.POSITIVE_INFINITY;
+
+      for (const sid of sids) {
+        const models = loadSessionModels(sid);
+        for (const entry of models) {
+          const dist = Math.abs(entry.at - rowTime);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestModel = entry.model;
+          }
+        }
+      }
+      if (bestModel) {
+        updates.push({ rowid: row.rowid, model: bestModel });
+        byModel[bestModel] = (byModel[bestModel] ?? 0) + 1;
+      }
+    }
+
+    if (apply && updates.length > 0) {
+      const stmt = db.prepare(`UPDATE token_usage SET model = ? WHERE rowid = ?`);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const u of updates) stmt.run(u.model, u.rowid);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    }
+
+    return { apply, candidates: unknownRows.length, repaired: updates.length, byModel };
+  } finally {
+    oc.close();
+  }
 }

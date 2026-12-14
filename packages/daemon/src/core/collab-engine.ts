@@ -1,4 +1,5 @@
 import { readClaudeContext } from "./claude-context.js";
+import { readOpenCodeContext } from "./opencode-context.js";
 import crypto from "node:crypto";
 import { taskProject } from "./project-root.js";
 import fs from "node:fs";
@@ -1044,12 +1045,16 @@ export class CollabEngine implements HubBackendBridge {
 
   async getClaudeContext(channelId: string) {
     const channel = this.getChannel(channelId);
-    if (channel?.session?.runtimeType !== "claude-sdk") return null;
+    const rt = channel?.session?.runtimeType;
+    if (!channel || (rt !== "claude-sdk" && rt !== "opencode")) return null;
     const botId = channel.memberBotIds[0];
     const row = this.db.prepare(`SELECT external_session_id, cwd FROM runtime_sessions
-      WHERE channel_id = ? AND bot_id = ? AND runtime_type = 'claude-sdk' AND status = 'active'`)
-      .get(channelId, botId) as { external_session_id: string; cwd: string } | undefined;
+      WHERE channel_id = ? AND bot_id = ? AND runtime_type = ? AND status = 'active'`)
+      .get(channelId, botId, rt) as { external_session_id: string; cwd: string } | undefined;
     if (!row) return null;
+    if (rt === "opencode") {
+      return readOpenCodeContext(row.external_session_id);
+    }
     const bot = this.botRegistry.getBot(botId);
     const configDir = bot?.runtimeType === "claude-sdk" ? bot.runtimeConfig.env?.CLAUDE_CONFIG_DIR : undefined;
     return readClaudeContext(row.cwd, row.external_session_id, configDir || undefined);
@@ -4429,9 +4434,9 @@ export class CollabEngine implements HubBackendBridge {
           : "";
       parts.push(
         `## 主会话编排能力（分会话派活）\n` +
-          `你当前处于本 Bot 的**主会话（协调者）**。当用户交给你的任务适合分级协作（例如：强模型高推理先做架构/Plan → 经济或快速模型实现代码 → 强模型高推理做审查验收），或需要不同引擎（\`codex-app\` / \`claude-sdk\`）并行分工时，你可以主动调用 Hub MCP 分会话工具：\n` +
+          `你当前处于本 Bot 的**主会话（协调者）**。当用户交给你的任务适合分级协作（例如：强模型高推理先做架构/Plan → 经济或快速模型实现代码 → 强模型高推理做审查验收），或需要不同引擎（\`codex-app\` / \`claude-sdk\` / \`opencode\`）并行分工时，你可以主动调用 Hub MCP 分会话工具：\n` +
           `- \`dispatch_subsession\`：在当前主会话下新建（或通过 \`session_id\` 复用）分会话并派发子任务，支持自由指定：\n` +
-          `  - \`runtime_type\`（\`"codex-app"\` / \`"claude-sdk"\`）\n` +
+          `  - \`runtime_type\`（\`"codex-app"\` / \`"claude-sdk"\` / \`"opencode"\`）\n` +
           `  - \`workspace_root\`：审查或修改项目时传入目标项目根目录的绝对路径（HTTP 参数为 workspaceRoot），不要用 Bot 目录代替。不同项目请新建分会话。\n` +
           `  - \`model\`（指定具体模型 ID）与 \`reasoning_effort\`（\`low\` / \`medium\` / \`high\` / \`xhigh\` / \`max\`）\n` +
           `  - \`approval_policy\`（\`ask-all\` / \`auto-safe\` / \`full-auto\`，不传则继承主会话权限）\n` +

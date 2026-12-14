@@ -1,14 +1,26 @@
+import http from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RuntimeEvent } from "@haoagent/shared";
 import {
+  buildOpenCodeMcpConfigs,
   buildOpenCodeModelOptions,
   buildOpenCodeRunArgs,
+  buildOpenCodeSessionPermissions,
   buildOpenCodeStdinPrompt,
   formatOpenCodeModelArg,
+  mapOpenCodeFormToUserQuestions,
+  mapUserQuestionAnswersToFormAnswer,
+  OpenCodeServerSession,
+  parseOpenCodeModelRef,
   parseOpenCodeModelsOutput,
+  parseUnifiedDiffLines,
   readOpenCodeLocalMetadata,
+  resolveOpenCodeUsageModel,
+  SseEventParser,
   stripJsonComments,
 } from "./opencode.js";
 
@@ -218,5 +230,512 @@ describe("OpenCode model discovery & variant helpers", () => {
     expect(buildOpenCodeStdinPrompt("审查代码改动", "你是 maomao\n工作区规则", true)).toBe(
       "审查代码改动"
     );
+  });
+
+  it("resolves OpenCode step-finish model from event payload, opencode.db message row, or fallback", () => {
+    const dbPath = path.join(tmpHome, "opencode.db");
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(
+        `CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)`
+      );
+      db.prepare(`INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)`).run(
+        "msg_1",
+        "ses_1",
+        1000,
+        JSON.stringify({
+          role: "assistant",
+          providerID: "qingyangwanxi",
+          modelID: "gpt-6.2-sol",
+        })
+      );
+    } finally {
+      db.close();
+    }
+
+    // 1. Direct payload modelID/providerID wins
+    expect(
+      resolveOpenCodeUsageModel({
+        parsed: { type: "step_finish" },
+        part: { type: "step-finish", providerID: "opencode", modelID: "deepseek-v4.1-flash-free" },
+        dbPath,
+      })
+    ).toBe("opencode/deepseek-v4.1-flash-free");
+
+    // 2. When step-finish omits modelID (real OpenCode CLI v2 behavior), look up by messageID in opencode.db
+    const cache = new Map<string, string>();
+    expect(
+      resolveOpenCodeUsageModel({
+        parsed: { type: "step_finish", sessionID: "ses_1" },
+        part: { type: "step-finish", messageID: "msg_1" },
+        sessionId: "ses_1",
+        fallbackModel: "opencode/default",
+        cache,
+        dbPath,
+      })
+    ).toBe("qingyangwanxi/gpt-6.2-sol");
+    expect(cache.get("msg_1")).toBe("qingyangwanxi/gpt-6.2-sol");
+
+    // 3. Session fallback when messageID is absent
+    expect(
+      resolveOpenCodeUsageModel({
+        parsed: { type: "step_finish", sessionID: "ses_1" },
+        part: { type: "step-finish" },
+        sessionId: "ses_1",
+        dbPath,
+      })
+    ).toBe("qingyangwanxi/gpt-6.2-sol");
+
+    // 4. Fallback model when DB doesn't have the session
+    expect(
+      resolveOpenCodeUsageModel({
+        parsed: { type: "step_finish" },
+        part: { type: "step-finish" },
+        sessionId: "ses_missing",
+        fallbackModel: "opencode/deepseek-v4.1-flash-free",
+        dbPath,
+      })
+    ).toBe("opencode/deepseek-v4.1-flash-free");
+  });
+
+  it("maps models, permissions, MCP configs, diffs, SSE frames, and forms cleanly", () => {
+    expect(parseOpenCodeModelRef("opencode/hy4-flash-free", "high", ["low", "high"])).toEqual({
+      providerID: "opencode",
+      id: "hy4-flash-free",
+      variant: "high",
+    });
+    expect(buildOpenCodeSessionPermissions("full-auto")).toEqual([
+      { action: "*", resource: "*", effect: "allow" },
+    ]);
+    expect(buildOpenCodeSessionPermissions("ask-all").some((r) => r.action === "edit" && r.effect === "ask")).toBe(true);
+
+    const mcps = buildOpenCodeMcpConfigs([
+      {
+        name: "haoagent-hub",
+        transport: "http",
+        url: "http://127.0.0.1:18790/mcp",
+        headers: { Authorization: "Bearer tok" },
+      },
+      {
+        name: "fs-tools",
+        transport: "stdio",
+        command: "node",
+        args: ["server.js"],
+        env: { FOO: "bar" },
+      },
+    ]);
+    expect(mcps).toEqual([
+      {
+        name: "haoagent-hub",
+        config: {
+          type: "remote",
+          url: "http://127.0.0.1:18790/mcp",
+          headers: { Authorization: "Bearer tok" },
+          oauth: false,
+        },
+      },
+      {
+        name: "fs-tools",
+        config: {
+          type: "local",
+          command: ["node", "server.js"],
+          environment: { FOO: "bar" },
+        },
+      },
+    ]);
+
+    expect(
+      parseUnifiedDiffLines(
+        "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;\n"
+      )
+    ).toEqual(["@@ -1,1 +1,2 @@", " const a = 1;", "+const b = 2;"]);
+
+    const parser = new SseEventParser();
+    expect(parser.feed("event: session.text.delta\ndata: {\"a\":1}\n\n")).toEqual([
+      { event: "session.text.delta", data: "{\"a\":1}" },
+    ]);
+
+    const { questions, fieldByQuestion } = mapOpenCodeFormToUserQuestions({
+      id: "frm_1",
+      sessionID: "ses_1",
+      title: "部署选项",
+      fields: [
+        {
+          key: "env",
+          title: "目标环境",
+          type: "string",
+          options: [{ value: "prod", label: "生产环境" }, { value: "staging", label: "预发环境" }],
+        },
+        { key: "confirm", title: "是否覆盖", type: "boolean" },
+        {
+          key: "targets",
+          title: "构建目标",
+          type: "multiselect",
+          options: [{ value: "win", label: "Windows" }, { value: "mac", label: "macOS" }],
+        },
+      ],
+    });
+    expect(questions).toHaveLength(3);
+    expect(
+      mapUserQuestionAnswersToFormAnswer(fieldByQuestion, {
+        目标环境: "生产环境",
+        是否覆盖: "是",
+        构建目标: "Windows, macOS",
+      })
+    ).toEqual({ env: "prod", confirm: true, targets: ["win", "mac"] });
+  });
+
+  it("drives OpenCodeServerSession over HTTP+SSE with MCP, permissions, forms, diffs, compaction, retries, and usage", async () => {
+    vi.stubEnv("XDG_STATE_HOME", tmpHome);
+    vi.stubEnv("XDG_CACHE_HOME", tmpHome);
+    vi.stubEnv("XDG_CONFIG_HOME", tmpHome);
+    const sampleFile = path.join(tmpHome, "notes.txt");
+    await writeFile(sampleFile, "hello attachment", "utf8");
+
+    const receivedRequests: Array<{ method: string; url: string; body: unknown }> = [];
+    let sseRes: http.ServerResponse | null = null;
+    const sendSse = (type: string, data: Record<string, unknown>) => {
+      sseRes?.write(`event: ${type}\ndata: ${JSON.stringify({ id: "ev_1", created: Date.now(), type, data })}\n\n`);
+    };
+
+    const server = http.createServer((req, res) => {
+      const url = req.url || "";
+      const method = req.method || "GET";
+      if (method === "GET" && url === "/api/event") {
+        res.writeHead(200, { "Content-Type": "text/event-stream", Connection: "keep-alive" });
+        sseRes = res;
+        sendSse("server.connected", {});
+        return;
+      }
+      let rawBody = "";
+      req.on("data", (c) => {
+        rawBody += c.toString("utf8");
+      });
+      req.on("end", () => {
+        const body = rawBody ? JSON.parse(rawBody) : null;
+        receivedRequests.push({ method, url, body });
+
+        if (method === "PUT" && url.startsWith("/api/experimental/mcp/")) {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (method === "POST" && url === "/api/session") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: { id: "ses_live_1" } }));
+          return;
+        }
+        if (method === "PUT" && url === "/api/experimental/session/ses_live_1/instructions/entries/haoagent-system") {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        if (method === "GET" && url === "/api/session/ses_live_1/diff") {
+          const hasEdited = receivedRequests.some((r) => r.url.endsWith("/prompt"));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              data: hasEdited
+                ? [
+                    {
+                      file: "src/app.ts",
+                      patch: "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,1 +1,2 @@\n const x = 1;\n+const y = 2;\n",
+                      additions: 1,
+                      deletions: 0,
+                      status: "modified",
+                    },
+                  ]
+                : [],
+            })
+          );
+          return;
+        }
+        if (method === "POST" && url === "/api/session/ses_live_1/prompt") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          // Stream full lifecycle events over SSE
+          setTimeout(() => {
+            sendSse("session.step.started", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              agent: "build",
+              model: { providerID: "opencode", id: "hy4-flash-free" },
+              started: Date.now(),
+            });
+            sendSse("session.retry.scheduled", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              attempt: 1,
+              at: Date.now() + 2000,
+              error: { type: "APIError", message: "rate limited", status: 429 },
+            });
+            sendSse("session.reasoning.delta", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              ordinal: 0,
+              delta: "思考中...",
+            });
+            sendSse("session.tool.input.started", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              id: "call_todo",
+              name: "todowrite",
+            });
+            sendSse("session.tool.called", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              id: "call_todo",
+              input: { todos: [{ content: "修改文件", status: "in_progress" }] },
+              executed: false,
+            });
+            sendSse("session.tool.input.started", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              id: "call_edit",
+              name: "edit",
+            });
+            sendSse("session.tool.called", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              id: "call_edit",
+              input: { filePath: "src/app.ts" },
+              executed: false,
+            });
+            sendSse("permission.asked", {
+              id: "per_1",
+              sessionID: "ses_live_1",
+              action: "edit",
+              resources: ["src/app.ts"],
+            });
+          }, 15);
+          return;
+        }
+        if (method === "POST" && url === "/api/session/ses_live_1/permission/per_1/reply") {
+          res.writeHead(204);
+          res.end();
+          setTimeout(() => {
+            sendSse("session.tool.success", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              id: "call_edit",
+              content: [{ type: "text", text: "edited src/app.ts" }],
+              executed: true,
+            });
+            sendSse("form.created", {
+              form: {
+                id: "frm_1",
+                sessionID: "ses_live_1",
+                title: "确认发布？",
+                fields: [{ key: "go", title: "是否发布", type: "boolean" }],
+              },
+            });
+          }, 15);
+          return;
+        }
+        if (method === "POST" && url === "/api/session/ses_live_1/form/frm_1/reply") {
+          res.writeHead(204);
+          res.end();
+          setTimeout(() => {
+            sendSse("session.compaction.ended", {
+              sessionID: "ses_live_1",
+              reason: "auto",
+              text: "summary",
+            });
+            sendSse("session.text.delta", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              ordinal: 0,
+              delta: "已完成修改",
+            });
+            sendSse("session.step.ended", {
+              sessionID: "ses_live_1",
+              assistantMessageID: "msg_1",
+              finish: "stop",
+              cost: 0,
+              tokens: { input: 1000, output: 200, reasoning: 50, cache: { read: 500, write: 0 } },
+            });
+            sendSse("session.execution.succeeded", { sessionID: "ses_live_1" });
+          }, 15);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    const session = new OpenCodeServerSession(
+      {
+        botId: "haohao",
+        botName: "haohao",
+        channelId: "ch_1",
+        cwd: tmpHome,
+        systemPrompt: "你是测试助手",
+        mcpServers: [
+          {
+            name: "haoagent-hub",
+            transport: "http",
+            url: "http://127.0.0.1:18790/mcp",
+            headers: { Authorization: "Bearer secret" },
+          },
+        ],
+        runtimeConfig: { model: "opencode/hy4-flash-free", reasoningEffort: "high" },
+        approvalPolicy: "ask-all",
+      },
+      {
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        authHeader: "Basic test",
+        close: () => {},
+      }
+    );
+
+    try {
+      await session.init();
+      const events: RuntimeEvent[] = [];
+      for await (const ev of session.sendTurn("请帮我修改代码", [{ type: "file", path: sampleFile, name: "notes.txt" }])) {
+        events.push(ev);
+        if (ev.type === "approval_request") {
+          if (ev.actionType === "human_input") {
+            await session.resolveApproval(ev.approvalId, "allow", undefined, { 是否发布: "是" });
+          } else {
+            await session.resolveApproval(ev.approvalId, "allow");
+          }
+        }
+      }
+
+      // Verify MCP & instructions & attachments were sent
+      expect(receivedRequests.some((r) => r.method === "PUT" && r.url === "/api/experimental/mcp/haoagent-hub")).toBe(true);
+      const createReq = receivedRequests.find((r) => r.method === "POST" && r.url === "/api/session");
+      expect((createReq?.body as { model?: unknown })?.model).toEqual({
+        providerID: "opencode",
+        id: "hy4-flash-free",
+      });
+      expect(
+        receivedRequests.some(
+          (r) =>
+            r.method === "PUT" &&
+            r.url === "/api/experimental/session/ses_live_1/instructions/entries/haoagent-system"
+        )
+      ).toBe(true);
+      const promptReq = receivedRequests.find((r) => r.url === "/api/session/ses_live_1/prompt");
+      expect((promptReq?.body as { files?: unknown[] })?.files).toHaveLength(1);
+
+      // Verify events emitted
+      expect(events.some((e) => e.type === "runtime_notice" && e.message.includes("429"))).toBe(true);
+      expect(events.some((e) => e.type === "thought_delta" && e.text === "思考中...")).toBe(true);
+      expect(events.some((e) => e.type === "plan_update" && e.steps[0]?.title === "修改文件")).toBe(true);
+      expect(events.some((e) => e.type === "compaction")).toBe(true);
+      expect(
+        events.some(
+          (e) =>
+            e.type === "tool_call" &&
+            e.toolCall.callId === "call_edit" &&
+            e.toolCall.filePatch?.path === "src/app.ts" &&
+            e.toolCall.filePatch.lines.includes("+const y = 2;")
+        )
+      ).toBe(true);
+      expect(
+        events.some(
+          (e) =>
+            e.type === "usage" &&
+            e.usage.model === "opencode/hy4-flash-free" &&
+            e.usage.input === 1500 &&
+            e.usage.output === 250 &&
+            e.usage.cached === 500
+        )
+      ).toBe(true);
+      const complete = events.find((e) => e.type === "turn_complete");
+      expect(complete).toMatchObject({ stopReason: "end_turn", finalText: "已完成修改" });
+    } finally {
+      await session.close();
+      sseRes?.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("forwards local model.json default model and saved variant when runtimeConfig.model is omitted", async () => {
+    const xdgState = path.join(tmpHome, "xdg-state");
+    const xdgCache = path.join(tmpHome, "xdg-cache");
+    const xdgConfig = path.join(tmpHome, "xdg-config");
+    await mkdir(path.join(xdgState, "opencode"), { recursive: true });
+    await mkdir(path.join(xdgCache, "opencode"), { recursive: true });
+    await mkdir(path.join(xdgConfig, "opencode"), { recursive: true });
+    vi.stubEnv("XDG_STATE_HOME", xdgState);
+    vi.stubEnv("XDG_CACHE_HOME", xdgCache);
+    vi.stubEnv("XDG_CONFIG_HOME", xdgConfig);
+
+    await writeFile(
+      path.join(xdgState, "opencode", "model.json"),
+      JSON.stringify({
+        recent: [{ providerID: "opencode", modelID: "deepseek-v4.1-flash-free" }],
+        variant: { "opencode/deepseek-v4.1-flash-free": "high" },
+      }),
+      "utf8"
+    );
+    await writeFile(
+      path.join(xdgCache, "opencode", "models.json"),
+      JSON.stringify({
+        opencode: {
+          models: {
+            "deepseek-v4.1-flash-free": {
+              reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
+            },
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    let createdBody: Record<string, unknown> | null = null;
+    let sseRes: http.ServerResponse | null = null;
+    const server = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/api/event") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        sseRes = res;
+        res.write(`event: server.connected\ndata: {}\n\n`);
+        return;
+      }
+      let raw = "";
+      req.on("data", (c) => { raw += c.toString("utf8"); });
+      req.on("end", () => {
+        if (req.method === "POST" && req.url === "/api/session") {
+          createdBody = JSON.parse(raw);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: { id: "ses_default_1" } }));
+          return;
+        }
+        res.writeHead(204);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    const session = new OpenCodeServerSession(
+      {
+        botId: "haohao",
+        botName: "haohao",
+        channelId: "ch_def",
+        cwd: tmpHome,
+        systemPrompt: "",
+        mcpServers: [],
+        runtimeConfig: {},
+        approvalPolicy: "full-auto",
+      },
+      { baseUrl: `http://127.0.0.1:${addr.port}`, authHeader: "Basic test", close: () => {} }
+    );
+    try {
+      await session.init();
+      expect(createdBody?.model).toEqual({
+        providerID: "opencode",
+        id: "deepseek-v4.1-flash-free",
+        variant: "high",
+      });
+    } finally {
+      await session.close();
+      sseRes?.end();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

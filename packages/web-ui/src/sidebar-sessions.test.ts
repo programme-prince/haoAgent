@@ -1,9 +1,11 @@
 import type { ChannelRecord } from "@haoagent/shared";
 import { describe, expect, it } from "vitest";
 import {
+  buildProjectSidebarModel,
   isBotPrimarySession,
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
+  sliceVisibleBotSessions,
 } from "./sidebar-sessions.js";
 
 function makeChannel(overrides: Partial<ChannelRecord> & { id: string }): ChannelRecord {
@@ -120,5 +122,100 @@ describe("sidebar-sessions helpers", () => {
       lastPrimarySessionByBot: {},
     });
     expect(target).toBe("ch_dm_bot_b");
+  });
+
+  it("slices collapsed bot sessions by top-level count so the 5th root can expand its sub-sessions", () => {
+    const roots = Array.from({ length: 10 }, (_, idx) =>
+      makeChannel({
+        id: `ch_root_${idx + 1}`,
+        name: `主会话 ${idx + 1}`,
+        session: { runtimeType: "claude-sdk", approvalPolicy: "auto-safe", primary: true, busy: false },
+      })
+    );
+
+    const collapsed = sliceVisibleBotSessions({
+      primaryRoots: roots,
+      orphanDmChildren: [],
+      showAll: false,
+      queryActive: false,
+    });
+    expect(collapsed.visiblePrimaryRoots.map((r) => r.id)).toEqual([
+      "ch_root_1",
+      "ch_root_2",
+      "ch_root_3",
+      "ch_root_4",
+      "ch_root_5",
+    ]);
+    expect(collapsed.hiddenSessionCount).toBe(5);
+    expect(collapsed.sessionListCanToggle).toBe(true);
+
+    const expanded = sliceVisibleBotSessions({
+      primaryRoots: roots,
+      orphanDmChildren: [],
+      showAll: true,
+      queryActive: false,
+    });
+    expect(expanded.visiblePrimaryRoots).toHaveLength(10);
+    expect(expanded.hiddenSessionCount).toBe(0);
+    expect(expanded.sessionListCanToggle).toBe(true);
+
+    const searching = sliceVisibleBotSessions({
+      primaryRoots: roots,
+      orphanDmChildren: [],
+      showAll: true,
+      queryActive: true,
+    });
+    expect(searching.sessionListCanToggle).toBe(false);
+  });
+
+  it("keeps project sessions flat without bot avatars when single-bot and no worktrees exist", () => {
+    const root = "D:\\Desktop\\Agent\\haoAgent";
+    const s1 = makeChannel({ id: "ch_p1", memberBotIds: ["haohao"], workspaceRoot: root });
+    const s2 = makeChannel({ id: "ch_p2", memberBotIds: ["haohao"], workspaceRoot: `${root}\\` });
+
+    const model = buildProjectSidebarModel({
+      project: { root },
+      allSessions: [s1, s2],
+      visibleRows: [s1, s2],
+    });
+    expect(model.hasWorktrees).toBe(false);
+    expect(model.showBotAvatars).toBe(false);
+    expect(model.groups).toHaveLength(1);
+    expect(model.groups[0].key).toBe("main");
+    expect(model.groups[0].rows.map((r) => r.id)).toEqual(["ch_p1", "ch_p2"]);
+  });
+
+  it("groups by worktree with main directory first and shows bot avatars only when multiple bots participate", () => {
+    const root = "D:\\Desktop\\Agent\\haoAgent";
+    const wtA = makeChannel({
+      id: "ch_wt_a",
+      memberBotIds: ["haohao"],
+      workspaceRoot: `${root}\\worktree\\feat-ui`,
+      worktreeBranch: "feat/ui",
+    });
+    const mainSession = makeChannel({
+      id: "ch_main",
+      memberBotIds: ["maomao"],
+      workspaceRoot: root,
+    });
+    const wtB = makeChannel({
+      id: "ch_wt_b",
+      memberBotIds: ["haohao"],
+      workspaceRoot: `${root}\\worktree\\fix-api`,
+      worktreeBranch: "fix/api",
+    });
+
+    const model = buildProjectSidebarModel({
+      project: { root },
+      allSessions: [wtA, mainSession, wtB],
+      visibleRows: [wtA, mainSession, wtB],
+    });
+    expect(model.hasWorktrees).toBe(true);
+    expect(model.showBotAvatars).toBe(true);
+    expect(model.groups.map((g) => ({ label: g.label, isWorktree: g.isWorktree, ids: g.rows.map((r) => r.id) }))).toEqual([
+      { label: "主目录", isWorktree: false, ids: ["ch_main"] },
+      { label: "feat/ui", isWorktree: true, ids: ["ch_wt_a"] },
+      { label: "fix/api", isWorktree: true, ids: ["ch_wt_b"] },
+    ]);
   });
 });

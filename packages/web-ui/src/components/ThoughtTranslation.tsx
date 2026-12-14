@@ -1,10 +1,188 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "../api.js";
 
-type Preferences = { provider: "bing" | "google"; target: string };
-const languages = { "zh-CN": "简体中文", "zh-TW": "繁體中文", en: "英语", ja: "日语", ko: "韩语",
-  fr: "法语", de: "德语", es: "西班牙语", ru: "俄语", pt: "葡萄牙语", it: "意大利语" };
-type Session = { prefs: Preferences; cache: Map<string, string>; enqueue: ReturnType<typeof translationQueue> };
+export type ThoughtTranslationProvider = "bing" | "google";
+
+export interface ThoughtTranslationPrefs {
+  enabled: boolean;
+  provider: ThoughtTranslationProvider;
+  target: string;
+}
+
+export const THOUGHT_TRANSLATION_STORAGE_KEY = "haoagent:thoughtTranslation";
+
+export const THOUGHT_TRANSLATION_PROVIDERS: ReadonlyArray<{
+  value: ThoughtTranslationProvider;
+  label: string;
+}> = [
+  { value: "bing", label: "Bing" },
+  { value: "google", label: "Google" },
+];
+
+export const THOUGHT_TRANSLATION_LANGUAGES: Record<string, string> = {
+  "zh-CN": "简体中文",
+  "zh-TW": "繁體中文",
+  en: "英语",
+  ja: "日语",
+  ko: "韩语",
+  fr: "法语",
+  de: "德语",
+  es: "西班牙语",
+  ru: "俄语",
+  pt: "葡萄牙语",
+  it: "意大利语",
+};
+
+export const DEFAULT_THOUGHT_TRANSLATION_PREFS: ThoughtTranslationPrefs = {
+  enabled: false,
+  provider: "bing",
+  target: "zh-CN",
+};
+
+function isProvider(value: unknown): value is ThoughtTranslationProvider {
+  return value === "bing" || value === "google";
+}
+
+function isTargetLanguage(value: unknown): value is string {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(THOUGHT_TRANSLATION_LANGUAGES, value);
+}
+
+function sanitizePrefs(raw: unknown): ThoughtTranslationPrefs {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_THOUGHT_TRANSLATION_PREFS };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    enabled: typeof obj.enabled === "boolean" ? obj.enabled : DEFAULT_THOUGHT_TRANSLATION_PREFS.enabled,
+    provider: isProvider(obj.provider) ? obj.provider : DEFAULT_THOUGHT_TRANSLATION_PREFS.provider,
+    target: isTargetLanguage(obj.target) ? obj.target : DEFAULT_THOUGHT_TRANSLATION_PREFS.target,
+  };
+}
+
+function parsePrefs(raw: string): ThoughtTranslationPrefs {
+  try {
+    return sanitizePrefs(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_THOUGHT_TRANSLATION_PREFS };
+  }
+}
+
+function isSamePrefs(a: ThoughtTranslationPrefs, b: ThoughtTranslationPrefs): boolean {
+  return a.enabled === b.enabled && a.provider === b.provider && a.target === b.target;
+}
+
+let cachedPrefs: ThoughtTranslationPrefs | null = null;
+let cachedRaw: string | null | undefined = undefined;
+let memoryOnly = false;
+const prefsListeners = new Set<() => void>();
+let storageBound = false;
+
+function notifyPrefsListeners(): void {
+  for (const listener of prefsListeners) listener();
+}
+
+function handleStorageEvent(event: StorageEvent): void {
+  if (event.key !== null && event.key !== THOUGHT_TRANSLATION_STORAGE_KEY) return;
+  memoryOnly = false;
+  cachedRaw = undefined;
+  readThoughtTranslationPrefs();
+  notifyPrefsListeners();
+}
+
+function ensureStorageListener(): void {
+  if (storageBound) return;
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", handleStorageEvent);
+    storageBound = true;
+  }
+}
+
+export function readThoughtTranslationPrefs(): ThoughtTranslationPrefs {
+  if (!memoryOnly) {
+    try {
+      const storage = typeof window !== "undefined" ? window.localStorage : undefined;
+      if (storage && typeof storage.getItem === "function") {
+        const raw = storage.getItem(THOUGHT_TRANSLATION_STORAGE_KEY);
+        if (cachedPrefs !== null && raw === cachedRaw) {
+          return cachedPrefs;
+        }
+        const next = raw !== null ? parsePrefs(raw) : { ...DEFAULT_THOUGHT_TRANSLATION_PREFS };
+        cachedRaw = raw;
+        if (cachedPrefs && isSamePrefs(cachedPrefs, next)) {
+          return cachedPrefs;
+        }
+        cachedPrefs = next;
+        return cachedPrefs;
+      }
+    } catch {
+      // Fall back to in-memory prefs when storage is unavailable.
+    }
+  }
+  if (!cachedPrefs) {
+    cachedPrefs = { ...DEFAULT_THOUGHT_TRANSLATION_PREFS };
+  }
+  return cachedPrefs;
+}
+
+export function writeThoughtTranslationPrefs(
+  patch: Partial<ThoughtTranslationPrefs>
+): ThoughtTranslationPrefs {
+  const prev = readThoughtTranslationPrefs();
+  const next = sanitizePrefs({ ...prev, ...patch });
+  const changed = !isSamePrefs(prev, next);
+  if (changed) {
+    cachedPrefs = next;
+  }
+  const serialized = JSON.stringify(next);
+  try {
+    const storage = typeof window !== "undefined" ? window.localStorage : undefined;
+    if (storage && typeof storage.setItem === "function") {
+      storage.setItem(THOUGHT_TRANSLATION_STORAGE_KEY, serialized);
+      cachedRaw = serialized;
+      memoryOnly = false;
+    } else {
+      memoryOnly = true;
+    }
+  } catch {
+    memoryOnly = true;
+  }
+  if (changed) {
+    notifyPrefsListeners();
+  }
+  return cachedPrefs ?? next;
+}
+
+export function subscribeThoughtTranslationPrefs(cb: () => void): () => void {
+  ensureStorageListener();
+  prefsListeners.add(cb);
+  return () => {
+    prefsListeners.delete(cb);
+  };
+}
+
+export function useThoughtTranslationPrefs(): [
+  ThoughtTranslationPrefs,
+  (patch: Partial<ThoughtTranslationPrefs>) => void,
+] {
+  const prefs = useSyncExternalStore(
+    subscribeThoughtTranslationPrefs,
+    readThoughtTranslationPrefs,
+    () => DEFAULT_THOUGHT_TRANSLATION_PREFS,
+  );
+  const update = useCallback((patch: Partial<ThoughtTranslationPrefs>) => {
+    writeThoughtTranslationPrefs(patch);
+  }, []);
+  return [prefs, update];
+}
+
+export function _resetThoughtTranslationPrefsCacheForTest(): void {
+  cachedPrefs = null;
+  cachedRaw = undefined;
+  memoryOnly = false;
+}
+
+type SessionPrefs = { provider: ThoughtTranslationProvider; target: string };
+type Session = { prefs: SessionPrefs; cache: Map<string, string>; enqueue: ReturnType<typeof translationQueue> };
 
 // Give a long expanded trace at most two simultaneous anonymous requests.
 function translationQueue() {
@@ -20,22 +198,65 @@ function translationQueue() {
   return (job: () => Promise<void>) => { waiting.push(job); next(); };
 }
 
-export function useThoughtTranslation(sessionKey: string) {
-  const [sessions, setSessions] = useState<Record<string, Session>>({});
+export interface ThoughtTranslationContextValue {
+  session?: Session;
+  prefs: ThoughtTranslationPrefs;
+  enabled: boolean;
+  setSessionEnabled: (enabled: boolean) => void;
+  openSettings?: () => void;
+}
+
+export function useThoughtTranslation(
+  sessionKey: string,
+  onOpenSettings?: () => void
+): ThoughtTranslationContextValue {
+  const [prefs] = useThoughtTranslationPrefs();
+  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const sessionsRef = useRef<Map<string, Session>>(new Map());
+
+  useEffect(() => {
+    setOverrides({});
+  }, [prefs.enabled]);
+
+  const enabled = overrides[sessionKey] ?? prefs.enabled;
+  const session = useMemo(() => {
+    if (!enabled) return undefined;
+    const cacheKey = `${sessionKey}:${prefs.provider}:${prefs.target}`;
+    let existing = sessionsRef.current.get(cacheKey);
+    if (!existing) {
+      if (sessionsRef.current.size >= 24) {
+        const oldest = sessionsRef.current.keys().next().value;
+        if (oldest !== undefined) sessionsRef.current.delete(oldest);
+      }
+      existing = {
+        prefs: { provider: prefs.provider, target: prefs.target },
+        cache: new Map(),
+        enqueue: translationQueue(),
+      };
+      sessionsRef.current.set(cacheKey, existing);
+    }
+    return existing;
+  }, [enabled, sessionKey, prefs.provider, prefs.target]);
+
+  const setSessionEnabled = useCallback((nextEnabled: boolean) => {
+    setOverrides((previous) => {
+      const next = { ...previous };
+      if (nextEnabled === prefs.enabled) delete next[sessionKey];
+      else next[sessionKey] = nextEnabled;
+      return next;
+    });
+  }, [sessionKey, prefs.enabled]);
+
   return {
-    session: sessions[sessionKey],
-    configure(prefs?: Preferences) {
-      setSessions(previous => {
-        const next = { ...previous };
-        if (prefs) next[sessionKey] = { prefs, cache: new Map(), enqueue: translationQueue() };
-        else delete next[sessionKey];
-        return next;
-      });
-    },
+    session,
+    prefs,
+    enabled,
+    setSessionEnabled,
+    openSettings: onOpenSettings,
   };
 }
 
-export const ThoughtTranslation = createContext<ReturnType<typeof useThoughtTranslation> | null>(null);
+export const ThoughtTranslation = createContext<ThoughtTranslationContextValue | null>(null);
 
 // Keep completed paragraphs stable as the stream grows. Split unusually long
 // paragraphs at a word boundary without breaking a UTF-16 surrogate pair.
@@ -46,7 +267,7 @@ export function thoughtChunks(text: string, live: boolean) {
     while (part.length > limit) {
       const space = part.lastIndexOf(" ", limit);
       let end = space > limit / 2 ? space : limit;
-      if (/[\uD800-\uDBFF]/.test(part[end-1])) end--;
+      if (/[\uD800-\uDBFF]/.test(part[end - 1])) end--;
       chunks.push(part.slice(0, end));
       part = part.slice(end);
     }
@@ -87,32 +308,34 @@ function TranslatedPart({ session, source, delay }: { session: Session; source: 
 export function ThoughtBody({ text, live }: { text: string; live: boolean }) {
   const context = useContext(ThoughtTranslation);
   const session = context?.session;
-  const [editing, setEditing] = useState(false);
   const [original, setOriginal] = useState(false);
-  const [draft, setDraft] = useState<Preferences>({ provider: "bing", target: "zh-CN" });
   const parts = session && !original ? thoughtChunks(text, live) : [];
   return <div className="trace-thought-body">
     {context && <div className="thought-tools">
-      {session && <button type="button" onClick={() => setOriginal(!original)}>{original ? "查看译文" : "查看原文"}</button>}
-      <button type="button" aria-expanded={editing} onClick={() => {
-        if (session) setDraft(session.prefs);
-        setEditing(!editing);
-      }}>{session ? "翻译设置" : "自动翻译"}</button>
-      {editing && <div className="thought-options">
-        <select aria-label="翻译服务" value={draft.provider} onChange={e => setDraft({ ...draft, provider: e.target.value as Preferences["provider"] })}>
-          <option value="bing">Bing</option><option value="google">Google</option>
-        </select>
-        <select aria-label="目标语言" value={draft.target} onChange={e => setDraft({ ...draft, target: e.target.value })}>
-          {Object.entries(languages).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-        </select>
-        <span>本会话展开的思考（含流式自动展开）将发送给所选服务，可能包含私有代码或对话细节。匿名接口无需登录或 API Key，可能限流或拒绝请求。</span>
-        <button type="button" onClick={() => { context.configure(draft); setEditing(false); setOriginal(false); }}>
-          {session ? "应用设置" : "在本会话开启"}</button>
-        {session && <button type="button" onClick={() => { context.configure(); setEditing(false); setOriginal(false); }}>关闭翻译</button>}
-      </div>}
+      {session ? (
+        <>
+          <button type="button" onClick={() => setOriginal(!original)}>
+            {original ? "查看译文" : "查看原文"}
+          </button>
+          {!context.prefs.enabled && (
+            <button type="button" onClick={() => { context.setSessionEnabled(false); setOriginal(false); }}>
+              关闭翻译
+            </button>
+          )}
+        </>
+      ) : (
+        <button type="button" onClick={() => { context.setSessionEnabled(true); setOriginal(false); }}>
+          翻译思考
+        </button>
+      )}
+      {context.openSettings && (
+        <button type="button" onClick={() => context.openSettings?.()}>
+          翻译设置
+        </button>
+      )}
     </div>}
     {!session || original ? text : parts.map((source, i) => !source.trim() ? source :
       <TranslatedPart key={`${session.prefs.provider}:${session.prefs.target}:${i}:${source}`} session={session}
-        source={source} delay={live && i === parts.length-1 ? 550 : 0} />)}
+        source={source} delay={live && i === parts.length - 1 ? 550 : 0} />)}
   </div>;
 }

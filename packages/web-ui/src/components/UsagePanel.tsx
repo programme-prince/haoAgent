@@ -80,6 +80,7 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
   const [models, setModels] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.usage>>>();
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const custom = period === "自定义";
   const hourly = period === "24 小时";
@@ -92,8 +93,13 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
   useEffect(() => {
     let cancelled = false;
     setError("");
-    setResult(undefined);
-    if (custom && (!from || !to || from >= to)) { setError("请选择有效日期范围"); return; }
+    if (custom && (!from || !to || from >= to)) {
+      setLoading(false);
+      setResult(undefined);
+      setError("请选择有效日期范围");
+      return;
+    }
+    setLoading(true);
     const params = new URLSearchParams();
     if (from) params.set("from", from);
     if (to) params.set("to", to);
@@ -106,7 +112,13 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
         if (page > lastPage) { setPage(lastPage); return; }
       }
       setResult(data);
-    }).catch(() => { if (!cancelled) setError("暂时无法读取用量"); });
+      setLoading(false);
+    }).catch(() => {
+      if (!cancelled) {
+        setError("暂时无法读取用量");
+        setLoading(false);
+      }
+    });
     return () => { cancelled = true; };
   }, [period, start, end, compact, page, refresh]);
   const rows = result?.rows ?? [];
@@ -183,6 +195,7 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
     </div>
     {!compact && ranges}
     {custom && <div className="usage-dates"><input type="date" aria-label="开始日期" value={start} onChange={e => { setStart(e.target.value); setPage(0); }} /> 至 <input type="date" aria-label="结束日期" value={end} onChange={e => { setEnd(e.target.value); setPage(0); }} /></div>}
+    {result && error && <p className="usage-error" role="alert">{error}</p>}
     {!result ? <p role="status">{error || "正在读取用量…"}</p> : !count ? <p>此时段暂无 Token 用量记录</p> : compact && models ?
       <ModelBreakdown rows={rows} ranks={ranks.model} sum={sum} span={span} last={last} /> : <>
       <div className="usage-metrics">{metrics.map(([k,v]) => <div key={k} title={k === "Token 总量" ? sum.toLocaleString() : String(v)}><small>{k}</small><b>{v}</b></div>)}</div>
@@ -205,10 +218,10 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
         <div className="usage-legend">{ranks[by].slice(0,5).map(([name],i) => <span key={name}><i style={{ background: palette[i] }} />{i === 4 ? "其他" : label(by,name)}</span>)}</div>
         <div className="usage-ranks">{renderRank("botId")}{renderRank("model")}</div>
         <div className="usage-line"><strong>用量明细</strong><div className="usage-pages">
-          <button className="usage-icon" title="上一页" disabled={!page} onClick={() => setPage(page-1)}><IconChevronLeft size={14} /></button>
-          {page+1} / {Math.ceil(count/20)}<button className="usage-icon" title="下一页" disabled={(page+1)*20 >= count} onClick={() => setPage(page+1)}><IconChevronRight size={14} /></button>
+          <button type="button" className="usage-icon" title="上一页" disabled={!page} onClick={() => setPage(page-1)}><IconChevronLeft size={14} /></button>
+          {page+1} / {Math.ceil(count/20)}<button type="button" className="usage-icon" title="下一页" disabled={(page+1)*20 >= count} onClick={() => setPage(page+1)}><IconChevronRight size={14} /></button>
         </div></div>
-        <div className="usage-table"><table><thead><tr>{["时间","Bot / 会话","引擎 / 模型","输入","缓存读取","输出","总计"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+        <div className={`usage-table${loading ? " is-loading" : ""}`} aria-busy={loading}><table><thead><tr>{["时间","Bot / 会话","引擎 / 模型","输入","缓存读取","输出","总计"].map(h => <th key={h}>{h}</th>)}</tr></thead>
           <tbody>{result.details.map((r,i) => <tr key={i}><td>{new Date(r.at).toLocaleString()}</td><td title={r.channelId}>{label("botId",r.botId)}<small>{channels?.find(c => c.id === r.channelId)?.name ?? r.channelId}</small></td>
             <td title={r.model}>{r.model}<small>{r.runtime}</small></td><td>{r.input.toLocaleString()}</td><td>{r.cached?.toLocaleString() ?? "—"}</td><td>{r.output.toLocaleString()}</td><td>{total(r).toLocaleString()}</td></tr>)}</tbody>
         </table></div>

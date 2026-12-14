@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
   EMPTY_REPLY_NOTICE,
@@ -56,12 +56,18 @@ import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtT
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
-import { indexProject, resolveChatFile } from "./chat-files.js";
+import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import { collectSessionChanges, type SessionFileChange } from "./session-changes.js";
 import { SessionChangesCard } from "./components/SessionChangesCard.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
+import {
+  captureChannelScrollSnapshot,
+  isNearBottom,
+  resolveRestoredScrollTop,
+  type ChannelScrollSnapshot,
+} from "./channel-scroll.js";
 import { useGitWorkspace } from "./components/GitPanel.js";
 import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPane.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
@@ -126,6 +132,7 @@ import { suggestContinuation } from "./composer-completion.js";
 import {
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
+  sliceVisibleBotSessions,
 } from "./sidebar-sessions.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
@@ -395,6 +402,7 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
+  const [settingsFocusSection, setSettingsFocusSection] = useState<{ id: string; nonce: number } | null>(null);
   const [bgfxPrefs] = useBgFxPrefs();
   const workbenchStageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLElement>(null);
@@ -407,8 +415,12 @@ export function App() {
   const [hidePaused, setHidePaused] = useState(false);
   const [sortBots, setSortBots] = useState(false);
   const [searchTarget, setSearchTarget] = useState<{ channelId: string; id: string } | null>(null);
+  const searchTargetRef = useRef(searchTarget);
+  searchTargetRef.current = searchTarget;
   const [historyContext, setHistoryContext] = useState<MessageRecord[]>([]);
   const [loadedChannelId, setLoadedChannelId] = useState("");
+  const loadedChannelIdRef = useRef(loadedChannelId);
+  loadedChannelIdRef.current = loadedChannelId;
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>(() => {
     try { return JSON.parse(localStorage.getItem("haoagent:collapsedRoots") || "{}") || {}; } catch { return {}; }
@@ -527,6 +539,9 @@ export function App() {
   const programmaticScrollRef = useRef(false);
   const highlightTimerRef = useRef<number | null>(null);
   const autoFollowRef = useRef(true);
+  const channelScrollSnapshotsRef = useRef<Map<string, ChannelScrollSnapshot>>(new Map());
+  const pendingRestoreChannelRef = useRef<string>("");
+  const prevVisibleChatIdRef = useRef<string>("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<RichComposerHandle>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -534,9 +549,28 @@ export function App() {
   const userMenuRef = useRef<HTMLDivElement>(null);
   const newSessionMenuRef = useRef<HTMLDivElement>(null);
 
-  const openSettings = (tab?: SettingsTab, botId?: string) => {
+  const saveVisibleChatScroll = (container?: HTMLDivElement | null) => {
+    const channelId = visibleChatIdRef.current;
+    const el = container ?? chatScrollRef.current;
+    if (
+      !channelId ||
+      !el ||
+      loadedChannelIdRef.current !== channelId ||
+      pendingRestoreChannelRef.current === channelId
+    ) {
+      return;
+    }
+    channelScrollSnapshotsRef.current.set(
+      channelId,
+      captureChannelScrollSnapshot(el, autoFollowRef.current),
+    );
+  };
+
+  const openSettings = (tab?: SettingsTab, botId?: string, section?: string) => {
+    saveVisibleChatScroll();
     if (tab) setSettingsTab(tab);
     if (botId !== undefined) setSettingsBotId(botId);
+    setSettingsFocusSection(section ? { id: section, nonce: Date.now() } : null);
     if (!showSettingsRef.current) {
       sidebarBeforeSettingsRef.current = showSidebarRef.current;
       setShowSidebar(false);
@@ -738,6 +772,7 @@ export function App() {
   };
 
   const openChannelTab = (channelId: string) => {
+    saveVisibleChatScroll();
     closeSettings();
     setWorkspaceView("chat");
     setActiveFileTabId("");
@@ -775,6 +810,7 @@ export function App() {
   };
 
   const openFileInCenter = (bot: BotConfig, relPath: string, pin = false) => {
+    saveVisibleChatScroll();
     const tabId = `file:${bot.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     closeSettings();
@@ -811,6 +847,7 @@ export function App() {
   };
 
   const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" = "channel", line?: number) => {
+    saveVisibleChatScroll();
     const tabId = `${scope === "workspace" ? "wsfile" : "chfile"}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     closeSettings();
@@ -853,6 +890,7 @@ export function App() {
     channel: ChannelRecord,
     opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }
   ) => {
+    saveVisibleChatScroll();
     const tabId = `gitchanges:${channel.id}`;
     const gitChanges = {
       scope: opts.scope,
@@ -1488,7 +1526,7 @@ export function App() {
           void refreshCore();
           const currentChannelId = activeChannelRef.current;
           if (currentChannelId) {
-            void syncChannelState(currentChannelId, { scroll: false });
+            void syncChannelState(currentChannelId);
           }
         } else {
           void Promise.allSettled([loadApprovals(), loadNotifications()]);
@@ -1510,7 +1548,7 @@ export function App() {
 
   const syncChannelState = async (
     channelId: string,
-    options?: { scroll?: boolean; notifyOnError?: boolean }
+    options?: { markLoaded?: boolean; notifyOnError?: boolean }
   ) => {
     try {
       const [msgRes, queueRes] = await Promise.all([
@@ -1566,8 +1604,9 @@ export function App() {
       if (queueRes) {
         setChannelQueues((prev) => ({ ...prev, [channelId]: queueRes.queue }));
       }
-      if (options?.scroll) {
-        requestAnimationFrame(() => { if (autoFollowRef.current) scrollToBottom(false); });
+      if (options?.markLoaded) {
+        loadedChannelIdRef.current = channelId;
+        setLoadedChannelId(channelId);
       }
     } catch (err) {
       if (options?.notifyOnError) {
@@ -1583,7 +1622,7 @@ export function App() {
   const handleRefreshProgress = async () => {
     await refreshCore();
     if (activeChannelRef.current) {
-      await syncChannelState(activeChannelRef.current, { scroll: false, notifyOnError: true });
+      await syncChannelState(activeChannelRef.current, { notifyOnError: true });
       showToastMsg("已刷新当前会话状态");
     }
   };
@@ -1596,6 +1635,16 @@ export function App() {
       cancelScrollAnimation(el);
       programmaticScrollRef.current = false;
       el.scrollTop = targetTop;
+      if (
+        visibleChatIdRef.current &&
+        loadedChannelIdRef.current === visibleChatIdRef.current &&
+        pendingRestoreChannelRef.current === ""
+      ) {
+        channelScrollSnapshotsRef.current.set(visibleChatIdRef.current, {
+          scrollTop: targetTop,
+          atBottom: true,
+        });
+      }
       return;
     }
     animateScrollTop(el, targetTop, {
@@ -1604,8 +1653,7 @@ export function App() {
       },
       onComplete: (interrupted) => {
         programmaticScrollRef.current = false;
-        const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        const nearBottom = distFromBottom <= 72;
+        const nearBottom = isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
         autoFollowRef.current = nearBottom;
         setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
         if (interrupted) {
@@ -1614,34 +1662,156 @@ export function App() {
           const lastId = userMessages[userMessages.length - 1].id;
           setActiveJumpMsgId((prev) => (prev === lastId ? prev : lastId));
         }
+        saveVisibleChatScroll(el);
       },
     });
   };
 
   useEffect(() => {
-    autoFollowRef.current = true;
     setHistoryContext([]);
+    loadedChannelIdRef.current = "";
     setLoadedChannelId("");
-    setShowScrollBottom(false);
     if (!activeChannelId) {
       setMessages([]);
+      setShowScrollBottom(false);
       return;
     }
-    let live = true;
-    void syncChannelState(activeChannelId, { scroll: true }).then(() => {
-      if (live) setLoadedChannelId(activeChannelId);
-    });
-    return () => { live = false; };
+    void syncChannelState(activeChannelId, { markLoaded: true });
   }, [activeChannelId]);
 
+  useLayoutEffect(() => {
+    const channelChanged = prevVisibleChatIdRef.current !== visibleChatId;
+    if (channelChanged) {
+      prevVisibleChatIdRef.current = visibleChatId;
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      cancelScrollAnimation(chatScrollRef.current);
+      programmaticScrollRef.current = false;
+      if (!visibleChatId) {
+        pendingRestoreChannelRef.current = "";
+        return;
+      }
+      pendingRestoreChannelRef.current = visibleChatId;
+      const saved = channelScrollSnapshotsRef.current.get(visibleChatId);
+      const isSearchJump = searchTargetRef.current?.channelId === visibleChatId;
+      autoFollowRef.current = isSearchJump ? false : (saved ? saved.atBottom : true);
+      setShowScrollBottom(isSearchJump ? false : (saved ? !saved.atBottom : false));
+    }
+
+    if (
+      !visibleChatId ||
+      loadedChannelId !== visibleChatId ||
+      pendingRestoreChannelRef.current !== visibleChatId
+    ) {
+      return;
+    }
+
+    if (searchTargetRef.current?.channelId === visibleChatId) {
+      pendingRestoreChannelRef.current = "";
+      return;
+    }
+
+    const el = chatScrollRef.current;
+    if (!el) return;
+    pendingRestoreChannelRef.current = "";
+    const saved = channelScrollSnapshotsRef.current.get(visibleChatId);
+
+    const applySnapshot = () => {
+      const { targetTop, atBottom } = resolveRestoredScrollTop(el, saved);
+      const moved = Math.abs(el.scrollTop - targetTop) >= 1;
+      if (moved) {
+        el.scrollTop = targetTop;
+      }
+      const actualNearBottom =
+        atBottom || isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+      autoFollowRef.current = atBottom;
+      setShowScrollBottom((prev) => (prev === !actualNearBottom ? prev : !actualNearBottom));
+      syncActiveJumpMessage(el);
+      channelScrollSnapshotsRef.current.set(
+        visibleChatId,
+        captureChannelScrollSnapshot(el, atBottom),
+      );
+      return moved;
+    };
+
+    programmaticScrollRef.current = true;
+    applySnapshot();
+
+    let settled = false;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    const stopGuarding = () => {
+      if (settled) return;
+      settled = true;
+      if (raf1 !== null) {
+        cancelAnimationFrame(raf1);
+        raf1 = null;
+      }
+      if (raf2 !== null) {
+        cancelAnimationFrame(raf2);
+        raf2 = null;
+      }
+      el.removeEventListener("wheel", stopGuarding);
+      el.removeEventListener("touchstart", stopGuarding);
+      el.removeEventListener("pointerdown", stopGuarding);
+      window.removeEventListener("keydown", stopGuarding);
+      programmaticScrollRef.current = false;
+    };
+
+    el.addEventListener("wheel", stopGuarding, { passive: true });
+    el.addEventListener("touchstart", stopGuarding, { passive: true });
+    el.addEventListener("pointerdown", stopGuarding, { passive: true });
+    window.addEventListener("keydown", stopGuarding, { passive: true });
+
+    raf1 = requestAnimationFrame(() => {
+      raf1 = null;
+      if (settled) return;
+      if (
+        visibleChatIdRef.current !== visibleChatId ||
+        loadedChannelIdRef.current !== visibleChatId
+      ) {
+        stopGuarding();
+        return;
+      }
+      const moved = applySnapshot();
+      if (moved) {
+        raf2 = requestAnimationFrame(() => {
+          raf2 = null;
+          stopGuarding();
+        });
+      } else {
+        stopGuarding();
+      }
+    });
+
+    return () => {
+      stopGuarding();
+    };
+  }, [visibleChatId, loadedChannelId]);
+
   useEffect(() => {
-    if (!autoFollowRef.current) return;
-    requestAnimationFrame(() => {
-      if (autoFollowRef.current) {
+    if (
+      !visibleChatId ||
+      loadedChannelId !== visibleChatId ||
+      pendingRestoreChannelRef.current === visibleChatId ||
+      !autoFollowRef.current
+    ) {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      if (
+        autoFollowRef.current &&
+        visibleChatIdRef.current === visibleChatId &&
+        loadedChannelIdRef.current === visibleChatId &&
+        pendingRestoreChannelRef.current === ""
+      ) {
         scrollToBottom(false);
       }
     });
-  }, [messageRows, activeChannelId]);
+    return () => cancelAnimationFrame(raf);
+  }, [messageRows, visibleChatId, loadedChannelId]);
 
   const userMessages = useMemo(
     () => messages.filter((m) => m.senderType === "user"),
@@ -1677,11 +1847,6 @@ export function App() {
   };
 
   useEffect(() => {
-    cancelScrollAnimation(chatScrollRef.current);
-    programmaticScrollRef.current = false;
-  }, [activeChannelId]);
-
-  useEffect(() => {
     const id = requestAnimationFrame(() => syncActiveJumpMessage());
     return () => cancelAnimationFrame(id);
   }, [activeChannelId, userMessages.length]);
@@ -1695,16 +1860,41 @@ export function App() {
   }, []);
 
   const handleChatScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    if (programmaticScrollRef.current) return;
+    const channelId = visibleChatIdRef.current;
+    if (
+      programmaticScrollRef.current ||
+      !channelId ||
+      loadedChannelIdRef.current !== channelId ||
+      pendingRestoreChannelRef.current === channelId
+    ) {
+      return;
+    }
     const el = e.currentTarget;
+    const scrollTop = Math.max(0, el.scrollTop);
+    const nearBottom = isNearBottom(el.scrollHeight, scrollTop, el.clientHeight);
+    autoFollowRef.current = nearBottom;
+    channelScrollSnapshotsRef.current.set(channelId, {
+      scrollTop,
+      atBottom: nearBottom,
+    });
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null;
-      if (programmaticScrollRef.current) return;
-      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      const nearBottom = distFromBottom <= 72;
-      autoFollowRef.current = nearBottom;
-      setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
+      if (
+        programmaticScrollRef.current ||
+        visibleChatIdRef.current !== channelId ||
+        loadedChannelIdRef.current !== channelId ||
+        pendingRestoreChannelRef.current === channelId
+      ) {
+        return;
+      }
+      const nextNearBottom = isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+      autoFollowRef.current = nextNearBottom;
+      setShowScrollBottom((prev) => (prev === !nextNearBottom ? prev : !nextNearBottom));
+      channelScrollSnapshotsRef.current.set(
+        channelId,
+        captureChannelScrollSnapshot(el, nextNearBottom),
+      );
       syncActiveJumpMessage(el);
     });
   };
@@ -1972,6 +2162,10 @@ export function App() {
     setShowMentionMenu(false);
     autoFollowRef.current = true;
     setShowScrollBottom(false);
+    channelScrollSnapshotsRef.current.set(activeChannelId, {
+      scrollTop: chatScrollRef.current?.scrollHeight ?? 0,
+      atBottom: true,
+    });
     requestAnimationFrame(() => scrollToBottom(true));
     try {
       const res = await api.sendMessage(activeChannelId, finalContent, draftMentions, sendAttachments, mode, groupReply);
@@ -2171,13 +2365,15 @@ export function App() {
       },
       onComplete: (interrupted) => {
         programmaticScrollRef.current = false;
-        const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-        const nearBottom = distFromBottom <= 72;
+        const nearBottom = isNearBottom(container.scrollHeight, container.scrollTop, container.clientHeight);
+        autoFollowRef.current = nearBottom;
         setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
         if (interrupted) {
           syncActiveJumpMessage(container);
+          saveVisibleChatScroll(container);
           return;
         }
+        saveVisibleChatScroll(container);
         setHighlightedMessageId(targetId);
         highlightTimerRef.current = window.setTimeout(() => {
           highlightTimerRef.current = null;
@@ -2284,7 +2480,10 @@ export function App() {
       .some(value => value?.toLowerCase().includes(q));
   });
 
-  const translation = useThoughtTranslation(`${activeChannelId}:${activeChannel?.createdAt}`);
+  const translation = useThoughtTranslation(
+    `${activeChannelId}:${activeChannel?.createdAt}`,
+    () => openSettings("appearance", undefined, "thought-translation")
+  );
   const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
   const lastReply = messages.slice().reverse().find(m => m.senderType !== "system");
   const retryEmptyReply = (message: MessageRecord) => {
@@ -2359,6 +2558,9 @@ export function App() {
       delete next[botId];
       return next;
     });
+    for (const id of botChannelIds) {
+      channelScrollSnapshotsRef.current.delete(id);
+    }
     if (botChannelIds.has(activeChannelId)) setActiveChannelId("");
     if (activeFileTab?.botId === botId) setActiveFileTabId("");
   };
@@ -2378,6 +2580,7 @@ export function App() {
       }
       return changed ? next : prev;
     });
+    channelScrollSnapshotsRef.current.delete(channelId);
     if (activeChannelId === channelId) setActiveChannelId("");
     if (activeFileTab?.channelId === channelId) setActiveFileTabId("");
   };
@@ -2451,31 +2654,29 @@ export function App() {
   const openChatFile = async (
     absolutePath: string,
     line?: number,
-    mode: "reveal" | "editor" = "reveal"
+    mode: "editor" | "reveal" = "editor"
   ) => {
-    const root = chatWorkspace.replaceAll("\\", "/").replace(/\/+$/, "") + "/";
-    const file = absolutePath.replaceAll("\\", "/");
-    const windows = /^[a-z]:/i.test(root);
-    const inProject = chatWorkspace && (windows ? file.toLowerCase().startsWith(root.toLowerCase()) : file.startsWith(root));
-    if (line && inProject && activeChannel) {
-      openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace", line);
-      return;
-    }
-    if (mode === "editor" && inProject && activeChannel) {
-      openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace");
-      return;
-    }
     const reveal = (window as Window & { __HAOAGENT_REVEAL_FILE__?: (file: string) => Promise<void> }).__HAOAGENT_REVEAL_FILE__;
-    if (reveal) {
-      try { await reveal(absolutePath); }
-      catch { showToastMsg(`无法定位文件，请确认文件仍在 ${absolutePath}`); }
+    const plan = planChatFileOpen({
+      absolutePath,
+      workspace: chatWorkspace,
+      hasActiveChannel: Boolean(activeChannel),
+      hasDesktopReveal: Boolean(reveal),
+      line,
+      mode,
+    });
+    if (plan.action === "center" && activeChannel) {
+      openChannelFileInCenter(activeChannel, plan.relPath, true, "workspace", plan.line);
       return;
     }
-    if (!activeChannel || !inProject) {
-      showToastMsg(`此文件位于工作区外，可在桌面端定位：${absolutePath}`);
+    if (plan.action === "reveal" && reveal) {
+      try { await reveal(plan.path); }
+      catch { showToastMsg(`无法定位文件，请确认文件仍在 ${plan.path}`); }
       return;
     }
-    openChannelFileInCenter(activeChannel, file.slice(root.length), true, "workspace");
+    if (plan.action === "toast") {
+      showToastMsg(plan.message);
+    }
   };
 
   // The summary stays put across follow-up turns and only hides while a turn is running.
@@ -3374,28 +3575,18 @@ export function App() {
                         ),
                       ];
                       const orphanDmChildren = !showDmRoot && !dmChannel ? dmChildren : [];
-                      const allSessionRows = [
-                        ...primaryRoots.flatMap((root) => {
-                          const rootChildren = children.get(root.id) ?? [];
-                          const isRootCollapsed = Boolean(collapsedRoots[root.id]) && !q;
-                          return [root, ...(isRootCollapsed ? [] : rootChildren)];
-                        }),
-                        ...orphanDmChildren,
-                      ];
                       const showAllSessions = Boolean(q || expandedSessionLists[bot.id]);
-                      const visibleSessionIds = new Set(
-                        (showAllSessions ? allSessionRows : allSessionRows.slice(0, 5)).map(
-                          (channel) => channel.id
-                        )
-                      );
-                      const visiblePrimaryRoots = showAllSessions
-                        ? primaryRoots
-                        : primaryRoots.filter((root) => visibleSessionIds.has(root.id));
-                      const visibleOrphanDmChildren = showAllSessions
-                        ? orphanDmChildren
-                        : orphanDmChildren.filter((channel) => visibleSessionIds.has(channel.id));
-                      const hiddenSessionCount = Math.max(0, allSessionRows.length - visibleSessionIds.size);
-                      const sessionListCanToggle = !q && allSessionRows.length > 5;
+                      const {
+                        visiblePrimaryRoots,
+                        visibleOrphanDmChildren,
+                        hiddenSessionCount,
+                        sessionListCanToggle,
+                      } = sliceVisibleBotSessions({
+                        primaryRoots,
+                        orphanDmChildren,
+                        showAll: showAllSessions,
+                        queryActive: Boolean(q),
+                      });
                       const isCollapsed = Boolean(collapsedBotIds[bot.id]) && !q;
                       const hasVisibleSessions =
                         visiblePrimaryRoots.length > 0 || visibleOrphanDmChildren.length > 0;
@@ -3684,9 +3875,7 @@ export function App() {
                                 {visiblePrimaryRoots.map((root) => {
                                   const isHome = root.id === dmId;
                                   const allRootChildren = children.get(root.id) ?? [];
-                                  const rootChildren = allRootChildren.filter((child) =>
-                                    showAllSessions || visibleSessionIds.has(child.id)
-                                  );
+                                  const rootChildren = allRootChildren;
                                   const isRootCollapsed = Boolean(collapsedRoots[root.id]) && !q;
                                   const hasActiveDescendant = rootChildren.some(
                                     (c) => c.id === activeChannelId
@@ -3809,6 +3998,7 @@ export function App() {
             <SettingsPage
               activeTab={settingsTab}
               initialBotId={settingsBotId}
+              focusSection={settingsFocusSection}
               onTabChange={setSettingsTab}
               onClose={closeSettings}
               systemInfo={systemInfo}

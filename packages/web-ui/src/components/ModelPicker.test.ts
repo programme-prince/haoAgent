@@ -56,6 +56,24 @@ describe("ModelPicker effort slider & helpers", () => {
     // `medium` is not in ["low", "high", "max"] -> falls back to model default `high`
     expect(resolveEffortForModel(dsModel, "opencode", "medium")).toBe("high");
     expect(getEffortsForModel(undefined, "claude-sdk")).toEqual(["low", "medium", "high", "max"]);
+
+    // Preserves active `high` effort when switching to another model whose own default is `low`
+    const solModel = {
+      id: "gpt-6.2-sol",
+      label: "gpt-6.2-sol",
+      reasoningEfforts: ["low", "medium", "high", "xhigh"] as ("low" | "medium" | "high" | "xhigh")[],
+      defaultReasoningEffort: "low" as const,
+    };
+    expect(resolveEffortForModel(solModel, "codex-app", "high")).toBe("high");
+
+    // Clamps to nearest supported effort instead of dropping to a lower default
+    const cappedModel = {
+      id: "gpt-6.2-lite",
+      label: "gpt-6.2-lite",
+      reasoningEfforts: ["low", "medium"] as ("low" | "medium")[],
+      defaultReasoningEffort: "low" as const,
+    };
+    expect(resolveEffortForModel(cappedModel, "codex-app", "high")).toBe("medium");
   });
 
   it("maps slider pointer coordinates cleanly to discrete stop indices", () => {

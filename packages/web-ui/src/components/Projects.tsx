@@ -8,6 +8,7 @@ import { InspectorCompactSelect } from "./InspectorSelect.js";
 import { BotAvatar } from "./BotAvatar.js";
 import { ProjectMark, type RuntimeChoice } from "./ProjectSettings.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
+import { buildProjectSidebarModel, getProjectWorktreeGroupKey } from "../sidebar-sessions.js";
 import "./projects.css";
 
 export type WorkspaceTarget = { kind: "add" } | { kind: "project"; project: ProjectRecord } |
@@ -23,15 +24,20 @@ export function ProjectSidebar(props: {
 }) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [collapsedWorktrees, setCollapsedWorktrees] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [sort, setSort] = useState(false);
   const { active, query } = props;
   useEffect(() => {
     const id = active?.projectId;
-    if (!id) return;
+    if (!id || !active) return;
     setOpen(true);
     setExpanded(prev => ({ ...prev, [id]: true }));
-  }, [active?.id, active?.projectId]);
+    const project = props.projects.find(p => p.id === id);
+    if (!project) return;
+    const groupKey = `${id}:${getProjectWorktreeGroupKey(project.root, active).key}`;
+    setCollapsedWorktrees(prev => (prev[groupKey] ? { ...prev, [groupKey]: false } : prev));
+  }, [active?.id, active?.projectId, active?.workspaceRoot, active?.worktreeBranch, props.projects]);
   const matches = (s: string) => s.toLowerCase().includes(query);
   const sessions = props.channels.filter(c => c.projectId);
   const visibleProjects = props.projects.filter(p => showHidden || !p.preferences?.hidden);
@@ -50,15 +56,49 @@ export function ProjectSidebar(props: {
     });
     const create = () => props.onNew({ kind: "project", project });
     const shown = expanded[project.id] || !!query;
+    const { groups, hasWorktrees, showBotAvatars } = buildProjectSidebarModel({
+      project,
+      allSessions: all,
+      visibleRows: rows,
+    });
+    const renderProjectSession = (c: ChannelRecord, grouped: boolean) => {
+      const bot = props.bots.find(b => b.id === c.memberBotIds[0]);
+      const rt = c.session?.runtimeType;
+      const isChild = Boolean(c.session?.parentSessionId);
+      const tooltipParts = [
+        bot?.name,
+        c.worktreeBranch,
+        c.name,
+      ].filter(Boolean);
+      return <button type="button" key={c.id}
+        className={`project-session ${grouped ? "in-group" : ""} ${isChild ? "child" : ""} ${active?.id === c.id ? "active" : ""}`}
+        title={`${tooltipParts.join(" · ")}\n${c.workspaceRoot}`}
+        onClick={() => props.onOpen(c.id)} onContextMenu={e => props.onMenu(e, c)}>
+        {showBotAvatars ? (
+          <span className="project-session-avatar" title={bot?.name}>
+            <BotAvatar value={bot?.avatar} size="xs" />
+          </span>
+        ) : (
+          rt ? <RuntimeBrandIcon type={rt} size={13} /> : <IconGitFork size={13} />
+        )}
+        <span className="project-text">{!grouped && c.worktreeBranch ? `${c.worktreeBranch} · ` : ""}{c.name}</span>
+        {showBotAvatars && rt && (
+          <span className="project-session-rt" aria-hidden="true">
+            <RuntimeBrandIcon type={rt} size={12} />
+          </span>
+        )}
+        {c.session?.busy ? <span className="activity-spinner" /> : props.attention.has(c.id) && <span className="session-unread-dot" />}
+      </button>;
+    };
     return [<div key={project.id}>
       <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""}`}>
-        <button className="project-name" title={project.root} onClick={() => rows.length ? props.onOpen(rows[0].id) : create()}>
+        <button type="button" className="project-name" title={project.root} onClick={() => rows.length ? props.onOpen(rows[0].id) : create()}>
           <ProjectMark project={project} />
           <span className="project-text">{project.name}</span>
           {project.preferences?.hidden && <small>已隐藏</small>}
         </button>
         {!shown && all.some(c => props.attention.has(c.id)) && <span className="session-unread-dot" />}
-        {!!all.length && !query && <button className="sec-add-btn project-action" aria-label={`展开或收起 ${project.name}`} aria-expanded={!!shown}
+        {!!all.length && !query && <button type="button" className="sec-add-btn project-action" aria-label={`展开或收起 ${project.name}`} aria-expanded={!!shown}
           onClick={() => setExpanded(prev => ({ ...prev, [project.id]: !shown }))}>
           <IconChevronRight size={12} className={`disclosure-chevron ${shown ? "open" : ""}`} />
         </button>}
@@ -68,18 +108,27 @@ export function ProjectSidebar(props: {
           { label: project.preferences?.hidden ? "在侧栏中显示" : "在侧栏中隐藏", icon: <IconEye />, run: () => props.onVisibility(project) },
           { label: "移除项目", icon: <IconTrash />, danger: true, run: () => props.onRemove(project) },
         ]} />
-        <button className="sec-add-btn project-action" title={`为 ${project.name} 新建会话`} aria-label={`为 ${project.name} 新建会话`} onClick={create}><IconPlus /></button>
+        <button type="button" className="sec-add-btn project-action" title={`为 ${project.name} 新建会话`} aria-label={`为 ${project.name} 新建会话`} onClick={create}><IconPlus /></button>
       </div>
-      {shown && rows.map(c => {
-        const bot = props.bots.find(b => b.id === c.memberBotIds[0]);
-        const rt = c.session?.runtimeType;
-        return <button key={c.id} className={`project-session ${c.session?.parentSessionId ? "child" : ""} ${active?.id === c.id ? "active" : ""}`}
-          title={`${bot?.name} · ${c.name}\n${c.workspaceRoot}`} onClick={() => props.onOpen(c.id)} onContextMenu={e => props.onMenu(e, c)}>
-          {c.workspaceRoot !== project.root ? <IconGitFork size={13} /> : rt && <RuntimeBrandIcon type={rt} size={13} />}
-          <span className="project-text">{c.worktreeBranch && `${c.worktreeBranch} · `}{c.name}</span><small>{bot?.name}</small>
-          {c.session?.busy ? <span className="activity-spinner" /> : props.attention.has(c.id) && <span className="session-unread-dot" />}
-        </button>;
-      })}
+      {shown && (hasWorktrees ? groups.map(group => {
+        const groupKey = `${project.id}:${group.key}`;
+        const hasActiveInGroup = group.rows.some(r => r.id === active?.id);
+        const groupOpen = !collapsedWorktrees[groupKey] || !!query;
+        const groupHasAttention = !groupOpen && group.rows.some(r => props.attention.has(r.id));
+        return <div key={groupKey} className="project-worktree-group">
+          <button type="button" className={`project-worktree-toggle ${!groupOpen && hasActiveInGroup ? "active" : ""}`}
+            title={`${group.label}\n${group.workspaceRoot}`}
+            aria-expanded={groupOpen}
+            onClick={() => setCollapsedWorktrees(prev => ({ ...prev, [groupKey]: groupOpen }))}>
+            <IconChevronRight size={11} className={`disclosure-chevron ${groupOpen ? "open" : ""}`} />
+            {group.isWorktree ? <IconGitFork size={12} /> : <IconFolder size={12} />}
+            <span className="project-text">{group.label}</span>
+            {groupHasAttention && <span className="session-unread-dot" />}
+            <span className="project-worktree-count">{group.rows.length}</span>
+          </button>
+          {groupOpen && group.rows.map(c => renderProjectSession(c, true))}
+        </div>;
+      }) : rows.map(c => renderProjectSession(c, false)))}
     </div>];
   });
   return <>

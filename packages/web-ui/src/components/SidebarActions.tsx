@@ -48,8 +48,10 @@ export function SidebarMenu({ title, icon, entries, className = "" }: {
       }
     }}>
       {entries.map(entry => <button key={entry.label} type="button" role={entry.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-        aria-checked={entry.checked} className={entry.danger ? "danger" : ""} onClick={() => {
-          setOpen(false); trigger.current?.focus(); entry.run();
+        aria-checked={entry.checked} className={entry.danger ? "danger" : ""} onClick={(e) => {
+          setOpen(false);
+          if (e.detail === 0) trigger.current?.focus();
+          entry.run();
         }}>{entry.icon}<span>{entry.label}</span>{entry.checked && <IconCheck size={14} />}</button>)}
     </div>, document.body)}
   </>;

@@ -1,4 +1,4 @@
-import type { ChannelRecord } from "@haoagent/shared";
+import type { ChannelRecord, ProjectRecord } from "@haoagent/shared";
 
 export function isBotPrimarySession(channel: ChannelRecord, botId: string): boolean {
   if (channel.type !== "dm" || channel.memberBotIds[0] !== botId) return false;
@@ -69,4 +69,126 @@ export function resolveBotClickSessionId(params: {
     }
   }
   return latest.id;
+}
+
+/**
+ * Slices a bot's top-level sidebar sessions when the list is collapsed (`limit = 5`),
+ * without truncating sub-sessions of any visible primary root so the last visible root
+ * can always expand and reveal all of its sub-sessions.
+ */
+export function sliceVisibleBotSessions(params: {
+  primaryRoots: readonly ChannelRecord[];
+  orphanDmChildren: readonly ChannelRecord[];
+  showAll: boolean;
+  queryActive: boolean;
+  limit?: number;
+}): {
+  visiblePrimaryRoots: ChannelRecord[];
+  visibleOrphanDmChildren: ChannelRecord[];
+  hiddenSessionCount: number;
+  sessionListCanToggle: boolean;
+} {
+  const { primaryRoots, orphanDmChildren, showAll, queryActive, limit = 5 } = params;
+  const totalTopLevel = primaryRoots.length + orphanDmChildren.length;
+  const visiblePrimaryRoots = showAll ? [...primaryRoots] : primaryRoots.slice(0, limit);
+  const remainingOrphanSlots = Math.max(0, limit - visiblePrimaryRoots.length);
+  const visibleOrphanDmChildren = showAll
+    ? [...orphanDmChildren]
+    : orphanDmChildren.slice(0, remainingOrphanSlots);
+  const visibleCount = visiblePrimaryRoots.length + visibleOrphanDmChildren.length;
+  const hiddenSessionCount = Math.max(0, totalTopLevel - visibleCount);
+  const sessionListCanToggle = !queryActive && totalTopLevel > limit;
+  return {
+    visiblePrimaryRoots,
+    visibleOrphanDmChildren,
+    hiddenSessionCount,
+    sessionListCanToggle,
+  };
+}
+
+export interface ProjectSessionGroup {
+  key: string;
+  label: string;
+  workspaceRoot: string;
+  isWorktree: boolean;
+  rows: ChannelRecord[];
+}
+
+function normalizeWorkspacePath(value?: string): string {
+  return (value ?? "").trim().replace(/[\\/]+$/, "").toLowerCase();
+}
+
+function workspaceBasename(value?: string): string {
+  const trimmed = (value ?? "").trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return "";
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed;
+}
+
+export function getProjectWorktreeGroupKey(
+  projectRoot: string,
+  channel: Pick<ChannelRecord, "id" | "workspaceRoot" | "worktreeBranch">
+): { key: string; isWorktree: boolean } {
+  const projectRootNorm = normalizeWorkspacePath(projectRoot);
+  const rowRootNorm = normalizeWorkspacePath(channel.workspaceRoot);
+  const isWorktree =
+    Boolean(channel.worktreeBranch) ||
+    (Boolean(rowRootNorm) && Boolean(projectRootNorm) && rowRootNorm !== projectRootNorm);
+  return {
+    key: isWorktree ? `wt:${rowRootNorm || channel.worktreeBranch || channel.id}` : "main",
+    isWorktree,
+  };
+}
+
+/**
+ * Groups a project's visible sidebar sessions by workspace (main directory vs linked worktrees)
+ * and detects whether the project contains sessions from multiple distinct bots.
+ */
+export function buildProjectSidebarModel(params: {
+  project: Pick<ProjectRecord, "root">;
+  allSessions: readonly ChannelRecord[];
+  visibleRows: readonly ChannelRecord[];
+}): {
+  groups: ProjectSessionGroup[];
+  hasWorktrees: boolean;
+  showBotAvatars: boolean;
+} {
+  const { project, allSessions, visibleRows } = params;
+
+  const distinctBots = new Set<string>();
+  for (const session of allSessions) {
+    const botId = session.memberBotIds[0];
+    if (botId) distinctBots.add(botId);
+  }
+  const showBotAvatars = distinctBots.size > 1;
+
+  const groupMap = new Map<string, ProjectSessionGroup>();
+  const orderedGroups: ProjectSessionGroup[] = [];
+
+  for (const row of visibleRows) {
+    const { key, isWorktree } = getProjectWorktreeGroupKey(project.root, row);
+    let group = groupMap.get(key);
+    if (!group) {
+      group = {
+        key,
+        label: isWorktree
+          ? row.worktreeBranch || workspaceBasename(row.workspaceRoot) || "Worktree"
+          : "主目录",
+        workspaceRoot: isWorktree ? row.workspaceRoot : project.root,
+        isWorktree,
+        rows: [],
+      };
+      groupMap.set(key, group);
+      orderedGroups.push(group);
+    }
+    group.rows.push(row);
+  }
+
+  // Keep main directory group first when worktrees are present
+  const mainGroup = groupMap.get("main");
+  const worktreeGroups = orderedGroups.filter((g) => g.isWorktree);
+  const groups = mainGroup ? [mainGroup, ...worktreeGroups] : worktreeGroups;
+  const hasWorktrees = worktreeGroups.length > 0;
+
+  return { groups, hasWorktrees, showBotAvatars };
 }

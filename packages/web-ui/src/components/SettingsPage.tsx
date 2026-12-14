@@ -57,12 +57,21 @@ import {
   IconZap,
   RuntimeBrandIcon,
 } from "../icons.js";
-import { InspectorSelectRow, type InspectorSelectOption } from "./InspectorSelect.js";
+import {
+  InspectorCompactSelect,
+  InspectorSelectRow,
+  type InspectorSelectOption,
+} from "./InspectorSelect.js";
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
 import { BackgroundFxLayer } from "../bgfx/BackgroundFxLayer.js";
 import { isPondBgMode, triggerHeartDance, useBgFxPrefs } from "../bgfx/prefs.js";
 import { BG_TEXT_DEFAULT } from "../bgfx/text.js";
 import type { BgFxFileViewMode, BgFxIntensity, BgFxMode, BgFxScope } from "../bgfx/types.js";
+import {
+  THOUGHT_TRANSLATION_LANGUAGES,
+  THOUGHT_TRANSLATION_PROVIDERS,
+  useThoughtTranslationPrefs,
+} from "./ThoughtTranslation.js";
 
 export type SettingsTab =
   | "usage"
@@ -199,6 +208,7 @@ function formatShortVersion(version?: string): string {
 export function SettingsPage(props: {
   activeTab: SettingsTab;
   initialBotId?: string;
+  focusSection?: { id: string; nonce: number } | null;
   onTabChange: (tab: SettingsTab) => void;
   onClose: () => void;
   systemInfo: SystemInfoResponse | null;
@@ -282,9 +292,22 @@ export function SettingsPage(props: {
     },
   ];
 
-  // ── Appearance / Background FX state ──
+  // ── Appearance / Background FX & Thought Translation state ──
   const [bgfxPrefs, updateBgFxPrefs] = useBgFxPrefs();
+  const [thoughtTranslationPrefs, updateThoughtTranslationPrefs] = useThoughtTranslationPrefs();
   const bgfxPreviewRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const targetId = props.focusSection?.id;
+    if (!targetId) return;
+    const raf = requestAnimationFrame(() => {
+      const el = document.getElementById(`settings-${targetId}`);
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [props.activeTab, props.focusSection?.id, props.focusSection?.nonce]);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1492,17 +1515,12 @@ export function SettingsPage(props: {
             if (!selectedBot) {
               return (
                 <div className="settings-section bots-settings-section">
-                  <div className="bot-host-bar">
-                    <div className="bot-host-meta">
-                      <IconTerminal size={15} />
-                      <span className="bot-host-name">
-                        {formatPlatformHost(props.systemInfo?.platform)}
-                      </span>
-                      {props.systemInfo?.botsDir && (
-                        <span className="bot-host-sub mono" title={props.systemInfo.botsDir}>
-                          · {compactPathLabel(props.systemInfo.botsDir)}
-                        </span>
-                      )}
+                  <div className="settings-section-head">
+                    <div>
+                      <h3>Bots 设置</h3>
+                      <p>
+                        管理本机智能体成员与新建会话默认权限，点击任意 Bot 可配置模型、工作区、灵魂与记忆。
+                      </p>
                     </div>
                     <button
                       type="button"
@@ -1513,13 +1531,20 @@ export function SettingsPage(props: {
                     </button>
                   </div>
 
-                  <div className="bot-group-heading-row">
-                    <span className="bot-group-heading">全局会话默认</span>
+                  <div className="cli-group-header">
+                    <div className="cli-group-title-wrap">
+                      <h4>全局会话默认</h4>
+                    </div>
                   </div>
-                  <div className="bot-ios-card" style={{ marginBottom: 18 }}>
+                  <div className="bot-ios-card">
                     <InspectorSelectRow
-                      icon={<IconShieldSafe size={15} />}
+                      icon={
+                        <span className="cli-row-icon">
+                          <IconShieldSafe size={16} />
+                        </span>
+                      }
                       label="新建会话默认权限"
+                      description="新建会话时默认采用的审批策略，可在各 Bot 详情中单独覆盖"
                       value={globalDefaultApprovalPolicy}
                       displayValue={APPROVAL_LABELS[globalDefaultApprovalPolicy]}
                       options={globalApprovalChoices}
@@ -1542,14 +1567,18 @@ export function SettingsPage(props: {
                     />
                   </div>
 
-                  <div className="bot-group-heading-row">
-                    <span className="bot-group-heading">Bots</span>
-                    <span className="cli-count-pill">{props.bots.length}</span>
+                  <div className="cli-group-header" style={{ marginTop: 24 }}>
+                    <div className="cli-group-title-wrap">
+                      <h4>Bots</h4>
+                      <span className="cli-count-pill">{props.bots.length} 个 Bot</span>
+                    </div>
                   </div>
 
                   {props.bots.length === 0 ? (
-                    <div className="empty-box">
-                      还没有任何 Bot。点击右上角「创建新 Bot」创建你的第一个智能体成员。
+                    <div className="bot-ios-card">
+                      <div className="cli-empty-row">
+                        还没有任何 Bot，点击右上角「创建新 Bot」创建你的第一个智能体成员。
+                      </div>
                     </div>
                   ) : (
                     <div className="bot-ios-card">
@@ -1565,18 +1594,18 @@ export function SettingsPage(props: {
                             <BotAvatar value={b.avatar} size="md" />
                             <div className="bot-list-row-body">
                               <div className="bot-list-row-title">
-                                <span>{b.name}</span>
-                                {b.isMaster && <span className="pill-tag">主</span>}
-                              </div>
-                              <div className="bot-list-row-sub">
-                                <span className="bot-list-rt-inline">
+                                <span className="bot-list-row-name">{b.name}</span>
+                                {b.isMaster && <span className="pill-tag">主 Bot</span>}
+                                <span className="bot-list-rt-badge">
                                   <RuntimeBrandIcon type={b.runtimeType} size={12} />
                                   <span>{rtLabel}</span>
                                 </span>
-                                <span>·</span>
-                                <span className={b.enabled ? "" : "is-disabled-text"}>
+                                <span className={`status-pill ${b.enabled ? "ok" : "muted"}`}>
                                   {b.enabled ? "已启用" : "已停用"}
                                 </span>
+                              </div>
+                              <div className="bot-list-row-sub">
+                                <span className="mono">@{b.id}</span>
                                 {b.role && (
                                   <>
                                     <span>·</span>
@@ -1585,7 +1614,10 @@ export function SettingsPage(props: {
                                 )}
                               </div>
                             </div>
-                            <IconChevronRight size={15} className="bot-row-chevron" />
+                            <span className="bot-list-row-action">
+                              <span>配置</span>
+                              <IconChevronRight size={14} className="bot-row-chevron" />
+                            </span>
                           </button>
                         );
                       })}
@@ -1671,7 +1703,7 @@ export function SettingsPage(props: {
 
             return (
               <div className="settings-section bots-settings-section">
-                {/* Top Breadcrumb Bar: < Bots / 设置 */}
+                {/* Top Breadcrumb Bar: < Bots 设置 / {selectedBot.name} */}
                 <div className="bot-detail-breadcrumb">
                   <button
                     type="button"
@@ -1679,10 +1711,10 @@ export function SettingsPage(props: {
                     onClick={() => setSelectedBotId("")}
                   >
                     <IconChevronLeft size={15} />
-                    <span>{selectedBot.name}</span>
+                    <span>Bots 设置</span>
                   </button>
                   <span className="bot-detail-sep">/</span>
-                  <span className="bot-detail-crumb-cur">设置</span>
+                  <span className="bot-detail-crumb-cur">{selectedBot.name}</span>
                 </div>
 
                 {/* Identity Hero Card */}
@@ -2727,7 +2759,16 @@ export function SettingsPage(props: {
               <div className="settings-section-head">
                 <div>
                   <h3>外观</h3>
-                  <p>自定义聊天视图的背景动效与阅读对比度，偏好仅保存在本机。</p>
+                  <p>自定义背景动效、阅读对比度与思考自动翻译默认设置，偏好仅保存在本机。</p>
+                </div>
+              </div>
+
+              <div className="cli-group-header">
+                <div className="cli-group-title-wrap">
+                  <h4>背景动效</h4>
+                  <span className={`status-pill ${bgfxPrefs.enabled ? "ok" : "muted"}`}>
+                    {bgfxPrefs.enabled ? "已开启" : "已关闭"}
+                  </span>
                 </div>
               </div>
 
@@ -2735,10 +2776,7 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">背景动效</span>
-                      <span className={`status-pill ${bgfxPrefs.enabled ? "ok" : "muted"}`}>
-                        {bgfxPrefs.enabled ? "已开启" : "已关闭"}
-                      </span>
+                      <span className="settings-card-title">启用背景动效</span>
                     </div>
                     <p className="settings-card-desc">
                       在工作台底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。
@@ -2936,6 +2974,99 @@ export function SettingsPage(props: {
                       </button>
                     </div>
                   )}
+                </div>
+              </div>
+
+              <div
+                className="cli-group-header"
+                id="settings-thought-translation"
+                style={{ marginTop: 24 }}
+              >
+                <div className="cli-group-title-wrap">
+                  <h4>思考自动翻译</h4>
+                  <span
+                    className={`status-pill ${thoughtTranslationPrefs.enabled ? "ok" : "muted"}`}
+                  >
+                    {thoughtTranslationPrefs.enabled ? "已开启" : "已关闭"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">自动翻译思考过程</span>
+                    </div>
+                    <p className="settings-card-desc">
+                      开启后，新建会话与当前会话展开的思考内容（含流式自动展开）会按以下默认配置自动翻译，无需每次重复确认。思考内容将发送给所选服务，可能包含私有代码或对话细节；匿名接口无需登录或 API Key，可能限流或拒绝请求。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch-btn ${thoughtTranslationPrefs.enabled ? "on" : ""}`}
+                    onClick={() =>
+                      updateThoughtTranslationPrefs({
+                        enabled: !thoughtTranslationPrefs.enabled,
+                      })
+                    }
+                    aria-label="切换思考自动翻译"
+                    aria-pressed={thoughtTranslationPrefs.enabled}
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+
+                <div className="bgfx-setting-stack">
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">翻译服务</div>
+                      <div className="bgfx-setting-desc">
+                        思考自动翻译及手动点击“翻译思考”时默认使用的匿名翻译接口
+                      </div>
+                    </div>
+                    <div className="bgfx-seg-group" role="group" aria-label="思考翻译服务">
+                      {THOUGHT_TRANSLATION_PROVIDERS.map((opt) => {
+                        const active = thoughtTranslationPrefs.provider === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`bgfx-seg-btn ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            onClick={() =>
+                              updateThoughtTranslationPrefs({ provider: opt.value })
+                            }
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">目标语言</div>
+                      <div className="bgfx-setting-desc">
+                        翻译思考过程时默认输出的目标语言
+                      </div>
+                    </div>
+                    <div className="thought-settings-select">
+                      <InspectorCompactSelect
+                        ariaLabel="思考翻译目标语言"
+                        popoverTitle="选择目标语言"
+                        value={thoughtTranslationPrefs.target}
+                        options={Object.entries(THOUGHT_TRANSLATION_LANGUAGES).map(
+                          ([key, name]) => ({
+                            value: key,
+                            label: name,
+                          })
+                        )}
+                        onChange={(val) => updateThoughtTranslationPrefs({ target: val })}
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

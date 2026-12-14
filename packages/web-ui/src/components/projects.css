@@ -18,7 +18,7 @@
 :is(.project-mark, .project-colors button)[data-color="green"] { --tint: var(--green); }
 :is(.project-mark, .project-colors button)[data-color="blue"] { --tint: var(--color-usage-heat); }
 :is(.project-mark, .project-colors button)[data-color="violet"] { --tint: var(--color-usage-iris); }
-.project-row:hover, .project-row:focus-within, .project-session:hover, .git-file:hover, .git-branch:hover { background: var(--bg-hover); }
+.project-row:hover, .project-row:has(:focus-visible), .project-session:hover, .git-file:hover, .git-branch:hover { background: var(--bg-hover); }
 .project-row.active, .project-session.active { background: var(--bg-active); }
 .project-name, .project-session, .git-branch, .git-filename {
   border: 0;
@@ -45,15 +45,34 @@
 .project-action { opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
 .project-action[aria-haspopup="menu"][aria-expanded="true"] { opacity: 1; pointer-events: auto; background: var(--bg-active); }
 @media (hover: none) { .project-row .project-action { opacity: 1; pointer-events: auto; } }
-.project-row:hover .project-action, .project-row:focus-within .project-action { opacity: 1; pointer-events: auto; }
+.project-row:hover .project-action, .project-row:has(:focus-visible) .project-action { opacity: 1; pointer-events: auto; }
+.project-name:focus-visible, .project-action:focus-visible { outline: 2px solid var(--color-accent-ring); outline-offset: -1px; }
 .sec-hover-action { opacity: 0; pointer-events: none; transition: opacity 0.14s ease; }
-.sec-header:hover .sec-hover-action, .sec-header:focus-within .sec-hover-action,
+.sec-header:hover .sec-hover-action, .sec-header:has(:focus-visible) .sec-hover-action,
 .sec-hover-action[aria-haspopup="menu"][aria-expanded="true"] { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .sec-header .sec-hover-action { opacity: 1; pointer-events: auto; } }
-.project-text, .project-session small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.project-session { padding: var(--space-sm) var(--space-md) var(--space-sm) 36px; font-size: 12px; }
-.project-session.child { padding-left: 54px; color: var(--text-2); }
-.project-session small { margin-left: auto; max-width: 35%; color: var(--text-2); font-size: 11px; }
+.project-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.project-session { padding: var(--space-sm) var(--space-md) var(--space-sm) 26px; font-size: 12px; }
+.project-session.child { padding-left: 42px; color: var(--text-2); }
+.project-session.in-group { padding-left: 34px; }
+.project-session.in-group.child { padding-left: 48px; }
+.project-session .project-text { flex: 1; }
+.project-session-avatar { display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.project-session-avatar .avatar.xs { width: 16px; height: 16px; border-radius: var(--radius-full); }
+.project-session-rt { display: inline-flex; align-items: center; flex: none; opacity: 0.72; }
+.project-worktree-group { display: flex; flex-direction: column; }
+.project-worktree-toggle {
+  display: flex; align-items: center; gap: var(--space-xs); width: 100%; min-width: 0;
+  padding: var(--space-xs) var(--space-md) var(--space-xs) 20px; border: 0; border-radius: var(--radius-md);
+  background: transparent; color: var(--text-2); font: inherit; font-size: 11px; font-weight: 500;
+  cursor: pointer; text-align: left;
+}
+.project-worktree-toggle:hover { background: var(--bg-hover); color: var(--text); }
+.project-worktree-toggle.active { background: var(--bg-active); color: var(--text); }
+.project-worktree-toggle:focus-visible { outline: 2px solid var(--color-accent-ring); outline-offset: -1px; }
+.project-worktree-toggle > svg { flex: none; color: var(--muted); }
+.project-worktree-toggle .project-text { flex: 1; }
+.project-worktree-count { flex: none; color: var(--muted); font-size: 11px; }
 .project-dialog .field, .project-dialog select, .project-path input { min-width: 0; }
 .project-path input { flex: 1; }
 .project-location, .project-error, .git-summary { overflow-wrap: anywhere; color: var(--text-2); font-size: 12px; }

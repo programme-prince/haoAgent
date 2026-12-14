@@ -241,6 +241,7 @@ function PopoverMenu(props: {
 export function InspectorSelectRow(props: {
   icon: React.ReactNode;
   label: string;
+  description?: string;
   value: string;
   displayValue?: string;
   displayIcon?: React.ReactNode;
@@ -270,7 +271,14 @@ export function InspectorSelectRow(props: {
         onClick={() => setOpen((v) => !v)}
       >
         <span className="ins-group-row-icon">{props.icon}</span>
-        <span className="ins-group-row-label">{props.label}</span>
+        {props.description ? (
+          <span className="ins-group-row-body">
+            <span className="ins-group-row-title">{props.label}</span>
+            <span className="ins-group-row-sub">{props.description}</span>
+          </span>
+        ) : (
+          <span className="ins-group-row-label">{props.label}</span>
+        )}
         <span className="ins-row-select-value" title={shownText}>
           {props.displayIcon && (
             <span className="ins-row-select-icon" aria-hidden="true">

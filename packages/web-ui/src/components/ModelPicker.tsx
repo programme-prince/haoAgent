@@ -162,6 +162,8 @@ export function getEffortsForModel(
   return ["low", "medium", "high"];
 }
 
+const EFFORT_ORDER: readonly ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+
 export function resolveEffortForModel(
   model: RuntimeModelOption | undefined,
   runtimeType: string,
@@ -169,6 +171,29 @@ export function resolveEffortForModel(
 ): ReasoningEffort {
   const efforts = getEffortsForModel(model, runtimeType);
   if (preferred && efforts.includes(preferred)) return preferred;
+  if (preferred) {
+    const preferredRank = EFFORT_ORDER.indexOf(preferred);
+    if (preferredRank >= 0) {
+      const modelDefault = model?.defaultReasoningEffort;
+      let best: ReasoningEffort | undefined;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (const candidate of efforts) {
+        const rank = EFFORT_ORDER.indexOf(candidate);
+        if (rank < 0) continue;
+        const dist = Math.abs(rank - preferredRank);
+        const bestRank = best ? EFFORT_ORDER.indexOf(best) : -1;
+        if (
+          dist < bestDist ||
+          (dist === bestDist &&
+            (candidate === modelDefault || (best !== modelDefault && rank > bestRank)))
+        ) {
+          best = candidate;
+          bestDist = dist;
+        }
+      }
+      if (best) return best;
+    }
+  }
   if (model?.defaultReasoningEffort && efforts.includes(model.defaultReasoningEffort)) {
     return model.defaultReasoningEffort;
   }
@@ -204,6 +229,7 @@ export function ModelPicker(props: {
   const [search, setSearch] = useState("");
   const [showCustom, setShowCustom] = useState(false);
   const [customInput, setCustomInput] = useState("");
+  const [previewModel, setPreviewModel] = useState<{ model: string | undefined } | null>(null);
   const [previewEffort, setPreviewEffort] = useState<ReasoningEffort | null>(null);
   const [isDraggingEffort, setIsDraggingEffort] = useState(false);
   const [burstKey, setBurstKey] = useState(0);
@@ -212,11 +238,13 @@ export function ModelPicker(props: {
   const trackRef = useRef<HTMLDivElement>(null);
   const dragEffortRef = useRef<ReasoningEffort | null>(null);
   const burstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectionSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   const effectiveRuntimeType = props.runtimeType ?? props.bot.runtimeType;
   const configuredModel = props.runtimeType ? props.selectedModel : props.bot.runtimeConfig.model;
   const configuredEffort = props.runtimeType ? props.selectedEffort : props.bot.runtimeConfig.reasoningEffort;
+  const effectiveConfiguredModel = previewModel ? previewModel.model : configuredModel;
 
   const allModels = props.runtime?.models ?? [];
   const defaultModel = useMemo(
@@ -224,7 +252,7 @@ export function ModelPicker(props: {
     [allModels]
   );
 
-  const activeModelId = configuredModel || defaultModel?.id || "";
+  const activeModelId = effectiveConfiguredModel || defaultModel?.id || "";
   const activeModelObj = useMemo(
     () => allModels.find((m) => m.id === activeModelId) ?? defaultModel,
     [allModels, activeModelId, defaultModel]
@@ -236,8 +264,13 @@ export function ModelPicker(props: {
   );
 
   const committedEffort: ReasoningEffort = useMemo(
-    () => resolveEffortForModel(activeModelObj, effectiveRuntimeType, configuredEffort),
-    [activeModelObj, effectiveRuntimeType, configuredEffort]
+    () =>
+      resolveEffortForModel(
+        activeModelObj,
+        effectiveRuntimeType,
+        previewModel && previewModel.model === undefined ? undefined : configuredEffort
+      ),
+    [activeModelObj, effectiveRuntimeType, configuredEffort, previewModel]
   );
 
   const activeEffort: ReasoningEffort =
@@ -269,6 +302,12 @@ export function ModelPicker(props: {
 
   // Clear local optimistic preview once prop catches up
   useEffect(() => {
+    if (previewModel && configuredModel === previewModel.model) {
+      setPreviewModel(null);
+    }
+  }, [configuredModel, previewModel]);
+
+  useEffect(() => {
     if (!isDraggingEffort && previewEffort && configuredEffort === previewEffort) {
       setPreviewEffort(null);
     }
@@ -290,6 +329,7 @@ export function ModelPicker(props: {
       setShowCustom(false);
       setSearch("");
       setIsDraggingEffort(false);
+      setPreviewModel(null);
       setPreviewEffort(null);
       dragEffortRef.current = null;
       return;
@@ -310,27 +350,40 @@ export function ModelPicker(props: {
     };
   }, [open]);
 
-  const handleChooseModelAndEffort = async (modelId: string | undefined, effort?: ReasoningEffort) => {
-    setOpen(false);
-    await props.onSelect({ model: modelId, reasoningEffort: effort });
+  const handleChooseModelAndEffort = (modelId: string | undefined, effort?: ReasoningEffort) => {
+    const seq = ++selectionSeqRef.current;
+    setPreviewModel({ model: modelId });
+    setPreviewEffort(effort ?? null);
+    Promise.resolve(props.onSelect({ model: modelId, reasoningEffort: effort })).catch(() => {
+      if (mountedRef.current && selectionSeqRef.current === seq) {
+        setPreviewModel(null);
+        setPreviewEffort(null);
+      }
+    });
   };
 
   const commitEffortLevel = useCallback(
     (nextEffort: ReasoningEffort) => {
-      if (nextEffort === committedEffort && configuredEffort === nextEffort) {
+      const modelToSave = previewModel ? previewModel.model : configuredModel;
+      if (
+        !previewModel &&
+        nextEffort === committedEffort &&
+        configuredEffort === nextEffort
+      ) {
         setPreviewEffort(null);
         return;
       }
+      const seq = ++selectionSeqRef.current;
       setPreviewEffort(nextEffort);
       Promise.resolve(
-        props.onSelect({ model: configuredModel, reasoningEffort: nextEffort })
+        props.onSelect({ model: modelToSave, reasoningEffort: nextEffort })
       ).catch(() => {
-        if (mountedRef.current) {
+        if (mountedRef.current && selectionSeqRef.current === seq) {
           setPreviewEffort((cur) => (cur === nextEffort ? null : cur));
         }
       });
     },
-    [committedEffort, configuredEffort, configuredModel, props]
+    [committedEffort, configuredEffort, configuredModel, previewModel, props]
   );
 
   const pickEffortFromClientX = useCallback(
@@ -399,13 +452,14 @@ export function ModelPicker(props: {
     }
   };
 
-  const handleApplyCustom = async () => {
+  const handleApplyCustom = () => {
     const val = customInput.trim();
     if (!val) return;
     setCustomInput("");
     setShowCustom(false);
-    setOpen(false);
-    await props.onSelect({ model: val, reasoningEffort: configuredEffort });
+    const matched = allModels.find((m) => m.id === val);
+    const targetEffort = resolveEffortForModel(matched, effectiveRuntimeType, activeEffort);
+    handleChooseModelAndEffort(val, targetEffort);
   };
 
   const displayLabel = activeModelObj?.label || activeModelId || "CLI 默认模型";
@@ -457,7 +511,7 @@ export function ModelPicker(props: {
                 const targetEffort = resolveEffortForModel(
                   m,
                   effectiveRuntimeType,
-                  configuredEffort
+                  activeEffort
                 );
                 const cleanDesc =
                   m.description &&
@@ -476,7 +530,7 @@ export function ModelPicker(props: {
                       className="ag-model-row-btn"
                       onClick={() => {
                         if (!isSelected) {
-                          void handleChooseModelAndEffort(m.id, targetEffort);
+                          handleChooseModelAndEffort(m.id, targetEffort);
                         }
                       }}
                     >
@@ -602,11 +656,11 @@ export function ModelPicker(props: {
 
           {/* 底部极简分割动作区 */}
           <div className="ag-model-footer">
-            {configuredModel && (
+            {effectiveConfiguredModel && (
               <button
                 type="button"
                 className="ag-model-foot-row"
-                onClick={() => void handleChooseModelAndEffort(undefined, undefined)}
+                onClick={() => handleChooseModelAndEffort(undefined, undefined)}
               >
                 <span>恢复跟随本机 CLI 默认</span>
                 <span className="ag-model-foot-hint">{defaultModel?.id || "Auto"}</span>
