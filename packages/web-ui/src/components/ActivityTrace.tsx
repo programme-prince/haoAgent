@@ -979,6 +979,7 @@ export function MessageTimeline(props: {
           : `${elapsedSec}s`
         : "";
     return (
+      // trace-entry-status is a semantic/test hook only; layout comes from the shared trace styles.
       <div className={`trace-entry trace-entry-status running ${activePhaseKind}`} role="status">
         <div className="trace-row">
           <span className="trace-row-icon running">
