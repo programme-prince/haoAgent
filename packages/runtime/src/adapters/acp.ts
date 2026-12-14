@@ -2,6 +2,7 @@ import { tokenUsage } from "../usage.js";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { truncateToolPreview } from "../preview.js";
 import type { RuntimeEvent, RuntimeHealthInfo } from "@haoagent/shared";
 import {
   AsyncEventQueue,
@@ -82,7 +83,9 @@ class AcpSession implements RuntimeSession {
             args: (update.rawInput as Record<string, unknown>) ?? {},
             status,
             resultPreview:
-              update.rawOutput !== undefined ? String(update.rawOutput).slice(0, 500) : undefined,
+              update.rawOutput !== undefined
+                ? truncateToolPreview(String(update.rawOutput))
+                : undefined,
           },
         });
       } else if (kind === "plan" && Array.isArray(update.entries)) {

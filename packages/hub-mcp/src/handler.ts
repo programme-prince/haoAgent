@@ -826,6 +826,130 @@ export interface McpJsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+const MEMORY_CATEGORY_ORDER: MemoryCategory[] = [
+  "identity",
+  "preference",
+  "decision",
+  "general",
+  "lesson",
+];
+
+const MEMORY_CATEGORY_NAMES: Record<MemoryCategory, string> = {
+  identity: "身份",
+  preference: "偏好",
+  decision: "决策",
+  general: "通用",
+  lesson: "教训",
+};
+
+function formatFactsForTool(facts: MemoryFact[]): string {
+  if (facts.length === 0) return "暂无长期事实。";
+  const userCount = facts.filter((f) => f.scope === "user").length;
+  const botCount = facts.length - userCount;
+  const parts: string[] = [
+    `共 ${facts.length} 条长期事实（全局个人 ${userCount} · Bot 专属 ${botCount}）：`,
+  ];
+
+  for (const cat of MEMORY_CATEGORY_ORDER) {
+    const bucket = facts
+      .filter((f) => f.category === cat)
+      .sort((a, b) => {
+        // User scope first, then alwaysInject, then importance, then updatedAt
+        const scopeDiff = (a.scope === "user" ? 0 : 1) - (b.scope === "user" ? 0 : 1);
+        if (scopeDiff !== 0) return scopeDiff;
+        const pinDiff = (b.alwaysInject ? 1 : 0) - (a.alwaysInject ? 1 : 0);
+        if (pinDiff !== 0) return pinDiff;
+        if (b.importance !== a.importance) return b.importance - a.importance;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+    if (bucket.length === 0) continue;
+    parts.push("", `## ${MEMORY_CATEGORY_NAMES[cat]} (${bucket.length})`);
+    for (const f of bucket) {
+      const tags: string[] = [];
+      if (f.alwaysInject) tags.push("★");
+      if (f.scope !== "user") tags.push("Bot");
+      if (!f.proactive) tags.push("不主动注入");
+      const prefix = tags.length > 0 ? ` [${tags.join("/")}]` : "";
+      parts.push(`- [${f.id}]${prefix} ${f.text}`);
+    }
+  }
+  return parts.join("\n");
+}
+
+function formatExperiencesForTool(experiences: MemoryExperience[]): string {
+  if (experiences.length === 0) return "暂无经历记录。";
+  const lines: string[] = [`共 ${experiences.length} 段经历：`];
+  for (const exp of experiences) {
+    const scopeTag = exp.scope !== "user" ? " [Bot]" : "";
+    lines.push("", `### ${exp.title} [${exp.id}]${scopeTag}`);
+    if (exp.summary) lines.push(`概述：${exp.summary}`);
+    for (const d of exp.details) {
+      lines.push(`- ${d}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatMemoryHitsForTool(query: string, hits: MemorySearchHit[]): string {
+  if (hits.length === 0) return `未找到与「${query}」相关的记忆。`;
+  const lines: string[] = [`检索「${query}」命中 ${hits.length} 条记忆：`];
+  for (const hit of hits) {
+    const scopeLabel = hit.scope === "user" ? "个人" : "Bot";
+    if (hit.type === "experience") {
+      lines.push(
+        `- [${hit.id}] [${scopeLabel}/经历] ${hit.title || hit.text}（相关度 ${hit.score.toFixed(2)}）`
+      );
+      if (hit.summary) lines.push(`  概述：${hit.summary}`);
+      const details = hit.details ?? [];
+      if (details.length > 0) {
+        for (const d of details) {
+          lines.push(`  · ${d}`);
+        }
+      } else if (hit.matchedDetail) {
+        lines.push(`  · ${hit.matchedDetail}`);
+      }
+    } else {
+      const catLabel = hit.category ? MEMORY_CATEGORY_NAMES[hit.category] || hit.category : "通用";
+      lines.push(
+        `- [${hit.id}] [${scopeLabel}/${catLabel}] ${hit.text}（相关度 ${hit.score.toFixed(2)}）`
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatCandidatesForTool(candidates: MemoryCandidate[]): string {
+  if (candidates.length === 0) return "当前没有待确认候选记忆。";
+  const lines: string[] = [`共 ${candidates.length} 条待确认候选：`];
+  for (const c of candidates) {
+    const cat = MEMORY_CATEGORY_NAMES[c.category] || c.category;
+    const extra = [c.reason ? `原因: ${c.reason}` : "", c.sourceTurn ? `来源: ${c.sourceTurn}` : ""]
+      .filter(Boolean)
+      .join(" | ");
+    lines.push(`- [${c.id}] [${cat}] ${c.text}${extra ? `（${extra}）` : ""}`);
+  }
+  return lines.join("\n");
+}
+
+function formatHistoryForTool(history: MemoryHistoryEvent[]): string {
+  if (history.length === 0) return "暂无记忆变更历史。";
+  const lines: string[] = [`最近 ${history.length} 条记忆变更记录：`];
+  for (const h of history) {
+    const text = h.fact && typeof h.fact.text === "string" ? h.fact.text : "";
+    const detail = [
+      text,
+      h.newText ? `→ ${h.newText}` : "",
+      h.replacedBy ? `被替代为: ${h.replacedBy}` : "",
+      typeof h.count === "number" ? `共 ${h.count} 项` : "",
+      h.restored ? "已恢复" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    lines.push(`- [${h.id}] ${h.at.slice(0, 19).replace("T", " ")} [${h.action}] ${detail}`);
+  }
+  return lines.join("\n");
+}
+
 export class HubMcpHandler {
   constructor(private readonly bridge: HubBackendBridge) {}
 
@@ -866,11 +990,12 @@ export class HubMcpHandler {
 
       try {
         const output = await this.dispatchTool(ctx, toolName, args);
+        const text = typeof output === "string" ? output : JSON.stringify(output, null, 2);
         return {
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+            content: [{ type: "text", text }],
           },
         };
       } catch (err) {
@@ -1043,7 +1168,7 @@ export class HubMcpHandler {
           scope: (args.scope as MemoryScopeFilter) || "all",
           includeExperiences: true,
         });
-        return { bot_id: ctx.botId, count: results.length, results };
+        return formatMemoryHitsForTool(query, results);
       }
       case "search_experiences": {
         const query = String(args.query || "").trim();
@@ -1053,20 +1178,20 @@ export class HubMcpHandler {
           topK: Math.max(1, Math.min(20, Number(args.top_k ?? args.limit) || 5)),
           scope: (args.scope as MemoryScopeFilter) || "all",
         });
-        return { count: results.length, experiences: results };
+        return formatMemoryHitsForTool(query, results);
       }
       case "list_facts": {
         const facts = await this.bridge.listFacts(ctx, {
           scope: (args.scope as MemoryScopeFilter) || "all",
           category: typeof args.category === "string" ? args.category : "all",
         });
-        return { count: facts.length, facts };
+        return formatFactsForTool(facts);
       }
       case "list_experiences": {
         const experiences = await this.bridge.listExperiences(ctx, {
           scope: (args.scope as MemoryScopeFilter) || "all",
         });
-        return { count: experiences.length, experiences };
+        return formatExperiencesForTool(experiences);
       }
       case "save_fact": {
         const text = String(args.text || args.content || "").trim();
@@ -1159,14 +1284,14 @@ export class HubMcpHandler {
         const candidates = await this.bridge.listCandidates(ctx, {
           scope: (args.scope as MemoryScopeFilter) || "user",
         });
-        return { count: candidates.length, candidates };
+        return formatCandidatesForTool(candidates);
       }
       case "memory_history": {
         const history = await this.bridge.listMemoryHistory(ctx, {
           scope: (args.scope as MemoryScopeFilter) || "user",
           limit: Math.max(1, Math.min(100, Number(args.limit) || 30)),
         });
-        return { count: history.length, history };
+        return formatHistoryForTool(history);
       }
       case "search_memory": {
         const query = String(args.query || "").trim();

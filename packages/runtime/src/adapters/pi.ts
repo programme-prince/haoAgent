@@ -3,6 +3,7 @@ import { probePiAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
+import { truncateToolPreview } from "../preview.js";
 import type {
   RuntimeEvent,
   RuntimeHealthInfo,
@@ -148,9 +149,11 @@ class PiSession implements RuntimeSession {
                 : "running",
             resultPreview:
               parsed.result !== undefined
-                ? typeof parsed.result === "string"
-                  ? parsed.result.slice(0, 500)
-                  : JSON.stringify(parsed.result).slice(0, 500)
+                ? truncateToolPreview(
+                    typeof parsed.result === "string"
+                      ? parsed.result
+                      : JSON.stringify(parsed.result)
+                  )
                 : existing?.resultPreview,
           };
           toolCalls.set(callId, snap);

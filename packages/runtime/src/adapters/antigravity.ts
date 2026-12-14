@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { truncateToolPreview } from "../preview.js";
 import type {
   RuntimeEvent,
   RuntimeHealthInfo,
@@ -193,9 +194,9 @@ class AntigravitySession implements RuntimeSession {
                 : "running",
             resultPreview:
               parsed.output !== undefined
-                ? String(parsed.output).slice(0, 500)
+                ? truncateToolPreview(String(parsed.output))
                 : parsed.result !== undefined
-                  ? String(parsed.result).slice(0, 500)
+                  ? truncateToolPreview(String(parsed.result))
                   : existing?.resultPreview,
           };
           toolCalls.set(callId, snap);

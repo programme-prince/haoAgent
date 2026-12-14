@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { query, type Options, type PermissionResult, type Query } from "@anthropic-ai/claude-agent-sdk";
 import { promisify } from "node:util";
 import { hasQuestionAnswers, readUserQuestions } from "@haoagent/shared";
+import { truncateToolPreview } from "../preview.js";
 import type {
   ReasoningEffort,
   RuntimeEvent,
@@ -342,7 +343,7 @@ function readClaudeFilePatch(raw: unknown): ToolCallSnapshot["filePatch"] {
 
 function extractToolResultPreview(content: unknown): string {
   if (typeof content === "string") {
-    return content.trim().slice(0, 600);
+    return truncateToolPreview(content);
   }
   if (Array.isArray(content)) {
     const texts: string[] = [];
@@ -353,11 +354,11 @@ function extractToolResultPreview(content: unknown): string {
         texts.push(String((part as { text: string }).text));
       }
     }
-    return texts.join("\n").trim().slice(0, 600);
+    return truncateToolPreview(texts.join("\n"));
   }
   if (content && typeof content === "object") {
     try {
-      return JSON.stringify(content).slice(0, 600);
+      return truncateToolPreview(JSON.stringify(content));
     } catch {
       return "";
     }

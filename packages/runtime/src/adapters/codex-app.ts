@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { truncateToolPreview } from "../preview.js";
 import type {
   McpServerConfig,
   ReasoningEffort,
@@ -309,7 +310,7 @@ class CodexAppSession implements RuntimeSession {
                 method === "item/completed" ? "completed" : "running",
               resultPreview:
                 item.aggregatedOutput !== undefined
-                  ? String(item.aggregatedOutput).slice(0, 500)
+                  ? truncateToolPreview(String(item.aggregatedOutput))
                   : undefined,
             },
           });

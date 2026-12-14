@@ -1,5 +1,6 @@
 import { tokenUsage } from "../usage.js";
 import { probeOpenCodeAuthStatus } from "../auth-status.js";
+import { truncateToolPreview } from "../preview.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -1066,12 +1067,12 @@ function extractToolContentPreview(content: unknown, fallback?: string): string 
       }
     }
     const joined = texts.join("\n").trim();
-    if (joined) return joined.slice(0, 600);
+    if (joined) return truncateToolPreview(joined);
   }
   if (typeof content === "string" && content.trim()) {
-    return content.trim().slice(0, 600);
+    return truncateToolPreview(content);
   }
-  return fallback?.trim() ? fallback.trim().slice(0, 600) : undefined;
+  return fallback?.trim() ? truncateToolPreview(fallback) : undefined;
 }
 
 function isFileEditToolName(toolName: string): boolean {

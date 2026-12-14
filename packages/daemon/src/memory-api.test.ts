@@ -27,9 +27,17 @@ async function callMcpTool(
   const json = (await res.json()) as {
     result: { content: Array<{ text: string }>; isError?: boolean };
   };
+  const rawText = json.result.content[0].text;
+  let data: Record<string, unknown> = {};
+  try {
+    data = JSON.parse(rawText) as Record<string, unknown>;
+  } catch {
+    // Plain-text formatted tool response
+  }
   return {
     isError: Boolean(json.result.isError),
-    data: JSON.parse(json.result.content[0].text) as Record<string, unknown>,
+    text: rawText,
+    data,
   };
 }
 
@@ -207,15 +215,17 @@ describe("Dual-scope SQLite Memory HTTP API & Hub MCP v2 tools", () => {
     });
     expect(savedExp.isError).toBe(false);
 
-    // Bot B sees user identity + user experience, but NOT Bot A's private lesson
+    // Bot B sees user identity + user experience in compact grouped text, but NOT Bot A's private lesson
     const bFacts = await callMcpTool(daemon.baseUrl, tokenB, "list_facts", { scope: "all" });
-    const factTexts = (bFacts.data.facts as Array<{ text: string }>).map((f) => f.text);
-    expect(factTexts).toContain("用户是全栈工程师，常用 TypeScript");
-    expect(factTexts.some((t) => t.includes("Alpha 专属约定"))).toBe(false);
+    expect(bFacts.text).toContain("共 1 条长期事实");
+    expect(bFacts.text).toContain("## 身份 (1)");
+    expect(bFacts.text).toContain("用户是全栈工程师，常用 TypeScript");
+    expect(bFacts.text).not.toContain("Alpha 专属约定");
 
     const bSearchExp = await callMcpTool(daemon.baseUrl, tokenB, "search_experiences", {
       query: "tokens.css 设计系统",
     });
-    expect(bSearchExp.data.count).toBe(1);
+    expect(bSearchExp.text).toContain("命中 1 条记忆");
+    expect(bSearchExp.text).toContain("2026 设计系统搭建");
   });
 });

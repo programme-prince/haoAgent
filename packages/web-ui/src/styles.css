@@ -3334,7 +3334,7 @@ body,
   color: var(--color-secondary);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 200px;
+  max-height: 260px;
   overflow-y: auto;
 }
 
@@ -9120,6 +9120,43 @@ body,
   gap: 0;
 }
 
+.inline-rename-input {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  height: 24px;
+  padding: 0 6px;
+  margin: -2px 0;
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: 1.3;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+
+.inline-rename-input:disabled {
+  opacity: 0.65;
+}
+
+.bot-row.is-renaming,
+.bot-session-row.is-renaming,
+.project-row.is-renaming,
+.project-session.is-renaming,
+.archived-session-row.is-renaming {
+  background: var(--color-surface-active);
+  cursor: default;
+}
+
+.project-row.is-renaming .project-action {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .bot-session-title {
   display: block;
   overflow: hidden;
@@ -9647,52 +9684,73 @@ body,
   pointer-events: none;
 }
 
+@keyframes composerAttEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .composer-attachments {
   display: flex;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  overflow-y: hidden;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
-  padding: 2px 2px 8px;
+  margin-bottom: 10px;
+  padding: 0 0 10px;
   border-bottom: 1px solid var(--color-border);
+  max-height: 118px;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 .composer-att-card {
   position: relative;
   flex: 0 0 auto;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   border: 1px solid var(--color-border);
-  background: var(--color-surface-subtle);
-  transition: border-color 120ms ease, background 120ms ease;
+  background: var(--color-surface-chrome);
+  animation: composerAttEnter 160ms cubic-bezier(0.2, 0, 0, 1);
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+}
+.composer-att-card.uploading {
+  opacity: 0.78;
 }
 .composer-att-card.image {
-  width: 78px;
-  display: flex;
-  flex-direction: column;
-  overflow: visible;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
 }
 .composer-att-card.image:hover {
   border-color: var(--color-border-strong);
+  box-shadow: 0 2px 8px rgba(20, 38, 43, 0.08);
 }
 .composer-att-card.large-warn {
-  border-color: rgba(180, 83, 9, 0.45);
+  border-color: var(--color-warning);
 }
 .composer-att-card.file {
-  height: 78px;
-  max-width: 184px;
-  padding: 8px 26px 8px 10px;
+  height: 48px;
+  min-width: 148px;
+  max-width: 220px;
+  padding: 6px 6px 6px 8px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
+}
+.composer-att-card.file:hover {
+  background: var(--color-surface-elevated);
+  border-color: var(--color-border-strong);
+  box-shadow: 0 2px 8px rgba(20, 38, 43, 0.06);
 }
 .composer-att-thumb-btn {
   position: relative;
-  width: 76px;
-  height: 56px;
+  width: 100%;
+  height: 100%;
   padding: 0;
   border: none;
-  border-radius: 7px 7px 0 0;
   overflow: hidden;
   background: var(--color-surface-chrome);
   cursor: zoom-in;
@@ -9703,90 +9761,170 @@ body,
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 150ms ease-out;
+}
+.composer-att-card.image:hover .composer-att-thumb-img {
+  transform: scale(1.04);
 }
 .composer-att-uploading-mask {
   position: absolute;
   inset: 0;
-  background: rgba(20, 38, 43, 0.52);
+  background: rgba(20, 38, 43, 0.56);
   color: var(--color-on-primary);
-  font-size: 11px;
+  font-size: var(--font-label-xs-size);
   font-weight: 500;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.composer-att-card-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 3px 5px;
-  min-height: 20px;
+.composer-att-image-badge {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  font-size: var(--font-label-xs-size);
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--color-on-primary);
+  background: var(--color-warning);
+  border-radius: var(--radius-xs);
+  padding: 1px 4px;
 }
 .composer-att-card-size {
-  font-size: 11px;
+  font-size: var(--font-label-xs-size);
+  line-height: 1.2;
   color: var(--color-muted);
   font-family: var(--font-mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.composer-att-large-badge {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--color-warning);
-  background: var(--color-warning-soft);
-  border-radius: var(--radius-xs);
-  padding: 0 3px;
-  flex-shrink: 0;
-}
 .composer-att-file-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-elevated);
-  border: 1px solid var(--color-border);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-hover);
   color: var(--color-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
+.composer-att-file-icon[data-kind="pdf"] {
+  background: var(--color-error-soft);
+}
+.composer-att-file-icon[data-kind="slides"],
+.composer-att-file-icon[data-kind="react-js"],
+.composer-att-file-icon[data-kind="json"],
+.composer-att-file-icon[data-kind="git"],
+.composer-att-file-icon[data-kind="html"] {
+  background: color-mix(in srgb, var(--color-usage-orange) 12%, transparent);
+}
+.composer-att-file-icon[data-kind="spreadsheet"],
+.composer-att-file-icon[data-kind="shell"] {
+  background: var(--color-success-soft);
+}
+.composer-att-file-icon[data-kind="typescript"],
+.composer-att-file-icon[data-kind="markdown"],
+.composer-att-file-icon[data-kind="python"],
+.composer-att-file-icon[data-kind="docker"],
+.composer-att-file-icon[data-kind="database"] {
+  background: color-mix(in srgb, var(--color-usage-heat) 12%, transparent);
+}
+.composer-att-file-icon[data-kind="react-ts"],
+.composer-att-file-icon[data-kind="code"],
+.composer-att-file-icon[data-kind="model3d"] {
+  background: var(--color-accent-soft);
+}
+.composer-att-file-icon[data-kind="javascript"],
+.composer-att-file-icon[data-kind="archive"] {
+  background: var(--color-warning-soft);
+}
+.composer-att-file-icon[data-kind="yaml"],
+.composer-att-file-icon[data-kind="style"],
+.composer-att-file-icon[data-kind="media"] {
+  background: color-mix(in srgb, var(--color-usage-iris) 12%, transparent);
+}
+.composer-att-file-icon[data-kind="vue"] {
+  background: color-mix(in srgb, var(--color-usage-leaf) 12%, transparent);
+}
+.composer-att-file-icon[data-kind="image"] {
+  background: color-mix(in srgb, var(--color-usage-jade) 12%, transparent);
+}
 .composer-att-file-info {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
 }
 .composer-att-name {
-  font-size: 12px;
+  font-size: var(--font-label-sm-size);
+  font-weight: 500;
+  line-height: 1.25;
   color: var(--color-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.composer-att-card-remove {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-surface-elevated);
-  color: var(--color-secondary);
+.composer-att-file-remove {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--color-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  box-shadow: 0 1px 3px rgba(20, 38, 43, 0.14);
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  flex-shrink: 0;
+  opacity: 0.55;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+.composer-att-card.file:hover .composer-att-file-remove,
+.composer-att-file-remove:focus-visible {
+  opacity: 1;
+  color: var(--color-secondary);
+}
+.composer-att-file-remove:hover {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+  opacity: 1;
+}
+.composer-att-card-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  border: none;
+  background: rgba(20, 38, 43, 0.62);
+  backdrop-filter: blur(4px);
+  color: var(--color-on-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  opacity: 0;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+.composer-att-card.image:hover .composer-att-card-remove,
+.composer-att-card.image:focus-within .composer-att-card-remove {
+  opacity: 1;
 }
 .composer-att-card-remove:hover {
   background: var(--color-error);
-  border-color: var(--color-error);
-  color: var(--color-on-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-att-card {
+    animation: none;
+  }
+  .composer-att-card.image:hover .composer-att-thumb-img {
+    transform: none;
+  }
 }
 
 .msg-user-attachments,
@@ -16499,7 +16637,38 @@ body,
 .mem-head-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mem-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.mem-icon-btn:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.mem-icon-btn.active {
+  background: var(--color-surface-active);
+  color: var(--color-primary);
+}
+
+.mem-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .mem-scope-bar {
@@ -16538,10 +16707,20 @@ body,
   box-shadow: 0 1px 2px rgba(20, 38, 43, 0.06);
 }
 
-.mem-toolbar {
+.mem-context-bar {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mem-context-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .mem-pill-btn {
@@ -16671,6 +16850,7 @@ body,
   gap: 10px;
   padding: 10px 6px;
   border: none;
+  border-bottom: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-primary);
@@ -16679,10 +16859,23 @@ body,
   font-weight: 600;
   cursor: pointer;
   text-align: left;
-  transition: background 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
 .mem-group-head:hover {
+  background: var(--color-surface-hover);
+}
+
+.mem-group.open > .mem-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--color-surface);
+  border-bottom-color: var(--color-border);
+  border-radius: 0;
+}
+
+.mem-group.open > .mem-group-head:hover {
   background: var(--color-surface-hover);
 }
 
@@ -16719,7 +16912,7 @@ body,
 }
 
 .mem-group-body {
-  padding: 2px 2px 6px;
+  padding: 6px 2px 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
