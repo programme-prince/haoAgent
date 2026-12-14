@@ -20,7 +20,16 @@ const run = (...args) => {
 try {
   run('-w', 'build');
   run('--filter', '@haoagent/daemon', 'deploy', '--legacy', '--prod', '--config.node-linker=hoisted', relativeStage);
-  run('exec', 'electron-builder', '--win', ...process.argv.slice(2));
+  // Windows uses node-pty's bundled Node-API binaries, as in the desktop smoke test.
+  const args = process.argv.slice(2);
+  // Reuse the workspace Electron only for native builds. Cross-builds and
+  // explicitly selected versions/distributions remain electron-builder's job.
+  const local = path.join(cwd, 'node_modules', 'electron', 'dist');
+  if (process.platform === 'win32' && fs.existsSync(path.join(local, 'electron.exe')) &&
+      !args.some(arg => /arch|arm|ia32|x64|universal|electronDist|electronVersion/i.test(arg))) {
+    args.push(`--config.electronDist=${local}`);
+  }
+  run('exec', 'electron-builder', '--win', '--config.npmRebuild=false', ...args);
 } finally {
   if (path.dirname(fs.realpathSync(stage)) === tempRoot && path.basename(stage).startsWith('haoagent-pack-')) {
     fs.rmSync(stage, { recursive: true, force: true });

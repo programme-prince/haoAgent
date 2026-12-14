@@ -65,3 +65,18 @@ contextBridge.exposeInMainWorld(
     };
   }
 );
+
+// Only the packaged/local desktop document gets a Shell bridge. A custom web
+// URL may point at a remote server and must not inherit local terminal access.
+if (process.isMainFrame && location.protocol === "file:") {
+  contextBridge.exposeInMainWorld("__HAOAGENT_TERMINAL__", {
+    windows: process.platform === "win32",
+    start: options => ipcRenderer.invoke("haoagent:terminal-start", options),
+    send: (id, action) => ipcRenderer.send("haoagent:terminal-action", id, action),
+    listen(callback) {
+      const handler = (_: Electron.IpcRendererEvent, id: string, event: import("@haoagent/shared").TerminalEvent) => callback(id, event);
+      ipcRenderer.on("haoagent:terminal-event", handler);
+      return () => { ipcRenderer.removeListener("haoagent:terminal-event", handler); };
+    },
+  } satisfies import("@haoagent/shared").DesktopTerminal);
+}

@@ -13,6 +13,7 @@ import {
 } from "../icons.js";
 
 export type TabContextTarget =
+  | { kind: "terminal"; tabKey: string; tabId: string; pinned: boolean; index: number }
   | {
       kind: "channel";
       tabKey: string;
@@ -251,7 +252,7 @@ export function TabContextMenu(props: {
           onClick: () => props.onResetChannel(target.channel, target.title),
         }
       );
-    } else {
+    } else if (target.kind === "file") {
       rows.push(
         { type: "divider", key: "div-file-util" },
         {

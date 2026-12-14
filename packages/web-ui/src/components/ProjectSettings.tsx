@@ -20,8 +20,9 @@ export function ProjectMark({ project }: { project: ProjectRecord }) {
   </span>;
 }
 
-export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRemove }: {
+export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRemove, terminalInUse }: {
   project: ProjectRecord; bots: BotConfig[]; runtimes: RuntimeChoice[]; onClose: () => void;
+  terminalInUse?: (path: string) => boolean;
   onSave: (project: ProjectRecord) => Promise<void>; onRemove: () => void;
 }) {
   const [name, setName] = useState(project.name);
@@ -39,6 +40,10 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
   const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
   const update = (patch: ProjectPreferences) => setPrefs(prev => ({ ...prev, ...patch }));
   const removeWorktree = async (tree: RegisteredWorktree) => {
+    if (terminalInUse?.(tree.path)) {
+      setWorktreeError("此工作目录仍有关联终端，请先结束终端再删除。");
+      return;
+    }
     const action = tree.missing ? "清理失效记录" : "删除工作目录";
     const effect = tree.missing ? "将清理 Git 中的失效记录，保留分支与会话历史。"
       : "将删除磁盘上的工作目录，保留分支与会话历史。原会话需要恢复目录才能继续使用。";

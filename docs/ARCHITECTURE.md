@@ -783,6 +783,6 @@ export type WsServerEnvelope = {
 - [ ] 移动端高风险审批推送提醒
 
 ### Phase 3 — 高阶桌面能力与旧资产回流
-- [ ] 桌面端可选 `PtyFallbackAdapter` + `xterm.js` 终端接管抽屉
+- [ ] 桌面端可选 `PtyFallbackAdapter` + `xterm.js` 终端接管抽屉（[交互终端与人工接管实施清单](TERMINAL.md)）
 - [ ] 可选 Git Worktree 隔离开关（多 Bot 并行修改同一代码仓库）
 - [ ] 封装旧版 Python `haoAgent` 为 `haoagent-legacy-mcp` 可选插件并测试接入

@@ -8,11 +8,13 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsc -p tsconfig.json && node scripts/launch-electron.mjs .",
     "test": "vitest run --passWithNoTests --dir src",
+    "test:terminal:win": "node scripts/test-terminal.mjs && node scripts/launch-electron.mjs scripts/test-terminal-ui.mjs",
     "build:icon": "node scripts/launch-electron.mjs scripts/build-icon.mjs",
     "pack:win": "node scripts/pack-win.mjs"
   },
   "dependencies": {
-    "@haoagent/shared": "workspace:*"
+    "@haoagent/shared": "workspace:*",
+    "node-pty": "1.1.0"
   },
   "devDependencies": {
     "electron": "^42.11.16",

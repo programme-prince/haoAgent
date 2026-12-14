@@ -49,6 +49,7 @@ import {
   readFileAsDataUrl,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
+import { useTerminals, type ShellTab } from "./use-terminals.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./components/InlineRenameInput.js";
@@ -177,6 +178,7 @@ import {
   IconSettings,
   IconSidebarLeft,
   IconSidebarRight,
+  IconTerminal,
   IconSparkles,
   IconStop,
   IconSubSession,
@@ -226,6 +228,8 @@ function formatMessageTimestamp(iso?: string): string {
   return `${date.getFullYear()}年${month}月${day}日 ${hh}:${mm}`;
 }
 
+
+const TerminalDock = React.lazy(() => import("./components/TerminalDock.js"));
 
 const X_PROFILE_URL = "https://x.com/Haooah2003";
 
@@ -526,7 +530,29 @@ export function App() {
   showSidebarRef.current = showSidebar;
   const showSettingsRef = useRef(showSettings);
   showSettingsRef.current = showSettings;
-  const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId
+  const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
+  const mentionTokens = useMemo(
+    () => ["所有人", "全体成员", "all", "everyone", ...bots.flatMap((b) => [b.id, b.name])],
+    [bots]
+  );
+  const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
+  const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
+  const resolveBotWorkspacePath = (bot: BotConfig) =>
+    bot.workspaceRoot ||
+    systemInfo?.settings.defaultWorkspaceRoot ||
+    (systemInfo?.botsDir ? `${systemInfo.botsDir}\\${bot.id}\\workspace` : "");
+
+  const resolveChannelWorkspacePath = (channel: ChannelRecord) =>
+    channel.workspaceRoot ||
+    (systemInfo?.groupsDir ? `${systemInfo.groupsDir}\\${channel.id}\\workspace` : "");
+
+  const activeDmBot = activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
+  const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
+    activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
+  const terminals = useTerminals(activeChannelId, activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir,
+    !showSettings && workspaceView === "chat");
+  const expandedTerminal = terminals.active && terminals.expanded ? terminals.active.id : "";
+  const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal
     ? activeChannelId
     : "";
   const visibleChatIdRef = useRef(visibleChatId);
@@ -635,7 +661,7 @@ export function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem("haoagent:pinnedTabs", JSON.stringify(pinnedTabKeys));
+      localStorage.setItem("haoagent:pinnedTabs", JSON.stringify(pinnedTabKeys.filter(key => !key.startsWith("term:"))));
     } catch {
       // ignore storage errors
     }
@@ -754,15 +780,7 @@ export function App() {
     const bounds = tab.getBoundingClientRect();
     if (bounds.left < viewport.left) strip.scrollLeft += bounds.left - viewport.left;
     else if (bounds.right > viewport.right) strip.scrollLeft += bounds.right - viewport.right;
-  }, [activeChannelId, activeFileTabId, showSettings, showSidebar]);
-
-  const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const mentionTokens = useMemo(
-    () => ["所有人", "全体成员", "all", "everyone", ...bots.flatMap((b) => [b.id, b.name])],
-    [bots]
-  );
-  const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
-  const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
+  }, [activeChannelId, activeFileTabId, expandedTerminal, showSettings, showSidebar]);
 
   useEffect(() => {
     const resolved = resolvePrimarySessionForChannel(activeChannel, channelMap);
@@ -831,6 +849,7 @@ export function App() {
   };
 
   const openChannelTab = (channelId: string) => {
+    terminals.setExpanded("");
     saveVisibleChatScroll();
     closeSettings();
     setWorkspaceView("chat");
@@ -902,6 +921,7 @@ export function App() {
       }
       return [...prev, nextTab];
     });
+    terminals.setExpanded("");
     setActiveFileTabId(tabId);
   };
 
@@ -942,6 +962,7 @@ export function App() {
       }
       return [...prev, nextTab];
     });
+    terminals.setExpanded("");
     setActiveFileTabId(tabId);
   };
 
@@ -981,6 +1002,7 @@ export function App() {
       };
       return [...prev, nextTab];
     });
+    terminals.setExpanded("");
     setActiveFileTabId(tabId);
   };
 
@@ -1083,6 +1105,7 @@ export function App() {
 
   const orderedWorkspaceTabs = useMemo(() => {
     type RawTab =
+      | { key: string; kind: "terminal"; terminal: ShellTab; title: string; active: boolean }
       | { key: string; kind: "channel"; channel: ChannelRecord; title: string; active: boolean }
       | { key: string; kind: "file"; fileTab: OpenFileTab; title: string; active: boolean };
     const raw: RawTab[] = [];
@@ -1097,11 +1120,14 @@ export function App() {
           : dmBot?.name || ch.name;
       const active =
         !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
-      raw.push({ key: channelTabKey(id), kind: "channel", channel: ch, title, active });
+      raw.push({ key: channelTabKey(id), kind: "channel", channel: ch, title, active: active && !expandedTerminal });
     }
     for (const ft of openFileTabs) {
       const active = !showSettings && workspaceView === "chat" && activeFileTabId === ft.tabId;
-      raw.push({ key: fileTabKey(ft.tabId), kind: "file", fileTab: ft, title: ft.fileName, active });
+      raw.push({ key: fileTabKey(ft.tabId), kind: "file", fileTab: ft, title: ft.fileName, active: active && !expandedTerminal });
+    }
+    for (const terminal of terminals.tabs) {
+      raw.push({ key: `term:${terminal.id}`, kind: "terminal", terminal, title: terminal.title, active: expandedTerminal === terminal.id });
     }
     return orderWorkspaceTabs(raw, pinnedTabSet);
   }, [
@@ -1115,15 +1141,27 @@ export function App() {
     activeFileTabId,
     activeChannelId,
     pinnedTabSet,
+    terminals.tabs,
+    expandedTerminal,
   ]);
 
+  const activateTerminal = (tab: ShellTab) => {
+    const channel = channelMap.get(tab.channelId);
+    if (!channel) return showToastMsg("原会话已不存在，请关闭此终端");
+    const owner = channel.type === "dm" ? botMap.get(channel.memberBotIds[0]) : undefined;
+    const path = channel.type === "group" ? resolveChannelWorkspacePath(channel) : channel.workspaceRoot || (owner ? resolveBotWorkspacePath(owner) : "");
+    if (tab.cwd !== path) return showToastMsg("会话目录已变更，请关闭旧终端并新建终端");
+    openChannelTab(tab.channelId);
+    terminals.setExpanded(tab.id);
+  };
   const activeWorkspaceTabKey = useMemo(() => {
+    if (expandedTerminal) return `term:${expandedTerminal}`;
     if (activeFileTabId) return fileTabKey(activeFileTabId);
     if (activeChannelId && openTabIds.includes(activeChannelId)) {
       return channelTabKey(activeChannelId);
     }
     return "";
-  }, [activeFileTabId, activeChannelId, openTabIds]);
+  }, [activeFileTabId, activeChannelId, openTabIds, expandedTerminal]);
 
   const togglePinTab = (tabKey: string) => {
     setPinnedTabKeys((prev) =>
@@ -1138,7 +1176,9 @@ export function App() {
     if (keysToClose.length === 0) return;
     const closeSet = new Set(keysToClose);
     const dirty = openFileTabs.filter(t => t.isDirty && closeSet.has(fileTabKey(t.tabId)));
-    if (dirty.length && !window.confirm(`放弃 ${dirty.length} 个文件未保存的修改？`)) return;
+    if (dirty.length && !window.confirm(`放弃 ${dirty.length} 个文件未保存的修改？`)) return false;
+    const closing = terminals.tabs.filter(t => closeSet.has(`term:${t.id}`));
+    if (closing.length && !terminals.close(closing.map(t => t.id))) return false;
     const closedEntries: Array<
       { kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }
     > = [];
@@ -1146,7 +1186,7 @@ export function App() {
       if (!closeSet.has(tab.key)) continue;
       if (tab.kind === "channel") {
         rememberOrDiscardClosedSession(tab.channel.id);
-      } else {
+      } else if (tab.kind === "file") {
         closedEntries.push({ kind: "file", tab: { ...tab.fileTab, isDirty: false } });
       }
     }
@@ -1159,7 +1199,11 @@ export function App() {
     setPinnedTabKeys((prev) => prev.filter((k) => !closeSet.has(k)));
 
     if (focusKey && !closeSet.has(focusKey)) {
-      if (focusKey.startsWith("ft:")) {
+      if (focusKey.startsWith("term:")) {
+        const keep = terminals.tabs.find(t => `term:${t.id}` === focusKey);
+        if (keep) activateTerminal(keep);
+      } else if (focusKey.startsWith("ft:")) {
+        terminals.setExpanded("");
         closeSettings();
         setWorkspaceView("chat");
         setActiveFileTabId(focusKey.slice(3));
@@ -1186,7 +1230,7 @@ export function App() {
       "others",
       anchor
     );
-    closeTabsByKeys(keys, anchor);
+    if (closeTabsByKeys(keys, anchor) === false) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭其他 ${keys.length} 个标签页`);
     }
@@ -1199,7 +1243,7 @@ export function App() {
       "left",
       targetKey
     );
-    closeTabsByKeys(keys);
+    if (closeTabsByKeys(keys) === false) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭左侧 ${keys.length} 个标签页`);
     }
@@ -1212,7 +1256,7 @@ export function App() {
       "right",
       targetKey
     );
-    closeTabsByKeys(keys);
+    if (closeTabsByKeys(keys) === false) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭右侧 ${keys.length} 个标签页`);
     }
@@ -1224,7 +1268,7 @@ export function App() {
       pinnedTabSet,
       "all"
     );
-    closeTabsByKeys(keys);
+    if (closeTabsByKeys(keys) === false) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭 ${keys.length} 个标签页`);
     }
@@ -1245,6 +1289,7 @@ export function App() {
         closeSettings();
         setWorkspaceView("chat");
         setOpenFileTabs((prev) => [...prev, { ...entry.tab, isPreview: false, isDirty: false }]);
+        terminals.setExpanded("");
         setActiveFileTabId(entry.tab.tabId);
         return;
       }
@@ -2612,8 +2657,6 @@ export function App() {
   const questionRequests = activeApprovals.filter(approval => approval.detail.toolName === "AskUserQuestion")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const visibleQuestionId = questionRequests.find(approval => approval.id === selectedQuestionId)?.id ?? questionRequests[0]?.id;
-  const activeDmBot =
-    activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const activeRuntime = activeChannel?.session?.runtimeType;
   const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
     workspace?: Pick<CreateBotSessionInput, "projectId" | "worktree" | "sourceChannelId">) => {
@@ -2727,20 +2770,9 @@ export function App() {
     return result;
   };
 
-  const resolveBotWorkspacePath = (bot: BotConfig) =>
-    bot.workspaceRoot ||
-    systemInfo?.settings.defaultWorkspaceRoot ||
-    (systemInfo?.botsDir ? `${systemInfo.botsDir}\\${bot.id}\\workspace` : "");
-
-  const resolveChannelWorkspacePath = (channel: ChannelRecord) =>
-    channel.workspaceRoot ||
-    (systemInfo?.groupsDir ? `${systemInfo.groupsDir}\\${channel.id}\\workspace` : "");
-
   const [project, setProject] = useState<{ key: string; data: Awaited<ReturnType<typeof api.listChannelFiles>> }>();
   const [projectRefresh, refreshProject] = React.useReducer(n => n + 1, 0);
   const dmId = activeChannel?.type === "dm" ? activeChannel.id : "";
-  const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
-    activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
   const projectKey = `${dmId}|${workspaceDir}`;
   // Only a finished bot message can change the project tree; user edits and streaming do not.
   const lastDone = [...messages].reverse().find(m => m.senderType === "bot" && m.status !== "streaming")?.id;
@@ -3203,6 +3235,18 @@ export function App() {
                 </div>
               );
             }
+            if (item.kind === "terminal") {
+              const t = item.terminal;
+              return <div key={item.key} className={`tab-item ${item.active ? "active" : ""} ${pinned ? "pinned" : ""}`}
+                onContextMenu={e => openTabContextMenu(e, { kind: "terminal", tabKey: item.key, tabId: t.id, pinned, index: idx })}
+                onAuxClick={e => { if (e.button === 1) terminals.close([t.id]); }}>
+                <button className="tab-select" title={`${t.title} · ${t.cwd}`} aria-pressed={item.active} onClick={() => activateTerminal(t)}>
+                  <IconTerminal /><span className="tab-label">{t.title}{t.status === "exited" && " · 已退出"}</span>
+                </button>
+                {pinned ? <button className="tab-pin-btn" title="取消固定标签页" onClick={() => togglePinTab(item.key)}><IconPin size={11} /></button>
+                  : <button className="tab-close" aria-label={`关闭 ${t.title}`} onClick={() => terminals.close([t.id])}><IconClose size={12} /></button>}
+              </div>;
+            }
             const ft = item.fileTab;
             return (
               <div
@@ -3238,6 +3282,7 @@ export function App() {
                   onClick={() => {
                     closeSettings();
                     setWorkspaceView("chat");
+                    terminals.setExpanded("");
                     setActiveFileTabId(ft.tabId);
                   }}
                   onDoubleClick={() => pinFileTab(ft.tabId)}
@@ -3368,6 +3413,8 @@ export function App() {
           )}
         </div>
         <div className="topbar-drag-space" />
+        {terminals.available && <button className="chrome-button" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={!!terminals.active}
+          onClick={terminals.toggle}><IconTerminal size={17} /></button>}
         {!showSettings && workspaceView === "chat" && (
           <button
             className="chrome-button inspector-toggle"
@@ -4276,7 +4323,7 @@ export function App() {
                 />
               </div>
             </div>
-          ) : activeFileTab ? null : (
+          ) : activeFileTab || expandedTerminal ? null : (
             <>
           {daemonError && (
             <div className="approval-strip" style={{ background: "#fef2f2", borderColor: "#fecaca" }}>
@@ -5739,6 +5786,7 @@ export function App() {
               />
             );
           })}
+          {terminals.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={terminals} /></React.Suspense>}
         </main>
 
         {/* Right Inspector Panel */}
@@ -5855,6 +5903,7 @@ export function App() {
           setSearchTarget(id ? { channelId: channel.id, id } : null);
         }} />}
       {projectSettings && <ProjectSettings project={projectSettings} bots={enabledBots} runtimes={sessionRuntimes}
+        terminalInUse={terminals.inUse}
         onSave={saveProject} onRemove={() => void removeProject(projectSettings)} onClose={() => setProjectSettings(null)} />}
       {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind}
         target={workspaceTarget} bots={enabledBots} projects={projects} onProject={project => setWorkspaceTarget({ kind: "project", project })}
@@ -6016,6 +6065,7 @@ export function App() {
         onKeepPreviewFileTab={pinFileTab}
         onCloseTab={(target) => {
           if (target.kind === "channel") closeChannelTab(target.channel.id);
+          else if (target.kind === "terminal") terminals.close([target.tabId]);
           else closeFileTab(target.tabId);
         }}
         onCloseOtherTabs={handleCloseOtherTabs}

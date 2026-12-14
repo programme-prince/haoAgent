@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, getDataDir } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
+import { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerNotificationBridge } from "./notifications.js";
 
@@ -24,6 +25,7 @@ const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagen
 
 let daemonProc: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
+let terminals: ReturnType<typeof registerTerminalBridge> | undefined;
 let checkingClose = false;
 let closeApproved = false;
 let daemonShutdownPromise: Promise<void> | null = null;
@@ -110,16 +112,18 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
       if (res.ok) activeWork = (await res.json()).activeWork;
     } catch { /* An unreachable daemon cannot confirm that its tasks are idle. */ }
     if (win.isDestroyed()) return;
-    if (activeWork !== false) {
+    const count = terminals?.count ?? 0;
+    if (activeWork !== false || count) {
       const { response } = await dialog.showMessageBox(win, {
         type: "warning",
-        message: activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
-        detail: "关闭 haoAgent 将终止正在运行的任务，下次打开后可点击「继续任务」。",
+        message: count ? `还有 ${count} 个终端正在运行` : activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
+        detail: [count && "关闭后终端进程将结束，无法恢复。", activeWork !== false && "关闭 haoAgent 将终止正在运行的任务，下次打开后可点击「继续任务」。"].filter(Boolean).join("\n"),
         buttons: ["继续运行", action === "relaunch" ? "仍然重启" : "仍然关闭"],
         defaultId: 0, cancelId: 0, noLink: true,
       });
       if (response !== 1 || win.isDestroyed()) return;
     }
+    await terminals?.shutdown();
     closeApproved = true;
     const willQuitApp = action !== "close" || process.platform !== "darwin";
     if (willQuitApp) {
@@ -388,6 +392,11 @@ async function createMainWindow(): Promise<void> {
     ]).popup({ window: win });
   });
   registerApplicationMenu(win, entryUrl.href, () => void requestClose(win, "relaunch"));
+  // The Node-mode host and ConPTY workers need real files outside the asar.
+  const terminalHost = app.isPackaged
+    ? path.join(process.resourcesPath, "app.asar.unpacked", "dist", "terminal-host.js") : undefined;
+  terminals = entryUrl.href === pathToFileURL(builtIndex).href
+    ? registerTerminalBridge(win, entryUrl.href, terminalHost) : undefined;
   registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   await mainWindow.loadURL(entryUrl.href);

@@ -5,6 +5,9 @@ directories:
 files:
   - dist/**/*
   - package.json
+asarUnpack:
+  - dist/terminal-host.js
+  - node_modules/node-pty/**/*
 extraResources:
   - from: assets/haoagent.ico
     to: haoagent.ico
