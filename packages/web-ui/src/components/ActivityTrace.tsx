@@ -797,7 +797,7 @@ export function MessageTimeline(props: {
     }
     if (!props.runtimeNotice) return null;
     const kind = props.runtimeNoticeMeta?.kind;
-    const isActivePhase = kind === "thinking" || kind === "compacting";
+    if (kind === "thinking" || kind === "compacting") return null;
     const isToolStall = kind === "stall_tool";
     const elapsedSec =
       noticeSinceMs !== null ? Math.max(0, Math.floor((noticeNowMs - noticeSinceMs) / 1000)) : null;
@@ -807,17 +807,6 @@ export function MessageTimeline(props: {
           ? `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, "0")}s`
           : `${elapsedSec}s`
         : "";
-    if (isActivePhase) {
-      return (
-        <div className={`msg-conn-notice active ${kind}`} role="status">
-          <span className="activity-spinner" aria-hidden="true" />
-          <span className="msg-conn-notice-body">
-            {props.runtimeNotice}
-            {elapsedLabel && <span className="msg-conn-elapsed">{elapsedLabel}</span>}
-          </span>
-        </div>
-      );
-    }
     const showStop = Boolean(props.onStopTurn) && (isToolStall || kind === "stall_model" || kind === "upstream_retry");
     const showRetry = Boolean(props.onStopAndRetry) && (kind === "stall_model" || kind === "upstream_retry");
     return (
@@ -971,9 +960,48 @@ export function MessageTimeline(props: {
     );
   };
 
+  const activePhaseKind = props.runtimeNoticeMeta?.kind;
+  const isActivePhase =
+    isStreaming &&
+    !isReconnecting &&
+    !isDisconnected &&
+    Boolean(props.runtimeNotice) &&
+    (activePhaseKind === "thinking" || activePhaseKind === "compacting");
+
+  const renderActivePhaseRow = () => {
+    if (!isActivePhase || !props.runtimeNotice) return null;
+    const elapsedSec =
+      noticeSinceMs !== null ? Math.max(0, Math.floor((noticeNowMs - noticeSinceMs) / 1000)) : null;
+    const elapsedLabel =
+      elapsedSec !== null && elapsedSec >= 1
+        ? elapsedSec >= 60
+          ? `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, "0")}s`
+          : `${elapsedSec}s`
+        : "";
+    return (
+      <div className={`trace-entry trace-entry-status running ${activePhaseKind}`} role="status">
+        <div className="trace-row">
+          <span className="trace-row-icon running">
+            <span className="activity-spinner" aria-hidden="true" />
+          </span>
+          <span className="trace-row-label">{props.runtimeNotice}</span>
+          {elapsedLabel && (
+            <>
+              <span className="trace-row-sep" aria-hidden="true">·</span>
+              <span className="trace-row-preview mono">{elapsedLabel}</span>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   // While streaming: keep all process steps & intermediate text expanded in real-time order.
   if (isStreaming) {
     if (segments.length === 0) {
+      if (isActivePhase) {
+        return <div className="msg-timeline-live">{renderActivePhaseRow()}</div>;
+      }
       if (isReconnecting || isDisconnected || props.runtimeNotice) {
         return <div className="msg-timeline-live">{renderConnectionNotice()}</div>;
       }
@@ -983,6 +1011,11 @@ export function MessageTimeline(props: {
         </div>
       );
     }
+
+    const lastSeg = segments[segments.length - 1];
+    const embedActiveInLastGroup = Boolean(
+      isActivePhase && lastSeg?.kind === "process" && (groupOpenOverrides[lastSeg.key] ?? true)
+    );
 
     return (
       <div className="msg-timeline msg-timeline-live">
@@ -1020,12 +1053,13 @@ export function MessageTimeline(props: {
                   <div className="trace-group-list">
                     {seg.entries.map((entry, entryIdx) => {
                       const isEntryLive =
-                        isLiveGroup && entryIdx === seg.entries.length - 1;
+                        isLiveGroup && !embedActiveInLastGroup && entryIdx === seg.entries.length - 1;
                       if (entry.kind === "thought") {
                         return renderThoughtEntry(entry, isEntryLive);
                       }
                       return renderToolEntry(entry.step, entry.key);
                     })}
+                    {isLastSegment && embedActiveInLastGroup && renderActivePhaseRow()}
                   </div>
                 )}
               </div>
@@ -1051,6 +1085,7 @@ export function MessageTimeline(props: {
             </div>
           );
         })}
+        {!embedActiveInLastGroup && renderActivePhaseRow()}
         {renderConnectionNotice()}
       </div>
     );

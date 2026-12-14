@@ -274,7 +274,7 @@ describe("haoAgent Daemon end-to-end", () => {
       await engine.runBotTurn({ botId: bot.id, channel, prompt: "test", traceId: "quiet", parentMessageId: null, hopDepth: 0 });
       expect(notices).toEqual([
         { notice: "", kind: undefined },
-        { notice: "正在思考下一步…", kind: "thinking" },
+        { notice: "等待下一步响应", kind: "thinking" },
       ]);
       expect(engine.listMessages(channel.id)[0]?.status).toBe("done");
     } finally {
@@ -392,11 +392,11 @@ describe("haoAgent Daemon end-to-end", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       await engine.runBotTurn({ botId: bot.id, channel, prompt: "build", traceId: "phase_test", parentMessageId: null, hopDepth: 0 });
-      expect(snapshots[0]).toEqual({ notice: "正在思考下一步…", kind: "thinking" });
-      expect(snapshots[1]).toEqual({ notice: "正在压缩上下文…", kind: "compacting" });
+      expect(snapshots[0]).toEqual({ notice: "等待下一步响应", kind: "thinking" });
+      expect(snapshots[1]).toEqual({ notice: "压缩上下文", kind: "compacting" });
       expect(snapshots[2]?.kind).toBe("stall_model");
       expect(snapshots[2]?.notice).toContain("正在压缩上下文已超过 90 秒");
-      expect(snapshots[3]).toEqual({ notice: "上下文压缩完成，正在继续思考…", kind: "thinking" });
+      expect(snapshots[3]).toEqual({ notice: "等待继续响应", kind: "thinking" });
       expect(snapshots[4]?.notice).toBeUndefined();
     } finally {
       vi.useRealTimers();

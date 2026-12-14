@@ -2461,7 +2461,7 @@ export class CollabEngine implements HubBackendBridge {
           : new Date().toISOString();
       const message =
         customMessage ||
-        (phase === "compacting" ? "正在压缩上下文…" : "正在思考…");
+        (phase === "compacting" ? "压缩上下文" : "等待下一步响应");
       setRuntimeNotice(message, { kind: phase, sinceAt });
     };
 
@@ -2780,7 +2780,7 @@ export class CollabEngine implements HubBackendBridge {
           this.eventBus.emit(params.channel.id, params.traceId, {
             type: "message.block", messageId: botMessage.id, botId: bot.id, block: ev,
           });
-          setLiveActivityPhase("thinking", "上下文压缩完成，正在继续思考…");
+          setLiveActivityPhase("thinking", "等待继续响应");
           scheduleStallWatchdog();
         } else if (ev.type === "text_delta") {
           if (!params.reservedReply && !content && ev.text.trim() && hasNewerChannelMessage(botMessage.id)) {
@@ -2850,7 +2850,7 @@ export class CollabEngine implements HubBackendBridge {
             toolCall: merged,
           });
           if ((merged.status === "completed" || merged.status === "error") && waitingApprovals === 0 && !getRunningToolLabel()) {
-            setLiveActivityPhase("thinking", "正在思考下一步…");
+            setLiveActivityPhase("thinking", "等待下一步响应");
           }
           scheduleStallWatchdog();
         } else if (ev.type === "approval_request") {
