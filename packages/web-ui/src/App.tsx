@@ -40,6 +40,7 @@ import {
 } from "./api.js";
 import {
   buildPastedImageName,
+  extractClipboardFiles,
   formatFileSize,
   isImageAttachment,
   isLargeImageSize,
@@ -2179,8 +2180,12 @@ export function App() {
     e.preventDefault();
     composerDragDepthRef.current = 0;
     setComposerDragOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      void handleUploadFiles(e.dataTransfer.files);
+    const { files, skippedDirectoryCount } = extractClipboardFiles(e.dataTransfer);
+    if (skippedDirectoryCount > 0) {
+      showToastMsg(files.length > 0 ? "已跳过文件夹，仅附带文件" : "暂不支持直接拖入文件夹，请选择文件上传");
+    }
+    if (files.length > 0) {
+      void handleUploadFiles(files);
     }
   };
 
@@ -2555,6 +2560,18 @@ export function App() {
   );
   const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
   const lastReply = messages.slice().reverse().find(m => m.senderType !== "system");
+  const effectiveMessageStatus = (message: MessageRecord): MessageRecord["status"] => {
+    if (
+      message.status === "streaming" &&
+      activeChannel?.type === "dm" &&
+      activeChannel.session?.busy === false &&
+      lastReply &&
+      lastReply.id !== message.id
+    ) {
+      return "cancelled";
+    }
+    return message.status;
+  };
   const retryEmptyReply = (message: MessageRecord) => {
     if (!activeChannel || activeChannel.type !== "dm" || isStreaming || lastReply?.id !== message.id ||
         message.status !== "error" || !message.content.includes(EMPTY_REPLY_NOTICE) || message.toolCalls.length) return;
@@ -2566,6 +2583,19 @@ export function App() {
         if (wake) await api.retryWake(activeChannel.id, message.id);
         else if (parent) await api.sendMessage(activeChannel.id, parent.content, [], parent.attachments, "normal");
       } catch (error) { showToastMsg(error instanceof Error ? error.message : "重试失败"); }
+    };
+  };
+  const resumeInterruptedTask = (message: MessageRecord) => {
+    if (!activeChannel || activeChannel.archived || isStreaming || lastReply?.id !== message.id ||
+        message.senderType !== "bot" || effectiveMessageStatus(message) !== "cancelled") return;
+    if (activeChannel.type === "group" && !message.senderBotId) return;
+    const mentionBotIds = activeChannel.type === "group" && message.senderBotId ? [message.senderBotId] : [];
+    return async () => {
+      try {
+        await api.sendMessage(activeChannel.id, "继续上次中断的任务", mentionBotIds, [], "normal");
+      } catch (error) {
+        showToastMsg(error instanceof Error ? error.message : "继续任务失败");
+      }
     };
   };
   const activeApprovals = approvals.filter((approval) => approval.channelId === activeChannelId);
@@ -4791,6 +4821,7 @@ export function App() {
                       }
                       const sender = m.senderBotId ? botMap.get(m.senderBotId) : null;
                       const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
+                      const displayStatus = effectiveMessageStatus(m);
                       const parentId = m.groupReplyMode && m.parentMessageId &&
                         messages.some((message) => message.id === m.parentMessageId) ? m.parentMessageId : null;
                       const hasPrevUserMsg = parentId || messages
@@ -4809,17 +4840,17 @@ export function App() {
                                 <span className="msg-bot-name">
                                   {sender?.name || m.senderBotId || "Bot"}
                                 </span>
-                                {(m.groupReplyMode ? m.status === "done" || m.status === "error" : m.status !== "streaming") && (
+                                {(m.groupReplyMode ? displayStatus === "done" || displayStatus === "error" : displayStatus !== "streaming") && (
                                   <span className="msg-work-duration">{formatWorkDuration(m.createdAt, m.updatedAt)}</span>
                                 )}
-                                {m.status === "queued" && <span className="pill-tag">{waitingFor ? `等待 ${waitingFor}` : "排队中"}</span>}
-                                {m.status === "blocked" && <span className="pill-tag pill-warn">未执行</span>}
-                                {m.groupReplyMode && m.status === "done" && <span className="pill-tag">已完成</span>}
-                                {m.groupReplyMode && m.status === "error" && <span className="pill-tag pill-err">失败</span>}
+                                {displayStatus === "queued" && <span className="pill-tag">{waitingFor ? `等待 ${waitingFor}` : "排队中"}</span>}
+                                {displayStatus === "blocked" && <span className="pill-tag pill-warn">未执行</span>}
+                                {m.groupReplyMode && displayStatus === "done" && <span className="pill-tag">已完成</span>}
+                                {m.groupReplyMode && displayStatus === "error" && <span className="pill-tag pill-err">失败</span>}
                                 {target && (
                                   <span className="mention-tag">→ @{target.name}</span>
                                 )}
-                                {m.status === "streaming" && (
+                                {displayStatus === "streaming" && (
                                   <span
                                     className={`pill-tag ${
                                       wsState.phase === "reconnecting" ||
@@ -4848,17 +4879,18 @@ export function App() {
                                       : m.runtimeNotice ? "等待智能体响应" : m.groupReplyMode ? "生成中" : "正在处理..."}
                                   </span>
                                 )}
-                                {m.status === "cancelled" && (
+                                {displayStatus === "cancelled" && (
                                   <span className="pill-tag">已停止</span>
                                 )}
                               </div>
                               <MessageTimeline
                                 onRetryEmpty={retryEmptyReply(m)}
+                                onResumeTask={resumeInterruptedTask(m)}
                                 workspace={chatWorkspace}
                                 fileIndex={fileIndex}
                                 onOpenFile={openChatFile}
                                 messageId={m.id}
-                                status={m.status}
+                                status={displayStatus}
                                 content={m.content}
                                 thought={m.thought}
                                 toolCalls={m.toolCalls}
@@ -4878,12 +4910,12 @@ export function App() {
                                 onRefreshProgress={() => void handleRefreshProgress()}
                                 onCopyPartial={() => void handleCopyMessage(m)}
                                 onStopTurn={
-                                  m.status === "streaming" && activeChannel
+                                  displayStatus === "streaming" && activeChannel
                                     ? () => void api.cancelChannel(activeChannel.id)
                                     : undefined
                                 }
                                 onStopAndRetry={
-                                  m.status === "streaming" && activeChannel
+                                  displayStatus === "streaming" && activeChannel
                                     ? () => {
                                         const chId = activeChannel.id;
                                         const idx = messages.findIndex((item) => item.id === m.id);
@@ -4965,7 +4997,7 @@ export function App() {
                                   })}
                                 </div>
                               )}
-                              {m.status !== "streaming" && m.status !== "queued" && m.status !== "blocked" &&
+                              {displayStatus !== "streaming" && displayStatus !== "queued" && displayStatus !== "blocked" &&
                                 (!m.groupReplyMode || Boolean(m.content || m.attachments.length || m.blocks?.length)) && (
                                 <div className="msg-actions-bar">
                                   <button
@@ -5311,7 +5343,7 @@ export function App() {
                             className={`composer-att-card file ${att.uploading ? "uploading" : ""}`}
                           >
                             <div className="composer-att-file-icon">
-                              <IconFile size={16} />
+                              <FileTypeIcon name={att.name || att.path} size={16} />
                             </div>
                             <div className="composer-att-file-info">
                               <span className="composer-att-name" title={att.name || att.path}>
@@ -5402,8 +5434,17 @@ export function App() {
                     onSend={() => {
                       void handleSend(isStreaming ? "queue" : "normal");
                     }}
-                    onPasteImages={(files) => {
-                      void handleUploadFiles(files, { fromPaste: true });
+                    onPasteFiles={(files, meta) => {
+                      if (meta?.skippedDirectoryCount) {
+                        showToastMsg(
+                          files.length > 0
+                            ? "已跳过文件夹，仅附带文件"
+                            : "暂不支持直接粘贴文件夹，请粘贴文件或点击 + 上传"
+                        );
+                      }
+                      if (files.length > 0) {
+                        void handleUploadFiles(files, { fromPaste: true });
+                      }
                     }}
                   />
                   <div className="composer-toolbar">

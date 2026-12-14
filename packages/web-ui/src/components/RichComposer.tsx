@@ -6,7 +6,7 @@ import type { EditorState } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import katex from "katex";
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { extractClipboardImages } from "../attachment-utils.js";
+import { extractClipboardFiles, shouldAttachPastedFiles } from "../attachment-utils.js";
 import {
   markdownToEditorHtml,
   plainTextToEditorHtml,
@@ -51,7 +51,7 @@ export interface RichComposerProps {
   onCloseMentionMenu: () => void;
   onEscape: () => void;
   onSend: () => void;
-  onPasteImages: (files: File[]) => void;
+  onPasteFiles: (files: File[], meta?: { skippedDirectoryCount: number }) => void;
 }
 
 interface TrailingMentionRange {
@@ -290,22 +290,36 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             const clipboard = event.clipboardData;
             if (!clipboard) return false;
 
-            const imageFiles = extractClipboardImages(clipboard);
-            const plainText = clipboard.getData("text/plain") || "";
-            const html = clipboard.getData("text/html") || "";
-            const vscodeEditorData = clipboard.getData("vscode-editor-data") || "";
-
-            if (imageFiles.length > 0 && !plainText.trim()) {
-              event.preventDefault();
-              propsRef.current.onPasteImages(imageFiles);
-              return true;
-            }
-
             const isPlainPaste = plainPasteRequestedRef.current;
             plainPasteRequestedRef.current = false;
             if (plainPasteTimerRef.current !== null) {
               window.clearTimeout(plainPasteTimerRef.current);
               plainPasteTimerRef.current = null;
+            }
+
+            const { files: pastedFiles, skippedDirectoryCount } = extractClipboardFiles(clipboard);
+            const plainText = clipboard.getData("text/plain") || "";
+            const html = clipboard.getData("text/html") || "";
+            const vscodeEditorData = clipboard.getData("vscode-editor-data") || "";
+
+            if (
+              shouldAttachPastedFiles({
+                files: pastedFiles,
+                plainText,
+                html,
+                isPlainPaste,
+              })
+            ) {
+              event.preventDefault();
+              propsRef.current.onDismissCompletion();
+              propsRef.current.onPasteFiles(pastedFiles, { skippedDirectoryCount });
+              return true;
+            }
+
+            if (skippedDirectoryCount > 0 && !plainText.trim() && !html.trim()) {
+              event.preventDefault();
+              propsRef.current.onPasteFiles([], { skippedDirectoryCount });
+              return true;
             }
 
             const insideCodeBlock = view.state.selection.$from.parent.type.name === "codeBlock";

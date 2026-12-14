@@ -1490,7 +1490,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const finalName = fs.existsSync(path.join(targetDir, safeName))
             ? `${path.parse(safeName).name}-${stamp}${path.parse(safeName).ext}`
             : safeName;
-          const b64 = String(item.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
+          const b64 = String(item.dataBase64 || "")
+            .replace(/^data:[^,]*;base64,/, "")
+            .replace(/^data:,?$/, "");
           const buf = Buffer.from(b64, "base64");
           if (buf.length > 25 * 1024 * 1024) {
             return sendJson(res, 413, { error: `文件「${rawName}」超过 25MB 限制` });
@@ -1887,6 +1889,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
 
   collabEngine.recoverCollaboration();
+  automationEngine.recoverInterruptedRuns();
   return {
     get port() {
       return actualPort;
@@ -1915,10 +1918,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       notificationService.dispose();
       unsubscribeBus();
       if (watcher) await watcher.stop();
-      for (const ws of wsSubs.keys()) ws.close();
+      for (const ws of wsSubs.keys()) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => previewServer.close(() => resolve()));
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        previewServer.close(() => resolve());
+        previewServer.closeAllConnections?.();
+      });
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
       db.close();
     },
   };

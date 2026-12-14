@@ -225,4 +225,20 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(failedHtml.match(/activity-summary-outcome err/g)).toHaveLength(1);
     expect(failedHtml.indexOf("上下文已压缩")).toBeLessThan(failedHtml.indexOf("执行失败"));
   });
+
+  it("renders a resume action button for interrupted cancelled turns without a live spinner", () => {
+    const html = renderTimeline({
+      status: "cancelled",
+      content: "",
+      thought: "正在执行脚本。",
+      toolCalls: [
+        { callId: "cmd-1", toolName: "Bash", args: { command: "python sculpt.py" }, status: "running" },
+      ],
+      onResumeTask: async () => {},
+    });
+    expect(html).toContain('class="activity-status-dot warn"');
+    expect(html).toContain("已中断");
+    expect(html).toContain("继续任务");
+    expect(html).not.toContain("activity-spinner");
+  });
 });

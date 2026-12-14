@@ -76,36 +76,110 @@ export function buildPastedImageName(
   return `${prefix}-${stamp}${suffix}.${ext}`;
 }
 
-export function extractClipboardImages(clipboard: DataTransfer | null | undefined): File[] {
-  if (!clipboard) return [];
+export interface ClipboardFileExtraction {
+  files: File[];
+  skippedDirectoryCount: number;
+}
+
+type DataTransferItemWithEntry = DataTransferItem & {
+  webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
+};
+
+export function extractClipboardFiles(
+  clipboard: DataTransfer | null | undefined
+): ClipboardFileExtraction {
+  if (!clipboard) return { files: [], skippedDirectoryCount: 0 };
   const results: File[] = [];
   const seen = new Set<string>();
+  let skippedDirectoryCount = 0;
 
   if (clipboard.items && clipboard.items.length > 0) {
     for (let i = 0; i < clipboard.items.length; i++) {
-      const item = clipboard.items[i];
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) {
-          const key = `${file.name}:${file.size}:${file.type}:${i}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            results.push(file);
-          }
+      const item = clipboard.items[i] as DataTransferItemWithEntry;
+      if (item.kind !== "file") continue;
+      let isDirectory = false;
+      try {
+        isDirectory = Boolean(item.webkitGetAsEntry?.()?.isDirectory);
+      } catch {
+        isDirectory = false;
+      }
+      if (isDirectory) {
+        skippedDirectoryCount += 1;
+        continue;
+      }
+      const file = item.getAsFile();
+      if (file) {
+        const key = `${file.name}:${file.size}:${file.type}:${i}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          results.push(file);
         }
       }
     }
   }
 
-  if (results.length === 0 && clipboard.files && clipboard.files.length > 0) {
+  if (results.length === 0 && skippedDirectoryCount === 0 && clipboard.files && clipboard.files.length > 0) {
     for (const file of Array.from(clipboard.files)) {
-      if (file.type.startsWith("image/")) {
-        results.push(file);
-      }
+      results.push(file);
     }
   }
 
-  return results;
+  return { files: results, skippedDirectoryCount };
+}
+
+export function extractClipboardImages(clipboard: DataTransfer | null | undefined): File[] {
+  return extractClipboardFiles(clipboard).files.filter(
+    (file) => file.type.startsWith("image/")
+  );
+}
+
+function normalizeClipboardPathBasename(raw: string): string {
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed) return "";
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return (parts[parts.length - 1] || trimmed).toLowerCase();
+}
+
+/**
+ * Decides whether a clipboard paste containing files should attach them rather than pasting text:
+ * - Always attaches when any non-image file is present (unless user explicitly requested plain-text paste with text).
+ * - For image-only clipboards, attaches when plain text is empty OR when plain text only lists the copied file names
+ *   (e.g. Finder / editor Explorer), avoiding hijacking Word/Excel rich-text copies that also bundle a preview bitmap.
+ */
+export function shouldAttachPastedFiles(params: {
+  files: readonly Pick<File, "name" | "type">[];
+  plainText: string;
+  html: string;
+  isPlainPaste?: boolean;
+}): boolean {
+  const { files, plainText, html, isPlainPaste = false } = params;
+  if (files.length === 0) return false;
+  const trimmedText = plainText.trim();
+  if (isPlainPaste && trimmedText) return false;
+
+  const hasNonImageFile = files.some(
+    (file) => !isImageAttachment({ name: file.name, mimeType: file.type })
+  );
+  if (hasNonImageFile) return true;
+
+  if (!trimmedText) return true;
+  if (html.trim()) return false;
+
+  const pastedNames = new Set(
+    files
+      .map((file) => normalizeClipboardPathBasename(file.name))
+      .filter(Boolean)
+  );
+  if (pastedNames.size === 0) return false;
+
+  const lines = trimmedText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return (
+    lines.length > 0 &&
+    lines.every((line) => pastedNames.has(normalizeClipboardPathBasename(line)))
+  );
 }
 
 export function readFileAsDataUrl(file: Blob, label = "文件"): Promise<string> {

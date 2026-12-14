@@ -25,6 +25,79 @@ let daemonProc: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
 let checkingClose = false;
 let closeApproved = false;
+let daemonShutdownPromise: Promise<void> | null = null;
+
+function forceKillDaemon(proc: ChildProcess): void {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  if (process.platform === "win32" && proc.pid) {
+    try {
+      const killer = spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.unref();
+      return;
+    } catch {
+      // fall through to proc.kill()
+    }
+  }
+  try {
+    proc.kill("SIGKILL");
+  } catch {
+    // ignore already-exited child
+  }
+}
+
+function shutdownDaemonGracefully(timeoutMs = 6000): Promise<void> {
+  if (daemonShutdownPromise) return daemonShutdownPromise;
+  const proc = daemonProc;
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+    if (daemonProc === proc) daemonProc = null;
+    return Promise.resolve();
+  }
+
+  daemonShutdownPromise = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      proc.off("exit", finish);
+      proc.off("error", finish);
+      if (daemonProc === proc) daemonProc = null;
+      daemonShutdownPromise = null;
+      resolve();
+    };
+
+    const timer = setTimeout(() => {
+      forceKillDaemon(proc);
+      finish();
+    }, timeoutMs);
+
+    proc.once("exit", finish);
+    proc.once("error", finish);
+
+    if (proc.connected) {
+      try {
+        proc.send({ type: "shutdown" });
+        return;
+      } catch {
+        // fall through to signal/kill
+      }
+    }
+    if (process.platform !== "win32") {
+      try {
+        proc.kill("SIGTERM");
+        return;
+      } catch {
+        // fall through to forceKillDaemon
+      }
+    }
+    forceKillDaemon(proc);
+  });
+
+  return daemonShutdownPromise;
+}
 
 async function requestClose(win: BrowserWindow, action: "close" | "quit" | "relaunch"): Promise<void> {
   if (checkingClose || win.isDestroyed()) return;
@@ -40,16 +113,24 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
       const { response } = await dialog.showMessageBox(win, {
         type: "warning",
         message: activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
-        detail: "关闭 haoAgent 可能会中断任务。",
+        detail: "关闭 haoAgent 将终止正在运行的任务，下次打开后可点击「继续任务」。",
         buttons: ["继续运行", action === "relaunch" ? "仍然重启" : "仍然关闭"],
         defaultId: 0, cancelId: 0, noLink: true,
       });
       if (response !== 1 || win.isDestroyed()) return;
     }
     closeApproved = true;
+    const willQuitApp = action !== "close" || process.platform !== "darwin";
+    if (willQuitApp) {
+      if (!win.isDestroyed()) win.hide();
+      await shutdownDaemonGracefully();
+    }
     if (action === "relaunch") app.relaunch();
-    if (action === "close") win.close();
-    else app.quit();
+    if (action === "close") {
+      if (!win.isDestroyed()) win.close();
+    } else {
+      app.quit();
+    }
   } finally {
     checkingClose = false;
     closeApproved = false;
@@ -75,7 +156,7 @@ async function ensureDaemonRunning(): Promise<void> {
     return;
   }
 
-  daemonProc = spawn(process.execPath, [daemonEntry], {
+  const proc = spawn(process.execPath, [daemonEntry], {
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
@@ -83,7 +164,11 @@ async function ensureDaemonRunning(): Promise<void> {
       HAOAGENT_HOST: DAEMON_HOST,
       HAOAGENT_PORT: String(DAEMON_PORT),
     },
-    stdio: "inherit",
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+  });
+  daemonProc = proc;
+  proc.once("exit", () => {
+    if (daemonProc === proc) daemonProc = null;
   });
 
   for (let i = 0; i < 30; i++) {
@@ -270,13 +355,19 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", event => {
-  if (!mainWindow || mainWindow.isDestroyed() || closeApproved) return;
-  event.preventDefault();
-  void requestClose(mainWindow, "quit");
+  if (mainWindow && !mainWindow.isDestroyed() && !closeApproved) {
+    event.preventDefault();
+    void requestClose(mainWindow, "quit");
+    return;
+  }
+  if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null) {
+    event.preventDefault();
+    void shutdownDaemonGracefully().finally(() => app.quit());
+  }
 });
 
 app.on("will-quit", () => {
-  if (daemonProc && !daemonProc.killed) {
-    daemonProc.kill();
+  if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null && !daemonProc.killed) {
+    forceKillDaemon(daemonProc);
   }
 });

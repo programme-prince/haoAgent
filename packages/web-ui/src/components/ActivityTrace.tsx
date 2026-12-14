@@ -537,9 +537,11 @@ export function MessageTimeline(props: {
   onStopTurn?: () => void;
   onStopAndRetry?: () => void;
   onRetryEmpty?: () => Promise<void>;
+  onResumeTask?: () => Promise<void>;
 }) {
   const isStreaming = props.status === "streaming";
   const [retrying, setRetrying] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [completedOpenOverrides, setCompletedOpenOverrides] = useState<Record<string, boolean>>({});
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
@@ -1273,11 +1275,19 @@ export function MessageTimeline(props: {
           })}
         </div>
       )}
-      {props.onRetryEmpty && <div className="msg-conn-notice-actions">
-        <button type="button" className="btn xs" disabled={retrying} onClick={async () => {
-          setRetrying(true);
-          try { await props.onRetryEmpty?.(); } finally { setRetrying(false); }
-        }}>{retrying ? "正在重试…" : "重试本轮"}</button>
+      {(props.onRetryEmpty || props.onResumeTask) && <div className="msg-conn-notice-actions">
+        {props.onRetryEmpty && (
+          <button type="button" className="btn xs" disabled={retrying} onClick={async () => {
+            setRetrying(true);
+            try { await props.onRetryEmpty?.(); } finally { setRetrying(false); }
+          }}>{retrying ? "正在重试…" : "重试本轮"}</button>
+        )}
+        {props.onResumeTask && (
+          <button type="button" className="btn xs" disabled={resuming} onClick={async () => {
+            setResuming(true);
+            try { await props.onResumeTask?.(); } finally { setResuming(false); }
+          }}>{resuming ? "正在继续…" : "继续任务"}</button>
+        )}
       </div>}
     </div>
   );

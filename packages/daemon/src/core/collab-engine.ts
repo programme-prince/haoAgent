@@ -778,8 +778,7 @@ export class CollabEngine implements HubBackendBridge {
   ensureAllGroupScaffolds(): void {
     if (!this.dataDir) return;
     // In-flight replies cannot be resumed safely after a daemon restart.
-    this.db.prepare(`UPDATE messages SET status = 'cancelled', updated_at = ?
-      WHERE group_reply_mode IS NOT NULL AND status IN ('queued', 'streaming')`).run(new Date().toISOString());
+    this.recoverInterruptedMessages("group_reply_mode IS NOT NULL");
     const rows = this.db
       .prepare("SELECT id FROM channels WHERE type = 'group' AND archived = 0")
       .all() as Array<{ id: string }>;
@@ -3581,6 +3580,48 @@ export class CollabEngine implements HubBackendBridge {
       await this.cancelChannel(channelId, { drainQueue: false });
       await this.waitForChannelIdle(channelId, 5000);
     }));
+    // Force-settle any turns that missed the shutdown deadline so SQLite never retains stale streaming rows.
+    this.liveStreamingMessages.clear();
+    this.recoverInterruptedMessages();
+  }
+
+  private recoverInterruptedMessages(whereClause = ""): number {
+    const condition = whereClause ? `AND (${whereClause})` : "";
+    const rows = this.db
+      .prepare(`SELECT id, tool_calls_json FROM messages WHERE status IN ('streaming', 'queued') ${condition}`)
+      .all() as Array<{ id: string; tool_calls_json: string }>;
+    if (rows.length === 0) return 0;
+
+    const now = new Date().toISOString();
+    const updateStmt = this.db.prepare(
+      `UPDATE messages
+       SET status = 'cancelled', tool_calls_json = ?, updated_at = ?
+       WHERE id = ? AND status IN ('streaming', 'queued')`
+    );
+    let recovered = 0;
+    for (const row of rows) {
+      if (this.liveStreamingMessages.has(row.id)) continue;
+      let toolCallsJson = row.tool_calls_json;
+      try {
+        const parsed = JSON.parse(row.tool_calls_json) as ToolCallSnapshot[];
+        if (Array.isArray(parsed)) {
+          let changed = false;
+          const settled = parsed.map((tc) => {
+            if (tc && (tc.status === "running" || tc.status === "pending")) {
+              changed = true;
+              return { ...tc, status: "error" as const };
+            }
+            return tc;
+          });
+          if (changed) toolCallsJson = JSON.stringify(settled);
+        }
+      } catch {
+        // preserve raw json if malformed
+      }
+      const res = updateStmt.run(toolCallsJson, now, row.id);
+      if (res.changes) recovered++;
+    }
+    return recovered;
   }
 
   resumePendingForBot(botId: string): void {
@@ -3609,6 +3650,8 @@ export class CollabEngine implements HubBackendBridge {
       SELECT 1 FROM messages m WHERE m.channel_id = parent_id AND m.trace_id = wake_trace_id AND m.sender_type = 'bot'
         AND (m.tool_calls_json <> '[]' OR m.status = 'cancelled' OR EXISTS (SELECT 1 FROM empty_turns e WHERE e.message_id=m.id AND e.action='failed'))
     ) THEN 'failed' ELSE 'pending' END WHERE delivery = 'sending'`);
+    // Settle any remaining in-flight DM/subsession/group messages whose runtime exited before turn completion.
+    this.recoverInterruptedMessages();
     for (const row of this.db.prepare("SELECT DISTINCT parent_id FROM subsession_tasks WHERE delivery = 'pending'").all()) {
       this.scheduleTaskDelivery(String(row.parent_id));
     }

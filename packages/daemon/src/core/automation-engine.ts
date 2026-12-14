@@ -233,6 +233,20 @@ export class AutomationEngine {
     this.timer = null;
   }
 
+  recoverInterruptedRuns(): number {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `UPDATE automation_runs
+         SET status = 'error',
+             summary = CASE WHEN trim(summary) = '' THEN '服务重启，自动化执行中断' ELSE summary END,
+             finished_at = ?
+         WHERE status = 'running'`
+      )
+      .run(now);
+    return Number(res.changes ?? 0);
+  }
+
   createAutomation(input: AutomationCreateParams): AutomationRecord {
     const id = `aut_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
     const now = new Date();

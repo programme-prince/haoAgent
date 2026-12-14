@@ -2702,4 +2702,73 @@ describe("haoAgent Daemon end-to-end", () => {
     );
     expect(traversalRes.status).toBe(400);
   });
+
+  it("recovers interrupted DM streaming messages, running tools, and automation runs on restart", () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "recover-dm",
+      name: "RecoverDM",
+      avatar: "",
+      role: "tester",
+      persona: "test",
+      runtimeType: "mock",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      approvalPolicy: "ask-all",
+      extraMcpServers: [],
+      isMaster: false,
+    });
+    const dmId = `ch_dm_${bot.id}`;
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    const now = new Date().toISOString();
+    try {
+      const staleTools = JSON.stringify([
+        { callId: "t1", toolName: "Bash", args: { command: "echo done" }, status: "completed" },
+        { callId: "t2", toolName: "Bash", args: { command: "python sculpt.py" }, status: "running" },
+        { callId: "t3", toolName: "Read", args: { path: "a.py" }, status: "pending" },
+      ]);
+      db.prepare(
+        `INSERT INTO messages
+         (id, channel_id, trace_id, sender_type, sender_bot_id, hop_depth, content, thought, tool_calls_json, blocks_json, attachments_json, status, source_gateway, created_at, updated_at)
+         VALUES ('msg_stale_dm', ?, 'tr_stale', 'bot', ?, 0, '', 'thinking...', ?, '[]', '[]', 'streaming', 'web', ?, ?)`
+      ).run(dmId, bot.id, staleTools, now, now);
+      db.prepare(
+        `INSERT INTO messages
+         (id, channel_id, trace_id, sender_type, sender_bot_id, hop_depth, content, thought, tool_calls_json, blocks_json, attachments_json, status, source_gateway, created_at, updated_at)
+         VALUES ('msg_stale_queued', ?, 'tr_stale_q', 'bot', ?, 0, '', '', '[]', '[]', '[]', 'queued', 'web', ?, ?)`
+      ).run(dmId, bot.id, now, now);
+
+      const auto = daemon.automationEngine.createAutomation({
+        name: "stale-auto",
+        botId: bot.id,
+        channelId: dmId,
+        prompt: "ping",
+        triggerType: "interval",
+        intervalSec: 3600,
+      });
+      db.prepare(
+        `INSERT INTO automation_runs (id, automation_id, channel_id, status, summary, started_at, finished_at)
+         VALUES ('run_stale_1', ?, ?, 'running', '', ?, '')`
+      ).run(auto.id, dmId, now);
+
+      daemon.collabEngine.recoverCollaboration();
+      const recoveredRuns = daemon.automationEngine.recoverInterruptedRuns();
+      expect(recoveredRuns).toBe(1);
+
+      const messages = daemon.collabEngine.listMessages(dmId);
+      const staleDm = messages.find((m) => m.id === "msg_stale_dm");
+      expect(staleDm?.status).toBe("cancelled");
+      expect(staleDm?.toolCalls.map((tc) => tc.status)).toEqual(["completed", "error", "error"]);
+      expect(messages.find((m) => m.id === "msg_stale_queued")?.status).toBe("cancelled");
+
+      const runs = daemon.automationEngine.listRuns(auto.id, 5);
+      expect(runs[0]).toMatchObject({
+        id: "run_stale_1",
+        status: "error",
+        summary: "服务重启，自动化执行中断",
+      });
+      expect(runs[0].finishedAt).not.toBe("");
+    } finally {
+      db.close();
+    }
+  });
 });

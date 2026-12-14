@@ -23,13 +23,24 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
       console.log(`[haoAgent Daemon] Hub MCP endpoint: ${daemon.baseUrl}/mcp`);
       console.log(`[haoAgent Daemon] WebSocket bus:   ws://${daemon.host}:${daemon.port}/ws`);
 
+      let shuttingDown = false;
       const shutdown = async () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
         console.log("\n[haoAgent Daemon] shutting down...");
-        await daemon.close();
-        process.exit(0);
+        try {
+          await daemon.close();
+        } finally {
+          process.exit(0);
+        }
       };
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
+      process.on("SIGINT", () => void shutdown());
+      process.on("SIGTERM", () => void shutdown());
+      process.on("message", (msg: unknown) => {
+        if (msg && typeof msg === "object" && (msg as { type?: string }).type === "shutdown") {
+          void shutdown();
+        }
+      });
     })
     .catch((err) => {
       console.error("[haoAgent Daemon] failed to start:", err);
