@@ -88,6 +88,35 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(modelHtml).toContain("msg-conn-notice warn");
     expect(modelHtml).toContain("停止");
     expect(modelHtml).toContain("停止并重试");
+
+    const compactHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [],
+      runtimeNotice: "正在压缩上下文…",
+      runtimeNoticeMeta: { kind: "compacting", sinceAt: new Date(Date.now() - 8_000).toISOString() },
+      onStopTurn: () => {},
+      onStopAndRetry: () => {},
+    });
+    expect(compactHtml).toContain("msg-conn-notice active compacting");
+    expect(compactHtml).toContain("activity-spinner");
+    expect(compactHtml).toContain("正在压缩上下文…");
+    expect(compactHtml).not.toContain("停止并重试");
+
+    const thinkHtml = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [{ callId: "t2", toolName: "Bash", args: { command: "pnpm build" }, status: "completed" }],
+      runtimeNotice: "正在思考下一步…",
+      runtimeNoticeMeta: { kind: "thinking", sinceAt: new Date(Date.now() - 5_000).toISOString() },
+      onStopTurn: () => {},
+      onStopAndRetry: () => {},
+    });
+    expect(thinkHtml).toContain("msg-conn-notice active thinking");
+    expect(thinkHtml).toContain("正在思考下一步…");
+    expect(thinkHtml).not.toContain("msg-conn-notice warn");
   });
 
   it("collapses all pre-final thoughts, tools, and intermediate narration into one summary after completion", () => {

@@ -23,11 +23,13 @@ export interface ApprovalRecord {
   decidedAt: string;
 }
 
+export type RuntimeActivityPhase = "thinking" | "compacting";
+
 export type RuntimeEvent =
   | import("./channel.js").CompactionBlock
   | { type: "usage"; usage: import("./channel.js").TokenUsage; key?: string }
   | { type: "runtime_notice"; message: string; meta?: RuntimeNoticeMeta }
-  | { type: "runtime_activity" }
+  | { type: "runtime_activity"; phase?: RuntimeActivityPhase; message?: string }
   | { type: "session_ready"; externalSessionId: string }
   | { type: "text_delta"; text: string }
   | { type: "thought_delta"; text: string }

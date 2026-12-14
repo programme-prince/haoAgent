@@ -91,4 +91,43 @@ describe("ContextMeter", () => {
     expect(res.systemTokens + res.toolDefTokens + res.conversationTokens).toBe(5_000);
     expect(res.conversationTokens).toBeGreaterThanOrEqual(0);
   });
+
+  it("ignores legacy aggregatedOutput in tool args during fallback estimation and honors Codex declared window", () => {
+    const msg: MessageRecord = {
+      ...makeMsg("review"),
+      toolCalls: [
+        {
+          callId: "c1",
+          toolName: "commandExecution",
+          args: {
+            type: "commandExecution",
+            command: "git diff",
+            aggregatedOutput: "a".repeat(400_000),
+          },
+          status: "completed",
+          resultPreview: "a".repeat(500),
+        },
+      ],
+    };
+    const fallback = computeContextBreakdown({
+      messages: [msg],
+      runtimeType: "codex-app",
+      modelId: "codex-auto-review",
+      mcpServerCount: 2,
+    });
+    expect(fallback.isExactTotal).toBe(false);
+    expect(fallback.conversationTokens).toBeLessThan(1_000);
+
+    const exact = computeContextBreakdown({
+      messages: [msg],
+      runtimeType: "codex-app",
+      modelId: "codex-auto-review",
+      mcpServerCount: 2,
+      actualTokens: 206_256,
+      declaredWindow: 285_000,
+    });
+    expect(exact.isExactTotal).toBe(true);
+    expect(exact.limit).toBe(285_000);
+    expect(exact.percent).toBe(72);
+  });
 });

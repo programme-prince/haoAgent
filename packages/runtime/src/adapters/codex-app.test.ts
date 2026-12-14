@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
-import { CodexAppServerAdapter } from "./codex-app.js";
+import { CodexAppServerAdapter, sanitizeCodexToolArgs } from "./codex-app.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -31,4 +31,29 @@ it.each(["thread/start", "thread/resume"])("passes configured MCP servers and pr
     docs: { url: "https://example.test/mcp", http_headers: { "X-Client": "test" } },
   } } }));
   expect(JSON.stringify(request.mock.calls)).not.toContain("secret");
+});
+
+it("strips aggregatedOutput from Codex toolCall args while preserving command and file changes", () => {
+  const cmdItem = {
+    id: "cmd_1",
+    type: "commandExecution",
+    command: "git diff",
+    cwd: "/repo",
+    exitCode: 0,
+    aggregatedOutput: "x".repeat(50_000),
+  };
+  expect(sanitizeCodexToolArgs(cmdItem)).toEqual({
+    id: "cmd_1",
+    type: "commandExecution",
+    command: "git diff",
+    cwd: "/repo",
+    exitCode: 0,
+  });
+
+  const fileItem = {
+    id: "fc_1",
+    type: "fileChange",
+    changes: [{ path: "src/a.ts", diff: "+ok" }],
+  };
+  expect(sanitizeCodexToolArgs(fileItem)).toBe(fileItem);
 });

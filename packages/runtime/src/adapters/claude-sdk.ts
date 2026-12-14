@@ -154,6 +154,9 @@ class ClaudeCodeSession implements RuntimeSession {
           if (this.externalSessionId && message.session_id !== this.externalSessionId) {
             throw new Error("Claude Code 未恢复预期的原生会话");
           }
+          if (message.subtype === "status" && (message as { status?: unknown }).status === "compacting") {
+            queue.push({ type: "runtime_activity", phase: "compacting" });
+          }
         }
         this.handleStreamJson(
           message as unknown as Record<string, unknown>,
@@ -233,10 +236,15 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "stream_event") {
       const ev = (msg.event as Record<string, unknown>) ?? {};
+      if (ev.type === "message_start") {
+        queue.push({ type: "runtime_activity", phase: "thinking" });
+        return;
+      }
       if (ev.type === "content_block_start") {
         const block = (ev.content_block as Record<string, unknown>) ?? {};
-        if (block.type === "thinking" && thoughtState.hasEmitted) {
-          thoughtState.needSeparator = true;
+        if (block.type === "thinking") {
+          if (thoughtState.hasEmitted) thoughtState.needSeparator = true;
+          queue.push({ type: "runtime_activity", phase: "thinking" });
         }
         return;
       }

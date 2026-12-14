@@ -123,9 +123,15 @@ class PiSession implements RuntimeSession {
           if (kind === "text_delta" && typeof ev.delta === "string") {
             finalText += ev.delta;
             queue.push({ type: "text_delta", text: ev.delta });
+          } else if (kind === "thinking_start") {
+            queue.push({ type: "runtime_activity", phase: "thinking" });
           } else if (kind === "thinking_delta" && typeof ev.delta === "string") {
             queue.push({ type: "thought_delta", text: ev.delta });
           }
+        } else if (evType === "auto_compaction_start" || evType === "compaction_start") {
+          queue.push({ type: "runtime_activity", phase: "compacting" });
+        } else if (evType === "auto_compaction_end" || evType === "compaction_end") {
+          queue.push({ type: "compaction" });
         } else if (evType === "tool_execution_start" || evType === "tool_execution_end") {
           const callId = String(parsed.toolCallId || crypto.randomBytes(4).toString("hex"));
           const existing = toolCalls.get(callId);

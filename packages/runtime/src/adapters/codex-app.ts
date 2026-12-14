@@ -84,6 +84,12 @@ function readCodexConfigInfo(): {
   }
 }
 
+export function sanitizeCodexToolArgs(item: Record<string, unknown>): Record<string, unknown> {
+  if (!("aggregatedOutput" in item)) return item;
+  const { aggregatedOutput: _omitted, ...rest } = item;
+  return rest;
+}
+
 function buildCodexMcpConfig(mcpServers: McpServerConfig[]) {
   const configured: Record<string, Record<string, unknown>> = Object.create(null);
   let hubToken: string | undefined;
@@ -267,6 +273,8 @@ class CodexAppSession implements RuntimeSession {
       } else if (method === "item/reasoning/summaryTextDelta") {
         const delta = String(params.delta || "");
         if (delta) queue.push({ type: "thought_delta", text: delta });
+      } else if (method === "item/reasoning/textDelta") {
+        queue.push({ type: "runtime_activity", phase: "thinking" });
       } else if (
         method === "item/commandExecution/outputDelta" ||
         method === "item/fileChange/outputDelta"
@@ -275,8 +283,16 @@ class CodexAppSession implements RuntimeSession {
       } else if (method === "item/started" || method === "item/completed") {
         const item = (params.item as Record<string, unknown>) ?? {};
         const itemType = String(item.type || "");
-        if (itemType === "contextCompaction" && method === "item/completed") {
-          queue.push({ type: "compaction" });
+        if (itemType === "contextCompaction") {
+          if (method === "item/started") {
+            queue.push({ type: "runtime_activity", phase: "compacting" });
+          } else {
+            queue.push({ type: "compaction" });
+          }
+        } else if (method === "item/started" && itemType === "reasoning") {
+          queue.push({ type: "runtime_activity", phase: "thinking" });
+        } else if (method === "item/started" && (itemType === "webSearch" || itemType === "agentMessage")) {
+          queue.push({ type: "runtime_activity" });
         }
         if (itemType === "commandExecution" || itemType === "mcpToolCall" || itemType === "fileChange") {
           queue.push({
@@ -287,7 +303,7 @@ class CodexAppSession implements RuntimeSession {
                 itemType === "mcpToolCall"
                   ? String(item.tool || itemType)
                   : itemType,
-              args: item,
+              args: sanitizeCodexToolArgs(item),
               status: item.status === "failed" || item.status === "declined" ? "error" :
                 method === "item/completed" ? "completed" : "running",
               resultPreview:

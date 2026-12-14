@@ -1545,7 +1545,7 @@ export class OpenCodeServerSession implements RuntimeSession {
         data.model as { providerID?: unknown; id?: unknown } | undefined
       );
       if (stepModel) this.currentStepModel = stepModel;
-      queue.push({ type: "runtime_activity" });
+      queue.push({ type: "runtime_activity", phase: "thinking" });
       return;
     }
 
@@ -1553,6 +1553,7 @@ export class OpenCodeServerSession implements RuntimeSession {
       if (this.thoughtState.hasEmitted) {
         this.thoughtState.needSeparator = true;
       }
+      queue.push({ type: "runtime_activity", phase: "thinking" });
       return;
     }
 
@@ -1714,7 +1715,7 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
 
     if (evType === "session.compaction.started") {
-      queue.push({ type: "runtime_activity" });
+      queue.push({ type: "runtime_activity", phase: "compacting" });
       return;
     }
 

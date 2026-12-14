@@ -4745,7 +4745,10 @@ export function App() {
                                   <span
                                     className={`pill-tag ${
                                       wsState.phase === "reconnecting" ||
-                                      (m.runtimeNotice && m.runtimeNoticeMeta?.kind !== "stall_tool")
+                                      (m.runtimeNotice &&
+                                        m.runtimeNoticeMeta?.kind !== "stall_tool" &&
+                                        m.runtimeNoticeMeta?.kind !== "thinking" &&
+                                        m.runtimeNoticeMeta?.kind !== "compacting")
                                         ? "pill-warn"
                                         : wsState.phase === "disconnected"
                                           ? "pill-err"
@@ -4756,6 +4759,10 @@ export function App() {
                                       ? "连接断开，重连中..."
                                       : wsState.phase === "disconnected"
                                         ? "连接中断"
+                                      : m.runtimeNoticeMeta?.kind === "compacting"
+                                        ? "正在压缩上下文"
+                                      : m.runtimeNoticeMeta?.kind === "thinking"
+                                        ? "思考中"
                                       : m.runtimeNoticeMeta?.kind === "stall_tool"
                                         ? "长耗时工具运行中"
                                       : m.runtimeNoticeMeta?.kind === "stall_model"

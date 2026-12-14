@@ -1,4 +1,5 @@
 import { readClaudeContext } from "./claude-context.js";
+import { readCodexContext } from "./codex-context.js";
 import { readOpenCodeContext } from "./opencode-context.js";
 import crypto from "node:crypto";
 import { taskProject } from "./project-root.js";
@@ -1046,16 +1047,25 @@ export class CollabEngine implements HubBackendBridge {
   async getClaudeContext(channelId: string) {
     const channel = this.getChannel(channelId);
     const rt = channel?.session?.runtimeType;
-    if (!channel || (rt !== "claude-sdk" && rt !== "opencode")) return null;
+    if (!channel || (rt !== "claude-sdk" && rt !== "opencode" && rt !== "codex-app")) return null;
     const botId = channel.memberBotIds[0];
-    const row = this.db.prepare(`SELECT external_session_id, cwd FROM runtime_sessions
+    const row = this.db.prepare(`SELECT external_session_id, cwd, created_at, last_active_at FROM runtime_sessions
       WHERE channel_id = ? AND bot_id = ? AND runtime_type = ? AND status = 'active'`)
-      .get(channelId, botId, rt) as { external_session_id: string; cwd: string } | undefined;
+      .get(channelId, botId, rt) as {
+        external_session_id: string;
+        cwd: string;
+        created_at: string;
+        last_active_at: string;
+      } | undefined;
     if (!row) return null;
     if (rt === "opencode") {
       return readOpenCodeContext(row.external_session_id);
     }
     const bot = this.botRegistry.getBot(botId);
+    if (rt === "codex-app") {
+      const codexHome = bot?.runtimeConfig.env?.CODEX_HOME || undefined;
+      return readCodexContext(row.external_session_id, row.created_at, codexHome, row.last_active_at);
+    }
     const configDir = bot?.runtimeType === "claude-sdk" ? bot.runtimeConfig.env?.CLAUDE_CONFIG_DIR : undefined;
     return readClaudeContext(row.cwd, row.external_session_id, configDir || undefined);
   }
@@ -2443,6 +2453,18 @@ export class CollabEngine implements HubBackendBridge {
       });
     };
 
+    const setLiveActivityPhase = (phase: "thinking" | "compacting", customMessage?: string) => {
+      activeStallNotice = false;
+      const sinceAt =
+        runtimeNoticeMeta?.kind === phase && runtimeNoticeMeta.sinceAt
+          ? runtimeNoticeMeta.sinceAt
+          : new Date().toISOString();
+      const message =
+        customMessage ||
+        (phase === "compacting" ? "正在压缩上下文…" : "正在思考…");
+      setRuntimeNotice(message, { kind: phase, sinceAt });
+    };
+
     const scheduleStallWatchdog = () => {
       clearStallTimer();
       if (turnApprovalSignal.aborted || waitingApprovals > 0) return;
@@ -2450,8 +2472,9 @@ export class CollabEngine implements HubBackendBridge {
       stallTimer = setTimeout(() => {
         stallTimer = null;
         if (turnApprovalSignal.aborted || waitingApprovals > 0) return;
+        const currentKind = runtimeNoticeMeta?.kind;
         // Preserve explicit upstream retry/error notices rather than overwriting them.
-        if (runtimeNotice && !activeStallNotice) return;
+        if (runtimeNotice && !activeStallNotice && currentKind !== "thinking" && currentKind !== "compacting") return;
         const sinceAt = new Date(lastActivityAtMs).toISOString();
         const runningTool = getRunningToolLabel();
         activeStallNotice = true;
@@ -2459,6 +2482,11 @@ export class CollabEngine implements HubBackendBridge {
           setRuntimeNotice(
             `工具「${runningTool}」已持续运行超过 90 秒，暂无新步骤推进（如正在执行全量测试或构建请耐心等待；不会自动中断原生请求，可按需手动停止）。`,
             { kind: "stall_tool", sinceAt, toolName: runningTool }
+          );
+        } else if (currentKind === "compacting") {
+          setRuntimeNotice(
+            "正在压缩上下文已超过 90 秒，尚未收到完成通知；不会自动中断原生请求，可继续等待或手动停止重试。",
+            { kind: "stall_model", sinceAt }
           );
         } else {
           setRuntimeNotice(
@@ -2670,7 +2698,12 @@ export class CollabEngine implements HubBackendBridge {
           const usage = new Map<string | number, { input: number; output: number }>();
           for await (const event of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
             if (event.type === "turn_complete") { completion = event; continue; }
-            if (event.type === "tool_call" || event.type === "approval_request" || event.type === "runtime_activity" || event.type === "pty_data") unsafe = true;
+            if (
+              event.type === "tool_call" ||
+              event.type === "approval_request" ||
+              (event.type === "runtime_activity" && !event.phase) ||
+              event.type === "pty_data"
+            ) unsafe = true;
             if (event.type === "usage") {
               usage.set(event.key ?? usage.size, event.usage);
               if (attempt > 1 && event.key != null) { yield { ...event, key: `retry:${event.key}` }; continue; }
@@ -2702,7 +2735,12 @@ export class CollabEngine implements HubBackendBridge {
       }
       for await (const ev of guardedEvents()) {
         if (ev.type === "runtime_activity") {
-          if (activeStallNotice) {
+          if (ev.phase) {
+            setLiveActivityPhase(ev.phase, ev.message);
+            if (params.traceId.startsWith("task_") && ev.phase === "compacting") {
+              this.updateTaskActivity(params.traceId, params.channel.id, "正在压缩上下文");
+            }
+          } else if (activeStallNotice) {
             activeStallNotice = false;
             setRuntimeNotice();
           }
@@ -2715,7 +2753,7 @@ export class CollabEngine implements HubBackendBridge {
           scheduleStallWatchdog();
           continue;
         }
-        if (ev.type === "session_ready") {
+        if (ev.type === "session_ready" || ev.type === "usage") {
           if (activeStallNotice) {
             activeStallNotice = false;
             setRuntimeNotice();
@@ -2742,6 +2780,8 @@ export class CollabEngine implements HubBackendBridge {
           this.eventBus.emit(params.channel.id, params.traceId, {
             type: "message.block", messageId: botMessage.id, botId: bot.id, block: ev,
           });
+          setLiveActivityPhase("thinking", "上下文压缩完成，正在继续思考…");
+          scheduleStallWatchdog();
         } else if (ev.type === "text_delta") {
           if (!params.reservedReply && !content && ev.text.trim() && hasNewerChannelMessage(botMessage.id)) {
             repositionBotMessageToTail("streaming");
@@ -2809,6 +2849,9 @@ export class CollabEngine implements HubBackendBridge {
             botId: bot.id,
             toolCall: merged,
           });
+          if ((merged.status === "completed" || merged.status === "error") && waitingApprovals === 0 && !getRunningToolLabel()) {
+            setLiveActivityPhase("thinking", "正在思考下一步…");
+          }
           scheduleStallWatchdog();
         } else if (ev.type === "approval_request") {
           const approvalSignal = ev.signal ? AbortSignal.any([turnApprovalSignal, ev.signal]) : turnApprovalSignal;

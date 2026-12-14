@@ -63,6 +63,11 @@ class AcpSession implements RuntimeSession {
               ? (content as { text: string }).text
               : "";
         if (text) this.activeQueue.push({ type: "thought_delta", text });
+        else this.activeQueue.push({ type: "runtime_activity", phase: "thinking" });
+      } else if (kind === "compaction_started" || kind === "context_compaction_started") {
+        this.activeQueue.push({ type: "runtime_activity", phase: "compacting" });
+      } else if (kind === "compaction_completed" || kind === "context_compaction_completed") {
+        this.activeQueue.push({ type: "compaction" });
       } else if (kind === "tool_call" || kind === "tool_call_update") {
         const rawStatus = String(update.status || "running");
         const status =

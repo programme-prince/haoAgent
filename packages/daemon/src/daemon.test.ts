@@ -249,28 +249,33 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(engine.listMessages(channel.id)[0]).toMatchObject({ status: "done", content: "已恢复" });
   });
 
-  it("keeps a quiet tool and the wait for its next response free of connection warnings", async () => {
+  it("keeps a quiet tool free of stall warnings while waiting for its next response", async () => {
     const bot = daemon.botRegistry.createBot({ id: "quiet", name: "quiet", avatar: "", role: "", persona: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
     const engine = daemon.collabEngine;
     const channel = engine.getChannel(`ch_dm_${bot.id}`)!;
-    const notices: string[] = [];
+    const notices: Array<{ notice: string; kind?: string }> = [];
     vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
       id: "test", async *sendTurn() {
         const tool = { callId: "tests", toolName: "Bash", args: { command: "pnpm test" } };
         yield { type: "tool_call", toolCall: { ...tool, status: "running" } };
         await vi.advanceTimersByTimeAsync(34_100);
-        notices.push(engine.listMessages(channel.id)[0]?.runtimeNotice ?? "");
+        const snapshotAfterTool = engine.listMessages(channel.id)[0];
+        notices.push({ notice: snapshotAfterTool?.runtimeNotice ?? "", kind: snapshotAfterTool?.runtimeNoticeMeta?.kind });
         yield { type: "tool_call", toolCall: { ...tool, status: "completed" } };
         await vi.advanceTimersByTimeAsync(21_000);
-        notices.push(engine.listMessages(channel.id)[0]?.runtimeNotice ?? "");
+        const snapshot = engine.listMessages(channel.id)[0];
+        notices.push({ notice: snapshot?.runtimeNotice ?? "", kind: snapshot?.runtimeNoticeMeta?.kind });
         yield { type: "turn_complete", stopReason: "end_turn", finalText: "验证完成" };
       }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
     });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       await engine.runBotTurn({ botId: bot.id, channel, prompt: "test", traceId: "quiet", parentMessageId: null, hopDepth: 0 });
-      expect(notices).toEqual(["", ""]);
+      expect(notices).toEqual([
+        { notice: "", kind: undefined },
+        { notice: "正在思考下一步…", kind: "thinking" },
+      ]);
       expect(engine.listMessages(channel.id)[0]?.status).toBe("done");
     } finally {
       vi.useRealTimers();
@@ -341,6 +346,58 @@ describe("haoAgent Daemon end-to-end", () => {
       expect(snapshots[3]?.notice).toContain("超过 90 秒");
       expect(snapshots[4]?.notice).toBeUndefined();
       expect(engine.listMessages(channel.id)[0]).toMatchObject({ status: "done", content: "全部测试通过" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("emits live thinking/compacting status across tool completion and compaction without blocking stall escalation", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "livephase", name: "livephase", avatar: "", role: "", persona: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.createChannel({ type: "dm", name: "live-phase", memberBotIds: [bot.id] });
+    const snapshots: Array<{ notice?: string; kind?: string }> = [];
+
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "test-live-phase",
+      async *sendTurn() {
+        const tool = { callId: "t_build", toolName: "Bash", args: { command: "pnpm build" } };
+        yield { type: "tool_call", toolCall: { ...tool, status: "running" } };
+        yield { type: "tool_call", toolCall: { ...tool, status: "completed" } };
+        const m1 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m1?.runtimeNotice, kind: m1?.runtimeNoticeMeta?.kind });
+
+        yield { type: "runtime_activity", phase: "compacting" };
+        const m2 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m2?.runtimeNotice, kind: m2?.runtimeNoticeMeta?.kind });
+
+        await vi.advanceTimersByTimeAsync(90_500);
+        const m3 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m3?.runtimeNotice, kind: m3?.runtimeNoticeMeta?.kind });
+
+        yield { type: "compaction" };
+        const m4 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m4?.runtimeNotice, kind: m4?.runtimeNoticeMeta?.kind });
+
+        yield { type: "text_delta", text: "构建并压缩完成" };
+        const m5 = engine.listMessages(channel.id)[0];
+        snapshots.push({ notice: m5?.runtimeNotice, kind: m5?.runtimeNoticeMeta?.kind });
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "构建并压缩完成" };
+      },
+      async close() {},
+      async cancelTurn() {},
+      async resolveApproval() {},
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await engine.runBotTurn({ botId: bot.id, channel, prompt: "build", traceId: "phase_test", parentMessageId: null, hopDepth: 0 });
+      expect(snapshots[0]).toEqual({ notice: "正在思考下一步…", kind: "thinking" });
+      expect(snapshots[1]).toEqual({ notice: "正在压缩上下文…", kind: "compacting" });
+      expect(snapshots[2]?.kind).toBe("stall_model");
+      expect(snapshots[2]?.notice).toContain("正在压缩上下文已超过 90 秒");
+      expect(snapshots[3]).toEqual({ notice: "上下文压缩完成，正在继续思考…", kind: "thinking" });
+      expect(snapshots[4]?.notice).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

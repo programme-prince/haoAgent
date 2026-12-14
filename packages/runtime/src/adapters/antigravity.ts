@@ -155,6 +155,11 @@ class AntigravitySession implements RuntimeSession {
         if (evType === "thought" || evType === "thinking") {
           const text = String(parsed.text || parsed.delta || parsed.content || "");
           if (text) queue.push({ type: "thought_delta", text });
+          else queue.push({ type: "runtime_activity", phase: "thinking" });
+        } else if (evType === "compacting" || evType === "compaction_start") {
+          queue.push({ type: "runtime_activity", phase: "compacting" });
+        } else if (evType === "compaction" || evType === "compacted") {
+          queue.push({ type: "compaction" });
         } else if (evType === "text" || evType === "message" || evType === "assistant" || evType === "delta") {
           const text =
             typeof parsed.delta === "string"

@@ -797,6 +797,7 @@ export function MessageTimeline(props: {
     }
     if (!props.runtimeNotice) return null;
     const kind = props.runtimeNoticeMeta?.kind;
+    const isActivePhase = kind === "thinking" || kind === "compacting";
     const isToolStall = kind === "stall_tool";
     const elapsedSec =
       noticeSinceMs !== null ? Math.max(0, Math.floor((noticeNowMs - noticeSinceMs) / 1000)) : null;
@@ -806,6 +807,17 @@ export function MessageTimeline(props: {
           ? `${Math.floor(elapsedSec / 60)}m ${String(elapsedSec % 60).padStart(2, "0")}s`
           : `${elapsedSec}s`
         : "";
+    if (isActivePhase) {
+      return (
+        <div className={`msg-conn-notice active ${kind}`} role="status">
+          <span className="activity-spinner" aria-hidden="true" />
+          <span className="msg-conn-notice-body">
+            {props.runtimeNotice}
+            {elapsedLabel && <span className="msg-conn-elapsed">{elapsedLabel}</span>}
+          </span>
+        </div>
+      );
+    }
     const showStop = Boolean(props.onStopTurn) && (isToolStall || kind === "stall_model" || kind === "upstream_retry");
     const showRetry = Boolean(props.onStopAndRetry) && (kind === "stall_model" || kind === "upstream_retry");
     return (

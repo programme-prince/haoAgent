@@ -96,7 +96,12 @@ export function computeContextBreakdown(params: {
     if (m.thought) estConversation += estimateTextTokens(m.thought);
     if (m.toolCalls && m.toolCalls.length > 0) {
       for (const tc of m.toolCalls) {
-        estConversation += 40 + estimateTextTokens(JSON.stringify(tc.args || {}));
+        const rawArgs = tc.args || {};
+        const argsForEstimate =
+          "aggregatedOutput" in rawArgs
+            ? (({ aggregatedOutput: _omitted, ...rest }) => rest)(rawArgs)
+            : rawArgs;
+        estConversation += 40 + estimateTextTokens(JSON.stringify(argsForEstimate));
         if (tc.resultPreview) estConversation += estimateTextTokens(tc.resultPreview);
       }
     }
@@ -185,7 +190,9 @@ interface MeterProps {
 
 export function ContextMeter(props: MeterProps) {
   const hasNativeContext =
-    props.runtimeType === "claude-sdk" || props.runtimeType === "opencode";
+    props.runtimeType === "claude-sdk" ||
+    props.runtimeType === "opencode" ||
+    props.runtimeType === "codex-app";
   const [usage, setUsage] = useState<ClaudeContextUsage | null>(null);
   const lastNotice = props.messages.reduce(
     (id, m) => (m.senderType === "system" ? m.id : id),

@@ -292,7 +292,12 @@ const GroupReplyInputSchema = z.object({
 });
 export type GroupReplyInput = z.infer<typeof GroupReplyInputSchema>;
 
-export type RuntimeNoticeKind = "upstream_retry" | "stall_model" | "stall_tool";
+export type RuntimeNoticeKind =
+  | "upstream_retry"
+  | "stall_model"
+  | "stall_tool"
+  | "thinking"
+  | "compacting";
 
 export interface RuntimeNoticeMeta {
   kind: RuntimeNoticeKind;
