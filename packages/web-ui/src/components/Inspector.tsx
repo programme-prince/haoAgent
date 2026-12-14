@@ -18,6 +18,7 @@ import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
 import type { GitChangesScope } from "./GitChangesPane.js";
 import { useIdleScrollbar } from "../use-idle-scrollbar.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
+import { FileTypeIcon, FolderIcon } from "./FileTypeIcon.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
 import {
   compactPathLabel,
@@ -442,7 +443,7 @@ export function Inspector(props: {
               ) : null}
             </span>
             <span className="ins-file-icon">
-              {isDir ? <IconFolder size={14} /> : <IconFile size={14} />}
+              {isDir ? <FolderIcon open={isExpanded} size={14} /> : <FileTypeIcon name={node.name} size={14} />}
             </span>
             <span className="ins-file-name" data-status={mark?.status}>{node.name}</span>
             {mark && <GitMark change={mark} />}

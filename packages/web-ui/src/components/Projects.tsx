@@ -8,7 +8,7 @@ import { InspectorCompactSelect } from "./InspectorSelect.js";
 import { BotAvatar } from "./BotAvatar.js";
 import { ProjectMark, type RuntimeChoice } from "./ProjectSettings.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
-import { buildProjectSidebarModel, getProjectWorktreeGroupKey } from "../sidebar-sessions.js";
+import { buildProjectSidebarModel, getProjectWorktreeGroupKey, sliceVisibleProjectSessions } from "../sidebar-sessions.js";
 import "./projects.css";
 
 export type WorkspaceTarget = { kind: "add" } | { kind: "project"; project: ProjectRecord } |
@@ -24,9 +24,12 @@ export function ProjectSidebar(props: {
 }) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
   const [collapsedWorktrees, setCollapsedWorktrees] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [sort, setSort] = useState(false);
+  const toggleSessionList = (key: string) =>
+    setExpandedSessionLists(prev => ({ ...prev, [key]: !prev[key] }));
   const { active, query } = props;
   useEffect(() => {
     const id = active?.projectId;
@@ -115,6 +118,16 @@ export function ProjectSidebar(props: {
         const hasActiveInGroup = group.rows.some(r => r.id === active?.id);
         const groupOpen = !collapsedWorktrees[groupKey] || !!query;
         const groupHasAttention = !groupOpen && group.rows.some(r => props.attention.has(r.id));
+        const groupShowAll = Boolean(query || expandedSessionLists[groupKey]);
+        const {
+          visibleRows: visibleGroupRows,
+          hiddenSessionCount: groupHiddenCount,
+          sessionListCanToggle: groupCanToggle,
+        } = sliceVisibleProjectSessions({
+          rows: group.rows,
+          showAll: groupShowAll,
+          queryActive: Boolean(query),
+        });
         return <div key={groupKey} className="project-worktree-group">
           <button type="button" className={`project-worktree-toggle ${!groupOpen && hasActiveInGroup ? "active" : ""}`}
             title={`${group.label}\n${group.workspaceRoot}`}
@@ -126,9 +139,57 @@ export function ProjectSidebar(props: {
             {groupHasAttention && <span className="session-unread-dot" />}
             <span className="project-worktree-count">{group.rows.length}</span>
           </button>
-          {groupOpen && group.rows.map(c => renderProjectSession(c, true))}
+          {groupOpen && <>
+            {visibleGroupRows.map(c => renderProjectSession(c, true))}
+            {groupCanToggle && (
+              <button
+                type="button"
+                className="project-session-more in-group"
+                aria-expanded={groupShowAll}
+                onClick={() => toggleSessionList(groupKey)}
+              >
+                <IconChevronRight
+                  size={12}
+                  className={`disclosure-chevron ${groupShowAll ? "open" : ""}`}
+                />
+                <span>
+                  {groupShowAll ? "收起会话列表" : `展开全部会话（还有 ${groupHiddenCount} 个）`}
+                </span>
+              </button>
+            )}
+          </>}
         </div>;
-      }) : rows.map(c => renderProjectSession(c, false)))}
+      }) : (() => {
+        const projectShowAll = Boolean(query || expandedSessionLists[project.id]);
+        const {
+          visibleRows: visibleProjectRows,
+          hiddenSessionCount,
+          sessionListCanToggle,
+        } = sliceVisibleProjectSessions({
+          rows,
+          showAll: projectShowAll,
+          queryActive: Boolean(query),
+        });
+        return <>
+          {visibleProjectRows.map(c => renderProjectSession(c, false))}
+          {sessionListCanToggle && (
+            <button
+              type="button"
+              className="project-session-more"
+              aria-expanded={projectShowAll}
+              onClick={() => toggleSessionList(project.id)}
+            >
+              <IconChevronRight
+                size={12}
+                className={`disclosure-chevron ${projectShowAll ? "open" : ""}`}
+              />
+              <span>
+                {projectShowAll ? "收起会话列表" : `展开全部会话（还有 ${hiddenSessionCount} 个）`}
+              </span>
+            </button>
+          )}
+        </>;
+      })())}
     </div>];
   });
   return <>

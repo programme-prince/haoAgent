@@ -540,7 +540,7 @@ export function MessageTimeline(props: {
 }) {
   const isStreaming = props.status === "streaming";
   const [retrying, setRetrying] = useState(false);
-  const [completedOpenOverride, setCompletedOpenOverride] = useState<boolean | undefined>(undefined);
+  const [completedOpenOverrides, setCompletedOpenOverrides] = useState<Record<string, boolean>>({});
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const [expandedCallIds, setExpandedCallIds] = useState<Record<string, boolean>>({});
   const [thoughtOpenOverrides, setThoughtOpenOverrides] = useState<Record<string, boolean>>({});
@@ -1092,8 +1092,8 @@ export function MessageTimeline(props: {
     );
   }
 
-  // After turn completes: collapse all pre-final steps (thoughts, tools, intermediate narration)
-  // into one unified collapsible summary, leaving only pinned subsession cards and the final reply visible.
+  // After turn completes: collapse pre-final steps (thoughts, tools, intermediate narration)
+  // into collapsible summaries while preserving context compaction dividers in chronological order.
   let lastProcessIdx = -1;
   for (let i = items.length - 1; i >= 0; i--) {
     if (items[i].kind === "thought" || items[i].kind === "tool") {
@@ -1102,20 +1102,54 @@ export function MessageTimeline(props: {
     }
   }
   const rawProcessItems = lastProcessIdx >= 0 ? items.slice(0, lastProcessIdx + 1) : [];
-  const processItems = rawProcessItems.filter((item) => item.kind !== "subsession" && item.kind !== "compaction");
   const pinnedSubsessions = rawProcessItems.filter(
     (item): item is { kind: "subsession"; key: string; block: SubsessionTimelineBlock } =>
       item.kind === "subsession"
   );
+  type CompletedProcessItem = Exclude<
+    TimelineItem,
+    CompactionItem | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
+  >;
+  type CompletedSegment =
+    | CompactionItem
+    | { kind: "process"; key: string; items: CompletedProcessItem[] };
+  const completedSegments: CompletedSegment[] = [];
+  let currentProcessChunk: CompletedProcessItem[] = [];
+  let completedChunkIndex = 0;
+  const flushCompletedChunk = () => {
+    if (currentProcessChunk.length > 0) {
+      completedSegments.push({
+        kind: "process",
+        key: `done-proc-${completedChunkIndex++}-${currentProcessChunk[0].key}`,
+        items: currentProcessChunk,
+      });
+      currentProcessChunk = [];
+    }
+  };
+  for (const item of rawProcessItems) {
+    if (item.kind === "subsession") continue;
+    if (item.kind === "compaction") {
+      flushCompletedChunk();
+      completedSegments.push(item);
+    } else {
+      currentProcessChunk.push(item);
+    }
+  }
+  flushCompletedChunk();
+
+  let lastCompletedProcessIdx = -1;
+  for (let i = completedSegments.length - 1; i >= 0; i--) {
+    if (completedSegments[i].kind === "process") {
+      lastCompletedProcessIdx = i;
+      break;
+    }
+  }
+  const hasCompletedProcess = lastCompletedProcessIdx >= 0;
+
   const finalItems = lastProcessIdx >= 0 ? items.slice(lastProcessIdx + 1) : items;
   // A compaction notice is a status divider, not a reply.
   const replyItems = finalItems.filter((item) => item.kind !== "compaction");
 
-  const hasIntermediateText = processItems.some((i) => i.kind === "text");
-  const defaultOpen =
-    replyItems.length === 0 && pinnedSubsessions.length === 0 && hasIntermediateText;
-  const open = completedOpenOverride !== undefined ? completedOpenOverride : defaultOpen;
-  const summaryText = buildProcessSummary(processItems);
   const hasResult =
     replyItems.length > 0 || pinnedSubsessions.length > 0 || Boolean(props.hasAttachments);
   const outcome =
@@ -1129,54 +1163,65 @@ export function MessageTimeline(props: {
 
   return (
     <div className="msg-timeline">
-      {rawProcessItems.filter(item => item.kind === "compaction").map(renderCompaction)}
-      {!processItems.length && !hasResult && outcome && (
-        <div className={`msg-conn-notice ${outcome.tone === "err" ? "error" : "warn"}`} role="status">{outcome.label}</div>
-      )}
-      {processItems.length > 0 && (
-        <div className={`activity-trace ${open ? "open" : ""}`}>
-          <button
-            type="button"
-            className="activity-summary-btn"
-            aria-expanded={open}
-            onClick={() => setCompletedOpenOverride(!open)}
-          >
-            <span className="activity-chevron">
-              {open ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
-            </span>
-            <span
-              className={`activity-status-dot ${outcome?.tone ?? "ok"}`}
-              aria-hidden="true"
-            />
-            <span className="activity-summary-text">{summaryText}</span>
-            {outcome && (
-              <span className={`activity-summary-outcome ${outcome.tone}`}>
-                {outcome.label}
-              </span>
-            )}
-          </button>
+      {completedSegments.map((seg, segIdx) => {
+        if (seg.kind === "compaction") return renderCompaction(seg);
+        const segHasIntermediateText = seg.items.some((i) => i.kind === "text");
+        const segDefaultOpen =
+          replyItems.length === 0 && pinnedSubsessions.length === 0 && segHasIntermediateText;
+        const open = completedOpenOverrides[seg.key] ?? segDefaultOpen;
+        const summaryText = buildProcessSummary(seg.items);
+        const segOutcome = segIdx === lastCompletedProcessIdx ? outcome : null;
 
-          {open && (
-            <div className="trace-group-list">
-              {processItems.map((item) => {
-                if (item.kind === "thought") {
-                  return renderThoughtEntry(item, false);
-                }
-                if (item.kind === "tool") {
-                  return renderToolEntry(item.step, item.key);
-                }
-                if (item.kind === "text") {
-                  return (
-                    <div key={item.key} className="trace-intermediate-note msg-bot-text">
-                      <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} files={files} />
-                    </div>
-                  );
-                }
-                return null;
-              })}
-            </div>
-          )}
-        </div>
+        return (
+          <div key={seg.key} className={`activity-trace ${open ? "open" : ""}`}>
+            <button
+              type="button"
+              className="activity-summary-btn"
+              aria-expanded={open}
+              onClick={() =>
+                setCompletedOpenOverrides((prev) => ({ ...prev, [seg.key]: !open }))
+              }
+            >
+              <span className="activity-chevron">
+                {open ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}
+              </span>
+              <span
+                className={`activity-status-dot ${segOutcome?.tone ?? "ok"}`}
+                aria-hidden="true"
+              />
+              <span className="activity-summary-text">{summaryText}</span>
+              {segOutcome && (
+                <span className={`activity-summary-outcome ${segOutcome.tone}`}>
+                  {segOutcome.label}
+                </span>
+              )}
+            </button>
+
+            {open && (
+              <div className="trace-group-list">
+                {seg.items.map((item) => {
+                  if (item.kind === "thought") {
+                    return renderThoughtEntry(item, false);
+                  }
+                  if (item.kind === "tool") {
+                    return renderToolEntry(item.step, item.key);
+                  }
+                  if (item.kind === "text") {
+                    return (
+                      <div key={item.key} className="trace-intermediate-note msg-bot-text">
+                        <MarkdownContent content={item.text} mentionTokens={props.mentionTokens} files={files} />
+                      </div>
+                    );
+                  }
+                  return null;
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {!hasCompletedProcess && !hasResult && outcome && (
+        <div className={`msg-conn-notice ${outcome.tone === "err" ? "error" : "warn"}`} role="status">{outcome.label}</div>
       )}
 
       {pinnedSubsessions.length > 0 && (

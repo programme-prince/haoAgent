@@ -168,4 +168,61 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(html).toContain("正在思考");
     expect(html).toContain("trace-thought-body");
   });
+
+  it("keeps mid-turn context compaction in chronological order between collapsed process segments after completion", () => {
+    const html = renderTimeline({
+      status: "done",
+      blocks: [
+        { type: "thought", text: "压缩前先读取文件。" },
+        { type: "tool", callId: "c1" },
+        { type: "compaction", before: 120000, after: 18000 },
+        { type: "thought", text: "压缩后继续检查并验证。" },
+        { type: "tool", callId: "c2" },
+        { type: "tool", callId: "c3" },
+        { type: "text", text: "全部检查通过。" },
+      ],
+      toolCalls: [
+        { callId: "c1", toolName: "Read", args: { path: "a.ts" }, status: "completed" },
+        { callId: "c2", toolName: "Edit", args: { path: "a.ts" }, status: "completed" },
+        { callId: "c3", toolName: "Bash", args: { command: "pnpm test" }, status: "completed" },
+      ],
+    });
+
+    const firstSummaryIdx = html.indexOf("执行 1 次思考，调用 1 次工具");
+    const compactionIdx = html.indexOf("上下文已压缩 · 120k → 18k 个 token");
+    const secondSummaryIdx = html.indexOf("执行 1 次思考，调用 2 次工具");
+    const finalReplyIdx = html.indexOf("全部检查通过。");
+
+    expect(firstSummaryIdx).toBeGreaterThan(-1);
+    expect(compactionIdx).toBeGreaterThan(firstSummaryIdx);
+    expect(secondSummaryIdx).toBeGreaterThan(compactionIdx);
+    expect(finalReplyIdx).toBeGreaterThan(secondSummaryIdx);
+  });
+
+  it("keeps leading context compaction at the top and attaches turn failure outcome only to the final process segment", () => {
+    const leadingHtml = renderTimeline({
+      status: "done",
+      blocks: [
+        { type: "compaction" },
+        { type: "thought", text: "开始执行。" },
+        { type: "text", text: "完成。" },
+      ],
+      toolCalls: [],
+    });
+    expect(leadingHtml.indexOf("上下文已压缩")).toBeLessThan(leadingHtml.indexOf("执行 1 次思考"));
+
+    const failedHtml = renderTimeline({
+      status: "error",
+      content: "运行出错",
+      blocks: [
+        { type: "thought", text: "前半段。" },
+        { type: "compaction" },
+        { type: "thought", text: "后半段。" },
+        { type: "text", text: "运行出错" },
+      ],
+      toolCalls: [],
+    });
+    expect(failedHtml.match(/activity-summary-outcome err/g)).toHaveLength(1);
+    expect(failedHtml.indexOf("上下文已压缩")).toBeLessThan(failedHtml.indexOf("执行失败"));
+  });
 });

@@ -13,8 +13,6 @@ import {
   IconChevronRight,
   IconClose,
   IconExternalLink,
-  IconFile,
-  IconFolder,
   IconFolderTree,
   IconGitFork,
   IconGitGraph,
@@ -29,6 +27,7 @@ import {
   IconUndo,
 } from "../icons.js";
 import type { GitChangesScope } from "./GitChangesPane.js";
+import { FileTypeIcon, FolderIcon } from "./FileTypeIcon.js";
 import {
   buildGitFileTree,
   formatDiffCount,
@@ -808,7 +807,7 @@ export function GitPanel(props: GitPanelProps) {
           title={`${change.originalPath ? `${change.originalPath} → ` : ""}${change.path} · 查看差异`}
           onClick={() => openChangesView(section, change.path)}
         >
-          <IconFile size={13} />
+          <FileTypeIcon name={name} size={13} />
           <span className="git-file-name">{name}</span>
           {!hideDir && dir && <span className="git-file-dir">{dir}</span>}
         </button>
@@ -897,7 +896,7 @@ export function GitPanel(props: GitPanelProps) {
             onClick={() => toggleDir(key)}
           >
             {collapsed ? <IconChevronRight size={12} /> : <IconChevronDown size={12} />}
-            <IconFolder size={13} />
+            <FolderIcon open={!collapsed} size={13} />
             <span className="git-tree-folder-name" title={node.path}>
               {node.name}
             </span>

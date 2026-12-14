@@ -63,6 +63,7 @@ import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import { collectSessionChanges, type SessionFileChange } from "./session-changes.js";
 import { SessionChangesCard } from "./components/SessionChangesCard.js";
+import { FileTypeIcon } from "./components/FileTypeIcon.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
@@ -3197,7 +3198,7 @@ export function App() {
                   }}
                   onDoubleClick={() => pinFileTab(ft.tabId)}
                 >
-                  {ft.scope === "git-changes" ? <IconGitFork size={14} /> : <IconFile size={14} />}
+                  {ft.scope === "git-changes" ? <IconGitFork size={14} /> : <FileTypeIcon name={ft.fileName} size={14} />}
                   <span className="tab-label">{ft.fileName}</span>
                   {ft.isDirty && <span className="file-dirty-dot" />}
                 </button>

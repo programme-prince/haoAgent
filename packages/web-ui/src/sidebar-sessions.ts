@@ -71,6 +71,8 @@ export function resolveBotClickSessionId(params: {
   return latest.id;
 }
 
+export const DEFAULT_VISIBLE_SIDEBAR_SESSIONS = 5;
+
 /**
  * Slices a bot's top-level sidebar sessions when the list is collapsed (`limit = 5`),
  * without truncating sub-sessions of any visible primary root so the last visible root
@@ -88,7 +90,13 @@ export function sliceVisibleBotSessions(params: {
   hiddenSessionCount: number;
   sessionListCanToggle: boolean;
 } {
-  const { primaryRoots, orphanDmChildren, showAll, queryActive, limit = 5 } = params;
+  const {
+    primaryRoots,
+    orphanDmChildren,
+    showAll,
+    queryActive,
+    limit = DEFAULT_VISIBLE_SIDEBAR_SESSIONS,
+  } = params;
   const totalTopLevel = primaryRoots.length + orphanDmChildren.length;
   const visiblePrimaryRoots = showAll ? [...primaryRoots] : primaryRoots.slice(0, limit);
   const remainingOrphanSlots = Math.max(0, limit - visiblePrimaryRoots.length);
@@ -191,4 +199,67 @@ export function buildProjectSidebarModel(params: {
   const hasWorktrees = worktreeGroups.length > 0;
 
   return { groups, hasWorktrees, showBotAvatars };
+}
+
+/**
+ * Slices a project's (or worktree group's) ordered sidebar rows by top-level session count
+ * (`limit = 5`), keeping each visible root session's nested child sub-sessions intact.
+ */
+export function sliceVisibleProjectSessions(params: {
+  rows: readonly ChannelRecord[];
+  showAll: boolean;
+  queryActive: boolean;
+  limit?: number;
+}): {
+  visibleRows: ChannelRecord[];
+  hiddenSessionCount: number;
+  sessionListCanToggle: boolean;
+} {
+  const {
+    rows,
+    showAll,
+    queryActive,
+    limit = DEFAULT_VISIBLE_SIDEBAR_SESSIONS,
+  } = params;
+  const rowIds = new Set(rows.map((r) => r.id));
+  const childrenByParent = new Map<string, ChannelRecord[]>();
+  const topLevel: ChannelRecord[] = [];
+
+  for (const row of rows) {
+    const parentId = row.session?.parentSessionId;
+    if (parentId && rowIds.has(parentId)) {
+      const siblings = childrenByParent.get(parentId) ?? [];
+      siblings.push(row);
+      childrenByParent.set(parentId, siblings);
+    } else {
+      topLevel.push(row);
+    }
+  }
+
+  const totalTopLevel = topLevel.length;
+  const visibleTopLevel = showAll ? topLevel : topLevel.slice(0, limit);
+  const visibleRows: ChannelRecord[] = [];
+  const visited = new Set<string>();
+
+  const collectSubtree = (row: ChannelRecord) => {
+    if (visited.has(row.id)) return;
+    visited.add(row.id);
+    visibleRows.push(row);
+    for (const child of childrenByParent.get(row.id) ?? []) {
+      collectSubtree(child);
+    }
+  };
+
+  for (const root of visibleTopLevel) {
+    collectSubtree(root);
+  }
+
+  const hiddenSessionCount = Math.max(0, totalTopLevel - visibleTopLevel.length);
+  const sessionListCanToggle = !queryActive && totalTopLevel > limit;
+
+  return {
+    visibleRows,
+    hiddenSessionCount,
+    sessionListCanToggle,
+  };
 }

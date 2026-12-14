@@ -1,0 +1,73 @@
+.file-type-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+svg.file-type-icon[data-kind="folder"] {
+  color: var(--color-muted);
+}
+
+svg.file-type-icon[data-kind="folder-open"] {
+  color: var(--color-secondary);
+}
+
+svg.file-type-icon[data-kind="typescript"],
+svg.file-type-icon[data-kind="markdown"],
+svg.file-type-icon[data-kind="python"],
+svg.file-type-icon[data-kind="docker"],
+svg.file-type-icon[data-kind="database"] {
+  color: var(--color-usage-heat);
+}
+
+svg.file-type-icon[data-kind="javascript"],
+svg.file-type-icon[data-kind="archive"] {
+  color: var(--color-warning);
+}
+
+svg.file-type-icon[data-kind="react-ts"],
+svg.file-type-icon[data-kind="code"],
+svg.file-type-icon[data-kind="model3d"] {
+  color: var(--color-accent);
+}
+
+svg.file-type-icon[data-kind="react-js"],
+svg.file-type-icon[data-kind="json"],
+svg.file-type-icon[data-kind="git"],
+svg.file-type-icon[data-kind="html"],
+svg.file-type-icon[data-kind="slides"] {
+  color: var(--color-usage-orange);
+}
+
+svg.file-type-icon[data-kind="yaml"],
+svg.file-type-icon[data-kind="style"],
+svg.file-type-icon[data-kind="media"] {
+  color: var(--color-usage-iris);
+}
+
+svg.file-type-icon[data-kind="shell"],
+svg.file-type-icon[data-kind="spreadsheet"] {
+  color: var(--color-success);
+}
+
+svg.file-type-icon[data-kind="vue"] {
+  color: var(--color-usage-leaf);
+}
+
+svg.file-type-icon[data-kind="image"] {
+  color: var(--color-usage-jade);
+}
+
+svg.file-type-icon[data-kind="pdf"] {
+  color: var(--color-error);
+}
+
+svg.file-type-icon[data-kind="config"],
+svg.file-type-icon[data-kind="document"] {
+  color: var(--color-secondary);
+}
+
+svg.file-type-icon[data-kind="lock"],
+svg.file-type-icon[data-kind="default"] {
+  color: var(--color-muted);
+}

@@ -19,6 +19,7 @@ import type {
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
+import { FileTypeIcon } from "./FileTypeIcon.js";
 import {
   InspectorCompactSelect,
   InspectorSelectRow,
@@ -2147,7 +2148,7 @@ export function InspectorGroupSettingsSubview(props: {
               onClick={() => props.onOpenChannelFile(file)}
             >
               <span className="ins-group-row-icon">
-                <IconFile size={14} />
+                <FileTypeIcon name={file} size={14} />
               </span>
               <span className="ins-group-row-label mono">{file}</span>
               <IconChevronRight size={13} className="ins-row-chevron" />

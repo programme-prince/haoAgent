@@ -1,7 +1,8 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { api, resolveApiUrl } from "../api.js";
-import { IconCheck, IconClose, IconCopy, IconFile, IconRefresh } from "../icons.js";
+import { IconCheck, IconClose, IconCopy, IconRefresh } from "../icons.js";
+import { FileTypeIcon } from "./FileTypeIcon.js";
 import { BrowserPreviewPane, type BrowserChatCapturePayload } from "./BrowserPreviewPane.js";
 import { isHtmlFileName } from "./browser-utils.js";
 import { MarkdownContent } from "./MarkdownContent.js";
@@ -200,7 +201,7 @@ export function FileEditorPane(props: {
     >
       <div className="file-pane-header">
         <div className="file-pane-crumb">
-          <IconFile size={14} />
+          <FileTypeIcon name={props.tab.fileName || props.tab.relPath} size={14} />
           <span className="file-pane-bot" title={props.workspaceLabel}>
             {props.workspaceLabel || (isChannelScope
               ? `#${props.tab.channelName || props.tab.channelId}`

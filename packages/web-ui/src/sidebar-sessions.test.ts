@@ -6,6 +6,7 @@ import {
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
   sliceVisibleBotSessions,
+  sliceVisibleProjectSessions,
 } from "./sidebar-sessions.js";
 
 function makeChannel(overrides: Partial<ChannelRecord> & { id: string }): ChannelRecord {
@@ -217,5 +218,78 @@ describe("sidebar-sessions helpers", () => {
       { label: "feat/ui", isWorktree: true, ids: ["ch_wt_a"] },
       { label: "fix/api", isWorktree: true, ids: ["ch_wt_b"] },
     ]);
+  });
+
+  it("slices collapsed project sessions to 5 top-level roots while keeping nested sub-sessions intact", () => {
+    const rows: ChannelRecord[] = [];
+    for (let i = 1; i <= 8; i += 1) {
+      rows.push(
+        makeChannel({
+          id: `ch_proj_root_${i}`,
+          projectId: "proj_1",
+          name: `项目会话 ${i}`,
+          session: { runtimeType: "claude-sdk", approvalPolicy: "auto-safe", primary: true, busy: false },
+        })
+      );
+      if (i <= 2 || i === 5) {
+        rows.push(
+          makeChannel({
+            id: `ch_proj_child_${i}`,
+            projectId: "proj_1",
+            name: `分会话 ${i}`,
+            session: {
+              runtimeType: "codex-app",
+              approvalPolicy: "auto-safe",
+              primary: false,
+              parentSessionId: `ch_proj_root_${i}`,
+              busy: false,
+            },
+          })
+        );
+      }
+    }
+
+    const collapsed = sliceVisibleProjectSessions({
+      rows,
+      showAll: false,
+      queryActive: false,
+    });
+    expect(collapsed.visibleRows.map((r) => r.id)).toEqual([
+      "ch_proj_root_1",
+      "ch_proj_child_1",
+      "ch_proj_root_2",
+      "ch_proj_child_2",
+      "ch_proj_root_3",
+      "ch_proj_root_4",
+      "ch_proj_root_5",
+      "ch_proj_child_5",
+    ]);
+    expect(collapsed.hiddenSessionCount).toBe(3);
+    expect(collapsed.sessionListCanToggle).toBe(true);
+
+    const expanded = sliceVisibleProjectSessions({
+      rows,
+      showAll: true,
+      queryActive: false,
+    });
+    expect(expanded.visibleRows).toHaveLength(rows.length);
+    expect(expanded.hiddenSessionCount).toBe(0);
+    expect(expanded.sessionListCanToggle).toBe(true);
+
+    const searching = sliceVisibleProjectSessions({
+      rows,
+      showAll: true,
+      queryActive: true,
+    });
+    expect(searching.visibleRows).toHaveLength(rows.length);
+    expect(searching.sessionListCanToggle).toBe(false);
+
+    const small = sliceVisibleProjectSessions({
+      rows: rows.slice(0, 4),
+      showAll: false,
+      queryActive: false,
+    });
+    expect(small.hiddenSessionCount).toBe(0);
+    expect(small.sessionListCanToggle).toBe(false);
   });
 });

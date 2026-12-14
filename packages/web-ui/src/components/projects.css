@@ -60,6 +60,24 @@
 .project-session-avatar { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .project-session-avatar .avatar.xs { width: 16px; height: 16px; border-radius: var(--radius-full); }
 .project-session-rt { display: inline-flex; align-items: center; flex: none; opacity: 0.72; }
+.project-session-more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin: 1px 0 var(--space-xs) 20px;
+  padding: var(--space-xs) var(--space-md) var(--space-xs) var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.project-session-more.in-group { margin-left: 28px; }
+.project-session-more:hover { background: var(--color-accent-soft); color: var(--color-accent); }
+.project-session-more:focus-visible { outline: 2px solid var(--color-accent-ring); outline-offset: -1px; }
 .project-worktree-group { display: flex; flex-direction: column; }
 .project-worktree-toggle {
   display: flex; align-items: center; gap: var(--space-xs); width: 100%; min-width: 0;
