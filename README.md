@@ -40,3 +40,16 @@ pnpm dev:desktop
 $env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
 pnpm dev:desktop
 ```
+
+如果从部分 AI 桌面客户端或嵌套终端启动时，父进程环境中可能带有 `ELECTRON_RUN_AS_NODE=1`，这会让 `electron.exe` 以纯 Node.js 模式运行，导致无法加载 Electron 内置模块。`pnpm dev:desktop`、`start-desktop.bat` 以及桌面端入口现已自动检测并清除该变量；如果直接手动调用 `electron` 命令，也可以显式取消该环境变量后再启动：
+
+```powershell
+# PowerShell
+Remove-Item Env:\ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+pnpm dev:desktop
+```
+
+```bash
+# Bash / Zsh
+env -u ELECTRON_RUN_AS_NODE pnpm dev:desktop
+```

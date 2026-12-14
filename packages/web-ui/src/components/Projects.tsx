@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, ChannelRecord, CreateBotSessionInput, GitWorkspace, InteractiveRuntimeType, ProjectRecord } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconCheck, IconChevronRight, IconClose, IconEye, IconFilter, IconFolder, IconGitFork, IconListTree, IconMoreHorizontal, IconPlus, IconSearch, IconSettings, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconListTree, IconMoreHorizontal, IconPlus, IconSearch, IconSettings, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
+import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
 import { BotAvatar } from "./BotAvatar.js";
@@ -17,8 +18,12 @@ export type WorkspaceTarget = { kind: "add" } | { kind: "project"; project: Proj
 export function ProjectSidebar(props: {
   projects: ProjectRecord[]; channels: ChannelRecord[]; bots: BotConfig[]; query: string;
   active: ChannelRecord | null; attention: ReadonlySet<string>;
+  inlineRename?: InlineRenameTarget | null; renameSaving?: boolean;
   onOpen: (id: string) => void; onNew: (target: WorkspaceTarget) => void;
   onMenu: (e: React.MouseEvent, channel: ChannelRecord) => void;
+  onStartRenameProject: (project: ProjectRecord) => void;
+  onCommitRename: (target: InlineRenameTarget, nextValue: string) => void;
+  onCancelRename: () => void;
   onRemove: (project: ProjectRecord) => void; onSettings: (project: ProjectRecord) => void;
   onSearch: (id: string) => void; onVisibility: (project: ProjectRecord) => void;
 }) {
@@ -68,22 +73,37 @@ export function ProjectSidebar(props: {
       const bot = props.bots.find(b => b.id === c.memberBotIds[0]);
       const rt = c.session?.runtimeType;
       const isChild = Boolean(c.session?.parentSessionId);
+      const isRenaming = props.inlineRename?.kind === "channel" && props.inlineRename.id === c.id;
       const tooltipParts = [
         bot?.name,
         c.worktreeBranch,
         c.name,
       ].filter(Boolean);
+      const iconEl = showBotAvatars ? (
+        <span className="project-session-avatar" title={bot?.name}>
+          <BotAvatar value={bot?.avatar} size="xs" />
+        </span>
+      ) : (
+        rt ? <RuntimeBrandIcon type={rt} size={13} /> : <IconGitFork size={13} />
+      );
+      if (isRenaming) {
+        return <div key={c.id}
+          className={`project-session ${grouped ? "in-group" : ""} ${isChild ? "child" : ""} ${active?.id === c.id ? "active" : ""} is-renaming`}>
+          {iconEl}
+          <InlineRenameInput
+            initialValue={c.name}
+            ariaLabel={`重命名会话 ${c.name}`}
+            disabled={props.renameSaving}
+            onCommit={next => props.onCommitRename(props.inlineRename!, next)}
+            onCancel={props.onCancelRename}
+          />
+        </div>;
+      }
       return <button type="button" key={c.id}
         className={`project-session ${grouped ? "in-group" : ""} ${isChild ? "child" : ""} ${active?.id === c.id ? "active" : ""}`}
         title={`${tooltipParts.join(" · ")}\n${c.workspaceRoot}`}
         onClick={() => props.onOpen(c.id)} onContextMenu={e => props.onMenu(e, c)}>
-        {showBotAvatars ? (
-          <span className="project-session-avatar" title={bot?.name}>
-            <BotAvatar value={bot?.avatar} size="xs" />
-          </span>
-        ) : (
-          rt ? <RuntimeBrandIcon type={rt} size={13} /> : <IconGitFork size={13} />
-        )}
+        {iconEl}
         <span className="project-text">{!grouped && c.worktreeBranch ? `${c.worktreeBranch} · ` : ""}{c.name}</span>
         {showBotAvatars && rt && (
           <span className="project-session-rt" aria-hidden="true">
@@ -93,19 +113,35 @@ export function ProjectSidebar(props: {
         {c.session?.busy ? <span className="activity-spinner" /> : props.attention.has(c.id) && <span className="session-unread-dot" />}
       </button>;
     };
+    const isRenamingProject = props.inlineRename?.kind === "project" && props.inlineRename.id === project.id;
     return [<div key={project.id}>
-      <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""}`}>
-        <button type="button" className="project-name" title={project.root} onClick={() => rows.length ? props.onOpen(rows[0].id) : create()}>
-          <ProjectMark project={project} />
-          <span className="project-text">{project.name}</span>
-          {project.preferences?.hidden && <small>已隐藏</small>}
-        </button>
+      <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""} ${isRenamingProject ? "is-renaming" : ""}`}>
+        {isRenamingProject ? (
+          <div className="project-name">
+            <ProjectMark project={project} />
+            <InlineRenameInput
+              initialValue={project.name}
+              ariaLabel={`重命名项目 ${project.name}`}
+              maxLength={100}
+              disabled={props.renameSaving}
+              onCommit={next => props.onCommitRename(props.inlineRename!, next)}
+              onCancel={props.onCancelRename}
+            />
+          </div>
+        ) : (
+          <button type="button" className="project-name" title={project.root} onClick={() => rows.length ? props.onOpen(rows[0].id) : create()}>
+            <ProjectMark project={project} />
+            <span className="project-text">{project.name}</span>
+            {project.preferences?.hidden && <small>已隐藏</small>}
+          </button>
+        )}
         {!shown && all.some(c => props.attention.has(c.id)) && <span className="session-unread-dot" />}
         {!!all.length && !query && <button type="button" className="sec-add-btn project-action" aria-label={`展开或收起 ${project.name}`} aria-expanded={!!shown}
           onClick={() => setExpanded(prev => ({ ...prev, [project.id]: !shown }))}>
           <IconChevronRight size={12} className={`disclosure-chevron ${shown ? "open" : ""}`} />
         </button>}
         <SidebarMenu className="project-action" title={`${project.name} 的更多操作`} icon={<IconMoreHorizontal />} entries={[
+          { label: "重命名", icon: <IconEdit />, run: () => props.onStartRenameProject(project) },
           { label: "项目设置", icon: <IconSettings />, run: () => props.onSettings(project) },
           { label: "搜索项目会话", icon: <IconSearch />, run: () => props.onSearch(project.id) },
           { label: project.preferences?.hidden ? "在侧栏中显示" : "在侧栏中隐藏", icon: <IconEye />, run: () => props.onVisibility(project) },

@@ -11,7 +11,20 @@ import {
   type MemorySnapshotResponse,
 } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconChevronRight } from "../icons.js";
+import {
+  IconArrowDown,
+  IconCheckSquare,
+  IconChevronRight,
+  IconClock,
+  IconFolder,
+  IconListTree,
+  IconMoreHorizontal,
+  IconPlus,
+  IconRefresh,
+  IconSparkles,
+  IconTrash,
+  IconUpload,
+} from "../icons.js";
 
 const FACT_CATEGORY_ORDER: MemoryCategory[] = [
   "identity",
@@ -61,6 +74,37 @@ function isStalePreference(fact: MemoryFact): boolean {
   return Date.now() - ms > PREFERENCE_STALE_MS;
 }
 
+export function nextAccordionStateOnGroupToggle(
+  openedGroups: ReadonlySet<string>,
+  openedExps: ReadonlySet<string>,
+  groupKey: string
+): { openedGroups: Set<string>; openedExps: Set<string>; closing: boolean } {
+  const nextGroups = new Set(openedGroups);
+  const closing = nextGroups.has(groupKey);
+  if (closing) {
+    nextGroups.delete(groupKey);
+  } else {
+    nextGroups.add(groupKey);
+  }
+  const nextExps =
+    closing && groupKey === "experiences"
+      ? new Set<string>()
+      : new Set(openedExps);
+  return { openedGroups: nextGroups, openedExps: nextExps, closing };
+}
+
+export function computeCollapsedGroupScrollTop(params: {
+  currentScrollTop: number;
+  groupTop: number;
+  bodyTop: number;
+  bodyPaddingTop: number;
+}): number | null {
+  const delta = params.groupTop - params.bodyTop;
+  if (delta >= 0) return null;
+  const nextTop = params.currentScrollTop + delta;
+  return nextTop <= params.bodyPaddingTop ? 0 : nextTop;
+}
+
 type ActiveModal =
   | null
   | { kind: "propose" }
@@ -98,8 +142,9 @@ export function MemoryPanel(props: {
   const [selectedFacts, setSelectedFacts] = useState<Set<string>>(() => new Set());
   const [selectedExps, setSelectedExps] = useState<Set<string>>(() => new Set());
 
-  // Inline modal dialog
+  // Inline modal dialog & header popovers
   const [modal, setModal] = useState<ActiveModal>(null);
+  const [openMenu, setOpenMenu] = useState<"add" | "more" | null>(null);
   const [busy, setBusy] = useState(false);
 
   // Dialog form fields
@@ -120,6 +165,32 @@ export function MemoryPanel(props: {
   const [formConfirmed, setFormConfirmed] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const headActionsRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const groupRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (headActionsRef.current && !headActionsRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenu]);
+
+  const setGroupRef = (key: string, el: HTMLDivElement | null) => {
+    if (el) groupRefs.current.set(key, el);
+    else groupRefs.current.delete(key);
+  };
 
   // Reset scope to user if bot disappears
   useEffect(() => {
@@ -176,12 +247,26 @@ export function MemoryPanel(props: {
   }, [scopeMode, groupedFacts.lesson.length]);
 
   const toggleGroup = (key: string) => {
-    setOpenedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    const next = nextAccordionStateOnGroupToggle(openedGroups, openedExps, key);
+    if (next.closing) {
+      const bodyEl = bodyRef.current;
+      const groupEl = groupRefs.current.get(key);
+      if (bodyEl && groupEl) {
+        const nextScrollTop = computeCollapsedGroupScrollTop({
+          currentScrollTop: bodyEl.scrollTop,
+          groupTop: groupEl.getBoundingClientRect().top,
+          bodyTop: bodyEl.getBoundingClientRect().top,
+          bodyPaddingTop: Number.parseFloat(getComputedStyle(bodyEl).paddingTop) || 0,
+        });
+        if (nextScrollTop !== null) {
+          bodyEl.scrollTop = nextScrollTop;
+        }
+      }
+    }
+    setOpenedGroups(next.openedGroups);
+    if (next.closing && key === "experiences") {
+      setOpenedExps(next.openedExps);
+    }
   };
 
   const toggleExp = (id: string) => {
@@ -372,6 +457,7 @@ export function MemoryPanel(props: {
           setSelecting(false);
           setSelectedFacts(new Set());
           setSelectedExps(new Set());
+          setOpenedExps(new Set());
         }, "已清空全部记忆");
       },
     });
@@ -502,27 +588,169 @@ export function MemoryPanel(props: {
 
   return (
     <div className="mem-panel">
-      {/* Header Row — matches reference screenshot */}
+      {/* Compact Header — stays clean even in narrow sidebars */}
       <div className="mem-head">
         <div className="mem-head-top">
           <h3 className="mem-title">长期记忆</h3>
-          <div className="mem-head-right">
+          <div className="mem-head-right" ref={headActionsRef}>
+            {/* Add Menu (+): 新增候选 / 新增经历 */}
+            <div className="ins-popover-anchor">
+              <button
+                type="button"
+                className={`mem-icon-btn ${openMenu === "add" ? "active" : ""}`}
+                title="新增记忆"
+                aria-label="新增记忆"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "add"}
+                disabled={busy}
+                onClick={() => setOpenMenu((m) => (m === "add" ? null : "add"))}
+              >
+                <IconPlus size={15} />
+              </button>
+              {openMenu === "add" && (
+                <div className="ins-popover align-right" role="menu" aria-label="新增记忆">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ins-popover-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      openProposeModal();
+                    }}
+                  >
+                    <IconSparkles size={14} />
+                    <span className="ins-popover-item-label">新增候选 / 事实</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ins-popover-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      openExperienceModal();
+                    }}
+                  >
+                    <IconListTree size={14} />
+                    <span className="ins-popover-item-label">新增经历</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Refresh */}
             <button
               type="button"
-              className="mem-pill-btn"
+              className="mem-icon-btn"
+              title="刷新"
+              aria-label="刷新"
               disabled={loading || busy}
-              onClick={() => void load()}
+              onClick={() => {
+                setOpenMenu(null);
+                void load();
+              }}
             >
-              刷新
+              <IconRefresh size={14} />
             </button>
-            <button
-              type="button"
-              className="mem-pill-btn danger"
-              disabled={busy}
-              onClick={handleClearAll}
-            >
-              清空全部
-            </button>
+
+            {/* More Actions Menu (...) */}
+            <div className="ins-popover-anchor">
+              <button
+                type="button"
+                className={`mem-icon-btn ${openMenu === "more" ? "active" : ""}`}
+                title="更多操作"
+                aria-label="更多操作"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "more"}
+                onClick={() => setOpenMenu((m) => (m === "more" ? null : "more"))}
+              >
+                <IconMoreHorizontal size={15} />
+              </button>
+              {openMenu === "more" && (
+                <div className="ins-popover align-right" role="menu" aria-label="更多操作">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`ins-popover-item ${view === "history" ? "selected" : ""}`}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      setView((v) => (v === "history" ? "main" : "history"));
+                    }}
+                  >
+                    <IconClock size={14} />
+                    <span className="ins-popover-item-label">历史与撤销</span>
+                    {history.length > 0 && (
+                      <span className="ins-popover-count">{history.length}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`ins-popover-item ${selecting ? "selected" : ""}`}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      toggleSelectMode();
+                    }}
+                  >
+                    <IconCheckSquare size={14} />
+                    <span className="ins-popover-item-label">
+                      {selecting ? "退出多选" : "多选管理"}
+                    </span>
+                  </button>
+                  <div className="ins-popover-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ins-popover-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      void handleOpenFolder();
+                    }}
+                  >
+                    <IconFolder size={14} />
+                    <span className="ins-popover-item-label">打开记忆文件夹</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ins-popover-item"
+                    onClick={() => {
+                      setOpenMenu(null);
+                      void handleExport();
+                    }}
+                  >
+                    <IconArrowDown size={14} />
+                    <span className="ins-popover-item-label">导出备份</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ins-popover-item"
+                    disabled={busy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      fileInputRef.current?.click();
+                    }}
+                  >
+                    <IconUpload size={14} />
+                    <span className="ins-popover-item-label">导入备份</span>
+                  </button>
+                  <div className="ins-popover-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ins-popover-item danger"
+                    disabled={busy}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      handleClearAll();
+                    }}
+                  >
+                    <IconTrash size={14} />
+                    <span className="ins-popover-item-label">清空全部</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -550,72 +778,35 @@ export function MemoryPanel(props: {
           </div>
         )}
 
-        {/* Action Pill Toolbar — matches reference screenshot */}
-        {view === "main" ? (
-          <div className="mem-toolbar">
-            <button type="button" className="mem-pill-btn" onClick={openProposeModal}>
-              新增候选
+        {/* Contextual Bar — shown only in multi-select or history view */}
+        {view === "main" && selecting && (
+          <div className="mem-context-bar">
+            <div className="mem-context-left">
+              <button
+                type="button"
+                className="mem-pill-btn"
+                disabled={totalSelectable === 0}
+                onClick={toggleSelectAll}
+              >
+                {totalSelectable > 0 && selectedCount === totalSelectable ? "取消全选" : "全选"}
+              </button>
+              <button
+                type="button"
+                className="mem-pill-btn danger"
+                disabled={selectedCount === 0}
+                onClick={handleDeleteSelected}
+              >
+                删除已选 ({selectedCount})
+              </button>
+            </div>
+            <button type="button" className="mem-pill-btn" onClick={toggleSelectMode}>
+              完成
             </button>
-            <button type="button" className="mem-pill-btn" onClick={() => openExperienceModal()}>
-              新增经历
-            </button>
-            <button type="button" className="mem-pill-btn" onClick={() => setView("history")}>
-              历史与撤销
-              {history.length > 0 && <span className="mem-pill-count">{history.length}</span>}
-            </button>
-            <button type="button" className="mem-pill-btn" onClick={() => void handleOpenFolder()}>
-              打开记忆文件夹
-            </button>
-            <button type="button" className="mem-pill-btn" onClick={() => void handleExport()}>
-              导出备份
-            </button>
-            <button
-              type="button"
-              className="mem-pill-btn"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              导入备份
-            </button>
-            <button
-              type="button"
-              className={`mem-pill-btn ${selecting ? "active" : ""}`}
-              aria-pressed={selecting}
-              onClick={toggleSelectMode}
-            >
-              {selecting ? "退出多选" : "多选"}
-            </button>
-
-            {selecting && (
-              <>
-                <button
-                  type="button"
-                  className="mem-pill-btn"
-                  disabled={totalSelectable === 0}
-                  onClick={toggleSelectAll}
-                >
-                  {totalSelectable > 0 && selectedCount === totalSelectable ? "取消全选" : "全选"}
-                </button>
-                <button
-                  type="button"
-                  className="mem-pill-btn danger"
-                  disabled={selectedCount === 0}
-                  onClick={handleDeleteSelected}
-                >
-                  删除已选 ({selectedCount})
-                </button>
-              </>
-            )}
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/json,.json"
-              style={{ display: "none" }}
-              onChange={(e) => void handleFileChosen(e)}
-            />
           </div>
-        ) : (
-          <div className="mem-toolbar">
+        )}
+
+        {view === "history" && (
+          <div className="mem-context-bar">
             <button type="button" className="mem-pill-btn" onClick={() => setView("main")}>
               ← 返回列表
             </button>
@@ -641,6 +832,14 @@ export function MemoryPanel(props: {
             </button>
           </div>
         )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/json,.json"
+          style={{ display: "none" }}
+          onChange={(e) => void handleFileChosen(e)}
+        />
       </div>
 
       {/* One-Click Migration Banner when local ~/.dsh/memory/memory_custom.json is detected */}
@@ -667,7 +866,7 @@ export function MemoryPanel(props: {
         )}
 
       {/* Body Area */}
-      <div className="mem-body">
+      <div className="mem-body" ref={bodyRef}>
         {loading && !snapshot ? (
           <div className="mem-status">正在加载记忆…</div>
         ) : view === "history" ? (
@@ -722,7 +921,10 @@ export function MemoryPanel(props: {
           <div className="mem-groups">
             {/* Pending Candidates Section (shown whenever there are candidates) */}
             {candidates.length > 0 && (
-              <div className={`mem-group ${openedGroups.has("candidates") ? "open" : ""}`}>
+              <div
+                ref={(el) => setGroupRef("candidates", el)}
+                className={`mem-group ${openedGroups.has("candidates") ? "open" : ""}`}
+              >
                 <button
                   type="button"
                   className="mem-group-head"
@@ -785,7 +987,10 @@ export function MemoryPanel(props: {
             )}
 
             {/* 经历 Accordion Row — first row matching screenshot */}
-            <div className={`mem-group ${openedGroups.has("experiences") ? "open" : ""}`}>
+            <div
+              ref={(el) => setGroupRef("experiences", el)}
+              className={`mem-group ${openedGroups.has("experiences") ? "open" : ""}`}
+            >
               <button
                 type="button"
                 className="mem-group-head"
@@ -893,7 +1098,11 @@ export function MemoryPanel(props: {
               const list = groupedFacts[cat] ?? [];
               const isOpen = openedGroups.has(cat);
               return (
-                <div key={cat} className={`mem-group ${isOpen ? "open" : ""}`}>
+                <div
+                  key={cat}
+                  ref={(el) => setGroupRef(cat, el)}
+                  className={`mem-group ${isOpen ? "open" : ""}`}
+                >
                   <button
                     type="button"
                     className="mem-group-head"

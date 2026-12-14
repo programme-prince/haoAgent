@@ -6,9 +6,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "tsc -p tsconfig.json && electron .",
+    "dev": "tsc -p tsconfig.json && node scripts/launch-electron.mjs .",
     "test": "vitest run --passWithNoTests --dir src",
-    "build:icon": "electron scripts/build-icon.mjs",
+    "build:icon": "node scripts/launch-electron.mjs scripts/build-icon.mjs",
     "pack:win": "node scripts/pack-win.mjs"
   },
   "dependencies": {

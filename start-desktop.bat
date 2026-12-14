@@ -2,6 +2,10 @@
 setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
+if defined ELECTRON_RUN_AS_NODE (
+  echo [haoAgent] Detected ELECTRON_RUN_AS_NODE in environment; clearing it before starting Electron...
+  set "ELECTRON_RUN_AS_NODE="
+)
 echo [haoAgent] Starting Electron Desktop Client...
 echo [haoAgent] If Daemon (18790) is already running, Electron will reuse it automatically.
 

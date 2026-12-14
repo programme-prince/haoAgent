@@ -41,6 +41,7 @@ import {
 import {
   buildPastedImageName,
   extractClipboardFiles,
+  formatAttachmentTypeLabel,
   formatFileSize,
   isImageAttachment,
   isLargeImageSize,
@@ -50,6 +51,7 @@ import {
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
+import { InlineRenameInput, type InlineRenameTarget } from "./components/InlineRenameInput.js";
 import { ProjectSettings } from "./components/ProjectSettings.js";
 import { BotActions } from "./components/SidebarActions.js";
 import { SessionSearch } from "./components/SessionSearch.js";
@@ -64,7 +66,7 @@ import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import { collectSessionChanges, type SessionFileChange } from "./session-changes.js";
 import { SessionChangesCard } from "./components/SessionChangesCard.js";
-import { FileTypeIcon } from "./components/FileTypeIcon.js";
+import { FileTypeIcon, resolveFileIconKind } from "./components/FileTypeIcon.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
@@ -466,12 +468,7 @@ export function App() {
     Array<{ kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }>
   >([]);
   const reopenLastClosedTabRef = useRef<() => void>(() => {});
-  const [renameDialog, setRenameDialog] = useState<{
-    kind: "bot" | "channel";
-    id: string;
-    title: string;
-    value: string;
-  } | null>(null);
+  const [inlineRename, setInlineRename] = useState<InlineRenameTarget | null>(null);
   const [renameSaving, setRenameSaving] = useState(false);
   const [deleteDialog, setDeleteDialog] = useState<{
     kind: "bot" | "channel";
@@ -2919,26 +2916,31 @@ export function App() {
     }
   };
 
-  const handleSubmitRename = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!renameDialog) return;
-    const trimmed = renameDialog.value.trim();
-    if (!trimmed) {
-      showToastMsg("名称不能为空");
+  const handleCommitInlineRename = async (target: InlineRenameTarget, nextRaw: string) => {
+    const trimmed = nextRaw.trim();
+    if (!trimmed || trimmed === target.initialValue.trim()) {
+      setInlineRename(null);
       return;
     }
     setRenameSaving(true);
     try {
-      if (renameDialog.kind === "bot") {
-        await api.updateBot(renameDialog.id, { name: trimmed });
+      if (target.kind === "bot") {
+        await api.updateBot(target.id, { name: trimmed });
+        await refreshCore();
+      } else if (target.kind === "project") {
+        const project = projects.find((p) => p.id === target.id);
+        if (project) {
+          await saveProject({ ...project, name: trimmed });
+        }
       } else {
-        await api.updateChannel(renameDialog.id, { name: trimmed });
+        await api.updateChannel(target.id, { name: trimmed });
+        await refreshCore();
       }
-      await refreshCore();
-      setRenameDialog(null);
+      setInlineRename(null);
       showToastMsg(`已重命名为「${trimmed}」`);
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
+      setInlineRename(null);
     } finally {
       setRenameSaving(false);
     }
@@ -3593,12 +3595,44 @@ export function App() {
                 <div className="sec-list">
                   {filteredGroups.map((ch) => {
                       const isActive = activeChannelId === ch.id;
+                      const isRenamingGroup =
+                        inlineRename?.kind === "channel" && inlineRename.id === ch.id;
                       const isGroupContextOpen =
                         sidebarContextMenu?.target.kind === "group" &&
                         sidebarContextMenu.target.channel.id === ch.id;
                       const memberBots = ch.memberBotIds.map(
                         (id) => botMap.get(id) ?? { id, name: id }
                       );
+                      const groupAvatar = memberBots.length >= 2 ? (
+                        <span className="sidebar-group-stack" aria-hidden="true">
+                          <BotAvatar value={botMap.get(ch.memberBotIds[1])?.avatar} size="xs" />
+                          <BotAvatar value={botMap.get(ch.memberBotIds[0])?.avatar} size="xs" />
+                        </span>
+                      ) : <GroupAvatar members={memberBots} size="md" />;
+                      if (isRenamingGroup) {
+                        return (
+                          <div
+                            key={ch.id}
+                            className={`bot-row group-card ${isActive ? "active" : ""} is-renaming`}
+                          >
+                            {groupAvatar}
+                            <div className="bot-row-info">
+                              <div className="bot-row-top">
+                                <InlineRenameInput
+                                  initialValue={ch.name}
+                                  ariaLabel={`重命名群聊 ${ch.name}`}
+                                  disabled={renameSaving}
+                                  onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
+                                  onCancel={() => setInlineRename(null)}
+                                />
+                              </div>
+                              <div className="bot-row-sub">
+                                {memberBots.map((m) => m.name || m.id).join(", ")}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
                         <button
                           key={ch.id}
@@ -3609,12 +3643,7 @@ export function App() {
                             openSidebarContextMenu(e, { kind: "group", channel: ch })
                           }
                         >
-                          {memberBots.length >= 2 ? (
-                            <span className="sidebar-group-stack" aria-hidden="true">
-                              <BotAvatar value={botMap.get(ch.memberBotIds[1])?.avatar} size="xs" />
-                              <BotAvatar value={botMap.get(ch.memberBotIds[0])?.avatar} size="xs" />
-                            </span>
-                          ) : <GroupAvatar members={memberBots} size="md" />}
+                          {groupAvatar}
                           <div className="bot-row-info">
                             <div className="bot-row-top">
                               <span className="bot-row-name">{ch.name}</span>
@@ -3751,21 +3780,27 @@ export function App() {
                           .filter(Boolean)
                           .join(" · ");
 
+                        const isRenamingSession =
+                          inlineRename?.kind === "channel" && inlineRename.id === channel.id;
                         return (
                           <div
                             key={channel.id}
-                            role="button"
-                            tabIndex={0}
-                            className={`bot-session-row ${isPrimary ? "is-primary" : "is-sub"} ${opts?.nested ? "is-nested" : ""} ${channel.id === activeChannelId ? "active" : ""} ${opts?.hasActiveDescendant && opts?.isRootCollapsed ? "has-active-child" : ""} ${sessionContextOpen ? "context-open" : ""} ${deletingChannelIds[channel.id] ? "is-deleting" : ""}`}
-                            aria-pressed={channel.id === activeChannelId}
-                            title={sessionTooltip}
-                            onClick={() => openChannelTab(channel.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                openChannelTab(channel.id);
-                              }
-                            }}
+                            role={isRenamingSession ? undefined : "button"}
+                            tabIndex={isRenamingSession ? undefined : 0}
+                            className={`bot-session-row ${isPrimary ? "is-primary" : "is-sub"} ${opts?.nested ? "is-nested" : ""} ${channel.id === activeChannelId ? "active" : ""} ${opts?.hasActiveDescendant && opts?.isRootCollapsed ? "has-active-child" : ""} ${sessionContextOpen ? "context-open" : ""} ${deletingChannelIds[channel.id] ? "is-deleting" : ""} ${isRenamingSession ? "is-renaming" : ""}`}
+                            aria-pressed={isRenamingSession ? undefined : channel.id === activeChannelId}
+                            title={isRenamingSession ? undefined : sessionTooltip}
+                            onClick={isRenamingSession ? undefined : () => openChannelTab(channel.id)}
+                            onKeyDown={
+                              isRenamingSession
+                                ? undefined
+                                : (e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      openChannelTab(channel.id);
+                                    }
+                                  }
+                            }
                             onContextMenu={(e) =>
                               openSidebarContextMenu(e, {
                                 kind: "session",
@@ -3814,16 +3849,27 @@ export function App() {
                               </span>
                             )}
                             <span className="bot-session-name">
-                              <span className="bot-session-title">{channel.worktreeBranch && `${channel.worktreeBranch} · `}{displayName}</span>
-                              {progressLabel && (
+                              {isRenamingSession ? (
+                                <InlineRenameInput
+                                  initialValue={channel.name}
+                                  ariaLabel={`重命名会话 ${channel.name}`}
+                                  disabled={renameSaving}
+                                  onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
+                                  onCancel={() => setInlineRename(null)}
+                                />
+                              ) : (
+                                <span className="bot-session-title">{channel.worktreeBranch && `${channel.worktreeBranch} · `}{displayName}</span>
+                              )}
+                              {!isRenamingSession && progressLabel && (
                                 <small className="task-activity">{progressLabel}</small>
                               )}
-                              {!!channel.session?.pendingTasks && (
+                              {!isRenamingSession && !!channel.session?.pendingTasks && (
                                 <small className="task-activity">
                                   分会话 · {channel.session.finishedPendingTasks ?? 0}/{channel.session.pendingTasks} 已结束
                                 </small>
                               )}
                             </span>
+                            {!isRenamingSession && (
                             <div
                               className="bot-session-meta"
                               onClick={(e) => e.stopPropagation()}
@@ -3862,6 +3908,7 @@ export function App() {
                                   </span>
                                 )}
                             </div>
+                            )}
                           </div>
                         );
                       };
@@ -3883,22 +3930,29 @@ export function App() {
                         }
                       };
 
+                      const isRenamingBot =
+                        inlineRename?.kind === "bot" && inlineRename.id === bot.id;
+
                       return (
                         <div
                           key={bot.id}
                           className={`bot-session-list ${isCollapsed ? "collapsed" : ""} ${!bot.enabled ? "paused" : ""}`}
                         >
                           <div
-                            role="button"
-                            tabIndex={0}
-                            className={`bot-row bot-card ${isActive && (!showDmRoot || isCollapsed) ? "active" : ""} ${hasAnyActiveSession && isCollapsed && !(isActive && !showDmRoot) ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""}`}
-                            onClick={() => void openBot()}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                void openBot();
-                              }
-                            }}
+                            role={isRenamingBot ? undefined : "button"}
+                            tabIndex={isRenamingBot ? undefined : 0}
+                            className={`bot-row bot-card ${isActive && (!showDmRoot || isCollapsed) ? "active" : ""} ${hasAnyActiveSession && isCollapsed && !(isActive && !showDmRoot) ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""} ${isRenamingBot ? "is-renaming" : ""}`}
+                            onClick={isRenamingBot ? undefined : () => void openBot()}
+                            onKeyDown={
+                              isRenamingBot
+                                ? undefined
+                                : (e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      void openBot();
+                                    }
+                                  }
+                            }
                             onContextMenu={(e) =>
                               openSidebarContextMenu(e, {
                                 kind: "bot",
@@ -3948,15 +4002,28 @@ export function App() {
                             </div>
                             <div className="bot-row-info">
                               <div className="bot-row-top">
-                                <span className="bot-row-name">{bot.name}</span>
-                                {!bot.enabled ? (
-                                  <span className="bot-state-pill paused">已暂停</span>
-                                ) : bot.status === "busy" ? (
-                                  <span className="bot-state-pill busy">运行中</span>
-                                ) : null}
+                                {isRenamingBot ? (
+                                  <InlineRenameInput
+                                    initialValue={bot.name}
+                                    ariaLabel={`重命名 Bot ${bot.name}`}
+                                    disabled={renameSaving}
+                                    onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
+                                    onCancel={() => setInlineRename(null)}
+                                  />
+                                ) : (
+                                  <>
+                                    <span className="bot-row-name">{bot.name}</span>
+                                    {!bot.enabled ? (
+                                      <span className="bot-state-pill paused">已暂停</span>
+                                    ) : bot.status === "busy" ? (
+                                      <span className="bot-state-pill busy">运行中</span>
+                                    ) : null}
+                                  </>
+                                )}
                               </div>
                               <div className="bot-row-sub">{recent && recent.id !== dmId ? recent.name : bot.role}</div>
                             </div>
+                            {!isRenamingBot && (
                             <div className="bot-row-controls">
                               {recent && <time dateTime={recent.updatedAt} title={formatMessageTimestamp(recent.updatedAt)}>{sidebarTime(recent.updatedAt)}</time>}
                               {sessions.length > 0 && isCollapsed && (
@@ -3968,6 +4035,7 @@ export function App() {
                                 </span>
                               )}
                             </div>
+                            )}
                           </div>
 
                           {hasVisibleSessions && (
@@ -4041,8 +4109,12 @@ export function App() {
 
               <div className="sec-divider" />
               <ProjectSidebar projects={projects} channels={channels} bots={bots} query={q} active={activeChannel}
-                attention={attentionChannelSet} onOpen={openChannelTab} onNew={setWorkspaceTarget}
+                attention={attentionChannelSet} inlineRename={inlineRename} renameSaving={renameSaving}
+                onOpen={openChannelTab} onNew={setWorkspaceTarget}
                 onMenu={(e, channel) => openSidebarContextMenu(e, { kind: "session", channel, bot: botMap.get(channel.memberBotIds[0]) })}
+                onStartRenameProject={project => setInlineRename({ kind: "project", id: project.id, initialValue: project.name })}
+                onCommitRename={(target, next) => void handleCommitInlineRename(target, next)}
+                onCancelRename={() => setInlineRename(null)}
                 onSettings={setProjectSettings} onSearch={setSearchScope} onRemove={removeProject}
                 onVisibility={project => void saveProject({ ...project, preferences: { ...project.preferences, hidden: !project.preferences?.hidden } })
                   .catch(e => showToastMsg(String(e)))} />
@@ -4061,6 +4133,24 @@ export function App() {
                         const bot = botMap.get(channel.memberBotIds[0]);
                         const source = [bot?.name || channel.memberBotIds[0], projects.find(p => p.id === channel.projectId)?.name,
                           channel.worktreeBranch].filter(Boolean).join(" · ");
+                        const isRenamingArchived = inlineRename?.kind === "channel" && inlineRename.id === channel.id;
+                        if (isRenamingArchived) {
+                          return (
+                            <div key={channel.id} className="archived-session-row is-renaming">
+                              <BotAvatar value={bot?.avatar} size="sm" />
+                              <span className="bot-row-info">
+                                <InlineRenameInput
+                                  initialValue={channel.name}
+                                  ariaLabel={`重命名会话 ${channel.name}`}
+                                  disabled={renameSaving}
+                                  onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
+                                  onCancel={() => setInlineRename(null)}
+                                />
+                                <span className="bot-row-sub">{source}</span>
+                              </span>
+                            </div>
+                          );
+                        }
                         return (
                           <button key={channel.id} type="button" className="archived-session-row"
                             aria-label={`恢复会话 ${channel.name} · ${source}`}
@@ -5316,6 +5406,14 @@ export function App() {
                                 {att.uploading && (
                                   <span className="composer-att-uploading-mask">上传中</span>
                                 )}
+                                {largeWarn && !att.uploading && (
+                                  <span
+                                    className="composer-att-image-badge"
+                                    title="图片超过 5MB，上传或发送可能较慢"
+                                  >
+                                    较大
+                                  </span>
+                                )}
                               </button>
                               <button
                                 type="button"
@@ -5324,48 +5422,38 @@ export function App() {
                                 title="移除此图片"
                                 onClick={() => removePendingAttachment(idx)}
                               >
-                                <IconClose size={11} />
+                                <IconClose size={10} />
                               </button>
-                              <div className="composer-att-card-meta">
-                                <span className="composer-att-card-size">
-                                  {sizeText || "图片"}
-                                </span>
-                                {largeWarn && (
-                                  <span
-                                    className="composer-att-large-badge"
-                                    title="图片超过 5MB，上传或发送可能较慢"
-                                  >
-                                    较大
-                                  </span>
-                                )}
-                              </div>
                             </div>
                           );
                         }
+                        const displayName = att.name || att.path;
+                        const fileKind = resolveFileIconKind(displayName);
+                        const typeLabel = formatAttachmentTypeLabel(displayName);
+                        const metaText = att.uploading
+                          ? "上传中…"
+                          : [typeLabel, sizeText].filter(Boolean).join(" · ") || "文件";
                         return (
                           <div
                             key={att.id || `${att.path}-${idx}`}
                             className={`composer-att-card file ${att.uploading ? "uploading" : ""}`}
+                            title={displayName}
                           >
-                            <div className="composer-att-file-icon">
-                              <FileTypeIcon name={att.name || att.path} size={16} />
+                            <div className="composer-att-file-icon" data-kind={fileKind}>
+                              <FileTypeIcon name={displayName} size={17} />
                             </div>
                             <div className="composer-att-file-info">
-                              <span className="composer-att-name" title={att.name || att.path}>
-                                {att.name || att.path}
-                              </span>
-                              <span className="composer-att-card-size">
-                                {att.uploading ? "上传中…" : sizeText || "文件"}
-                              </span>
+                              <span className="composer-att-name">{displayName}</span>
+                              <span className="composer-att-card-size">{metaText}</span>
                             </div>
                             <button
                               type="button"
-                              className="composer-att-card-remove"
-                              aria-label={`移除 ${att.name || att.path}`}
+                              className="composer-att-file-remove"
+                              aria-label={`移除 ${displayName}`}
                               title="移除此附件"
                               onClick={() => removePendingAttachment(idx)}
                             >
-                              <IconClose size={11} />
+                              <IconClose size={12} />
                             </button>
                           </div>
                         );
@@ -5795,11 +5883,10 @@ export function App() {
         menu={sidebarContextMenu}
         onClose={() => setSidebarContextMenu(null)}
         onRenameBot={(bot) =>
-          setRenameDialog({
+          setInlineRename({
             kind: "bot",
             id: bot.id,
-            title: "重命名 Bot",
-            value: bot.name,
+            initialValue: bot.name,
           })
         }
         onCreateChild={(botId, parentId, rt) => void createSession(botId, rt, parentId)}
@@ -5822,11 +5909,10 @@ export function App() {
           })
         }
         onRenameChannel={(channel) =>
-          setRenameDialog({
+          setInlineRename({
             kind: "channel",
             id: channel.id,
-            title: channel.type === "group" ? "重命名群聊" : "重命名会话",
-            value: channel.name,
+            initialValue: channel.name,
           })
         }
         onCopyChannelPath={(channel) =>
@@ -5929,60 +6015,6 @@ export function App() {
         onResetChannel={(channel, title) => void handleResetChannelContext(channel.id, title)}
         onCopyFilePath={(relPath) => void copyPathToClipboard(relPath)}
       />
-
-      {renameDialog && (
-        <div
-          className="modal-backdrop"
-          onClick={() => !renameSaving && setRenameDialog(null)}
-        >
-          <div className="modal compact-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>{renameDialog.title}</h3>
-              <button
-                type="button"
-                className="icon-btn"
-                disabled={renameSaving}
-                onClick={() => setRenameDialog(null)}
-              >
-                <IconClose size={14} />
-              </button>
-            </div>
-            <form onSubmit={(e) => void handleSubmitRename(e)}>
-              <div className="modal-body">
-                <div className="field">
-                  <label>新名称</label>
-                  <input
-                    autoFocus
-                    maxLength={80}
-                    value={renameDialog.value}
-                    onChange={(e) =>
-                      setRenameDialog((cur) => (cur ? { ...cur, value: e.target.value } : null))
-                    }
-                    placeholder="输入名称..."
-                  />
-                </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={renameSaving}
-                    onClick={() => setRenameDialog(null)}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn primary"
-                    disabled={renameSaving || !renameDialog.value.trim()}
-                  >
-                    {renameSaving ? "保存中..." : "保存"}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {deleteDialog && (
         <div

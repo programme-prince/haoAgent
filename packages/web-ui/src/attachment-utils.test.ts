@@ -3,6 +3,7 @@ import {
   buildPastedImageName,
   extractClipboardFiles,
   extractClipboardImages,
+  formatAttachmentTypeLabel,
   formatFileSize,
   isImageAttachment,
   isLargeImageSize,
@@ -18,6 +19,15 @@ describe("attachment-utils (#6 & #7)", () => {
     expect(formatFileSize(256 * 1024)).toBe("256 KB");
     expect(formatFileSize(6.5 * 1024 * 1024)).toBe("6.5 MB");
     expect(formatFileSize(undefined)).toBe("");
+  });
+
+  it("extracts uppercase attachment type labels cleanly", () => {
+    expect(formatAttachmentTypeLabel("! 刘垚 开题答辩PPT.pptx")).toBe("PPTX");
+    expect(formatAttachmentTypeLabel("C:\\docs\\report.pdf")).toBe("PDF");
+    expect(formatAttachmentTypeLabel("notes.md")).toBe("MD");
+    expect(formatAttachmentTypeLabel(".gitignore")).toBe("");
+    expect(formatAttachmentTypeLabel("README")).toBe("");
+    expect(formatAttachmentTypeLabel("archive.verylongext")).toBe("");
   });
 
   it("flags large images above 5MB", () => {

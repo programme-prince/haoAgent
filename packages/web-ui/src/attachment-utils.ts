@@ -37,6 +37,17 @@ export function formatFileSize(bytes?: number): string {
   return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1).replace(/\.0$/, "")} MB`;
 }
 
+export function formatAttachmentTypeLabel(nameOrPath?: string): string {
+  if (!nameOrPath) return "";
+  const cleaned = nameOrPath.trim().replace(/\\/g, "/");
+  const base = cleaned.split("/").pop() || "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  const ext = base.slice(dot + 1).trim();
+  if (!ext || ext.length > 6 || !/^[a-z0-9]+$/i.test(ext)) return "";
+  return ext.toUpperCase();
+}
+
 export function isLargeImageSize(bytes?: number): boolean {
   return typeof bytes === "number" && Number.isFinite(bytes) && bytes > LARGE_IMAGE_WARN_BYTES;
 }

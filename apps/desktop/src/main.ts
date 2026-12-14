@@ -1,408 +1,82 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import fs from "node:fs";
+import { spawn } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, dialog, Menu, nativeImage, shell } from "electron";
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
-import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
-import { registerBrowserBridge } from "./browser-bridge.js";
-import { registerNotificationBridge } from "./notifications.js";
+import { fileURLToPath } from "node:url";
+import {
+  buildElectronRelaunchArgs,
+  clearElectronRunAsNodeInPlace,
+  detectDesktopRuntimeMode,
+  ELECTRON_RELAUNCH_GUARD_KEY,
+  ELECTRON_RUN_AS_NODE_KEY,
+  stripElectronRunAsNode,
+} from "./electron-env.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DAEMON_HOST = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
-const DAEMON_PORT = Number(process.env.HAOAGENT_PORT || DEFAULT_DAEMON_PORT);
-const DAEMON_URL = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
 
-const APP_ICON = app.isPackaged
-  ? path.join(process.resourcesPath, "haoagent.ico")
-  : path.resolve(__dirname, "../assets/haoagent.ico");
-
-// Windows can keep the Electron taskbar icon registered under the old dev ID.
-const LEGACY_DEV_APP_USER_MODEL_ID = "com.haoagent.desktop.dev";
-const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagent.desktop.development";
-
-let daemonProc: ChildProcess | null = null;
-let mainWindow: BrowserWindow | null = null;
-let checkingClose = false;
-let closeApproved = false;
-let daemonShutdownPromise: Promise<void> | null = null;
-
-function forceKillDaemon(proc: ChildProcess): void {
-  if (proc.exitCode !== null || proc.signalCode !== null) return;
-  if (process.platform === "win32" && proc.pid) {
-    try {
-      const killer = spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.unref();
-      return;
-    } catch {
-      // fall through to proc.kill()
-    }
-  }
-  try {
-    proc.kill("SIGKILL");
-  } catch {
-    // ignore already-exited child
-  }
-}
-
-function shutdownDaemonGracefully(timeoutMs = 6000): Promise<void> {
-  if (daemonShutdownPromise) return daemonShutdownPromise;
-  const proc = daemonProc;
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
-    if (daemonProc === proc) daemonProc = null;
-    return Promise.resolve();
-  }
-
-  daemonShutdownPromise = new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      proc.off("exit", finish);
-      proc.off("error", finish);
-      if (daemonProc === proc) daemonProc = null;
-      daemonShutdownPromise = null;
-      resolve();
-    };
-
-    const timer = setTimeout(() => {
-      forceKillDaemon(proc);
-      finish();
-    }, timeoutMs);
-
-    proc.once("exit", finish);
-    proc.once("error", finish);
-
-    if (proc.connected) {
-      try {
-        proc.send({ type: "shutdown" });
-        return;
-      } catch {
-        // fall through to signal/kill
-      }
-    }
-    if (process.platform !== "win32") {
-      try {
-        proc.kill("SIGTERM");
-        return;
-      } catch {
-        // fall through to forceKillDaemon
-      }
-    }
-    forceKillDaemon(proc);
-  });
-
-  return daemonShutdownPromise;
-}
-
-async function requestClose(win: BrowserWindow, action: "close" | "quit" | "relaunch"): Promise<void> {
-  if (checkingClose || win.isDestroyed()) return;
-  checkingClose = true;
-  try {
-    let activeWork: boolean | undefined;
-    try {
-      const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(1500) });
-      if (res.ok) activeWork = (await res.json()).activeWork;
-    } catch { /* An unreachable daemon cannot confirm that its tasks are idle. */ }
-    if (win.isDestroyed()) return;
-    if (activeWork !== false) {
-      const { response } = await dialog.showMessageBox(win, {
-        type: "warning",
-        message: activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
-        detail: "关闭 haoAgent 将终止正在运行的任务，下次打开后可点击「继续任务」。",
-        buttons: ["继续运行", action === "relaunch" ? "仍然重启" : "仍然关闭"],
-        defaultId: 0, cancelId: 0, noLink: true,
-      });
-      if (response !== 1 || win.isDestroyed()) return;
-    }
-    closeApproved = true;
-    const willQuitApp = action !== "close" || process.platform !== "darwin";
-    if (willQuitApp) {
-      if (!win.isDestroyed()) win.hide();
-      await shutdownDaemonGracefully();
-    }
-    if (action === "relaunch") app.relaunch();
-    if (action === "close") {
-      if (!win.isDestroyed()) win.close();
-    } else {
-      app.quit();
-    }
-  } finally {
-    checkingClose = false;
-    closeApproved = false;
-  }
-}
-
-async function isDaemonHealthy(): Promise<boolean> {
-  try {
-    const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(1200) });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureDaemonRunning(): Promise<void> {
-  if (await isDaemonHealthy()) return;
-
-  const daemonEntry = app.isPackaged ? path.join(process.resourcesPath, "daemon", "dist", "index.js")
-    : path.resolve(__dirname, "../../../packages/daemon/dist/index.js");
-  if (!fs.existsSync(daemonEntry)) {
-    console.warn(`[haoAgent Desktop] Daemon build not found at ${daemonEntry}; run pnpm build first.`);
-    return;
-  }
-
-  const proc = spawn(process.execPath, [daemonEntry], {
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: "1",
-      HAOAGENT_RUN_DAEMON: "1",
-      HAOAGENT_HOST: DAEMON_HOST,
-      HAOAGENT_PORT: String(DAEMON_PORT),
-    },
-    stdio: ["inherit", "inherit", "inherit", "ipc"],
-  });
-  daemonProc = proc;
-  proc.once("exit", () => {
-    if (daemonProc === proc) daemonProc = null;
-  });
-
-  for (let i = 0; i < 30; i++) {
-    if (await isDaemonHealthy()) return;
-    await new Promise((r) => setTimeout(r, 200));
-  }
-}
-
-function loadAppIcon(): Electron.NativeImage | undefined {
-  if (!fs.existsSync(APP_ICON)) return undefined;
-  const img = nativeImage.createFromPath(APP_ICON);
-  return img.isEmpty() ? undefined : img;
-}
-
-async function createMainWindow(): Promise<void> {
-  const winIcon = process.platform === "win32" ? loadAppIcon() : undefined;
-  mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 920,
-    minHeight: 620,
-    show: false,
-    title: "haoAgent",
-    ...(process.platform === "win32" && { icon: APP_ICON }),
-    backgroundColor: "#f8f8f6",
-    ...(process.platform === "win32" && {
-      titleBarStyle: "hidden",
-      titleBarOverlay: { color: "#f4f3ef", symbolColor: "#14262b", height: 44 },
-    }),
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      webviewTag: true,
-    },
-  });
-
-  // Bind taskbar icon & identity explicitly on Windows so unpackaged dev builds
-  // display haoagent.ico instead of electron.exe's embedded default atom icon.
-  if (process.platform === "win32") {
-    mainWindow.setMenuBarVisibility(false);
-    if (fs.existsSync(APP_ICON)) {
-      const appEntryDir = path.resolve(__dirname, "..");
-      mainWindow.setAppDetails({
-        appId: APP_USER_MODEL_ID,
-        appIconPath: APP_ICON,
-        appIconIndex: 0,
-        relaunchCommand: app.isPackaged
-          ? `"${process.execPath}"`
-          : `"${process.execPath}" "${appEntryDir}"`,
-        relaunchDisplayName: "haoAgent",
-      });
-    }
-  }
-
-  mainWindow.once("ready-to-show", () => {
-    console.log("[haoAgent Desktop] Window ready-to-show");
-    if (process.platform === "win32" && winIcon && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setIcon(winIcon);
-    }
-    mainWindow?.show();
-    mainWindow?.focus();
-  });
-
-  mainWindow.webContents.on("did-fail-load", (_ev, code, desc, url) => {
-    console.error(`[haoAgent Desktop] did-fail-load (${code}): ${desc} @ ${url}`);
-  });
-  mainWindow.webContents.on("console-message", (_ev, level, message) => {
-    if (level >= 2) console.error(`[haoAgent Renderer] ${message}`);
-  });
-  mainWindow.on("unresponsive", () => {
-    console.warn("[haoAgent Desktop] Main window became unresponsive");
-  });
-  mainWindow.on("responsive", () => {
-    console.log("[haoAgent Desktop] Main window recovered responsiveness");
-  });
-
-  setTimeout(() => {
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-      console.log("[haoAgent Desktop] Fallback show window");
-      mainWindow.show();
-      mainWindow.focus();
-    }
-  }, 2500);
-
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
-    return { action: "deny" };
-  });
-
-  const builtIndex = app.isPackaged ? path.join(process.resourcesPath, "web-ui", "index.html")
-    : path.resolve(__dirname, "../../../packages/web-ui/dist/index.html");
-  const entryUrl = new URL(process.env.HAOAGENT_WEB_URL || (
-    fs.existsSync(builtIndex) ? pathToFileURL(builtIndex).href : "http://127.0.0.1:5173/"
-  ));
-  const win = mainWindow;
-  win.webContents.on("will-navigate", (event, targetUrl) => {
-    if (targetUrl === entryUrl.href) return;
-    console.warn(`[haoAgent Desktop] Blocked unexpected main-frame navigation to ${targetUrl}`);
-    event.preventDefault();
-  });
-  win.webContents.on("render-process-gone", (_event, details) => {
+function relaunchWithoutRunAsNode(): void {
+  if (process.env[ELECTRON_RELAUNCH_GUARD_KEY] === "1") {
     console.error(
-      `[haoAgent Desktop] render-process-gone: reason=${details.reason} exitCode=${details.exitCode}`
+      `[haoAgent Desktop] Failed to relaunch Electron out of ${ELECTRON_RUN_AS_NODE_KEY} mode.\n` +
+        `Please unset ${ELECTRON_RUN_AS_NODE_KEY} and try again:\n` +
+        `  PowerShell: Remove-Item Env:\\${ELECTRON_RUN_AS_NODE_KEY}; pnpm dev:desktop\n` +
+        `  Bash/Zsh:   env -u ${ELECTRON_RUN_AS_NODE_KEY} pnpm dev:desktop`
     );
-    if (details.reason === "clean-exit" || win.isDestroyed()) return;
-    void dialog
-      .showMessageBox(win, {
-        type: "error",
-        message: "haoAgent 界面渲染进程异常退出",
-        detail: `原因：${details.reason}（退出码 ${details.exitCode}）。可能是大文件渲染或内存压力导致，点击「重新加载」可恢复界面，后台运行中的会话不会丢失。`,
-        buttons: ["重新加载", "暂不处理"],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-      })
-      .then(({ response }) => {
-        if (response === 0 && !win.isDestroyed()) {
-          void win.loadURL(entryUrl.href);
-        }
-      })
-      .catch(() => {
-        // ignore dialog errors during shutdown
-      });
-  });
-  win.webContents.ipc.handle("haoagent:choose-project", async (event) => {
-    if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href) {
-      throw new Error("无法选择项目目录");
-    }
-    const result = await dialog.showOpenDialog(win, { title: "添加项目", properties: ["openDirectory"] });
-    return result.filePaths[0] ?? null;
-  });
-  win.webContents.ipc.handle("haoagent:reveal-file", async (event, file: unknown) => {
-    if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href ||
-        typeof file !== "string" || !path.isAbsolute(file) ||
-        (process.platform === "win32" && !/^[a-z]:[\\/][^:]*$/i.test(file))) {
-      throw new Error("无法定位此文件路径");
-    }
-    const stat = await fs.promises.stat(file).catch(() => null);
-    if (!stat || (!stat.isFile() && !stat.isDirectory())) throw new Error("文件或文件夹不存在");
-    shell.showItemInFolder(path.normalize(file));
-  });
-  win.on("close", event => {
-    if (closeApproved) return;
-    event.preventDefault();
-    void requestClose(win, "close");
-  });
-  win.on("closed", () => { mainWindow = null; });
-  win.webContents.on("context-menu", (_event, { isEditable, editFlags }) => {
-    if (!isEditable) return;
-    Menu.buildFromTemplate([
-      { label: "剪切", role: "cut", enabled: editFlags.canCut },
-      { label: "复制", role: "copy", enabled: editFlags.canCopy },
-      { label: "粘贴", role: "paste", enabled: editFlags.canPaste },
-      { type: "separator" },
-      { label: "全选", role: "selectAll", enabled: editFlags.canSelectAll },
-    ]).popup({ window: win });
-  });
-  registerApplicationMenu(win, entryUrl.href, () => void requestClose(win, "relaunch"));
-  registerBrowserBridge(win, entryUrl.href);
-  registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
-  await mainWindow.loadURL(entryUrl.href);
-}
+    process.exit(1);
+  }
 
-function ensureDevStartMenuShortcut(): void {
-  if (process.platform !== "win32" || app.isPackaged || !fs.existsSync(APP_ICON)) return;
-  try {
-    const programsDir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
-    const appEntryDir = path.resolve(__dirname, "..");
-    const devShortcutPath = path.join(programsDir, "haoAgent (Dev).lnk");
-    const wroteShortcut = shell.writeShortcutLink(devShortcutPath, "create", {
-      target: process.execPath,
-      args: `"${appEntryDir}"`,
-      cwd: appEntryDir,
-      description: "haoAgent",
-      icon: APP_ICON,
-      iconIndex: 0,
-      appUserModelId: APP_USER_MODEL_ID,
+  const { env: cleanEnv, activeValue } = stripElectronRunAsNode(process.env);
+  cleanEnv[ELECTRON_RELAUNCH_GUARD_KEY] = "1";
+
+  const detected =
+    activeValue !== undefined ? `${ELECTRON_RUN_AS_NODE_KEY}=${activeValue}` : ELECTRON_RUN_AS_NODE_KEY;
+  console.warn(
+    `[haoAgent Desktop] Detected ${detected} in environment; clearing it and relaunching Electron in desktop mode...`
+  );
+
+  const appDir = path.resolve(__dirname, "..");
+  const args = buildElectronRelaunchArgs(appDir, process.argv);
+  const child = spawn(process.execPath, args, {
+    env: cleanEnv,
+    stdio: "inherit",
+    windowsHide: false,
+  });
+
+  let childClosed = false;
+  child.on("error", (err) => {
+    childClosed = true;
+    console.error("[haoAgent Desktop] Failed to relaunch Electron:", err);
+    process.exit(1);
+  });
+
+  child.on("close", (code, signal) => {
+    childClosed = true;
+    if (code === null) {
+      console.error(`[haoAgent Desktop] Relaunched Electron exited with signal ${signal}`);
+      process.exit(1);
+    }
+    process.exit(code);
+  });
+
+  const signals: NodeJS.Signals[] =
+    process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGUSR2"];
+  for (const signal of signals) {
+    process.on(signal, () => {
+      if (!childClosed) {
+        child.kill(signal);
+      }
     });
-    if (!wroteShortcut) throw new Error(`Could not write ${devShortcutPath}`);
-
-    const legacyShortcutPath = path.join(programsDir, "Electron.lnk");
-    if (!fs.existsSync(legacyShortcutPath)) return;
-    const legacy = shell.readShortcutLink(legacyShortcutPath);
-    const isHaoAgentShortcut = legacy.appUserModelId === LEGACY_DEV_APP_USER_MODEL_ID ||
-      legacy.appUserModelId === APP_USER_MODEL_ID;
-    if (!isHaoAgentShortcut || !legacy.target || !fs.existsSync(legacy.target)) return;
-
-    // The pnpm package link and process.execPath may point at the same executable.
-    const legacyTarget = fs.realpathSync.native(legacy.target).toLowerCase();
-    const currentTarget = fs.realpathSync.native(process.execPath).toLowerCase();
-    if (legacyTarget === currentTarget) fs.unlinkSync(legacyShortcutPath);
-  } catch (err) {
-    console.warn("[haoAgent Desktop] Failed to update dev Start Menu shortcut:", err);
   }
 }
 
-app.whenReady().then(async () => {
-  app.setName("haoAgent");
-  if (process.platform === "win32") {
-    app.setAppUserModelId(APP_USER_MODEL_ID);
-    ensureDevStartMenuShortcut();
-  }
-  configureAboutPanel();
-  await ensureDaemonRunning();
-  await createMainWindow();
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createMainWindow();
-    }
-  });
-});
-
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
-  }
-});
-
-app.on("before-quit", event => {
-  if (mainWindow && !mainWindow.isDestroyed() && !closeApproved) {
-    event.preventDefault();
-    void requestClose(mainWindow, "quit");
-    return;
-  }
-  if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null) {
-    event.preventDefault();
-    void shutdownDaemonGracefully().finally(() => app.quit());
-  }
-});
-
-app.on("will-quit", () => {
-  if (daemonProc && daemonProc.exitCode === null && daemonProc.signalCode === null && !daemonProc.killed) {
-    forceKillDaemon(daemonProc);
-  }
-});
+const mode = detectDesktopRuntimeMode();
+if (mode === "electron-run-as-node") {
+  relaunchWithoutRunAsNode();
+} else if (mode === "node") {
+  console.error(
+    `[haoAgent Desktop] This entry point must be launched with Electron, not plain Node.js. Run "pnpm dev:desktop" instead.`
+  );
+  process.exit(1);
+} else {
+  clearElectronRunAsNodeInPlace(process.env);
+  delete process.env[ELECTRON_RELAUNCH_GUARD_KEY];
+  await import("./desktop-app.js");
+}
