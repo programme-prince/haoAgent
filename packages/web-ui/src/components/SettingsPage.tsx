@@ -216,10 +216,15 @@ export function SettingsPage(props: {
   mcpServers: GlobalMcpServerRecord[];
   bots: BotConfig[];
   channels?: ChannelRecord[];
+  milestones?: import("@haoagent/shared").TokenMilestonesResponse | null;
   onRefresh: (forceRuntimeRefresh?: boolean) => Promise<void>;
   onOpenCreateBot: () => void;
   onOpenSkills?: () => void;
   onOpenAutomations?: () => void;
+  onOpenBadge?: (
+    id: import("@haoagent/shared").TokenMilestoneId,
+    data?: import("@haoagent/shared").TokenMilestonesResponse
+  ) => void;
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
 }) {
@@ -808,6 +813,22 @@ export function SettingsPage(props: {
               {installed && rt.version && (
                 <span className="cli-version-badge mono">{formatShortVersion(rt.version)}</span>
               )}
+              {installed && rt.authStatus === "authenticated" && (
+                <span
+                  className="cli-auth-badge is-authenticated"
+                  title={rt.authDetail || "已登录"}
+                >
+                  已登录
+                </span>
+              )}
+              {installed && rt.authStatus === "unauthenticated" && (
+                <span
+                  className="cli-auth-badge is-unauthenticated"
+                  title={rt.authDetail || "尚未登录"}
+                >
+                  未登录
+                </span>
+              )}
               {installed && rt.hasUpdate && rt.latestVersion && (
                 <span className="cli-update-badge">有新版本 v{rt.latestVersion}</span>
               )}
@@ -840,10 +861,21 @@ export function SettingsPage(props: {
                     type="button"
                     className="btn sm"
                     disabled={busyRuntime !== null}
+                    title={
+                      rt.authStatus === "authenticated"
+                        ? rt.authDetail
+                          ? `${rt.authDetail} · 点击重新登录或切换账号`
+                          : "重新登录或切换账号"
+                        : "发起 CLI 登录授权"
+                    }
                     onClick={() => void handleRuntimeLogin(rt, "link")}
                   >
                     <IconLink size={13} />
-                    {isLoggingIn ? "获取链接中..." : "登录"}
+                    {isLoggingIn
+                      ? "获取链接中..."
+                      : rt.authStatus === "authenticated"
+                        ? "重新登录"
+                        : "登录"}
                   </button>
                 )}
               </>
@@ -1237,7 +1269,15 @@ export function SettingsPage(props: {
         </aside>
 
         <section className="settings-content">
-          {props.activeTab === "usage" && <UsagePanel bots={props.bots} channels={props.channels} />}
+          {props.activeTab === "usage" && (
+            <UsagePanel
+              bots={props.bots}
+              channels={props.channels}
+              milestones={props.milestones}
+              onOpenBadge={props.onOpenBadge}
+              onToast={props.onToast}
+            />
+          )}
           {/* ── Tab 1: 智能体 CLI ── */}
           {props.activeTab === "runtimes" && (
             <div className="settings-section">

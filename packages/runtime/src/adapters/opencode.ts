@@ -1,4 +1,5 @@
 import { tokenUsage } from "../usage.js";
+import { probeOpenCodeAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -1997,9 +1998,13 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
           // fallback to bin
         }
       })();
-      const [models] = await Promise.all([discoverOpenCodeModels(bin), locatePromise]);
+      const [models, auth] = await Promise.all([
+        discoverOpenCodeModels(bin),
+        probeOpenCodeAuthStatus(bin),
+        locatePromise,
+      ]);
       const version = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim() || "installed";
-      return { ...meta, available: true, version, binaryPath: resolvedPath, models };
+      return { ...meta, available: true, version, binaryPath: resolvedPath, models, ...auth };
     } catch {
       return {
         ...meta,

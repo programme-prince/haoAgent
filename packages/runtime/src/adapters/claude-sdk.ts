@@ -1,4 +1,5 @@
 import { claudeUsage, count } from "../usage.js";
+import { probeClaudeAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -480,8 +481,19 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
     try {
       const executable = await resolveClaudeExecutable(bin);
       const { stdout } = await execFileAsync(executable, ["--version"], { timeout: 5000 });
-      return { ...meta, available: true, version: stdout.trim(), binaryPath: executable,
-        models: readClaudeLocalModels(), automaticApproval: await probeClaudeAutomatic(executable) };
+      const [automaticApproval, auth] = await Promise.all([
+        probeClaudeAutomatic(executable),
+        probeClaudeAuthStatus(executable),
+      ]);
+      return {
+        ...meta,
+        available: true,
+        version: stdout.trim(),
+        binaryPath: executable,
+        models: readClaudeLocalModels(),
+        automaticApproval,
+        ...auth,
+      };
     } catch {
       return {
         ...meta,

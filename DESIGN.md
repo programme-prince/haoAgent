@@ -16,6 +16,7 @@ description: Original warm-porcelain and mineral-teal desktop design system craf
 - **暖瓷器层次（Warm Porcelain Hierarchy）**：顶栏使用淡石白（`#f4f3ef`），侧栏与外框使用极浅宣纸白（`#f8f8f6`），中心画布使用柔白（`#fefefe`），悬浮卡片与弹窗使用纯白（`#ffffff`）——整体轻盈通透、不发黄也不冷硬，同时保留清晰的 4 层空间深度。
 - **深墨青主调 + 矿石青点缀**：核心文字与主操作按钮采用带青调的深墨色（`#14262b`），取代死板纯黑；标志性矿石青（`#0f766e`）作为唯一品牌交互色，用于 Logo 双星点、焦点态、`@Bot` 提及、激活态与关键链接。
 - **高密度工具美学**：基准正文 `13px`，高频辅助标签 `11px`–`12px`，服务于多会话切换、工具调用轨迹、代码对比与并发审批。
+- **清透瓷釉毛玻璃（Frosted Porcelain Glass，审美偏好）**：弹窗、纪念徽章/里程碑展示、悬浮浮层与重点卡片优先采用通透温润的**毛玻璃质感**（半透明暖瓷白底 + `backdrop-filter: blur(...) saturate(...)` + 玻璃高光描边 + 柔光折射），兼顾高级仪式感与正文清晰可读性。
 
 ## Colors
 
@@ -44,6 +45,13 @@ description: Original warm-porcelain and mineral-teal desktop design system craf
   - `border` (`#ebeae4`)：1px 极细暖灰分割线与静态卡片描边；`border-strong` (`#dcdad2`)：输入框与次级按钮描边。
   - `success` (`#15803d`)、`warning` (`#b45309`)、`error` (`#be123c` / 绛红) 及其 `*-soft` 浅底色，全部满足 WCAG AA 对比度；`timeline-spine` (`#b87a62` / 暖赭) 用于右侧时间线主干轨道。
   - **思考强度特效色（Effort Violet）**：`effort-purple` (`#7c3aed`)、`effort-purple-bright` (`#a855f7`)、`effort-purple-magenta` (`#d946ef`)、`effort-purple-soft` (`rgba(124, 58, 237, 0.1)`) 与 `effort-purple-glow` (`rgba(147, 51, 234, 0.34)`)，专用于模型思考强度滑块的高阶档位高亮与切换光效。
+- **毛玻璃材质色（Porcelain Frosted Glass）**：
+  - `glass-surface` (`rgba(254, 254, 252, 0.72)`)：展示型毛玻璃弹窗与悬浮纪念卡主底色，保留温润宣纸白通透感。
+  - `glass-surface-strong` (`rgba(255, 255, 255, 0.84)`)：高信息密度或含表单控件的毛玻璃弹窗底色，确保文字高对比度。
+  - `glass-border` (`rgba(255, 255, 255, 0.68)`)：毛玻璃玻璃边缘内折射高光描边。
+  - `glass-border-subtle` (`rgba(20, 38, 43, 0.08)`)：浅色背景下防止玻璃边缘发虚的极细深墨外描边。
+  - `glass-highlight` (`rgba(255, 255, 255, 0.55)`)：顶缘柔光反射与轻渐变高光层。
+  - `backdrop-glass` (`rgba(20, 38, 43, 0.24)`)：毛玻璃弹窗专属轻盈遮罩，配合较强背景模糊透出柔和环境色。
 
 ```yaml
 colors:
@@ -88,7 +96,13 @@ colors:
   effort-purple-magenta: "#d946ef"
   effort-purple-soft: "rgba(124, 58, 237, 0.1)"
   effort-purple-glow: "rgba(147, 51, 234, 0.34)"
+  glass-surface: "rgba(254, 254, 252, 0.72)"
+  glass-surface-strong: "rgba(255, 255, 255, 0.84)"
+  glass-border: "rgba(255, 255, 255, 0.68)"
+  glass-border-subtle: "rgba(20, 38, 43, 0.08)"
+  glass-highlight: "rgba(255, 255, 255, 0.55)"
   backdrop: "rgba(20, 38, 43, 0.28)"
+  backdrop-glass: "rgba(20, 38, 43, 0.24)"
 ```
 
 ## Typography
@@ -181,7 +195,11 @@ spacing:
 
 - **Level 0（壳层底板）**：无阴影，依靠表面色差与 1px `border` 划分区域。
 - **Level 1（悬浮输入卡 / 信息卡片）**：`surface-elevated` (`#ffffff`) + 1px `border` + `--shadow-card`（`0 2px 12px rgba(20, 38, 43, 0.05), 0 1px 2px rgba(20, 38, 43, 0.04)`）。
-- **Level 2（弹出菜单 / 下拉选择器 / 模态弹窗）**：`surface-elevated` (`#ffffff`) + 1px `border` + `--shadow-modal`（`0 20px 48px rgba(20, 38, 43, 0.16), 0 2px 8px rgba(20, 38, 43, 0.06)`）；弹窗遮罩使用 `backdrop` + `backdrop-filter: blur(2px)`。
+- **Level 2（弹出菜单 / 下拉选择器 / 模态弹窗）**：`surface-elevated` (`#ffffff`) 或 `glass-surface-strong` + 1px `border` + `--shadow-modal`（`0 20px 48px rgba(20, 38, 43, 0.16), 0 2px 8px rgba(20, 38, 43, 0.06)`）；弹窗遮罩使用 `backdrop` + `backdrop-filter: blur(2px)`。
+- **Level 3（毛玻璃仪式感弹窗 / 纪念徽章与重点浮层 — 优先偏好）**：
+  - 面板采用 `background: var(--color-glass-surface)`（若内含密集表单则用 `var(--color-glass-surface-strong)`），叠加 `backdrop-filter: blur(22px) saturate(160%)` 与微弱顶部玻璃高光（`inset 0 1px 0 var(--color-glass-highlight)`），外框使用 `1px solid var(--color-glass-border)` 配 `0 0 0 1px var(--color-glass-border-subtle)`，确保在浅色画布上既有晶莹高光边又轮廓清晰。
+  - 背板遮罩采用 `var(--color-backdrop-glass)` + `backdrop-filter: blur(10px)`，让背后工作台与背景动效隐约透色，营造柔和层次感而不干扰主体阅读。
+  - 环境氛围光（Ambient Glow）应克制低饱和（如矿石青或徽章对应金属色柔光），绝不使用高饱和霓虹糊底；在 `@supports not (backdrop-filter: blur(1px))` 或省电/降级模式下回退至高不透明暖白底色。
 - **焦点环（Focus Ring）**：交互聚焦统一使用 `border-color: var(--color-accent)` 与轻柔青色外环 `0 0 0 2px var(--color-accent-ring)`。
 
 ## Shapes
@@ -260,7 +278,7 @@ motion:
 - **危险按钮（`button-danger`）**：釉白底 + `error-border` 浅红边框 + `error` 绛红字，悬停切 `error-soft`。
 - **图标按钮（`button-icon`）**：`26px`（内容区）或 `28px`（顶栏）透明正方形，悬停切 `surface-hover`，必须提供 `title` 或 `aria-label`。
 - **输入框（`input-default`）**：釉白底 + `border-strong` + `8px` 圆角，聚焦切 `accent` 矿石青描边与柔光环。
-- **卡片与弹窗**：统一 `surface-elevated` 釉白底 + 1px `border`，卡片圆角 `12px` + `--shadow-card`，弹窗圆角 `16px` + `--shadow-modal`。
+- **卡片与弹窗**：普通功能卡片使用 `surface-elevated` 釉白底 + 1px `border`（圆角 `12px` + `--shadow-card`）；重点弹窗、纪念/仪式感浮层与新建弹窗优先采用毛玻璃材质（`glass-modal-surface`，`glass-surface` / `glass-surface-strong` + `backdrop-filter: blur(22px) saturate(160%)` + 玻璃高光描边，圆角 `16px` + `--shadow-modal`）。
 
 ```yaml
 components:
@@ -327,6 +345,11 @@ components:
     textColor: "{colors.primary}"
     rounded: "{rounded.xl}"
     padding: 16px
+  glass-modal-surface:
+    backgroundColor: "{colors.glass-surface}"
+    textColor: "{colors.primary}"
+    rounded: "{rounded.xl}"
+    padding: 20px
   popover-menu:
     backgroundColor: "{colors.surface-elevated}"
     textColor: "{colors.primary}"
@@ -337,6 +360,7 @@ components:
 ## Do's and Don'ts
 
 - **Do** 优先复用 `@packages/web-ui/src/tokens.css` 与 `@packages/web-ui/src/styles.css` 顶部的语义变量，保持暖宣纸表面与矿石青强调色的一致性。
+- **Do** 新建弹窗、里程碑/徽章弹窗及展示型浮层优先采用「瓷釉毛玻璃」视觉风格（复用 `--color-glass-*` Token + `backdrop-filter` + 顶部内高光边），兼顾通透美感与高对比度阅读。
 - **Do** 给所有横向 Flex/Grid 容器加上 `min-width: 0`，对长标题、路径和 Bot 名称做单行截断，防止侧栏或顶栏溢出。
 - **Do** 保证正文与可交互文字满足 WCAG AA 对比度（4.5:1）；`muted` (`#7c878b`) 仅用于时间戳与弱提示，不用于正文或报错。
 - **Do** 在 Electron 顶栏可拖拽区域（`-webkit-app-region: drag`）内的所有按钮/控件上显式声明 `-webkit-app-region: no-drag`。
@@ -344,3 +368,4 @@ components:
 - **Don't** 在同一视图或弹窗内并列多个深墨主按钮（`button-primary`），次要动作一律降级为 `button-secondary` 或 `button-icon`。
 - **Don't** 引入半像素字号（`10.5px` / `11.5px` / `12.5px`）或非标圆角值（`7px` / `9px` / `11px` / `13px`）。
 - **Don't** 给静态列表项叠加弹窗级重阴影（`--shadow-modal` 仅用于真正浮起的菜单与模态框）。
+- **Don't** 制作过暗发灰或透明度过低（alpha `< 0.65`）的劣质毛玻璃，导致背景文字穿透干扰正文阅读。

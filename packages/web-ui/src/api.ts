@@ -186,6 +186,12 @@ export const api = {
       method: "POST", body: JSON.stringify({ provider, target, text }), signal,
     }),
   usage: (params: URLSearchParams) => request<{ rows: import("@haoagent/shared").UsageRow[]; details: import("@haoagent/shared").UsageRow[] }>(`/api/v1/usage?${params}`),
+  usageMilestones: () => request<import("@haoagent/shared").TokenMilestonesResponse>("/api/v1/usage/milestones"),
+  celebrateTokenMilestone: (milestoneId: import("@haoagent/shared").TokenMilestoneId) =>
+    request<{ celebratedId: import("@haoagent/shared").TokenMilestoneId }>("/api/v1/usage/milestones/celebrate", {
+      method: "POST",
+      body: JSON.stringify({ milestoneId }),
+    }),
   getSystemInfo: () => request<SystemInfoResponse>("/api/v1/system/info"),
   updateSettings: (patch: UpdateAppSettingsInput) =>
     request<{ settings: AppSettings }>("/api/v1/settings", {

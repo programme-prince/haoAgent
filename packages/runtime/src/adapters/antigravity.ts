@@ -1,4 +1,5 @@
 import { tokenUsage } from "../usage.js";
+import { probeAntigravityAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -314,8 +315,9 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
       } catch {
         // fallback to bin
       }
+      const auth = await probeAntigravityAuthStatus(bin);
       const version = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim() || "installed";
-      return { ...meta, available: true, version, binaryPath: resolvedPath };
+      return { ...meta, available: true, version, binaryPath: resolvedPath, ...auth };
     } catch {
       return {
         ...meta,

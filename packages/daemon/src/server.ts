@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   AnswerWorkItemInputSchema,
+  CelebrateTokenMilestoneInputSchema,
   CloseWorkItemInputSchema,
   CommentWorkItemInputSchema,
   CreateAutomationInputSchema,
@@ -56,6 +57,7 @@ import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
+import { getTokenMilestones, markTokenMilestoneCelebrated } from "./core/usage-milestones.js";
 import { taskProject } from "./core/project-root.js";
 import {
   containsDirectory,
@@ -533,6 +535,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const details = url.searchParams.has("page") ? db.prepare(`SELECT ${dimensions}, at, input, output, cached, 1 AS records
           ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20) : [];
         return sendJson(res, 200, { rows, details });
+      }
+      if (pathname === "/api/v1/usage/milestones" && req.method === "GET") {
+        return sendJson(res, 200, getTokenMilestones(db));
+      }
+      if (pathname === "/api/v1/usage/milestones/celebrate" && req.method === "POST") {
+        const body = CelebrateTokenMilestoneInputSchema.parse(await readJsonBody(req));
+        const celebratedId = markTokenMilestoneCelebrated(db, body.milestoneId);
+        return sendJson(res, 200, { celebratedId });
       }
       // ── 内置 Hub MCP Streamable HTTP 端点 ──
       if (pathname === "/mcp" && req.method === "POST") {

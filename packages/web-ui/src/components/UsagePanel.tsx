@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
-import type { BotConfig, ChannelRecord, UsageRow } from "@haoagent/shared";
+import type {
+  BotConfig,
+  ChannelRecord,
+  TokenMilestoneId,
+  TokenMilestonesResponse,
+  UsageRow,
+} from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconRefresh, IconChevronLeft, IconChevronRight } from "../icons.js";
+import { TokenBadgeModal } from "./TokenBadgeModal.js";
+import { TokenBadgeCompactPill, TokenBadgeWall } from "./TokenBadgeWall.js";
 import "./usage.css";
 
 const format = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format;
@@ -69,8 +77,22 @@ function ModelBreakdown({ rows, ranks, sum, last, span }: {
   </>;
 }
 
-export function UsagePanel({ compact, bots, channels, onOpen }: {
-  compact?: boolean; bots: BotConfig[]; channels?: ChannelRecord[]; onOpen?: () => void;
+export function UsagePanel({
+  compact,
+  bots,
+  channels,
+  milestones,
+  onOpen,
+  onOpenBadge,
+  onToast,
+}: {
+  compact?: boolean;
+  bots: BotConfig[];
+  channels?: ChannelRecord[];
+  milestones?: TokenMilestonesResponse | null;
+  onOpen?: () => void;
+  onOpenBadge?: (id: TokenMilestoneId, data?: TokenMilestonesResponse) => void;
+  onToast?: (msg: string) => void;
 }) {
   const [period, setPeriod] = useState(compact ? "全部" : "7 天");
   const [start, setStart] = useState(day(shift(new Date(), -6)));
@@ -80,6 +102,8 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
   const [models, setModels] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.usage>>>();
+  const [localMilestones, setLocalMilestones] = useState<TokenMilestonesResponse | null>(null);
+  const [localBadgeId, setLocalBadgeId] = useState<TokenMilestoneId | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const custom = period === "自定义";
@@ -121,6 +145,19 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
     });
     return () => { cancelled = true; };
   }, [period, start, end, compact, page, refresh]);
+  useEffect(() => {
+    if (milestones) return;
+    let cancelled = false;
+    api.usageMilestones().then(data => {
+      if (!cancelled) setLocalMilestones(data);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [milestones, refresh]);
+  const effectiveMilestones = milestones ?? localMilestones ?? null;
+  const handleOpenBadge = (id: TokenMilestoneId) => {
+    if (onOpenBadge) onOpenBadge(id, effectiveMilestones ?? undefined);
+    else setLocalBadgeId(id);
+  };
   const rows = result?.rows ?? [];
   const count = rows.reduce((n,r) => n + r.records, 0);
   const sum = rows.reduce((n,r) => n + total(r), 0);
@@ -193,6 +230,9 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
       {compact ? ranges :
         <button className="usage-icon" title="刷新用量" onClick={() => setRefresh(refresh+1)}><IconRefresh size={15} /></button>}
     </div>
+    {!compact && effectiveMilestones && (
+      <TokenBadgeWall data={effectiveMilestones} onOpenBadge={handleOpenBadge} />
+    )}
     {!compact && ranges}
     {custom && <div className="usage-dates"><input type="date" aria-label="开始日期" value={start} onChange={e => { setStart(e.target.value); setPage(0); }} /> 至 <input type="date" aria-label="结束日期" value={end} onChange={e => { setEnd(e.target.value); setPage(0); }} /></div>}
     {result && error && <p className="usage-error" role="alert">{error}</p>}
@@ -230,7 +270,21 @@ export function UsagePanel({ compact, bots, channels, onOpen }: {
     </>}
     {compact && <div className="usage-line usage-foot">
       <small>{!!count && (models ? `近 ${Math.min(Math.max(span,7),30)} 天趋势 · ${period}占比` : `活跃日平均用量 ${format(sum / days.size)} Token`)}</small>
-      <button className="usage-all" onClick={onOpen}>全部 Bot · 用量明细 <IconChevronRight size={12} /></button>
+      <div className="usage-line">
+        {effectiveMilestones && (
+          <TokenBadgeCompactPill data={effectiveMilestones} onOpenBadge={handleOpenBadge} />
+        )}
+        <button className="usage-all" onClick={onOpen}>全部 Bot · 用量明细 <IconChevronRight size={12} /></button>
+      </div>
     </div>}
+    {!onOpenBadge && localBadgeId && effectiveMilestones && (
+      <TokenBadgeModal
+        data={effectiveMilestones}
+        milestoneId={localBadgeId}
+        onSelectMilestone={setLocalBadgeId}
+        onClose={() => setLocalBadgeId(null)}
+        onToast={onToast}
+      />
+    )}
   </div>;
 }

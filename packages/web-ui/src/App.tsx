@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import {
   cloneDefaultNotificationPreferences,
   EMPTY_REPLY_NOTICE,
+  getTokenMilestoneIndex,
   normalizeMcpServerPayload,
   type ApprovalRecord,
   type AttachmentRecord,
@@ -22,6 +23,8 @@ import {
   type InteractiveRuntimeType,
   type RuntimeHealthInfo,
   type SystemInfoResponse,
+  type TokenMilestoneId,
+  type TokenMilestonesResponse,
   type WsServerEnvelope,
 } from "@haoagent/shared";
 import { parseGroupMentions } from "@haoagent/shared/mentions";
@@ -56,6 +59,7 @@ import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtT
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
+import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import { collectSessionChanges, type SessionFileChange } from "./session-changes.js";
 import { SessionChangesCard } from "./components/SessionChangesCard.js";
@@ -506,6 +510,10 @@ export function App() {
     index: number;
   } | null>(null);
   const [toast, setToast] = useState("");
+  const [tokenMilestones, setTokenMilestones] = useState<TokenMilestonesResponse | null>(null);
+  const [activeBadgeId, setActiveBadgeId] = useState<TokenMilestoneId | null>(null);
+  const celebratedRef = useRef<TokenMilestoneId | null>(null);
+  const milestoneCheckTimerRef = useRef<number | null>(null);
   const [daemonError, setDaemonError] = useState("");
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
@@ -769,6 +777,57 @@ export function App() {
   const showToastMsg = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 2600);
+  };
+
+  const refreshTokenMilestones = async (allowAutoCelebrate = false) => {
+    try {
+      const data = await api.usageMilestones();
+      if (
+        getTokenMilestoneIndex(data.celebratedId) > getTokenMilestoneIndex(celebratedRef.current)
+      ) {
+        celebratedRef.current = data.celebratedId;
+      }
+      setTokenMilestones(data);
+      if (
+        allowAutoCelebrate &&
+        data.highestUnlockedId &&
+        getTokenMilestoneIndex(data.highestUnlockedId) >
+          Math.max(
+            getTokenMilestoneIndex(data.celebratedId),
+            getTokenMilestoneIndex(celebratedRef.current)
+          )
+      ) {
+        const nextTier = data.highestUnlockedId;
+        celebratedRef.current = nextTier;
+        setActiveBadgeId(nextTier);
+        void api
+          .celebrateTokenMilestone(nextTier)
+          .then(({ celebratedId }) => {
+            setTokenMilestones((prev) => (prev ? { ...prev, celebratedId } : prev));
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Non-critical background check
+    }
+  };
+
+  const refreshTokenMilestonesRef = useRef(refreshTokenMilestones);
+  refreshTokenMilestonesRef.current = refreshTokenMilestones;
+
+  useEffect(() => {
+    void refreshTokenMilestonesRef.current(true);
+    return () => {
+      if (milestoneCheckTimerRef.current !== null) {
+        window.clearTimeout(milestoneCheckTimerRef.current);
+      }
+    };
+  }, []);
+
+  const openTokenBadge = (id: TokenMilestoneId, snapshot?: TokenMilestonesResponse) => {
+    if (snapshot) setTokenMilestones(snapshot);
+    setActiveBadgeId(id);
+    void refreshTokenMilestones(false);
   };
 
   const openChannelTab = (channelId: string) => {
@@ -1318,6 +1377,15 @@ export function App() {
           setFinishedChannels(previous => previous.has(env.channelId)
             ? previous
             : new Set(previous).add(env.channelId));
+        }
+        if (ev.status === "done") {
+          if (milestoneCheckTimerRef.current !== null) {
+            window.clearTimeout(milestoneCheckTimerRef.current);
+          }
+          milestoneCheckTimerRef.current = window.setTimeout(() => {
+            milestoneCheckTimerRef.current = null;
+            void refreshTokenMilestonesRef.current(true);
+          }, 900);
         }
       } else if (ev.type === "channel.created") {
         setChannels((previous) => [
@@ -4006,6 +4074,7 @@ export function App() {
               mcpServers={mcpServers}
               bots={bots}
               channels={channels}
+              milestones={tokenMilestones}
               onRefresh={refreshCore}
               onOpenCreateBot={() => setShowCreateBot(true)}
               onOpenSkills={() => {
@@ -4016,6 +4085,7 @@ export function App() {
                 setShowSettings(false);
                 setWorkspaceView("automations");
               }}
+              onOpenBadge={openTokenBadge}
               onBotDeleted={cleanupDeletedBotTabs}
               onToast={showToastMsg}
             />
@@ -4542,7 +4612,14 @@ export function App() {
                         ? `当前群内共 ${activeGroupBots.length} 个 Bot：${activeGroupBots.map((b) => b.name).join("、")}。直接发消息由主 Bot 统筹，或输入 @ 点名任意 Bot、@所有人 通知全部成员。`
                         : activeDmBot?.role || "你的专属本地智能体助手"}
                     </p>
-                    <UsagePanel compact bots={bots} onOpen={() => openSettings("usage")} />
+                    <UsagePanel
+                      compact
+                      bots={bots}
+                      milestones={tokenMilestones}
+                      onOpen={() => openSettings("usage")}
+                      onOpenBadge={openTokenBadge}
+                      onToast={showToastMsg}
+                    />
                     {activeChannel.type === "group" && (
                       <div className="welcome-actions">
                         {activeGroupBots.length > 1 && (
@@ -5920,6 +5997,15 @@ export function App() {
         void api.decideOffer(id, "accept", { note: "用户已打开 GitHub 填写页，提交状态未知" })
           .catch(err => showToastMsg(`反馈卡片状态更新失败：${String(err)}`));
       }} />}
+      {activeBadgeId && tokenMilestones && (
+        <TokenBadgeModal
+          data={tokenMilestones}
+          milestoneId={activeBadgeId}
+          onSelectMilestone={setActiveBadgeId}
+          onClose={() => setActiveBadgeId(null)}
+          onToast={showToastMsg}
+        />
+      )}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

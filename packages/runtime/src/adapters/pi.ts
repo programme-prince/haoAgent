@@ -1,4 +1,5 @@
 import { tokenUsage } from "../usage.js";
+import { probePiAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
@@ -262,8 +263,9 @@ export class PiAdapter implements AgentRuntimeAdapter {
       } catch {
         // fallback to bin
       }
+      const auth = probePiAuthStatus();
       const version = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim() || "installed";
-      return { ...meta, available: true, version, binaryPath: resolvedPath };
+      return { ...meta, available: true, version, binaryPath: resolvedPath, ...auth };
     } catch {
       return {
         ...meta,

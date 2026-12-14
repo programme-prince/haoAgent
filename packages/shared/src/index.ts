@@ -9,4 +9,5 @@ export * from "./types/events.js";
 export * from "./types/user-question.js";
 export * from "./types/notification.js";
 export * from "./types/settings.js";
+export * from "./types/milestones.js";
 export * from "./mcp-parser.js";

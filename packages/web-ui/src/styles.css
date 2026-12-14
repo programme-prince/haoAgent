@@ -7835,6 +7835,25 @@ body,
   font-weight: 500;
 }
 
+.cli-auth-badge {
+  font-size: 11px;
+  border-radius: var(--radius-full);
+  padding: 1px 8px;
+  font-weight: 500;
+}
+
+.cli-auth-badge.is-authenticated {
+  color: var(--color-success);
+  background: var(--color-success-soft);
+  border: 1px solid rgba(21, 128, 61, 0.22);
+}
+
+.cli-auth-badge.is-unauthenticated {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+  border: 1px solid rgba(180, 83, 9, 0.22);
+}
+
 .cli-row-sub {
   margin-top: 3px;
   font-size: 12px;

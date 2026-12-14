@@ -1,0 +1,473 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  TOKEN_MILESTONES,
+  computeMilestoneStarProgress,
+  type TokenMilestoneId,
+  type TokenMilestonesResponse,
+} from "@haoagent/shared";
+import { IconCheck, IconChevronLeft, IconChevronRight, IconClose } from "../icons.js";
+import { LaurelSprig, TOKEN_BADGE_PALETTES, TokenBadgeMedal } from "./TokenBadgeArt.js";
+import {
+  copyTokenBadgePngToClipboard,
+  downloadTokenBadgePng,
+  formatChineseBadgeDate,
+  formatCompactCnTokens,
+  formatEtaToMilestone,
+  formatLiveMedallionLabel,
+} from "./token-badge-export.js";
+import "./token-badges.css";
+
+const PLATFORM_DOT_COLORS = [
+  "var(--color-accent)",
+  "var(--color-usage-heat)",
+  "var(--color-usage-orange)",
+  "var(--color-usage-iris)",
+  "var(--color-usage-leaf)",
+];
+
+function IconCalendarSmall() {
+  return (
+    <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="5" width="18" height="16" rx="3" />
+      <line x1="3" y1="10" x2="21" y2="10" />
+      <line x1="8" y1="3" x2="8" y2="7" />
+      <line x1="16" y1="3" x2="16" y2="7" />
+    </svg>
+  );
+}
+
+function IconDownloadSmall() {
+  return (
+    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4v11" />
+      <path d="M7.5 10.5 12 15l4.5-4.5" />
+      <path d="M4.5 18.5h15" />
+    </svg>
+  );
+}
+
+function IconShareSmall() {
+  return (
+    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 15V4" />
+      <path d="M7.5 8.5 12 4l4.5 4.5" />
+      <path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+    </svg>
+  );
+}
+
+export interface TokenBadgeModalProps {
+  data: TokenMilestonesResponse;
+  milestoneId: TokenMilestoneId;
+  allowBrowse?: boolean;
+  onSelectMilestone?: (id: TokenMilestoneId) => void;
+  onClose: () => void;
+  onToast?: (msg: string) => void;
+}
+
+export function TokenBadgeModal({
+  data,
+  milestoneId,
+  allowBrowse = true,
+  onSelectMilestone,
+  onClose,
+  onToast,
+}: TokenBadgeModalProps) {
+  const [saving, setSaving] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
+  const stageRef = useRef<HTMLDivElement>(null);
+
+  const activeIndex = Math.max(
+    0,
+    TOKEN_MILESTONES.findIndex((item) => item.id === milestoneId)
+  );
+  const milestone = TOKEN_MILESTONES[activeIndex];
+  const status = data.milestones.find((m) => m.id === milestone.id) ?? {
+    id: milestone.id,
+    threshold: milestone.threshold,
+    unlocked: data.totalTokens >= milestone.threshold,
+    achievedAt: null,
+  };
+  const palette = TOKEN_BADGE_PALETTES[milestone.id];
+  const progressPct = Math.min(100, (data.totalTokens / milestone.threshold) * 100);
+  const remaining = Math.max(0, milestone.threshold - data.totalTokens);
+  const starProgress = computeMilestoneStarProgress(milestone.id, data.totalTokens);
+  const earnedStars = status.unlocked ? starProgress.stars : 0;
+  const isHighestUnlocked = data.highestUnlockedId === milestone.id;
+  const canToggleLive =
+    status.unlocked && isHighestUnlocked && data.totalTokens >= milestone.threshold * 1.1;
+  const [displayMode, setDisplayMode] = useState<"live" | "milestone">(
+    canToggleLive ? "live" : "milestone"
+  );
+  const isLiveMode = canToggleLive && displayMode === "live";
+  const liveShort = formatLiveMedallionLabel(data.totalTokens);
+  const etaText = !status.unlocked
+    ? formatEtaToMilestone(remaining, data.recentDailyAverage ?? 0)
+    : null;
+
+  useEffect(() => {
+    setCopied(false);
+    setDisplayMode(canToggleLive ? "live" : "milestone");
+  }, [milestoneId, canToggleLive]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2200);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        onClose();
+      } else if (allowBrowse && onSelectMilestone && ev.key === "ArrowLeft" && activeIndex > 0) {
+        ev.preventDefault();
+        onSelectMilestone(TOKEN_MILESTONES[activeIndex - 1].id);
+      } else if (
+        allowBrowse &&
+        onSelectMilestone &&
+        ev.key === "ArrowRight" &&
+        activeIndex < TOKEN_MILESTONES.length - 1
+      ) {
+        ev.preventDefault();
+        onSelectMilestone(TOKEN_MILESTONES[activeIndex + 1].id);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeIndex, allowBrowse, onClose, onSelectMilestone]);
+
+  const handleStageMouseMove = (ev: React.MouseEvent<HTMLDivElement>) => {
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const nx = (ev.clientX - rect.left) / rect.width - 0.5;
+    const ny = (ev.clientY - rect.top) / rect.height - 0.5;
+    setTilt({ rx: -ny * 10, ry: nx * 12 });
+  };
+
+  const handleStageMouseLeave = () => {
+    setTilt({ rx: 0, ry: 0 });
+  };
+
+  const exportPayload = {
+    milestone,
+    status,
+    totalTokens: data.totalTokens,
+    platforms: data.platforms,
+    mode: isLiveMode ? ("live" as const) : ("milestone" as const),
+    stars: earnedStars,
+    starLabel: starProgress.starLabel,
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await downloadTokenBadgePng(exportPayload);
+      onToast?.(
+        isLiveMode
+          ? `已保存「累计 ${formatCompactCnTokens(data.totalTokens)} Token 战绩」高清 PNG`
+          : `已保存「${milestone.title}」高清 PNG`
+      );
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : "保存徽章失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCopyShare = async () => {
+    if (copying) return;
+    setCopying(true);
+    try {
+      await copyTokenBadgePngToClipboard(exportPayload);
+      setCopied(true);
+      onToast?.("已复制高清徽章图片到剪贴板，可直接粘贴发送");
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : "复制徽章图片失败，请尝试保存 PNG");
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  const topPlatforms = data.platforms.slice(0, 4);
+
+  return (
+    <div
+      className="token-badge-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={milestone.title}
+      onClick={(ev) => {
+        if (ev.target === ev.currentTarget) onClose();
+      }}
+    >
+      <div
+        className={`token-badge-modal${status.unlocked ? " is-unlocked" : " is-preview"}`}
+        style={
+          {
+            "--badge-aura-1": palette.auraPrimary,
+            "--badge-aura-2": palette.auraSecondary,
+            "--badge-pill-bg": palette.accentPillBg,
+            "--badge-pill-text": palette.accentPillText,
+          } as React.CSSProperties
+        }
+      >
+        {/* Ambient refractive glow layer inside frosted glass */}
+        <div className="token-badge-aura" aria-hidden="true" />
+        <div className="token-badge-sheen" aria-hidden="true" />
+
+        {/* Top brand bar */}
+        <div className="token-badge-topbar">
+          <div className="token-badge-brand">
+            <img
+              src="./haoagent-logo.svg"
+              width={24}
+              height={20}
+              alt="haoAgent"
+              draggable={false}
+            />
+            <span>haoAgent</span>
+          </div>
+          <div className="token-badge-top-right">
+            <span className="token-badge-tier-chip">
+              {status.unlocked
+                ? `${milestone.tierName}${earnedStars > 0 ? ` · ${"★".repeat(earnedStars)}` : ""}`
+                : `预览 · ${milestone.tierName}`}
+            </span>
+            <button
+              type="button"
+              className="token-badge-close"
+              onClick={onClose}
+              aria-label="关闭纪念徽章弹窗"
+              title="关闭 (Esc)"
+            >
+              <IconClose size={13} />
+            </button>
+          </div>
+        </div>
+
+        {/* Live forged vs Historical milestone mode toggle */}
+        {canToggleLive && (
+          <div className="token-badge-mode-switch" role="tablist" aria-label="切换徽章铸刻模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isLiveMode}
+              className={isLiveMode ? "is-active" : undefined}
+              onClick={() => setDisplayMode("live")}
+            >
+              实时战绩 · {liveShort}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isLiveMode}
+              className={!isLiveMode ? "is-active" : undefined}
+              onClick={() => setDisplayMode("milestone")}
+            >
+              里程碑版 · {milestone.shortValue}
+            </button>
+          </div>
+        )}
+
+        {/* Hero medal showcase with optional left/right browse arrows */}
+        <div
+          ref={stageRef}
+          className="token-badge-stage"
+          onMouseMove={handleStageMouseMove}
+          onMouseLeave={handleStageMouseLeave}
+        >
+          {allowBrowse && onSelectMilestone && (
+            <button
+              type="button"
+              className="token-badge-nav prev"
+              disabled={activeIndex <= 0}
+              onClick={() => onSelectMilestone(TOKEN_MILESTONES[activeIndex - 1].id)}
+              aria-label="上一档徽章"
+              title="查看上一档徽章 (←)"
+            >
+              <IconChevronLeft size={16} />
+            </button>
+          )}
+
+          <div
+            className={`token-badge-medal-wrap${milestone.id === "10b" ? " has-shimmer" : ""}`}
+            style={{
+              transform: `perspective(680px) rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg)`,
+            }}
+          >
+            <TokenBadgeMedal
+              tierId={milestone.id}
+              size={188}
+              customLabel={isLiveMode ? liveShort : undefined}
+              stars={earnedStars}
+            />
+          </div>
+
+          {allowBrowse && onSelectMilestone && (
+            <button
+              type="button"
+              className="token-badge-nav next"
+              disabled={activeIndex >= TOKEN_MILESTONES.length - 1}
+              onClick={() => onSelectMilestone(TOKEN_MILESTONES[activeIndex + 1].id)}
+              aria-label="下一档徽章"
+              title="查看下一档徽章 (→)"
+            >
+              <IconChevronRight size={16} />
+            </button>
+          )}
+        </div>
+
+        {/* Title flanked by laurel sprigs */}
+        <div className="token-badge-title-row">
+          <LaurelSprig side="left" color={palette.sprigColor} size={22} />
+          <h2>
+            {isLiveMode
+              ? `累计 ${formatCompactCnTokens(data.totalTokens)} Token 战绩`
+              : milestone.title}
+          </h2>
+          <LaurelSprig side="right" color={palette.sprigColor} size={22} />
+        </div>
+
+        {/* Greeting & commemorative copy */}
+        <p className="token-badge-greeting">恭喜 你</p>
+        <div className="token-badge-copy">
+          {isLiveMode ? (
+            <>
+              <p>
+                你在 haoAgent 的跨平台累计使用量已达{" "}
+                <strong className="mono">{formatCompactCnTokens(data.totalTokens)}</strong> Token
+                {starProgress.starLabel ? `（${starProgress.starLabel}）` : ""}。
+              </p>
+              {starProgress.nextStarThreshold ? (
+                <p>
+                  距下一颗精锻星（<strong className="mono">{formatCompactCnTokens(starProgress.nextStarThreshold)}</strong>）还差{" "}
+                  <strong className="mono">
+                    {formatCompactCnTokens(Math.max(0, starProgress.nextStarThreshold - data.totalTokens))}
+                  </strong>
+                  ，继续与多智能体并肩创作。
+                </p>
+              ) : (
+                <p>
+                  已满锻当前档位全部星芒，正全速迈向下一座里程碑。
+                </p>
+              )}
+            </>
+          ) : status.unlocked ? (
+            <>
+              <p>
+                你在 haoAgent 的跨平台累计使用量已突破 <strong>{milestone.headlineNumber}</strong> Token。
+              </p>
+              <p>
+                感谢你持续使用 haoAgent，
+                <br />
+                与多智能体一起探索、创作与实现更多可能。
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                跨平台累计使用量突破 <strong>{milestone.headlineNumber}</strong> Token 后即可正式点亮此徽章。
+              </p>
+              <p>
+                当前已累计 <strong className="mono">{formatCompactCnTokens(data.totalTokens)}</strong> Token（{progressPct.toFixed(1)}%），还差{" "}
+                <strong className="mono">{formatCompactCnTokens(remaining)}</strong>。
+              </p>
+              {etaText && <p className="token-badge-eta">{etaText}</p>}
+            </>
+          )}
+        </div>
+
+        {/* Multi-platform token share strip */}
+        {topPlatforms.length > 0 && (
+          <div
+            className="token-badge-platforms"
+            title={`跨平台总计 ${data.totalTokens.toLocaleString("zh-CN")} Token`}
+          >
+            <div className="token-badge-platform-bar" aria-hidden="true">
+              {topPlatforms.map((plat, idx) => (
+                <i
+                  key={plat.runtime}
+                  style={{
+                    width: `${Math.max(4, plat.share * 100)}%`,
+                    background: PLATFORM_DOT_COLORS[idx % PLATFORM_DOT_COLORS.length],
+                  }}
+                />
+              ))}
+            </div>
+            <div className="token-badge-platform-list">
+              {topPlatforms.map((plat, idx) => (
+                <span key={plat.runtime} title={`${plat.label}：${plat.tokens.toLocaleString("zh-CN")} Token`}>
+                  <i style={{ background: PLATFORM_DOT_COLORS[idx % PLATFORM_DOT_COLORS.length] }} />
+                  {plat.label} {(plat.share * 100).toFixed(0)}%
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Achieved date or preview progress pill */}
+        <div className="token-badge-date-pill">
+          <IconCalendarSmall />
+          <span>
+            {isLiveMode
+              ? `${formatChineseBadgeDate(null)} · 实时战绩`
+              : status.unlocked
+                ? formatChineseBadgeDate(status.achievedAt)
+                : `尚未解锁 · 进度 ${progressPct.toFixed(1)}%`}
+          </span>
+        </div>
+
+        {/* 5-tier dot switcher for quick preview */}
+        {allowBrowse && onSelectMilestone && (
+          <div className="token-badge-dots" role="tablist" aria-label="切换徽章档位">
+            {TOKEN_MILESTONES.map((item) => {
+              const itemUnlocked = data.milestones.some((m) => m.id === item.id && m.unlocked);
+              const isActive = item.id === milestone.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`token-badge-dot${isActive ? " is-active" : ""}${itemUnlocked ? " is-unlocked" : ""}`}
+                  onClick={() => onSelectMilestone(item.id)}
+                  title={`${item.title}${itemUnlocked ? "（已解锁）" : "（点击预览）"}`}
+                >
+                  {item.shortValue}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Bottom dual action buttons */}
+        <div className="token-badge-actions">
+          <button
+            type="button"
+            className="token-badge-btn secondary"
+            disabled={saving}
+            onClick={() => void handleSave()}
+          >
+            <IconDownloadSmall />
+            <span>{saving ? "生成中…" : "保存徽章"}</span>
+          </button>
+          <button
+            type="button"
+            className="token-badge-btn primary"
+            disabled={copying}
+            onClick={() => void handleCopyShare()}
+          >
+            {copied ? <IconCheck size={15} /> : <IconShareSmall />}
+            <span>{copying ? "复制中…" : copied ? "已复制图片" : "分享纪念"}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,4 +1,5 @@
 import { tokenUsage } from "../usage.js";
+import { probeCodexAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -501,12 +502,26 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
       } catch {
         // fallback to bin
       }
-      const models = await fetchCodexLiveModels(bin);
+      const [models, auth] = await Promise.all([
+        fetchCodexLiveModels(bin),
+        probeCodexAuthStatus(bin),
+      ]);
       const parts = stdout.match(/(\d+)\.(\d+)\.(\d+)/);
       const automatic = Boolean(parts && (Number(parts[1]) > 0 || Number(parts[2]) >= 174));
-      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath, models,
-        automaticApproval: automatic ? { available: true } : { available: false,
-          reason: "此 Codex 版本未验证原生自动审查，请更新到 0.174.0 或更新版本" } };
+      return {
+        ...meta,
+        available: true,
+        version: stdout.trim(),
+        binaryPath: resolvedPath,
+        models,
+        ...auth,
+        automaticApproval: automatic
+          ? { available: true }
+          : {
+              available: false,
+              reason: "此 Codex 版本未验证原生自动审查，请更新到 0.174.0 或更新版本",
+            },
+      };
     } catch {
       return {
         ...meta,

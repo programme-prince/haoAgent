@@ -808,6 +808,10 @@
   background: var(--bg-canvas);
 }
 
+.git-changes-pane[hidden] {
+  display: none;
+}
+
 .git-changes-toolbar {
   display: flex;
   align-items: center;
