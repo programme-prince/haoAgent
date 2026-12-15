@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { fonts, shellNames, type TerminalPreferences } from "../terminal-preferences.js";
 import { IconClose } from "../icons.js";
 
-export function TerminalSettings({ prefs, dismiss }: { prefs: TerminalPreferences; dismiss: () => void }) {
+export function TerminalSettings({ prefs, onClearRecovery, dismiss }: { prefs: TerminalPreferences; onClearRecovery?: () => void; dismiss: () => void }) {
   const [draft, setDraft] = useState(prefs.value);
   const [free, setFree] = useState<boolean>();
   const [error, setError] = useState("");
+  const [cleared, setCleared] = useState(false);
   useEffect(() => {
     let live = true;
     setFree(undefined);
@@ -41,6 +42,21 @@ export function TerminalSettings({ prefs, dismiss }: { prefs: TerminalPreference
       </select></label>
     </div>
     <span role="status">{free === false ? "快捷键已占用或无法注册，请换键或关闭。" : "仅在应用内生效。系统拦截时可使用顶栏按钮。"}</span>
+    {onClearRecovery && (
+      <div className="term-settings-recovery">
+        <span>恢复历史仅保留最近 24 小时且自动脱敏密钥；手动关闭的终端不会在重启后复活。</span>
+        <button
+          type="button"
+          className="btn danger term-clear-recovery-btn"
+          onClick={() => {
+            onClearRecovery();
+            setCleared(true);
+          }}
+        >
+          {cleared ? "已清除恢复历史与输出缓存" : "清除恢复历史与输出缓存"}
+        </button>
+      </div>
+    )}
     {error && <span role="alert">{error}</span>}
     <button className="btn" disabled={!!draft.key && !free && draft.key !== prefs.value.key}>保存设置</button>
   </form>;

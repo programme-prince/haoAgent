@@ -5,7 +5,20 @@ import type { OfferRecord } from "./offer.js";
 import type { AutomationRecord, AutomationRunRecord } from "./automation.js";
 import type { NotificationRecord } from "./notification.js";
 
-export type ApprovalActionType = "command" | "file_write" | "mcp_tool" | "human_input" | "private_memory" | "other";
+import type {
+  TerminalBotOperationRequest,
+  TerminalControlOwner,
+  TerminalGrantRecord,
+} from "./terminal.js";
+
+export type ApprovalActionType =
+  | "command"
+  | "file_write"
+  | "mcp_tool"
+  | "human_input"
+  | "private_memory"
+  | "terminal_access"
+  | "other";
 export type ApprovalStatus = "pending" | "allowed" | "denied" | "expired";
 
 export interface ApprovalRecord {
@@ -161,7 +174,10 @@ export type WsServerEvent =
   | { type: "notification.created"; notification: NotificationRecord }
   | { type: "notification.updated"; notification: NotificationRecord }
   | { type: "notification.read_all"; channelId?: string; readAt: string }
-  | { type: "notification.cleared" };
+  | { type: "notification.cleared" }
+  | { type: "terminal.grants_updated"; terminalId: string; grants: TerminalGrantRecord[] }
+  | { type: "terminal.op_requested"; op: TerminalBotOperationRequest }
+  | { type: "terminal.control_updated"; terminalId: string; controlOwner: TerminalControlOwner; updatedBy: string };
 
 export interface WsServerEnvelope {
   seq: number;

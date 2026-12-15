@@ -178,6 +178,17 @@ export interface HubBackendBridge {
     input: UpdateAutomationInput
   ): Promise<AutomationRecord | null>;
   deleteAutomation(ctx: HubCallerContext, automationId: string): Promise<{ deleted: boolean }>;
+  listAuthorizedTerminals?(ctx: HubCallerContext): Promise<Record<string, unknown>>;
+  operateAuthorizedTerminal?(
+    ctx: HubCallerContext,
+    params: {
+      terminalId: string;
+      permission: "read" | "write" | "execute";
+      data?: string;
+      maxLines?: number;
+      reason?: string;
+    }
+  ): Promise<Record<string, unknown>>;
 }
 
 export const HUB_MCP_TOOLS = [
@@ -848,6 +859,57 @@ export const HUB_MCP_TOOLS = [
       required: ["automation_id"],
       properties: {
         automation_id: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "list_authorized_terminals",
+    description:
+      "列出当前会话中已显式授权给当前 Bot 的桌面交互式终端及其权限（read/write/execute）。默认禁止访问用户手动终端，不会返回未授权或其他会话的终端。",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "read_terminal_output",
+    description:
+      "读取当前会话中指定桌面终端最近的有界输出内容（需要该终端的 read 权限或经用户审批通过）。",
+    inputSchema: {
+      type: "object",
+      required: ["terminal_id"],
+      properties: {
+        terminal_id: { type: "string", description: "目标桌面终端 ID" },
+        max_lines: { type: "integer", default: 80, minimum: 1, maximum: 500 },
+        reason: { type: "string", description: "申请读取该终端的原因（未预先授权时用于向用户展示审批说明）" },
+      },
+    },
+  },
+  {
+    name: "write_terminal_input",
+    description:
+      "向当前会话中指定桌面终端写入文本或按键序列（不自动追加回车；需要 write 权限或经用户审批，且人工接管期间禁止写入）。",
+    inputSchema: {
+      type: "object",
+      required: ["terminal_id", "data"],
+      properties: {
+        terminal_id: { type: "string", description: "目标桌面终端 ID" },
+        data: { type: "string", description: "要写入的文本或按键数据" },
+        reason: { type: "string", description: "写入原因（用于审批说明与审计记录）" },
+      },
+    },
+  },
+  {
+    name: "execute_terminal_command",
+    description:
+      "在当前会话中指定桌面终端执行单行命令（将写入命令并发送回车；需要 execute 权限或经用户审批，且人工接管期间禁止执行）。",
+    inputSchema: {
+      type: "object",
+      required: ["terminal_id", "command"],
+      properties: {
+        terminal_id: { type: "string", description: "目标桌面终端 ID" },
+        command: { type: "string", description: "要执行的单行命令（不含换行）" },
+        reason: { type: "string", description: "执行该命令的原因（用于审批说明与审计记录）" },
       },
     },
   },
@@ -1573,6 +1635,58 @@ export class HubMcpHandler {
         const automationId = String(args.automation_id || "").trim();
         if (!automationId) throw new Error("automation_id is required");
         return this.bridge.deleteAutomation(ctx, automationId);
+      }
+      case "list_authorized_terminals": {
+        if (!this.bridge.listAuthorizedTerminals) {
+          return { terminals: [], note: "当前环境未启用桌面终端授权服务" };
+        }
+        return this.bridge.listAuthorizedTerminals(ctx);
+      }
+      case "read_terminal_output": {
+        if (!this.bridge.operateAuthorizedTerminal) {
+          throw new Error("当前环境未启用桌面终端授权服务");
+        }
+        const terminalId = String(args.terminal_id || "").trim();
+        if (!terminalId) throw new Error("terminal_id is required");
+        const maxLines = typeof args.max_lines === "number" ? Math.min(500, Math.max(1, Math.floor(args.max_lines))) : 80;
+        const reason = typeof args.reason === "string" ? args.reason.trim() : undefined;
+        return this.bridge.operateAuthorizedTerminal(ctx, {
+          terminalId,
+          permission: "read",
+          maxLines,
+          reason,
+        });
+      }
+      case "write_terminal_input": {
+        if (!this.bridge.operateAuthorizedTerminal) {
+          throw new Error("当前环境未启用桌面终端授权服务");
+        }
+        const terminalId = String(args.terminal_id || "").trim();
+        const data = typeof args.data === "string" ? args.data : "";
+        if (!terminalId || !data) throw new Error("terminal_id and data are required");
+        const reason = typeof args.reason === "string" ? args.reason.trim() : undefined;
+        return this.bridge.operateAuthorizedTerminal(ctx, {
+          terminalId,
+          permission: "write",
+          data,
+          reason,
+        });
+      }
+      case "execute_terminal_command": {
+        if (!this.bridge.operateAuthorizedTerminal) {
+          throw new Error("当前环境未启用桌面终端授权服务");
+        }
+        const terminalId = String(args.terminal_id || "").trim();
+        const command = typeof args.command === "string" ? args.command.trim() : "";
+        if (!terminalId || !command) throw new Error("terminal_id and command are required");
+        if (/[\r\n]/.test(command)) throw new Error("execute_terminal_command 仅允许单行命令");
+        const reason = typeof args.reason === "string" ? args.reason.trim() : undefined;
+        return this.bridge.operateAuthorizedTerminal(ctx, {
+          terminalId,
+          permission: "execute",
+          data: command,
+          reason,
+        });
       }
       default:
         throw new Error(`Unknown Hub MCP tool: ${toolName}`);

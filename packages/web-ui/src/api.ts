@@ -49,6 +49,12 @@ import type {
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
+  TerminalAccessAuditEntry,
+  TerminalBotOperationResult,
+  TerminalControlOwner,
+  TerminalDescriptor,
+  TerminalGrantRecord,
+  TerminalPermissionSet,
   ToolOutputSnapshot,
   UpdateAppSettingsInput,
   UpdateAutomationInput,
@@ -668,6 +674,41 @@ export const api = {
   getToolOutput: (channelId: string, messageId: string, callId: string) =>
     request<{ output: ToolOutputSnapshot | null }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/tool-outputs/${encodeURIComponent(messageId)}/${encodeURIComponent(callId)}`
+    ),
+  registerTerminal: (descriptor: TerminalDescriptor) =>
+    request<{ terminal: TerminalDescriptor }>("/api/v1/terminals/register", {
+      method: "POST",
+      body: JSON.stringify(descriptor),
+    }),
+  unregisterTerminal: (terminalId: string) =>
+    request<{ removed: boolean }>(`/api/v1/terminals/${encodeURIComponent(terminalId)}`, {
+      method: "DELETE",
+    }),
+  getTerminalGrants: (terminalId: string) =>
+    request<{
+      terminal: TerminalDescriptor | null;
+      grants: TerminalGrantRecord[];
+      audit: TerminalAccessAuditEntry[];
+    }>(`/api/v1/terminals/${encodeURIComponent(terminalId)}/grants`),
+  setTerminalGrant: (terminalId: string, botId: string, permissions: TerminalPermissionSet) =>
+    request<{ grant: TerminalGrantRecord | null; grants: TerminalGrantRecord[] }>(
+      `/api/v1/terminals/${encodeURIComponent(terminalId)}/grants/${encodeURIComponent(botId)}`,
+      { method: "PUT", body: JSON.stringify({ permissions }) }
+    ),
+  revokeTerminalGrant: (terminalId: string, botId: string) =>
+    request<{ revoked: boolean; grants: TerminalGrantRecord[] }>(
+      `/api/v1/terminals/${encodeURIComponent(terminalId)}/grants/${encodeURIComponent(botId)}`,
+      { method: "DELETE" }
+    ),
+  setTerminalControlOwner: (terminalId: string, controlOwner: TerminalControlOwner, updatedBy = "user") =>
+    request<{ terminal: TerminalDescriptor }>(
+      `/api/v1/terminals/${encodeURIComponent(terminalId)}/control`,
+      { method: "PUT", body: JSON.stringify({ controlOwner, updatedBy }) }
+    ),
+  submitTerminalOpResult: (terminalId: string, opId: string, result: TerminalBotOperationResult) =>
+    request<{ accepted: boolean }>(
+      `/api/v1/terminals/${encodeURIComponent(terminalId)}/ops/${encodeURIComponent(opId)}/result`,
+      { method: "POST", body: JSON.stringify(result) }
     ),
   removeQueuedMessage: (channelId: string, queueId: string) =>
     request<{ removed: boolean; queue: QueuedMessageRecord[] }>(

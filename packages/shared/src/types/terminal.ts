@@ -1,5 +1,56 @@
 export type TerminalShell = "powershell" | "cmd" | "wsl" | "git-bash" | "shell";
-export type TerminalStart = { id: string; cwd: string; shell: TerminalShell; cols: number; rows: number };
+export type TerminalAgentId = "codex" | "claude";
+export type TerminalAgentSessionMode = "new" | "resume";
+
+export type TerminalActivityState =
+  | "starting"
+  | "running"
+  | "waiting_input"
+  | "completed"
+  | "error"
+  | "unknown";
+
+export type TerminalStatusSource = "structured" | "heuristic" | "unknown";
+
+export interface TerminalActivitySnapshot {
+  state: TerminalActivityState;
+  source: TerminalStatusSource;
+  reason: string;
+  unread: boolean;
+  updatedAt: number;
+  oscTitle?: string;
+}
+
+export interface TerminalAgentInfo {
+  id: TerminalAgentId;
+  displayName: string;
+  runtimeType: "codex-app" | "claude-sdk";
+  available: boolean;
+  binaryPath?: string;
+  version?: string;
+  installCommand: string;
+  loginCommand: string;
+  hint?: string;
+  docsUrl?: string;
+}
+
+export interface TerminalAgentLaunch {
+  agent: TerminalAgentId;
+  mode: TerminalAgentSessionMode;
+  /** Validated native CLI thread/session ID; only used when mode === "resume". */
+  resumeSessionId?: string;
+  /** Optional executable override from Daemon runtimeBinaryOverrides. */
+  binaryOverride?: string;
+}
+
+export type TerminalStart = {
+  id: string;
+  cwd: string;
+  shell: TerminalShell;
+  cols: number;
+  rows: number;
+  agentLaunch?: TerminalAgentLaunch;
+};
 export type TerminalAction =
   | { type: "input"; data: string }
   | { type: "resize"; cols: number; rows: number }
@@ -10,9 +61,117 @@ export type TerminalEvent =
   | { type: "output"; data: string }
   | { type: "exit"; code: number; error?: string };
 
+export type TerminalPermission = "read" | "write" | "execute";
+
+export interface TerminalPermissionSet {
+  read: boolean;
+  write: boolean;
+  execute: boolean;
+}
+
+export type TerminalControlOwner = "user" | "agent" | "human_takeover";
+
+export interface TerminalDescriptor {
+  id: string;
+  channelId: string;
+  cwd: string;
+  title: string;
+  shell: TerminalShell;
+  isAgentCli: boolean;
+  agentId?: TerminalAgentId;
+  pid?: number;
+  alive: boolean;
+  controlOwner?: TerminalControlOwner;
+}
+
+export interface TerminalGrantRecord {
+  id: string;
+  terminalId: string;
+  botId: string;
+  channelId: string;
+  workspaceRoot: string;
+  permissions: TerminalPermissionSet;
+  grantedBy: "user" | "approval";
+  grantedAt: string;
+  updatedAt: string;
+}
+
+export type TerminalAccessDecision =
+  | "allowed"
+  | "denied"
+  | "blocked_cross_scope"
+  | "blocked_takeover"
+  | "approval_denied";
+
+export interface TerminalAccessAuditEntry {
+  id: string;
+  terminalId: string;
+  botId: string;
+  channelId: string;
+  permission: TerminalPermission;
+  decision: TerminalAccessDecision;
+  reason: string;
+  preview?: string;
+  at: string;
+}
+
+export interface TerminalBotOperationRequest {
+  opId: string;
+  terminalId: string;
+  botId: string;
+  channelId: string;
+  permission: TerminalPermission;
+  data?: string;
+  maxLines?: number;
+  requestedAt: string;
+}
+
+export interface TerminalBotOperationResult {
+  ok: boolean;
+  output?: string;
+  error?: string;
+}
+
+export type TerminalRecoveryKind = "live" | "reattached" | "readonly_history";
+
+export interface TerminalDaemonSessionInfo {
+  id: string;
+  cwd: string;
+  shell: TerminalShell;
+  cols: number;
+  rows: number;
+  pid?: number;
+  status: "running" | "exited";
+  exitCode?: number;
+  error?: string;
+  bufferTruncated: boolean;
+  updatedAt: number;
+  exitedAt?: number;
+  agentLaunch?: TerminalAgentLaunch;
+}
+
+export interface TerminalAttachResult {
+  found: boolean;
+  status?: "running" | "exited";
+  pid?: number;
+  exitCode?: number;
+  error?: string;
+  snapshot?: string;
+  truncated?: boolean;
+}
+
+export interface TerminalSessionListResult {
+  persistent: boolean;
+  sessions: TerminalDaemonSessionInfo[];
+}
+
 export interface DesktopTerminal {
   windows: boolean;
   shells(): Promise<TerminalShell[]>;
+  agents(overrides?: Partial<Record<TerminalAgentId, string>>): Promise<TerminalAgentInfo[]>;
+  listSessions(): Promise<TerminalSessionListResult>;
+  attach(id: string, cols: number, rows: number): Promise<TerminalAttachResult>;
+  clearHistory(id?: string): Promise<void>;
   filePath(file: unknown): string;
   home(): Promise<string>;
   shortcutFree(key: string): Promise<boolean>;

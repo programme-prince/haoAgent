@@ -18,23 +18,52 @@ describe("desktop terminal", () => {
     expect(validTerminalAction({ type: "resize", cols: Infinity, rows: 21 })).toBe(false);
   });
 
-  it("rejects other windows, subframes, navigations, missing directories and starts after shutdown", async () => {
+  it("validates optional agentLaunch payloads strictly", () => {
+    expect(validTerminalStart({ ...options, agentLaunch: { agent: "codex", mode: "new" } })).toBe(true);
+    expect(validTerminalStart({
+      ...options,
+      agentLaunch: { agent: "claude", mode: "resume", resumeSessionId: "sess_abc-1234" },
+    })).toBe(true);
+    for (const badLaunch of [
+      { agent: "bash", mode: "new" },
+      { agent: "codex", mode: "resume" },
+      { agent: "codex", mode: "resume", resumeSessionId: "--evil-flag" },
+      { agent: "claude", mode: "resume", resumeSessionId: "id with space" },
+      { agent: "codex", mode: "new", resumeSessionId: "unexpected_id" },
+      { agent: "codex", mode: "new", binaryOverride: "codex\nwhoami" },
+    ]) {
+      expect(validTerminalStart({ ...options, agentLaunch: badLaunch as unknown as TerminalStart["agentLaunch"] })).toBe(false);
+    }
+  });
+
+  it("rejects other windows, subframes, navigations, missing directories, missing CLIs and starts after shutdown", async () => {
     const entry = "file:///app/index.html";
     const frame = { url: entry };
-    const ipc = new EventEmitter();
-    Object.assign(ipc, { handle: ipc.on });
+    const handlers = new Map<string, (event: object, ...args: unknown[]) => unknown>();
+    const ipc = Object.assign(new EventEmitter(), {
+      handle: (channel: string, fn: (event: object, ...args: unknown[]) => unknown) => { handlers.set(channel, fn); },
+    });
     const contents = Object.assign(new EventEmitter(), { mainFrame: frame, ipc });
     const win = Object.assign(new EventEmitter(), { webContents: contents });
     const manager = registerTerminalBridge(win as unknown as BrowserWindow, entry);
-    const start = (sender: object, senderFrame: object, params = options) => ipc.emit("haoagent:terminal-start", { sender, senderFrame }, params);
-    expect(() => start({}, frame)).toThrow("无法在此页面");
-    expect(() => start(contents, { url: entry })).toThrow("无法在此页面");
+    const start = async (sender: object, senderFrame: object, params = options) =>
+      await handlers.get("haoagent:terminal-start")!({ sender, senderFrame }, params);
+    const agents = async (sender: object, senderFrame: object, overrides?: Record<string, string>) =>
+      await handlers.get("haoagent:terminal-agents")!({ sender, senderFrame }, overrides);
+
+    await expect(start({}, frame)).rejects.toThrow("无法在此页面");
+    await expect(start(contents, { url: entry })).rejects.toThrow("无法在此页面");
+    expect(await agents({}, frame)).toEqual([]);
     frame.url = "https://example.com";
-    expect(() => start(contents, frame)).toThrow("无法在此页面");
+    await expect(start(contents, frame)).rejects.toThrow("无法在此页面");
     frame.url = entry;
-    expect(() => start(contents, frame, { ...options, cwd: `${options.cwd}/${randomUUID()}` })).toThrow("工作目录不存在");
+    await expect(start(contents, frame, { ...options, cwd: `${options.cwd}/${randomUUID()}` })).rejects.toThrow("工作目录不存在");
+    await expect(start(contents, frame, {
+      ...options,
+      agentLaunch: { agent: "codex", mode: "new", binaryOverride: `${options.cwd}/${randomUUID()}/codex.exe` },
+    })).rejects.toThrow("自定义的 Codex CLI 路径无效或不存在");
     await manager.shutdown();
-    expect(() => start(contents, frame)).toThrow("无法在此页面");
+    await expect(start(contents, frame)).rejects.toThrow("无法在此页面");
     expect(manager.count).toBe(0);
   });
 });

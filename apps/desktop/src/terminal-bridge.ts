@@ -4,7 +4,22 @@ import { statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent } from "electron";
-import type { TerminalAction, TerminalEvent, TerminalShell, TerminalStart } from "@haoagent/shared";
+import type {
+  TerminalAction,
+  TerminalAgentId,
+  TerminalAttachResult,
+  TerminalEvent,
+  TerminalSessionListResult,
+  TerminalShell,
+  TerminalStart,
+} from "@haoagent/shared";
+import {
+  detectAgentClis,
+  resolveAgentSpawn,
+  validAgentBinaryOverride,
+  validTerminalAgentLaunch,
+} from "./terminal-agent.js";
+import { TerminalDaemonClient } from "./terminal-daemon-client.js";
 
 export function gitBashPath(env = process.env) {
   const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Programs")];
@@ -36,7 +51,8 @@ export function validTerminalStart(value: TerminalStart) {
   return !!value && typeof value.id === "string" && /^[a-f0-9-]{36}$/.test(value.id) && validSize(value) &&
     (process.platform === "win32" ? ["cmd", "powershell", "wsl", "git-bash"].includes(value.shell) : value.shell === "shell") &&
     typeof value.cwd === "string" && isAbsolute(value.cwd) && !value.cwd.includes("\0") &&
-    (process.platform !== "win32" || /^[a-z]:[\\/]/i.test(value.cwd));
+    (process.platform !== "win32" || /^[a-z]:[\\/]/i.test(value.cwd)) &&
+    (value.agentLaunch === undefined || validTerminalAgentLaunch(value.agentLaunch));
 }
 
 export function validTerminalAction(action: TerminalAction) {
@@ -45,16 +61,56 @@ export function validTerminalAction(action: TerminalAction) {
     (action.type === "resize" && validSize(action)));
 }
 
+export interface TerminalBridgePersistenceOptions {
+  stateDir: string;
+  daemonPath?: string;
+  snapshotTtlMs?: number;
+  idleExitMs?: number;
+}
+
+export interface RegisterTerminalBridgeOptions {
+  persistence?: TerminalBridgePersistenceOptions;
+}
+
 export function registerTerminalBridge(
   win: BrowserWindow,
   entry: string,
   hostPath = fileURLToPath(new URL("./terminal-host.js", import.meta.url)),
+  bridgeOptions?: RegisterTerminalBridgeOptions,
 ) {
   const contents = win.webContents;
   const hosts = new Map<string, ChildProcess>();
+  const liveDaemonIds = new Set<string>();
+  const pendingStarts = new Set<string>();
   const trusted = (event: IpcMainEvent | IpcMainInvokeEvent) =>
     event.sender === contents && event.senderFrame === contents.mainFrame && event.senderFrame.url === entry;
   let closing = false;
+  const persistence = bridgeOptions?.persistence;
+  const deliverToRenderer = (id: string, message: TerminalEvent) => {
+    if (!contents.isDestroyed() && contents.getURL() === entry) {
+      contents.send("haoagent:terminal-event", id, message);
+    }
+  };
+  const daemonClient = persistence
+    ? new TerminalDaemonClient({
+        stateDir: persistence.stateDir,
+        daemonPath: persistence.daemonPath,
+        snapshotTtlMs: persistence.snapshotTtlMs,
+        idleExitMs: persistence.idleExitMs,
+        onEvent(id, event) {
+          if (event.type === "ready") liveDaemonIds.add(id);
+          else if (event.type === "exit") liveDaemonIds.delete(id);
+          deliverToRenderer(id, event);
+        },
+        onDisconnect(reason) {
+          const affected = [...liveDaemonIds];
+          liveDaemonIds.clear();
+          for (const id of affected) {
+            deliverToRenderer(id, { type: "exit", code: -1, error: reason });
+          }
+        },
+      })
+    : undefined;
   const stopping = new WeakSet<ChildProcess>();
   const stop = (host: ChildProcess) => {
     if (stopping.has(host)) return;
@@ -64,6 +120,11 @@ export function registerTerminalBridge(
     host.once("exit", () => clearTimeout(timer));
   };
   const stopAll = async () => {
+    if (daemonClient) {
+      liveDaemonIds.clear();
+      await daemonClient.shutdownAll();
+      return;
+    }
     await Promise.all([...hosts.values()].map(host => new Promise<void>(resolve => {
       host.once("close", () => resolve());
       stop(host);
@@ -72,6 +133,51 @@ export function registerTerminalBridge(
   let detected: Promise<TerminalShell[]> | undefined;
   const shells = () => detected ??= detectShells();
   contents.ipc.handle("haoagent:terminal-shells", event => trusted(event) ? shells() : []);
+  contents.ipc.handle("haoagent:terminal-agents", async (event, overrides?: Partial<Record<TerminalAgentId, string>>) => {
+    if (!trusted(event)) return [];
+    const safeOverrides: Partial<Record<TerminalAgentId, string>> = {};
+    if (overrides && typeof overrides === "object") {
+      if (validAgentBinaryOverride(overrides.codex) && overrides.codex.trim()) safeOverrides.codex = overrides.codex.trim();
+      if (validAgentBinaryOverride(overrides.claude) && overrides.claude.trim()) safeOverrides.claude = overrides.claude.trim();
+    }
+    return detectAgentClis(safeOverrides);
+  });
+  contents.ipc.handle("haoagent:terminal-list", async (event): Promise<TerminalSessionListResult> => {
+    if (!trusted(event) || !daemonClient) return { persistent: false, sessions: [] };
+    try {
+      const list = await daemonClient.listSessions();
+      liveDaemonIds.clear();
+      for (const item of list) {
+        if (item.status === "running") liveDaemonIds.add(item.id);
+      }
+      return { persistent: true, sessions: list };
+    } catch {
+      return { persistent: true, sessions: [] };
+    }
+  });
+  contents.ipc.handle("haoagent:terminal-attach", async (event, id: string, cols: number, rows: number): Promise<TerminalAttachResult> => {
+    if (closing || !trusted(event) || !daemonClient) return { found: false };
+    if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || !validSize({ cols, rows })) {
+      return { found: false };
+    }
+    try {
+      const res = await daemonClient.attach(id, cols, rows);
+      if (res.found && res.status === "running") liveDaemonIds.add(id);
+      return res;
+    } catch (error) {
+      return {
+        found: true,
+        status: "exited",
+        exitCode: -1,
+        error: error instanceof Error ? error.message : "无法重新连接到终端守护进程",
+      };
+    }
+  });
+  contents.ipc.handle("haoagent:terminal-clear-history", async (event, id?: string) => {
+    if (!trusted(event) || !daemonClient) return;
+    if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))) return;
+    await daemonClient.clearHistory(id).catch(() => {});
+  });
   contents.ipc.handle("haoagent:terminal-home", event => trusted(event) ? homedir() : "");
   contents.ipc.handle("haoagent:terminal-shortcut", async (event, key: string) => {
     if (!trusted(event) || typeof key !== "string" || !/^[A-Z]$/.test(key)) return false;
@@ -83,12 +189,34 @@ export function registerTerminalBridge(
     globalShortcut.unregister(chord);
     return true;
   });
-  contents.ipc.handle("haoagent:terminal-start", (event, options: TerminalStart) => {
+  contents.ipc.handle("haoagent:terminal-start", async (event, options: TerminalStart) => {
     if (closing || !trusted(event) || !validTerminalStart(options)) throw new Error("无法在此页面或目录启动终端");
-    if (hosts.has(options.id) || hosts.size >= 16) throw new Error("请先关闭不再使用的终端（最多 16 个）");
+    const activeCount = daemonClient ? liveDaemonIds.size : hosts.size;
+    const alreadyExists = daemonClient ? liveDaemonIds.has(options.id) : hosts.has(options.id);
+    if (alreadyExists || pendingStarts.has(options.id) || activeCount + pendingStarts.size >= 16) {
+      throw new Error("请先关闭不再使用的终端（最多 16 个）");
+    }
     if (!statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error("工作目录不存在，请重新选择工作区");
-    const bash = options.shell === "git-bash" ? gitBashPath() : undefined;
-    if (options.shell === "git-bash" && !bash) throw new Error("未检测到 Git Bash，请安装 Git for Windows 或选择其他 Shell");
+    const bash = !options.agentLaunch && options.shell === "git-bash" ? gitBashPath() : undefined;
+    if (!options.agentLaunch && options.shell === "git-bash" && !bash) throw new Error("未检测到 Git Bash，请安装 Git for Windows 或选择其他 Shell");
+    pendingStarts.add(options.id);
+    let resolvedAgent;
+    try {
+      resolvedAgent = options.agentLaunch ? await resolveAgentSpawn(options.agentLaunch) : undefined;
+      if (closing) throw new Error("无法在此页面或目录启动终端");
+      if (daemonClient) {
+        await daemonClient.start({
+          ...options,
+          ...(resolvedAgent ? { spawnFile: resolvedAgent.file, spawnArgs: resolvedAgent.args, runAsNode: resolvedAgent.runAsNode } : {}),
+          ...(bash ? { gitBash: bash } : {}),
+        });
+        liveDaemonIds.add(options.id);
+        return;
+      }
+    } finally {
+      pendingStarts.delete(options.id);
+    }
+    if (closing || hosts.has(options.id) || hosts.size >= 16) throw new Error("无法在此页面或目录启动终端");
     const { id } = options;
     const host = fork(hostPath, [], {
       execPath: process.execPath, execArgv: [], windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -99,7 +227,7 @@ export function registerTerminalBridge(
     const deliver = (message: TerminalEvent) => {
       if (exited || hosts.get(id) !== host) return;
       if (message.type === "exit") exited = true;
-      if (!contents.isDestroyed() && contents.getURL() === entry) contents.send("haoagent:terminal-event", id, message);
+      deliverToRenderer(id, message);
     };
     host.on("message", deliver);
     host.once("error", error => deliver({ type: "exit", code: -1, error: error.message }));
@@ -107,23 +235,47 @@ export function registerTerminalBridge(
       deliver({ type: "exit", code: code ?? -1, error: "终端宿主异常退出，请重新创建终端" });
       hosts.delete(id);
     });
-    host.send({ type: "start", options }, error => { if (error) stop(host); });
+    const hostOptions = resolvedAgent
+      ? { ...options, spawnFile: resolvedAgent.file, spawnArgs: resolvedAgent.args, runAsNode: resolvedAgent.runAsNode }
+      : options;
+    host.send({ type: "start", options: hostOptions }, error => { if (error) stop(host); });
   });
   contents.ipc.on("haoagent:terminal-action", (event, id: string, action: TerminalAction) => {
     if (!trusted(event) || !validTerminalAction(action)) return;
+    if (daemonClient) {
+      if (action.type === "stop") liveDaemonIds.delete(id);
+      daemonClient.sendAction(id, action);
+      return;
+    }
     const host = hosts.get(id);
     if (!host?.connected) return;
     if (action.type === "stop") stop(host);
     else host.send(action, () => {});
   });
-  // There is no reattach protocol across renderer reloads in this version.
+  // In persistent PTY daemon mode, renderer reloads and window closes detach cleanly
+  // so live shells survive and reattach; in direct-host mode, clean up hosts immediately.
   contents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument) void stopAll();
+    if (details.isMainFrame && !details.isSameDocument) {
+      if (daemonClient) void daemonClient.detach();
+      else void stopAll();
+    }
   });
-  contents.on("render-process-gone", () => void stopAll());
-  win.once("closed", () => void stopAll());
+  contents.on("render-process-gone", () => {
+    if (daemonClient) void daemonClient.detach();
+    else void stopAll();
+  });
+  win.once("closed", () => {
+    if (daemonClient) void daemonClient.disconnectOnly();
+    else void stopAll();
+  });
   return {
-    get count() { return hosts.size; },
+    get count() { return daemonClient ? liveDaemonIds.size : hosts.size; },
+    get daemonPid() { return daemonClient?.pid ?? 0; },
+    detachAndKeepAlive() {
+      closing = true;
+      if (daemonClient) return daemonClient.disconnectOnly();
+      return stopAll();
+    },
     shutdown() { closing = true; return stopAll(); },
   };
 }

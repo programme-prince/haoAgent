@@ -176,6 +176,10 @@ export interface ChannelRecord {
     pendingTasks?: number;
     finishedPendingTasks?: number;
     busy: boolean;
+    /** Active underlying runtime thread/session ID if already established for this channel. */
+    externalSessionId?: string;
+    externalSessionRuntime?: RuntimeType;
+    externalSessionCwd?: string;
   };
   archived: boolean;
   createdAt: string;

@@ -10,6 +10,11 @@
     "test": "vitest run --passWithNoTests --dir src",
     "test:terminal:win": "node scripts/test-terminal.mjs && node scripts/launch-electron.mjs scripts/test-terminal-ui.mjs",
     "test:terminal:t18": "node scripts/launch-electron.mjs scripts/test-terminal-t18.mjs",
+    "test:terminal:t19": "node scripts/launch-electron.mjs scripts/test-terminal-t19.mjs",
+    "test:terminal:t20": "node scripts/launch-electron.mjs scripts/test-terminal-t20.mjs",
+    "test:terminal:t21": "node scripts/launch-electron.mjs scripts/test-terminal-t21.mjs",
+    "test:terminal:t22": "node scripts/launch-electron.mjs scripts/test-terminal-t22.mjs",
+    "test:terminal:t23": "node scripts/launch-electron.mjs scripts/test-terminal-t23.mjs",
     "build:icon": "node scripts/launch-electron.mjs scripts/build-icon.mjs",
     "pack:win": "node scripts/pack-win.mjs"
   },

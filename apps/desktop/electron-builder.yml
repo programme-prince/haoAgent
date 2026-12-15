@@ -7,6 +7,8 @@ files:
   - package.json
 asarUnpack:
   - dist/terminal-host.js
+  - dist/terminal-daemon.js
+  - dist/terminal-redaction.js
   - node_modules/node-pty/**/*
 extraResources:
   - from: assets/haoagent.ico

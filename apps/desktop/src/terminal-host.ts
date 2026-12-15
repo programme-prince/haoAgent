@@ -27,17 +27,28 @@ function stop() {
   shell.kill();
 }
 
-function start({ cwd, shell: kind, cols, rows }: TerminalStart) {
-  const env = { ...process.env, TERM: "xterm-256color" } as NodeJS.ProcessEnv;
+type HostStartOptions = TerminalStart & {
+  spawnFile?: string;
+  spawnArgs?: string[];
+  runAsNode?: boolean;
+};
+
+function start({ cwd, shell: kind, cols, rows, spawnFile, spawnArgs, runAsNode }: HostStartOptions) {
+  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
   for (const name of Object.keys(env)) {
-    if (/^(ELECTRON_|HAOAGENT_|NODE_CHANNEL_|NODE_OPTIONS$)/i.test(name)) delete env[name];
+    if (/^(ELECTRON_|HAOAGENT_|NODE_CHANNEL_|NODE_OPTIONS$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$)/i.test(name)) delete env[name];
   }
+  if (runAsNode) env.ELECTRON_RUN_AS_NODE = "1";
   const system = join(env.SystemRoot || "C:\\Windows", "System32");
   // wsl --cd accepts a Windows path as one argv entry, including nonstandard mount roots.
-  const file = kind === "wsl" ? join(system, "wsl.exe") : kind === "git-bash" ? process.env.HAOAGENT_GIT_BASH! : kind === "cmd" ? join(system, "cmd.exe") : kind === "powershell"
-    ? join(system, "WindowsPowerShell", "v1.0", "powershell.exe") : env.SHELL || "/bin/sh";
-  if (kind === "git-bash") env.CHERE_INVOKING = "1";
-  const args = kind === "wsl" ? ["--cd", cwd] : kind === "git-bash" ? ["--login", "-i"] : kind === "powershell" ? ["-NoLogo"] : kind === "cmd" ? ["/d"] : [];
+  const file = spawnFile
+    ? spawnFile
+    : kind === "wsl" ? join(system, "wsl.exe") : kind === "git-bash" ? process.env.HAOAGENT_GIT_BASH! : kind === "cmd" ? join(system, "cmd.exe") : kind === "powershell"
+      ? join(system, "WindowsPowerShell", "v1.0", "powershell.exe") : env.SHELL || "/bin/sh";
+  if (!spawnFile && kind === "git-bash") env.CHERE_INVOKING = "1";
+  const args = spawnFile
+    ? (spawnArgs ?? [])
+    : kind === "wsl" ? ["--cd", cwd] : kind === "git-bash" ? ["--login", "-i"] : kind === "powershell" ? ["-NoLogo"] : kind === "cmd" ? ["/d"] : [];
   // The bundled ConPTY closes the whole console without racing node-pty's
   // separate AttachConsole helper against an already exiting shell.
   shell = spawn(file, args, { cwd, cols, rows, env, name: env.TERM, useConptyDll: process.platform === "win32" });
@@ -51,7 +62,7 @@ function start({ cwd, shell: kind, cols, rows }: TerminalStart) {
 }
 
 process.on("disconnect", stop);
-process.on("message", (action: TerminalAction | { type: "start"; options: TerminalStart }) => {
+process.on("message", (action: TerminalAction | { type: "start"; options: HostStartOptions }) => {
   if (ending || stopping) return;
   try {
     if (action.type === "stop") stop();

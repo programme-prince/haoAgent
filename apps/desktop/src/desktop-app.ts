@@ -113,17 +113,41 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
     } catch { /* An unreachable daemon cannot confirm that its tasks are idle. */ }
     if (win.isDestroyed()) return;
     const count = terminals?.count ?? 0;
+    let keepTerminalsAlive = false;
     if (activeWork !== false || count) {
-      const { response } = await dialog.showMessageBox(win, {
-        type: "warning",
-        message: count ? `还有 ${count} 个终端正在运行` : activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
-        detail: [count && "关闭后终端进程将结束，无法恢复。", activeWork !== false && "关闭 haoAgent 将终止正在运行的任务，下次打开后可点击「继续任务」。"].filter(Boolean).join("\n"),
-        buttons: ["继续运行", action === "relaunch" ? "仍然重启" : "仍然关闭"],
-        defaultId: 0, cancelId: 0, noLink: true,
-      });
-      if (response !== 1 || win.isDestroyed()) return;
+      if (count > 0) {
+        const { response } = await dialog.showMessageBox(win, {
+          type: "warning",
+          message: `还有 ${count} 个终端正在运行`,
+          detail: [
+            "选择「保留终端」可由独立 PTY 守护进程保持后台运行，下次打开 haoAgent 后自动重连；选择「结束终端」将立即终止全部 Shell。",
+            activeWork !== false && "关闭 haoAgent 将终止正在运行的聊天任务，下次打开后可点击「继续任务」。",
+          ].filter(Boolean).join("\n"),
+          buttons: [
+            "继续运行",
+            action === "relaunch" ? "保留终端并重启" : "保留终端并关闭",
+            action === "relaunch" ? "结束终端并重启" : "结束终端并关闭",
+          ],
+          defaultId: 0, cancelId: 0, noLink: true,
+        });
+        if (response === 0 || win.isDestroyed()) return;
+        keepTerminalsAlive = response === 1;
+      } else {
+        const { response } = await dialog.showMessageBox(win, {
+          type: "warning",
+          message: activeWork ? "还有任务正在运行或排队" : "暂时无法确认后台任务状态",
+          detail: "关闭 haoAgent 将终止正在运行的任务，下次打开后可点击「继续任务」。",
+          buttons: ["继续运行", action === "relaunch" ? "仍然重启" : "仍然关闭"],
+          defaultId: 0, cancelId: 0, noLink: true,
+        });
+        if (response !== 1 || win.isDestroyed()) return;
+      }
     }
-    await terminals?.shutdown();
+    if (keepTerminalsAlive) {
+      await terminals?.detachAndKeepAlive();
+    } else {
+      await terminals?.shutdown();
+    }
     closeApproved = true;
     const willQuitApp = action !== "close" || process.platform !== "darwin";
     if (willQuitApp) {
@@ -392,11 +416,16 @@ async function createMainWindow(): Promise<void> {
     ]).popup({ window: win });
   });
   registerApplicationMenu(win, entryUrl.href, () => void requestClose(win, "relaunch"));
-  // The Node-mode host and ConPTY workers need real files outside the asar.
+  // The Node-mode host, independent PTY daemon, and ConPTY workers need real files outside the asar.
   const terminalHost = app.isPackaged
     ? path.join(process.resourcesPath, "app.asar.unpacked", "dist", "terminal-host.js") : undefined;
+  const terminalDaemon = app.isPackaged
+    ? path.join(process.resourcesPath, "app.asar.unpacked", "dist", "terminal-daemon.js") : undefined;
   terminals = entryUrl.href === pathToFileURL(builtIndex).href
-    ? registerTerminalBridge(win, entryUrl.href, terminalHost) : undefined;
+    ? registerTerminalBridge(win, entryUrl.href, terminalHost, {
+        persistence: { stateDir: app.getPath("userData"), daemonPath: terminalDaemon },
+      })
+    : undefined;
   registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   await mainWindow.loadURL(entryUrl.href);

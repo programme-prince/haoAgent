@@ -60,6 +60,9 @@ import {
   type BotFileNode,
   type ChannelRecord,
   type OfferStatus,
+  type TerminalControlOwner,
+  type TerminalDescriptor,
+  type TerminalPermissionSet,
   type WorkItemStatus,
   type WsClientMessage,
 } from "@haoagent/shared";
@@ -67,6 +70,7 @@ import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoage
 import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
 import { RuntimeManager } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
+import type { TerminalAuthStore } from "./core/terminal-auth-store.js";
 import { AutomationEngine } from "./core/automation-engine.js";
 import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { CollabEngine } from "./core/collab-engine.js";
@@ -119,6 +123,7 @@ export interface DaemonInstance {
   readonly memoryStore: BotMemoryStore;
   readonly collabEngine: CollabEngine;
   readonly approvalHub: ApprovalHub;
+  readonly terminalAuthStore: TerminalAuthStore;
   readonly workItemStore: WorkItemStore;
   readonly offerHub: OfferHub;
   readonly automationEngine: AutomationEngine;
@@ -2099,6 +2104,97 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
+      // ── Desktop Terminal Authorization & Control API (No Shell Execution!) ──
+      if (pathname === "/api/v1/terminals/register" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as Partial<TerminalDescriptor>;
+        if (!body?.id || !body.channelId || !body.cwd || !body.title || !body.shell) {
+          return sendJson(res, 400, { error: "id, channelId, cwd, title, shell are required" });
+        }
+        const terminal = collabEngine.getTerminalAuthStore().registerTerminal({
+          id: String(body.id),
+          channelId: String(body.channelId),
+          cwd: String(body.cwd),
+          title: String(body.title),
+          shell: body.shell,
+          isAgentCli: Boolean(body.isAgentCli),
+          agentId: body.agentId,
+          pid: typeof body.pid === "number" ? body.pid : undefined,
+          alive: body.alive !== false,
+          controlOwner: body.controlOwner,
+        });
+        return sendJson(res, 200, { terminal });
+      }
+      const termIdMatch = pathname.match(/^\/api\/v1\/terminals\/([^/]+)$/);
+      if (termIdMatch && req.method === "DELETE") {
+        const terminalId = decodeURIComponent(termIdMatch[1]);
+        const removed = collabEngine.getTerminalAuthStore().unregisterTerminal(terminalId);
+        return sendJson(res, 200, { removed });
+      }
+      const termGrantsListMatch = pathname.match(/^\/api\/v1\/terminals\/([^/]+)\/grants$/);
+      if (termGrantsListMatch && req.method === "GET") {
+        const terminalId = decodeURIComponent(termGrantsListMatch[1]);
+        const store = collabEngine.getTerminalAuthStore();
+        return sendJson(res, 200, {
+          terminal: store.getTerminal(terminalId) ?? null,
+          grants: store.listGrants(terminalId),
+          audit: store.listAudit(terminalId),
+        });
+      }
+      const termGrantBotMatch = pathname.match(/^\/api\/v1\/terminals\/([^/]+)\/grants\/([^/]+)$/);
+      if (termGrantBotMatch && req.method === "PUT") {
+        const terminalId = decodeURIComponent(termGrantBotMatch[1]);
+        const botId = decodeURIComponent(termGrantBotMatch[2]);
+        const store = collabEngine.getTerminalAuthStore();
+        const terminal = store.getTerminal(terminalId);
+        if (!terminal) return sendJson(res, 404, { error: "未找到活跃终端" });
+        const channel = collabEngine.getChannel(terminal.channelId);
+        if (!channel || !channel.memberBotIds.includes(botId)) {
+          return sendJson(res, 403, { error: "仅允许授权当前会话所属的 Bot，禁止跨会话授权" });
+        }
+        const body = (await readJsonBody(req)) as { permissions?: Partial<TerminalPermissionSet> };
+        const perms: TerminalPermissionSet = {
+          read: Boolean(body?.permissions?.read),
+          write: Boolean(body?.permissions?.write),
+          execute: Boolean(body?.permissions?.execute),
+        };
+        const grant = store.setGrant({ terminalId, botId, permissions: perms, grantedBy: "user" });
+        return sendJson(res, 200, { grant, grants: store.listGrants(terminalId) });
+      }
+      if (termGrantBotMatch && req.method === "DELETE") {
+        const terminalId = decodeURIComponent(termGrantBotMatch[1]);
+        const botId = decodeURIComponent(termGrantBotMatch[2]);
+        const store = collabEngine.getTerminalAuthStore();
+        const revoked = store.revokeGrant(terminalId, botId);
+        return sendJson(res, 200, { revoked, grants: store.listGrants(terminalId) });
+      }
+      const termControlMatch = pathname.match(/^\/api\/v1\/terminals\/([^/]+)\/control$/);
+      if (termControlMatch && req.method === "PUT") {
+        const terminalId = decodeURIComponent(termControlMatch[1]);
+        const body = (await readJsonBody(req)) as { controlOwner?: TerminalControlOwner; updatedBy?: string };
+        if (body?.controlOwner !== "user" && body?.controlOwner !== "agent" && body?.controlOwner !== "human_takeover") {
+          return sendJson(res, 400, { error: "Invalid controlOwner" });
+        }
+        const updated = collabEngine.getTerminalAuthStore().setControlOwner(
+          terminalId,
+          body.controlOwner,
+          body.updatedBy || "user"
+        );
+        if (!updated) return sendJson(res, 404, { error: "未找到活跃终端" });
+        return sendJson(res, 200, { terminal: updated });
+      }
+      const termOpResultMatch = pathname.match(/^\/api\/v1\/terminals\/([^/]+)\/ops\/([^/]+)\/result$/);
+      if (termOpResultMatch && req.method === "POST") {
+        const terminalId = decodeURIComponent(termOpResultMatch[1]);
+        const opId = decodeURIComponent(termOpResultMatch[2]);
+        const body = (await readJsonBody(req)) as { ok?: boolean; output?: string; error?: string };
+        const accepted = collabEngine.getTerminalAuthStore().completeOperation(terminalId, opId, {
+          ok: Boolean(body?.ok),
+          output: typeof body?.output === "string" ? body.output : undefined,
+          error: typeof body?.error === "string" ? body.error : undefined,
+        });
+        return sendJson(res, accepted ? 200 : 404, { accepted });
+      }
+
       // ── Approvals API ──
       if (pathname === "/api/v1/approvals/pending" && req.method === "GET") {
         return sendJson(res, 200, { approvals: approvalHub.listPending() });
@@ -2282,6 +2378,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     memoryStore,
     collabEngine,
     approvalHub,
+    terminalAuthStore: collabEngine.getTerminalAuthStore(),
     workItemStore,
     offerHub,
     automationEngine,
@@ -2290,6 +2387,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore,
     notificationService,
     async close() {
+      collabEngine.getTerminalAuthStore().clear();
       automationEngine.stop();
       await collabEngine.stopTaskDelivery();
       notificationService.dispose();

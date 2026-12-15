@@ -8,6 +8,7 @@ import { CodexAppServerAdapter } from "./adapters/codex-app.js";
 import { MockRuntimeAdapter } from "./adapters/mock.js";
 import { OpenCodeAdapter } from "./adapters/opencode.js";
 import { PiAdapter } from "./adapters/pi.js";
+import { PtyFallbackAdapter } from "./adapters/pty.js";
 import type { AgentRuntimeAdapter, RuntimeSession, StartSessionOptions } from "./interface.js";
 import {
   findInstalledBinary,
@@ -210,6 +211,7 @@ export class RuntimeManager {
     this.register(new OpenCodeAdapter());
     this.register(new PiAdapter());
     this.register(new AcpAdapter());
+    this.register(new PtyFallbackAdapter());
     this.register(new MockRuntimeAdapter());
   }
 

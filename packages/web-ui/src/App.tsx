@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
   EMPTY_REPLY_NOTICE,
@@ -23,6 +23,8 @@ import {
   type InteractiveRuntimeType,
   type RuntimeHealthInfo,
   type SystemInfoResponse,
+  type TerminalBotOperationRequest,
+  type TerminalGrantRecord,
   type TokenMilestoneId,
   type TokenMilestonesResponse,
   type WsServerEnvelope,
@@ -50,6 +52,10 @@ import {
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { useTerminalPreferences } from "./terminal-preferences.js";
+import type { TerminalAgentContext, TerminalAgentDirectoryPreset } from "./components/TerminalAgentLauncher.js";
+import { TerminalStatusBar, type BackgroundTaskStatusItem } from "./components/TerminalStatusBar.js";
+import { shortCommandTitle } from "./tool-outputs.js";
+import { summarizeActivities } from "./terminal-status.js";
 import { useTerminals, type ShellTab } from "./use-terminals.js";
 import { useToolOutputs } from "./use-tool-outputs.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
@@ -570,6 +576,8 @@ export function App() {
     !showSettings && workspaceView === "chat", terminalPrefs.value.shell, false, () => toolOutputsRef.current?.select(""));
   const terminalsSelectRef = useRef(terminals.select);
   terminalsSelectRef.current = terminals.select;
+  const terminalsUpdateRef = useRef(terminals.update);
+  terminalsUpdateRef.current = terminals.update;
   const toolOutputs = useToolOutputs(
     activeChannelId,
     !showSettings && workspaceView === "chat",
@@ -577,7 +585,143 @@ export function App() {
     () => terminalsSelectRef.current("")
   );
   toolOutputsRef.current = toolOutputs;
+  const [terminalGrants, setTerminalGrants] = useState<Record<string, TerminalGrantRecord[]>>({});
+  const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
+  const handleTerminalGrantsChanged = useCallback((terminalId: string, grants: TerminalGrantRecord[]) => {
+    setTerminalGrants((prev) => ({ ...prev, [terminalId]: grants }));
+  }, []);
+  const activeChannelBots = useMemo(
+    () =>
+      (activeChannel?.memberBotIds ?? [])
+        .map((id) => botMap.get(id))
+        .filter((b): b is BotConfig => Boolean(b))
+        .map((b) => ({ id: b.id, name: b.name })),
+    [activeChannel, botMap]
+  );
   const botNameMap = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
+  const terminalBinaryOverrides = useMemo(() => ({
+    codex: systemInfo?.settings.runtimeBinaryOverrides?.["codex-app"] || undefined,
+    claude: systemInfo?.settings.runtimeBinaryOverrides?.["claude-sdk"] || undefined,
+  }), [systemInfo?.settings.runtimeBinaryOverrides]);
+  const activeChannelProject = activeChannel?.projectId ? projects.find((p) => p.id === activeChannel.projectId) : undefined;
+  const workspaceAgentContext = useMemo<TerminalAgentContext>(() => {
+    const presets: TerminalAgentDirectoryPreset[] = [];
+    const pushPreset = (label: string, dir?: string) => {
+      const cleaned = dir?.trim();
+      if (!cleaned) return;
+      if (presets.some((p) => p.path === cleaned)) return;
+      presets.push({ label, path: cleaned });
+    };
+    const effectiveWorkspace = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
+    pushPreset(
+      activeChannel?.worktreeBranch ? `Worktree · ${activeChannel.worktreeBranch}` : activeChannel?.type === "group" ? "群聊工作区" : "当前会话目录",
+      effectiveWorkspace
+    );
+    if (activeChannelProject?.root) {
+      pushPreset(`项目 · ${activeChannelProject.name}`, activeChannelProject.root);
+    }
+    if (activeDmBot) {
+      pushPreset(`Bot · ${activeDmBot.name}`, resolveBotWorkspacePath(activeDmBot));
+    }
+    const extId = activeChannel?.session?.externalSessionId;
+    const extRt = activeChannel?.session?.externalSessionRuntime;
+    const resumeOption = extId && (extRt === "codex-app" || extRt === "claude-sdk")
+      ? {
+          agent: extRt === "codex-app" ? ("codex" as const) : ("claude" as const),
+          sessionId: extId,
+          cwd: activeChannel.session?.externalSessionCwd || effectiveWorkspace || undefined,
+          busy: Boolean(activeChannel.session?.busy),
+          channelName: activeChannel.name,
+        }
+      : undefined;
+    return {
+      directoryPresets: presets,
+      binaryOverrides: terminalBinaryOverrides,
+      resumeOption,
+      onOpenRuntimeSettings: () => openSettings("runtimes"),
+    };
+  }, [activeChannel, activeChannelProject, activeDmBot, workspaceDir, terminalBinaryOverrides, systemInfo]);
+  const floatingAgentContext = useMemo<TerminalAgentContext>(() => {
+    const presets: TerminalAgentDirectoryPreset[] = [];
+    const floatDir = (terminalPrefs.value.directory || terminalPrefs.home || "").trim();
+    if (floatDir) presets.push({ label: "浮动终端目录", path: floatDir });
+    if (workspaceDir && workspaceDir !== floatDir) presets.push({ label: "当前工作区", path: workspaceDir });
+    return {
+      directoryPresets: presets,
+      binaryOverrides: terminalBinaryOverrides,
+      onOpenRuntimeSettings: () => openSettings("runtimes"),
+    };
+  }, [terminalPrefs.value.directory, terminalPrefs.home, workspaceDir, terminalBinaryOverrides]);
+  const backgroundTerminalItems = useMemo<BackgroundTaskStatusItem[]>(() => {
+    const list: BackgroundTaskStatusItem[] = [];
+    for (const tab of terminals.tabs) {
+      const ch = channelMap.get(tab.channelId);
+      list.push({
+        id: `term:${tab.id}`,
+        kind: "terminal",
+        channelId: tab.channelId,
+        workspaceLabel: ch?.name || tab.channelId,
+        title: tab.title,
+        activity: tab.activity,
+        onActivate: () => {
+          if (tab.channelId !== activeChannelId) openChannelTabRef.current(tab.channelId);
+          toolOutputsRef.current?.select("");
+          terminals.select(tab.id, Boolean(terminals.expanded), JSON.stringify([tab.channelId, tab.root]));
+        },
+      });
+    }
+    for (const tab of floating.tabs) {
+      list.push({
+        id: `float:${tab.id}`,
+        kind: "floating",
+        channelId: "floating",
+        workspaceLabel: "浮动终端",
+        title: tab.title,
+        activity: tab.activity,
+        onActivate: () => {
+          floating.select(tab.id, false, JSON.stringify(["floating", ""]));
+        },
+      });
+    }
+    for (const entry of toolOutputs.openEntries) {
+      const ch = channelMap.get(entry.channelId);
+      const state = entry.status === "running" ? "running" : entry.status === "completed" ? "completed" : "error";
+      list.push({
+        id: `ai:${entry.key}`,
+        kind: "ai-output",
+        channelId: entry.channelId,
+        workspaceLabel: ch?.name || entry.channelId,
+        title: `AI · ${shortCommandTitle(entry.command, entry.toolName)}`,
+        activity: {
+          state,
+          source: "structured",
+          reason: entry.status === "cancelled" ? "AI 命令已取消" : `AI 命令状态：${entry.status}`,
+          unread: Boolean(toolOutputs.unreadKeys[entry.key]),
+          updatedAt: Date.now(),
+        },
+        onActivate: () => {
+          if (entry.channelId !== activeChannelId) openChannelTabRef.current(entry.channelId);
+          terminals.select("");
+          toolOutputs.select(entry.key, Boolean(toolOutputs.expanded), entry.channelId);
+        },
+      });
+    }
+    return list;
+  }, [terminals.tabs, floating.tabs, toolOutputs.openEntries, toolOutputs.unreadKeys, channelMap, activeChannelId, terminals, floating, toolOutputs]);
+  const terminalTopbarSummary = useMemo(
+    () => summarizeActivities(backgroundTerminalItems.map((i) => i.activity)),
+    [backgroundTerminalItems]
+  );
+  const terminalTopbarTone =
+    terminalTopbarSummary.unread > 0
+      ? "unread"
+      : terminalTopbarSummary.error > 0
+        ? "error"
+        : terminalTopbarSummary.waitingInput > 0
+          ? "waiting_input"
+          : terminalTopbarSummary.running > 0
+            ? "running"
+            : "";
   const expandedTerminal = terminals.active && terminals.expanded ? terminals.active.id : "";
   const expandedAiOutput = toolOutputs.active && toolOutputs.expanded ? toolOutputs.active.key : "";
   const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal && !expandedAiOutput
@@ -1560,6 +1704,13 @@ export function App() {
       }
 
       toolOutputsRef.current?.onEnvelope(env);
+      if (ev.type === "terminal.grants_updated") {
+        setTerminalGrants((prev) => ({ ...prev, [ev.terminalId]: ev.grants }));
+      } else if (ev.type === "terminal.op_requested") {
+        terminalOpHandlerRef.current?.(ev.op);
+      } else if (ev.type === "terminal.control_updated") {
+        terminalsUpdateRef.current(ev.terminalId, { controlOwner: ev.controlOwner });
+      }
 
       if (env.channelId !== activeChannelRef.current) return;
 
@@ -3474,7 +3625,8 @@ export function App() {
         <div className="topbar-drag-space" />
         {floating.available && <button className="chrome-button" aria-label="浮动终端" aria-expanded={!!floating.active}
           title={`浮动终端${terminalPrefs.value.key ? ` (Ctrl + Alt + ${terminalPrefs.value.key})` : ""}`} onClick={floating.toggle}><IconExternalLink size={16} /></button>}
-        {(terminals.available || toolOutputs.localTabs.length > 0) && <button className="chrome-button" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={Boolean(terminals.active || toolOutputs.active)}
+        {(terminals.available || toolOutputs.localTabs.length > 0) && <button className="chrome-button term-topbar-btn" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={Boolean(terminals.active || toolOutputs.active)}
+          data-unread={terminalTopbarSummary.unread}
           onClick={() => {
             if (toolOutputs.active) {
               toolOutputs.select("");
@@ -3485,7 +3637,7 @@ export function App() {
             } else if (toolOutputs.localTabs.length > 0) {
               toolOutputs.select(toolOutputs.localTabs[toolOutputs.localTabs.length - 1].key);
             }
-          }}><IconTerminal size={17} /></button>}
+          }}><IconTerminal size={17} />{terminalTopbarTone && <span className={`term-topbar-badge term-status-dot ${terminalTopbarTone}`} aria-hidden="true" />}</button>}
         {!showSettings && workspaceView === "chat" && (
           <button
             className="chrome-button inspector-toggle"
@@ -5868,10 +6020,10 @@ export function App() {
               />
             );
           })}
-          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         </main>
 
-        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+        {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
         {showInspector && !showSettings && workspaceView === "chat" && (
           <Inspector
@@ -5974,6 +6126,7 @@ export function App() {
           )}
         </div>
         <div className="status-group">
+          <TerminalStatusBar items={backgroundTerminalItems} />
           {developerMode && <span>Bots: {bots.length}</span>}
           {developerMode && <span>群聊: {channels.filter((c) => c.type === "group").length}</span>}
           {(developerMode || approvals.length > 0) && <span>待处理: {approvals.length}</span>}

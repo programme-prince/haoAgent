@@ -72,6 +72,10 @@ if (process.isMainFrame && location.protocol === "file:") {
   contextBridge.exposeInMainWorld("__HAOAGENT_TERMINAL__", {
     windows: process.platform === "win32",
     shells: () => ipcRenderer.invoke("haoagent:terminal-shells"),
+    agents: overrides => ipcRenderer.invoke("haoagent:terminal-agents", overrides),
+    listSessions: () => ipcRenderer.invoke("haoagent:terminal-list"),
+    attach: (id, cols, rows) => ipcRenderer.invoke("haoagent:terminal-attach", id, cols, rows),
+    clearHistory: id => ipcRenderer.invoke("haoagent:terminal-clear-history", id),
     filePath: file => webUtils.getPathForFile(file as File),
     home: () => ipcRenderer.invoke("haoagent:terminal-home"),
     shortcutFree: key => ipcRenderer.invoke("haoagent:terminal-shortcut", key),

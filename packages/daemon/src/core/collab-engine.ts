@@ -96,6 +96,7 @@ import type { WorkItemStore } from "./item-store.js";
 import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
 import { ToolOutputStore } from "./tool-output-store.js";
+import { TerminalAuthStore } from "./terminal-auth-store.js";
 import { syncBotSkills } from "./skills-sync.js";
 import {
   applyRevisionPatches,
@@ -422,6 +423,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
   private readonly toolOutputStore: ToolOutputStore;
+  private readonly terminalAuthStore: TerminalAuthStore;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -452,6 +454,11 @@ export class CollabEngine implements HubBackendBridge {
         });
       },
     });
+    this.terminalAuthStore = new TerminalAuthStore(this.eventBus);
+  }
+
+  getTerminalAuthStore(): TerminalAuthStore {
+    return this.terminalAuthStore;
   }
 
   listChannelToolOutputs(channelId: string, includeOutput = true): ToolOutputSnapshot[] {
@@ -4885,6 +4892,161 @@ export class CollabEngine implements HubBackendBridge {
     return { deleted: this.automationEngine.deleteAutomation(automationId) };
   }
 
+  async listAuthorizedTerminals(ctx: HubCallerContext): Promise<Record<string, unknown>> {
+    const authorized = this.terminalAuthStore.listAuthorizedTerminals(ctx.botId, ctx.channelId);
+    return {
+      channel_id: ctx.channelId,
+      bot_id: ctx.botId,
+      terminals: authorized.map(({ terminal, permissions }) => ({
+        terminal_id: terminal.id,
+        title: terminal.title,
+        cwd: terminal.cwd,
+        shell: terminal.shell,
+        is_agent_cli: terminal.isAgentCli,
+        control_owner: terminal.controlOwner,
+        permissions,
+      })),
+      note:
+        authorized.length === 0
+          ? "当前会话暂无授权给你的桌面终端。默认禁止访问用户手动终端，需用户主动授权或通过终端审批。"
+          : "仅列出当前会话中已显式授权给你的活跃终端。",
+    };
+  }
+
+  async operateAuthorizedTerminal(
+    ctx: HubCallerContext,
+    params: {
+      terminalId: string;
+      permission: "read" | "write" | "execute";
+      data?: string;
+      maxLines?: number;
+      reason?: string;
+    }
+  ): Promise<Record<string, unknown>> {
+    const channel = this.getChannel(ctx.channelId);
+    if (!channel || !channel.memberBotIds.includes(ctx.botId)) {
+      throw new Error("当前 Bot 不属于目标会话，拒绝访问终端");
+    }
+
+    const preview =
+      params.permission === "read"
+        ? `读取最近 ${params.maxLines ?? 80} 行输出`
+        : params.data?.slice(0, 120);
+
+    const check = this.terminalAuthStore.checkAccess({
+      terminalId: params.terminalId,
+      botId: ctx.botId,
+      channelId: ctx.channelId,
+      permission: params.permission,
+    });
+
+    if (!check.allowed) {
+      if (!check.needsApproval || !check.terminal) {
+        return {
+          ok: false,
+          authorized: false,
+          code: check.code,
+          error: check.reason,
+        };
+      }
+
+      const permLabel =
+        params.permission === "read" ? "读取输出" : params.permission === "write" ? "写入输入" : "执行命令";
+      const summary = `Bot 请求对终端「${check.terminal.title}」执行「${permLabel}」${params.reason ? `：${params.reason}` : ""}`;
+      const { record, promise } = this.approvalHub.requestApproval({
+        traceId: ctx.traceId,
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        actionType: "terminal_access",
+        summary,
+        detail: {
+          terminalId: check.terminal.id,
+          terminalTitle: check.terminal.title,
+          cwd: check.terminal.cwd,
+          permission: params.permission,
+          preview,
+          reason: params.reason || "",
+        },
+        timeoutSec: 180,
+      });
+
+      const resolution = await promise;
+      if (resolution.status !== "allowed") {
+        this.terminalAuthStore.recordAudit({
+          terminalId: check.terminal.id,
+          botId: ctx.botId,
+          channelId: ctx.channelId,
+          permission: params.permission,
+          decision: "approval_denied",
+          reason: `用户拒绝或未通过审批（${resolution.status}）`,
+          preview,
+        });
+        return {
+          ok: false,
+          authorized: false,
+          approval_id: record.id,
+          status: resolution.status,
+          error: "用户未批准本次终端操作授权请求",
+        };
+      }
+
+      // Re-check terminal liveness & takeover state after approval completes
+      const postCheck = this.terminalAuthStore.checkAccess({
+        terminalId: params.terminalId,
+        botId: ctx.botId,
+        channelId: ctx.channelId,
+        permission: params.permission,
+      });
+      if (!postCheck.allowed && postCheck.code !== "unauthorized") {
+        return {
+          ok: false,
+          authorized: false,
+          approval_id: record.id,
+          code: postCheck.code,
+          error: postCheck.reason,
+        };
+      }
+
+      this.terminalAuthStore.recordAudit({
+        terminalId: check.terminal.id,
+        botId: ctx.botId,
+        channelId: ctx.channelId,
+        permission: params.permission,
+        decision: "allowed",
+        reason: `经由审批 (${record.id}) 一次性放行`,
+        preview,
+      });
+    } else {
+      this.terminalAuthStore.recordAudit({
+        terminalId: check.terminal.id,
+        botId: ctx.botId,
+        channelId: ctx.channelId,
+        permission: params.permission,
+        decision: "allowed",
+        reason: "已匹配显式终端授权",
+        preview,
+      });
+    }
+
+    const opResult = await this.terminalAuthStore.dispatchOperation({
+      terminalId: params.terminalId,
+      botId: ctx.botId,
+      channelId: ctx.channelId,
+      traceId: ctx.traceId,
+      permission: params.permission,
+      data: params.data,
+      maxLines: params.maxLines,
+    });
+    return {
+      ok: opResult.ok,
+      authorized: true,
+      terminal_id: params.terminalId,
+      permission: params.permission,
+      ...(opResult.output !== undefined ? { output: opResult.output } : {}),
+      ...(opResult.error ? { error: opResult.error } : {}),
+    };
+  }
+
   // ── 私有辅助 ────────────────────────────────────────────────────
 
   private resolveTargetBots(
@@ -5202,7 +5364,7 @@ export class CollabEngine implements HubBackendBridge {
       .all(row.id) as Array<{ bot_id: string }>;
     const botId = memberRows[0]?.bot_id;
     const settings = row.type === "dm" && botId ? this.db.prepare(`
-      SELECT d.runtime_type, d.approval_policy, d.model, d.reasoning_effort, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json, b.session_approval_policy AS bot_session_approval_policy
+      SELECT d.runtime_type, d.approval_policy, d.model, d.reasoning_effort, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, r.external_session_id AS saved_external_session_id, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json, b.session_approval_policy AS bot_session_approval_policy
       FROM bots b LEFT JOIN dm_session_settings d ON d.channel_id = ?
       LEFT JOIN runtime_sessions r ON r.channel_id = ? AND r.bot_id = b.id AND r.status = 'active'
       WHERE b.id = ?`).get(row.id, row.id, botId) as {
@@ -5212,6 +5374,7 @@ export class CollabEngine implements HubBackendBridge {
         reasoning_effort: ReasoningEffort | null;
         saved_runtime: BotConfig["runtimeType"] | null;
         saved_cwd: string | null;
+        saved_external_session_id: string | null;
         bot_runtime: BotConfig["runtimeType"];
         bot_config_json: string | null;
         bot_session_approval_policy: ApprovalPolicy | null;
@@ -5254,6 +5417,9 @@ export class CollabEngine implements HubBackendBridge {
         finishedPendingTasks: Number(pending?.finished ?? 0),
         parentSessionId: row.parent_session_id ?? undefined,
         busy: this.isSessionBusy(row.id),
+        externalSessionId: settings.saved_external_session_id || undefined,
+        externalSessionRuntime: settings.saved_external_session_id ? (settings.saved_runtime ?? undefined) : undefined,
+        externalSessionCwd: settings.saved_external_session_id ? (settings.saved_cwd || undefined) : undefined,
       } }),
       name: row.name,
       projectId: row.project_id ?? undefined,

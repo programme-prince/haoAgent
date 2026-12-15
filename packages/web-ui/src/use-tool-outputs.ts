@@ -17,18 +17,44 @@ export function useToolOutputs(
 ) {
   const [entries, setEntries] = useState<Record<string, ToolOutputEntry>>({});
   const [openKeys, setOpenKeys] = useState<string[]>([]);
+  const [unreadKeys, setUnreadKeys] = useState<Record<string, boolean>>({});
   const [selectedByChannel, setSelectedByChannel] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState("");
   const lastVisible = useRef(new Map<string, string>());
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
+  const activeKeyRef = useRef("");
   const onFocusRef = useRef(onFocusAiTab);
   onFocusRef.current = onFocusAiTab;
 
   const onEnvelope = useCallback((env: WsServerEnvelope) => {
     const t = env.event.type;
     if (t !== "message.tool_output" && t !== "message.tool" && t !== "message.done") return;
-    setEntries((prev) => reduceToolOutputEnvelope(prev, env));
+    setEntries((prev) => {
+      const next = reduceToolOutputEnvelope(prev, env);
+      if (next !== prev) {
+        const newlyUnread: string[] = [];
+        for (const [k, item] of Object.entries(next)) {
+          const old = prev[k];
+          if (
+            old &&
+            old.status !== item.status &&
+            (item.status === "completed" || item.status === "error" || item.status === "cancelled") &&
+            activeKeyRef.current !== k
+          ) {
+            newlyUnread.push(k);
+          }
+        }
+        if (newlyUnread.length > 0) {
+          setUnreadKeys((u) => {
+            const copy = { ...u };
+            for (const k of newlyUnread) copy[k] = true;
+            return copy;
+          });
+        }
+      }
+      return next;
+    });
   }, []);
 
   const syncChannel = useCallback(async (targetChannelId: string) => {
@@ -48,6 +74,12 @@ export function useToolOutputs(
       if (key && targetChannelId) {
         lastVisible.current.set(targetChannelId, key);
         onFocusRef.current?.();
+        setUnreadKeys((prev) => {
+          if (!prev[key]) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
       }
       if (targetChannelId) {
         setSelectedByChannel((prev) => ({ ...prev, [targetChannelId]: key }));
@@ -99,6 +131,12 @@ export function useToolOutputs(
   const closeOutput = useCallback(
     (key: string) => {
       setOpenKeys((prev) => prev.filter((k) => k !== key));
+      setUnreadKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       setSelectedByChannel((prev) => {
         let changed = false;
         const next = { ...prev };
@@ -134,6 +172,7 @@ export function useToolOutputs(
   );
 
   const activeKey = enabled ? expanded || selectedByChannel[channelId] || "" : "";
+  activeKeyRef.current = activeKey;
   const active = useMemo(
     () => (activeKey ? localTabs.find((t) => t.key === activeKey) : undefined),
     [activeKey, localTabs]
@@ -146,6 +185,7 @@ export function useToolOutputs(
     active,
     expanded,
     wsPhase,
+    unreadKeys,
     hasOpenTabs: openEntries.length > 0,
     setExpanded,
     onEnvelope,
