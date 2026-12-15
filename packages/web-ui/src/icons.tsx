@@ -342,6 +342,74 @@ export const IconTerminal = ({ size = 15, className }: IconProps) => (
   </svg>
 );
 
+/** PowerShell：深海军蓝底 + 白色提示符 */
+export const IconPowerShell = ({ size = 15, className }: IconProps) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect width="24" height="24" rx="5" fill="#012456" />
+    <path d="M6.6 7.9 10.6 12l-4 4.1" stroke="#F4F8FF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M12.6 16.1h4.8" stroke="#F4F8FF" strokeWidth="2" strokeLinecap="round" />
+  </svg>
+);
+
+/** CMD：经典黑底 + 白色提示符 */
+export const IconCmd = ({ size = 15, className }: IconProps) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect width="24" height="24" rx="5" fill="#1B1B1B" />
+    <path d="M6.6 7.9 10.6 12l-4 4.1" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M12.6 16.1h4.8" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+  </svg>
+);
+
+/** WSL：企鹅 Tux */
+export const IconWsl = ({ size = 15, className }: IconProps) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <ellipse cx="12" cy="13.2" rx="6.6" ry="7.6" fill="#16181D" />
+    <ellipse cx="12" cy="15.4" rx="4.1" ry="4.7" fill="#FFFFFF" />
+    <circle cx="9.9" cy="10.1" r="2.1" fill="#FFFFFF" />
+    <circle cx="14.1" cy="10.1" r="2.1" fill="#FFFFFF" />
+    <circle cx="10.2" cy="10.2" r="0.95" fill="#16181D" />
+    <circle cx="13.8" cy="10.2" r="0.95" fill="#16181D" />
+    <path d="M10.4 12.1h3.2l-1.6 2.2Z" fill="#F4A93C" />
+    <ellipse cx="9.2" cy="21.1" rx="2.5" ry="1.3" fill="#F4A93C" />
+    <ellipse cx="14.8" cy="21.1" rx="2.5" ry="1.3" fill="#F4A93C" />
+  </svg>
+);
+
+/** Git Bash：橙色 Git 菱形标 */
+export const IconGitBash = ({ size = 15, className }: IconProps) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+    <rect x="5.1" y="5.1" width="13.8" height="13.8" rx="2.6" transform="rotate(45 12 12)" fill="#F05032" />
+    <path d="M8.9 8.2v7.6" stroke="#FFFFFF" strokeWidth="1.8" strokeLinecap="round" />
+    <circle cx="8.9" cy="8.2" r="1.9" fill="#FFFFFF" />
+    <circle cx="8.9" cy="15.8" r="1.9" fill="#FFFFFF" />
+    <circle cx="15.1" cy="10.2" r="1.9" fill="#FFFFFF" />
+    <path d="M8.9 11.2c0 1.6 6.2 0 6.2-1" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
+  </svg>
+);
+
+export const ShellBrandIcon = ({
+  shell,
+  size = 15,
+  className,
+}: {
+  shell: string;
+  size?: number;
+  className?: string;
+}) => {
+  switch (shell) {
+    case "powershell":
+      return <IconPowerShell size={size} className={className} />;
+    case "cmd":
+      return <IconCmd size={size} className={className} />;
+    case "wsl":
+      return <IconWsl size={size} className={className} />;
+    case "git-bash":
+      return <IconGitBash size={size} className={className} />;
+    default:
+      return <IconTerminal size={size} className={className} />;
+  }
+};
+
 export const IconSparkles = ({ size = 16, className }: IconProps) => (
   <svg {...base(size)} className={className}>
     <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />

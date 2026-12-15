@@ -30,7 +30,7 @@ import {
   TerminalSignalTracker,
 } from "../terminal-status.js";
 import { fonts, shellNames, type TerminalPreferences } from "../terminal-preferences.js";
-import { IconBot, IconChat, IconZap, IconSettings, IconShield, IconColumns, IconChevronUp, IconChevronDown, IconClose, IconMinus, IconPlus, IconSearch, IconTerminal, IconTrash } from "../icons.js";
+import { IconBot, IconChat, IconZap, IconSettings, IconShield, IconColumns, IconChevronUp, IconChevronDown, IconClose, IconMinus, IconPlus, IconSearch, IconTerminal, IconTrash, ShellBrandIcon } from "../icons.js";
 import "./terminal.css";
 
 function appearance(node: HTMLElement, { dark, font, size }: TerminalPreferences["value"]) {
@@ -1041,7 +1041,7 @@ function ShellPickerMenu({
                 onClose();
               }}
             >
-              <IconTerminal size={13} />
+              <ShellBrandIcon shell={k} size={15} />
               <span className="term-shell-menu-name">{shellNames[k]}</span>
               {!available ? (
                 <span className="term-shell-menu-badge missing">未检测到</span>
