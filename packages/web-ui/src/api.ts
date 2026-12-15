@@ -76,6 +76,7 @@ export function getApiBase(): string {
   return DEFAULT_API_BASE.replace(/\/+$/, "");
 }
 
+export type DocumentFormat = "pdf" | "docx" | "pptx" | "xlsx" | "xls";
 export type FileTreeScope = { kind: "bots" | "channels"; id: string };
 export type FileTreeAction = "create-file" | "create-folder" | "duplicate" | "rename" | "delete";
 
@@ -536,6 +537,7 @@ export const api = {
       isHtml?: boolean;
       previewUrl?: string;
       localFileUrl?: string;
+      documentFormat?: DocumentFormat;
       isModel3d?: boolean;
       modelFormat?: "glb" | "gltf" | "stl" | "obj";
       fileSize?: number;
@@ -611,6 +613,7 @@ export const api = {
       isHtml?: boolean;
       previewUrl?: string;
       localFileUrl?: string;
+      documentFormat?: DocumentFormat;
       isModel3d?: boolean;
       modelFormat?: "glb" | "gltf" | "stl" | "obj";
       fileSize?: number;

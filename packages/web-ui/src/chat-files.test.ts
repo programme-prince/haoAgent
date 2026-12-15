@@ -87,12 +87,15 @@ describe("chat file references", () => {
       line: 184,
     })).toEqual({ action: "center", relPath: "apps/desktop/src/main.ts", line: 184 });
 
+    for (const ext of ["pdf", "docx", "XLSX", "xls", "pptx"]) {
+      const absolutePath = `${workspace}\\docs\\report.${ext}`;
+      const options = { absolutePath, workspace, hasActiveChannel: true, hasDesktopReveal: true };
+      expect(planChatFileOpen(options)).toEqual({ action: "center", relPath: `docs/report.${ext}` });
+      expect(planChatFileOpen({ ...options, mode: "reveal" })).toEqual({ action: "reveal", path: absolutePath });
+    }
     expect(planChatFileOpen({
-      absolutePath: "D:\\Desktop\\Agent\\haoAgent\\docs\\report.pdf",
-      workspace,
-      hasActiveChannel: true,
-      hasDesktopReveal: true,
-    })).toEqual({ action: "reveal", path: "D:\\Desktop\\Agent\\haoAgent\\docs\\report.pdf" });
+      absolutePath: `${workspace}\\archive.zip`, workspace, hasActiveChannel: true, hasDesktopReveal: true,
+    })).toMatchObject({ action: "reveal" });
 
     expect(planChatFileOpen({
       absolutePath: "D:\\论文集\\gcl_scan\\GCL论文清单.md",

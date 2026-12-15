@@ -1,6 +1,6 @@
 import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
-import { api, resolveApiUrl } from "../api.js";
+import { api, type DocumentFormat, resolveApiUrl } from "../api.js";
 import { IconCheck, IconClose, IconCopy, IconRefresh } from "../icons.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
@@ -11,6 +11,7 @@ import { detectModel3dFormat, type Model3dFormat } from "./model3d-utils.js";
 
 const RichMarkdownEditor = lazy(() => import("./RichMarkdownEditor.js"));
 const MonacoCodeEditor = lazy(() => import("./MonacoCodeEditor.js"));
+const DocumentPreview = lazy(() => import("./DocumentPreview.js"));
 const Model3DViewer = lazy(() => import("./Model3DViewer.js"));
 const MAX_PREVIEW_LINES_CHARS = 250_000;
 
@@ -61,6 +62,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [htmlPreviewUrl, setHtmlPreviewUrl] = useState("");
   const [htmlLocalFileUrl, setHtmlLocalFileUrl] = useState("");
   const [browserReloadNonce, setBrowserReloadNonce] = useState(0);
+  const [documentPreview, setDocumentPreview] = useState<{ format: DocumentFormat; url: string }>();
   const [isModel3d, setIsModel3d] = useState(false);
   const [modelFormat, setModelFormat] = useState<Model3dFormat>("glb");
   const [modelUrl, setModelUrl] = useState("");
@@ -70,7 +72,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const isVisualPreview = isImage || isModel3d;
+  const isVisualPreview = isImage || isModel3d || Boolean(documentPreview);
   const isBrowserView = isHtml && Boolean(htmlPreviewUrl) && viewMode === "browser";
   const dirty = !readonly && !isVisualPreview && content !== savedContent;
   const isEditing = viewMode === "formatted" || viewMode === "edit";
@@ -99,6 +101,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       setReadonly(Boolean(res.readonly));
       setIsImage(Boolean(res.isImage));
       setDataUrl(res.dataUrl || "");
+      setDocumentPreview(res.documentFormat && res.rawUrl
+        ? { format: res.documentFormat, url: resolveApiUrl(res.rawUrl) } : undefined);
       const model3d = Boolean(res.isModel3d && res.rawUrl);
       const htmlPreview = Boolean((res.isHtml || isHtmlByName) && res.previewUrl);
       setIsHtml(htmlPreview);
@@ -309,6 +313,13 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
         <div className="file-pane-empty" style={{ color: "var(--red)" }}>
           读取失败：{error}
         </div>
+      ) : documentPreview ? (
+        <ErrorBoundary variant="pane" resetKey={documentPreview.url} title="文档预览加载失败"
+          onRetry={() => void load()} onClose={props.onClose}>
+          <Suspense fallback={<div className="file-pane-empty">正在加载文档预览…</div>}>
+            <DocumentPreview key={documentPreview.url} {...documentPreview} name={props.tab.fileName} />
+          </Suspense>
+        </ErrorBoundary>
       ) : isImage ? (
         <div className="file-pane-image-wrap">
           <img src={dataUrl} alt={props.tab.fileName} />

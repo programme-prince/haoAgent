@@ -359,6 +359,16 @@ export class BotRegistry {
       this.db.prepare("UPDATE bots SET is_master = 0 WHERE is_master = 1").run();
     }
 
+    const nextRuntimeType = patch.runtimeType ?? existing.runtimeType;
+    const runtimeChanged = nextRuntimeType !== existing.runtimeType;
+    let nextRuntimeConfig = patch.runtimeConfig ?? existing.runtimeConfig;
+    // Model IDs and reasoning effort levels are runtime-specific; carrying them
+    // across a runtime switch sends a foreign model to the new agent CLI.
+    if (runtimeChanged && !patch.runtimeConfig) {
+      const { model: _model, reasoningEffort: _reasoningEffort, ...rest } = existing.runtimeConfig;
+      nextRuntimeConfig = rest;
+    }
+
     const now = new Date().toISOString();
     this.db
       .prepare(
@@ -382,8 +392,8 @@ export class BotRegistry {
         patch.avatar ?? existing.avatar,
         patch.role ?? existing.role,
         (patch.isMaster ?? existing.isMaster) ? 1 : 0,
-        patch.runtimeType ?? existing.runtimeType,
-        JSON.stringify(patch.runtimeConfig ?? existing.runtimeConfig),
+        nextRuntimeType,
+        JSON.stringify(nextRuntimeConfig),
         patch.workspaceRoot ?? existing.workspaceRoot,
         patch.approvalPolicy ?? existing.approvalPolicy,
         patch.sessionApprovalPolicy !== undefined

@@ -6423,6 +6423,29 @@ body,
   border-radius: var(--radius-md);
 }
 
+.doc-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-lg); border-bottom: 1px solid var(--border);
+  color: var(--text-2); font-size: var(--font-label-sm-size); background: var(--bg-chrome);
+}
+.doc-controls select, .doc-controls button {
+  border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--bg-input); color: var(--text); padding: var(--space-xs) var(--space-sm);
+}
+.doc-controls button:disabled { opacity: .45; }
+.doc-controls select { max-width: 100%; }
+.doc-controls button:not(:disabled):hover { color: var(--blue); background: var(--blue-soft); }
+.document-surface, .doc-sheet { flex: 1; min-height: 0; min-width: 0; width: 100%; border: 0; }
+.document-surface { background: var(--bg-workspace-chrome); }
+.doc-sheet { overflow: auto; user-select: text; }
+.doc-sheet table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: var(--font-label-sm-size); }
+.doc-sheet th, .doc-sheet td { min-width: 84px; max-width: 280px; padding: var(--space-sm) var(--space-md); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); text-align: left; white-space: pre-wrap; word-break: break-word; vertical-align: top; }
+.doc-sheet thead th, .doc-sheet tbody th { position: sticky; background: var(--bg-chrome); color: var(--text-2); font-weight: 500; z-index: 1; }
+.doc-sheet thead th { top: 0; text-align: center; }
+.doc-sheet tr > th:first-child { left: 0; min-width: 44px; width: 44px; text-align: center; }
+.doc-sheet thead th:first-child { z-index: 2; }
+.doc-sheet tbody tr:hover { background: var(--blue-soft); }
+
 .file-pane-empty {
   flex: 1;
   display: flex;

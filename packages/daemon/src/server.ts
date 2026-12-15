@@ -215,7 +215,7 @@ function getImageMime(filePath: string): string | null {
 type Model3dFormat = "glb" | "gltf" | "stl" | "obj";
 
 const MAX_WORKSPACE_FILE_BYTES = 12 * 1024 * 1024;
-const MAX_MODEL3D_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_PREVIEW_FILE_BYTES = 50 * 1024 * 1024;
 
 const TRANSIENT_FILE_READ_CODES = new Set(["EBUSY", "EPERM", "EACCES", "EAGAIN", "ENOENT"]);
 
@@ -252,6 +252,36 @@ function getModel3dInfo(filePath: string): { format: Model3dFormat; mime: string
   if (ext === ".stl") return { format: "stl", mime: "model/stl" };
   if (ext === ".obj") return { format: "obj", mime: "model/obj" };
   return null;
+}
+
+const documentMimes = new Map([
+  ["pdf", "application/pdf"],
+  ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ["xls", "application/vnd.ms-excel"],
+]);
+
+function documentFormat(filePath: string): string | undefined {
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  return documentMimes.has(ext) ? ext : undefined;
+}
+
+function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
+  if (!isWithinRealDir(root, fullPath, stat)) return sendJson(res, 403, { error: "文件位于当前工作区外" });
+  if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendJson(res, 413, { error: "文档超过 50 MB，请在桌面端定位查看" });
+  const origin = req.headers.origin;
+  if (origin === "null" || (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+  }
+  res.setHeader("Content-Type", documentMimes.get(format)!);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(path.basename(fullPath))}`);
+  const stream = fs.createReadStream(fullPath);
+  res.on("close", () => stream.destroy());
+  stream.on("error", () => res.headersSent ? res.destroy() : sendJson(res, 409, { error: "文档读取失败，请重新加载" }));
+  stream.pipe(res);
 }
 
 function getRawPreviewMime(filePath: string): string | null {
@@ -378,7 +408,7 @@ function serveStaticPreviewFile(res: ServerResponse, baseDir: string, rawRelPath
     sendPreviewError(res, 403, "文件位于当前工作区外");
     return;
   }
-  if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+  if (stat.size > MAX_PREVIEW_FILE_BYTES) {
     sendPreviewError(res, 413, "文件过大，请在桌面端定位查看");
     return;
   }
@@ -456,7 +486,9 @@ function saveBotJson(
 
   const patch = parsed.data;
   if (patch.workspaceRoot !== undefined) patch.workspaceRoot = patch.workspaceRoot.trim();
+  const runtimeChanged = Boolean(patch.runtimeType && patch.runtimeType !== bot.runtimeType);
   const updated = Object.keys(patch).length ? botRegistry.updateBotFromJson(bot.id, patch)! : bot;
+  if (runtimeChanged) collabEngine.syncBotHomeSessionToBotRuntime(bot.id);
   if (patch.enabled) collabEngine.resumePendingForBot(bot.id);
   return sendJson(res, 200, { ok: true, path: "bot.json", name: "bot.json", content: botRegistry.getBotJsonContent(updated) });
 }
@@ -1019,7 +1051,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (req.method === "PATCH") {
           const patch = UpdateBotInputSchema.parse(await readJsonBody(req));
+          const existing = botRegistry.getBot(botId);
+          const runtimeChanged = Boolean(
+            patch.runtimeType && existing && patch.runtimeType !== existing.runtimeType
+          );
           const bot = botRegistry.updateBot(botId, patch);
+          if (bot && runtimeChanged) collabEngine.syncBotHomeSessionToBotRuntime(botId);
           if (bot && patch.enabled) collabEngine.resumePendingForBot(botId);
           if (!bot) return sendJson(res, 404, { error: "Bot not found" });
           return sendJson(res, 200, { bot });
@@ -1366,10 +1403,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (stat.isDirectory()) {
           return sendJson(res, 400, { error: "Target path is a directory" });
         }
+        const format = documentFormat(fullPath);
+        if (format) return sendDocument(req, res, botDir, fullPath, stat, format);
         if (!isWithinRealDir(botDir, fullPath, stat)) {
           return sendJson(res, 403, { error: "文件位于当前工作区外" });
         }
-        if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+        if (stat.size > MAX_PREVIEW_FILE_BYTES) {
           return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
         }
         const mime = getRawPreviewMime(fullPath);
@@ -1391,6 +1430,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const botDir = getBotDir(botId, dataDir);
         const fullPath = resolveSafeBotPath(botDir, relPath);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
+        const format = documentFormat(fullPath);
+        if (format && req.method === "PUT") return sendJson(res, 403, { error: "该文档仅供预览" });
         const managedConfig = isBotJson(botDir, fullPath);
 
         if (req.method === "GET") {
@@ -1403,7 +1444,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           const mime = getImageMime(fullPath);
           if (mime) {
-            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+            if (stat.size > MAX_PREVIEW_FILE_BYTES) {
               return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
             }
             const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
@@ -1417,8 +1458,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
           }
           const model3d = getModel3dInfo(fullPath);
-          if (model3d) {
-            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+          if (model3d || format) {
+            if (format && !isWithinRealDir(botDir, fullPath, stat)) {
+              return sendJson(res, 403, { error: "文件位于当前工作区外" });
+            }
+            if (stat.size > MAX_PREVIEW_FILE_BYTES) {
               return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
             }
             return sendJson(res, 200, {
@@ -1426,8 +1470,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               name: path.basename(fullPath),
               readonly: true,
               isImage: false,
-              isModel3d: true,
-              modelFormat: model3d.format,
+              ...(model3d ? { isModel3d: true, modelFormat: model3d.format } : { documentFormat: format }),
               fileSize: stat.size,
               rawUrl: `/api/v1/bots/${encodeURIComponent(botId)}/file/raw?path=${encodeURIComponent(relPath)}`,
               content: "",
@@ -1656,10 +1699,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (stat.isDirectory()) {
           return sendJson(res, 400, { error: "Target path is a directory" });
         }
+        const format = documentFormat(fullPath);
+        if (format && containmentDir) return sendDocument(req, res, containmentDir, fullPath, stat, format);
         if (workspaceFile && containmentDir && !isWithinRealDir(containmentDir, fullPath, stat)) {
           return sendJson(res, 403, { error: "文件位于当前工作区外" });
         }
-        if (workspaceFile && stat.size > MAX_MODEL3D_FILE_BYTES) {
+        if (workspaceFile && stat.size > MAX_PREVIEW_FILE_BYTES) {
           return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
         }
         const mime = getRawPreviewMime(fullPath);
@@ -1692,6 +1737,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const browseDir = workspaceFile ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
         const fullPath = resolveSafeBotPath(browseDir, relPath);
         if (!fullPath) return sendJson(res, 400, { error: "Invalid file path" });
+        const format = documentFormat(fullPath);
+        if (format && req.method === "PUT") return sendJson(res, 403, { error: "该文档仅供预览" });
 
         const normRel = relPath.replace(/\\/g, "/");
         const isManagedReadonly =
@@ -1716,7 +1763,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
               return sendJson(res, 403, { error: "文件位于当前工作区外" });
             }
-            const maxBytes = model3d ? MAX_MODEL3D_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
+            const maxBytes = model3d || format ? MAX_PREVIEW_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
             if (stat.size > maxBytes) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
             // A task can mention a different repository. Only edit explicitly bound workspaces.
             const parentId = channel.session?.parentSessionId;
@@ -1730,7 +1777,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           const mime = getImageMime(fullPath);
           if (mime) {
-            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+            if (stat.size > MAX_PREVIEW_FILE_BYTES) {
               return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
             }
             const b64 = (await readFileBytesWithRetry(fullPath)).toString("base64");
@@ -1743,8 +1790,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               content: "",
             });
           }
-          if (model3d) {
-            if (stat.size > MAX_MODEL3D_FILE_BYTES) {
+          if (model3d || format) {
+            if (format && !isWithinRealDir(browseDir, fullPath, stat)) {
+              return sendJson(res, 403, { error: "文件位于当前工作区外" });
+            }
+            if (stat.size > MAX_PREVIEW_FILE_BYTES) {
               return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
             }
             return sendJson(res, 200, {
@@ -1752,8 +1802,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               name: path.basename(fullPath),
               readonly: true,
               isImage: false,
-              isModel3d: true,
-              modelFormat: model3d.format,
+              ...(model3d ? { isModel3d: true, modelFormat: model3d.format } : { documentFormat: format }),
               fileSize: stat.size,
               rawUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${workspaceFile ? "&scope=workspace" : ""}`,
               content: "",

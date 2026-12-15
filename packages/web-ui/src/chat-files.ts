@@ -36,7 +36,7 @@ export function toolFilePaths(tool: ToolCallSnapshot): string[] {
 }
 
 const fileEnd = /\.(?:md|markdown|txt|log|csv|tsv|json[l5c]?|ya?ml|toml|ini|cfg|xml|html?|css|scss|[cm]?[jt]sx?|vue|svelte|py|ipynb|r|rs|go|java|kt|c|h|cpp|hpp|cs|rb|sh|ps1|bat|cmd|sql|tex|bib|pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|svg|zip)$/i;
-const desktopOnlyBinaryEnd = /\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|tar|gz|exe|msi|dmg|pkg)$/i;
+const desktopOnlyBinaryEnd = /\.(?:doc|ppt|zip|rar|7z|tar|gz|exe|msi|dmg|pkg)$/i;
 const absolute = /^(?:[a-z]:\/|\/(?!\/))/i;
 
 export type ChatFileOpenPlan =

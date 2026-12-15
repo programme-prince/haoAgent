@@ -1,0 +1,93 @@
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { DocumentFormat } from "../api.js";
+
+const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview.js"));
+
+// Keep document styles inside a separate document. The preview can display embedded
+// resources, but cannot execute scripts, open windows or load linked media.
+const surface = `<!doctype html><html><head>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; base-uri 'none'; form-action 'none'">
+  <style>body { margin: 0; } .docx-wrapper { padding: 12px !important; background: transparent !important; align-items: safe center !important; }</style>
+</head><body></body></html>`;
+
+export default function DocumentPreview({ format, url, name }: { format: DocumentFormat; url: string; name: string }) {
+  const [workbook, setWorkbook] = useState<ArrayBuffer>();
+  const [frame, setFrame] = useState<Document | null>(null);
+  const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+  const [zoom, setZoom] = useState(100);
+  const [fit, setFit] = useState(1);
+  const slides = useRef<import("@aiden0z/pptx-renderer").PptxViewer | null>(null);
+  const paged = format === "docx" || format === "pptx";
+
+  useEffect(() => {
+    if (format === "pdf" || (paged && !frame)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = async () => {
+      const response = await fetch(url, { signal, cache: "no-store" });
+      if (!response.ok) throw new Error("读取失败");
+      const bytes = await response.arrayBuffer();
+      if (signal.aborted) return;
+      if (!frame) return setWorkbook(bytes);
+      const target = frame.body;
+      frame.addEventListener("click", e => e.preventDefault(), { signal });
+      frame.addEventListener("auxclick", e => e.preventDefault(), { signal });
+      if (format === "docx") {
+        const { renderAsync } = await import("docx-preview");
+        if (signal.aborted) return;
+        await renderAsync(bytes, target, undefined, { useBase64URL: true, renderAltChunks: false });
+        const page = target.querySelector<HTMLElement>("section.docx");
+        if (!page) throw new Error("文档为空");
+        const resize = () => setFit(Math.min(1, frame.documentElement.clientWidth / (page.offsetWidth + 32)));
+        const observer = new ResizeObserver(resize);
+        if (signal.aborted) return;
+        observer.observe(frame.documentElement);
+        signal.addEventListener("abort", () => observer.disconnect());
+        resize();
+      } else {
+        const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await import("@aiden0z/pptx-renderer");
+        if (signal.aborted) return;
+        target.style.cssText = "height:100vh;overflow:auto";
+        const viewer = new PptxViewer(target, {
+          externalMedia: "block", zipLimits: RECOMMENDED_ZIP_LIMITS, pdfjs: false,
+          fitMode: "contain", scrollContainer: target,
+        });
+        slides.current = viewer;
+        await viewer.open(bytes, { signal, renderMode: "list", lazySlides: true, lazyMedia: true,
+          listOptions: { windowed: true, showSlideLabels: true } });
+      }
+      if (!signal.aborted) setReady(true);
+    };
+    void load().catch(() => {
+      if (!signal.aborted) setError("无法预览此文件，请检查文件是否损坏或加密，或使用本地应用打开。");
+    });
+    return () => {
+      controller.abort();
+      slides.current?.destroy();
+      slides.current = null;
+    };
+  }, [url, format, paged, frame]);
+
+  useEffect(() => {
+    if (!ready || !frame) return;
+    if (format === "docx") frame.body.style.zoom = String(fit * zoom / 100);
+    else void slides.current?.setZoom(zoom);
+  }, [ready, frame, format, fit, zoom]);
+
+  if (format === "pdf") return <iframe className="document-surface" title={name} src={`${url}#navpanes=0&view=FitH`} />;
+  if (error) return <div className="file-pane-empty">{error}</div>;
+  const loading = <div className="file-pane-empty">正在读取 {name}…</div>;
+  if (!paged) return workbook
+    ? <Suspense fallback={loading}><SpreadsheetPreview bytes={workbook} /></Suspense> : loading;
+  return <>
+    <div className="doc-controls">
+      <button aria-label="缩小" disabled={!ready || zoom <= 50} onClick={() => setZoom(zoom - 25)}>−</button>
+      <button title="恢复适应宽度" onClick={() => setZoom(100)}>{zoom === 100 ? "适应宽度" : `${zoom}%`}</button>
+      <button aria-label="放大" disabled={!ready || zoom >= 300} onClick={() => setZoom(zoom + 25)}>+</button>
+      {!ready && <span>正在排版…</span>}
+    </div>
+    <iframe className="document-surface" title={name} sandbox="allow-same-origin" srcDoc={surface}
+      onLoad={e => setFrame(e.currentTarget.contentDocument)} />
+  </>;
+}

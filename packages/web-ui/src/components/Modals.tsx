@@ -197,7 +197,13 @@ export function CreateBotModal(props: {
                     key={rt}
                     type="button"
                     className={`runtime-option ${selected ? "selected" : ""}`}
-                    onClick={() => setRuntimeType(rt)}
+                    onClick={() => {
+                      setRuntimeType(rt);
+                      const nextModels = healthMap.get(rt)?.models ?? [];
+                      if (model && !nextModels.some((m) => m.id === model)) {
+                        setModel("");
+                      }
+                    }}
                   >
                     <div className="runtime-option-top">
                       <span className="runtime-option-title" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>

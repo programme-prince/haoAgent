@@ -1709,11 +1709,20 @@ export function SettingsPage(props: {
               };
             });
 
+            const defaultRuntimeModel =
+              selectedRuntimeModels.find((m) => m.isDefault) ?? selectedRuntimeModels[0];
+            const configuredModel = selectedBot.runtimeConfig.model;
+            const configuredModelOption = configuredModel
+              ? selectedRuntimeModels.find((m) => m.id === configuredModel)
+              : undefined;
+
             const modelChoices: InspectorSelectOption[] = [
               {
                 value: "",
                 label: "CLI 默认",
-                sublabel: "跟随本机 CLI 默认模型配置",
+                sublabel: defaultRuntimeModel
+                  ? `跟随本机 CLI 默认模型配置（当前：${defaultRuntimeModel.label || defaultRuntimeModel.id}）`
+                  : "跟随本机 CLI 默认模型配置",
               },
               ...selectedRuntimeModels.map((m) => ({
                 value: m.id,
@@ -1880,24 +1889,31 @@ export function SettingsPage(props: {
                       popoverTitle="选择底层智能体 CLI"
                       popoverWidth={300}
                       disabled={botSaving}
-                      onChange={(val) =>
+                      onChange={(val) => {
+                        const nextRuntime = val as RuntimeType;
+                        if (nextRuntime === selectedBot.runtimeType) return;
+                        const nextRuntimeConfig = { ...selectedBot.runtimeConfig };
+                        delete nextRuntimeConfig.model;
+                        delete nextRuntimeConfig.reasoningEffort;
+                        setBotModel("");
+                        setEditingModel(false);
                         void patchSelectedBot(
-                          { runtimeType: val as RuntimeType },
-                          `已切换智能体为 ${RUNTIME_DISPLAY_NAMES[val] || val}`
-                        )
-                      }
+                          { runtimeType: nextRuntime, runtimeConfig: nextRuntimeConfig },
+                          `已切换智能体为 ${RUNTIME_DISPLAY_NAMES[nextRuntime] || nextRuntime}`
+                        );
+                      }}
                     />
 
                     {selectedRuntimeModels.length > 0 && !editingModel ? (
                       <InspectorSelectRow
                         icon={<IconSparkles size={15} />}
                         label="模型"
-                        value={selectedBot.runtimeConfig.model ?? ""}
+                        value={configuredModel ?? ""}
                         displayValue={
-                          selectedRuntimeModels.find(
-                            (m) => m.id === selectedBot.runtimeConfig.model
-                          )?.label ||
-                          selectedBot.runtimeConfig.model ||
+                          configuredModelOption?.label ||
+                          configuredModel ||
+                          defaultRuntimeModel?.label ||
+                          defaultRuntimeModel?.id ||
                           "CLI 默认"
                         }
                         options={modelChoices}

@@ -807,6 +807,30 @@ export class CollabEngine implements HubBackendBridge {
     return updated;
   }
 
+  /**
+   * Keep a Bot's home DM session aligned with its Bot-level runtime config.
+   * Called when the Bot's runtimeType changes: clears inherited model/effort
+   * overrides and retires native sessions from the previous runtime.
+   */
+  syncBotHomeSessionToBotRuntime(botId: string): ChannelRecord | null {
+    const channelId = `ch_dm_${botId}`;
+    const exists = this.db.prepare("SELECT 1 AS ok FROM channels WHERE id = ?").get(channelId);
+    if (!exists) return null;
+    this.db
+      .prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'")
+      .run(channelId);
+    this.db
+      .prepare(
+        "UPDATE dm_session_settings SET runtime_type = NULL, model = NULL, reasoning_effort = NULL WHERE channel_id = ?"
+      )
+      .run(channelId);
+    const updated = this.getChannel(channelId);
+    if (updated) {
+      this.eventBus.emit(channelId, "channel-update", { type: "channel.updated", channel: updated });
+    }
+    return updated;
+  }
+
   createChannel(input: CreateChannelInput): ChannelRecord {
     const now = new Date().toISOString();
     const id = makeSortableId(input.type === "dm" ? "ch_dm" : "ch_grp");

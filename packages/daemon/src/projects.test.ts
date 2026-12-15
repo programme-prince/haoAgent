@@ -375,6 +375,36 @@ it("serves 3D model metadata and raw binary bytes for workspace and bot files", 
   expect(Buffer.from(await botRaw.arrayBuffer())).toEqual(glbBytes);
 });
 
+it("previews Office and PDF bytes in workspace and bot tabs without text reads or writes", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const current = await session({ projectId: project.id });
+  const botDir = path.join(options().dataDir, "bots", "dev");
+  for (const [dir, endpoint] of [[root, `channels/${current.id}/file?scope=workspace&`], [botDir, "bots/dev/file?"]]) {
+    for (const ext of ["pdf", "docx", "xlsx", "xls", "pptx"]) {
+      const name = `论文 #1.${ext.toUpperCase()}`;
+      const file = path.join(dir, name);
+      const bytes = Buffer.from(ext === "pdf" ? "%PDF-1.4" : "PK\0\xff");
+      fs.writeFileSync(file, bytes);
+      const route = `${endpoint}path=${encodeURIComponent(name)}`;
+      const meta = await request<{ rawUrl: string }>(route);
+      expect(meta).toMatchObject({ documentFormat: ext, readonly: true, content: "", fileSize: bytes.length });
+      const raw = await fetch(daemon.baseUrl + meta.rawUrl, { headers: { Origin: "null" } });
+      expect(raw.headers.get("content-type")).toMatch(ext === "pdf" ? /^application\/pdf$/ : /^application\/vnd\./);
+      expect(raw.headers.get("access-control-allow-origin")).toBe("null");
+      expect(raw.headers.get("cache-control")).toBe("no-store");
+      expect(Buffer.from(await raw.arrayBuffer())).toEqual(bytes);
+      await expect(request(route, { content: "edit", originalContent: "" }, "PUT")).rejects.toThrow("仅供预览");
+      expect(fs.readFileSync(file)).toEqual(bytes);
+    }
+    fs.symlinkSync(temp, path.join(dir, "link"), "junction");
+    fs.writeFileSync(path.join(temp, "outside.pdf"), "%PDF-");
+    const escaped = `${endpoint}path=link/outside.pdf`;
+    for (const route of [escaped, escaped.replace("file?", "file/raw?")]) {
+      expect((await fetch(`${daemon.baseUrl}/api/v1/${route}`)).status).toBe(403);
+    }
+  }
+});
+
 it("serves HTML preview metadata and relative static assets inside workspace and bot directories", async () => {
   const { project } = await request<{ project: ProjectRecord }>("projects", { root });
   const current = await session({ projectId: project.id });

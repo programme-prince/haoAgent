@@ -2641,6 +2641,80 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(sFallback.session?.approvalPolicy).toBe("auto-safe");
   });
 
+  it("clears runtime-specific model and resets the home session when a Bot switches agent runtime", async () => {
+    const bot = daemon.botRegistry.createBot({
+      id: "switch-bot",
+      name: "Switch Bot",
+      avatar: "cat",
+      role: "tester",
+      persona: "test",
+      runtimeType: "codex-app",
+      runtimeConfig: { model: "gpt-6.2-sol", reasoningEffort: "xhigh", env: { FOO: "bar" } },
+      workspaceRoot: "",
+      approvalPolicy: "ask-all",
+      extraMcpServers: [],
+      isMaster: false,
+    });
+    const dmId = `ch_dm_${bot.id}`;
+    const now = new Date().toISOString();
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      db.prepare(
+        `INSERT INTO runtime_sessions
+         (id, bot_id, channel_id, runtime_type, external_session_id, cwd, status, last_active_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+      ).run("rs-switch", bot.id, dmId, "codex-app", "ext-switch", tmpDir, now, now);
+      db.prepare(
+        `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(dmId, "codex-app", "ask-all", "gpt-6.2-sol", "xhigh");
+    } finally {
+      db.close();
+    }
+    expect(daemon.collabEngine.getChannel(dmId)?.session).toMatchObject({
+      runtimeType: "codex-app",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "xhigh",
+      externalSessionId: "ext-switch",
+    });
+
+    const res = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runtimeType: "opencode" }),
+    });
+    expect(res.status).toBe(200);
+    const { bot: updated } = (await res.json()) as {
+      bot: { runtimeType: string; runtimeConfig: Record<string, unknown> };
+    };
+    expect(updated.runtimeType).toBe("opencode");
+    expect(updated.runtimeConfig).toEqual({ env: { FOO: "bar" } });
+
+    const home = daemon.collabEngine.getChannel(dmId)!;
+    expect(home.session).toMatchObject({ runtimeType: "opencode" });
+    expect(home.session?.model).toBeUndefined();
+    expect(home.session?.reasoningEffort).toBeUndefined();
+    expect(home.session?.externalSessionId).toBeUndefined();
+
+    // A runtimeConfig explicitly supplied in the same patch is kept.
+    const explicitRes = await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        runtimeType: "claude-sdk",
+        runtimeConfig: { model: "claude-sonnet-4-5", reasoningEffort: "high" },
+      }),
+    });
+    expect(explicitRes.status).toBe(200);
+    const explicit = (await explicitRes.json()) as {
+      bot: { runtimeConfig: { model?: string; reasoningEffort?: string } };
+    };
+    expect(explicit.bot.runtimeConfig).toEqual({
+      model: "claude-sonnet-4-5",
+      reasoningEffort: "high",
+    });
+  });
+
   it("uploads attachments with byte size and serves raw channel image files safely (#6)", async () => {
     const base = daemon.baseUrl;
     const bot = daemon.botRegistry.createBot({
