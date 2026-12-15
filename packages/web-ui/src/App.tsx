@@ -53,6 +53,7 @@ import {
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { useTerminalPreferences } from "./terminal-preferences.js";
+import { chatAppearanceStyle, useChatAppearance } from "./chat-appearance.js";
 import type { TerminalAgentContext, TerminalAgentDirectoryPreset } from "./components/TerminalAgentLauncher.js";
 import { TerminalStatusBar, type BackgroundTaskStatusItem } from "./components/TerminalStatusBar.js";
 import { shortCommandTitle } from "./tool-outputs.js";
@@ -560,6 +561,7 @@ export function App() {
   const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
     activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
   const terminalPrefs = useTerminalPreferences();
+  const { prefs: chatAppearance } = useChatAppearance();
   const floating = useTerminals("floating", terminalPrefs.value.directory || terminalPrefs.home, true, terminalPrefs.value.shell, true);
   useEffect(() => {
     if (!floating.available || !terminalPrefs.value.key) return;
@@ -3357,6 +3359,7 @@ export function App() {
       style={{
         "--sidebar-user-width": leftPanelWidth === null ? undefined : `${leftPanelWidth}px`,
         "--inspector-user-width": rightPanelWidth === null ? undefined : `${rightPanelWidth}px`,
+        ...chatAppearanceStyle(chatAppearance),
       } as React.CSSProperties}>
       <header className="topbar">
         <div className="topbar-left">

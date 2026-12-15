@@ -1657,7 +1657,7 @@ body,
 
 .chat-stream {
   width: 100%;
-  max-width: 760px;
+  max-width: var(--chat-reading-width, 760px);
   min-width: 0;
   margin: 0 auto;
   padding: 24px 24px 16px 20px;
@@ -1665,6 +1665,8 @@ body,
   flex-direction: column;
   gap: 18px;
 }
+
+/* 聊天外观的运行时覆盖规则统一放在文件末尾，见「设置 → 外观 → 聊天外观」。 */
 
 /* ── Session Change Summary ──────────────────────────────── */
 
@@ -3561,7 +3563,7 @@ body,
 
 .composer-outer {
   width: 100%;
-  max-width: var(--space-composer-max-width);
+  max-width: var(--chat-reading-width, var(--space-composer-max-width));
   margin: 0 auto;
   padding: 8px 20px 16px;
   position: relative;
@@ -17121,4 +17123,97 @@ body,
   padding: var(--space-sm) var(--space-xs);
   color: var(--color-secondary);
   font-size: var(--font-body-sm-size);
+}
+
+/* ── 设置 → 外观 → 聊天外观控件 ──────────────────────────── */
+.chat-font-preview-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--border);
+}
+
+.chat-font-preview {
+  width: 100%;
+  padding: var(--space-lg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  color: var(--text);
+  word-break: break-word;
+}
+
+.chat-number-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-shrink: 0;
+}
+
+.chat-number-field input {
+  width: 88px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  font-family: inherit;
+  font-size: var(--font-body-md-size);
+  color: var(--text);
+  background: var(--color-surface);
+  outline: none;
+  text-align: center;
+}
+
+.chat-number-field input:focus {
+  border-color: var(--color-accent);
+}
+
+.chat-number-field span {
+  color: var(--text-2);
+  font-size: var(--font-body-sm-size);
+}
+
+.field-input-inline {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+  font-family: inherit;
+  font-size: var(--font-body-md-size);
+  color: var(--text);
+  background: var(--color-surface);
+  outline: none;
+}
+
+.field-input-inline:focus {
+  border-color: var(--color-accent);
+}
+
+/* ── 聊天外观运行时覆盖（设置 → 外观 → 聊天外观） ──────────
+   由 chat-appearance.ts 写到 .shell 的 --chat-* 自定义属性上，只影响聊天区排版，
+   不写回 tokens.css（那是 DESIGN.md 的生成物）。
+   字体一律按名称引用本机已安装字体，禁止在此引入 @font-face 或打包字体文件。
+   规则放在文件末尾是为了覆盖 .md-body.md-body-user 等既有特异性更高的声明。 */
+.chat-stream .md-body,
+.chat-stream .md-body.md-body-user,
+.chat-stream .msg-bot-text,
+.chat-stream .msg-user-bubble,
+.composer-outer .composer-prosemirror {
+  font-family: var(--chat-ui-font, var(--font-body-md-family));
+  font-size: var(--chat-font-size, 13.5px);
+  line-height: var(--chat-line-height, 1.7);
+}
+
+.chat-stream .md-pre,
+.chat-stream .md-body.md-body-user .md-pre {
+  font-size: var(--chat-code-font-size, 12.5px);
+}
+
+.chat-stream .md-body :not(pre) > code {
+  font-size: calc(var(--chat-code-font-size, 12.5px) * 0.94);
+}
+
+.chat-font-select {
+  width: 220px;
+  flex-shrink: 0;
 }

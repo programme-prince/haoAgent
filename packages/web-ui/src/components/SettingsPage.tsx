@@ -65,6 +65,26 @@ import {
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
 import { BackgroundFxLayer } from "../bgfx/BackgroundFxLayer.js";
 import { isPondBgMode, triggerHeartDance, useBgFxPrefs } from "../bgfx/prefs.js";
+import {
+  CHAT_CODE_FONT_SIZE_MAX,
+  CHAT_CODE_FONT_SIZE_MIN,
+  CHAT_FONT_SIZE_MAX,
+  CHAT_FONT_SIZE_MIN,
+  CHAT_FONT_CHOICES,
+  CHAT_LINE_HEIGHT_MAX,
+  CHAT_LINE_HEIGHT_MIN,
+  CHAT_READING_WIDTH_OPTIONS,
+  DEFAULT_CHAT_APPEARANCE,
+  isDefaultChatAppearance,
+  normalizeFontName,
+  resolveInstalledFamily,
+  resolveUiFont,
+  useChatAppearance,
+  type ChatReadingWidth,
+} from "../chat-appearance.js";
+
+/** Sentinel value for the "custom font name" entry in the font picker. */
+const CUSTOM_FONT_VALUE = "__custom__";
 import { BG_TEXT_DEFAULT } from "../bgfx/text.js";
 import type { BgFxFileViewMode, BgFxIntensity, BgFxMode, BgFxScope } from "../bgfx/types.js";
 import {
@@ -81,6 +101,63 @@ export type SettingsTab =
   | "notifications"
   | "appearance"
   | "storage";
+
+/**
+ * Number input that keeps the raw text locally while typing and only commits on
+ * blur/Enter. Committing per keystroke would clamp "1" → 11 mid-entry and make it
+ * impossible to type "15".
+ */
+function ChatNumberField({
+  value,
+  min,
+  max,
+  step,
+  ariaLabel,
+  unit,
+  onCommit,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  ariaLabel: string;
+  unit?: string;
+  onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  function commit() {
+    const parsed = Number(draft);
+    if (!Number.isFinite(parsed) || draft.trim() === "") {
+      setDraft(String(value));
+      return;
+    }
+    onCommit(parsed);
+    setDraft(String(Math.min(max, Math.max(min, parsed))));
+  }
+
+  return (
+    <div className="chat-number-field">
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        aria-label={ariaLabel}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+      />
+      {unit && <span>{unit}</span>}
+    </div>
+  );
+}
 
 const BGFX_MODE_OPTIONS: ReadonlyArray<{ mode: BgFxMode; label: string; desc: string }> = [
   { mode: "code", label: "代码", desc: "字符拼成的锦鲤鱼群" },
@@ -300,6 +377,56 @@ export function SettingsPage(props: {
   // ── Appearance / Background FX & Thought Translation state ──
   const [bgfxPrefs, updateBgFxPrefs] = useBgFxPrefs();
   const [thoughtTranslationPrefs, updateThoughtTranslationPrefs] = useThoughtTranslationPrefs();
+  const {
+    prefs: chatAppearance,
+    update: updateChatAppearance,
+    reset: resetChatAppearance,
+  } = useChatAppearance();
+  const [fontNameDraft, setFontNameDraft] = useState(chatAppearance.fontFamily);
+  useEffect(() => {
+    setFontNameDraft(chatAppearance.fontFamily);
+  }, [chatAppearance.fontFamily]);
+
+  // Font availability is probed once per mount: canvas measurement is cheap, but
+  // there is no point re-measuring on every keystroke elsewhere in the settings.
+  const [installedFonts, setInstalledFonts] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    const found = new Set<string>();
+    for (const choice of CHAT_FONT_CHOICES) {
+      const family = resolveInstalledFamily(choice);
+      if (family) found.add(choice.value);
+    }
+    setInstalledFonts(found);
+  }, []);
+
+  const isPresetFont = CHAT_FONT_CHOICES.some((c) => c.value !== "" && c.value === chatAppearance.fontFamily);
+  const isCustomFont = chatAppearance.fontFamily !== "" && !isPresetFont;
+  const [customFontMode, setCustomFontMode] = useState(isCustomFont);
+
+  const fontOptions = useMemo<InspectorSelectOption[]>(() => {
+    const list: InspectorSelectOption[] = CHAT_FONT_CHOICES.map((choice) => {
+      const installed = choice.value === "" || installedFonts === null || installedFonts.has(choice.value);
+      return {
+        value: choice.value,
+        label: choice.label,
+        sublabel: choice.hint,
+        badge: installed ? undefined : "未安装",
+        disabled: !installed,
+      };
+    });
+    // One trailing entry covers both cases: it either shows the active custom
+    // family (so the trigger never lies by reading "系统默认" while a custom font
+    // is applied) or offers the "自定义…" affordance.
+    list.push(
+      isCustomFont
+        ? { value: CUSTOM_FONT_VALUE, label: chatAppearance.fontFamily, sublabel: "自定义字体" }
+        : { value: CUSTOM_FONT_VALUE, label: "自定义…", sublabel: "手动输入字体名" }
+    );
+    return list;
+  }, [installedFonts, isCustomFont, chatAppearance.fontFamily]);
+
+  const selectedFontValue = isCustomFont || customFontMode ? CUSTOM_FONT_VALUE : chatAppearance.fontFamily;
+
   const bgfxPreviewRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -2827,7 +2954,186 @@ export function SettingsPage(props: {
               <div className="settings-section-head">
                 <div>
                   <h3>外观</h3>
-                  <p>自定义背景动效、阅读对比度与思考自动翻译默认设置，偏好仅保存在本机。</p>
+                  <p>自定义聊天字体与排版、背景动效与思考自动翻译默认设置，偏好仅保存在本机。</p>
+                </div>
+              </div>
+
+              <div className="cli-group-header">
+                <div className="cli-group-title-wrap">
+                  <h4>聊天外观</h4>
+                  <span className="status-pill muted">仅影响聊天与输入框</span>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="bgfx-setting-stack" style={{ marginTop: 0 }}>
+                  <div className="bgfx-setting-row" style={{ paddingTop: 0, borderTop: "none" }}>
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">字体</div>
+                      <div className="bgfx-setting-desc">
+                        选择一款字体，或自定义输入本机已安装的字体名。未安装的字体会显示为不可选并自动回退。这里只引用字体名称，不会加载或打包任何字体文件。
+                      </div>
+                    </div>
+                    <div className="chat-font-select">
+                      <InspectorCompactSelect
+                        ariaLabel="聊天字体"
+                        popoverTitle="选择聊天字体"
+                        value={selectedFontValue}
+                        options={fontOptions}
+                        onChange={(value) => {
+                          if (value === CUSTOM_FONT_VALUE) {
+                            setCustomFontMode(true);
+                            return;
+                          }
+                          setCustomFontMode(false);
+                          updateChatAppearance({ fontFamily: value });
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {(customFontMode || isCustomFont) && (
+                    <div className="bgfx-setting-row">
+                      <div className="bgfx-setting-copy">
+                        <div className="bgfx-setting-label">自定义字体名</div>
+                        <div className="bgfx-setting-desc">
+                          填写本机已安装字体在系统中的准确名称，留空则回退到系统默认
+                        </div>
+                      </div>
+                      <div className="bgfx-text-row" style={{ width: 260 }}>
+                        <input
+                          className="field-input-inline"
+                          type="text"
+                          maxLength={64}
+                          placeholder="例如：Microsoft YaHei"
+                          aria-label="自定义聊天字体名称"
+                          value={fontNameDraft}
+                          onChange={(e) => setFontNameDraft(e.target.value)}
+                          onBlur={() => {
+                            const next = normalizeFontName(fontNameDraft);
+                            setFontNameDraft(next);
+                            if (next !== chatAppearance.fontFamily) updateChatAppearance({ fontFamily: next });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") e.currentTarget.blur();
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="chat-font-preview-block">
+                    <div className="bgfx-setting-label">字体预览</div>
+                    <div
+                      className="chat-font-preview"
+                      style={{
+                        fontFamily: resolveUiFont(fontNameDraft),
+                        fontSize: `${chatAppearance.fontSize}px`,
+                        lineHeight: chatAppearance.lineHeight,
+                      }}
+                    >
+                      这段文字用于预览聊天字体 fontFamily
+                      <br />
+                      较长回复会按所选宽度换行显示。
+                    </div>
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">文字大小</div>
+                      <div className="bgfx-setting-desc">
+                        消息、工具活动与输入框的字号，默认 {DEFAULT_CHAT_APPEARANCE.fontSize}px
+                      </div>
+                    </div>
+                    <ChatNumberField
+                      value={chatAppearance.fontSize}
+                      min={CHAT_FONT_SIZE_MIN}
+                      max={CHAT_FONT_SIZE_MAX}
+                      step={0.5}
+                      ariaLabel="聊天文字大小"
+                      unit="px"
+                      onCommit={(fontSize) => updateChatAppearance({ fontSize })}
+                    />
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">代码文字大小</div>
+                      <div className="bgfx-setting-desc">
+                        代码块与行内代码的字号，默认 {DEFAULT_CHAT_APPEARANCE.codeFontSize}px
+                      </div>
+                    </div>
+                    <ChatNumberField
+                      value={chatAppearance.codeFontSize}
+                      min={CHAT_CODE_FONT_SIZE_MIN}
+                      max={CHAT_CODE_FONT_SIZE_MAX}
+                      step={0.5}
+                      ariaLabel="代码文字大小"
+                      unit="px"
+                      onCommit={(codeFontSize) => updateChatAppearance({ codeFontSize })}
+                    />
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">行高</div>
+                      <div className="bgfx-setting-desc">
+                        消息段落与列表的行间距，默认 {DEFAULT_CHAT_APPEARANCE.lineHeight}
+                      </div>
+                    </div>
+                    <ChatNumberField
+                      value={chatAppearance.lineHeight}
+                      min={CHAT_LINE_HEIGHT_MIN}
+                      max={CHAT_LINE_HEIGHT_MAX}
+                      step={0.05}
+                      ariaLabel="聊天行高"
+                      onCommit={(lineHeight) => updateChatAppearance({ lineHeight })}
+                    />
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">宽度</div>
+                      <div className="bgfx-setting-desc">
+                        消息与输入框在宽窗格中可以扩展到的最大宽度
+                      </div>
+                    </div>
+                    <div className="bgfx-seg-group" role="group" aria-label="聊天阅读宽度">
+                      {CHAT_READING_WIDTH_OPTIONS.map((opt) => {
+                        const active = chatAppearance.readingWidth === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            className={`bgfx-seg-btn ${active ? "active" : ""}`}
+                            aria-pressed={active}
+                            onClick={() => updateChatAppearance({ readingWidth: opt.value as ChatReadingWidth })}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="bgfx-setting-row">
+                    <div className="bgfx-setting-copy">
+                      <div className="bgfx-setting-label">重置聊天外观</div>
+                      <div className="bgfx-setting-desc">恢复上述默认设置</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={isDefaultChatAppearance(chatAppearance)}
+                      onClick={() => {
+                        resetChatAppearance();
+                        setFontNameDraft(DEFAULT_CHAT_APPEARANCE.fontFamily);
+                        setCustomFontMode(false);
+                      }}
+                    >
+                      重置
+                    </button>
+                  </div>
                 </div>
               </div>
 
