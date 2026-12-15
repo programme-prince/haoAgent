@@ -77,7 +77,7 @@ export function getApiBase(): string {
 }
 
 export type DocumentFormat = "pdf" | "docx" | "pptx" | "xlsx" | "xls";
-export type FileTreeScope = { kind: "bots" | "channels"; id: string };
+export type FileTreeScope = { kind: "bots" | "channels"; id: string; workspace?: boolean };
 export type FileTreeAction = "create-file" | "create-folder" | "duplicate" | "rename" | "delete";
 
 export function getChannelFileRawUrl(channelId: string, relPath: string): string {
@@ -526,7 +526,8 @@ export const api = {
     ),
   applyFileTreeAction: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) =>
     request<{ path: string }>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
-      method: "POST", body: JSON.stringify({ action, path, destination }),
+      method: "POST",
+      body: JSON.stringify({ action, path, destination, ...(scope.workspace ? { scope: "workspace" } : {}) }),
     }),
   readBotFile: (botId: string, relPath: string) =>
     request<{
@@ -603,6 +604,8 @@ export const api = {
       workspaceDir: string;
       groupDir: string;
       tree: BotFileNode[];
+      /** DM 会话工作区是否允许在文件树中增删改。 */
+      writable?: boolean;
     }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files`),
   readChannelFile: (channelId: string, relPath: string, workspacePreview = false) =>
     request<{

@@ -9539,6 +9539,13 @@ body,
   flex-shrink: 0;
   border-radius: var(--radius-sm);
 }
+.sidebar-context-shortcut {
+  margin-left: var(--space-md);
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  color: var(--color-muted);
+  flex-shrink: 0;
+}
 .file-tree-dialog {
   width: min(400px, 90vw);
   color: var(--color-primary);
@@ -13603,6 +13610,29 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* In-place rename keeps the row's metrics so the tree does not shift. */
+.ins-file-row-renaming {
+  background: var(--color-surface-hover);
+  cursor: default;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.ins-file-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 21px;
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: inherit;
+  padding: 0 var(--space-sm);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-accent-ring);
 }
 
 /* ── Group Members Modal ───────────────────────────────────────────── */

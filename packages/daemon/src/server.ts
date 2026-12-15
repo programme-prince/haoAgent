@@ -582,6 +582,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     return cwd;
   }
 
+  /**
+   * A DM workspace is editable only when it is explicitly bound: an archived
+   * session or a dispatched task that merely mentioned another repository stays
+   * preview-only, matching the file write route.
+   */
+  function isWorkspaceEditable(channel: ChannelRecord, browseDir: string): boolean {
+    if (channel.type !== "dm" || channel.archived) return false;
+    const parentId = channel.session?.parentSessionId;
+    const parent = parentId ? collabEngine.getChannel(parentId) : null;
+    const inferred = Boolean(parentId) && !channel.projectId && !channel.worktreeBranch &&
+      (!parent || !parent.workspaceRoot || path.relative(parent.workspaceRoot, browseDir) !== "");
+    return !inferred;
+  }
+
   function normalizeAt(value: string | null, fallback: string): string | undefined {
     if (value == null || value === "") return fallback;
     const ms = Date.parse(value);
@@ -1362,6 +1376,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 415, { error: "请发送 JSON 请求" });
         }
         const id = decodeURIComponent(fileActionMatch[2]);
+        const body = await readJsonBody(req);
+        const workspaceScope = (body as { scope?: unknown } | null)?.scope === "workspace";
         let dir: string;
         let managed: string[];
         if (fileActionMatch[1] === "bots") {
@@ -1370,14 +1386,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           managed = ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
         } else {
           const channel = collabEngine.getChannel(id);
-          if (channel?.type !== "group") return sendJson(res, 404, { error: "群聊不存在" });
-          const custom = channel.workspaceRoot &&
-            path.resolve(channel.workspaceRoot) !== path.resolve(getGroupWorkspaceDir(id, dataDir));
-          dir = custom ? channel.workspaceRoot : getGroupDir(id, dataDir);
-          managed = custom ? [] : ["group.json", "transcript.jsonl"];
+          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (channel.type === "dm") {
+            // The inspector's "会话工作区" tree is a real project folder, not the bot dir.
+            if (!workspaceScope) return sendJson(res, 400, { error: "请指定会话工作区" });
+            dir = previewRoot(channel);
+            if (!isWorkspaceEditable(channel, dir)) {
+              return sendJson(res, 403, { error: "当前会话工作区仅供浏览" });
+            }
+            managed = [];
+          } else {
+            const custom = channel.workspaceRoot &&
+              path.resolve(channel.workspaceRoot) !== path.resolve(getGroupWorkspaceDir(id, dataDir));
+            dir = custom ? channel.workspaceRoot : getGroupDir(id, dataDir);
+            managed = custom ? [] : ["group.json", "transcript.jsonl"];
+          }
         }
         try {
-          return sendJson(res, 200, applyFileTreeAction(dir, managed, await readJsonBody(req)));
+          return sendJson(res, 200, applyFileTreeAction(dir, managed, body));
         } catch (error) {
           const fsError = error as NodeJS.ErrnoException;
           const message = fsError.code === "EEXIST" ? "目标名称已存在" :
@@ -1646,6 +1672,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           workspaceDir: channel.type === "dm" ? browseDir : channel.workspaceRoot || defaultWs,
           groupDir,
           tree,
+          writable: channel.type === "dm" ? isWorkspaceEditable(channel, browseDir) : true,
         });
       }
 

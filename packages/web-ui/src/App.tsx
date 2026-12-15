@@ -2959,7 +2959,9 @@ export function App() {
     const key = (value: string) => navigator.platform.startsWith("Win") ? value.toLowerCase() : value;
     const root = key(relative);
     const matches = (tab: OpenFileTab) => {
-      const sameScope = scope.kind === "bots" ? tab.botId === scope.id : tab.channelId === scope.id && tab.scope === "channel";
+      const sameScope = scope.kind === "bots"
+        ? tab.botId === scope.id
+        : tab.channelId === scope.id && tab.scope === (scope.workspace ? "workspace" : "channel");
       const filePath = key(tab.relPath);
       return sameScope && (filePath === root || filePath.startsWith(root + "/"));
     };

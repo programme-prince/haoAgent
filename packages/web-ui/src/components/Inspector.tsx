@@ -1,5 +1,5 @@
 import { fileDrag } from "../terminal-files.js";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AutomationRecord,
   BotConfig,
@@ -13,6 +13,7 @@ import type {
   WorkItemRecord,
 } from "@haoagent/shared";
 import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
+import { baseNameSelection, validateRename } from "../file-tree-rename.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { CollaborationTimeline } from "./CollaborationTimeline.js";
 import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
@@ -103,6 +104,81 @@ function collectDirPaths(nodes: BotFileNode[]): Record<string, boolean> {
   };
   walk(nodes);
   return map;
+}
+
+/**
+ * In-place rename row. Keeps the file icon and indentation so the tree does not
+ * jump, and commits on Enter or blur while Escape reverts.
+ */
+function InlineRename({ node, style, expanded, onSubmit, onCancel, onError }: {
+  node: BotFileNode;
+  style: React.CSSProperties;
+  expanded: boolean;
+  onSubmit: (name: string) => Promise<void>;
+  onCancel: () => void;
+  onError: (message: string) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState(node.name);
+  const [busy, setBusy] = useState(false);
+  // Escape/blur both end the edit; the ref makes sure only one wins.
+  const settled = useRef(false);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(...baseNameSelection(node.name));
+  }, [node.name]);
+  const submit = async () => {
+    if (settled.current || busy) return;
+    const check = validateRename(value, node.name);
+    if (!check.ok) {
+      if (!check.error) { settled.current = true; onCancel(); }
+      else onError(check.error);
+      return;
+    }
+    settled.current = true;
+    setBusy(true);
+    try {
+      await onSubmit(check.name);
+    } catch (error) {
+      // Keep the editor open so the typed name is not lost on a rejected rename.
+      settled.current = false;
+      setBusy(false);
+      onError(error instanceof Error ? error.message : "重命名失败");
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  };
+  return (
+    <div className="ins-file-row ins-file-row-renaming" style={style}>
+      <span className="ins-file-chevron">
+        {node.type === "dir" ? (expanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />) : null}
+      </span>
+      <span className="ins-file-icon">
+        {node.type === "dir" ? <FolderIcon open={expanded} size={14} /> : <FileTypeIcon name={value || node.name} size={14} />}
+      </span>
+      <input
+        ref={inputRef}
+        className="ins-file-rename-input"
+        value={value}
+        disabled={busy}
+        aria-label={`重命名 ${node.name}`}
+        onChange={event => setValue(event.target.value)}
+        onBlur={() => void submit()}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === "Enter") {
+            event.preventDefault();
+            void submit();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            settled.current = true;
+            onCancel();
+          }
+        }}
+      />
+    </div>
+  );
 }
 
 function formatNextRunShort(automations: AutomationRecord[]): string {
@@ -198,6 +274,8 @@ export function Inspector(props: {
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [fileMenu, setFileMenu] = useState<FileTreeMenuTarget | null>(null);
   const [fileAction, setFileAction] = useState<{ action: FileTreeAction; node?: BotFileNode } | null>(null);
+  /** Path of the tree row currently edited in place, if any. */
+  const [renaming, setRenaming] = useState<string | null>(null);
   const closeFileMenu = useCallback(() => setFileMenu(null), []);
 
   const asideRef = useRef<HTMLElement>(null);
@@ -220,6 +298,7 @@ export function Inspector(props: {
   useEffect(() => {
     setFileMenu(null);
     setFileAction(null);
+    setRenaming(null);
   }, [props.activeTab, props.activeChannel?.id, fileScope, inspectedBotId]);
 
   // Close popovers on outside click / Escape
@@ -403,9 +482,13 @@ export function Inspector(props: {
     return fileDirPath.replace(/[\\/]+$/, "") + separator + relativePath.replaceAll("/", separator);
   };
   const revealFile = (window as Window & { __HAOAGENT_REVEAL_FILE__?: (file: string) => Promise<void> }).__HAOAGENT_REVEAL_FILE__;
-  const submitFileAction = async (name: string) => {
-    if (!fileAction) return;
-    const { action, node } = fileAction;
+  const fileActionScope = (): FileTreeScope => projectView
+    ? { kind: "channels", id: props.activeChannel!.id, workspace: true }
+    : groupFileChannel
+      ? { kind: "channels", id: groupFileChannel.id }
+      : { kind: "bots", id: inspectedBotId };
+  /** Runs one tree mutation, then refreshes whichever tree owns this view. */
+  const runFileTreeAction = async (action: FileTreeAction, node: BotFileNode | undefined, name = "") => {
     if (action !== "delete" && (!name || /[\\/]/.test(name))) throw new Error("请输入单个文件或文件夹名称");
     const nodePath = node?.path ?? "";
     const parent = nodePath.slice(0, nodePath.lastIndexOf("/") + 1);
@@ -413,17 +496,38 @@ export function Inspector(props: {
     const creates = action === "create-file" || action === "create-folder";
     const target = creates ? (node?.type === "dir" ? nodePath + "/" + name : destination) : nodePath;
     const next = action === "rename" || action === "duplicate" ? destination : undefined;
-    const scope: FileTreeScope = groupFileChannel
-      ? { kind: "channels", id: groupFileChannel.id }
-      : { kind: "bots", id: inspectedBotId };
     const operation = props.onFileTreeMutation ?? api.applyFileTreeAction;
-    const result = await operation(scope, action, target, next);
-    if (fileSourceRef.current !== fileSource) return;
+    const result = await operation(fileActionScope(), action, target, next);
+    if (fileSourceRef.current !== fileSource) return result;
+    // A renamed folder must keep its expanded subtree under the new path.
+    if (action === "rename" && nodePath && result.path !== nodePath) {
+      const before = nodePath + "/";
+      const after = result.path + "/";
+      setExpandedDirs(previous => Object.fromEntries(Object.entries(previous).map(([key, open]) => [
+        key === nodePath ? result.path : key.startsWith(before) ? after + key.slice(before.length) : key,
+        open,
+      ])));
+    }
     const parentPath = result.path.slice(0, result.path.lastIndexOf("/"));
     if (parentPath) setExpandedDirs(previous => ({ ...previous, [parentPath]: true }));
+    // The project tree is owned by App, so ask it to refetch instead of the bot listing.
+    if (projectView) props.onRefreshProject?.();
+    else void loadFiles();
+    return result;
+  };
+  const submitFileAction = async (name: string) => {
+    if (!fileAction) return;
+    const { action, node } = fileAction;
+    const result = await runFileTreeAction(action, node, name);
     setFileAction(null);
-    void loadFiles();
     if (action === "create-file" || action === "duplicate") openTreeFile(result.path, true);
+    if (action === "delete") props.onToast(`已删除「${node?.name ?? result.path}」`);
+  };
+  const commitRename = async (node: BotFileNode, name: string) => {
+    if (name === node.name) { setRenaming(null); return; }
+    await runFileTreeAction("rename", node, name);
+    setRenaming(null);
+    props.onToast(`已重命名为「${name}」`);
   };
 
   const filteredTree = useMemo(
@@ -431,40 +535,67 @@ export function Inspector(props: {
     [fileTree, fileFilter]
   );
 
+  const filesReadOnly = projectView && props.project?.writable === false;
+  const isManagedNode = (node: BotFileNode) =>
+    !node.path.includes("/") && Boolean(currentFiles?.managed.includes(node.name.toLowerCase()));
+
   const renderTreeNodes = (nodes: BotFileNode[], depth = 0): React.ReactNode => {
     return nodes.map((node) => {
       const isDir = node.type === "dir";
       const isExpanded = Boolean(fileFilter.trim()) || Boolean(expandedDirs[node.path]);
       const isActive = !isDir && props.activeFilePath === node.path;
       const mark = projectView ? git.marks.get(node.path) : undefined;
+      const editable = !filesReadOnly && !isManagedNode(node);
+      const rowStyle = { paddingLeft: 6 + depth * 14 };
       return (
         <div key={node.path}>
-          <button
-            type="button"
-            className={`ins-file-row ${isActive ? "active" : ""}`}
-            style={{ paddingLeft: 6 + depth * 14 }}
-            title={isDir ? node.name : `${node.path}（单击预览 · 双击固定）`}
-            onClick={() => isDir ? toggleDir(node.path) : openTreeFile(node.path, false)}
-            onDoubleClick={() => { if (!isDir) openTreeFile(node.path, true); }}
-            draggable={!!props.onTerminal}
-            onDragStart={event => event.dataTransfer.setData(fileDrag, fileMenuAbsolutePath(node.path))}
-            onContextMenu={event => showFileMenu(event, node)}
-          >
-            <span className="ins-file-chevron">
-              {isDir ? (
-                isExpanded ? (
-                  <IconChevronDown size={11} />
-                ) : (
-                  <IconChevronRight size={11} />
-                )
-              ) : null}
-            </span>
-            <span className="ins-file-icon">
-              {isDir ? <FolderIcon open={isExpanded} size={14} /> : <FileTypeIcon name={node.name} size={14} />}
-            </span>
-            <span className="ins-file-name" data-status={mark?.status}>{node.name}</span>
-            {mark && <GitMark change={mark} />}
-          </button>
+          {renaming === node.path ? (
+            <InlineRename
+              node={node}
+              style={rowStyle}
+              expanded={isExpanded}
+              onCancel={() => setRenaming(null)}
+              onSubmit={name => commitRename(node, name)}
+              onError={message => props.onToast(message)}
+            />
+          ) : (
+            <button
+              type="button"
+              className={`ins-file-row ${isActive ? "active" : ""}`}
+              style={rowStyle}
+              title={isDir ? node.name : `${node.path}（单击预览 · 双击固定）`}
+              onClick={() => isDir ? toggleDir(node.path) : openTreeFile(node.path, false)}
+              onDoubleClick={() => { if (!isDir) openTreeFile(node.path, true); }}
+              draggable={!!props.onTerminal}
+              onDragStart={event => event.dataTransfer.setData(fileDrag, fileMenuAbsolutePath(node.path))}
+              onContextMenu={event => showFileMenu(event, node)}
+              onKeyDown={event => {
+                if (!editable) return;
+                if (event.key === "Delete") {
+                  event.preventDefault();
+                  setFileAction({ action: "delete", node });
+                } else if (event.key === "F2") {
+                  event.preventDefault();
+                  setRenaming(node.path);
+                }
+              }}
+            >
+              <span className="ins-file-chevron">
+                {isDir ? (
+                  isExpanded ? (
+                    <IconChevronDown size={11} />
+                  ) : (
+                    <IconChevronRight size={11} />
+                  )
+                ) : null}
+              </span>
+              <span className="ins-file-icon">
+                {isDir ? <FolderIcon open={isExpanded} size={14} /> : <FileTypeIcon name={node.name} size={14} />}
+              </span>
+              <span className="ins-file-name" data-status={mark?.status}>{node.name}</span>
+              {mark && <GitMark change={mark} />}
+            </button>
+          )}
           {isDir && isExpanded && node.children && node.children.length > 0 && (
             <div>{renderTreeNodes(node.children, depth + 1)}</div>
           )}
@@ -1432,14 +1563,18 @@ export function Inspector(props: {
 
       {fileMenu && (
         <FileTreeMenu
-          readOnly={projectView}
+          readOnly={projectView && props.project?.writable === false}
           key={`${fileMenu.node?.path ?? ""}:${fileMenu.x}:${fileMenu.y}`}
           target={fileMenu}
           onTerminal={props.onTerminal && fileMenu.node?.type !== "file" ? () => props.onTerminal?.(fileMenuAbsolutePath(fileMenu.node?.path)) : undefined}
           onClose={closeFileMenu}
           managed={Boolean(fileMenu.node && !fileMenu.node.path.includes("/") &&
             currentFiles?.managed.includes(fileMenu.node.name.toLowerCase()))}
-          onAction={action => setFileAction({ action, node: fileMenu.node })}
+          onAction={action => {
+            // Rename edits the row in place; only create/duplicate/delete need a dialog.
+            if (action === "rename" && fileMenu.node) setRenaming(fileMenu.node.path);
+            else setFileAction({ action, node: fileMenu.node });
+          }}
           onCopy={relative => void copyText(relative ? fileMenu.node?.path ?? "" : fileMenuAbsolutePath(fileMenu.node?.path))}
           onOpen={() => {
             const node = fileMenu.node;

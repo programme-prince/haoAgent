@@ -109,6 +109,47 @@ describe("haoAgent Daemon end-to-end", () => {
     await expect(daemon.collabEngine.dispatchSubsession(ctx, { ...task, sessionId: String(session_id), workspaceRoot: tmpDir })).rejects.toThrow("新建分会话");
   });
 
+  it("edits the bound DM workspace tree while keeping unbound sessions preview-only", async () => {
+    const root = path.join(tmpDir, "bound workspace");
+    fs.mkdirSync(root);
+    fs.writeFileSync(path.join(root, "keep.txt"), "hi");
+    const bot = daemon.botRegistry.createBot({ id: "editor", name: "Editor", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: root, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const dmId = `ch_dm_${bot.id}`;
+    const action = (body: Record<string, unknown>, channelId = dmId) => fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/file-action`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const files = async () => (await (await fetch(`${daemon.baseUrl}/api/v1/channels/${dmId}/files`)).json());
+
+    expect(await files()).toMatchObject({ dir: root, writable: true });
+    expect((await action({ action: "delete", path: "keep.txt" })).status).toBe(400);
+
+    expect((await action({ action: "create-file", path: "draft.md", scope: "workspace" })).status).toBe(200);
+    expect(fs.existsSync(path.join(root, "draft.md"))).toBe(true);
+    expect((await action({ action: "create-folder", path: "notes", scope: "workspace" })).status).toBe(200);
+    expect((await action({ action: "rename", path: "draft.md", destination: "final.md", scope: "workspace" })).status).toBe(200);
+    expect(fs.existsSync(path.join(root, "final.md"))).toBe(true);
+    expect((await action({ action: "delete", path: "notes", scope: "workspace" })).status).toBe(200);
+    expect(fs.existsSync(path.join(root, "notes"))).toBe(false);
+    expect((await action({ action: "delete", path: "../escape.txt", scope: "workspace" })).status).toBe(400);
+    expect((await files()).tree).toEqual(expect.arrayContaining([expect.objectContaining({ name: "final.md" })]));
+
+    // A dispatched session that only mentioned another repository must stay read-only.
+    const other = path.join(tmpDir, "mentioned repo");
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, "package.json"), "{}");
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "preview-only",
+      async *sendTurn() { yield { type: "turn_complete", stopReason: "end_turn", finalText: "ok" }; },
+      async resolveApproval() {}, async close() {}, async cancelTurn() {} });
+    const { session_id } = await daemon.collabEngine.dispatchSubsession(
+      { botId: bot.id, channelId: dmId, traceId: "review", hopDepth: 0 },
+      { title: "review", task: `审查项目 “${other}”`, waitResult: true, notifyOnComplete: false, timeoutSec: 10 });
+    expect(await files()).toMatchObject({ writable: true });
+    const childFiles = await (await fetch(`${daemon.baseUrl}/api/v1/channels/${session_id}/files`)).json();
+    expect(childFiles).toMatchObject({ dir: other, writable: false });
+    expect((await action({ action: "create-file", path: "new.md", scope: "workspace" }, String(session_id))).status).toBe(403);
+  });
+
   it("keeps a Claude question pending until the desktop submits all answers and delivers them once", async () => {
     const bot = daemon.botRegistry.createBot({ id: "asking", name: "Asking", role: "", persona: "", avatar: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });

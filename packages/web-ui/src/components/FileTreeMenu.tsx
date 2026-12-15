@@ -46,11 +46,12 @@ export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReve
     };
   }, [target, onClose]);
 
-  const action = (label: string, icon: ReactNode, invoke: () => void, danger = false) => (
+  const action = (label: string, icon: ReactNode, invoke: () => void, danger = false, shortcut?: string) => (
     <button key={label} type="button" role="menuitem" className={"sidebar-context-item" + (danger ? " danger" : "")}
       onClick={() => { onClose(); invoke(); }}>
       <span className="sidebar-context-icon">{icon}</span>
       <span className="sidebar-context-label">{label}</span>
+      {shortcut && <span className="sidebar-context-shortcut">{shortcut}</span>}
     </button>
   );
   const divider = <div role="separator" className="sidebar-context-divider" />;
@@ -82,8 +83,8 @@ export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReve
       {onReveal && action("在文件资源管理器中显示", <IconExternalLink size={14} />, onReveal)}
       {node && !managed && !readOnly && <>
         {divider}
-        {action("重命名", <IconEdit size={14} />, () => onAction("rename"))}
-        {action("删除", <IconTrash size={14} />, () => onAction("delete"), true)}
+        {action("重命名", <IconEdit size={14} />, () => onAction("rename"), false, "F2")}
+        {action("删除", <IconTrash size={14} />, () => onAction("delete"), true, "Delete")}
       </>}
     </div>,
     document.body
