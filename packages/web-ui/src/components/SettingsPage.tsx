@@ -2989,7 +2989,7 @@ export function SettingsPage(props: {
                     <div className="bgfx-setting-copy">
                       <div className="bgfx-setting-label">字体</div>
                       <div className="bgfx-setting-desc">
-                        选择一款字体，或自定义输入本机已安装的字体名。未安装的字体会显示为不可选并自动回退。这里只引用字体名称，不会加载或打包任何字体文件。
+                        选择字体，或输入本机已安装的字体名；未安装的字体不可选。
                       </div>
                     </div>
                     <div className="chat-font-select">
