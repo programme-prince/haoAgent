@@ -12,7 +12,7 @@ import type {
 
 import { shellNames } from "./terminal-preferences.js";
 import { splitPane, removePane, resizeSplit, type Layout, type Axis } from "./terminal-layout.js";
-import { createInitialTerminalActivity, pickHighestPriorityActivity } from "./terminal-status.js";
+import { createInitialTerminalActivity, paneHasRunningWork, pickHighestPriorityActivity } from "./terminal-status.js";
 import {
   clearPersistedTerminalState,
   loadPersistedTerminalState,
@@ -225,7 +225,8 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
   function closePane(id: string) {
     if (!active) return;
     if (active.panes.length === 1) return close([active.id]);
-    if (active.panes.find(p => p.id === id)?.status !== "exited" && !window.confirm("结束此窗格？其中运行的命令将停止。")) return;
+    const pane = active.panes.find(p => p.id === id);
+    if (pane && paneHasRunningWork(pane) && !window.confirm("结束此窗格？其中运行的命令将停止。")) return;
     change(active.id, g => {
       const panes = g.panes.filter(p => p.id !== id);
       return { ...g, panes, layout: removePane(g.layout, id)!, focus: g.focus === id ? panes.at(-1)!.id : g.focus };
@@ -272,8 +273,9 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
     else create();
   }
   function close(ids: string[]) {
-    const count = tabs.filter(t => ids.includes(t.id)).flatMap(t => t.panes).filter(p => p.status !== "exited").length;
-    if (count && !window.confirm(`结束 ${count} 个终端？其中运行的命令将停止。`)) return false;
+    // Only confirm when something would actually be interrupted; an idle prompt closes silently.
+    const count = tabs.filter(t => ids.includes(t.id)).flatMap(t => t.panes).filter(paneHasRunningWork).length;
+    if (count && !window.confirm(count === 1 ? "结束 1 个正在运行的终端？其中运行的命令将停止。" : `结束 ${count} 个正在运行的终端？其中运行的命令将停止。`)) return false;
     setTabs(prev => prev.filter(t => !ids.includes(t.id)));
     if (active && ids.includes(active.id)) select(local.filter(t => !ids.includes(t.id)).at(-1)?.id ?? "", false);
     return true;

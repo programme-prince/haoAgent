@@ -1,6 +1,7 @@
 import type {
   TerminalActivitySnapshot,
   TerminalActivityState,
+  TerminalControlOwner,
   TerminalStatusSource,
 } from "@haoagent/shared";
 
@@ -131,6 +132,34 @@ export function summarizeActivities(activities: TerminalActivitySnapshot[]): Bac
     }
   }
   return summary;
+}
+
+/**
+ * Whether closing this pane would interrupt real work.
+ *
+ * A live PTY sitting at an idle prompt is not "busy": it reports `unknown`
+ * (or `completed`) once output has gone quiet, and closing it loses nothing
+ * the user was waiting on. Only an actively producing terminal (heuristic
+ * output burst, structured OSC 133/9;4 running), a terminal the user is
+ * expected to answer, an Agent CLI session, or a pane a Bot is driving
+ * deserves a confirmation.
+ */
+export function paneHasRunningWork(pane: {
+  status: "starting" | "running" | "exited";
+  activity: Pick<TerminalActivitySnapshot, "state" | "source">;
+  controlOwner?: TerminalControlOwner;
+  agent?: unknown;
+}): boolean {
+  if (pane.status !== "running") return false;
+  // A Bot driving the pane (or the user having taken it over mid-task) is work in progress.
+  if (pane.controlOwner === "agent" || pane.controlOwner === "human_takeover") return true;
+  // Interactive CLI sessions are long-lived prompts; treat closing as destructive.
+  if (pane.agent) return true;
+  const { state, source } = pane.activity;
+  if (state === "running") return true;
+  // Structured waiting means a shell/CLI integration told us a prompt is ready — idle.
+  // Heuristic waiting (BEL / OSC notification) means something is asking for attention.
+  return state === "waiting_input" && source === "heuristic";
 }
 
 function hasVisiblePayload(text: string): boolean {

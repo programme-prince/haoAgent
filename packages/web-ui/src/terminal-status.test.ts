@@ -1,10 +1,65 @@
 import { describe, expect, it } from "vitest";
 import {
   formatActivityBadge,
+  paneHasRunningWork,
   pickHighestPriorityActivity,
   summarizeActivities,
   TerminalSignalTracker,
 } from "./terminal-status.js";
+
+describe("paneHasRunningWork", () => {
+  const idlePrompt = { state: "unknown", source: "unknown" } as const;
+
+  it("does not treat a live shell sitting at its prompt as running work", () => {
+    // A PTY is alive but nothing is executing: closing it loses nothing.
+    expect(paneHasRunningWork({ status: "running", activity: idlePrompt })).toBe(false);
+    // Structured OSC 133 prompt-ready is explicitly idle.
+    expect(paneHasRunningWork({
+      status: "running",
+      activity: { state: "waiting_input", source: "structured" },
+    })).toBe(false);
+    // A finished command that already reported its exit code is not running either.
+    expect(paneHasRunningWork({
+      status: "running",
+      activity: { state: "completed", source: "structured" },
+    })).toBe(false);
+  });
+
+  it("confirms when output is still flowing or something asks for attention", () => {
+    expect(paneHasRunningWork({
+      status: "running",
+      activity: { state: "running", source: "heuristic" },
+    })).toBe(true);
+    expect(paneHasRunningWork({
+      status: "running",
+      activity: { state: "running", source: "structured" },
+    })).toBe(true);
+    // Heuristic waiting_input means a BEL / notification asked the user to look.
+    expect(paneHasRunningWork({
+      status: "running",
+      activity: { state: "waiting_input", source: "heuristic" },
+    })).toBe(true);
+  });
+
+  it("confirms for Agent CLI sessions and panes a Bot is driving", () => {
+    expect(paneHasRunningWork({ status: "running", activity: idlePrompt, agent: { agent: "codex" } })).toBe(true);
+    expect(paneHasRunningWork({ status: "running", activity: idlePrompt, controlOwner: "agent" })).toBe(true);
+    expect(paneHasRunningWork({ status: "running", activity: idlePrompt, controlOwner: "human_takeover" })).toBe(true);
+  });
+
+  it("never confirms for panes that are starting or already exited", () => {
+    expect(paneHasRunningWork({
+      status: "starting",
+      activity: { state: "starting", source: "structured" },
+      agent: { agent: "codex" },
+    })).toBe(false);
+    expect(paneHasRunningWork({
+      status: "exited",
+      activity: { state: "error", source: "structured" },
+      controlOwner: "agent",
+    })).toBe(false);
+  });
+});
 
 describe("TerminalSignalTracker (T20)", () => {
   it("distinguishes structured OSC 133 / OSC 9;4 signals from heuristic output and unknown silence", () => {

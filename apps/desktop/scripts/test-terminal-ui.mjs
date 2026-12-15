@@ -171,9 +171,13 @@ async function verify() {
     await click('[title="终端设置"]');
     await setField('[aria-label="默认 Shell"]','powershell');
     await click('.term-options .btn');
-    await run('window.confirm=()=>true; true');
+    // Idle prompts must close without a confirmation prompt; wait out the 2.5s
+    // heuristic "running" window so every tab is genuinely quiet.
+    await sleep(3000);
+    await run('window.confirmCalls=0; window.confirm=()=>{window.confirmCalls++; return true}; true');
     const tabCount = await run(`document.querySelectorAll('.term-tab').length`);
     for (let i=0; i<tabCount; i++) await click('[title="结束并关闭当前终端"]');
+    assert.equal(await run('window.confirmCalls'), 0);
     await click('.tabs-strip .tab-item:first-child .tab-select');
     for (let i=0; manager.count && i<60;i++) await sleep(100);
     assert.equal(manager.count,0);
@@ -340,9 +344,13 @@ async function verify() {
   await click('.tabs-strip .tab-item:nth-child(5) .tab-select');
   await input("Write-Host ('restored-'+$a)");
   await wait(`screenText().includes('restored-47')`);
-  await run('window.confirm=()=>false; true');
+  // A terminal whose output is still flowing is busy: closing must confirm.
+  await input("1..15 | ForEach-Object { 'tick-'+$_; Start-Sleep -Milliseconds 300 }");
+  await wait(`screenText().includes('tick-1')`);
+  await run('window.confirmCalls=0; window.confirm=()=>{window.confirmCalls++; return false}; true');
   await click('[title="结束并关闭当前终端"]');
   assert.equal(manager.count, 3);
+  assert.equal(await run('window.confirmCalls'), 1);
   await run('window.confirm=()=>true; true');
   await click('[title="结束并关闭当前终端"]');
   for (let i = 0; manager.count > 2 && i < 50; i++) await sleep(100);
@@ -458,13 +466,17 @@ async function verify() {
   for (const pid of [pids[0],pids[2]]) assert.throws(() => process.kill(pid,0), {code:'ESRCH'});
   console.log('PASS: T11 split, drag, resize, focus, workspace switch, merge and PID cleanup');
   const closeAll = async answer => {
-    await run(`window.confirm=()=>${answer}; document.querySelector('.tabs-strip').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:400,clientY:24}))`);
+    await run(`window.confirmCalls=0; window.confirm=()=>{window.confirmCalls++; return ${answer}}; document.querySelector('.tabs-strip').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:400,clientY:24}))`);
     await wait(`!!document.querySelector('.tab-context-menu')`);
     await run(`Array.from(document.querySelectorAll('.tab-context-menu button')).find(b=>b.innerText.includes('关闭全部标签页')).click()`);
     await sleep(200);
   };
   const countBefore = manager.count;
+  // Keep the active pane busy so batch close has something to interrupt and asks.
+  await input("1..30 | ForEach-Object { 'busy-'+$_; Start-Sleep -Milliseconds 300 }");
+  await wait(`screenText().includes('busy-1')`);
   await closeAll(false);
+  assert.equal(await run('window.confirmCalls'), 1);
   assert.equal(manager.count, countBefore);
   assert.equal(await run(`document.querySelectorAll('.term-screen').length`), countBefore);
   await closeAll(true);
