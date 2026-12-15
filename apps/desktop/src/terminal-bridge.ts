@@ -16,6 +16,7 @@ import type {
 import {
   detectAgentClis,
   resolveAgentSpawn,
+  TERMINAL_AGENT_IDS,
   validAgentBinaryOverride,
   validTerminalAgentLaunch,
 } from "./terminal-agent.js";
@@ -81,7 +82,7 @@ export function registerTerminalBridge(
   const contents = win.webContents;
   const hosts = new Map<string, ChildProcess>();
   const liveDaemonIds = new Set<string>();
-  const pendingStarts = new Set<string>();
+  const pendingStarts = new Map<string, { cancelled: boolean }>();
   const trusted = (event: IpcMainEvent | IpcMainInvokeEvent) =>
     event.sender === contents && event.senderFrame === contents.mainFrame && event.senderFrame.url === entry;
   let closing = false;
@@ -98,6 +99,7 @@ export function registerTerminalBridge(
         snapshotTtlMs: persistence.snapshotTtlMs,
         idleExitMs: persistence.idleExitMs,
         onEvent(id, event) {
+          if (pendingStarts.get(id)?.cancelled) return;
           if (event.type === "ready") liveDaemonIds.add(id);
           else if (event.type === "exit") liveDaemonIds.delete(id);
           deliverToRenderer(id, event);
@@ -137,8 +139,12 @@ export function registerTerminalBridge(
     if (!trusted(event)) return [];
     const safeOverrides: Partial<Record<TerminalAgentId, string>> = {};
     if (overrides && typeof overrides === "object") {
-      if (validAgentBinaryOverride(overrides.codex) && overrides.codex.trim()) safeOverrides.codex = overrides.codex.trim();
-      if (validAgentBinaryOverride(overrides.claude) && overrides.claude.trim()) safeOverrides.claude = overrides.claude.trim();
+      for (const id of TERMINAL_AGENT_IDS) {
+        const raw = overrides[id];
+        if (validAgentBinaryOverride(raw) && raw.trim()) {
+          safeOverrides[id] = raw.trim();
+        }
+      }
     }
     return detectAgentClis(safeOverrides);
   });
@@ -199,10 +205,12 @@ export function registerTerminalBridge(
     if (!statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error("工作目录不存在，请重新选择工作区");
     const bash = !options.agentLaunch && options.shell === "git-bash" ? gitBashPath() : undefined;
     if (!options.agentLaunch && options.shell === "git-bash" && !bash) throw new Error("未检测到 Git Bash，请安装 Git for Windows 或选择其他 Shell");
-    pendingStarts.add(options.id);
+    const pending = { cancelled: false };
+    pendingStarts.set(options.id, pending);
     let resolvedAgent;
     try {
       resolvedAgent = options.agentLaunch ? await resolveAgentSpawn(options.agentLaunch) : undefined;
+      if (pending.cancelled) return;
       if (closing) throw new Error("无法在此页面或目录启动终端");
       if (daemonClient) {
         await daemonClient.start({
@@ -210,6 +218,11 @@ export function registerTerminalBridge(
           ...(resolvedAgent ? { spawnFile: resolvedAgent.file, spawnArgs: resolvedAgent.args, runAsNode: resolvedAgent.runAsNode } : {}),
           ...(bash ? { gitBash: bash } : {}),
         });
+        if (pending.cancelled || closing) {
+          liveDaemonIds.delete(options.id);
+          daemonClient.sendAction(options.id, { type: "stop" });
+          return;
+        }
         liveDaemonIds.add(options.id);
         return;
       }
@@ -242,8 +255,12 @@ export function registerTerminalBridge(
   });
   contents.ipc.on("haoagent:terminal-action", (event, id: string, action: TerminalAction) => {
     if (!trusted(event) || !validTerminalAction(action)) return;
+    if (action.type === "stop") {
+      const pending = pendingStarts.get(id);
+      if (pending) pending.cancelled = true;
+      liveDaemonIds.delete(id);
+    }
     if (daemonClient) {
-      if (action.type === "stop") liveDaemonIds.delete(id);
       daemonClient.sendAction(id, action);
       return;
     }

@@ -1,14 +1,17 @@
 import { fileDrag, fileLinks, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import { arrange, type Box } from "../terminal-layout.js";
+import { createTerminalReflow } from "../terminal-reflow.js";
 import type { Pane, TerminalState } from "../use-terminals.js";
 import type { ToolOutputState } from "../use-tool-outputs.js";
 import { formatByteCount, shortCommandTitle, stripAnsiForPreview, unwrapCommandLabel, type ToolOutputEntry } from "../tool-outputs.js";
 import type {
+  TerminalAgentId,
   TerminalBotOperationRequest,
   TerminalBotOperationResult,
   TerminalControlOwner,
@@ -113,6 +116,7 @@ function AiOutputScreen({
       cursorInactiveStyle: "none",
       disableStdin: true,
       convertEol: true,
+      reflowCursorLine: true,
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
@@ -356,6 +360,25 @@ function AiOutputScreen({
   );
 }
 
+function resumeCommandPreview(agent: TerminalAgentId): string {
+  if (agent === "codex") return "codex resume";
+  if (agent === "claude") return "claude --resume";
+  return `${agent} --session`;
+}
+
+function agentShortTag(agent: TerminalAgentId): string {
+  switch (agent) {
+    case "codex":
+      return "Codex";
+    case "claude":
+      return "Claude";
+    case "opencode":
+      return "OpenCode";
+    case "pi":
+      return "Pi";
+  }
+}
+
 function shortAgentSession(id: string): string {
   return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
 }
@@ -388,7 +411,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
   const hasBotWriteGrant = !state.floating && Boolean(paneGrants?.some(g => g.permissions.write || g.permissions.execute));
   const trackerRef = useRef<TerminalSignalTracker | null>(null);
   const container = useRef<HTMLDivElement>(null);
-  const instance = useRef<{ term: Terminal; search: SearchAddon; fit: FitAddon } | null>(null);
+  const instance = useRef<{ term: Terminal; search: SearchAddon; fit: FitAddon; fitAndSync: () => void } | null>(null);
   const [selected, setSelected] = useState(false);
   const [missing, setMissing] = useState(false);
   const [query, setQuery] = useState("");
@@ -418,17 +441,29 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       }, 2500);
     };
     const term = new Terminal({
-      ...appearance(node, prefs.value), lineHeight: 1.35,
-      scrollback: 5000, minimumContrastRatio: 5, cursorBlink: true, disableStdin: true,
+      ...appearance(node, prefs.value),
+      lineHeight: 1.35,
+      scrollback: 5000,
+      minimumContrastRatio: 5,
+      cursorBlink: true,
+      disableStdin: true,
+      reflowCursorLine: true,
+      ...(api.windows ? { windowsPty: { backend: "conpty" as const, buildNumber: 22621 } } : {}),
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
     term.loadAddon(fit);
     term.loadAddon(search);
-    instance.current = { term, search, fit };
+    let started = false, disposed = false, exited = tab.recoveryKind === "readonly_history", replayingSnapshot = false;
+    const reflow = createTerminalReflow(term, () => fit.fit());
+    const fitAndSync = () => {
+      if (!node.clientWidth || !node.clientHeight || disposed) return;
+      if (started && !exited) reflow.fit();
+      else fit.fit();
+    };
+    instance.current = { term, search, fit, fitAndSync };
     term.open(node);
     term.registerLinkProvider({ provideLinks: (row, done) => done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line))) });
-    let started = false, disposed = false, exited = tab.recoveryKind === "readonly_history", replayingSnapshot = false;
     const captureLocalSnapshot = () => {
       const raw = readTerminalBufferTail(term, 400);
       if (!raw) return;
@@ -442,12 +477,14 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     const send = (data: string) => {
       if (!started || exited || disposed || replayingSnapshot) return;
       if (controlOwnerRef.current === "agent") return;
+      reflow.reset();
       const next = tracker.onUserInput(data);
       if (next) update(id, { activity: next });
       for (let i = 0; i < data.length; i += 65536) api.send(id, { type: "input", data: data.slice(i, i + 65536) });
     };
     const sendDirect = (data: string) => {
       if (!started || exited || disposed) return;
+      reflow.reset();
       const next = tracker.onUserInput(data);
       if (next) update(id, { activity: next });
       for (let i = 0; i < data.length; i += 65536) api.send(id, { type: "input", data: data.slice(i, i + 65536) });
@@ -471,7 +508,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         const next = tracker.ingest(event.data);
         if (next) update(id, { activity: next });
         scheduleQuietCheck();
-        term.write(event.data, () => {
+        reflow.write(event.data, () => {
           if (!disposed && !exited) api.send(id, { type: "ack" });
         });
       } else if (event.type === "ready") {
@@ -494,6 +531,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         }
       } else {
         exited = true;
+        reflow.cancel();
         clearQuietTimer();
         term.options.disableStdin = true;
         const next = tracker.onExit(event.code, event.error);
@@ -551,7 +589,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     // Wait for layout. This also avoids spawning twice during StrictMode's probe mount.
     const observer = new ResizeObserver(() => {
       if (!node.clientWidth || !node.clientHeight || disposed) return;
-      fit.fit();
+      fitAndSync();
       if (started) return;
       started = true;
       const launch = async () => {
@@ -579,7 +617,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
             if (attached.snapshot) {
               replayingSnapshot = true;
               const safeReplay = attached.snapshot.replace(/\x1b\[(?:0?c|6n|>0?c)/g, "");
-              await new Promise<void>(resolve => term.write(safeReplay, () => resolve()));
+              await new Promise<void>(resolve => reflow.write(safeReplay, () => resolve()));
               replayingSnapshot = false;
             }
             if (disposed) return;
@@ -639,6 +677,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       };
       void launch().catch(error => {
         exited = true;
+        reflow.cancel();
         clearQuietTimer();
         const message = String(error).replace(/^.*Error: /, "");
         const next = tracker.onExit(-1, message);
@@ -648,6 +687,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     observer.observe(node);
     return () => {
       disposed = true;
+      reflow.cancel();
       window.removeEventListener("beforeunload", onBeforeUnload);
       clearQuietTimer();
       observer.disconnect();
@@ -708,7 +748,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     const node = container.current!, current = instance.current;
     if (!current) return;
     current.term.options = appearance(node, prefs.value);
-    if (visible && node.clientWidth && node.clientHeight) current.fit.fit();
+    if (visible && node.clientWidth && node.clientHeight) current.fitAndSync();
   }, [prefs.value.dark, prefs.value.font, prefs.value.size, visible]);
   useEffect(() => {
     if (focused && !find && (state.floating || !document.querySelector(".term-dock.floating:not([hidden])"))) {
@@ -757,7 +797,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         className={`term-agent-mode${tab.agent.mode === "resume" ? " resume" : ""}`}
         title={
           tab.agent.mode === "resume" && tab.agent.resumeSessionId
-            ? `已以 ${tab.agent.agent === "codex" ? "codex resume" : "claude --resume"} ${tab.agent.resumeSessionId} 启动；终端内交互不会自动同步回 haoAgent 聊天气泡`
+            ? `已以 ${resumeCommandPreview(tab.agent.agent)} ${tab.agent.resumeSessionId} 启动；终端内交互不会自动同步回 haoAgent 聊天气泡`
             : "独立交互式 CLI 会话，与当前 haoAgent 聊天会话隔离"
         }
       >
@@ -832,6 +872,240 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
   </div>;
 }
 
+const FLOATING_RECT_KEY = "haoagent:terminal:floating-rect";
+const FLOATING_MIN_W = 380;
+const FLOATING_MIN_H = 200;
+const FLOATING_TOP_SAFE = 44;
+
+type FloatingRect = { x: number; y: number; width: number; height: number };
+type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+function clampFloatingRect(rect: FloatingRect): FloatingRect {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const maxW = Math.max(FLOATING_MIN_W, vw - 16);
+  const maxH = Math.max(FLOATING_MIN_H, vh - FLOATING_TOP_SAFE - 12);
+  const width = Math.round(Math.min(Math.max(rect.width, FLOATING_MIN_W), maxW));
+  const height = Math.round(Math.min(Math.max(rect.height, FLOATING_MIN_H), maxH));
+  const minTop = Math.min(FLOATING_TOP_SAFE, Math.max(8, vh - height - 8));
+  const maxTop = Math.max(minTop, vh - 56);
+  const minLeft = -(width - 160);
+  const maxLeft = Math.max(minLeft, vw - 160);
+  const x = Math.round(Math.min(Math.max(rect.x, minLeft), maxLeft));
+  const y = Math.round(Math.min(Math.max(rect.y, minTop), maxTop));
+  return { x, y, width, height };
+}
+
+function loadFloatingRect(): FloatingRect | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FLOATING_RECT_KEY) || "null");
+    if (
+      raw &&
+      typeof raw.x === "number" &&
+      typeof raw.y === "number" &&
+      typeof raw.width === "number" &&
+      typeof raw.height === "number" &&
+      Number.isFinite(raw.x) &&
+      Number.isFinite(raw.y) &&
+      Number.isFinite(raw.width) &&
+      Number.isFinite(raw.height)
+    ) {
+      return clampFloatingRect(raw);
+    }
+  } catch { /* ignore invalid saved rect */ }
+  return null;
+}
+
+function saveFloatingRect(rect: FloatingRect | null) {
+  try {
+    if (!rect) localStorage.removeItem(FLOATING_RECT_KEY);
+    else localStorage.setItem(FLOATING_RECT_KEY, JSON.stringify(rect));
+  } catch { /* ignore storage failure */ }
+}
+
+const RESIZE_EDGES: Array<{ edge: ResizeEdge; label: string }> = [
+  { edge: "n", label: "向上调整浮动终端高度" },
+  { edge: "s", label: "向下调整浮动终端高度" },
+  { edge: "e", label: "向右调整浮动终端宽度" },
+  { edge: "w", label: "向左调整浮动终端宽度" },
+  { edge: "nw", label: "从左上角调整浮动终端大小" },
+  { edge: "ne", label: "从右上角调整浮动终端大小" },
+  { edge: "sw", label: "从左下角调整浮动终端大小" },
+  { edge: "se", label: "从右下角调整浮动终端大小" },
+];
+
+function ShellPickerMenu({
+  open,
+  anchorRef,
+  shells,
+  defaultShell,
+  onSelect,
+  onClose,
+}: {
+  open: boolean;
+  anchorRef: React.RefObject<HTMLButtonElement | null>;
+  shells: (keyof typeof shellNames)[];
+  defaultShell: keyof typeof shellNames;
+  onSelect: (shell: keyof typeof shellNames) => void;
+  onClose: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [geom, setGeom] = useState<{ top?: number; bottom?: number; left: number } | null>(null);
+  const items = (Object.keys(shellNames) as (keyof typeof shellNames)[]).filter((k) => k !== "shell");
+
+  useLayoutEffect(() => {
+    if (!open || !anchorRef.current) return;
+    const update = () => {
+      const anchor = anchorRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const width = 196;
+      const margin = 8;
+      const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+      const spaceBelow = window.innerHeight - rect.bottom - margin - 6;
+      const spaceAbove = rect.top - margin - 6;
+      if (spaceBelow >= 176 || spaceBelow >= spaceAbove) {
+        setGeom({ top: rect.bottom + 6, left });
+      } else {
+        setGeom({ bottom: window.innerHeight - rect.top + 6, left });
+      }
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [open, anchorRef]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (menuRef.current && !menuRef.current.contains(target) && anchorRef.current && !anchorRef.current.contains(target)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+        anchorRef.current?.focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const opts = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled') ?? []);
+        if (!opts.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = opts.indexOf(document.activeElement as HTMLButtonElement);
+        const next = idx < 0 ? (e.key === "ArrowDown" ? 0 : opts.length - 1) : (idx + (e.key === "ArrowDown" ? 1 : -1) + opts.length) % opts.length;
+        opts[next].focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, anchorRef, onClose]);
+
+  if (!open || !geom) return null;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className="term-shell-menu"
+      role="menu"
+      aria-label="选择 Shell 新建终端"
+      style={{
+        left: geom.left,
+        ...(geom.top !== undefined ? { top: geom.top } : { bottom: geom.bottom }),
+      }}
+    >
+      <div className="term-shell-menu-head">新建终端 Shell</div>
+      <div className="term-shell-menu-list">
+        {items.map((k) => {
+          const available = shells.includes(k);
+          const isDefault = k === defaultShell;
+          return (
+            <button
+              key={k}
+              type="button"
+              role="menuitem"
+              className={`term-shell-menu-item${isDefault ? " is-default" : ""}`}
+              data-shell={k}
+              disabled={!available}
+              onClick={() => {
+                onSelect(k);
+                onClose();
+              }}
+            >
+              <IconTerminal size={13} />
+              <span className="term-shell-menu-name">{shellNames[k]}</span>
+              {!available ? (
+                <span className="term-shell-menu-badge missing">未检测到</span>
+              ) : isDefault ? (
+                <span className="term-shell-menu-badge default">默认</span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function modalControls(root: HTMLElement) {
+  return Array.from(root.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]"))
+    .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length > 0);
+}
+
+function useTerminalModal(open: boolean, dismiss: () => void) {
+  const backdrop = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const root = backdrop.current;
+    if (!open || !root) return;
+    const opener = trigger.current;
+    const focusInitial = () => {
+      const items = modalControls(root);
+      (items.find(el => el.matches("input:not([type=checkbox])")) ?? items[0])?.focus();
+    };
+    focusInitial();
+    const containFocus = (event: FocusEvent) => {
+      if (!(event.target instanceof Node) || root.contains(event.target)) return;
+      // InspectorCompactSelect portals its listbox (including search) to body.
+      const listId = root.querySelector('[aria-haspopup="listbox"][aria-expanded="true"]')?.getAttribute("aria-controls");
+      if (listId && document.getElementById(listId)?.contains(event.target)) return;
+      focusInitial();
+    };
+    document.addEventListener("focusin", containFocus);
+    return () => {
+      document.removeEventListener("focusin", containFocus);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismiss();
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      // A portalled picker restores its anchor in its capture handler first.
+      const items = modalControls(event.currentTarget);
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      const next = event.shiftKey ? (index <= 0 ? items.length - 1 : index - 1) : (index + 1) % items.length;
+      items[next]?.focus();
+    }
+  }
+  return { backdrop, trigger, onKeyDown };
+}
+
 export default function TerminalDock({
   state,
   aiOutputs,
@@ -857,6 +1131,19 @@ export default function TerminalDock({
   prefs: TerminalPreferences;
 }) {
   const [panel, setPanel] = useState<"commands" | "settings" | "agent" | "auth" | null>(null);
+  const [shellMenuOpen, setShellMenuOpen] = useState(false);
+  const shellTriggerRef = useRef<HTMLButtonElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  const [floatingRect, setFloatingRect] = useState<FloatingRect | null>(() => (state.floating ? loadFloatingRect() : null));
+  const floatingRectRef = useRef<FloatingRect | null>(floatingRect);
+  floatingRectRef.current = floatingRect;
+  const [floatingInteraction, setFloatingInteraction] = useState<"move" | "resize" | null>(null);
+  const floatingDragRef = useRef<{
+    mode: "move" | ResizeEdge;
+    startX: number;
+    startY: number;
+    startRect: FloatingRect;
+  } | null>(null);
   const opRegistryRef = useRef<Map<string, TerminalOpHandler>>(new Map());
   useEffect(() => {
     if (!terminalOpHandlerRef || state.floating) return;
@@ -878,13 +1165,97 @@ export default function TerminalDock({
   const isExpanded = Boolean(state.expanded || (!state.floating && aiOutputs?.expanded));
   const activeKey = aiActive ? `ai:${aiActive.key}` : manualActive?.focus ?? "";
 
-  useEffect(() => { setPanel(null); }, [activeKey]);
-  function dismiss() {
-    setPanel(null);
-    if (manualActive) {
-      stage.current?.querySelector<HTMLTextAreaElement>('[data-active=true] textarea')?.focus();
-    }
+  useEffect(() => { setPanel(null); setShellMenuOpen(false); }, [activeKey]);
+  useEffect(() => {
+    if (!state.floating) return;
+    const onResize = () => {
+      setFloatingRect((prev) => (prev ? clampFloatingRect(prev) : null));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [state.floating]);
+  function startFloatingMove(e: ReactPointerEvent<HTMLElement>) {
+    if (!state.floating || isExpanded || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, select, input, a, [role='menu'], [role='listbox']")) return;
+    const node = dockRef.current;
+    if (!node) return;
+    const box = node.getBoundingClientRect();
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    floatingDragRef.current = {
+      mode: "move",
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: { x: box.left, y: box.top, width: box.width, height: box.height },
+    };
+    setFloatingInteraction("move");
   }
+  function moveFloating(e: ReactPointerEvent<HTMLElement>) {
+    const activeDrag = floatingDragRef.current;
+    if (!activeDrag || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const dx = e.clientX - activeDrag.startX;
+    const dy = e.clientY - activeDrag.startY;
+    const { startRect, mode } = activeDrag;
+    if (mode === "move") {
+      setFloatingRect(clampFloatingRect({ ...startRect, x: startRect.x + dx, y: startRect.y + dy }));
+      return;
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let { x, y, width, height } = startRect;
+    if (mode.includes("e")) {
+      width = Math.min(Math.max(FLOATING_MIN_W, startRect.width + dx), vw - startRect.x - 8);
+    }
+    if (mode.includes("s")) {
+      height = Math.max(FLOATING_MIN_H, Math.min(startRect.height + dy, vh - startRect.y - 8));
+    }
+    if (mode.includes("w")) {
+      const right = startRect.x + startRect.width;
+      const nextX = Math.max(8, Math.min(startRect.x + dx, right - FLOATING_MIN_W));
+      x = nextX;
+      width = right - nextX;
+    }
+    if (mode.includes("n")) {
+      const bottom = startRect.y + startRect.height;
+      const nextY = Math.max(FLOATING_TOP_SAFE, Math.min(startRect.y + dy, bottom - FLOATING_MIN_H));
+      y = nextY;
+      height = bottom - nextY;
+    }
+    setFloatingRect({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) });
+  }
+  function endFloatingGesture() {
+    if (!floatingDragRef.current) return;
+    floatingDragRef.current = null;
+    setFloatingInteraction(null);
+    saveFloatingRect(floatingRectRef.current);
+  }
+  function startFloatingResize(edge: ResizeEdge, e: ReactPointerEvent<HTMLDivElement>) {
+    if (!state.floating || isExpanded || e.button !== 0) return;
+    const node = dockRef.current;
+    if (!node) return;
+    const box = node.getBoundingClientRect();
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    floatingDragRef.current = {
+      mode: edge,
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: { x: box.left, y: box.top, width: box.width, height: box.height },
+    };
+    setFloatingInteraction("resize");
+  }
+  function resetFloatingRect() {
+    setFloatingRect(null);
+    saveFloatingRect(null);
+  }
+  const dismiss = () => setPanel(null);
+  const modal = useTerminalModal(Boolean(panel), dismiss);
+  const togglePanel = (name: NonNullable<typeof panel>) => (event: React.MouseEvent<HTMLButtonElement>) => {
+    modal.trigger.current = event.currentTarget;
+    setPanel(panel === name ? null : name);
+  };
   const { tabs, local, create, select, close, update } = state;
   const stage = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -911,8 +1282,12 @@ export default function TerminalDock({
   const setHeight = state.setDockHeight;
   const [findId, setFindId] = useState("");
   const drag = useRef<{ y: number; height: number } | null>(null);
-  return <section aria-label={state.floating ? "浮动终端面板" : "终端面板"} hidden={!visible} className={`term-dock${state.floating ? " floating" : ""}${isExpanded ? " full" : ""}`}
-    style={{ height: isExpanded ? "100%" : state.floating ? "56vh" : height }} onKeyDown={e => {
+  const floatingStyle = state.floating && !isExpanded && floatingRect
+    ? { left: floatingRect.x, top: floatingRect.y, width: floatingRect.width, height: floatingRect.height }
+    : { height: isExpanded ? "100%" : state.floating ? "56vh" : height };
+  return <section ref={dockRef} aria-label={state.floating ? "浮动终端面板" : "终端面板"} hidden={!visible}
+    className={`term-dock${state.floating ? " floating" : ""}${isExpanded ? " full" : ""}${floatingInteraction ? ` is-${floatingInteraction}` : ""}`}
+    style={floatingStyle} onKeyDown={e => {
       e.stopPropagation();
       if (e.ctrlKey && e.shiftKey && e.code === "KeyF") {
         if (aiActive) { e.preventDefault(); setFindId(`ai:${aiActive.key}`); }
@@ -925,59 +1300,132 @@ export default function TerminalDock({
     }} onPointerMove={e => {
       if (drag.current) setHeight(Math.max(120, Math.min(window.innerHeight, drag.current.height + drag.current.y - e.clientY)));
     }} onLostPointerCapture={() => { drag.current = null; }} />}
-    <div className="term-bar">
-      {state.floating && <strong className="term-caption">浮动终端</strong>}
-      <div className="term-tabs" ref={strip} onWheel={e => { e.currentTarget.scrollLeft += e.deltaY; }}>
-        {local.map(t => {
-          const focusedPane = t.panes.find(p => p.id === t.focus) ?? t.panes[0];
-          const agentTag = focusedPane?.agent ? (focusedPane.agent.agent === "codex" ? "Codex" : "Claude") : null;
-          const isReadonlyHist = focusedPane?.recoveryKind === "readonly_history";
-          const isReattached = focusedPane?.recoveryKind === "reattached" && focusedPane.status === "running";
-          return <button key={t.id} className={`term-tab${agentTag ? " agent-cli" : ""}${t.activity.unread ? " unread" : ""}${isReadonlyHist ? " readonly-history" : ""}`} aria-pressed={manualActive?.id === t.id}
-            data-activity-state={t.activity.state} data-activity-source={t.activity.source} data-unread={t.activity.unread} data-recovery-kind={focusedPane?.recoveryKind}
-            title={`${t.cwd}${t.pid ? ` · PID ${t.pid}` : ""}${isReattached ? " · 已重连存活进程" : isReadonlyHist ? " · 只读历史快照" : ""} · ${formatActivityTooltip(t.activity)}`} onClick={() => {
-              aiOutputs?.select("");
-              select(t.id, isExpanded);
-            }}>
-            <span className={`term-status-dot ${t.activity.state}`} aria-hidden="true" />
-            {agentTag ? <span className="term-agent-tab-tag">{agentTag}</span> : <IconTerminal />}
-            <span className="term-tab-label">{t.title}</span>
-            {isReadonlyHist && <span className="term-recovery-tab-tag">历史</span>}
-            {t.activity.unread && <span className="term-unread-dot" title="有未读状态更新" aria-label="未读" />}
-          </button>;
-        })}
-        {aiLocal.map(entry => {
-          const botLabel = botNames?.get(entry.botId);
-          const unread = Boolean(aiOutputs?.unreadKeys[entry.key]);
-          return <button
-            key={`ai:${entry.key}`}
-            className={`term-tab ai-output${unread ? " unread" : ""}`}
-            aria-pressed={aiActive?.key === entry.key}
-            data-unread={unread}
-            title={`AI 命令输出（只读）${botLabel ? ` · ${botLabel}` : ""} · ${entry.command || entry.toolName} · ${aiStatusLabel(entry)}${unread ? " · 未读" : ""}`}
+    {!isExpanded && state.floating && RESIZE_EDGES.map(({ edge, label }) => (
+      <div
+        key={edge}
+        className={`term-float-resize term-float-resize-${edge}`}
+        role="separator"
+        aria-label={label}
+        onPointerDown={(e) => startFloatingResize(edge, e)}
+        onPointerMove={moveFloating}
+        onPointerUp={endFloatingGesture}
+        onPointerCancel={endFloatingGesture}
+        onLostPointerCapture={endFloatingGesture}
+      />
+    ))}
+    <div
+      className="term-bar"
+      onPointerDown={state.floating ? startFloatingMove : undefined}
+      onPointerMove={state.floating ? moveFloating : undefined}
+      onPointerUp={state.floating ? endFloatingGesture : undefined}
+      onPointerCancel={state.floating ? endFloatingGesture : undefined}
+      onLostPointerCapture={state.floating ? endFloatingGesture : undefined}
+    >
+      {state.floating && (
+        <div
+          className="term-caption"
+          title="拖动移动浮动终端；双击恢复居中默认大小"
+          onDoubleClick={resetFloatingRect}
+        >
+          <span className="term-drag-grip" aria-hidden="true">
+            <i /><i /><i /><i /><i /><i />
+          </span>
+          <strong>浮动终端</strong>
+        </div>
+      )}
+      {!state.floating && isExpanded && manualActive && local.length + aiLocal.length <= 1 ? (
+        <div className="term-expanded-meta" title={`${manualActive.cwd}${manualActive.pid ? ` · PID ${manualActive.pid}` : ""} · ${formatActivityTooltip(manualActive.activity)}`}>
+          <span className={`term-status-dot ${manualActive.activity.state}`} aria-hidden="true" />
+          <span className="term-expanded-cwd">{manualActive.cwd}</span>
+          {manualActive.pid && <span className="term-expanded-pid">PID {manualActive.pid}</span>}
+        </div>
+      ) : (
+        <div className="term-tabs" ref={strip} onWheel={e => { e.currentTarget.scrollLeft += e.deltaY; }}>
+          {local.map(t => {
+            const focusedPane = t.panes.find(p => p.id === t.focus) ?? t.panes[0];
+            const agentTag = focusedPane?.agent ? agentShortTag(focusedPane.agent.agent) : null;
+            const isReadonlyHist = focusedPane?.recoveryKind === "readonly_history";
+            const isReattached = focusedPane?.recoveryKind === "reattached" && focusedPane.status === "running";
+            return <button key={t.id} className={`term-tab${agentTag ? " agent-cli" : ""}${t.activity.unread ? " unread" : ""}${isReadonlyHist ? " readonly-history" : ""}`} aria-pressed={manualActive?.id === t.id}
+              data-activity-state={t.activity.state} data-activity-source={t.activity.source} data-unread={t.activity.unread} data-recovery-kind={focusedPane?.recoveryKind}
+              title={`${t.cwd}${t.pid ? ` · PID ${t.pid}` : ""}${isReattached ? " · 已重连存活进程" : isReadonlyHist ? " · 只读历史快照" : ""} · ${formatActivityTooltip(t.activity)}`} onClick={() => {
+                aiOutputs?.select("");
+                select(t.id, isExpanded);
+              }}>
+              <span className={`term-status-dot ${t.activity.state}`} aria-hidden="true" />
+              {agentTag ? <span className="term-agent-tab-tag">{agentTag}</span> : <IconTerminal />}
+              <span className="term-tab-label">{t.title}</span>
+              {isReadonlyHist && <span className="term-recovery-tab-tag">历史</span>}
+              {t.activity.unread && <span className="term-unread-dot" title="有未读状态更新" aria-label="未读" />}
+            </button>;
+          })}
+          {aiLocal.map(entry => {
+            const botLabel = botNames?.get(entry.botId);
+            const unread = Boolean(aiOutputs?.unreadKeys[entry.key]);
+            return <button
+              key={`ai:${entry.key}`}
+              className={`term-tab ai-output${unread ? " unread" : ""}`}
+              aria-pressed={aiActive?.key === entry.key}
+              data-unread={unread}
+              title={`AI 命令输出（只读）${botLabel ? ` · ${botLabel}` : ""} · ${entry.command || entry.toolName} · ${aiStatusLabel(entry)}${unread ? " · 未读" : ""}`}
+              onClick={() => {
+                select("");
+                aiOutputs?.select(entry.key, isExpanded);
+              }}
+            >
+              <span className={`term-ai-dot ${entry.status}`} aria-hidden="true" />
+              <span className="term-ai-tab-tag">AI</span>
+              <span className="term-ai-tab-label">{shortCommandTitle(entry.command, entry.toolName)}</span>
+              {unread && <span className="term-unread-dot" title="后台任务有未读结果" aria-label="未读" />}
+            </button>;
+          })}
+        </div>
+      )}
+      {state.available && (
+        <div className={`term-new-group${shellMenuOpen ? " open" : ""}`}>
+          <button
+            type="button"
+            className="term-new-btn"
+            title={`新建终端（默认 ${shellNames[prefs.value.shell]}）`}
+            aria-label="新建终端"
             onClick={() => {
-              select("");
-              aiOutputs?.select(entry.key, isExpanded);
+              aiOutputs?.select("");
+              create();
             }}
           >
-            <span className={`term-ai-dot ${entry.status}`} aria-hidden="true" />
-            <span className="term-ai-tab-tag">AI</span>
-            <span className="term-ai-tab-label">{shortCommandTitle(entry.command, entry.toolName)}</span>
-            {unread && <span className="term-unread-dot" title="后台任务有未读结果" aria-label="未读" />}
-          </button>;
-        })}
-      </div>
-      {state.available && <button className="icon-btn" title="新建终端" onClick={() => {
-        aiOutputs?.select("");
-        create();
-      }}><IconPlus /></button>}
-      {state.available && window.__HAOAGENT_TERMINAL__?.windows && <select className="term-shell" title="选择 Shell 新建终端" aria-label="选择 Shell 新建终端" value="" onChange={e => {
-        aiOutputs?.select("");
-        create(e.target.value as keyof typeof shellNames);
-      }}>
-        <option value="" disabled>⌄</option>{(Object.keys(shellNames) as (keyof typeof shellNames)[]).filter(k => k !== "shell").map(k => <option key={k} value={k} disabled={!prefs.shells.includes(k)}>{shellNames[k]}{!prefs.shells.includes(k) && "（未检测到）"}</option>)}
-      </select>}
-      {window.__HAOAGENT_TERMINAL__ && <button className="term-bar-agent-btn" title="启动智能体 CLI（Codex CLI / Claude Code）" aria-label="启动智能体 CLI" aria-expanded={panel === "agent"} onClick={() => setPanel(panel === "agent" ? null : "agent")}>
+            <IconPlus size={14} />
+          </button>
+          {window.__HAOAGENT_TERMINAL__?.windows && (
+            <>
+              <span className="term-new-sep" aria-hidden="true" />
+              <button
+                ref={shellTriggerRef}
+                type="button"
+                className="term-shell-btn"
+                title="选择 Shell 新建终端"
+                aria-label="选择 Shell 新建终端"
+                aria-haspopup="menu"
+                aria-expanded={shellMenuOpen}
+                onClick={() => setShellMenuOpen((v) => !v)}
+              >
+                <IconChevronDown size={11} />
+              </button>
+              <ShellPickerMenu
+                open={shellMenuOpen}
+                anchorRef={shellTriggerRef}
+                shells={prefs.shells}
+                defaultShell={prefs.value.shell}
+                onSelect={(shell) => {
+                  aiOutputs?.select("");
+                  create(shell);
+                }}
+                onClose={() => setShellMenuOpen(false)}
+              />
+            </>
+          )}
+        </div>
+      )}
+      {window.__HAOAGENT_TERMINAL__ && <button className="term-bar-agent-btn" title="启动智能体 CLI（Codex / Claude Code / OpenCode / Pi）" aria-label="启动智能体 CLI" aria-expanded={panel === "agent"} onClick={togglePanel("agent")}>
         <IconBot size={14} /><span>AI CLI</span>
       </button>}
       {manualActive && <>
@@ -989,7 +1437,7 @@ export default function TerminalDock({
             aria-label="Bot 终端操作授权"
             aria-expanded={panel === "auth"}
             data-grant-count={activePaneGrants.length}
-            onClick={() => setPanel(panel === "auth" ? null : "auth")}
+            onClick={togglePanel("auth")}
           >
             <IconShield size={13} />
             <span>{activePaneGrants.length > 0 ? `已授权 ${activePaneGrants.length}` : "Bot 授权"}</span>
@@ -998,40 +1446,52 @@ export default function TerminalDock({
         <button className="icon-btn" title="左右分屏" onClick={() => state.split("x")}><IconColumns size={16} /></button>
         <button className="icon-btn" title="上下分屏" onClick={() => state.split("y")}><IconColumns size={16} className="term-rows" /></button>
         <button className="icon-btn" title="查找终端输出" onClick={() => setFindId(findId === manualActive.focus ? "" : manualActive.focus)}><IconSearch /></button>
-        <button className="icon-btn" title="快捷命令" aria-expanded={panel === "commands"} onClick={() => setPanel(panel === "commands" ? null : "commands")}><IconZap /></button>
-        <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={() => setPanel(panel === "settings" ? null : "settings")}><IconSettings /></button>
+        <button className="icon-btn" title="快捷命令" aria-expanded={panel === "commands"} onClick={togglePanel("commands")}><IconZap /></button>
+        <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={togglePanel("settings")}><IconSettings /></button>
         {!state.floating && <button className="icon-btn" title={isExpanded ? "停靠到底部" : "最大化终端"} onClick={() => select(manualActive.id, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>}
         <button className="icon-btn" title="收起终端" onClick={() => select("")}><IconMinus /></button>
         <button className="icon-btn" title={manualActive.panes.length > 1 ? "结束并关闭全部窗格" : "结束并关闭当前终端"} onClick={() => close([manualActive.id])}><IconClose /></button>
       </>}
       {aiActive && aiOutputs && <>
         <button className="icon-btn" title="查找命令输出" onClick={() => setFindId(findId === `ai:${aiActive.key}` ? "" : `ai:${aiActive.key}`)}><IconSearch /></button>
-        <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={() => setPanel(panel === "settings" ? null : "settings")}><IconSettings /></button>
+        <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={togglePanel("settings")}><IconSettings /></button>
         <button className="icon-btn" title={isExpanded ? "停靠到底部" : "最大化终端"} onClick={() => aiOutputs.select(aiActive.key, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>
         <button className="icon-btn" title="收起面板" onClick={() => aiOutputs.select("")}><IconMinus /></button>
         <button className="icon-btn" title="关闭此只读输出标签" onClick={() => aiOutputs.closeOutput(aiActive.key)}><IconClose /></button>
       </>}
     </div>
-    {panel === "settings" && <TerminalSettings prefs={prefs} onClearRecovery={state.clearRecoveryHistory} dismiss={dismiss} />}
-    {panel === "agent" && <TerminalAgentLauncher
-      context={agentContext}
-      defaultCwd={manualActive?.cwd || agentContext?.directoryPresets[0]?.path || ""}
-      onLaunch={(options) => {
-        aiOutputs?.select("");
-        state.createAgent(options);
-      }}
-      dismiss={dismiss}
-    />}
-    {panel === "auth" && manualActive && !state.floating && (
-      <TerminalAuthPanel
-        key={manualActive.focus}
-        target={manualActive.panes.find(p => p.id === manualActive.focus)!}
-        channelBots={channelBots ?? []}
-        onGrantsChanged={onGrantsChanged}
-        dismiss={dismiss}
-      />
+    {panel && createPortal(
+      <div
+        ref={modal.backdrop}
+        className="term-modal-backdrop"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) dismiss();
+        }}
+        onKeyDown={modal.onKeyDown}
+      >
+        {panel === "settings" && <TerminalSettings prefs={prefs} onClearRecovery={state.clearRecoveryHistory} dismiss={dismiss} />}
+        {panel === "agent" && <TerminalAgentLauncher
+          context={agentContext}
+          defaultCwd={manualActive?.cwd || agentContext?.directoryPresets[0]?.path || ""}
+          onLaunch={(options) => {
+            aiOutputs?.select("");
+            state.createAgent(options);
+          }}
+          dismiss={dismiss}
+        />}
+        {panel === "auth" && manualActive && !state.floating && (
+          <TerminalAuthPanel
+            key={manualActive.focus}
+            target={manualActive.panes.find(p => p.id === manualActive.focus)!}
+            channelBots={channelBots ?? []}
+            onGrantsChanged={onGrantsChanged}
+            dismiss={dismiss}
+          />
+        )}
+        {panel === "commands" && manualActive && <TerminalCommands key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} dismiss={dismiss} />}
+      </div>,
+      document.body
     )}
-    {panel === "commands" && manualActive && <TerminalCommands key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} dismiss={dismiss} />}
     <div className="term-stage" data-dark={prefs.value.dark} ref={stage}>
       {tabs.flatMap(t => t.panes).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} tab={p} box={boxes.get(p.id)} state={state}
         focused={manualActive?.focus === p.id} expanded={isExpanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} onOpenRuntimeSettings={agentContext?.onOpenRuntimeSettings} opRegistry={opRegistryRef} paneGrants={terminalGrants?.[p.id]} />)}

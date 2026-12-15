@@ -1,6 +1,27 @@
 export type TerminalShell = "powershell" | "cmd" | "wsl" | "git-bash" | "shell";
-export type TerminalAgentId = "codex" | "claude";
+export type TerminalAgentId = "codex" | "claude" | "opencode" | "pi";
 export type TerminalAgentSessionMode = "new" | "resume";
+
+export function validAgentSessionId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 4 &&
+    value.length <= 128 &&
+    !value.startsWith("-") &&
+    /^[A-Za-z0-9._:-]+$/.test(value)
+  );
+}
+
+/** Pi stores sessions as <timestamp>_<uuid>.jsonl. Never pass an arbitrary
+ * file name from a legacy runtime record to an interactive CLI. */
+export function piSessionId(value: unknown): string | undefined {
+  if (typeof value !== "string") return;
+  if (!/[\\/]/.test(value) && !/\.jsonl$/i.test(value)) {
+    return validAgentSessionId(value) ? value : undefined;
+  }
+  const file = value.split(/[\\/]/).pop()!;
+  return /(?:^|_)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.jsonl$/i.exec(file)?.[1];
+}
 
 export type TerminalActivityState =
   | "starting"
@@ -24,7 +45,7 @@ export interface TerminalActivitySnapshot {
 export interface TerminalAgentInfo {
   id: TerminalAgentId;
   displayName: string;
-  runtimeType: "codex-app" | "claude-sdk";
+  runtimeType: "codex-app" | "claude-sdk" | "opencode" | "pi";
   available: boolean;
   binaryPath?: string;
   version?: string;

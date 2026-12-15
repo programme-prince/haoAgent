@@ -241,4 +241,25 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(html).toContain("继续任务");
     expect(html).not.toContain("activity-spinner");
   });
+
+  it("shows live pill only for running commands and uses subtle hover icon for finished commands", () => {
+    const html = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      blocks: [
+        { type: "tool", callId: "cmd-done" },
+        { type: "tool", callId: "cmd-live" },
+      ],
+      toolCalls: [
+        { callId: "cmd-done", toolName: "Bash", args: { command: "echo hi" }, status: "completed", resultPreview: "hi" },
+        { callId: "cmd-live", toolName: "Bash", args: { command: "pnpm test" }, status: "running", supportsLiveOutput: true },
+      ],
+      onOpenToolOutput: () => {},
+    });
+    expect(html).toContain('class="trace-output-btn subtle" data-call-id="cmd-done"');
+    expect(html).toContain('class="trace-output-btn live" data-call-id="cmd-live"');
+    expect(html).toContain("查看实时输出");
+    expect(html).not.toContain(">终端视图<");
+  });
 });

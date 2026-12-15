@@ -104,6 +104,7 @@ function useAnchoredPopover(
 }
 
 function PopoverMenu(props: {
+  id?: string;
   open: boolean;
   anchorRef: React.RefObject<HTMLElement | null>;
   title?: string;
@@ -150,6 +151,7 @@ function PopoverMenu(props: {
   return createPortal(
     <div
       ref={menuRef}
+      id={props.id}
       className="ins-pop-menu"
       role="listbox"
       aria-label={props.title || "选择选项"}
@@ -317,6 +319,7 @@ export function InspectorCompactSelect(props: {
   popoverTitle?: string;
   onChange: (value: string) => void;
 }) {
+  const listboxId = React.useId();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const selected = props.options.find((o) => o.value === props.value);
@@ -328,6 +331,7 @@ export function InspectorCompactSelect(props: {
         type="button"
         disabled={props.disabled}
         aria-haspopup="listbox"
+        aria-controls={open ? listboxId : undefined}
         aria-expanded={open}
         className={`ins-compact-select ${open ? "is-open" : ""}`}
         aria-label={props.ariaLabel}
@@ -339,6 +343,7 @@ export function InspectorCompactSelect(props: {
       </button>
 
       <PopoverMenu
+        id={listboxId}
         open={open}
         anchorRef={triggerRef}
         title={props.popoverTitle}

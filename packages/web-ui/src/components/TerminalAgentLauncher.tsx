@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TerminalAgentId, TerminalAgentInfo } from "@haoagent/shared";
-import { IconBot, IconClose, IconFolder, IconRefresh } from "../icons.js";
+import { IconBot, IconClose, IconFolder, IconPlay, IconRefresh, RuntimeBrandIcon } from "../icons.js";
 import type { CreateAgentTerminalOptions } from "../use-terminals.js";
 
 export interface TerminalAgentDirectoryPreset {
@@ -10,7 +10,7 @@ export interface TerminalAgentDirectoryPreset {
 
 export interface TerminalAgentResumeOption {
   agent: TerminalAgentId;
-  sessionId: string;
+  sessionId?: string;
   cwd?: string;
   busy: boolean;
   channelName: string;
@@ -25,6 +25,12 @@ export interface TerminalAgentContext {
 
 function shortSessionId(id: string): string {
   return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
+function resumeCommandLabel(agent: TerminalAgentId): string {
+  if (agent === "codex") return "codex resume";
+  if (agent === "claude") return "claude --resume";
+  return `${agent} --session`;
 }
 
 export function TerminalAgentLauncher({
@@ -48,6 +54,8 @@ export function TerminalAgentLauncher({
 
   const codexOverride = context?.binaryOverrides?.codex || "";
   const claudeOverride = context?.binaryOverrides?.claude || "";
+  const opencodeOverride = context?.binaryOverrides?.opencode || "";
+  const piOverride = context?.binaryOverrides?.pi || "";
 
   const probe = useCallback(async () => {
     const bridge = window.__HAOAGENT_TERMINAL__;
@@ -58,6 +66,8 @@ export function TerminalAgentLauncher({
       const overrides: Partial<Record<TerminalAgentId, string>> = {};
       if (codexOverride) overrides.codex = codexOverride;
       if (claudeOverride) overrides.claude = claudeOverride;
+      if (opencodeOverride) overrides.opencode = opencodeOverride;
+      if (piOverride) overrides.pi = piOverride;
       const result = await bridge.agents(overrides);
       setAgents(result);
     } catch (err) {
@@ -66,23 +76,44 @@ export function TerminalAgentLauncher({
     } finally {
       setLoading(false);
     }
-  }, [codexOverride, claudeOverride]);
+  }, [codexOverride, claudeOverride, opencodeOverride, piOverride]);
 
   useEffect(() => {
     void probe();
   }, [probe]);
 
+  const orderedAgents = useMemo(() => {
+    if (!agents) return [];
+    const installed = agents.filter((a) => a.available);
+    const missing = agents.filter((a) => !a.available);
+    return [...installed, ...missing];
+  }, [agents]);
+
   const trimmedDir = directory.trim();
   const resumeOption = context?.resumeOption;
 
+  function resolveOverride(id: TerminalAgentId): string {
+    switch (id) {
+      case "codex":
+        return codexOverride;
+      case "claude":
+        return claudeOverride;
+      case "opencode":
+        return opencodeOverride;
+      case "pi":
+        return piOverride;
+    }
+  }
+
   function launchAgent(info: TerminalAgentInfo, mode: "new" | "resume") {
     if (!info.available) return;
+    if (mode === "resume" && (!resumeOption?.sessionId || resumeOption.busy || resumeOption.agent !== info.id)) return;
     const targetDir = mode === "resume" && resumeOption?.cwd ? resumeOption.cwd : trimmedDir;
     if (!targetDir) {
       setError("请先指定一个有效的本地工作目录。");
       return;
     }
-    const override = info.id === "codex" ? codexOverride : claudeOverride;
+    const override = resolveOverride(info.id);
     onLaunch({
       agent: info.id,
       cwd: targetDir,
@@ -115,15 +146,17 @@ export function TerminalAgentLauncher({
       role="dialog"
       aria-modal="true"
       aria-label="启动智能体 CLI"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") dismiss();
-      }}
     >
-      <header>
-        <strong className="term-agent-title">
-          <IconBot size={15} />
-          <span>启动智能体 CLI</span>
-        </strong>
+      <header className="term-dialog-head">
+        <div className="term-dialog-title-group">
+          <span className="term-dialog-icon" aria-hidden="true">
+            <IconBot size={15} />
+          </span>
+          <div className="term-dialog-heading">
+            <strong>启动智能体 CLI</strong>
+            <span className="term-dialog-sub">独立交互式终端，与当前 haoAgent 聊天会话隔离</span>
+          </div>
+        </div>
         <div className="term-agent-head-actions">
           <button
             type="button"
@@ -141,18 +174,14 @@ export function TerminalAgentLauncher({
         </div>
       </header>
 
-      <div className="term-agent-relation" role="note">
-        <strong>独立交互式 CLI 会话</strong>
-        <span>
-          默认打开全新的本地 CLI 终端，与当前 haoAgent 聊天会话隔离（不继承聊天记录、Bot 人设或记忆，终端内交互也不会写回聊天消息）。
-        </span>
-      </div>
-
-      <div className="term-agent-dir-section">
-        <label>
-          工作目录
-          <div className="term-agent-dir-row">
+      <div className="term-dialog-body">
+        <div className="term-agent-dir-section">
+          <label className="term-field-label" htmlFor="term-agent-cwd">
+            工作目录
+          </label>
+          <div className="term-input-row">
             <input
+              id="term-agent-cwd"
               aria-label="智能体工作目录"
               value={directory}
               placeholder="输入或选择本地工作目录"
@@ -164,7 +193,7 @@ export function TerminalAgentLauncher({
             {window.__HAOAGENT_CHOOSE_PROJECT__ && (
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="btn sm term-browse-btn"
                 title="浏览本地目录"
                 onClick={() => void pickDirectory()}
               >
@@ -173,120 +202,129 @@ export function TerminalAgentLauncher({
               </button>
             )}
           </div>
-        </label>
-        {presets.length > 0 && (
-          <div className="term-agent-presets" aria-label="快捷目录">
-            {presets.map((preset) => (
-              <button
-                key={`${preset.label}:${preset.path}`}
-                type="button"
-                className={`term-agent-preset${trimmedDir === preset.path ? " active" : ""}`}
-                title={preset.path}
-                onClick={() => {
-                  setDirectory(preset.path);
-                  setError("");
-                }}
+          {presets.length > 0 && (
+            <div className="term-agent-presets" aria-label="快捷目录">
+              {presets.map((preset) => (
+                <button
+                  key={`${preset.label}:${preset.path}`}
+                  type="button"
+                  className={`term-agent-preset${trimmedDir === preset.path ? " active" : ""}`}
+                  title={preset.path}
+                  onClick={() => {
+                    setDirectory(preset.path);
+                    setError("");
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {error && (
+          <div className="term-alert" role="alert">
+            {error}
+          </div>
+        )}
+
+        <div className="term-agent-list">
+          {loading && !agents && (
+            <div className="term-agent-loading" role="status">
+              正在检测本机 Codex、Claude Code、OpenCode 与 Pi CLI…
+            </div>
+          )}
+          {orderedAgents.map((info) => {
+            const resume = resumeOption?.agent === info.id ? resumeOption : undefined;
+            const resumeReason = !resume?.sessionId
+              ? "该历史会话只记录了文件路径，无法提取 Pi 会话 ID，无法续接。"
+              : resume.busy ? "当前聊天正在运行，请等待空闲后再续接底层 CLI。" : "";
+            return (
+              <div
+                key={info.id}
+                className={`term-agent-card${info.available ? "" : " is-missing"}`}
+                data-agent={info.id}
+                data-available={info.available}
               >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {error && <span role="alert">{error}</span>}
-
-      <div className="term-agent-list">
-        {loading && !agents && (
-          <div className="term-agent-loading" role="status">
-            正在检测本机 Codex CLI 与 Claude Code…
-          </div>
-        )}
-        {(agents ?? []).map((info) => {
-          const canResumeHere = Boolean(
-            info.available && resumeOption && resumeOption.agent === info.id && resumeOption.sessionId
-          );
-          const resumeBusy = Boolean(canResumeHere && resumeOption?.busy);
-          return (
-            <div key={info.id} className="term-agent-card" data-agent={info.id} data-available={info.available}>
-              <div className="term-agent-card-top">
-                <div className="term-agent-card-meta">
-                  <strong>{info.displayName}</strong>
-                  <span className={`term-agent-pill ${info.available ? "ok" : "missing"}`}>
-                    {info.available ? (info.version ? `已安装 · ${info.version}` : "已安装") : "未检测到"}
-                  </span>
-                </div>
-                {info.available && (
-                  <button
-                    type="button"
-                    className="btn term-agent-launch-btn"
-                    disabled={!trimmedDir}
-                    onClick={() => launchAgent(info, "new")}
-                  >
-                    启动新会话
-                  </button>
-                )}
-              </div>
-
-              {info.binaryPath && (
-                <div className="term-agent-path" title={info.binaryPath}>
-                  路径：{info.binaryPath}
-                </div>
-              )}
-
-              {info.available && canResumeHere && resumeOption && (
-                <div className="term-agent-resume-row">
-                  <div className="term-agent-resume-copy">
-                    <span>
-                      当前聊天存在底层线程 <code>{shortSessionId(resumeOption.sessionId)}</code>
+                <div className="term-agent-card-top">
+                  <div className="term-agent-card-meta">
+                    <span className="term-agent-brand-icon" aria-hidden="true">
+                      <RuntimeBrandIcon type={info.runtimeType} size={16} />
                     </span>
-                    <span className="term-agent-resume-hint">
-                      {resumeBusy
-                        ? "当前聊天正在运行，请等待空闲后再续接底层 CLI。"
-                        : `将执行 ${info.id === "codex" ? "codex resume" : "claude --resume"}；终端内操作不会自动同步到聊天气泡。`}
+                    <strong>{info.displayName}</strong>
+                    <span className={`term-agent-pill ${info.available ? "ok" : "missing"}`}>
+                      {info.available ? (info.version ? `已安装 · ${info.version}` : "已安装") : "未检测到"}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary term-agent-resume-btn"
-                    disabled={resumeBusy}
-                    onClick={() => launchAgent(info, "resume")}
-                  >
-                    续接底层 CLI
-                  </button>
-                </div>
-              )}
-
-              {!info.available && (
-                <div className="term-agent-missing">
-                  <span className="term-agent-hint">{info.hint || `请先安装 ${info.displayName}。`}</span>
-                  <div className="term-agent-install-row">
-                    <code>{info.installCommand}</code>
+                  {info.available && (
                     <button
                       type="button"
-                      className="btn btn-secondary"
-                      onClick={() => copyInstallCommand(info)}
+                      className="term-cmd-run-btn term-agent-launch-btn"
+                      disabled={!trimmedDir}
+                      onClick={() => launchAgent(info, "new")}
                     >
-                      {copiedId === info.id ? "已复制" : "复制命令"}
+                      <IconPlay size={11} />
+                      <span>启动新会话</span>
                     </button>
-                    {context?.onOpenRuntimeSettings && (
+                  )}
+                </div>
+
+                {info.binaryPath && (
+                  <div className="term-agent-path" title={info.binaryPath}>
+                    {info.binaryPath}
+                  </div>
+                )}
+
+                {info.available && resume && (
+                  <div className="term-agent-resume-row">
+                    <div className="term-agent-resume-copy">
+                      {resume.sessionId && <span>当前聊天存在底层线程 <code>{shortSessionId(resume.sessionId)}</code></span>}
+                      <span className="term-agent-resume-hint">
+                        {resumeReason || `将执行 ${resumeCommandLabel(info.id)}；终端内操作不会自动同步到聊天气泡。`}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn sm term-agent-resume-btn"
+                      disabled={Boolean(resumeReason)}
+                      onClick={() => launchAgent(info, "resume")}
+                    >
+                      续接底层 CLI
+                    </button>
+                  </div>
+                )}
+
+                {!info.available && (
+                  <div className="term-agent-missing">
+                    {info.hint && <div className="term-agent-hint">{info.hint}</div>}
+                    <div className="term-agent-install-row">
+                      <code>{info.installCommand}</code>
                       <button
                         type="button"
-                        className="btn btn-secondary"
-                        onClick={() => {
-                          dismiss();
-                          context.onOpenRuntimeSettings?.();
-                        }}
+                        className="btn sm"
+                        onClick={() => copyInstallCommand(info)}
                       >
-                        打开引擎设置
+                        {copiedId === info.id ? "已复制" : "复制安装命令"}
                       </button>
-                    )}
+                      {context?.onOpenRuntimeSettings && (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          onClick={() => {
+                            dismiss();
+                            context.onOpenRuntimeSettings?.();
+                          }}
+                        >
+                          引擎设置
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          );
-        })}
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

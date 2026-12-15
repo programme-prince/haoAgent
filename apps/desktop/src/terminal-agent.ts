@@ -2,23 +2,33 @@ import { execFile } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { validAgentSessionId } from "@haoagent/shared";
 import type {
   TerminalAgentId,
   TerminalAgentInfo,
   TerminalAgentLaunch,
 } from "@haoagent/shared";
 
+export { validAgentSessionId };
+
 const execFileAsync = promisify(execFile);
 
 export interface AgentCliSpec {
   id: TerminalAgentId;
   displayName: string;
-  runtimeType: "codex-app" | "claude-sdk";
+  runtimeType: "codex-app" | "claude-sdk" | "opencode" | "pi";
   defaultBin: string;
   installCommand: string;
   loginCommand: string;
   docsUrl: string;
 }
+
+export const TERMINAL_AGENT_IDS: readonly TerminalAgentId[] = [
+  "codex",
+  "claude",
+  "opencode",
+  "pi",
+];
 
 export const AGENT_CLI_SPECS: Record<TerminalAgentId, AgentCliSpec> = {
   codex: {
@@ -39,6 +49,24 @@ export const AGENT_CLI_SPECS: Record<TerminalAgentId, AgentCliSpec> = {
     loginCommand: "claude auth login",
     docsUrl: "https://docs.anthropic.com/en/docs/claude-code/overview",
   },
+  opencode: {
+    id: "opencode",
+    displayName: "OpenCode CLI",
+    runtimeType: "opencode",
+    defaultBin: "opencode",
+    installCommand: "npm install -g @opencode/cli",
+    loginCommand: "opencode auth login",
+    docsUrl: "https://opencode.ai/docs",
+  },
+  pi: {
+    id: "pi",
+    displayName: "Pi CLI",
+    runtimeType: "pi",
+    defaultBin: "pi",
+    installCommand: "npm install -g @earendil-works/pi-coding-agent",
+    loginCommand: "pi",
+    docsUrl: "https://pi.dev/",
+  },
 };
 
 export interface ResolvedAgentSpawn {
@@ -49,17 +77,7 @@ export interface ResolvedAgentSpawn {
 }
 
 export function isTerminalAgentId(value: unknown): value is TerminalAgentId {
-  return value === "codex" || value === "claude";
-}
-
-export function validAgentSessionId(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length >= 4 &&
-    value.length <= 128 &&
-    !value.startsWith("-") &&
-    /^[A-Za-z0-9._:-]+$/.test(value)
-  );
+  return value === "codex" || value === "claude" || value === "opencode" || value === "pi";
 }
 
 export function validAgentBinaryOverride(value: unknown): value is string {
@@ -219,9 +237,9 @@ export async function unwrapWindowsExecutable(
 
 export function buildAgentLaunchArgs(launch: TerminalAgentLaunch): string[] {
   if (launch.mode === "resume" && launch.resumeSessionId) {
-    return launch.agent === "codex"
-      ? ["resume", launch.resumeSessionId]
-      : ["--resume", launch.resumeSessionId];
+    if (launch.agent === "codex") return ["resume", launch.resumeSessionId];
+    if (launch.agent === "claude") return ["--resume", launch.resumeSessionId];
+    return ["--session", launch.resumeSessionId];
   }
   return [];
 }
@@ -316,12 +334,12 @@ export async function probeAgentCli(
   }
 
   try {
-    const { stdout } = await execFileAsync(resolved.file, [...resolved.args, "--version"], {
+    const { stdout, stderr } = await execFileAsync(resolved.file, [...resolved.args, "--version"], {
       timeout: 5000,
       windowsHide: true,
       env: buildProbeEnv(env, resolved.runAsNode),
     });
-    const version = stdout
+    const version = (stdout || stderr)
       .split(/\r?\n/)
       .map((line) => line.trim())
       .find((line) => line.length > 0);
@@ -347,8 +365,7 @@ export async function detectAgentClis(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): Promise<TerminalAgentInfo[]> {
-  return Promise.all([
-    probeAgentCli("codex", overrides?.codex, env, platform),
-    probeAgentCli("claude", overrides?.claude, env, platform),
-  ]);
+  return Promise.all(
+    TERMINAL_AGENT_IDS.map((id) => probeAgentCli(id, overrides?.[id], env, platform))
+  );
 }

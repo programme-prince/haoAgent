@@ -919,14 +919,14 @@ export function MessageTimeline(props: {
       isCommand &&
       Boolean(props.onOpenToolOutput) &&
       (effectiveStatus === "running" || Boolean(outputEntry?.output) || Boolean(tc.resultPreview));
-    const openViewerLabel =
-      effectiveStatus === "running"
-        ? supportsLive
-          ? livePreview?.text
-            ? "实时输出"
-            : "查看实时输出"
-          : "查看输出"
-        : "终端视图";
+    const isRunningCmd = effectiveStatus === "running";
+    const openViewerLabel = isRunningCmd
+      ? supportsLive
+        ? livePreview?.text
+          ? "实时输出"
+          : "查看实时输出"
+        : "查看输出"
+      : "在终端面板中查看命令输出";
     const exitCode = outputEntry?.exitCode ?? tc.exitCode;
 
     return (
@@ -945,21 +945,22 @@ export function MessageTimeline(props: {
           {canOpenViewer && (
             <button
               type="button"
-              className={`trace-output-btn${effectiveStatus === "running" && supportsLive ? " live" : ""}`}
+              className={`trace-output-btn${isRunningCmd ? (supportsLive ? " live" : "") : " subtle"}`}
               data-call-id={tc.callId}
               data-live={supportsLive ? "true" : undefined}
+              aria-label={openViewerLabel}
               title={
-                effectiveStatus === "running" && supportsLive
+                isRunningCmd && supportsLive
                   ? "在只读终端面板中查看实时命令输出"
                   : "在只读终端面板中查看命令输出"
               }
               onClick={() => props.onOpenToolOutput?.(props.messageId, tc)}
             >
-              {effectiveStatus === "running" && supportsLive && (
+              {isRunningCmd && supportsLive && (
                 <span className="trace-live-dot" aria-hidden="true" />
               )}
-              <IconTerminal size={12} />
-              <span>{openViewerLabel}</span>
+              <IconTerminal size={isRunningCmd ? 12 : 13} />
+              {isRunningCmd && <span>{openViewerLabel}</span>}
             </button>
           )}
         </div>
@@ -980,11 +981,12 @@ export function MessageTimeline(props: {
                 {canOpenViewer && (
                   <button
                     type="button"
-                    className="trace-copy-btn"
+                    className="trace-copy-btn trace-viewer-inline-btn"
                     title="在只读终端面板打开"
                     onClick={() => props.onOpenToolOutput?.(props.messageId, tc)}
                   >
-                    只读终端
+                    <IconTerminal size={12} />
+                    <span>终端视图</span>
                   </button>
                 )}
                 <CopyActionButton text={livePreview?.text || tc.resultPreview || commandText || ""} />
@@ -995,7 +997,7 @@ export function MessageTimeline(props: {
                     <div className="trace-cmd-clipped">
                       {outputEntry && outputEntry.droppedChars > 0
                         ? `输出较长（已省略前 ${formatByteCount(outputEntry.droppedChars)}），仅预览末尾片段`
-                        : "输出较长，仅预览末尾片段；点击「只读终端」查看完整带颜色输出"}
+                        : "输出较长，仅预览末尾片段；点击「终端视图」查看完整带颜色输出"}
                     </div>
                   )}
                   <pre className="trace-detail-pre trace-cmd-pre">{livePreview.text}</pre>

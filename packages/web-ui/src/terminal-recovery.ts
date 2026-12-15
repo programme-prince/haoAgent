@@ -93,12 +93,23 @@ export function loadPersistedTerminalState(
       localStorage.removeItem(storageKey(floating));
       return null;
     }
-    const freshGroups = parsed.groups
-      .map((g) => ({
-        ...g,
-        panes: (g.panes ?? []).filter((p) => Number.isFinite(p.savedAt) && now - p.savedAt <= ttlMs),
-      }))
-      .filter((g) => g.panes.length > 0);
+    const seen = new Set<string>();
+    const freshGroups = parsed.groups.flatMap(g => {
+      const panes = (g.panes ?? []).filter(p => {
+        if (!p.id || seen.has(p.id) || !Number.isFinite(p.savedAt) || now - p.savedAt > ttlMs) return false;
+        seen.add(p.id);
+        return true;
+      });
+      if (!panes.length) return [];
+      const remaining = new Set(panes.map(p => p.id));
+      const prune = (node: Layout): Layout | null => {
+        if (typeof node === "string") return remaining.delete(node) ? node : null;
+        const first = prune(node.first), second = prune(node.second);
+        return first && second ? { ...node, first, second } : first ?? second;
+      };
+      const layout = prune(g.layout) ?? panes[0].id;
+      return [{ ...g, panes, layout }];
+    });
     if (freshGroups.length === 0) return null;
     return {
       ...parsed,

@@ -4,10 +4,11 @@ import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { truncateToolPreview } from "../preview.js";
-import type {
-  RuntimeEvent,
-  RuntimeHealthInfo,
-  ToolCallSnapshot,
+import {
+  piSessionId,
+  type RuntimeEvent,
+  type RuntimeHealthInfo,
+  type ToolCallSnapshot,
 } from "@haoagent/shared";
 import {
   AsyncEventQueue,
@@ -42,7 +43,7 @@ class PiSession implements RuntimeSession {
   private cancelled = false;
 
   constructor(private readonly options: StartSessionOptions) {
-    this.externalSessionId = options.resumeExternalSessionId;
+    this.externalSessionId = piSessionId(options.resumeExternalSessionId) ?? options.resumeExternalSessionId;
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
@@ -101,14 +102,9 @@ class PiSession implements RuntimeSession {
           return;
         }
 
-        const sid =
-          typeof parsed.sessionId === "string"
-            ? parsed.sessionId
-            : typeof parsed.session_id === "string"
-              ? parsed.session_id
-              : typeof parsed.sessionFile === "string"
-                ? parsed.sessionFile
-                : undefined;
+        const sid = piSessionId(parsed.sessionId) ?? piSessionId(parsed.session_id) ??
+          (parsed.type === "session" ? piSessionId(parsed.id) : undefined) ??
+          piSessionId(parsed.sessionFile);
         if (sid && sid !== this.externalSessionId) {
           this.externalSessionId = sid;
           queue.push({ type: "session_ready", externalSessionId: sid });

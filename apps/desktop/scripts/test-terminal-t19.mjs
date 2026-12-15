@@ -207,9 +207,43 @@ async function verify() {
   // 1. Open terminal dock & click AI CLI button
   await run(`document.querySelector('[aria-label="切换终端"]').click()`);
   await wait(`!!document.querySelector('.term-bar-agent-btn')`);
-  // Close the auto-created default shell tab only after opening launcher, or keep dock open via AI CLI
+  const key = (keyCode, modifiers = []) => {
+    c.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+    c.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+  };
+  const controls = `Array.from(document.querySelectorAll('.term-modal-backdrop :is(input, button, select, textarea, a[href], [tabindex])'))
+    .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length)`;
+  for (const [button, initial] of [
+    ['[title="终端设置"]', '#term-pref-dir'],
+    ['[title="快捷命令"]', '[aria-label="收藏命令"]'],
+    ['.term-bar-agent-btn', '#term-agent-cwd'],
+  ]) {
+    const opener = `document.querySelector('.term-dock:not([hidden]) ${button}')`;
+    await run(`${opener}.focus(); ${opener}.click()`);
+    await wait(`document.activeElement.matches('${initial}')`);
+    if (button === '.term-bar-agent-btn') await wait(`document.querySelectorAll('.term-agent-card').length === 4`);
+    await run(`${controls}.at(-1).focus()`);
+    key('Tab');
+    await wait(`document.activeElement === ${controls}.at(0)`);
+    key('Tab', ['shift']);
+    await wait(`document.activeElement === ${controls}.at(-1)`);
+    if (initial === '#term-pref-dir') {
+      const picker = `document.querySelector('[aria-label="浮动终端快捷键"]')`;
+      await run(`${picker}.click()`);
+      await wait(`document.activeElement.matches('.ins-pop-search')`);
+      key('Escape');
+      await wait(`document.activeElement === ${picker} && !document.querySelector('.ins-pop-menu')`);
+      await run(`${picker}.click()`);
+      await wait(`document.activeElement.matches('.ins-pop-search')`);
+      key('Tab');
+      await wait(`!document.querySelector('.ins-pop-menu') && !!document.activeElement.closest('.term-settings-dialog') && document.activeElement !== ${picker}`);
+    }
+    key('Escape');
+    await wait(`!document.querySelector('.term-modal-backdrop') && document.activeElement === ${opener}`);
+  }
+  console.log('Terminal modal keyboard checks passed: initial focus, Tab/Shift+Tab, picker, Escape, restore');
   await run(`document.querySelector('.term-bar-agent-btn').click()`);
-  await wait(`document.querySelectorAll('.term-agent-card').length === 2`);
+  await wait(`document.querySelectorAll('.term-agent-card').length === 4`);
 
   // 2. Verify detection states, missing CLI guidance, session relation notice, and resume option
   const launcherCheck = await run(`(() => {
@@ -217,13 +251,13 @@ async function verify() {
     const codex = dlg.querySelector('[data-agent="codex"]');
     const claude = dlg.querySelector('[data-agent="claude"]');
     return {
-      relation: dlg.querySelector('.term-agent-relation')?.innerText || '',
+      relation: dlg.querySelector('.term-dialog-sub')?.innerText || '',
       codexAvail: codex?.dataset.available,
       codexText: codex?.innerText || '',
       claudeAvail: claude?.dataset.available,
       claudeText: claude?.innerText || '',
       claudeHasLaunchBtn: !!claude?.querySelector('.term-agent-launch-btn'),
-      claudeHasSettingsBtn: (claude?.innerText || '').includes('打开引擎设置'),
+      claudeHasSettingsBtn: (claude?.innerText || '').includes('引擎设置'),
       codexHasResumeBtn: !!codex?.querySelector('.term-agent-resume-btn'),
     };
   })()`);
@@ -231,15 +265,16 @@ async function verify() {
   assert.ok(launcherCheck.codexText.includes('codex-cli 9.9.9-sim'));
   assert.equal(launcherCheck.claudeAvail, 'false');
   assert.equal(launcherCheck.claudeHasLaunchBtn, false, 'Missing CLI must not show launch button');
+  assert.ok(launcherCheck.claudeText.includes('路径无效或不存在'), 'Show the exact CLI detection failure');
   assert.equal(launcherCheck.claudeHasSettingsBtn, true, 'Missing CLI must offer runtime settings action');
   assert.ok(launcherCheck.claudeText.includes('npm install -g @anthropic-ai/claude-code'));
-  assert.ok(launcherCheck.relation.includes('独立交互式 CLI 会话') && launcherCheck.relation.includes('隔离'));
+  assert.ok(launcherCheck.relation.includes('独立交互式终端') && launcherCheck.relation.includes('隔离'));
   assert.equal(launcherCheck.codexHasResumeBtn, true, 'Matching Codex externalSessionId should expose resume action');
 
   const launcherShot = await snap('T19-launcher.png');
 
   // 3. Pick custom directory with Chinese + space via Browse button and launch new Codex CLI session
-  await run(`Array.from(document.querySelectorAll('.term-agent-dir-row button')).find(b => b.innerText.includes('浏览')).click()`);
+  await run(`Array.from(document.querySelectorAll('.term-agent-dir-section .term-browse-btn')).find(b => b.innerText.includes('浏览')).click()`);
   await wait(`document.querySelector('[aria-label="智能体工作目录"]')?.value.includes('项目 测试目录')`);
   await run(`document.querySelector('[data-agent="codex"] .term-agent-launch-btn').click()`);
 

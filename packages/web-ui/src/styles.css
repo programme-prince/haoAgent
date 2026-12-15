@@ -3012,6 +3012,7 @@ body,
 }
 
 .trace-row-wrap {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -3038,12 +3039,59 @@ body,
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
 }
 
 .trace-output-btn:hover {
   background: var(--color-surface-hover);
   color: var(--color-primary);
+}
+
+.trace-output-btn.subtle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  border-color: var(--color-border);
+  background: var(--color-surface-elevated);
+  color: var(--color-secondary);
+  box-shadow: -8px 0 10px var(--color-surface-hover);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.trace-row-wrap:hover > .trace-row.clickable {
+  background: var(--color-surface-hover);
+}
+
+.trace-row-wrap:hover .trace-output-btn.subtle,
+.trace-row-wrap:focus-within .trace-output-btn.subtle,
+.trace-output-btn.subtle:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.trace-output-btn.subtle:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.trace-output-btn.subtle:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+
+.trace-viewer-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .trace-output-btn.live {

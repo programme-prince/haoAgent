@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { TerminalDaemonSessionInfo } from "@haoagent/shared";
 import {
   boundTerminalSnapshot,
+  loadPersistedTerminalState,
   reconcilePaneRecovery,
   redactTerminalSnapshot,
   type PersistedPaneRecord,
@@ -19,6 +20,21 @@ describe("terminal recovery helpers (T23)", () => {
     const bounded = boundTerminalSnapshot("0123456789".repeat(10), 30);
     expect(bounded.truncated).toBe(true);
     expect(bounded.text.length).toBe(30);
+  });
+
+  it("restores each fresh pane ID only once and removes duplicate layout leaves", () => {
+    const pane = { id: "a", savedAt: 100 };
+    const saved = { version: 1, savedAt: 100, groups: [
+      { layout: "a", panes: [{ ...pane, savedAt: 0 }] },
+      { layout: { first: "a", second: "a" }, panes: [pane, pane] },
+      { layout: { first: "a", second: "b" }, panes: [pane, { ...pane, id: "b" }] },
+    ] };
+    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify(saved) });
+    try {
+      const restored = loadPersistedTerminalState(false, 100, 50);
+      expect(restored?.groups.map(g => g.layout)).toEqual(["a", "b"]);
+      expect(restored?.groups.flatMap(g => g.panes.map(p => p.id))).toEqual(["a", "b"]);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("distinguishes reattachable live sessions from exited read-only history honestly", () => {

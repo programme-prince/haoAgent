@@ -1,6 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { piSessionId } from "@haoagent/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildAgentLaunchArgs,
@@ -36,13 +37,30 @@ describe("terminal agent CLI helpers", () => {
 
     expect(validTerminalAgentLaunch({ agent: "codex", mode: "new" })).toBe(true);
     expect(validTerminalAgentLaunch({ agent: "claude", mode: "resume", resumeSessionId: "sess_1234" })).toBe(true);
+    expect(validTerminalAgentLaunch({ agent: "opencode", mode: "new" })).toBe(true);
+    expect(validTerminalAgentLaunch({ agent: "opencode", mode: "resume", resumeSessionId: "ses_abc123" })).toBe(true);
+    expect(validTerminalAgentLaunch({ agent: "pi", mode: "new" })).toBe(true);
     expect(validTerminalAgentLaunch({ agent: "claude", mode: "resume" })).toBe(false);
     expect(validTerminalAgentLaunch({ agent: "codex", mode: "new", resumeSessionId: "sess_1234" })).toBe(false);
   });
 
-  it("builds exact CLI resume arguments for Codex and Claude Code", () => {
+  it("resumes Pi with extracted IDs only and never accepts raw paths at the desktop boundary", () => {
+    const id = "019c1234-5678-7abc-def0-1234567890ab";
+    for (const file of [`D:\\Pi Sessions\\2026-12-15T10-23-30-000Z_${id}.jsonl`, `/home/pi/${id}.jsonl`]) {
+      expect(piSessionId(file)).toBe(id);
+      expect(validTerminalAgentLaunch({ agent: "pi", mode: "resume", resumeSessionId: file })).toBe(false);
+    }
+    expect(piSessionId("pi_sess_99")).toBe("pi_sess_99");
+    for (const unknown of ["old.jsonl", "C:\\sessions\\unknown.jsonl", `/tmp/${id}/other.jsonl`, "--flag", "id with space"]) {
+      expect(piSessionId(unknown)).toBeUndefined();
+    }
+  });
+
+  it("builds exact CLI resume arguments for Codex, Claude Code, OpenCode, and Pi", () => {
     expect(buildAgentLaunchArgs({ agent: "codex", mode: "new" })).toEqual([]);
     expect(buildAgentLaunchArgs({ agent: "claude", mode: "new" })).toEqual([]);
+    expect(buildAgentLaunchArgs({ agent: "opencode", mode: "new" })).toEqual([]);
+    expect(buildAgentLaunchArgs({ agent: "pi", mode: "new" })).toEqual([]);
     expect(buildAgentLaunchArgs({ agent: "codex", mode: "resume", resumeSessionId: "thr_12345" })).toEqual([
       "resume",
       "thr_12345",
@@ -50,6 +68,14 @@ describe("terminal agent CLI helpers", () => {
     expect(buildAgentLaunchArgs({ agent: "claude", mode: "resume", resumeSessionId: "sess_98765" })).toEqual([
       "--resume",
       "sess_98765",
+    ]);
+    expect(buildAgentLaunchArgs({ agent: "opencode", mode: "resume", resumeSessionId: "ses_12345" })).toEqual([
+      "--session",
+      "ses_12345",
+    ]);
+    expect(buildAgentLaunchArgs({ agent: "pi", mode: "resume", resumeSessionId: "pi_sess_99" })).toEqual([
+      "--session",
+      "pi_sess_99",
     ]);
   });
 

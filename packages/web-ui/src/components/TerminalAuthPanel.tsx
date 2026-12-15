@@ -124,9 +124,6 @@ export function TerminalAuthPanel({
       role="dialog"
       aria-modal="true"
       aria-label="Bot 终端操作授权"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") dismiss();
-      }}
     >
       <header>
         <strong className="term-agent-title">

@@ -4,6 +4,7 @@ import {
   EMPTY_REPLY_NOTICE,
   getTokenMilestoneIndex,
   normalizeMcpServerPayload,
+  piSessionId,
   type ApprovalRecord,
   type AttachmentRecord,
   type BotConfig,
@@ -602,6 +603,8 @@ export function App() {
   const terminalBinaryOverrides = useMemo(() => ({
     codex: systemInfo?.settings.runtimeBinaryOverrides?.["codex-app"] || undefined,
     claude: systemInfo?.settings.runtimeBinaryOverrides?.["claude-sdk"] || undefined,
+    opencode: systemInfo?.settings.runtimeBinaryOverrides?.["opencode"] || undefined,
+    pi: systemInfo?.settings.runtimeBinaryOverrides?.["pi"] || undefined,
   }), [systemInfo?.settings.runtimeBinaryOverrides]);
   const activeChannelProject = activeChannel?.projectId ? projects.find((p) => p.id === activeChannel.projectId) : undefined;
   const workspaceAgentContext = useMemo<TerminalAgentContext>(() => {
@@ -625,10 +628,20 @@ export function App() {
     }
     const extId = activeChannel?.session?.externalSessionId;
     const extRt = activeChannel?.session?.externalSessionRuntime;
-    const resumeOption = extId && (extRt === "codex-app" || extRt === "claude-sdk")
+    const resumeAgent =
+      extRt === "codex-app"
+        ? ("codex" as const)
+        : extRt === "claude-sdk"
+          ? ("claude" as const)
+          : extRt === "opencode"
+            ? ("opencode" as const)
+            : extRt === "pi"
+              ? ("pi" as const)
+              : undefined;
+    const resumeOption = extId && resumeAgent
       ? {
-          agent: extRt === "codex-app" ? ("codex" as const) : ("claude" as const),
-          sessionId: extId,
+          agent: resumeAgent,
+          sessionId: resumeAgent === "pi" ? piSessionId(extId) : extId,
           cwd: activeChannel.session?.externalSessionCwd || effectiveWorkspace || undefined,
           busy: Boolean(activeChannel.session?.busy),
           channelName: activeChannel.name,
@@ -1303,7 +1316,9 @@ export function App() {
       raw.push({ key: fileTabKey(ft.tabId), kind: "file", fileTab: ft, title: ft.fileName, active: active && !expandedTerminal });
     }
     for (const terminal of terminals.tabs) {
-      raw.push({ key: `term:${terminal.id}`, kind: "terminal", terminal, title: terminal.title, active: expandedTerminal === terminal.id });
+      if (expandedTerminal === terminal.id) {
+        raw.push({ key: `term:${terminal.id}`, kind: "terminal", terminal, title: terminal.title, active: true });
+      }
     }
     return orderWorkspaceTabs(raw, pinnedTabSet);
   }, [

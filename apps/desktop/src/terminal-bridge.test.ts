@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { BrowserWindow } from "electron";
 import { registerTerminalBridge, validTerminalAction, validTerminalStart } from "./terminal-bridge.js";
+import { TerminalDaemonClient } from "./terminal-daemon-client.js";
 import type { TerminalStart } from "@haoagent/shared";
 
 const options: TerminalStart = { id: randomUUID(), cwd: process.cwd(), shell: process.platform === "win32" ? "cmd" : "shell", cols: 80, rows: 24 };
@@ -33,6 +34,45 @@ describe("desktop terminal", () => {
       { agent: "codex", mode: "new", binaryOverride: "codex\nwhoami" },
     ]) {
       expect(validTerminalStart({ ...options, agentLaunch: badLaunch as unknown as TerminalStart["agentLaunch"] })).toBe(false);
+    }
+  });
+
+  it("cancels pending starts both during CLI resolution and before daemon confirmation", async () => {
+    const entry = "file:///app/index.html";
+    const frame = { url: entry };
+    const handlers = new Map<string, (event: object, params: TerminalStart) => Promise<void>>();
+    const ipc = Object.assign(new EventEmitter(), { handle: handlers.set.bind(handlers) });
+    const contents = Object.assign(new EventEmitter(), { mainFrame: frame, ipc });
+    const win = Object.assign(new EventEmitter(), { webContents: contents });
+    const manager = registerTerminalBridge(win as unknown as BrowserWindow, entry, undefined, {
+      persistence: { stateDir: process.cwd() },
+    });
+    const event = { sender: contents, senderFrame: frame };
+    const start = handlers.get("haoagent:terminal-start")!;
+    const stop = () => ipc.emit("haoagent:terminal-action", event, options.id, { type: "stop" });
+    let confirm!: () => void;
+    const launch = vi.spyOn(TerminalDaemonClient.prototype, "start").mockImplementation(
+      () => new Promise<void>(resolve => { confirm = resolve; })
+    );
+    const send = vi.spyOn(TerminalDaemonClient.prototype, "sendAction").mockImplementation(() => {});
+    try {
+      const resolving = start(event, {
+        ...options, agentLaunch: { agent: "pi", mode: "new", binaryOverride: process.execPath },
+      });
+      stop();
+      await resolving;
+      expect(launch).not.toHaveBeenCalled();
+      const pending = start(event, options);
+      expect(launch).toHaveBeenCalledOnce();
+      stop();
+      send.mockClear();
+      confirm();
+      await pending;
+      expect(send).toHaveBeenCalledWith(options.id, { type: "stop" });
+      expect(manager.count).toBe(0);
+    } finally {
+      send.mockRestore();
+      launch.mockRestore();
     }
   });
 

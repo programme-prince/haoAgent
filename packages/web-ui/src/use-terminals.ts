@@ -56,6 +56,8 @@ export interface CreateAgentTerminalOptions {
 const agentDisplayNames: Record<TerminalAgentId, string> = {
   codex: "Codex CLI",
   claude: "Claude Code",
+  opencode: "OpenCode CLI",
+  pi: "Pi CLI",
 };
 
 type Group = { root: string; id: string; channelId: string; cwd: string; layout: Layout; focus: string; panes: Pane[] };
