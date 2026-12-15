@@ -8,6 +8,7 @@ import { SidebarMenu } from "./SidebarActions.js";
 import { InspectorCompactSelect } from "./InspectorSelect.js";
 import { BotAvatar } from "./BotAvatar.js";
 import { ProjectMark, type RuntimeChoice } from "./ProjectSettings.js";
+import { SubsessionLogoStrip } from "./SubsessionLogoStrip.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import { buildProjectSidebarModel, getProjectWorktreeGroupKey, sliceVisibleProjectSessions } from "../sidebar-sessions.js";
 import "./projects.css";
@@ -33,6 +34,7 @@ export function ProjectSidebar(props: {
   const [collapsedWorktrees, setCollapsedWorktrees] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [sort, setSort] = useState(false);
+  const channelById = new Map(props.channels.map(c => [c.id, c]));
   const toggleSessionList = (key: string) =>
     setExpandedSessionLists(prev => ({ ...prev, [key]: !prev[key] }));
   const { active, query } = props;
@@ -113,6 +115,30 @@ export function ProjectSidebar(props: {
         {c.session?.busy ? <span className="activity-spinner" /> : props.attention.has(c.id) && <span className="session-unread-dot" />}
       </button>;
     };
+    const renderVisibleRoot = (
+      c: ChannelRecord,
+      grouped: boolean,
+      slice: {
+        descendantIdsByRoot: Record<string, string[]>;
+      },
+    ) => {
+      const childSessions = (slice.descendantIdsByRoot[c.id] ?? [])
+        .map(id => channelById.get(id))
+        .filter((child): child is ChannelRecord => Boolean(child));
+      return <React.Fragment key={c.id}>
+        {renderProjectSession(c, grouped)}
+        {childSessions.length > 0 && (
+          <SubsessionLogoStrip
+            sessions={childSessions}
+            activeId={active?.id}
+            attention={props.attention}
+            onOpen={props.onOpen}
+            onMenu={props.onMenu}
+            className={`project-subsession-strip ${grouped ? "in-group" : ""}`}
+          />
+        )}
+      </React.Fragment>;
+    };
     const isRenamingProject = props.inlineRename?.kind === "project" && props.inlineRename.id === project.id;
     return [<div key={project.id}>
       <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""} ${isRenamingProject ? "is-renaming" : ""}`}>
@@ -155,15 +181,16 @@ export function ProjectSidebar(props: {
         const groupOpen = !collapsedWorktrees[groupKey] || !!query;
         const groupHasAttention = !groupOpen && group.rows.some(r => props.attention.has(r.id));
         const groupShowAll = Boolean(query || expandedSessionLists[groupKey]);
-        const {
-          visibleRows: visibleGroupRows,
-          hiddenSessionCount: groupHiddenCount,
-          sessionListCanToggle: groupCanToggle,
-        } = sliceVisibleProjectSessions({
+        const groupSlice = sliceVisibleProjectSessions({
           rows: group.rows,
           showAll: groupShowAll,
           queryActive: Boolean(query),
         });
+        const {
+          visibleRoots: visibleGroupRoots,
+          hiddenSessionCount: groupHiddenCount,
+          sessionListCanToggle: groupCanToggle,
+        } = groupSlice;
         return <div key={groupKey} className="project-worktree-group">
           <button type="button" className={`project-worktree-toggle ${!groupOpen && hasActiveInGroup ? "active" : ""}`}
             title={`${group.label}\n${group.workspaceRoot}`}
@@ -176,7 +203,7 @@ export function ProjectSidebar(props: {
             <span className="project-worktree-count">{group.rows.length}</span>
           </button>
           {groupOpen && <>
-            {visibleGroupRows.map(c => renderProjectSession(c, true))}
+            {visibleGroupRoots.map(c => renderVisibleRoot(c, true, groupSlice))}
             {groupCanToggle && (
               <button
                 type="button"
@@ -197,17 +224,18 @@ export function ProjectSidebar(props: {
         </div>;
       }) : (() => {
         const projectShowAll = Boolean(query || expandedSessionLists[project.id]);
-        const {
-          visibleRows: visibleProjectRows,
-          hiddenSessionCount,
-          sessionListCanToggle,
-        } = sliceVisibleProjectSessions({
+        const projectSlice = sliceVisibleProjectSessions({
           rows,
           showAll: projectShowAll,
           queryActive: Boolean(query),
         });
+        const {
+          visibleRoots: visibleProjectRoots,
+          hiddenSessionCount,
+          sessionListCanToggle,
+        } = projectSlice;
         return <>
-          {visibleProjectRows.map(c => renderProjectSession(c, false))}
+          {visibleProjectRoots.map(c => renderVisibleRoot(c, false, projectSlice))}
           {sessionListCanToggle && (
             <button
               type="button"

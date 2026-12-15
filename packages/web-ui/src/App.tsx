@@ -67,6 +67,7 @@ import { BotActions } from "./components/SidebarActions.js";
 import { SessionSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
+import { SubsessionLogoStrip } from "./components/SubsessionLogoStrip.js";
 import { orderTaskNotices } from "./task-notice-order.js";
 import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtTranslation.js";
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
@@ -4362,11 +4363,20 @@ export function App() {
                                           open={!isRootCollapsed}
                                           className="session-children-collapse"
                                         >
-                                          <div className="session-children-tree">
-                                            {rootChildren.map((child) =>
-                                              renderSessionRow(child, { nested: true })
-                                            )}
-                                          </div>
+                                          <SubsessionLogoStrip
+                                            sessions={rootChildren}
+                                            activeId={activeChannelId}
+                                            attention={attentionChannelSet}
+                                            onOpen={openChannelTab}
+                                            onMenu={(e, channel) =>
+                                              openSidebarContextMenu(e, {
+                                                kind: "session",
+                                                channel,
+                                                bot,
+                                              })
+                                            }
+                                            className="bot-subsession-strip"
+                                          />
                                         </Collapsible>
                                       )}
                                     </div>

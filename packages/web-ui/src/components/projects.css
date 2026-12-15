@@ -57,6 +57,8 @@
 .project-session.in-group { padding-left: 34px; }
 .project-session.in-group.child { padding-left: 48px; }
 .project-session .project-text { flex: 1; }
+.project-subsession-strip { margin: 0 0 var(--space-2xs) 42px; }
+.project-subsession-strip.in-group { margin-left: 48px; }
 .project-session-avatar { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .project-session-avatar .avatar.xs { width: 16px; height: 16px; border-radius: var(--radius-full); }
 .project-session-rt { display: inline-flex; align-items: center; flex: none; opacity: 0.72; }

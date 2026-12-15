@@ -220,7 +220,7 @@ describe("sidebar-sessions helpers", () => {
     ]);
   });
 
-  it("slices collapsed project sessions to 5 top-level roots while keeping nested sub-sessions intact", () => {
+  it("slices collapsed project sessions to 5 top-level roots and keeps each root's sub-sessions grouped for logo strips", () => {
     const rows: ChannelRecord[] = [];
     for (let i = 1; i <= 8; i += 1) {
       rows.push(
@@ -231,7 +231,7 @@ describe("sidebar-sessions helpers", () => {
           session: { runtimeType: "claude-sdk", approvalPolicy: "auto-safe", primary: true, busy: false },
         })
       );
-      if (i <= 2 || i === 5) {
+      if (i <= 2 || i === 5 || i === 6) {
         rows.push(
           makeChannel({
             id: `ch_proj_child_${i}`,
@@ -254,6 +254,13 @@ describe("sidebar-sessions helpers", () => {
       showAll: false,
       queryActive: false,
     });
+    expect(collapsed.visibleRoots.map((r) => r.id)).toEqual([
+      "ch_proj_root_1",
+      "ch_proj_root_2",
+      "ch_proj_root_3",
+      "ch_proj_root_4",
+      "ch_proj_root_5",
+    ]);
     expect(collapsed.visibleRows.map((r) => r.id)).toEqual([
       "ch_proj_root_1",
       "ch_proj_child_1",
@@ -264,24 +271,29 @@ describe("sidebar-sessions helpers", () => {
       "ch_proj_root_5",
       "ch_proj_child_5",
     ]);
-    expect(collapsed.hiddenSessionCount).toBe(3);
+    // Hidden: roots 6-8 plus child of hidden root 6.
+    expect(collapsed.hiddenSessionCount).toBe(4);
     expect(collapsed.sessionListCanToggle).toBe(true);
+    expect(collapsed.descendantIdsByRoot.ch_proj_root_1).toEqual(["ch_proj_child_1"]);
+    expect(collapsed.descendantIdsByRoot.ch_proj_root_3).toEqual([]);
+    expect(collapsed.descendantIdsByRoot.ch_proj_root_6).toEqual(["ch_proj_child_6"]);
 
     const expanded = sliceVisibleProjectSessions({
       rows,
       showAll: true,
       queryActive: false,
     });
-    expect(expanded.visibleRows).toHaveLength(rows.length);
+    expect(expanded.visibleRoots).toHaveLength(8);
+    expect(expanded.visibleRows.map((r) => r.id)).toEqual(rows.map((r) => r.id));
     expect(expanded.hiddenSessionCount).toBe(0);
     expect(expanded.sessionListCanToggle).toBe(true);
 
     const searching = sliceVisibleProjectSessions({
       rows,
-      showAll: true,
+      showAll: false,
       queryActive: true,
     });
-    expect(searching.visibleRows).toHaveLength(rows.length);
+    expect(searching.visibleRows.map((r) => r.id)).toEqual(rows.map((r) => r.id));
     expect(searching.sessionListCanToggle).toBe(false);
 
     const small = sliceVisibleProjectSessions({
@@ -289,6 +301,11 @@ describe("sidebar-sessions helpers", () => {
       showAll: false,
       queryActive: false,
     });
+    expect(small.visibleRoots.map((r) => r.id)).toEqual([
+      "ch_proj_root_1",
+      "ch_proj_root_2",
+    ]);
+    expect(small.visibleRows).toHaveLength(4);
     expect(small.hiddenSessionCount).toBe(0);
     expect(small.sessionListCanToggle).toBe(false);
   });

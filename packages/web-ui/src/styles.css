@@ -9130,6 +9130,94 @@ body,
   gap: 1px;
 }
 
+.subsession-logo-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  min-width: 0;
+}
+
+.bot-subsession-strip {
+  margin: 1px 0 2px 8px;
+  padding-left: 8px;
+}
+
+.subsession-logo-btn,
+.subsession-logo-more {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    opacity var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.subsession-logo-btn {
+  opacity: 0.78;
+}
+
+.subsession-logo-btn:hover {
+  background: var(--bg-hover);
+  opacity: 1;
+}
+
+.subsession-logo-btn.active {
+  background: var(--bg-active);
+  border-color: var(--color-accent-ring);
+  opacity: 1;
+}
+
+.subsession-logo-btn:focus-visible,
+.subsession-logo-more:focus-visible {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: -1px;
+}
+
+.subsession-logo-btn > svg {
+  flex: none;
+}
+
+.subsession-logo-more {
+  color: var(--muted);
+}
+
+.subsession-logo-more:hover,
+.subsession-logo-more.is-expanded {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.subsession-logo-status {
+  position: absolute;
+  top: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.subsession-logo-status.activity-spinner {
+  width: 6px;
+  height: 6px;
+  border-width: 1px;
+}
+
+.subsession-logo-status.session-unread-dot {
+  width: 5px;
+  height: 5px;
+}
+
 .bot-session-row {
   width: 100%;
   min-height: 27px;

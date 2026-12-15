@@ -203,7 +203,8 @@ export function buildProjectSidebarModel(params: {
 
 /**
  * Slices a project's (or worktree group's) ordered sidebar rows by top-level session count
- * (`limit = 5`), keeping each visible root session's nested child sub-sessions intact.
+ * (`limit = 5`). Sub-sessions are represented as a compact logo strip under their root,
+ * so each visible root keeps its whole subtree and the collapsed list stays bounded.
  */
 export function sliceVisibleProjectSessions(params: {
   rows: readonly ChannelRecord[];
@@ -211,9 +212,11 @@ export function sliceVisibleProjectSessions(params: {
   queryActive: boolean;
   limit?: number;
 }): {
+  visibleRoots: ChannelRecord[];
   visibleRows: ChannelRecord[];
   hiddenSessionCount: number;
   sessionListCanToggle: boolean;
+  descendantIdsByRoot: Record<string, string[]>;
 } {
   const {
     rows,
@@ -236,8 +239,24 @@ export function sliceVisibleProjectSessions(params: {
     }
   }
 
+  const descendantIdsByRoot: Record<string, string[]> = {};
+  for (const root of topLevel) {
+    const descendantIds: string[] = [];
+    const seen = new Set<string>([root.id]);
+    const walk = (parentId: string) => {
+      for (const child of childrenByParent.get(parentId) ?? []) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        descendantIds.push(child.id);
+        walk(child.id);
+      }
+    };
+    walk(root.id);
+    descendantIdsByRoot[root.id] = descendantIds;
+  }
+
   const totalTopLevel = topLevel.length;
-  const visibleTopLevel = showAll ? topLevel : topLevel.slice(0, limit);
+  const visibleRoots = showAll || queryActive ? topLevel : topLevel.slice(0, limit);
   const visibleRows: ChannelRecord[] = [];
   const visited = new Set<string>();
 
@@ -250,16 +269,18 @@ export function sliceVisibleProjectSessions(params: {
     }
   };
 
-  for (const root of visibleTopLevel) {
+  for (const root of visibleRoots) {
     collectSubtree(root);
   }
 
-  const hiddenSessionCount = Math.max(0, totalTopLevel - visibleTopLevel.length);
+  const hiddenSessionCount = Math.max(0, rows.length - visibleRows.length);
   const sessionListCanToggle = !queryActive && totalTopLevel > limit;
 
   return {
+    visibleRoots,
     visibleRows,
     hiddenSessionCount,
     sessionListCanToggle,
+    descendantIdsByRoot,
   };
 }

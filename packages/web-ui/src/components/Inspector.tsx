@@ -241,8 +241,11 @@ export function Inspector(props: {
 
   const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
   const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
-  const effectiveTab: InspectorTab = (isGroup && props.activeTab === "extensions") ||
-    (!dm && (props.activeTab === "git" || props.activeTab === "pr")) ? "overview" : props.activeTab;
+  const projectSession = Boolean(props.activeChannel?.projectId);
+  const fallbackTab: InspectorTab = projectSession ? "files" : "overview";
+  const requestedTab: InspectorTab = (isGroup && props.activeTab === "extensions") ||
+    (!dm && (props.activeTab === "git" || props.activeTab === "pr")) ? fallbackTab : props.activeTab;
+  const effectiveTab: InspectorTab = projectSession && requestedTab === "overview" ? "files" : requestedTab;
   const { git } = props;
   const scrollRef = useIdleScrollbar();
 
@@ -564,20 +567,38 @@ export function Inspector(props: {
       ) : (
         <div className={`ins-topbar ${dm ? "with-git" : ""}`}>
           <div className="ins-tab-strip" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === "overview"}
-              title="主页" aria-label="主页"
-              className={`ins-pill-tab ${effectiveTab === "overview" ? "active" : ""}`}
-              onClick={() => {
-                setSubview(null);
-                props.onTabChange("overview");
-              }}
-            >
-              <IconHome size={14} />
-              <span>主页</span>
-            </button>
+            {!projectSession && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "overview"}
+                title="主页" aria-label="主页"
+                className={`ins-pill-tab ${effectiveTab === "overview" ? "active" : ""}`}
+                onClick={() => {
+                  setSubview(null);
+                  props.onTabChange("overview");
+                }}
+              >
+                <IconHome size={14} />
+                <span>主页</span>
+              </button>
+            )}
+            {(projectSession || !isGroup) && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "files"}
+                title="文件" aria-label="文件"
+                className={`ins-pill-tab ${effectiveTab === "files" ? "active" : ""}`}
+                onClick={() => {
+                  setSubview(null);
+                  props.onTabChange("files");
+                }}
+              >
+                <IconFile size={14} />
+                <span>文件</span>
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -608,20 +629,22 @@ export function Inspector(props: {
                 <span>扩展</span>
               </button>
             )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveTab === "files"}
-              title="文件" aria-label="文件"
-              className={`ins-pill-tab ${effectiveTab === "files" ? "active" : ""}`}
-              onClick={() => {
-                setSubview(null);
-                props.onTabChange("files");
-              }}
-            >
-              <IconFile size={14} />
-              <span>文件</span>
-            </button>
+            {isGroup && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "files"}
+                title="文件" aria-label="文件"
+                className={`ins-pill-tab ${effectiveTab === "files" ? "active" : ""}`}
+                onClick={() => {
+                  setSubview(null);
+                  props.onTabChange("files");
+                }}
+              >
+                <IconFile size={14} />
+                <span>文件</span>
+              </button>
+            )}
             {dm && <>
               <button role="tab" aria-label="Git 更改" title="Git 更改" aria-selected={effectiveTab === "git"}
                 className={`ins-pill-tab ${effectiveTab === "git" ? "active" : ""}`} onClick={() => props.onTabChange("git")}>
