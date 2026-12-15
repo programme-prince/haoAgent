@@ -25,6 +25,34 @@ export interface ApprovalRecord {
 
 export type RuntimeActivityPhase = "thinking" | "compacting";
 
+export type ToolOutputStatus = "running" | "completed" | "error" | "cancelled";
+
+export interface ToolOutputSnapshot {
+  channelId: string;
+  messageId: string;
+  traceId: string;
+  botId: string;
+  callId: string;
+  toolName: string;
+  command: string;
+  cwd?: string;
+  status: ToolOutputStatus;
+  exitCode?: number | null;
+  /** Bounded live output currently held in daemon memory (never persisted to DB/memory). */
+  output: string;
+  /** Characters trimmed from the head due to buffer cap. */
+  droppedChars: number;
+  /** Total characters received since command start. */
+  totalChars: number;
+  /** Monotonic batch sequence number for WS/HTTP deduplication. */
+  seq: number;
+  /** True when output came from real live streaming deltas (not preview fallback). */
+  live: boolean;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+}
+
 export type RuntimeEvent =
   | import("./channel.js").CompactionBlock
   | { type: "usage"; usage: import("./channel.js").TokenUsage; key?: string }
@@ -35,6 +63,7 @@ export type RuntimeEvent =
   | { type: "thought_delta"; text: string }
   | { type: "plan_update"; steps: Array<{ title: string; status: string }> }
   | { type: "tool_call"; toolCall: ToolCallSnapshot }
+  | { type: "tool_output"; callId: string; delta: string; stream?: "stdout" | "stderr" | "combined" }
   | {
       type: "approval_request";
       approvalId: string;
@@ -101,6 +130,16 @@ export type WsServerEvent =
   | { type: "message.delta"; messageId: string; botId: string; delta: string }
   | { type: "message.thought"; messageId: string; botId: string; delta: string }
   | { type: "message.tool"; messageId: string; botId: string; toolCall: ToolCallSnapshot }
+  | {
+      type: "message.tool_output";
+      messageId: string;
+      botId: string;
+      callId: string;
+      delta: string;
+      seq: number;
+      totalChars: number;
+      droppedChars: number;
+    }
   | { type: "message.block"; messageId: string; botId: string; block: MessageTimelineBlock }
   | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[] }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }

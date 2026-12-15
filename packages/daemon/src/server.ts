@@ -1885,7 +1885,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|queue|cancel|reset-session|fork|context-usage|retry-wake)$/);
+      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|tool-outputs|queue|cancel|reset-session|fork|context-usage|retry-wake)$/);
       if (chMsgMatch) {
         const channelId = decodeURIComponent(chMsgMatch[1]);
         const action = chMsgMatch[2];
@@ -1911,6 +1911,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const result = await collabEngine.handleUserMessage(channelId, body);
           return sendJson(res, 202, result);
         }
+        if (action === "tool-outputs" && req.method === "GET") {
+          const channel = collabEngine.getChannel(channelId);
+          if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+          const includeOutput = url.searchParams.get("includeOutput") !== "0";
+          return sendJson(res, 200, { outputs: collabEngine.listChannelToolOutputs(channelId, includeOutput) });
+        }
         if (action === "queue" && req.method === "GET") {
           return sendJson(res, 200, { queue: collabEngine.listChannelQueue(channelId) });
         }
@@ -1935,6 +1941,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           });
           return sendJson(res, 201, result);
         }
+      }
+
+      const toolOutputMatch = pathname.match(
+        /^\/api\/v1\/channels\/([^/]+)\/tool-outputs\/([^/]+)\/([^/]+)$/
+      );
+      if (toolOutputMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(toolOutputMatch[1]);
+        const messageId = decodeURIComponent(toolOutputMatch[2]);
+        const callId = decodeURIComponent(toolOutputMatch[3]);
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        return sendJson(res, 200, { output: collabEngine.getToolOutput(channelId, messageId, callId) });
       }
 
       const msgReviseMatch = pathname.match(

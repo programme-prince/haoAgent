@@ -6,7 +6,8 @@
 
 - 首批功能已接入本地构建的 Electron 桌面端。进入有工作目录的会话，点顶栏右侧的终端图标或按 Ctrl+反引号。用面板的「+」或下拉菜单新建，点顶栏的终端标签展开，点向下箭头停靠。最小化保留进程，× 结束进程。
 - 第一阶段 T01–T10 已通过 Windows x64 本机验收。已生成未签名安装包，未在干净机器安装。
-- 第二阶段 T11–T17 已接入本地构建，基于 `8df400a`。下一项 T18 为只读 AI 命令实时输出。
+- 第二阶段 T11–T17 已接入本地构建，基于 `8df400a`。
+- 第三阶段 T18（AI 实时命令输出，只读）已接入本地构建并完成模拟与真实 `codex app-server` 验证。下一项 T19 为智能体 CLI 一键启动。
 - 首版限制为本地 file 页面、每窗口最多 16 个存活终端、每个终端最多 5000 行回滚。关闭应用、重载页面或渲染进程崩溃会结束终端，跨重启恢复见 T23。
 
 ## 用户怎么用
@@ -53,7 +54,7 @@
 
 ## 第三阶段 · 智能体集成和恢复
 
-- [ ] **T18 AI 实时输出**。先接 Codex `item/commandExecution/outputDelta`，按会话、轮次和调用 ID 分流，处理并发、取消、截断和最终输出去重。逐个确认 Claude SDK、ACP 等适配器能力，缺失时展示结果预览。该视图只读。
+- [x] **T18 AI 实时输出**。先接 Codex `item/commandExecution/outputDelta`，按会话、轮次和调用 ID 分流，处理并发、取消、截断和最终输出去重。逐个确认 Claude SDK、ACP 等适配器能力，缺失时展示结果预览。该视图只读。
 - [ ] **T19 智能体 CLI**。在用户指定目录一键启动 Codex、Claude Code，明确新开 CLI 与原聊天的关系。缺失时提示安装或配置。
 - [ ] **T20 状态**。展示运行中、等待输入、完成、未读、错误，区分可靠信号与未知状态，后台完成不抢焦点。
 - [ ] **T21 Bot 操作授权**。按 Bot 和终端明确授权、可撤销，区分读取和写入，沿用现有审批边界，拒绝跨会话误写。
@@ -107,3 +108,9 @@
 | T17 | 选区旁按钮只在用户点击时读取选区，以代码块追加到当前会话内存草稿，收起终端并聚焦编辑器。重建 Web UI，真实窗口验证保留已有草稿、未选文本未进入、继续编辑未写入 PTY、消息 API 为空。未做全链路遥测审计。 下一项 T18。 |
 
 2026-12-14 第二阶段收尾，在 Windows x64 串行运行 `pnpm build`、`pnpm design:check`、桌面 14 项、Web UI 172 项和 `pnpm --filter @haoagent/desktop test:terminal:win`，最终全部通过。完整专项第一次在隐藏窗口重载后超时，诊断时没有 PTY 宿主和 PID，延长等待无效。测试改为重载前等待旧宿主归零，并让隔离窗口在重载时可见。恢复原超时时间后完整回归通过。未验证主动隐藏的窗口在重载后仍保持隐藏时启动新 Shell。专项在临时配置目录输出 `T11-split.png` 至 `T17-draft.png` 等 8 张真实截图。本阶段没有重新打包或覆盖安装程序。第三阶段从 T18 开始。
+
+### 第三阶段验收记录（Windows x64）
+
+| 编号 | 结果、架构决策、边界与接续 |
+| --- | --- |
+| T18 | **实现与架构**：新增 `RuntimeEvent` `tool_output`、`WsServerEvent` `message.tool_output` 与 `ToolOutputSnapshot`；`CodexAppServerAdapter` 接入 `item/commandExecution/outputDelta`，通过 `computeMissingCommandOutput` 对齐并去重 `item/completed` 的 `aggregatedOutput`（保留 `fileChange/outputDelta` 的 `runtime_activity` 语义）。Daemon 新增仅驻留内存的有界 `ToolOutputStore`（单命令上限 256 KB 保留尾部、40ms / 16 KB 合并刷新、LRU/TTL 清理，不持久化到 SQLite / `MEMORY.md` / 遥测），并提供只读快照接口 `GET /api/v1/channels/:id/tool-outputs` 与 `/:messageId/:callId` 支持断线重连和后开补齐。Web UI 在 `ActivityTrace` 命令条目增加「查看实时输出 / 实时输出 / 终端视图」入口，在 `TerminalDock` 新增严格只读 `AiOutputScreen`（`disableStdin: true`、`AI 只读` 徽章、无分屏/快捷命令/PTY 进程、支持 ANSI/中文/`\r` 进度条/查找/最大化/复制/手动选区插入草稿），全局按 `channelId + messageId + callId` 分流，切工作区和隐藏面板不串流不丢状态。<br>**适配器能力调研**：`codex-app` 原生支持 `item/commandExecution/outputDelta` 真实实时输出；`claude-sdk`（`SDKToolProgressMessage` 仅含耗时心跳无 stdout/stderr）、`acp`（未开启 client terminal 能力，仅 `tool_call_update` 快照）、`opencode`（`session.tool.progress` 仅进度心跳）、`pi`、`antigravity` 均无真实命令增量流，前端明确提示「当前引擎不支持实时输出流，完成后将显示结果预览」，不伪造实时效果。<br>**自动化与模拟验证**：`pnpm build`、`pnpm design:check` 通过；`runtime` 39/39、`daemon` 110/110（含 `tool-output-store.test.ts` 与 `tool-output-live.test.ts` 并发/取消/大日志/隔离验证）、`desktop` 14/14、`web-ui` 176/176（含 `tool-outputs.test.ts`）全部通过。隔离 Electron 专项 `pnpm --filter @haoagent/desktop test:terminal:t18`（确定性模拟适配器）通过，验证运行中 t1/t2 双时间点增量、只读拒绝输入、`manager.count === 0`、双 Bot 跨工作区隔离、完成后无重复输出、大日志 256 KB 截断提示、取消态收口及 Claude 诚实降级，产出 `T18-live-t1.png`、`T18-live-t2.png`、`T18-completed-dedup.png`、`T18-claude-degraded.png`。<br>**真实 Codex 验证**：在隔离临时目录运行真实 `codex app-server` 短命令（`REAL_CODEX_STEP_1` → 1.5s → `REAL_CODEX_STEP_2`），实测首条 `message.tool_output` 在 `item/completed` 前 **1552ms** 到达 WebSocket，最终 HTTP 快照 36 字符无重复、`exitCode=0`。<br>**回归与未测范围**：`test-terminal.mjs` 4 项 PTY 宿主回归全通过；`test-terminal-ui.mjs` 在本机加载含 Conda 初始化的 PowerShell `$PROFILE`（实测单次冷启动 ~10.7s，无 Profile 仅 0.75s）时，原有 12s 等待上限偶发超时（单跑 T13 及可见窗口下 T12–T17 + IME/Ctrl+C 均通过，未放宽原脚本超时）。未实测真实 Claude Code / 真实 ACP 运行及非 Windows 平台。下一项 **T19**。 |

@@ -30,6 +30,7 @@ import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { fileChangeRows, fileChanges, type FileChange } from "../file-changes.js";
 import { SubsessionCard } from "./SubsessionCard.js";
 import { ThoughtBody } from "./ThoughtTranslation.js";
+import { formatByteCount, formatInlineOutputPreview, type ToolOutputEntry } from "../tool-outputs.js";
 
 type ToolCategory = "read" | "write" | "cmd" | "search" | "memory" | "collab" | "deliver" | "other";
 
@@ -550,6 +551,8 @@ export function MessageTimeline(props: {
   onStopAndRetry?: () => void;
   onRetryEmpty?: () => Promise<void>;
   onResumeTask?: () => Promise<void>;
+  getToolOutput?: (messageId: string, callId: string) => ToolOutputEntry | undefined;
+  onOpenToolOutput?: (messageId: string, tc: ToolCallSnapshot) => void;
 }) {
   const isStreaming = props.status === "streaming";
   const [retrying, setRetrying] = useState(false);
@@ -902,34 +905,110 @@ export function MessageTimeline(props: {
     }
     const isStepOpen = Boolean(expandedCallIds[tc.callId]);
     const hasArgs = tc.args && Object.keys(tc.args).length > 0;
-    const hasCommand = info.category === "cmd" && Boolean(info.displayCommand || info.fullTarget);
-    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasCommand;
+    const isCommand = info.category === "cmd";
+    const outputEntry = isCommand ? props.getToolOutput?.(props.messageId, tc.callId) : undefined;
+    const livePreview =
+      outputEntry && outputEntry.output.length > 0
+        ? formatInlineOutputPreview(outputEntry.output)
+        : null;
+    const hasCommand = isCommand && Boolean(info.displayCommand || info.fullTarget);
+    const hasDetails = hasArgs || Boolean(tc.resultPreview) || hasCommand || Boolean(livePreview?.text);
     const commandText = info.displayCommand || info.fullTarget || "";
+    const supportsLive = Boolean(tc.supportsLiveOutput || outputEntry?.live);
+    const canOpenViewer =
+      isCommand &&
+      Boolean(props.onOpenToolOutput) &&
+      (effectiveStatus === "running" || Boolean(outputEntry?.output) || Boolean(tc.resultPreview));
+    const openViewerLabel =
+      effectiveStatus === "running"
+        ? supportsLive
+          ? livePreview?.text
+            ? "实时输出"
+            : "查看实时输出"
+          : "查看输出"
+        : "终端视图";
+    const exitCode = outputEntry?.exitCode ?? tc.exitCode;
 
     return (
       <div
         key={key}
         className={`trace-entry trace-entry-tool ${effectiveStatus} ${isStepOpen ? "open" : ""}`}
       >
-        <TraceToolRow
-          info={info}
-          status={effectiveStatus}
-          title={info.fullTarget || tc.toolName}
-          open={isStepOpen}
-          onToggle={hasDetails ? () => toggleCallDetail(tc.callId) : undefined}
-        />
+        <div className="trace-row-wrap">
+          <TraceToolRow
+            info={info}
+            status={effectiveStatus}
+            title={info.fullTarget || tc.toolName}
+            open={isStepOpen}
+            onToggle={hasDetails ? () => toggleCallDetail(tc.callId) : undefined}
+          />
+          {canOpenViewer && (
+            <button
+              type="button"
+              className={`trace-output-btn${effectiveStatus === "running" && supportsLive ? " live" : ""}`}
+              data-call-id={tc.callId}
+              data-live={supportsLive ? "true" : undefined}
+              title={
+                effectiveStatus === "running" && supportsLive
+                  ? "在只读终端面板中查看实时命令输出"
+                  : "在只读终端面板中查看命令输出"
+              }
+              onClick={() => props.onOpenToolOutput?.(props.messageId, tc)}
+            >
+              {effectiveStatus === "running" && supportsLive && (
+                <span className="trace-live-dot" aria-hidden="true" />
+              )}
+              <IconTerminal size={12} />
+              <span>{openViewerLabel}</span>
+            </button>
+          )}
+        </div>
 
         {isStepOpen && hasDetails && (
-          info.category === "cmd" ? (
+          isCommand ? (
             <div className="trace-detail-card trace-detail-cmd">
               <div className="trace-card-head">
                 <span className={`trace-card-dot ${effectiveStatus}`} aria-hidden="true" />
                 <code className="trace-cmd-line" title={info.fullTarget || commandText}>
                   <span className="trace-cmd-prompt">$</span> {commandText || tc.toolName}
                 </code>
-                <CopyActionButton text={commandText || tc.resultPreview || ""} />
+                {typeof exitCode === "number" && (
+                  <span className={`trace-exit-tag ${exitCode === 0 ? "ok" : "err"}`}>
+                    退出码 {exitCode}
+                  </span>
+                )}
+                {canOpenViewer && (
+                  <button
+                    type="button"
+                    className="trace-copy-btn"
+                    title="在只读终端面板打开"
+                    onClick={() => props.onOpenToolOutput?.(props.messageId, tc)}
+                  >
+                    只读终端
+                  </button>
+                )}
+                <CopyActionButton text={livePreview?.text || tc.resultPreview || commandText || ""} />
               </div>
-              {tc.resultPreview ? (
+              {livePreview?.text ? (
+                <div className="trace-cmd-output">
+                  {(livePreview.clipped || (outputEntry && outputEntry.droppedChars > 0)) && (
+                    <div className="trace-cmd-clipped">
+                      {outputEntry && outputEntry.droppedChars > 0
+                        ? `输出较长（已省略前 ${formatByteCount(outputEntry.droppedChars)}），仅预览末尾片段`
+                        : "输出较长，仅预览末尾片段；点击「只读终端」查看完整带颜色输出"}
+                    </div>
+                  )}
+                  <pre className="trace-detail-pre trace-cmd-pre">{livePreview.text}</pre>
+                </div>
+              ) : effectiveStatus === "running" ? (
+                <div className="trace-cmd-output">
+                  <div className="trace-cmd-waiting">
+                    {supportsLive
+                      ? "命令运行中，等待实时输出…"
+                      : "命令运行中… 当前引擎不支持实时输出流，完成后将显示结果预览。"}
+                  </div>
+                </div>
+              ) : tc.resultPreview ? (
                 <div className="trace-cmd-output">
                   <pre className="trace-detail-pre trace-cmd-pre">{tc.resultPreview}</pre>
                 </div>

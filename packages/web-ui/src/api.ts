@@ -49,6 +49,7 @@ import type {
   RuntimeHealthInfo,
   RuntimeType,
   SystemInfoResponse,
+  ToolOutputSnapshot,
   UpdateAppSettingsInput,
   UpdateAutomationInput,
   UpdateBotInput,
@@ -659,6 +660,14 @@ export const api = {
   listChannelQueue: (channelId: string) =>
     request<{ queue: QueuedMessageRecord[] }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/queue`
+    ),
+  listChannelToolOutputs: (channelId: string, includeOutput = true) =>
+    request<{ outputs: ToolOutputSnapshot[] }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/tool-outputs${includeOutput ? "" : "?includeOutput=0"}`
+    ),
+  getToolOutput: (channelId: string, messageId: string, callId: string) =>
+    request<{ output: ToolOutputSnapshot | null }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/tool-outputs/${encodeURIComponent(messageId)}/${encodeURIComponent(callId)}`
     ),
   removeQueuedMessage: (channelId: string, queueId: string) =>
     request<{ removed: boolean; queue: QueuedMessageRecord[] }>(

@@ -70,6 +70,7 @@ import {
   type SubsessionProgress,
   type SubsessionTimelineBlock,
   type ToolCallSnapshot,
+  type ToolOutputSnapshot,
   type UpdateAutomationInput,
   type UpdateChannelInput,
   type UpdateSessionConfigInput,
@@ -94,6 +95,7 @@ import type { DaemonEventBus } from "./event-bus.js";
 import type { WorkItemStore } from "./item-store.js";
 import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
+import { ToolOutputStore } from "./tool-output-store.js";
 import { syncBotSkills } from "./skills-sync.js";
 import {
   applyRevisionPatches,
@@ -183,6 +185,29 @@ function ensureToolTimelineBlock(blocks: MessageTimelineBlock[], callId: string)
   if (!blocks.some((b) => b.type === "tool" && b.callId === callId)) {
     blocks.push({ type: "tool", callId });
   }
+}
+
+function extractToolCommand(tc: ToolCallSnapshot): string {
+  const args = tc.args ?? {};
+  for (const key of ["command", "cmd", "CommandLine"]) {
+    const val = args[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return "";
+}
+
+function isCommandToolCall(tc: ToolCallSnapshot): boolean {
+  const lower = (tc.toolName || "").trim().toLowerCase();
+  const itemType = typeof tc.args?.type === "string" ? tc.args.type.toLowerCase() : "";
+  return (
+    Boolean(tc.supportsLiveOutput) ||
+    lower === "commandexecution" ||
+    lower === "bash" ||
+    lower === "powershell" ||
+    lower === "shell" ||
+    lower === "run_command" ||
+    itemType === "commandexecution"
+  );
 }
 
 interface BotTurnParams {
@@ -396,6 +421,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly activeGroupReplies = new Map<string, { controller: AbortController; botIds: Set<string> }>();
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
+  private readonly toolOutputStore: ToolOutputStore;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -411,7 +437,30 @@ export class CollabEngine implements HubBackendBridge {
     private readonly workItemStore?: WorkItemStore,
     private readonly offerHub?: OfferHub,
     private readonly automationEngine?: AutomationEngine
-  ) {}
+  ) {
+    this.toolOutputStore = new ToolOutputStore({
+      onFlush: (snapshot, delta) => {
+        this.eventBus.emit(snapshot.channelId, snapshot.traceId, {
+          type: "message.tool_output",
+          messageId: snapshot.messageId,
+          botId: snapshot.botId,
+          callId: snapshot.callId,
+          delta,
+          seq: snapshot.seq,
+          totalChars: snapshot.totalChars,
+          droppedChars: snapshot.droppedChars,
+        });
+      },
+    });
+  }
+
+  listChannelToolOutputs(channelId: string, includeOutput = true): ToolOutputSnapshot[] {
+    return this.toolOutputStore.listChannelSnapshots(channelId, includeOutput);
+  }
+
+  getToolOutput(channelId: string, messageId: string, callId: string): ToolOutputSnapshot | null {
+    return this.toolOutputStore.getSnapshot(channelId, messageId, callId);
+  }
 
   // ── Channel CRUD ────────────────────────────────────────────────
 
@@ -2295,6 +2344,7 @@ export class CollabEngine implements HubBackendBridge {
       });
       const prevLive = this.liveStreamingMessages.get(oldId);
       this.liveStreamingMessages.delete(oldId);
+      this.toolOutputStore.rebindMessage(oldId, fresh.id);
       if (status === "streaming") {
         this.liveStreamingMessages.set(fresh.id, {
           content,
@@ -2717,6 +2767,7 @@ export class CollabEngine implements HubBackendBridge {
             if (event.type === "turn_complete") { completion = event; continue; }
             if (
               event.type === "tool_call" ||
+              event.type === "tool_output" ||
               event.type === "approval_request" ||
               (event.type === "runtime_activity" && !event.phase) ||
               event.type === "pty_data"
@@ -2751,6 +2802,36 @@ export class CollabEngine implements HubBackendBridge {
         }
       }
       for await (const ev of guardedEvents()) {
+        if (ev.type === "tool_output") {
+          if (activeStallNotice) {
+            activeStallNotice = false;
+            setRuntimeNotice();
+          }
+          scheduleStallWatchdog();
+          const existingTool = toolCallsMap.get(ev.callId);
+          if (existingTool && !existingTool.supportsLiveOutput) {
+            const withLive: ToolCallSnapshot = { ...existingTool, supportsLiveOutput: true };
+            toolCallsMap.set(ev.callId, withLive);
+          }
+          this.toolOutputStore.appendDelta(
+            {
+              channelId: params.channel.id,
+              messageId: botMessage.id,
+              traceId: params.traceId,
+              botId: bot.id,
+              callId: ev.callId,
+            },
+            ev.delta,
+            existingTool
+              ? {
+                  toolName: existingTool.toolName,
+                  command: extractToolCommand(existingTool),
+                  cwd: typeof existingTool.args?.cwd === "string" ? existingTool.args.cwd : cwd,
+                }
+              : { toolName: "commandExecution", command: "", cwd }
+          );
+          continue;
+        }
         if (ev.type === "runtime_activity") {
           if (ev.phase) {
             setLiveActivityPhase(ev.phase, ev.message);
@@ -2850,8 +2931,34 @@ export class CollabEngine implements HubBackendBridge {
                 ? ev.toolCall.args
                 : prev?.args ?? {},
             resultPreview: ev.toolCall.resultPreview ?? prev?.resultPreview,
+            supportsLiveOutput: ev.toolCall.supportsLiveOutput ?? prev?.supportsLiveOutput,
+            exitCode: ev.toolCall.exitCode !== undefined ? ev.toolCall.exitCode : prev?.exitCode,
+            durationMs: ev.toolCall.durationMs !== undefined ? ev.toolCall.durationMs : prev?.durationMs,
             thoughtOffset: prev?.thoughtOffset ?? ev.toolCall.thoughtOffset ?? thought.length,
           };
+          if (merged.status === "completed" || merged.status === "error") {
+            this.toolOutputStore.flushCall(botMessage.id, merged.callId);
+          }
+          if (isCommandToolCall(merged) || this.toolOutputStore.hasCall(botMessage.id, merged.callId)) {
+            this.toolOutputStore.registerCall({
+              channelId: params.channel.id,
+              messageId: botMessage.id,
+              traceId: params.traceId,
+              botId: bot.id,
+              callId: merged.callId,
+              toolName: merged.toolName,
+              command: extractToolCommand(merged),
+              cwd: typeof merged.args?.cwd === "string" ? merged.args.cwd : cwd,
+              status:
+                merged.status === "error"
+                  ? "error"
+                  : merged.status === "completed"
+                    ? "completed"
+                    : "running",
+              exitCode: merged.exitCode,
+              live: Boolean(merged.supportsLiveOutput),
+            });
+          }
           if (params.traceId.startsWith("task_")) {
             const file = merged.args.file_path ?? merged.args.path;
             const label = typeof file === "string" ? `${merged.toolName} · ${path.basename(file)}` : merged.toolName;
@@ -2948,6 +3055,10 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     // 收口任何残留为 running/pending 的工具调用状态，避免消息完成后 UI 仍显示 running
+    this.toolOutputStore.settleMessageCalls(
+      botMessage.id,
+      finalStatus === "cancelled" ? "cancelled" : finalStatus === "error" ? "error" : "completed"
+    );
     const settledToolStatus: ToolCallSnapshot["status"] =
       finalStatus === "error" || finalStatus === "cancelled" ? "error" : "completed";
     for (const tc of toolCallsMap.values()) {
@@ -3599,6 +3710,7 @@ export class CollabEngine implements HubBackendBridge {
       await this.waitForChannelIdle(channelId, 5000);
     }));
     // Force-settle any turns that missed the shutdown deadline so SQLite never retains stale streaming rows.
+    this.toolOutputStore.dispose();
     this.liveStreamingMessages.clear();
     this.recoverInterruptedMessages();
   }

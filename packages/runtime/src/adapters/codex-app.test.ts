@@ -1,6 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
-import { CodexAppServerAdapter, sanitizeCodexToolArgs } from "./codex-app.js";
+import {
+  CodexAppServerAdapter,
+  computeMissingCommandOutput,
+  createStreamedCommandOutputState,
+  recordStreamedCommandDelta,
+  sanitizeCodexToolArgs,
+} from "./codex-app.js";
+import type { RuntimeEvent } from "@haoagent/shared";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -56,4 +63,157 @@ it("strips aggregatedOutput from Codex toolCall args while preserving command an
     changes: [{ path: "src/a.ts", diff: "+ok" }],
   };
   expect(sanitizeCodexToolArgs(fileItem)).toBe(fileItem);
+});
+
+it("deduplicates aggregatedOutput against already-streamed live deltas", () => {
+  const exact = createStreamedCommandOutputState();
+  recordStreamedCommandDelta(exact, "步骤 1\n");
+  recordStreamedCommandDelta(exact, "步骤 2\n");
+  expect(computeMissingCommandOutput(exact, "步骤 1\n步骤 2\n")).toBe("");
+
+  const partial = createStreamedCommandOutputState();
+  recordStreamedCommandDelta(partial, "步骤 1\n");
+  expect(computeMissingCommandOutput(partial, "步骤 1\n步骤 2\n")).toBe("步骤 2\n");
+
+  // No deltas received -> emit aggregatedOutput once
+  expect(computeMissingCommandOutput(createStreamedCommandOutputState(), "fast output\n")).toBe("fast output\n");
+
+  // Large > 64KB live stream does not duplicate aggregatedOutput
+  const big = createStreamedCommandOutputState();
+  const chunkA = "A".repeat(40_000);
+  const chunkB = "B".repeat(30_000);
+  recordStreamedCommandDelta(big, chunkA);
+  recordStreamedCommandDelta(big, chunkB);
+  expect(big.fullText).toBeNull();
+  expect(computeMissingCommandOutput(big, chunkA + chunkB)).toBe("");
+  expect(computeMissingCommandOutput(big, chunkA + chunkB + "TAIL")).toBe("TAIL");
+});
+
+it("streams live item/commandExecution/outputDelta for concurrent commands without duplicating aggregatedOutput", async () => {
+  let notifyHandler: ((method: string, params: Record<string, unknown>) => void) | undefined;
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation((cb) => {
+    notifyHandler = cb;
+  });
+  vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) => {
+    if (method === "initialize") return {};
+    if (method === "thread/start") {
+      return {
+        thread: { id: "thr_live" },
+        approvalPolicy: "on-request",
+        sandbox: { type: "workspaceWrite" },
+      };
+    }
+    if (method === "turn/start") return { turn: { id: "turn_1" } };
+    return {};
+  });
+
+  const session = await new CodexAppServerAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "",
+    runtimeConfig: {},
+    approvalPolicy: "ask-all",
+    mcpServers: [],
+  });
+
+  const events: RuntimeEvent[] = [];
+  const collectPromise = (async () => {
+    for await (const ev of session.sendTurn("run build")) {
+      events.push(ev);
+    }
+  })();
+
+  // Let turn/start attach
+  await Promise.resolve();
+  expect(notifyHandler).toBeDefined();
+
+  notifyHandler!("turn/started", { threadId: "thr_live", turn: { id: "turn_1" } });
+  // Two concurrent commands in the same turn
+  notifyHandler!("item/started", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    item: { id: "cmd_1", type: "commandExecution", command: "npm run build", status: "inProgress", aggregatedOutput: null },
+  });
+  notifyHandler!("item/started", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    item: { id: "cmd_2", type: "commandExecution", command: "npm test", status: "inProgress", aggregatedOutput: null },
+  });
+  // Interleaved live deltas with ANSI + Chinese + carriage return progress
+  notifyHandler!("item/commandExecution/outputDelta", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    itemId: "cmd_1",
+    delta: "\x1b[32m编译中 50%\x1b[0m\r",
+  });
+  notifyHandler!("item/commandExecution/outputDelta", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    itemId: "cmd_2",
+    delta: "测试通过 1/2\n",
+  });
+  notifyHandler!("item/commandExecution/outputDelta", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    itemId: "cmd_1",
+    delta: "\x1b[32m编译完成\x1b[0m\n",
+  });
+  // fileChange outputDelta still emits runtime_activity
+  notifyHandler!("item/fileChange/outputDelta", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    itemId: "fc_1",
+    delta: "diff",
+  });
+  // cmd_1 completes with identical aggregatedOutput -> must NOT emit duplicate tool_output
+  notifyHandler!("item/completed", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    item: {
+      id: "cmd_1",
+      type: "commandExecution",
+      command: "npm run build",
+      status: "completed",
+      exitCode: 0,
+      aggregatedOutput: "\x1b[32m编译中 50%\x1b[0m\r\x1b[32m编译完成\x1b[0m\n",
+    },
+  });
+  // cmd_2 completes with one extra tail line missed before completion -> emits ONLY the tail
+  notifyHandler!("item/completed", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    item: {
+      id: "cmd_2",
+      type: "commandExecution",
+      command: "npm test",
+      status: "failed",
+      exitCode: 1,
+      aggregatedOutput: "测试通过 1/2\n测试失败 2/2\n",
+    },
+  });
+  notifyHandler!("turn/completed", {
+    threadId: "thr_live",
+    turnId: "turn_1",
+    turn: { id: "turn_1", status: "completed" },
+  });
+
+  await collectPromise;
+  await session.close();
+
+  const cmd1Outputs = events.filter((e): e is Extract<RuntimeEvent, { type: "tool_output" }> => e.type === "tool_output" && e.callId === "cmd_1");
+  const cmd2Outputs = events.filter((e): e is Extract<RuntimeEvent, { type: "tool_output" }> => e.type === "tool_output" && e.callId === "cmd_2");
+  expect(cmd1Outputs.map((e) => e.delta).join("")).toBe("\x1b[32m编译中 50%\x1b[0m\r\x1b[32m编译完成\x1b[0m\n");
+  expect(cmd2Outputs.map((e) => e.delta)).toEqual(["测试通过 1/2\n", "测试失败 2/2\n"]);
+
+  const startedCmd1 = events.find((e) => e.type === "tool_call" && e.toolCall.callId === "cmd_1" && e.toolCall.status === "running");
+  expect(startedCmd1?.type === "tool_call" && startedCmd1.toolCall.resultPreview).toBeUndefined();
+  expect(startedCmd1?.type === "tool_call" && startedCmd1.toolCall.supportsLiveOutput).toBe(true);
+
+  const completedCmd2 = events.find((e) => e.type === "tool_call" && e.toolCall.callId === "cmd_2" && e.toolCall.status === "error");
+  expect(completedCmd2?.type === "tool_call" && completedCmd2.toolCall.exitCode).toBe(1);
+  expect(events.some((e) => e.type === "runtime_activity")).toBe(true);
 });

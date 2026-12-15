@@ -207,6 +207,12 @@ export interface ToolCallSnapshot {
   args: Record<string, unknown>;
   status: "pending" | "running" | "completed" | "error";
   resultPreview?: string;
+  /** Whether the runtime natively streams live output deltas for this tool call. */
+  supportsLiveOutput?: boolean;
+  /** Command exit code when reported by the runtime. */
+  exitCode?: number | null;
+  /** Command duration in milliseconds when reported by the runtime. */
+  durationMs?: number | null;
   /** The native tool's actual patch, when available. Each line includes its diff marker. */
   filePatch?: { path: string; lines: string[]; kind: "create" | "update"; staged?: boolean };
   /** Offset in MessageRecord.thought when this tool call started, used for interleaved timeline rendering. */

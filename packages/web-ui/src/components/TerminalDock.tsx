@@ -6,6 +6,9 @@ import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import { arrange, type Box } from "../terminal-layout.js";
 import type { Pane, TerminalState } from "../use-terminals.js";
+import type { ToolOutputState } from "../use-tool-outputs.js";
+import { formatByteCount, shortCommandTitle, stripAnsiForPreview, unwrapCommandLabel, type ToolOutputEntry } from "../tool-outputs.js";
+import type { WsConnectionPhase } from "../api.js";
 import { TerminalCommands } from "./TerminalCommands.js";
 import { TerminalSettings } from "./TerminalSettings.js";
 import { fonts, shellNames, type TerminalPreferences } from "../terminal-preferences.js";
@@ -32,6 +35,311 @@ function appearance(node: HTMLElement, { dark, font, size }: TerminalPreferences
 }
 
 type DraftAction = { insertDraft?: (text: string) => void };
+
+function aiStatusLabel(entry: ToolOutputEntry): string {
+  if (entry.status === "running") return entry.live ? "实时运行中" : "执行中";
+  if (entry.status === "cancelled") return "已取消";
+  if (entry.status === "error") {
+    return typeof entry.exitCode === "number" ? `失败 · 退出码 ${entry.exitCode}` : "执行失败";
+  }
+  if (!entry.live && entry.totalChars === 0) return "结果预览";
+  return typeof entry.exitCode === "number" ? `已完成 · 退出码 ${entry.exitCode}` : "已完成";
+}
+
+function AiOutputScreen({
+  entry,
+  botName,
+  visible,
+  prefs,
+  openFile,
+  insertDraft,
+  find,
+  dismiss,
+  wsPhase,
+}: DraftAction & {
+  entry: ToolOutputEntry;
+  botName?: string;
+  visible: boolean;
+  prefs: TerminalPreferences;
+  openFile: OpenTerminalFile;
+  find: boolean;
+  dismiss: () => void;
+  wsPhase: WsConnectionPhase;
+}) {
+  const currentOpen = useRef(openFile);
+  currentOpen.current = openFile;
+  const container = useRef<HTMLDivElement>(null);
+  const instance = useRef<{ term: Terminal; search: SearchAddon; fit: FitAddon } | null>(null);
+  const writtenRef = useRef({ text: "", totalChars: 0, droppedChars: 0, usingFallback: false });
+  const [followTail, setFollowTail] = useState(true);
+  const followRef = useRef(true);
+  followRef.current = followTail;
+  const [selected, setSelected] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [query, setQuery] = useState("");
+  const [missing, setMissing] = useState(false);
+
+  const effectiveText =
+    entry.output.length > 0
+      ? entry.output
+      : entry.status !== "running" && entry.fallbackPreview
+        ? entry.fallbackPreview
+        : "";
+  const commandLabel = unwrapCommandLabel(entry.command) || entry.command || entry.toolName;
+
+  useEffect(() => {
+    const node = container.current!;
+    const term = new Terminal({
+      ...appearance(node, prefs.value),
+      lineHeight: 1.35,
+      scrollback: 5000,
+      minimumContrastRatio: 5,
+      cursorBlink: false,
+      cursorInactiveStyle: "none",
+      disableStdin: true,
+      convertEol: true,
+    });
+    const fit = new FitAddon();
+    const search = new SearchAddon();
+    term.loadAddon(fit);
+    term.loadAddon(search);
+    instance.current = { term, search, fit };
+    writtenRef.current = { text: "", totalChars: 0, droppedChars: 0, usingFallback: false };
+    term.open(node);
+    if (term.textarea) {
+      term.textarea.readOnly = true;
+      term.textarea.setAttribute("aria-readonly", "true");
+      term.textarea.setAttribute("aria-label", "AI 命令只读输出");
+    }
+    if (entry.cwd) {
+      const cwd = entry.cwd;
+      term.registerLinkProvider({
+        provideLinks: (row, done) =>
+          done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line))),
+      });
+    }
+    term.onSelectionChange(() => setSelected(term.hasSelection()));
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown") return false;
+      if (e.ctrlKey && e.code === "KeyC" && term.hasSelection()) {
+        e.preventDefault();
+        void navigator.clipboard.writeText(term.getSelection());
+        return false;
+      }
+      if (e.ctrlKey && e.shiftKey && e.code === "KeyF") return false;
+      // Strictly read-only: never let keyboard input write into the AI output screen.
+      return false;
+    });
+    const onScroll = () => {
+      const buf = term.buffer.active;
+      const atBottom = buf.viewportY >= buf.baseY - 1;
+      setFollowTail(atBottom);
+    };
+    const scrollDisposable = term.onScroll(onScroll);
+    const observer = new ResizeObserver(() => {
+      if (!node.clientWidth || !node.clientHeight) return;
+      fit.fit();
+    });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      scrollDisposable.dispose();
+      instance.current = null;
+      term.dispose();
+    };
+  }, [entry.key]);
+
+  useEffect(() => {
+    const current = instance.current;
+    if (!current) return;
+    const { term } = current;
+    const prev = writtenRef.current;
+
+    const afterWrite = () => {
+      if (followRef.current) term.scrollToBottom();
+    };
+
+    if (entry.output.length > 0) {
+      if (prev.usingFallback || entry.totalChars < prev.totalChars) {
+        term.reset();
+        term.write(entry.output, afterWrite);
+      } else if (entry.totalChars > prev.totalChars) {
+        const added = entry.totalChars - prev.totalChars;
+        if (added <= entry.output.length) {
+          term.write(entry.output.slice(entry.output.length - added), afterWrite);
+        } else {
+          term.reset();
+          term.write(entry.output, afterWrite);
+        }
+      } else if (entry.output !== prev.text) {
+        term.reset();
+        term.write(entry.output, afterWrite);
+      }
+      writtenRef.current = {
+        text: entry.output,
+        totalChars: entry.totalChars,
+        droppedChars: entry.droppedChars,
+        usingFallback: false,
+      };
+    } else if (entry.status !== "running" && entry.fallbackPreview && prev.text !== entry.fallbackPreview) {
+      if (prev.text) term.reset();
+      term.write(entry.fallbackPreview, afterWrite);
+      writtenRef.current = {
+        text: entry.fallbackPreview,
+        totalChars: 0,
+        droppedChars: 0,
+        usingFallback: true,
+      };
+    }
+  }, [entry.output, entry.totalChars, entry.droppedChars, entry.status, entry.fallbackPreview]);
+
+  useEffect(() => {
+    const node = container.current;
+    const current = instance.current;
+    if (!node || !current) return;
+    current.term.options = {
+      ...appearance(node, prefs.value),
+      cursorBlink: false,
+      cursorInactiveStyle: "none",
+      disableStdin: true,
+      convertEol: true,
+    };
+    if (visible && node.clientWidth && node.clientHeight) {
+      current.fit.fit();
+      if (followRef.current) current.term.scrollToBottom();
+    }
+  }, [prefs.value.dark, prefs.value.font, prefs.value.size, visible]);
+
+  function searchFor(text: string, back = false) {
+    const search = instance.current?.search;
+    setQuery(text);
+    setMissing(!!text && !(back ? search?.findPrevious(text) : search?.findNext(text)));
+    if (!text) instance.current?.term.clearSelection();
+  }
+
+  function handleCopyAll() {
+    const plain = stripAnsiForPreview(effectiveText);
+    if (!plain) return;
+    void navigator.clipboard?.writeText(plain).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1400);
+      },
+      () => {}
+    );
+  }
+
+  const disconnectedWhileRunning =
+    entry.status === "running" && (wsPhase === "reconnecting" || wsPhase === "disconnected");
+
+  return (
+    <div
+      className="term-screen term-ai-screen"
+      hidden={!visible}
+      data-active={visible}
+      data-ai-output="true"
+      data-readonly="true"
+      data-call-id={entry.callId}
+      data-status={entry.status}
+    >
+      <div className="term-ai-head">
+        <span className="term-ai-badge">AI 只读</span>
+        <span className={`term-ai-status ${entry.status}`} role="status">
+          {entry.status === "running" && <span className="activity-spinner" aria-hidden="true" />}
+          {aiStatusLabel(entry)}
+        </span>
+        {botName && <span className="term-ai-bot">{botName}</span>}
+        <code className="term-ai-cmd" title={entry.command || entry.toolName}>
+          $ {commandLabel}
+        </code>
+        {entry.droppedChars > 0 && (
+          <span
+            className="term-ai-notice"
+            title={`总输出 ${formatByteCount(entry.totalChars)}，为保障性能已省略前 ${formatByteCount(entry.droppedChars)}`}
+          >
+            已省略前 {formatByteCount(entry.droppedChars)}
+          </span>
+        )}
+        {disconnectedWhileRunning && (
+          <span className="term-ai-notice warn" role="alert">
+            连接中断，重连后自动补齐
+          </span>
+        )}
+        {entry.status === "running" && !followTail && (
+          <button
+            type="button"
+            className="term-ai-action"
+            onClick={() => {
+              setFollowTail(true);
+              instance.current?.term.scrollToBottom();
+            }}
+          >
+            跟随末尾
+          </button>
+        )}
+        {effectiveText && (
+          <button type="button" className="term-ai-action" onClick={handleCopyAll}>
+            {copied ? "已复制" : "复制输出"}
+          </button>
+        )}
+      </div>
+      {find && visible && (
+        <div className="term-find">
+          <input
+            autoFocus
+            placeholder="查找命令输出"
+            aria-label="查找命令输出"
+            value={query}
+            onChange={(e) => searchFor(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") dismiss();
+              if (e.key === "Enter") searchFor(query, e.shiftKey);
+            }}
+          />
+          {missing && <span>无匹配</span>}
+          <button className="icon-btn" title="上一个" onClick={() => searchFor(query, true)}>
+            <IconChevronUp />
+          </button>
+          <button className="icon-btn" title="下一个" onClick={() => searchFor(query)}>
+            <IconChevronDown />
+          </button>
+          <button className="icon-btn" title="关闭查找" onClick={dismiss}>
+            <IconClose />
+          </button>
+        </div>
+      )}
+      <div className="term-ai-body">
+        <div ref={container} className="term-surface" />
+        {!effectiveText && (
+          <div className="term-ai-empty" role="status">
+            {entry.status === "running"
+              ? entry.live
+                ? "命令运行中，等待输出…"
+                : "命令运行中… 当前引擎不支持实时输出流，完成后将显示结果预览。"
+              : "该命令未产生输出。"}
+          </div>
+        )}
+      </div>
+      {selected && visible && insertDraft && (
+        <button
+          className="term-to-draft btn"
+          title="插入会话草稿"
+          onClick={() => {
+            const text = instance.current?.term.getSelection();
+            if (text) {
+              instance.current?.term.blur();
+              instance.current?.term.clearSelection();
+              dismiss();
+              insertDraft(text);
+            }
+          }}
+        >
+          <IconChat /> 插入会话草稿
+        </button>
+      )}
+    </div>
+  );
+}
 
 function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state, expanded, update, find, dismiss }: DraftAction & {
   openFile: OpenTerminalFile; prefs: TerminalPreferences; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void;
@@ -175,14 +483,36 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
   </div>;
 }
 
-export default function TerminalDock({ state, prefs, openFile, insertDraft }: DraftAction & { openFile: OpenTerminalFile; state: TerminalState; prefs: TerminalPreferences }) {
+export default function TerminalDock({
+  state,
+  aiOutputs,
+  botNames,
+  prefs,
+  openFile,
+  insertDraft,
+}: DraftAction & {
+  openFile: OpenTerminalFile;
+  state: TerminalState;
+  aiOutputs?: ToolOutputState;
+  botNames?: Map<string, string>;
+  prefs: TerminalPreferences;
+}) {
   const [panel, setPanel] = useState<"commands" | "settings" | null>(null);
-  useEffect(() => { setPanel(null); }, [state.active?.focus]);
+  const aiActive = !state.floating ? aiOutputs?.active : undefined;
+  const aiLocal = !state.floating ? aiOutputs?.localTabs ?? [] : [];
+  const manualActive = aiActive ? undefined : state.active;
+  const visible = Boolean(manualActive || aiActive);
+  const isExpanded = Boolean(state.expanded || (!state.floating && aiOutputs?.expanded));
+  const activeKey = aiActive ? `ai:${aiActive.key}` : manualActive?.focus ?? "";
+
+  useEffect(() => { setPanel(null); }, [activeKey]);
   function dismiss() {
     setPanel(null);
-    stage.current?.querySelector<HTMLTextAreaElement>('[data-active=true] textarea')?.focus();
+    if (manualActive) {
+      stage.current?.querySelector<HTMLTextAreaElement>('[data-active=true] textarea')?.focus();
+    }
   }
-  const { tabs, local, active, create, select, close, expanded, update } = state;
+  const { tabs, local, create, select, close, update } = state;
   const stage = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
@@ -193,7 +523,7 @@ export default function TerminalDock({ state, prefs, openFile, insertDraft }: Dr
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const { boxes, dividers } = arrange(active?.layout, size.width, size.height);
+  const { boxes, dividers } = arrange(manualActive?.layout, size.width, size.height);
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const row = strip.current;
@@ -203,16 +533,19 @@ export default function TerminalDock({ state, prefs, openFile, insertDraft }: Dr
     const viewport = row.getBoundingClientRect();
     if (bounds.left < viewport.left) row.scrollLeft += bounds.left - viewport.left;
     else if (bounds.right > viewport.right) row.scrollLeft += bounds.right - viewport.right;
-  }, [active?.id, expanded]);
+  }, [manualActive?.id, aiActive?.key, isExpanded]);
   const [height, setHeight] = useState(246);
   const [findId, setFindId] = useState("");
   const drag = useRef<{ y: number; height: number } | null>(null);
-  return <section aria-label={state.floating ? "浮动终端面板" : "终端面板"} hidden={!active} className={`term-dock${state.floating ? " floating" : ""}${expanded ? " full" : ""}`}
-    style={{ height: expanded ? "100%" : state.floating ? "56vh" : height }} onKeyDown={e => {
+  return <section aria-label={state.floating ? "浮动终端面板" : "终端面板"} hidden={!visible} className={`term-dock${state.floating ? " floating" : ""}${isExpanded ? " full" : ""}`}
+    style={{ height: isExpanded ? "100%" : state.floating ? "56vh" : height }} onKeyDown={e => {
       e.stopPropagation();
-      if (e.ctrlKey && e.shiftKey && e.code === "KeyF" && active) { e.preventDefault(); setFindId(active.focus); }
+      if (e.ctrlKey && e.shiftKey && e.code === "KeyF") {
+        if (aiActive) { e.preventDefault(); setFindId(`ai:${aiActive.key}`); }
+        else if (manualActive) { e.preventDefault(); setFindId(manualActive.focus); }
+      }
     }}>
-    {!expanded && !state.floating && <div className="term-divider" role="separator" aria-label="调整终端高度" onPointerDown={e => {
+    {!isExpanded && !state.floating && <div className="term-divider" role="separator" aria-label="调整终端高度" onPointerDown={e => {
       e.currentTarget.setPointerCapture(e.pointerId);
       drag.current = { y: e.clientY, height: e.currentTarget.parentElement!.clientHeight };
     }} onPointerMove={e => {
@@ -220,30 +553,79 @@ export default function TerminalDock({ state, prefs, openFile, insertDraft }: Dr
     }} onLostPointerCapture={() => { drag.current = null; }} />}
     <div className="term-bar">
       {state.floating && <strong className="term-caption">浮动终端</strong>}
-      <div className="term-tabs" ref={strip} onWheel={e => { e.currentTarget.scrollLeft += e.deltaY; }}>{local.map(t => <button key={t.id} className="term-tab" aria-pressed={active?.id === t.id}
-        title={`${t.cwd}${t.pid ? ` · PID ${t.pid}` : ""}`} onClick={() => select(t.id, !!expanded)}>
-        <IconTerminal />{t.title}{t.status === "exited" ? " · 已退出" : t.status === "starting" ? " …" : ""}
-      </button>)}</div>
-      <button className="icon-btn" title="新建终端" onClick={() => create()}><IconPlus /></button>
-      {window.__HAOAGENT_TERMINAL__?.windows && <select className="term-shell" title="选择 Shell 新建终端" aria-label="选择 Shell 新建终端" value="" onChange={e => create(e.target.value as keyof typeof shellNames)}>
+      <div className="term-tabs" ref={strip} onWheel={e => { e.currentTarget.scrollLeft += e.deltaY; }}>
+        {local.map(t => <button key={t.id} className="term-tab" aria-pressed={manualActive?.id === t.id}
+          title={`${t.cwd}${t.pid ? ` · PID ${t.pid}` : ""}`} onClick={() => {
+            aiOutputs?.select("");
+            select(t.id, isExpanded);
+          }}>
+          <IconTerminal />{t.title}{t.status === "exited" ? " · 已退出" : t.status === "starting" ? " …" : ""}
+        </button>)}
+        {aiLocal.map(entry => {
+          const botLabel = botNames?.get(entry.botId);
+          return <button
+            key={`ai:${entry.key}`}
+            className="term-tab ai-output"
+            aria-pressed={aiActive?.key === entry.key}
+            title={`AI 命令输出（只读）${botLabel ? ` · ${botLabel}` : ""} · ${entry.command || entry.toolName} · ${aiStatusLabel(entry)}`}
+            onClick={() => {
+              select("");
+              aiOutputs?.select(entry.key, isExpanded);
+            }}
+          >
+            <span className={`term-ai-dot ${entry.status}`} aria-hidden="true" />
+            <span className="term-ai-tab-tag">AI</span>
+            <span className="term-ai-tab-label">{shortCommandTitle(entry.command, entry.toolName)}</span>
+          </button>;
+        })}
+      </div>
+      {state.available && <button className="icon-btn" title="新建终端" onClick={() => {
+        aiOutputs?.select("");
+        create();
+      }}><IconPlus /></button>}
+      {state.available && window.__HAOAGENT_TERMINAL__?.windows && <select className="term-shell" title="选择 Shell 新建终端" aria-label="选择 Shell 新建终端" value="" onChange={e => {
+        aiOutputs?.select("");
+        create(e.target.value as keyof typeof shellNames);
+      }}>
         <option value="" disabled>⌄</option>{(Object.keys(shellNames) as (keyof typeof shellNames)[]).filter(k => k !== "shell").map(k => <option key={k} value={k} disabled={!prefs.shells.includes(k)}>{shellNames[k]}{!prefs.shells.includes(k) && "（未检测到）"}</option>)}
       </select>}
-      {active && <>
+      {manualActive && <>
         <button className="icon-btn" title="左右分屏" onClick={() => state.split("x")}><IconColumns size={16} /></button>
         <button className="icon-btn" title="上下分屏" onClick={() => state.split("y")}><IconColumns size={16} className="term-rows" /></button>
-        <button className="icon-btn" title="查找终端输出" onClick={() => setFindId(findId === active.focus ? "" : active.focus)}><IconSearch /></button>
+        <button className="icon-btn" title="查找终端输出" onClick={() => setFindId(findId === manualActive.focus ? "" : manualActive.focus)}><IconSearch /></button>
         <button className="icon-btn" title="快捷命令" aria-expanded={panel === "commands"} onClick={() => setPanel(panel === "commands" ? null : "commands")}><IconZap /></button>
         <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={() => setPanel(panel === "settings" ? null : "settings")}><IconSettings /></button>
-        {!state.floating && <button className="icon-btn" title={expanded ? "停靠到底部" : "最大化终端"} onClick={() => select(active.id, !expanded)}>{expanded ? <IconChevronDown /> : <IconChevronUp />}</button>}
+        {!state.floating && <button className="icon-btn" title={isExpanded ? "停靠到底部" : "最大化终端"} onClick={() => select(manualActive.id, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>}
         <button className="icon-btn" title="收起终端" onClick={() => select("")}><IconMinus /></button>
-        <button className="icon-btn" title={active.panes.length > 1 ? "结束并关闭全部窗格" : "结束并关闭当前终端"} onClick={() => close([active.id])}><IconClose /></button>
+        <button className="icon-btn" title={manualActive.panes.length > 1 ? "结束并关闭全部窗格" : "结束并关闭当前终端"} onClick={() => close([manualActive.id])}><IconClose /></button>
+      </>}
+      {aiActive && aiOutputs && <>
+        <button className="icon-btn" title="查找命令输出" onClick={() => setFindId(findId === `ai:${aiActive.key}` ? "" : `ai:${aiActive.key}`)}><IconSearch /></button>
+        <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={() => setPanel(panel === "settings" ? null : "settings")}><IconSettings /></button>
+        <button className="icon-btn" title={isExpanded ? "停靠到底部" : "最大化终端"} onClick={() => aiOutputs.select(aiActive.key, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>
+        <button className="icon-btn" title="收起面板" onClick={() => aiOutputs.select("")}><IconMinus /></button>
+        <button className="icon-btn" title="关闭此只读输出标签" onClick={() => aiOutputs.closeOutput(aiActive.key)}><IconClose /></button>
       </>}
     </div>
     {panel === "settings" && <TerminalSettings prefs={prefs} dismiss={dismiss} />}
-    {panel === "commands" && active && <TerminalCommands key={active.focus} target={active.panes.find(p => p.id === active.focus)!} dismiss={dismiss} />}
+    {panel === "commands" && manualActive && <TerminalCommands key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} dismiss={dismiss} />}
     <div className="term-stage" data-dark={prefs.value.dark} ref={stage}>
       {tabs.flatMap(t => t.panes).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} tab={p} box={boxes.get(p.id)} state={state}
-        focused={active?.focus === p.id} expanded={!!expanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} />)}
+        focused={manualActive?.focus === p.id} expanded={isExpanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} />)}
+      {!state.floating && aiOutputs && aiOutputs.openEntries.map(entry => (
+        <AiOutputScreen
+          key={`ai:${entry.key}`}
+          entry={entry}
+          botName={botNames?.get(entry.botId)}
+          visible={aiActive?.key === entry.key}
+          prefs={prefs}
+          openFile={openFile}
+          insertDraft={insertDraft}
+          find={findId === `ai:${entry.key}`}
+          dismiss={() => setFindId("")}
+          wsPhase={aiOutputs.wsPhase}
+        />
+      ))}
       {dividers.map(({ id, axis, box, start, span, ratio }) => <div key={`split:${id}`} className={`term-split ${axis}`}
         role="separator" tabIndex={0} aria-orientation={axis === "x" ? "vertical" : "horizontal"} aria-label="调整窗格比例"
         aria-valuenow={Math.round(ratio * 100)} style={box} onDoubleClick={() => state.resize(id, .5)}

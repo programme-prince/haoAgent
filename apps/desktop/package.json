@@ -9,6 +9,7 @@
     "dev": "tsc -p tsconfig.json && node scripts/launch-electron.mjs .",
     "test": "vitest run --passWithNoTests --dir src",
     "test:terminal:win": "node scripts/test-terminal.mjs && node scripts/launch-electron.mjs scripts/test-terminal-ui.mjs",
+    "test:terminal:t18": "node scripts/launch-electron.mjs scripts/test-terminal-t18.mjs",
     "build:icon": "node scripts/launch-electron.mjs scripts/build-icon.mjs",
     "pack:win": "node scripts/pack-win.mjs"
   },

@@ -17,7 +17,7 @@ export type Pane = {
 type Group = { root: string; id: string; channelId: string; cwd: string; layout: Layout; focus: string; panes: Pane[] };
 export type ShellTab = Group & Pick<Pane, "title" | "status" | "pid">;
 
-export function useTerminals(channelId: string, cwd: string, enabled: boolean, defaultShell: TerminalShell, floating = false) {
+export function useTerminals(channelId: string, cwd: string, enabled: boolean, defaultShell: TerminalShell, floating = false, onActivate?: () => void) {
   const bridge = window.__HAOAGENT_TERMINAL__;
   const [groups, setTabs] = useState<Group[]>([]);
   const tabs: ShellTab[] = groups.map(g => {
@@ -34,7 +34,10 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
   const active = enabled ? local.find(t => t.id === (expanded || selected[key])) : undefined;
   const available = !!(bridge && enabled && channelId && cwd);
   const select = (id: string, full = false) => {
-    if (id) lastVisible.current.set(key, id);
+    if (id) {
+      lastVisible.current.set(key, id);
+      onActivate?.();
+    }
     setSelected(prev => ({ ...prev, [key]: id }));
     setExpanded(full ? id : "");
   };

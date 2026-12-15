@@ -92,6 +92,68 @@ export function sanitizeCodexToolArgs(item: Record<string, unknown>): Record<str
   return rest;
 }
 
+const STREAMED_DEDUP_FULL_LIMIT = 64 * 1024;
+const STREAMED_DEDUP_TAIL_LIMIT = 4 * 1024;
+
+export interface StreamedCommandOutputState {
+  receivedDelta: boolean;
+  emittedChars: number;
+  fullText: string | null;
+  tail: string;
+}
+
+export function createStreamedCommandOutputState(): StreamedCommandOutputState {
+  return { receivedDelta: false, emittedChars: 0, fullText: "", tail: "" };
+}
+
+export function recordStreamedCommandDelta(state: StreamedCommandOutputState, delta: string): void {
+  if (!delta) return;
+  state.receivedDelta = true;
+  state.emittedChars += delta.length;
+  if (state.fullText !== null) {
+    if (state.fullText.length + delta.length <= STREAMED_DEDUP_FULL_LIMIT) {
+      state.fullText += delta;
+    } else {
+      state.fullText = null;
+    }
+  }
+  const combined = state.tail + delta;
+  state.tail =
+    combined.length > STREAMED_DEDUP_TAIL_LIMIT
+      ? combined.slice(-STREAMED_DEDUP_TAIL_LIMIT)
+      : combined;
+}
+
+/**
+ * Computes only the portion of `aggregatedOutput` not already delivered via live `outputDelta`.
+ * Prevents duplicating streamed chunks when Codex emits `item/completed`.
+ */
+export function computeMissingCommandOutput(
+  state: StreamedCommandOutputState | undefined,
+  aggregatedOutput: string
+): string {
+  if (!aggregatedOutput) return "";
+  if (!state || !state.receivedDelta) return aggregatedOutput;
+  if (state.fullText !== null) {
+    if (aggregatedOutput === state.fullText) return "";
+    if (aggregatedOutput.startsWith(state.fullText)) {
+      return aggregatedOutput.slice(state.fullText.length);
+    }
+    if (state.fullText.includes(aggregatedOutput)) return "";
+    const normAgg = aggregatedOutput.replace(/\r\n/g, "\n");
+    const normFull = state.fullText.replace(/\r\n/g, "\n");
+    if (normAgg === normFull || normFull.includes(normAgg)) return "";
+    if (normAgg.startsWith(normFull)) return normAgg.slice(normFull.length);
+    return "";
+  }
+  if (aggregatedOutput.length <= state.emittedChars) return "";
+  if (state.tail.length >= 32) {
+    const idx = aggregatedOutput.lastIndexOf(state.tail);
+    if (idx >= 0) return aggregatedOutput.slice(idx + state.tail.length);
+  }
+  return "";
+}
+
 function buildCodexMcpConfig(mcpServers: McpServerConfig[]) {
   const configured: Record<string, Record<string, unknown>> = Object.create(null);
   let hubToken: string | undefined;
@@ -218,6 +280,7 @@ class CodexAppSession implements RuntimeSession {
   private turnError = "";
   private model?: string;
   private lastUsageKey?: string;
+  private readonly commandOutputs = new Map<string, StreamedCommandOutputState>();
   private readonly pendingApprovals = new Map<
     string,
     (decision: { decision: "allow" | "deny"; reason?: string }) => void
@@ -239,6 +302,7 @@ class CodexAppSession implements RuntimeSession {
     this.rpc.start();
 
     this.rpc.onExit((error) => {
+      this.commandOutputs.clear();
       this.activeQueue?.push({ type: "error", code: "CODEX_EXIT", message: error.message });
       this.activeQueue?.end();
     });
@@ -277,10 +341,21 @@ class CodexAppSession implements RuntimeSession {
         if (delta) queue.push({ type: "thought_delta", text: delta });
       } else if (method === "item/reasoning/textDelta") {
         queue.push({ type: "runtime_activity", phase: "thinking" });
-      } else if (
-        method === "item/commandExecution/outputDelta" ||
-        method === "item/fileChange/outputDelta"
-      ) {
+      } else if (method === "item/commandExecution/outputDelta") {
+        const callId = String(params.itemId || "");
+        const delta = typeof params.delta === "string" ? params.delta : "";
+        if (callId && delta) {
+          let state = this.commandOutputs.get(callId);
+          if (!state) {
+            state = createStreamedCommandOutputState();
+            this.commandOutputs.set(callId, state);
+          }
+          recordStreamedCommandDelta(state, delta);
+          queue.push({ type: "tool_output", callId, delta, stream: "combined" });
+        } else {
+          queue.push({ type: "runtime_activity" });
+        }
+      } else if (method === "item/fileChange/outputDelta") {
         queue.push({ type: "runtime_activity" });
       } else if (method === "item/started" || method === "item/completed") {
         const item = (params.item as Record<string, unknown>) ?? {};
@@ -297,10 +372,30 @@ class CodexAppSession implements RuntimeSession {
           queue.push({ type: "runtime_activity" });
         }
         if (itemType === "commandExecution" || itemType === "mcpToolCall" || itemType === "fileChange") {
+          const callId = String(item.id || crypto.randomBytes(4).toString("hex"));
+          const aggregatedOutput =
+            typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
+          if (itemType === "commandExecution" && method === "item/started") {
+            if (!this.commandOutputs.has(callId)) {
+              this.commandOutputs.set(callId, createStreamedCommandOutputState());
+            }
+          } else if (itemType === "commandExecution" && method === "item/completed") {
+            const state = this.commandOutputs.get(callId);
+            if (aggregatedOutput) {
+              const missing = computeMissingCommandOutput(state, aggregatedOutput);
+              if (missing) {
+                const nextState = state ?? createStreamedCommandOutputState();
+                recordStreamedCommandDelta(nextState, missing);
+                this.commandOutputs.set(callId, nextState);
+                queue.push({ type: "tool_output", callId, delta: missing, stream: "combined" });
+              }
+            }
+            this.commandOutputs.delete(callId);
+          }
           queue.push({
             type: "tool_call",
             toolCall: {
-              callId: String(item.id || crypto.randomBytes(4).toString("hex")),
+              callId,
               toolName:
                 itemType === "mcpToolCall"
                   ? String(item.tool || itemType)
@@ -309,14 +404,22 @@ class CodexAppSession implements RuntimeSession {
               status: item.status === "failed" || item.status === "declined" ? "error" :
                 method === "item/completed" ? "completed" : "running",
               resultPreview:
-                item.aggregatedOutput !== undefined
-                  ? truncateToolPreview(String(item.aggregatedOutput))
+                aggregatedOutput !== undefined
+                  ? truncateToolPreview(aggregatedOutput)
                   : undefined,
+              ...(itemType === "commandExecution"
+                ? {
+                    supportsLiveOutput: true,
+                    ...(typeof item.exitCode === "number" ? { exitCode: item.exitCode } : {}),
+                    ...(typeof item.durationMs === "number" ? { durationMs: item.durationMs } : {}),
+                  }
+                : {}),
             },
           });
         }
       } else if (method === "turn/completed") {
         this.activeTurnId = null;
+        this.commandOutputs.clear();
         const turn = params.turn as { status?: string; error?: { message?: string } };
         if (turn?.error?.message || turn?.status === "failed") {
           queue.push({ type: "error", code: "CODEX_TURN_ERROR", message: turn.error?.message || this.turnError || "Codex 请求失败" });
@@ -398,6 +501,7 @@ class CodexAppSession implements RuntimeSession {
     this.activeQueue = queue;
     this.accumulatedText = "";
     this.turnError = "";
+    this.commandOutputs.clear();
 
     if (this.externalSessionId) {
       queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });
@@ -467,6 +571,7 @@ class CodexAppSession implements RuntimeSession {
   }
 
   async close(): Promise<void> {
+    this.commandOutputs.clear();
     await this.rpc.close();
   }
 }

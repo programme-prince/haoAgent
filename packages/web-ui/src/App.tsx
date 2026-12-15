@@ -51,6 +51,7 @@ import {
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
 import { useTerminalPreferences } from "./terminal-preferences.js";
 import { useTerminals, type ShellTab } from "./use-terminals.js";
+import { useToolOutputs } from "./use-tool-outputs.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./components/InlineRenameInput.js";
@@ -564,10 +565,22 @@ export function App() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   });
+  const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
   const terminals = useTerminals(activeChannelId, activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir,
-    !showSettings && workspaceView === "chat", terminalPrefs.value.shell);
+    !showSettings && workspaceView === "chat", terminalPrefs.value.shell, false, () => toolOutputsRef.current?.select(""));
+  const terminalsSelectRef = useRef(terminals.select);
+  terminalsSelectRef.current = terminals.select;
+  const toolOutputs = useToolOutputs(
+    activeChannelId,
+    !showSettings && workspaceView === "chat",
+    wsState.phase,
+    () => terminalsSelectRef.current("")
+  );
+  toolOutputsRef.current = toolOutputs;
+  const botNameMap = useMemo(() => new Map(bots.map((b) => [b.id, b.name])), [bots]);
   const expandedTerminal = terminals.active && terminals.expanded ? terminals.active.id : "";
-  const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal
+  const expandedAiOutput = toolOutputs.active && toolOutputs.expanded ? toolOutputs.active.key : "";
+  const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal && !expandedAiOutput
     ? activeChannelId
     : "";
   const visibleChatIdRef = useRef(visibleChatId);
@@ -865,6 +878,7 @@ export function App() {
 
   const openChannelTab = (channelId: string) => {
     terminals.setExpanded("");
+    toolOutputs.setExpanded("");
     saveVisibleChatScroll();
     closeSettings();
     setWorkspaceView("chat");
@@ -937,6 +951,7 @@ export function App() {
       return [...prev, nextTab];
     });
     terminals.setExpanded("");
+    toolOutputs.setExpanded("");
     setActiveFileTabId(tabId);
   };
 
@@ -978,6 +993,7 @@ export function App() {
       return [...prev, nextTab];
     });
     terminals.setExpanded("");
+    toolOutputs.setExpanded("");
     setActiveFileTabId(tabId);
   };
 
@@ -1018,6 +1034,7 @@ export function App() {
       return [...prev, nextTab];
     });
     terminals.setExpanded("");
+    toolOutputs.setExpanded("");
     setActiveFileTabId(tabId);
   };
 
@@ -1167,6 +1184,7 @@ export function App() {
     const path = channel.type === "group" ? resolveChannelWorkspacePath(channel) : channel.workspaceRoot || (owner ? resolveBotWorkspacePath(owner) : "");
     if (tab.root !== path) return showToastMsg("会话目录已变更，请关闭旧终端并新建终端");
     openChannelTab(tab.channelId);
+    toolOutputs.select("");
     terminals.setExpanded(tab.id);
   };
   const activeWorkspaceTabKey = useMemo(() => {
@@ -1219,6 +1237,7 @@ export function App() {
         if (keep) activateTerminal(keep);
       } else if (focusKey.startsWith("ft:")) {
         terminals.setExpanded("");
+    toolOutputs.setExpanded("");
         closeSettings();
         setWorkspaceView("chat");
         setActiveFileTabId(focusKey.slice(3));
@@ -1305,6 +1324,7 @@ export function App() {
         setWorkspaceView("chat");
         setOpenFileTabs((prev) => [...prev, { ...entry.tab, isPreview: false, isDirty: false }]);
         terminals.setExpanded("");
+    toolOutputs.setExpanded("");
         setActiveFileTabId(entry.tab.tabId);
         return;
       }
@@ -1539,6 +1559,8 @@ export function App() {
         }
       }
 
+      toolOutputsRef.current?.onEnvelope(env);
+
       if (env.channelId !== activeChannelRef.current) return;
 
       if (ev.type === "message.created") {
@@ -1687,6 +1709,7 @@ export function App() {
       const [msgRes, queueRes] = await Promise.all([
         api.listMessages(channelId),
         api.listChannelQueue(channelId).catch(() => null),
+        toolOutputsRef.current?.syncChannel(channelId),
       ]);
       if (activeChannelRef.current !== channelId) return;
       setMessages((previous) => {
@@ -2840,6 +2863,7 @@ export function App() {
     const fence = "`".repeat((text.match(/`+/g) ?? []).reduce<number>((n, run) => Math.max(n, run.length + 1), 3));
     if (floating.active) floating.select("");
     if (terminals.active) terminals.select("");
+    if (toolOutputs.active) toolOutputs.select("");
     openChannelTab(activeChannel.id);
     setDraft(prior => `${prior}${prior ? "\n\n" : ""}${fence}text\n${text}\n${fence}\n`);
     requestAnimationFrame(() => composerRef.current?.focus());
@@ -3317,6 +3341,7 @@ export function App() {
                     closeSettings();
                     setWorkspaceView("chat");
                     terminals.setExpanded("");
+    toolOutputs.setExpanded("");
                     setActiveFileTabId(ft.tabId);
                   }}
                   onDoubleClick={() => pinFileTab(ft.tabId)}
@@ -3449,8 +3474,18 @@ export function App() {
         <div className="topbar-drag-space" />
         {floating.available && <button className="chrome-button" aria-label="浮动终端" aria-expanded={!!floating.active}
           title={`浮动终端${terminalPrefs.value.key ? ` (Ctrl + Alt + ${terminalPrefs.value.key})` : ""}`} onClick={floating.toggle}><IconExternalLink size={16} /></button>}
-        {terminals.available && <button className="chrome-button" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={!!terminals.active}
-          onClick={terminals.toggle}><IconTerminal size={17} /></button>}
+        {(terminals.available || toolOutputs.localTabs.length > 0) && <button className="chrome-button" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={Boolean(terminals.active || toolOutputs.active)}
+          onClick={() => {
+            if (toolOutputs.active) {
+              toolOutputs.select("");
+            } else if (terminals.active) {
+              terminals.select("");
+            } else if (terminals.local.length > 0 || terminals.available) {
+              terminals.toggle();
+            } else if (toolOutputs.localTabs.length > 0) {
+              toolOutputs.select(toolOutputs.localTabs[toolOutputs.localTabs.length - 1].key);
+            }
+          }}><IconTerminal size={17} /></button>}
         {!showSettings && workspaceView === "chat" && (
           <button
             className="chrome-button inspector-toggle"
@@ -5074,6 +5109,17 @@ export function App() {
                                 workspace={chatWorkspace}
                                 fileIndex={fileIndex}
                                 onOpenFile={openChatFile}
+                                getToolOutput={toolOutputs.getEntry}
+                                onOpenToolOutput={(messageId, tc) => {
+                                  if (!activeChannel) return;
+                                  toolOutputs.openOutput({
+                                    channelId: activeChannel.id,
+                                    messageId,
+                                    traceId: m.traceId,
+                                    botId: m.senderBotId || "",
+                                    toolCall: tc,
+                                  });
+                                }}
                                 messageId={m.id}
                                 status={displayStatus}
                                 content={m.content}
@@ -5822,7 +5868,7 @@ export function App() {
               />
             );
           })}
-          {terminals.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={terminals} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         </main>
 
         {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
