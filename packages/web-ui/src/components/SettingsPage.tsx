@@ -102,6 +102,17 @@ export type SettingsTab =
   | "appearance"
   | "storage";
 
+/** Breadcrumb label per tab; kept beside the type so a new tab cannot ship unnamed. */
+const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
+  usage: "用量",
+  runtimes: "智能体 CLI",
+  mcp: "MCP 服务器",
+  bots: "Bots 设置",
+  notifications: "通知",
+  appearance: "外观",
+  storage: "存储与路径",
+};
+
 /**
  * Number input that keeps the raw text locally while typing and only commits on
  * blur/Enter. Committing per keystroke would clamp "1" → 11 mid-entry and make it
@@ -1352,13 +1363,20 @@ export function SettingsPage(props: {
   return (
     <div className="settings-page">
       <div className="settings-topbar">
-        <div className="settings-topbar-left">
-          <IconSettings size={16} />
-          <h2>设置</h2>
-          <span className="settings-topbar-sub">智能体 CLI · MCP 服务器 · Bots 管理 · 通知 · 外观 · 用量 · 本地存储路径</span>
-        </div>
-        <button className="btn sm" onClick={props.onClose}>
-          <IconClose size={13} /> 返回工作台
+        <nav className="settings-breadcrumb" aria-label="设置位置">
+          <button type="button" className="settings-breadcrumb-back" onClick={props.onClose}>
+            <IconChevronLeft size={14} />
+            <span>返回应用</span>
+          </button>
+          <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
+          <span className="settings-breadcrumb-current">设置</span>
+          <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
+          <span className="settings-breadcrumb-tab" aria-current="page">
+            {SETTINGS_TAB_LABELS[props.activeTab]}
+          </span>
+        </nav>
+        <button className="icon-btn" aria-label="关闭设置" title="关闭设置" onClick={props.onClose}>
+          <IconClose size={15} />
         </button>
       </div>
 

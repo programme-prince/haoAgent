@@ -4488,21 +4488,52 @@ body,
   flex-shrink: 0;
 }
 
-.settings-topbar-left {
+/* Breadcrumb: 返回应用 / 设置 / <当前页>. Replaces the old title + a subtitle that
+   only repeated the sidebar, and the oversized "返回工作台" button. */
+.settings-breadcrumb {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-md);
+  min-width: 0;
+  font-size: var(--font-body-md-size);
 }
 
-.settings-topbar-left h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+.settings-breadcrumb-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: var(--space-xs) var(--space-sm);
+  margin-left: calc(var(--space-sm) * -1);
+  color: var(--color-secondary);
+  font-family: inherit;
+  font-size: var(--font-body-md-size);
+  cursor: pointer;
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
 }
 
-.settings-topbar-sub {
-  font-size: 12px;
-  color: var(--muted);
+.settings-breadcrumb-back:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.settings-breadcrumb-sep {
+  color: var(--color-muted);
+}
+
+.settings-breadcrumb-current {
+  color: var(--color-secondary);
+}
+
+.settings-breadcrumb-tab {
+  color: var(--color-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-body {
