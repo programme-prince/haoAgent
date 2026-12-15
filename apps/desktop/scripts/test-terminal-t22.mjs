@@ -138,7 +138,7 @@ async function verify() {
     openFileTabs: [],
     activeFileTabId: ''
   }))`);
-  await run(`localStorage.setItem('haoagent:terminal:preferences', JSON.stringify({ shell: 'cmd' }))`);
+  await run(`localStorage.setItem('haoagent:terminal:preferences:v2', JSON.stringify({ shell: 'cmd' }))`);
   await win.loadURL(url);
   await wait(`!!document.querySelector('[aria-label="切换终端"]')`);
   await run(`window.confirm = () => true; true`);

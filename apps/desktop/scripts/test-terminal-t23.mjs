@@ -100,7 +100,7 @@ async function verify() {
   await h.run(`localStorage.setItem('haoagent:workspaceTabs', JSON.stringify({
     openTabIds: ['ch_dm_alpha'], activeChannelId: 'ch_dm_alpha', openFileTabs: [], activeFileTabId: ''
   }))`);
-  await h.run(`localStorage.setItem('haoagent:terminal:preferences', JSON.stringify({ shell: 'cmd' }))`);
+  await h.run(`localStorage.setItem('haoagent:terminal:preferences:v2', JSON.stringify({ shell: 'cmd' }))`);
   await win.loadURL(url);
   await h.wait(`!!document.querySelector('[aria-label="切换终端"]')`);
   await h.run(`window.confirm = () => true; true`);

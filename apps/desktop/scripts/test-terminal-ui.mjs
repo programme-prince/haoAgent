@@ -202,8 +202,8 @@ async function verify() {
     await capture('T14-dark');
     await click('[title="终端设置"]');
     await setField('[aria-label="终端主题"]','light');
-    await setField('[aria-label="终端字体"]','系统等宽');
-    await setField('[aria-label="终端字号"]','13');
+    await setField('[aria-label="终端字体"]','Cascadia Mono');
+    await setField('[aria-label="终端字号"]','14');
     await click('.term-options .btn');
     assert.deepEqual(await metrics(),light);
     await run('window.confirm=()=>true; true');

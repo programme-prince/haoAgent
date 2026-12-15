@@ -6,21 +6,45 @@ export const shellNames: Record<TerminalShell, string> = {
   powershell: "PowerShell", cmd: "CMD", wsl: "WSL", "git-bash": "Git Bash", shell: "Shell",
 };
 export const fonts = ["系统等宽", "Consolas", "Cascadia Mono", "Courier New", "JetBrains Mono"];
-const storageKey = "haoagent:terminal:preferences";
-function read() {
-  let raw;
-  try { raw = JSON.parse(localStorage.getItem(storageKey) || "{}"); } catch { /* fresh profile */ }
+export const defaultFont = "Cascadia Mono";
+export const defaultFontSize = 14;
+export const storageKey = "haoagent:terminal:preferences:v2";
+// v1 stored the old appearance defaults (系统等宽 / 13px). It is migrated once, and
+// font/size are dropped so existing profiles also start from the new defaults.
+const legacyStorageKey = "haoagent:terminal:preferences";
+const shellIds: TerminalShell[] = ["powershell", "cmd", "wsl", "git-bash"];
+
+function getItem(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function parse(raw: string | null): Record<string, unknown> {
+  try {
+    const value = JSON.parse(raw || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  } catch { return {}; }
+}
+export function loadTerminalPreferences() {
+  const stored = getItem(storageKey);
+  // v1 appearance choices are intentionally dropped so existing profiles also pick up
+  // the new defaults; shell, directory, shortcut and theme are kept.
+  const legacy = stored === null ? parse(getItem(legacyStorageKey)) : {};
+  const raw = stored === null ? { ...legacy, font: defaultFont, size: defaultFontSize } : parse(stored);
+  if (stored === null && Object.keys(legacy).length > 0) {
+    // Persist immediately so the v1 key is only consulted once.
+    try { localStorage.setItem(storageKey, JSON.stringify(raw)); } catch { /* storage unavailable */ }
+  }
+  const shell = String(raw.shell);
   return {
-    dark: raw?.dark === true,
-    font: fonts.includes(raw?.font) ? raw.font as string : fonts[0],
-    size: Number.isInteger(raw?.size) && raw.size >= 11 && raw.size <= 24 ? raw.size as number : 13,
-    shell: (window.__HAOAGENT_TERMINAL__?.windows ? ["powershell", "cmd", "wsl", "git-bash"].includes(raw?.shell) ? raw.shell : "powershell" : "shell") as TerminalShell,
-    directory: typeof raw?.directory === "string" ? raw.directory as string : "",
-    key: typeof raw?.key === "string" && /^[A-Z]?$/.test(raw.key) ? raw.key as string : "A",
+    dark: raw.dark === true,
+    font: typeof raw.font === "string" && fonts.includes(raw.font) ? raw.font : defaultFont,
+    size: typeof raw.size === "number" && Number.isInteger(raw.size) && raw.size >= 11 && raw.size <= 24 ? raw.size : defaultFontSize,
+    shell: (window.__HAOAGENT_TERMINAL__?.windows ? (shellIds.includes(shell as TerminalShell) ? shell : "powershell") : "shell") as TerminalShell,
+    directory: typeof raw.directory === "string" ? raw.directory : "",
+    key: typeof raw.key === "string" && /^[A-Z]?$/.test(raw.key) ? raw.key : "A",
   };
 }
 export function useTerminalPreferences() {
-  const [value, setValue] = useState(read);
+  const [value, setValue] = useState(loadTerminalPreferences);
   const [shells, setShells] = useState<TerminalShell[]>(window.__HAOAGENT_TERMINAL__?.windows ? ["powershell", "cmd"] : ["shell"]);
   useEffect(() => { void window.__HAOAGENT_TERMINAL__?.shells().then(setShells); }, []);
   const [home, setHome] = useState("");
