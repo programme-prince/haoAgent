@@ -6,6 +6,7 @@ import type {
   BotFileNode,
   ChannelRecord,
   GlobalMcpServerRecord,
+  LocalSkillInfo,
   MessageRecord,
   RuntimeHealthInfo,
   SystemInfoResponse,
@@ -24,7 +25,6 @@ import {
   compactPathLabel,
   InspectorAutomationsSubview,
   InspectorBotSettingsSubview,
-  InspectorCapabilitiesTab,
   InspectorGroupSettingsSubview,
   InspectorMemorySubview,
   InspectorWorkItemsSection,
@@ -51,12 +51,13 @@ import {
   IconRefresh,
   IconSearch,
   IconSettings,
+  IconSparkles,
   IconTimeline,
   IconTrash,
   IconZap,
 } from "../icons.js";
 
-export type InspectorTab = "overview" | "timeline" | "extensions" | "files" | "git" | "pr";
+export type InspectorTab = "overview" | "timeline" | "files" | "git" | "pr";
 type InspectorSubview = null | "settings" | "memory" | "automations";
 type OpenPopover = null | "filter" | "more" | "fileScope" | "fileMore";
 
@@ -178,6 +179,7 @@ export function Inspector(props: {
   const [workItems, setWorkItems] = useState<WorkItemRecord[]>([]);
   const [automations, setAutomations] = useState<AutomationRecord[]>([]);
   const [globalMemoryCount, setGlobalMemoryCount] = useState<number>(0);
+  const [localSkills, setLocalSkills] = useState<LocalSkillInfo[]>([]);
 
   // File tree state
   const [fileScope, setFileScope] = useState<"group" | "project" | "bot">(isGroup ? "group" : "project");
@@ -243,7 +245,7 @@ export function Inspector(props: {
   const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
   const projectSession = Boolean(props.activeChannel?.projectId);
   const fallbackTab: InspectorTab = projectSession ? "files" : "overview";
-  const requestedTab: InspectorTab = (isGroup && props.activeTab === "extensions") ||
+  const requestedTab: InspectorTab =
     (!dm && (props.activeTab === "git" || props.activeTab === "pr")) ? fallbackTab : props.activeTab;
   const effectiveTab: InspectorTab = projectSession && requestedTab === "overview" ? "files" : requestedTab;
   const { git } = props;
@@ -310,6 +312,15 @@ export function Inspector(props: {
     }
   }, []);
 
+  const loadSkills = useCallback(async () => {
+    try {
+      const res = await api.listLocalSkills();
+      setLocalSkills(res.skills);
+    } catch {
+      setLocalSkills([]);
+    }
+  }, []);
+
   const loadFiles = useCallback(async () => {
     if (projectView) return;
     if (fileSourceRef.current !== fileSource || (!groupFileId && !inspectedBotId)) return;
@@ -337,6 +348,10 @@ export function Inspector(props: {
   useEffect(() => {
     void loadMemory();
   }, [loadMemory]);
+
+  useEffect(() => {
+    void loadSkills();
+  }, [loadSkills]);
 
   useEffect(() => {
     if (effectiveTab === "files") {
@@ -505,6 +520,22 @@ export function Inspector(props: {
   const enabledAutoCount = automations.filter((a) => a.enabled).length;
   const nextAutoLabel = useMemo(() => formatNextRunShort(automations), [automations]);
 
+  const botSkillCount = useMemo(() => {
+    if (!bot) return 0;
+    const seen = new Set<string>();
+    for (const skill of localSkills) {
+      if (skill.sourceType === "bot" && skill.botId !== bot.id) continue;
+      seen.add(skill.name.trim().toLowerCase());
+    }
+    return seen.size;
+  }, [localSkills, bot?.id]);
+
+  const enabledMcpCount = useMemo(
+    () =>
+      props.mcpServers.filter((s) => s.enabled).length + (bot?.extraMcpServers.length ?? 0),
+    [props.mcpServers, bot?.id]
+  );
+
   const activeTitle =
     isGroup && props.activeChannel ? props.activeChannel.name : bot?.name ?? "";
 
@@ -613,22 +644,6 @@ export function Inspector(props: {
               <IconTimeline size={14} />
               <span>时间线</span>
             </button>
-            {!isGroup && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTab === "extensions"}
-                title="扩展" aria-label="扩展"
-                className={`ins-pill-tab ${effectiveTab === "extensions" ? "active" : ""}`}
-                onClick={() => {
-                  setSubview(null);
-                  props.onTabChange("extensions");
-                }}
-              >
-                <IconPlug size={14} />
-                <span>扩展</span>
-              </button>
-            )}
             {isGroup && (
               <button
                 type="button"
@@ -1167,6 +1182,40 @@ export function Inspector(props: {
                   <IconChevronRight size={13} />
                 </button>
 
+                {props.onOpenSkills && (
+                  <button
+                    type="button"
+                    className="ins-drill-row"
+                    title="打开本机技能库"
+                    onClick={() => props.onOpenSkills?.()}
+                  >
+                    <span className="ins-drill-left">
+                      <IconSparkles size={13} className="ins-drill-icon" />
+                      <span>技能</span>
+                      {botSkillCount > 0 && (
+                        <span className="ins-muted-count">{botSkillCount}</span>
+                      )}
+                    </span>
+                    <IconChevronRight size={13} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="ins-drill-row"
+                  title="打开 MCP 服务器设置"
+                  onClick={() => props.onOpenSettings?.("mcp")}
+                >
+                  <span className="ins-drill-left">
+                    <IconPlug size={13} className="ins-drill-icon" />
+                    <span>MCP 服务</span>
+                    {enabledMcpCount > 0 && (
+                      <span className="ins-muted-count">{enabledMcpCount}</span>
+                    )}
+                  </span>
+                  <IconChevronRight size={13} />
+                </button>
+
                 {joinedGroups.length > 0 && (
                   <div className="ins-home-groups">
                     <div className="ins-section-label">协作群聊</div>
@@ -1208,17 +1257,6 @@ export function Inspector(props: {
             activeMessageId={props.activeMessageId}
             onJumpToMessage={props.onJumpToMessage}
             onJumpToSession={props.onJumpToSession ?? props.onOpenChannel}
-          />
-        ) : effectiveTab === "extensions" && bot ? (
-          /* ── Tab 2: 扩展 (Bot MCP & Skills) ── */
-          <InspectorCapabilitiesTab
-            bot={bot}
-            mcpServers={props.mcpServers}
-            onRefresh={props.onRefresh}
-            onOpenSettings={props.onOpenSettings}
-            onOpenSkills={props.onOpenSkills}
-            onOpenFile={props.onOpenFile}
-            onToast={props.onToast}
           />
         ) : (
           /* ── Tab 3 (Group Tab 2): 文件 (Minimal File Tree) ── */
