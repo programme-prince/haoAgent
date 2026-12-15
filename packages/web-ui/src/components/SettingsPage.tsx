@@ -3137,7 +3137,7 @@ export function SettingsPage(props: {
                 </div>
               </div>
 
-              <div className="cli-group-header">
+              <div className="cli-group-header" style={{ marginTop: 24 }}>
                 <div className="cli-group-title-wrap">
                   <h4>背景动效</h4>
                   <span className={`status-pill ${bgfxPrefs.enabled ? "ok" : "muted"}`}>
