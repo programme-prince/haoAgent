@@ -100,6 +100,10 @@ export interface RuntimeModelOption {
   label: string;
   description?: string;
   isDefault?: boolean;
+  /** Upstream provider/aggregator that actually serves the model (e.g. `opencode`, `deepseek`, `openrouter`). */
+  providerId?: string;
+  /** Human-readable provider name used to disambiguate same-named models across providers. */
+  providerLabel?: string;
   reasoningEfforts?: ReasoningEffort[];
   defaultReasoningEffort?: ReasoningEffort;
 }

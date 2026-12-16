@@ -366,6 +366,64 @@ function extractToolResultPreview(content: unknown): string {
   return "";
 }
 
+/**
+ * Router/gateway setups (magpie, one-api, LiteLLM ...) expose models as
+ * `provider/model`, e.g. `deepseek/deepseek-flash[1m]` or `trae-cn/glm-5.3[1m]`.
+ * The prefix is the upstream provider, which lets the model picker group models
+ * by provider instead of showing one long flat list.
+ */
+const CLAUDE_PROVIDER_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  agnes: "Agnes",
+  deepseek: "DeepSeek",
+  group: "Routing group",
+  qingyangwanxi: "Qingyangwanxi",
+  "trae-cn": "Trae CN",
+  zcode: "ZCode",
+};
+
+export function parseClaudeProvider(modelId: string): {
+  providerId: string;
+  providerLabel: string;
+} {
+  const trimmed = modelId.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash > 0 && slash < trimmed.length - 1) {
+    const providerId = trimmed.slice(0, slash).trim().toLowerCase();
+    if (providerId) {
+      return { providerId, providerLabel: CLAUDE_PROVIDER_LABELS[providerId] ?? providerId };
+    }
+  }
+  // Unprefixed ids are native aliases (`sonnet`, `claude-opus-4-1`) served by Anthropic itself.
+  return { providerId: "anthropic", providerLabel: CLAUDE_PROVIDER_LABELS.anthropic };
+}
+
+const PROVIDER_SUFFIX_SEPARATORS = ["·", "|"];
+
+/**
+ * Claude Code model labels are user-authored and often repeat the provider at the
+ * end (`DeepSeek V4 Pro · DeepSeek`). With provider group headers in the picker that
+ * suffix is redundant, so drop it when it matches the model's own provider.
+ */
+export function stripProviderSuffix(
+  label: string,
+  provider: { providerId: string; providerLabel: string }
+): string {
+  const trimmed = label.trim();
+  const names = [provider.providerLabel, provider.providerId].map((name) =>
+    name.trim().toLowerCase()
+  );
+  for (const separator of PROVIDER_SUFFIX_SEPARATORS) {
+    const index = trimmed.lastIndexOf(separator);
+    if (index <= 0) continue;
+    const head = trimmed.slice(0, index).trim();
+    const tail = trimmed.slice(index + separator.length).trim();
+    if (!head || !tail) continue;
+    if (names.includes(tail.toLowerCase())) return head;
+  }
+  return trimmed;
+}
+
 function readClaudeLocalModels(): RuntimeModelOption[] {
   const models: RuntimeModelOption[] = [];
   const seen = new Set<string>();
@@ -395,11 +453,13 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
           const id = opt.model?.trim();
           if (!id || seen.has(id)) continue;
           seen.add(id);
+          const provider = parseClaudeProvider(id);
           models.push({
             id,
-            label: opt.label?.trim() || id,
+            label: stripProviderSuffix(opt.label?.trim() || id, provider),
             description: opt.description?.trim(),
             isDefault: Boolean(defaultModel && id === defaultModel),
+            ...provider,
             reasoningEfforts: claudeEfforts,
             defaultReasoningEffort: defaultEffort,
           });
@@ -422,6 +482,7 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
           label: c.id,
           description: c.desc,
           isDefault: Boolean(defaultModel && c.id === defaultModel),
+          ...parseClaudeProvider(c.id),
           reasoningEfforts: claudeEfforts,
           defaultReasoningEffort: defaultEffort,
         });
@@ -439,6 +500,7 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
         label: "Claude Sonnet",
         description: "Claude Code 默认 Sonnet 别名",
         isDefault: true,
+        ...parseClaudeProvider("sonnet"),
         reasoningEfforts: claudeEfforts,
         defaultReasoningEffort: defaultEffort,
       },
@@ -446,6 +508,7 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
         id: "opus",
         label: "Claude Opus",
         description: "Claude Code Opus 别名",
+        ...parseClaudeProvider("opus"),
         reasoningEfforts: claudeEfforts,
         defaultReasoningEffort: defaultEffort,
       },
@@ -453,6 +516,7 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
         id: "haiku",
         label: "Claude Haiku",
         description: "Claude Code Haiku 别名",
+        ...parseClaudeProvider("haiku"),
         reasoningEfforts: claudeEfforts,
         defaultReasoningEffort: defaultEffort,
       }

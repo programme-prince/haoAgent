@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RuntimeEvent } from "@haoagent/shared";
+import type { ReasoningEffort, RuntimeEvent } from "@haoagent/shared";
 import {
   buildOpenCodeMcpConfigs,
   buildOpenCodeModelOptions,
@@ -16,6 +16,8 @@ import {
   mapUserQuestionAnswersToFormAnswer,
   OpenCodeServerSession,
   parseOpenCodeModelRef,
+  parseOpenCodeLiveModels,
+  parseOpenCodeLiveProviders,
   parseOpenCodeModelsOutput,
   parseUnifiedDiffLines,
   readOpenCodeLocalMetadata,
@@ -181,6 +183,94 @@ describe("OpenCode model discovery & variant helpers", () => {
       label: "GPT-6.2 Sol",
       description: "Qingyang · qingyangwanxi/gpt-6.2-sol",
     });
+  });
+
+  it("prefers the live server catalog so model names are never stale or provider-ambiguous", () => {
+    const staleMeta = {
+      defaultModel: "opencode/deepseek-v4.1-flash-free",
+      favorites: new Set<string>(),
+      variants: {},
+      providerNames: { opencode: "OpenCode", deepseek: "DeepSeek" },
+      catalogModels: {
+        "opencode/deepseek-v4.1-flash-free": { name: "DeepSeek V4.1 Flash Free" },
+        "deepseek/deepseek-flash": { name: "DeepSeek V4.1 Flash 1017" },
+      },
+      customModelIds: [],
+    };
+
+    const live = {
+      providerNames: { opencode: "OpenCode", deepseek: "DeepSeek" },
+      models: {
+        "opencode/deepseek-v4.1-flash-free": {
+          id: "opencode/deepseek-v4.1-flash-free",
+          providerId: "opencode",
+          name: "DeepSeek V4.1 Flash 1214 Free",
+          reasoningEfforts: ["low", "high", "max"] as ReasoningEffort[],
+        },
+        "deepseek/deepseek-flash": {
+          id: "deepseek/deepseek-flash",
+          providerId: "deepseek",
+          name: "DeepSeek V4.1 Flash 1214",
+        },
+      },
+    };
+
+    const models = buildOpenCodeModelOptions(
+      ["opencode/deepseek-v4.1-flash-free", "deepseek/deepseek-flash"],
+      staleMeta,
+      live
+    );
+
+    expect(models[0]).toMatchObject({
+      id: "opencode/deepseek-v4.1-flash-free",
+      label: "DeepSeek V4.1 Flash 1214 Free",
+      providerId: "opencode",
+      providerLabel: "OpenCode",
+      reasoningEfforts: ["low", "high", "max"],
+      isDefault: true,
+    });
+    expect(models[1]).toMatchObject({
+      id: "deepseek/deepseek-flash",
+      label: "DeepSeek V4.1 Flash 1214",
+      providerId: "deepseek",
+      providerLabel: "DeepSeek",
+    });
+  });
+
+  it("parses live `/api/model` + `/api/provider` payloads defensively", () => {
+    const models = parseOpenCodeLiveModels({
+      location: { directory: "D:\\workspace" },
+      data: [
+        {
+          id: "deepseek-v4.1-flash-free",
+          modelID: "deepseek-v4.1-flash-free",
+          providerID: "opencode",
+          name: "DeepSeek V4.1 Flash 1214 Free",
+          enabled: true,
+          limit: { context: 200000 },
+          variants: [
+            { id: "low", settings: { reasoningEffort: "low" } },
+            { id: "max", settings: { reasoningEffort: "max" } },
+          ],
+        },
+        { id: "hidden-model", modelID: "hidden-model", providerID: "opencode", enabled: false },
+      ],
+    });
+
+    expect(Object.keys(models)).toEqual(["opencode/deepseek-v4.1-flash-free"]);
+    expect(models["opencode/deepseek-v4.1-flash-free"]).toMatchObject({
+      providerId: "opencode",
+      name: "DeepSeek V4.1 Flash 1214 Free",
+      contextLimit: 200000,
+      reasoningEfforts: ["low", "max"],
+    });
+
+    expect(parseOpenCodeLiveProviders({ data: [{ id: "opencode", name: "OpenCode" }] })).toEqual({
+      opencode: "OpenCode",
+    });
+    // Unknown payload shapes must not throw.
+    expect(parseOpenCodeLiveModels("nope")).toEqual({});
+    expect(parseOpenCodeLiveProviders(null)).toEqual({});
   });
 
   it("formats `--model provider/model#variant` only when the effort is supported", () => {

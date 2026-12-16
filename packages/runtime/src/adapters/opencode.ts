@@ -57,6 +57,20 @@ export interface OpenCodeModelRef {
   variant?: string;
 }
 
+/** Fresh model metadata returned by the running OpenCode server (`GET /api/model`). */
+export interface OpenCodeLiveModelEntry {
+  id: string;
+  providerId: string;
+  name?: string;
+  contextLimit?: number;
+  reasoningEfforts?: ReasoningEffort[];
+}
+
+export interface OpenCodeLiveCatalog {
+  providerNames: Record<string, string>;
+  models: Record<string, OpenCodeLiveModelEntry>;
+}
+
 export interface OpenCodePermissionRule {
   action: string;
   resource: string;
@@ -236,6 +250,133 @@ function extractEffortsFromReasoningOptions(rawOptions: unknown): ReasoningEffor
   }
   if (found.size === 0) return undefined;
   return EFFORT_ORDER.filter((eff) => found.has(eff));
+}
+
+/** `GET /api/model` variants expose reasoning tiers as `{ id: "high", settings: { reasoningEffort: "high" } }`. */
+function extractEffortsFromLiveVariants(rawVariants: unknown): ReasoningEffort[] | undefined {
+  if (!Array.isArray(rawVariants)) return undefined;
+  const found = new Set<ReasoningEffort>();
+  for (const variant of rawVariants) {
+    if (!variant || typeof variant !== "object") continue;
+    const entry = variant as { id?: unknown; settings?: { reasoningEffort?: unknown } };
+    const eff = normalizeEffort(entry.settings?.reasoningEffort) ?? normalizeEffort(entry.id);
+    if (eff) found.add(eff);
+  }
+  if (found.size === 0) return undefined;
+  return EFFORT_ORDER.filter((eff) => found.has(eff));
+}
+
+function readApiDataList(payload: unknown): Record<string, unknown>[] {
+  if (Array.isArray(payload)) {
+    return payload.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === "object"));
+  }
+  if (payload && typeof payload === "object") {
+    const data = (payload as { data?: unknown }).data;
+    if (Array.isArray(data)) {
+      return data.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === "object"));
+    }
+  }
+  return [];
+}
+
+/**
+ * Parses `opencode api GET /api/model` into a provider-aware catalog.
+ * This is the freshest source of model display names: it comes from the live
+ * server catalog, while `~/.cache/opencode/models.json` may lag behind by days.
+ */
+export function parseOpenCodeLiveModels(payload: unknown): Record<string, OpenCodeLiveModelEntry> {
+  const models: Record<string, OpenCodeLiveModelEntry> = {};
+  for (const row of readApiDataList(payload)) {
+    const providerId = typeof row.providerID === "string" ? row.providerID.trim() : "";
+    const rawId = typeof row.id === "string" ? row.id.trim() : "";
+    const modelId =
+      (typeof row.modelID === "string" && row.modelID.trim()) ||
+      (rawId.includes("/") ? rawId.slice(rawId.indexOf("/") + 1) : rawId);
+    if (!providerId || !modelId) continue;
+    if (row.enabled === false) continue;
+    const name = typeof row.name === "string" && row.name.trim() ? row.name.trim() : undefined;
+    const limit = row.limit as { context?: unknown } | undefined;
+    const contextLimit =
+      typeof limit?.context === "number" && Number.isSafeInteger(limit.context) && limit.context > 0
+        ? limit.context
+        : undefined;
+    const reasoningEfforts = extractEffortsFromLiveVariants(row.variants);
+    models[`${providerId}/${modelId}`] = {
+      id: `${providerId}/${modelId}`,
+      providerId,
+      ...(name ? { name } : {}),
+      ...(contextLimit ? { contextLimit } : {}),
+      ...(reasoningEfforts ? { reasoningEfforts } : {}),
+    };
+  }
+  return models;
+}
+
+/** Parses `opencode api GET /api/provider` into `providerId -> display name`. */
+export function parseOpenCodeLiveProviders(payload: unknown): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const row of readApiDataList(payload)) {
+    const id = typeof row.id === "string" ? row.id.trim() : "";
+    const name = typeof row.name === "string" ? row.name.trim() : "";
+    if (id && name) names[id] = name;
+  }
+  return names;
+}
+
+function parseApiStdout(stdout: string): unknown {
+  const raw = stripAnsi(stdout).trim();
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const start = raw.search(/[[{]/);
+    if (start < 0) return undefined;
+    try {
+      return JSON.parse(raw.slice(start));
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+async function requestOpenCodeApi(bin: string, apiPath: string): Promise<unknown> {
+  try {
+    const { stdout } = await execFileAsync(bin, ["api", "GET", apiPath], {
+      shell: process.platform === "win32",
+      timeout: 8000,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+    });
+    return parseApiStdout(stdout);
+  } catch {
+    return undefined;
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/**
+ * Reads the live catalog through `opencode api` (served by the OpenCode background
+ * service). Falls back to `undefined` on older CLIs or when the server is unreachable.
+ */
+export async function fetchOpenCodeLiveCatalog(bin: string): Promise<OpenCodeLiveCatalog | undefined> {
+  const [modelsRaw, providersRaw] = await Promise.all([
+    requestOpenCodeApi(bin, "/api/model"),
+    requestOpenCodeApi(bin, "/api/provider"),
+  ]);
+  let models = parseOpenCodeLiveModels(modelsRaw);
+  if (Object.keys(models).length === 0) {
+    // The first call after the service boots can return an empty catalog while it warms up.
+    await delay(700);
+    models = parseOpenCodeLiveModels(await requestOpenCodeApi(bin, "/api/model"));
+  }
+  const providerNames = parseOpenCodeLiveProviders(providersRaw);
+  if (Object.keys(models).length === 0 && Object.keys(providerNames).length === 0) return undefined;
+  return { providerNames, models };
 }
 
 function readCachedModelsCatalog(cacheDir: string): {
@@ -452,7 +593,8 @@ export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocal
 
 export function buildOpenCodeModelOptions(
   discoveredIds: string[],
-  meta: OpenCodeLocalMetadata
+  meta: OpenCodeLocalMetadata,
+  live?: OpenCodeLiveCatalog
 ): RuntimeModelOption[] {
   const orderedIds: string[] = [];
   const seen = new Set<string>();
@@ -464,6 +606,7 @@ export function buildOpenCodeModelOptions(
   };
 
   for (const id of discoveredIds) addId(id);
+  for (const id of Object.keys(live?.models ?? {})) addId(id);
   if (orderedIds.length === 0) {
     addId(meta.defaultModel);
     for (const fav of meta.favorites) addId(fav);
@@ -477,12 +620,20 @@ export function buildOpenCodeModelOptions(
     const providerId = slash > 0 ? id.slice(0, slash) : "";
     const modelPart = slash > 0 ? id.slice(slash + 1) : id;
     const catalog = meta.catalogModels[id];
-    const providerLabel = (providerId && meta.providerNames[providerId]) || providerId;
-    const label = catalog?.name || modelPart || id;
+    const liveEntry = live?.models[id];
+    const providerLabel =
+      (providerId && (live?.providerNames[providerId] || meta.providerNames[providerId])) ||
+      providerId;
+    // Live server catalog wins over the on-disk cache: `~/.cache/opencode/models.json`
+    // can be days stale (e.g. "DeepSeek V4.1 Flash Free" vs "DeepSeek V4.1 Flash 1214 Free").
+    const label = liveEntry?.name || catalog?.name || modelPart || id;
     const description =
       catalog?.description ||
       (providerLabel ? `${providerLabel} · ${id}` : id);
-    const efforts = catalog?.reasoningEfforts;
+    const efforts =
+      liveEntry?.reasoningEfforts && liveEntry.reasoningEfforts.length > 0
+        ? liveEntry.reasoningEfforts
+        : catalog?.reasoningEfforts;
     const savedVariant = meta.variants[id];
     const defaultReasoningEffort =
       savedVariant && (!efforts || efforts.includes(savedVariant))
@@ -499,6 +650,8 @@ export function buildOpenCodeModelOptions(
       id,
       label,
       description,
+      ...(providerId ? { providerId } : {}),
+      ...(providerLabel && providerLabel !== providerId ? { providerLabel } : {}),
       isDefault: Boolean(meta.defaultModel && id === meta.defaultModel),
       ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
       defaultReasoningEffort,
@@ -792,31 +945,42 @@ export class SseEventParser {
 }
 
 const MODELS_DISCOVERY_TTL_MS = 30_000;
-const discoveredIdsCache = new Map<string, { ids: string[]; fetchedAt: number }>();
+const discoveredIdsCache = new Map<
+  string,
+  { ids: string[]; live?: OpenCodeLiveCatalog; fetchedAt: number }
+>();
 
 async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelOption[]> {
   const meta = readOpenCodeLocalMetadata();
   const cached = discoveredIdsCache.get(bin);
-  let discoveredIds: string[] = [];
   if (cached && Date.now() - cached.fetchedAt < MODELS_DISCOVERY_TTL_MS) {
-    discoveredIds = cached.ids;
-  } else {
-    try {
-      const { stdout } = await execFileAsync(bin, ["models"], {
-        shell: process.platform === "win32",
-        timeout: 8000,
-        maxBuffer: 2 * 1024 * 1024,
-        windowsHide: true,
-      });
-      discoveredIds = parseOpenCodeModelsOutput(stdout);
-      if (discoveredIds.length > 0) {
-        discoveredIdsCache.set(bin, { ids: discoveredIds, fetchedAt: Date.now() });
-      }
-    } catch {
-      discoveredIds = cached?.ids ?? [];
-    }
+    return buildOpenCodeModelOptions(cached.ids, meta, cached.live);
   }
-  return buildOpenCodeModelOptions(discoveredIds, meta);
+
+  const [idsResult, liveResult] = await Promise.allSettled([
+    execFileAsync(bin, ["models"], {
+      shell: process.platform === "win32",
+      timeout: 8000,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+    }),
+    fetchOpenCodeLiveCatalog(bin),
+  ]);
+
+  const discoveredIds =
+    idsResult.status === "fulfilled" ? parseOpenCodeModelsOutput(idsResult.value.stdout) : [];
+  const live = liveResult.status === "fulfilled" ? liveResult.value : undefined;
+
+  if (discoveredIds.length > 0 || live) {
+    discoveredIdsCache.set(bin, {
+      ids: discoveredIds.length > 0 ? discoveredIds : (cached?.ids ?? []),
+      live: live ?? cached?.live,
+      fetchedAt: Date.now(),
+    });
+  }
+
+  const effectiveIds = discoveredIds.length > 0 ? discoveredIds : (cached?.ids ?? []);
+  return buildOpenCodeModelOptions(effectiveIds, meta, live ?? cached?.live);
 }
 
 export async function resolveOpenCodeExecutable(

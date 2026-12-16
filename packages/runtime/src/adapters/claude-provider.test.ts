@@ -1,0 +1,73 @@
+import { expect, it, vi } from "vitest";
+import { parseClaudeProvider, stripProviderSuffix } from "./claude-sdk.js";
+
+vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn() }));
+
+// Router setups (magpie / one-api / LiteLLM) expose models as `provider/model`,
+// so the picker can group them by upstream provider instead of one flat list.
+it("derives the upstream provider from a routed model id", () => {
+  expect(parseClaudeProvider("deepseek/deepseek-flash[1m]")).toEqual({
+    providerId: "deepseek",
+    providerLabel: "DeepSeek",
+  });
+  expect(parseClaudeProvider("trae-cn/glm-5.3[1m]")).toEqual({
+    providerId: "trae-cn",
+    providerLabel: "Trae CN",
+  });
+  expect(parseClaudeProvider("zcode/GLM-5.4")).toEqual({
+    providerId: "zcode",
+    providerLabel: "ZCode",
+  });
+});
+
+it("falls back to the raw prefix for unknown providers", () => {
+  expect(parseClaudeProvider("openrouter/moonshotai/kimi-k2")).toEqual({
+    providerId: "openrouter",
+    providerLabel: "openrouter",
+  });
+});
+
+it("treats unprefixed model ids as Anthropic models", () => {
+  expect(parseClaudeProvider("sonnet")).toEqual({
+    providerId: "anthropic",
+    providerLabel: "Anthropic",
+  });
+  expect(parseClaudeProvider("claude-opus-4-1")).toEqual({
+    providerId: "anthropic",
+    providerLabel: "Anthropic",
+  });
+});
+
+it("ignores a trailing slash", () => {
+  expect(parseClaudeProvider("sonnet/").providerId).toBe("anthropic");
+});
+
+// Labels such as `DeepSeek V4 Pro · DeepSeek` repeat the provider that the group
+// header already shows, so the suffix is dropped when it matches.
+it("drops a provider suffix that matches the model's provider", () => {
+  expect(stripProviderSuffix("DeepSeek V4 Pro · DeepSeek", parseClaudeProvider("deepseek/deepseek-v4-pro[1m]"))).toBe(
+    "DeepSeek V4 Pro"
+  );
+  expect(
+    stripProviderSuffix("DeepSeek-V4.1-Flash (Max) · Trae CN", parseClaudeProvider("trae-cn/deepseek-v4.1-flash-max[1m]"))
+  ).toBe("DeepSeek-V4.1-Flash (Max)");
+  expect(stripProviderSuffix("Agnes 2.5 Flash · agnes", parseClaudeProvider("agnes/agnes-2.5-flash"))).toBe(
+    "Agnes 2.5 Flash"
+  );
+  expect(stripProviderSuffix("GLM-5.4 · ZCode", parseClaudeProvider("zcode/GLM-5.4"))).toBe("GLM-5.4");
+});
+
+it("keeps labels whose suffix names a different provider or no provider", () => {
+  expect(stripProviderSuffix("GLM-5.4 · ZCode", parseClaudeProvider("deepseek/deepseek-flash[1m]"))).toBe(
+    "GLM-5.4 · ZCode"
+  );
+  expect(stripProviderSuffix("DeepSeek V4 Pro", parseClaudeProvider("deepseek/deepseek-flash[1m]"))).toBe(
+    "DeepSeek V4 Pro"
+  );
+  expect(stripProviderSuffix("· DeepSeek", parseClaudeProvider("deepseek/deepseek-flash[1m]"))).toBe("· DeepSeek");
+});
+
+it("supports the pipe separator and keeps a multi-segment label intact", () => {
+  expect(stripProviderSuffix("Trae | Trae CN", parseClaudeProvider("trae-cn/trae[1m]"))).toBe("Trae");
+  expect(stripProviderSuffix("A · B · DeepSeek", parseClaudeProvider("deepseek/deepseek-flash[1m]"))).toBe("A · B");
+});
