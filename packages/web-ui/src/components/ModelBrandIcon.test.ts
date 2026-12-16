@@ -1,0 +1,100 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { ModelBrandIcon, monogramLetter, resolveModelBrand } from "./ModelBrandIcon.js";
+
+it("picks the logo from the model family, not from the runtime", () => {
+  // Regression: every model of a claude-sdk bot used to render the Claude mark.
+  expect(
+    resolveModelBrand({ modelId: "zcode/GLM-5.4", modelLabel: "GLM-5.4", providerId: "zcode" })
+  ).toBe("glm");
+  expect(
+    resolveModelBrand({
+      modelId: "trae-cn/minimax-m4",
+      modelLabel: "MiniMax-M4",
+      providerId: "trae-cn",
+      providerLabel: "Trae CN",
+    })
+  ).toBe("minimax");
+  expect(
+    resolveModelBrand({ modelId: "trae-cn/step-5-preview-max", modelLabel: "Step-5 (Max)" })
+  ).toBe("stepfun");
+  expect(
+    resolveModelBrand({ modelId: "deepseek/deepseek-v4-pro[1m]", modelLabel: "DeepSeek V4 Pro" })
+  ).toBe("deepseek");
+  expect(
+    resolveModelBrand({ modelId: "qingyangwanxi/gpt-6.2-sol", modelLabel: "GPT-6.2 Sol" })
+  ).toBe("openai");
+  expect(resolveModelBrand({ modelId: "claude-opus-4-1", modelLabel: "Claude Opus 4.1" })).toBe(
+    "claude"
+  );
+  expect(resolveModelBrand({ modelId: "gemini-2.5-pro", modelLabel: "Gemini 2.5 Pro" })).toBe(
+    "gemini"
+  );
+  expect(
+    resolveModelBrand({ modelId: "opencode/mimo-v2.6-flash", modelLabel: "MiMo-V2.6-Flash" })
+  ).toBe("xiaomi");
+  // Same-name families served by a router keep the family logo, not the router's.
+  expect(
+    resolveModelBrand({ modelId: "opencode/deepseek-v4.1-flash-free", modelLabel: "DeepSeek V4.1 Flash 1214 Free" })
+  ).toBe("deepseek");
+  expect(resolveModelBrand({ modelId: "trae-cn/glm-5.3[1m]", modelLabel: "GLM-5.3" })).toBe("glm");
+});
+
+it("uses the platform mark for a provider's own models", () => {
+  expect(
+    resolveModelBrand({ modelId: "agnes/agnes-2.5-flash", modelLabel: "Agnes 2.5 Flash", providerId: "agnes" })
+  ).toBe("agnes");
+  expect(
+    resolveModelBrand({ modelId: "group/trae[1m]", modelLabel: "Trae", providerId: "group", providerLabel: "Routing group" })
+  ).toBe("trae");
+  expect(
+    resolveModelBrand({ modelId: "opencode/big-pickle", modelLabel: "Big Pickle", providerId: "opencode", providerLabel: "OpenCode" })
+  ).toBe("opencode");
+});
+
+it("falls back to a monogram only when the provider also has no known mark", () => {
+  expect(
+    resolveModelBrand({ modelId: "group/smart-split", modelLabel: "smart split", providerId: "group", providerLabel: "Routing group" })
+  ).toBe("generic");
+  expect(monogramLetter("Routing group", "group")).toBe("R");
+  expect(monogramLetter(undefined, "qingyangwanxi")).toBe("Q");
+  expect(monogramLetter(undefined, undefined)).toBe("");
+});
+
+it("renders a provider monogram instead of a foreign brand mark", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, {
+      modelId: "group/smart-split",
+      modelLabel: "smart split",
+      providerId: "group",
+      providerLabel: "Routing group",
+      size: 16,
+    })
+  );
+  expect(html).toContain("ag-brand-mono");
+  expect(html).toContain(">R<");
+  expect(html).not.toContain("#D97757");
+});
+
+it("renders the Z.ai mark for GLM models", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, { modelId: "zcode/GLM-5.4", modelLabel: "GLM-5.4" })
+  );
+  expect(html).toContain("#2D2D2D");
+});
+
+it("renders the Trae, OpenCode and Agnes marks", () => {
+  const trae = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, { modelId: "group/trae[1m]", modelLabel: "Trae" })
+  );
+  const opencode = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, { modelId: "opencode/big-pickle", modelLabel: "Big Pickle" })
+  );
+  const agnes = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, { modelId: "agnes/agnes-2.5-flash", modelLabel: "Agnes 2.5 Flash" })
+  );
+  expect(trae).toContain("#32F08C");
+  expect(opencode).toContain("#000000");
+  expect(agnes).toContain("#3248AF");
+});

@@ -5,6 +5,7 @@ import type { BotConfig, RuntimeHealthInfo } from "@haoagent/shared";
 import {
   computeEffortIndexFromClientX,
   getEffortsForModel,
+  groupModelsByProvider,
   ModelPicker,
   resolveEffortForModel,
 } from "./ModelPicker.js";
@@ -108,5 +109,117 @@ describe("ModelPicker effort slider & helpers", () => {
     expect(html).toContain("tier-high");
     expect(html).toContain("ag-effort-thumb");
     expect(html).not.toContain("ag-effort-submenu");
+  });
+
+  it("groups same-named models by provider so OpenCode and DeepSeek stay distinguishable", () => {
+    const groupedRuntime: RuntimeHealthInfo = {
+      type: "opencode",
+      available: true,
+      displayName: "OpenCode CLI",
+      models: [
+        {
+          id: "opencode/deepseek-v4.1-flash-free",
+          label: "DeepSeek V4.1 Flash 1214 Free",
+          providerId: "opencode",
+          providerLabel: "OpenCode",
+          isDefault: true,
+        },
+        {
+          id: "opencode/big-pickle",
+          label: "Big Pickle",
+          providerId: "opencode",
+          providerLabel: "OpenCode",
+        },
+        {
+          id: "deepseek/deepseek-flash",
+          label: "DeepSeek V4.1 Flash 1214",
+          providerId: "deepseek",
+          providerLabel: "DeepSeek",
+        },
+      ],
+    };
+
+    const groups = groupModelsByProvider(groupedRuntime.models!, [
+      "opencode/deepseek-v4.1-flash-free",
+    ]);
+    expect(groups.map((g) => g.label)).toEqual(["OpenCode", "DeepSeek"]);
+    expect(groups[0].models.map((m) => m.id)).toEqual([
+      "opencode/deepseek-v4.1-flash-free",
+      "opencode/big-pickle",
+    ]);
+
+    const html = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "opencode",
+        selectedModel: "opencode/deepseek-v4.1-flash-free",
+        runtime: groupedRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+
+    expect(html).toContain("ag-model-group-head");
+    expect(html).toContain("DeepSeek V4.1 Flash 1214 Free");
+    expect(html).toContain("DeepSeek V4.1 Flash 1214<");
+  });
+
+  it("shows the provider in the trigger only when two providers share a model name", () => {
+    const ambiguousRuntime: RuntimeHealthInfo = {
+      type: "opencode",
+      available: true,
+      models: [
+        {
+          id: "deepseek/deepseek-v4-pro",
+          label: "DeepSeek V4 Pro",
+          providerId: "deepseek",
+          providerLabel: "DeepSeek",
+          isDefault: true,
+        },
+        {
+          id: "opencode/deepseek-v4-pro",
+          label: "DeepSeek V4 Pro",
+          providerId: "opencode",
+          providerLabel: "OpenCode",
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "opencode",
+        selectedModel: "opencode/deepseek-v4-pro",
+        runtime: ambiguousRuntime,
+        onSelect: async () => {},
+      })
+    );
+
+    expect(html).toContain("ag-trigger-provider");
+    expect(html).toContain("OpenCode");
+  });
+
+  it("keeps an ungrouped list when no provider metadata is available", () => {
+    const plainRuntime: RuntimeHealthInfo = {
+      type: "claude-sdk",
+      available: true,
+      models: [
+        { id: "claude-opus-4", label: "Claude Opus 4" },
+        { id: "claude-sonnet-4", label: "Claude Sonnet 4" },
+      ],
+    };
+
+    expect(groupModelsByProvider(plainRuntime.models!)).toHaveLength(1);
+    const html = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "claude-sdk",
+        selectedModel: "claude-opus-4",
+        runtime: plainRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(html).not.toContain("ag-model-group-head");
   });
 });
