@@ -781,3 +781,17 @@ export const IconShield = ({ size = 14, className }: IconProps) => (
     <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
   </svg>
 );
+
+export const IconBook = ({ size = 16, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5v-13A2.5 2.5 0 0 1 6.5 3z" />
+    <path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20" />
+    <line x1="8" y1="7.5" x2="15" y2="7.5" />
+  </svg>
+);
+
+export const IconBookmark = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M6 4h12v17l-6-4-6 4z" />
+  </svg>
+);

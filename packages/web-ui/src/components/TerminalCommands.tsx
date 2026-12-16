@@ -1,41 +1,28 @@
 import { useState } from "react";
+import { isCommandText, loadFavorites, saveFavorites } from "../terminal-favorites.js";
 import type { Pane } from "../use-terminals.js";
 import { IconClose, IconEdit, IconFolder, IconPlay, IconTerminal, IconTrash, IconZap } from "../icons.js";
 
-const key = "haoagent:terminal:favorites";
-const valid = (value: unknown): value is string =>
-  typeof value === "string" && value.length <= 4096 && !!value.trim() && !/[\x00-\x1f\x7f]/.test(value);
-
-function load(): string[] {
-  try {
-    const data = JSON.parse(localStorage.getItem(key) || "[]");
-    return Array.isArray(data) ? data.filter(valid) : [];
-  } catch {
-    return [];
-  }
-}
-
 export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: () => void }) {
-  const [commands, setCommands] = useState(load);
+  const [commands, setCommands] = useState(loadFavorites);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(-1);
   const [error, setError] = useState("");
 
   function save(next: string[]) {
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-      setCommands(next);
-      setDraft("");
-      setEditing(-1);
-      setError("");
-    } catch {
+    if (!saveFavorites(next)) {
       setError("收藏保存失败，请检查本地存储");
+      return;
     }
+    setCommands(next);
+    setDraft("");
+    setEditing(-1);
+    setError("");
   }
 
   function submitDraft(e: React.FormEvent) {
     e.preventDefault();
-    if (!valid(draft)) return;
+    if (!isCommandText(draft)) return;
     save(editing < 0 ? [...commands, draft] : commands.map((c, i) => (i === editing ? draft : c)));
   }
 
@@ -98,7 +85,7 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
               取消
             </button>
           )}
-          <button type="submit" className="btn primary sm" disabled={!valid(draft)}>
+          <button type="submit" className="btn primary sm" disabled={!isCommandText(draft)}>
             {editing < 0 ? "添加收藏" : "保存修改"}
           </button>
         </form>
@@ -146,9 +133,16 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
                   <button
                     type="button"
                     className="term-cmd-run-btn"
-                    disabled={target.status !== "running" || editing !== -1}
-                    title={target.status !== "running" ? "当前终端未运行" : "发送到当前终端并回车执行"}
+                    disabled={target.status !== "running" || target.controlOwner === "agent" || editing !== -1}
+                    title={
+                      target.controlOwner === "agent"
+                        ? "Bot 正在主导该终端，请先在终端点「人工接管」"
+                        : target.status !== "running"
+                          ? "当前终端未运行"
+                          : "发送到当前终端并回车执行"
+                    }
                     onClick={() => {
+                      if (target.controlOwner === "agent") return;
                       window.__HAOAGENT_TERMINAL__!.send(target.id, { type: "input", data: command + "\r" });
                       dismiss();
                     }}

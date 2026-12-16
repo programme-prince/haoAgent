@@ -21,6 +21,7 @@ import { api as daemonApi, type WsConnectionPhase } from "../api.js";
 import { TerminalAgentLauncher, type TerminalAgentContext } from "./TerminalAgentLauncher.js";
 import { TerminalAuthPanel, type TerminalAuthBotItem } from "./TerminalAuthPanel.js";
 import { TerminalCommands } from "./TerminalCommands.js";
+import { TerminalCheatsheet } from "./TerminalCheatsheet.js";
 import { TerminalSettings } from "./TerminalSettings.js";
 import { boundTerminalSnapshot } from "../terminal-recovery.js";
 import {
@@ -30,7 +31,7 @@ import {
   TerminalSignalTracker,
 } from "../terminal-status.js";
 import { fonts, shellNames, type TerminalPreferences } from "../terminal-preferences.js";
-import { IconBot, IconChat, IconZap, IconSettings, IconShield, IconColumns, IconChevronUp, IconChevronDown, IconClose, IconMinus, IconPlus, IconSearch, IconTerminal, IconTrash, ShellBrandIcon } from "../icons.js";
+import { IconBook, IconBot, IconChat, IconZap, IconSettings, IconShield, IconColumns, IconChevronUp, IconChevronDown, IconClose, IconMinus, IconPlus, IconSearch, IconTerminal, IconTrash, ShellBrandIcon } from "../icons.js";
 import "./terminal.css";
 
 function appearance(node: HTMLElement, { dark, font, size }: TerminalPreferences["value"]) {
@@ -398,8 +399,8 @@ function readTerminalBufferTail(term: Terminal, maxLines = 80): string {
 
 type TerminalOpHandler = (op: TerminalBotOperationRequest) => TerminalBotOperationResult;
 
-function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state, expanded, update, find, dismiss, onOpenRuntimeSettings, opRegistry, paneGrants }: DraftAction & {
-  openFile: OpenTerminalFile; prefs: TerminalPreferences; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void; onOpenRuntimeSettings?: () => void; opRegistry?: MutableRefObject<Map<string, TerminalOpHandler>>; paneGrants?: TerminalGrantRecord[];
+function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state, expanded, update, find, dismiss, onOpenRuntimeSettings, opRegistry, paneGrants, focusRegistry }: DraftAction & {
+  openFile: OpenTerminalFile; prefs: TerminalPreferences; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void; onOpenRuntimeSettings?: () => void; opRegistry?: MutableRefObject<Map<string, TerminalOpHandler>>; paneGrants?: TerminalGrantRecord[]; focusRegistry?: MutableRefObject<Map<string, () => void>>;
 }) {
   const currentOpen = useRef(openFile);
   currentOpen.current = openFile;
@@ -559,6 +560,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         }
       }
     });
+    focusRegistry?.current.set(id, () => {
+      if (!disposed && !exited) instance.current?.term.focus();
+    });
     if (!state.floating && opRegistry) {
       opRegistry.current.set(id, (op) => {
         if (disposed || exited || !started) return { ok: false, error: "终端未运行" };
@@ -693,6 +697,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       observer.disconnect();
       unsubscribe();
       opRegistry?.current.delete(id);
+      focusRegistry?.current.delete(id);
       if (!state.floating) {
         void daemonApi.unregisterTerminal(id).catch(() => {});
       }
@@ -1130,7 +1135,7 @@ export default function TerminalDock({
   terminalOpHandlerRef?: MutableRefObject<((op: TerminalBotOperationRequest) => void) | null>;
   prefs: TerminalPreferences;
 }) {
-  const [panel, setPanel] = useState<"commands" | "settings" | "agent" | "auth" | null>(null);
+  const [panel, setPanel] = useState<"commands" | "cheatsheet" | "settings" | "agent" | "auth" | null>(null);
   const [shellMenuOpen, setShellMenuOpen] = useState(false);
   const shellTriggerRef = useRef<HTMLButtonElement>(null);
   const dockRef = useRef<HTMLElement>(null);
@@ -1145,6 +1150,7 @@ export default function TerminalDock({
     startRect: FloatingRect;
   } | null>(null);
   const opRegistryRef = useRef<Map<string, TerminalOpHandler>>(new Map());
+  const focusRegistryRef = useRef<Map<string, () => void>>(new Map());
   useEffect(() => {
     if (!terminalOpHandlerRef || state.floating) return;
     terminalOpHandlerRef.current = (op: TerminalBotOperationRequest) => {
@@ -1446,6 +1452,7 @@ export default function TerminalDock({
         <button className="icon-btn" title="左右分屏" onClick={() => state.split("x")}><IconColumns size={16} /></button>
         <button className="icon-btn" title="上下分屏" onClick={() => state.split("y")}><IconColumns size={16} className="term-rows" /></button>
         <button className="icon-btn" title="查找终端输出" onClick={() => setFindId(findId === manualActive.focus ? "" : manualActive.focus)}><IconSearch /></button>
+        <button className="icon-btn" title="命令大全" aria-expanded={panel === "cheatsheet"} onClick={togglePanel("cheatsheet")}><IconBook /></button>
         <button className="icon-btn" title="快捷命令" aria-expanded={panel === "commands"} onClick={togglePanel("commands")}><IconZap /></button>
         <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={togglePanel("settings")}><IconSettings /></button>
         {!state.floating && <button className="icon-btn" title={isExpanded ? "停靠到底部" : "最大化终端"} onClick={() => select(manualActive.id, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>}
@@ -1489,12 +1496,13 @@ export default function TerminalDock({
           />
         )}
         {panel === "commands" && manualActive && <TerminalCommands key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} dismiss={dismiss} />}
+        {panel === "cheatsheet" && manualActive && <TerminalCheatsheet key={manualActive.focus} target={manualActive.panes.find(p => p.id === manualActive.focus)!} dismiss={dismiss} focusPane={() => focusRegistryRef.current.get(manualActive.focus)?.()} />}
       </div>,
       document.body
     )}
     <div className="term-stage" data-dark={prefs.value.dark} ref={stage}>
       {tabs.flatMap(t => t.panes).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} tab={p} box={boxes.get(p.id)} state={state}
-        focused={manualActive?.focus === p.id} expanded={isExpanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} onOpenRuntimeSettings={agentContext?.onOpenRuntimeSettings} opRegistry={opRegistryRef} paneGrants={terminalGrants?.[p.id]} />)}
+        focused={manualActive?.focus === p.id} expanded={isExpanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} onOpenRuntimeSettings={agentContext?.onOpenRuntimeSettings} opRegistry={opRegistryRef} paneGrants={terminalGrants?.[p.id]} focusRegistry={focusRegistryRef} />)}
       {!state.floating && aiOutputs && aiOutputs.openEntries.map(entry => (
         <AiOutputScreen
           key={`ai:${entry.key}`}
