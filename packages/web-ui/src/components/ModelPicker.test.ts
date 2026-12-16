@@ -78,7 +78,7 @@ describe("ModelPicker effort slider & helpers", () => {
   });
 
   it("maps slider pointer coordinates cleanly to discrete stop indices", () => {
-    // Track [100, 300] (width 200), inset 12 -> usable [112, 288]
+    // Track [100, 300] (width 200), inset 9 -> usable [109, 291]
     expect(computeEffortIndexFromClientX(90, 100, 200, 4)).toBe(0);
     expect(computeEffortIndexFromClientX(112, 100, 200, 4)).toBe(0);
     expect(computeEffortIndexFromClientX(170, 100, 200, 4)).toBe(1);
@@ -197,6 +197,43 @@ describe("ModelPicker effort slider & helpers", () => {
 
     expect(html).toContain("ag-trigger-provider");
     expect(html).toContain("OpenCode");
+  });
+
+  it("offers no free-form model id input", () => {
+    // Free-form ids bypassed validation: a typo was saved as-is and the gateway then
+    // silently served a different model, so the picker only lists discovered models.
+    const html = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "opencode",
+        selectedModel: "opencode/deepseek-v4.1-flash-free",
+        runtime: OPENCODE_RUNTIME,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(html).not.toContain("手动指定模型 ID");
+    expect(html).not.toContain("ag-custom-inline");
+    expect(html).not.toContain("ag-custom-btn");
+  });
+
+  it("still shows a stale custom id that is already stored on the session", () => {
+    // Sessions saved before the input was removed must keep displaying the id they
+    // actually hold, instead of silently claiming the default model is selected.
+    const html = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "opencode",
+        selectedModel: "my-own-model-not-in-list",
+        selectedEffort: "high",
+        runtime: OPENCODE_RUNTIME,
+        onSelect: async () => {},
+      })
+    );
+    const trigger = html.match(/ag-model-trigger[\s\S]*?<\/button>/)?.[0] ?? "";
+    expect(trigger).toContain("my-own-model-not-in-list");
+    expect(trigger).toContain("ag-trigger-name custom");
+    expect(trigger).not.toContain(">Trae<");
   });
 
   it("keeps an ungrouped list when no provider metadata is available", () => {
