@@ -6,7 +6,7 @@ import type {
   RuntimeModelOption,
   RuntimeType,
 } from "@haoagent/shared";
-import { IconCheck, IconChevronDown, IconChevronRight, IconSearch } from "../icons.js";
+import { IconCheck, IconChevronDown, IconSearch } from "../icons.js";
 import { ModelBrandIcon } from "./ModelBrandIcon.js";
 
 const EFFORT_META: Record<ReasoningEffort, { label: string; desc: string; power: number }> = {
@@ -145,7 +145,7 @@ export function computeEffortIndexFromClientX(
   rectLeft: number,
   rectWidth: number,
   count: number,
-  insetPx = 12
+  insetPx = 9
 ): number {
   if (count <= 1) return 0;
   const usable = Math.max(1, rectWidth - insetPx * 2);
@@ -165,8 +165,6 @@ export function ModelPicker(props: {
 }) {
   const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const [search, setSearch] = useState("");
-  const [showCustom, setShowCustom] = useState(false);
-  const [customInput, setCustomInput] = useState("");
   const [previewModel, setPreviewModel] = useState<{ model: string | undefined } | null>(null);
   const [previewEffort, setPreviewEffort] = useState<ReasoningEffort | null>(null);
   const [isDraggingEffort, setIsDraggingEffort] = useState(false);
@@ -191,10 +189,14 @@ export function ModelPicker(props: {
   );
 
   const activeModelId = effectiveConfiguredModel || defaultModel?.id || "";
+  // A session may still hold a model id the runtime no longer discovers (e.g. one saved
+  // before the free-form input was removed). Keep it unresolved rather than falling back
+  // to the default model, otherwise the trigger lies about which model actually runs.
   const activeModelObj = useMemo(
-    () => allModels.find((m) => m.id === activeModelId) ?? defaultModel,
-    [allModels, activeModelId, defaultModel]
+    () => allModels.find((m) => m.id === activeModelId),
+    [allModels, activeModelId]
   );
+  const isCustomModel = Boolean(activeModelId) && allModels.length > 0 && !activeModelObj;
 
   const efforts = useMemo(
     () => getEffortsForModel(activeModelObj, effectiveRuntimeType),
@@ -264,7 +266,6 @@ export function ModelPicker(props: {
 
   useEffect(() => {
     if (!open) {
-      setShowCustom(false);
       setSearch("");
       setIsDraggingEffort(false);
       setPreviewModel(null);
@@ -390,16 +391,6 @@ export function ModelPicker(props: {
     }
   };
 
-  const handleApplyCustom = () => {
-    const val = customInput.trim();
-    if (!val) return;
-    setCustomInput("");
-    setShowCustom(false);
-    const matched = allModels.find((m) => m.id === val);
-    const targetEffort = resolveEffortForModel(matched, effectiveRuntimeType, activeEffort);
-    handleChooseModelAndEffort(val, targetEffort);
-  };
-
   const displayLabel = activeModelObj?.label || activeModelId || "CLI 默认模型";
   const activeProviderLabel = (activeModelObj?.providerLabel ?? "").trim();
   const labelProviders = useMemo(() => {
@@ -465,7 +456,7 @@ export function ModelPicker(props: {
             modelLabel={m.label}
             providerId={m.providerId}
             providerLabel={m.providerLabel}
-            size={16}
+            size={14}
           />
           <span className="ag-model-row-name">{m.label}</span>
           {(m.isDefault || cleanDesc) && (
@@ -478,7 +469,7 @@ export function ModelPicker(props: {
             </span>
           )}
           <span className="ag-model-row-tail">
-            {isSelected && <IconCheck size={14} className="ag-check-icon" />}
+            {isSelected && <IconCheck size={12} className="ag-check-icon" />}
           </span>
         </button>
       </div>
@@ -633,45 +624,12 @@ export function ModelPicker(props: {
               <button
                 type="button"
                 className="ag-model-foot-row"
+                title="清除固定的模型，改由本机 CLI 自己决定用哪个模型"
                 onClick={() => handleChooseModelAndEffort(undefined, undefined)}
               >
                 <span>恢复跟随本机 CLI 默认</span>
                 <span className="ag-model-foot-hint">{defaultModel?.id || "Auto"}</span>
               </button>
-            )}
-
-            {!showCustom ? (
-              <button
-                type="button"
-                className="ag-model-foot-row"
-                onClick={() => setShowCustom(true)}
-              >
-                <span>手动指定模型 ID</span>
-                <IconChevronRight size={13} className="ag-arrow-icon" />
-              </button>
-            ) : (
-              <div className="ag-custom-inline">
-                <input
-                  autoFocus
-                  value={customInput}
-                  onChange={(e) => setCustomInput(e.target.value)}
-                  placeholder="输入模型 ID，回车生效..."
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && customInput.trim()) {
-                      e.preventDefault();
-                      void handleApplyCustom();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className={`ag-custom-btn ${customInput.trim() ? "ready" : ""}`}
-                  disabled={!customInput.trim()}
-                  onClick={() => void handleApplyCustom()}
-                >
-                  确定
-                </button>
-              </div>
             )}
           </div>
         </div>
@@ -680,8 +638,8 @@ export function ModelPicker(props: {
       {/* 底部触发胶囊：[图标] 供应商 · 模型名 思考强度 ⌄ */}
       <button
         type="button"
-        className={`ag-model-trigger ${open ? "open" : ""} ${burstActive ? "effort-burst" : ""}`}
-        title={`${triggerProviderLabel ? `${triggerProviderLabel} · ` : ""}${displayLabel} — 点击切换模型与思考强度`}
+        className={`ag-model-trigger ${open ? "open" : ""} ${burstActive ? "effort-burst" : ""} ${isCustomModel ? "custom" : ""}`}
+        title={`${triggerProviderLabel ? `${triggerProviderLabel} · ` : ""}${displayLabel}${isCustomModel ? "（不在当前模型列表中）" : ""} — 点击切换模型与思考强度`}
         onClick={() => setOpen((v) => !v)}
       >
         <ModelBrandIcon
@@ -692,7 +650,7 @@ export function ModelPicker(props: {
           size={15}
         />
         {triggerProviderLabel && <span className="ag-trigger-provider">{triggerProviderLabel}</span>}
-        <span className="ag-trigger-name">{displayLabel}</span>
+        <span className={`ag-trigger-name ${isCustomModel ? "custom" : ""}`}>{displayLabel}</span>
         <span className={`ag-trigger-effort ${isHighTier ? "tier-high" : ""}`}>
           {displayEffortLabel}
         </span>
