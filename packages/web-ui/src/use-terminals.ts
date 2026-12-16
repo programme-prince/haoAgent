@@ -233,7 +233,7 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
     });
   }
   function create(shell: TerminalShell = defaultShell, directory = cwd) {
-    if (!available) return;
+    if (!bridge || !channelId || !cwd) return;
     const pane = { ...newPane(shell), cwd: directory }, id = pane.id;
     setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
     select(id, !!expanded);

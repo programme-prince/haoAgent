@@ -52,7 +52,7 @@ import {
   readFileAsDataUrl,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
-import { useTerminalPreferences } from "./terminal-preferences.js";
+import { shellNames, useTerminalPreferences } from "./terminal-preferences.js";
 import { chatAppearanceStyle, useChatAppearance } from "./chat-appearance.js";
 import type { TerminalAgentContext, TerminalAgentDirectoryPreset } from "./components/TerminalAgentLauncher.js";
 import { TerminalStatusBar, type BackgroundTaskStatusItem } from "./components/TerminalStatusBar.js";
@@ -196,6 +196,7 @@ import {
   IconXSocial,
   IconZap,
   RuntimeBrandIcon,
+  ShellBrandIcon,
 } from "./icons.js";
 
 type WorkspaceView = "chat" | "items" | "automations" | "skills";
@@ -576,7 +577,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   });
   const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
-  const terminals = useTerminals(activeChannelId, activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir,
+  const activeTerminalDir = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
+  const terminals = useTerminals(activeChannelId, activeTerminalDir,
     !showSettings && workspaceView === "chat", terminalPrefs.value.shell, false, () => toolOutputsRef.current?.select(""));
   const terminalsSelectRef = useRef(terminals.select);
   terminalsSelectRef.current = terminals.select;
@@ -3334,6 +3336,23 @@ export function App() {
   }, [activeChannel?.type, enabledGroupBots, mentionQuery]);
 
   const enabledBots = bots.filter((b) => b.enabled !== false);
+  const projectSessionChannel =
+    activeChannel?.projectId || activeChannel?.worktreeBranch ? activeChannel : null;
+  const terminalBridgeAvailable = Boolean(window.__HAOAGENT_TERMINAL__);
+  const canCreateTerminal = Boolean(terminalBridgeAvailable && activeChannelId && activeTerminalDir);
+  const terminalUnavailableHint = !activeChannelId || !activeChannel ? "请先打开一个会话" : "当前会话缺少工作目录";
+  const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
+    .filter((shell) => (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
+    .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
+  const createTerminalFromMenu = (shell: keyof typeof shellNames) => {
+    if (!canCreateTerminal) return;
+    setShowNewSessionMenu(false);
+    saveVisibleChatScroll();
+    closeSettings();
+    setWorkspaceView("chat");
+    toolOutputs.select("");
+    terminals.create(shell);
+  };
   const sessionRuntimes = InteractiveRuntimeTypeSchema.options
     .filter(type => runtimes.some(runtime => runtime.type === type && runtime.available))
     .map(type => ({ type, label: RUNTIME_SHORT_LABELS[type] }));
@@ -3552,15 +3571,11 @@ export function App() {
           <button
             type="button"
             className={`chrome-button tab-add ${showNewSessionMenu ? "open" : ""}`}
-            aria-label="新建会话"
-            title="新建主会话（选择智能体）"
+            aria-label="新建会话或终端"
+            title="新建会话或终端"
             aria-expanded={showNewSessionMenu}
             aria-haspopup="menu"
-            onClick={() => {
-              if (activeChannel?.projectId || activeChannel?.worktreeBranch) {
-                setWorkspaceTarget({ kind: "channel", channel: activeChannel, current: true });
-              } else setShowNewSessionMenu((v) => !v);
-            }}
+            onClick={() => setShowNewSessionMenu((v) => !v)}
           >
             <IconPlus size={15} />
           </button>
@@ -3568,7 +3583,7 @@ export function App() {
             <div
               className="new-session-popover"
               role="menu"
-              aria-label="新建会话"
+              aria-label="新建"
               style={
                 newSessionMenuPos
                   ? { top: newSessionMenuPos.top, left: newSessionMenuPos.left }
@@ -3576,58 +3591,127 @@ export function App() {
               }
             >
               <div className="new-session-popover-head">
-                <div className="new-session-popover-title">新建主会话</div>
-                <div className="new-session-popover-sub">选择智能体开启独立对话</div>
+                <div className="new-session-popover-title">新建</div>
+                <div className="new-session-popover-sub">开启会话，或在当前会话目录启动终端</div>
               </div>
-              {enabledBots.length === 0 ? (
-                <div className="new-session-popover-empty">
-                  <span>暂无可用智能体</span>
-                  <button
-                    type="button"
-                    className="btn primary sm"
-                    onClick={() => {
-                      setShowNewSessionMenu(false);
-                      setShowCreateBot(true);
-                    }}
-                  >
-                    <IconPlus size={13} /> 创建新 Bot
-                  </button>
-                </div>
-              ) : (
-                <div className="new-session-bot-list">
-                  {enabledBots.map((bot) => {
-                    const defaultRt = sessionRuntimes.find(rt => rt.type === bot.runtimeType) ?? sessionRuntimes[0];
-                    return (
-                      <div key={bot.id} className="new-session-bot-row">
+              {terminalBridgeAvailable && (
+                <div className="new-session-section new-session-terminal">
+                  <div className="new-session-section-head">
+                    <span className="new-session-section-title">新建终端</span>
+                    <span className="new-session-section-sub">
+                      {canCreateTerminal
+                        ? `默认 ${shellNames[terminalPrefs.value.shell]}`
+                        : terminalUnavailableHint}
+                    </span>
+                  </div>
+                  <div className="new-session-shell-list" role="group" aria-label="选择 Shell 新建终端">
+                    {terminalShellChoices.map(({ shell, available }) => {
+                      const isDefault = shell === terminalPrefs.value.shell;
+                      const disabled = !canCreateTerminal || !available;
+                      const title = !canCreateTerminal
+                        ? terminalUnavailableHint
+                        : !available
+                          ? `未检测到 ${shellNames[shell]}`
+                          : `在当前会话目录新建 ${shellNames[shell]} 终端${isDefault ? "（默认）" : ""}`;
+                      return (
                         <button
+                          key={shell}
                           type="button"
-                          className="new-session-bot-main"
-                          disabled={creatingSession || !defaultRt}
-                          title={defaultRt ? `使用 ${defaultRt.label} 为 ${bot.name} 新建会话` : "未检测到可用 Agent"}
-                          onClick={() => defaultRt && void createSession(bot.id, defaultRt.type)}
+                          className={`new-session-shell-btn${isDefault ? " is-default" : ""}`}
+                          data-shell={shell}
+                          disabled={disabled}
+                          title={title}
+                          aria-label={`新建 ${shellNames[shell]} 终端`}
+                          onClick={() => createTerminalFromMenu(shell)}
                         >
-                          <BotAvatar value={bot.avatar} size="sm" />
-                          <div className="new-session-bot-info">
-                            <span className="new-session-bot-name">{bot.name}</span>
-                            <span className="new-session-bot-role">{bot.role}</span>
-                          </div>
+                          <ShellBrandIcon shell={shell} size={15} />
+                          <span className="new-session-shell-name">{shellNames[shell]}</span>
                         </button>
-                        <div className="new-session-rt-pills" role="group" aria-label={`为 ${bot.name} 选择引擎`}>
-                          {sessionRuntimes.map(rt => (
-                            <button key={rt.type} type="button"
-                              className={`new-session-rt-btn ${rt === defaultRt ? "is-default" : ""}`}
-                              disabled={creatingSession}
-                              title={`使用 ${rt.label} 为 ${bot.name} 新建会话`}
-                              onClick={() => void createSession(bot.id, rt.type)}>
-                              <RuntimeBrandIcon type={rt.type} size={14} />
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               )}
+              <div className="new-session-section new-session-chat">
+                <div className="new-session-section-head">
+                  <span className="new-session-section-title">新建会话</span>
+                  <span className="new-session-section-sub">
+                    {projectSessionChannel ? "沿用当前项目与工作目录" : "选择智能体开启独立对话"}
+                  </span>
+                </div>
+                {projectSessionChannel ? (
+                  <div className="new-session-bot-list">
+                    <div className="new-session-bot-row">
+                      <button
+                        type="button"
+                        className="new-session-bot-main new-session-project-main"
+                        title="选择 Bot、引擎与工作目录"
+                        onClick={() => {
+                          setShowNewSessionMenu(false);
+                          setWorkspaceTarget({ kind: "channel", channel: projectSessionChannel, current: true });
+                        }}
+                      >
+                        <IconFolder size={15} />
+                        <span className="new-session-bot-info">
+                          <span className="new-session-bot-name">
+                            {projectSessionChannel.worktreeBranch ? "在当前 Worktree 新建会话" : "在当前项目新建会话"}
+                          </span>
+                          <span className="new-session-bot-role">选择 Bot、引擎与工作目录</span>
+                        </span>
+                        <IconChevronRight size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ) : enabledBots.length === 0 ? (
+                  <div className="new-session-popover-empty">
+                    <span>暂无可用智能体</span>
+                    <button
+                      type="button"
+                      className="btn primary sm"
+                      onClick={() => {
+                        setShowNewSessionMenu(false);
+                        setShowCreateBot(true);
+                      }}
+                    >
+                      <IconPlus size={13} /> 创建新 Bot
+                    </button>
+                  </div>
+                ) : (
+                  <div className="new-session-bot-list">
+                    {enabledBots.map((bot) => {
+                      const defaultRt = sessionRuntimes.find(rt => rt.type === bot.runtimeType) ?? sessionRuntimes[0];
+                      return (
+                        <div key={bot.id} className="new-session-bot-row">
+                          <button
+                            type="button"
+                            className="new-session-bot-main"
+                            disabled={creatingSession || !defaultRt}
+                            title={defaultRt ? `使用 ${defaultRt.label} 为 ${bot.name} 新建会话` : "未检测到可用 Agent"}
+                            onClick={() => defaultRt && void createSession(bot.id, defaultRt.type)}
+                          >
+                            <BotAvatar value={bot.avatar} size="sm" />
+                            <div className="new-session-bot-info">
+                              <span className="new-session-bot-name">{bot.name}</span>
+                              <span className="new-session-bot-role">{bot.role}</span>
+                            </div>
+                          </button>
+                          <div className="new-session-rt-pills" role="group" aria-label={`为 ${bot.name} 选择引擎`}>
+                            {sessionRuntimes.map(rt => (
+                              <button key={rt.type} type="button"
+                                className={`new-session-rt-btn ${rt === defaultRt ? "is-default" : ""}`}
+                                disabled={creatingSession}
+                                title={`使用 ${rt.label} 为 ${bot.name} 新建会话`}
+                                onClick={() => void createSession(bot.id, rt.type)}>
+                                <RuntimeBrandIcon type={rt.type} size={14} />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
               <div className="new-session-popover-foot">
                 <button
                   type="button"

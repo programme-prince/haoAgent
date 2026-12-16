@@ -69,13 +69,14 @@ export const IconChevronRight = ({ size = 13, className }: IconProps) => (
   </svg>
 );
 
+/** Bot：圆润瓷面头型 + 实心胶囊双眼与传感器圆点，小尺寸下仍清晰克制 */
 export const IconBot = ({ size = 16, className }: IconProps) => (
   <svg {...base(size)} className={className}>
-    <rect x="3" y="8" width="18" height="12" rx="3" />
-    <line x1="12" y1="4" x2="12" y2="8" />
-    <circle cx="12" cy="3" r="1" />
-    <circle cx="9" cy="14" r="1" />
-    <circle cx="15" cy="14" r="1" />
+    <rect x="4" y="8.3" width="16" height="11.4" rx="4.6" />
+    <path d="M12 8.3V5.9" />
+    <circle cx="12" cy="4.3" r="1.25" fill="currentColor" stroke="none" />
+    <rect x="8.35" y="12.1" width="1.9" height="3.2" rx="0.95" fill="currentColor" stroke="none" />
+    <rect x="13.75" y="12.1" width="1.9" height="3.2" rx="0.95" fill="currentColor" stroke="none" />
   </svg>
 );
 
