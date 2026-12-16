@@ -3364,6 +3364,7 @@ export function App() {
       label: RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type,
     }));
   const developerMode = systemInfo?.settings.developerMode ?? false;
+  const inspectorVisible = showInspector && !showSettings && workspaceView === "chat";
   const daemonEndpointLabel = (() => {
     try {
       const url = new URL(getApiBase());
@@ -3400,6 +3401,7 @@ export function App() {
           </button>
         </div>
 
+        <div className="topbar-main">
         <div
           className="tabs-strip"
           ref={tabsRef}
@@ -3727,7 +3729,8 @@ export function App() {
             </div>
           )}
         </div>
-        <div className="topbar-drag-space" />
+        </div>
+        <div className={`topbar-right${inspectorVisible ? " inspector-open" : ""}`}>
         {floating.available && <button className="chrome-button" aria-label="浮动终端" aria-expanded={!!floating.active}
           title={`浮动终端${terminalPrefs.value.key ? ` (Ctrl + Alt + ${terminalPrefs.value.key})` : ""}`} onClick={floating.toggle}><IconExternalLink size={16} /></button>}
         {(terminals.available || toolOutputs.localTabs.length > 0) && <button className="chrome-button term-topbar-btn" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={Boolean(terminals.active || toolOutputs.active)}
@@ -3754,6 +3757,7 @@ export function App() {
             <IconSidebarRight size={16} />
           </button>
         )}
+        </div>
       </header>
 
       {/* 2. Middle 4-Column Body */}
@@ -6139,7 +6143,7 @@ export function App() {
 
         {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
-        {showInspector && !showSettings && workspaceView === "chat" && (
+        {inspectorVisible && (
           <Inspector
             git={git}
             onWorktree={channel => setWorkspaceTarget({ kind: "channel", channel })}

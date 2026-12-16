@@ -88,6 +88,7 @@ body,
   --inspector-min-width: 220px;
   --inspector-max-width: min(38vw, 540px);
   --inspector-default-width: 304px;
+  --inspector-width: clamp(var(--inspector-min-width), var(--inspector-user-width, var(--inspector-default-width)), var(--inspector-max-width));
   --topbar-left-width: 128px;
   --caption-fallback-width: 0px;
   display: grid;
@@ -114,12 +115,32 @@ body,
   align-items: stretch;
   width: 100%;
   min-width: 0;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.topbar-main {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+  min-width: 0;
   /* Reserve the native caption buttons to the right of the overlay’s usable rectangle. */
   padding-inline-end: max(0px, calc(100% - env(titlebar-area-x, 0px) - env(
     titlebar-area-width, calc(100% - var(--caption-fallback-width))
   )));
-  user-select: none;
-  -webkit-app-region: drag;
+}
+
+.topbar-right.inspector-open {
+  flex: 0 0 var(--inspector-width);
+  border-left: 1px solid var(--border);
 }
 
 .topbar-left {
@@ -239,11 +260,15 @@ body,
 
 .tabs-strip {
   display: flex;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+  -webkit-app-region: drag;
+}
+
+.tabs-strip .tab-item {
   -webkit-app-region: no-drag;
 }
 
@@ -255,7 +280,7 @@ body,
   position: relative;
   display: flex;
   align-items: center;
-  flex: 0 0 auto;
+  flex: 1 1 134px;
   min-width: 134px;
   max-width: 235px;
   border-right: 1px solid var(--border);
@@ -284,6 +309,7 @@ body,
 .tab-item.pinned {
   min-width: 112px;
   max-width: 196px;
+  flex-basis: 112px;
 }
 
 .tab-pin-btn {
@@ -632,10 +658,6 @@ body,
 .new-session-foot-btn:hover {
   background: var(--color-surface-chrome);
   color: var(--text);
-}
-
-.topbar-drag-space {
-  flex: 1 0 38px;
 }
 
 .inspector-toggle {
@@ -11966,7 +11988,7 @@ body,
 /* ── Inspector v2 (Action-First Panel) ─────────────────────────────── */
 
 .inspector.ins-v2 {
-  width: var(--inspector-user-width, var(--inspector-default-width));
+  width: var(--inspector-width);
   min-width: var(--inspector-min-width);
   max-width: var(--inspector-max-width);
   flex-shrink: 0;
