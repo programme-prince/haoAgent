@@ -9,6 +9,12 @@ import { query, type Options, type PermissionResult, type Query } from "@anthrop
 import { promisify } from "node:util";
 import { hasQuestionAnswers, readUserQuestions } from "@haoagent/shared";
 import { truncateToolPreview } from "../preview.js";
+import {
+  DEFAULT_ROUTING_GROUP_LABEL,
+  detectGatewayLabel,
+  parseRoutedModelId,
+  stripProviderSuffix,
+} from "../routing-gateway.js";
 import type {
   ReasoningEffort,
   RuntimeEvent,
@@ -372,59 +378,21 @@ function extractToolResultPreview(content: unknown): string {
  * The prefix is the upstream provider, which lets the model picker group models
  * by provider instead of showing one long flat list.
  */
-const CLAUDE_PROVIDER_LABELS: Record<string, string> = {
-  anthropic: "Anthropic",
-  agnes: "Agnes",
-  deepseek: "DeepSeek",
-  group: "Routing group",
-  qingyangwanxi: "Qingyangwanxi",
-  "trae-cn": "Trae CN",
-  zcode: "ZCode",
-};
-
-export function parseClaudeProvider(modelId: string): {
+export function parseClaudeProvider(
+  modelId: string,
+  routingGroupLabel = DEFAULT_ROUTING_GROUP_LABEL
+): {
   providerId: string;
   providerLabel: string;
 } {
-  const trimmed = modelId.trim();
-  const slash = trimmed.indexOf("/");
-  if (slash > 0 && slash < trimmed.length - 1) {
-    const providerId = trimmed.slice(0, slash).trim().toLowerCase();
-    if (providerId) {
-      return { providerId, providerLabel: CLAUDE_PROVIDER_LABELS[providerId] ?? providerId };
-    }
-  }
   // Unprefixed ids are native aliases (`sonnet`, `claude-opus-4-1`) served by Anthropic itself.
-  return { providerId: "anthropic", providerLabel: CLAUDE_PROVIDER_LABELS.anthropic };
+  return parseRoutedModelId(modelId, routingGroupLabel) ?? {
+    providerId: "anthropic",
+    providerLabel: "Anthropic",
+  };
 }
 
-const PROVIDER_SUFFIX_SEPARATORS = ["·", "|"];
-
-/**
- * Claude Code model labels are user-authored and often repeat the provider at the
- * end (`DeepSeek V4 Pro · DeepSeek`). With provider group headers in the picker that
- * suffix is redundant, so drop it when it matches the model's own provider.
- */
-export function stripProviderSuffix(
-  label: string,
-  provider: { providerId: string; providerLabel: string }
-): string {
-  const trimmed = label.trim();
-  const names = [provider.providerLabel, provider.providerId].map((name) =>
-    name.trim().toLowerCase()
-  );
-  for (const separator of PROVIDER_SUFFIX_SEPARATORS) {
-    const index = trimmed.lastIndexOf(separator);
-    if (index <= 0) continue;
-    const head = trimmed.slice(0, index).trim();
-    const tail = trimmed.slice(index + separator.length).trim();
-    if (!head || !tail) continue;
-    if (names.includes(tail.toLowerCase())) return head;
-  }
-  return trimmed;
-}
-
-function readClaudeLocalModels(): RuntimeModelOption[] {
+async function readClaudeLocalModels(): Promise<RuntimeModelOption[]> {
   const models: RuntimeModelOption[] = [];
   const seen = new Set<string>();
   let defaultModel = "";
@@ -447,13 +415,23 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
         defaultEffort = rawEff;
       }
 
+      // Only a `group/*` model needs the router's own name; probing on every
+      // settings.json would add a network round-trip to each health check.
+      const gatewayBaseUrl = cfg.env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL;
+      let routingGroupLabel: Promise<string> | undefined;
+      const providerFor = async (id: string) => {
+        if (!/^group\//i.test(id.trim())) return parseClaudeProvider(id);
+        routingGroupLabel ??= detectGatewayLabel(gatewayBaseUrl);
+        return parseClaudeProvider(id, await routingGroupLabel);
+      };
+
       // 1. 优先读取本机 ~/.claude/settings.json 的 modelPicker.options
       if (Array.isArray(cfg.modelPicker?.options)) {
         for (const opt of cfg.modelPicker.options) {
           const id = opt.model?.trim();
           if (!id || seen.has(id)) continue;
           seen.add(id);
-          const provider = parseClaudeProvider(id);
+          const provider = await providerFor(id);
           models.push({
             id,
             label: stripProviderSuffix(opt.label?.trim() || id, provider),
@@ -477,12 +455,13 @@ function readClaudeLocalModels(): RuntimeModelOption[] {
       for (const c of envCandidates) {
         if (!c.id || seen.has(c.id)) continue;
         seen.add(c.id);
+        const provider = await providerFor(c.id);
         models.push({
           id: c.id,
           label: c.id,
           description: c.desc,
           isDefault: Boolean(defaultModel && c.id === defaultModel),
-          ...parseClaudeProvider(c.id),
+          ...provider,
           reasoningEfforts: claudeEfforts,
           defaultReasoningEffort: defaultEffort,
         });
@@ -555,7 +534,7 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
         available: true,
         version: stdout.trim(),
         binaryPath: executable,
-        models: readClaudeLocalModels(),
+        models: await readClaudeLocalModels(),
         automaticApproval,
         ...auth,
       };

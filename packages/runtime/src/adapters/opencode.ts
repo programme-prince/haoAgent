@@ -28,6 +28,7 @@ import {
   type RuntimeSession,
   type StartSessionOptions,
 } from "../interface.js";
+import { DEFAULT_ROUTING_GROUP_LABEL, detectGatewayLabel } from "../routing-gateway.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -47,6 +48,9 @@ export interface OpenCodeLocalMetadata {
   favorites: Set<string>;
   variants: Record<string, ReasoningEffort>;
   providerNames: Record<string, string>;
+  providerBaseUrls?: Record<string, string>;
+  /** Names that local routers publish at their root, keyed by provider id. */
+  gatewayLabels?: Record<string, string>;
   catalogModels: Record<string, OpenCodeCatalogModelEntry>;
   customModelIds: string[];
 }
@@ -468,6 +472,7 @@ export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocal
   const { providerNames, catalogModels } = readCachedModelsCatalog(cacheDir);
   const mergedProviderNames: Record<string, string> = { ...providerNames };
   const mergedCatalogModels: Record<string, OpenCodeCatalogModelEntry> = { ...catalogModels };
+  const providerBaseUrls: Record<string, string> = {};
   const favorites = new Set<string>();
   const variants: Record<string, ReasoningEffort> = {};
   const customModelIds: string[] = [];
@@ -478,6 +483,7 @@ export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocal
     string,
     {
       name?: unknown;
+      options?: { baseURL?: unknown; baseUrl?: unknown };
       models?: Record<
         string,
         {
@@ -508,6 +514,10 @@ export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocal
           if (!provider || typeof provider !== "object") continue;
           if (typeof provider.name === "string" && provider.name.trim()) {
             mergedProviderNames[providerId] = provider.name.trim();
+          }
+          const baseUrl = provider.options?.baseURL ?? provider.options?.baseUrl;
+          if (typeof baseUrl === "string" && baseUrl.trim()) {
+            providerBaseUrls[providerId] = baseUrl.trim();
           }
           if (!provider.models || typeof provider.models !== "object") continue;
           for (const [modelId, model] of Object.entries(provider.models)) {
@@ -586,9 +596,29 @@ export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocal
     favorites,
     variants,
     providerNames: mergedProviderNames,
+    providerBaseUrls,
     catalogModels: mergedCatalogModels,
     customModelIds,
   };
+}
+
+/**
+ * A provider's `name` in opencode.json is user-chosen, so a provider wired to a
+ * local router (e.g. magpie at `http://127.0.0.1:3425/v1`) can be called anything.
+ * Probe its base URL and record the name the router publishes at its root.
+ */
+export async function applyOpenCodeGatewayNames(meta: OpenCodeLocalMetadata): Promise<void> {
+  const entries = Object.entries(meta.providerBaseUrls ?? {});
+  const detected = await Promise.all(
+    entries.map(async ([providerId, baseUrl]) => {
+      const label = await detectGatewayLabel(baseUrl);
+      return [providerId, label] as const;
+    })
+  );
+  meta.gatewayLabels = {};
+  for (const [providerId, label] of detected) {
+    if (label !== DEFAULT_ROUTING_GROUP_LABEL) meta.gatewayLabels[providerId] = label;
+  }
 }
 
 export function buildOpenCodeModelOptions(
@@ -621,8 +651,13 @@ export function buildOpenCodeModelOptions(
     const modelPart = slash > 0 ? id.slice(slash + 1) : id;
     const catalog = meta.catalogModels[id];
     const liveEntry = live?.models[id];
+    // A detected router outranks both the live and cached provider names: those are
+    // the user-chosen `name` from opencode.json (`custom`), not who serves the tokens.
     const providerLabel =
-      (providerId && (live?.providerNames[providerId] || meta.providerNames[providerId])) ||
+      (providerId &&
+        (meta.gatewayLabels?.[providerId] ||
+          live?.providerNames[providerId] ||
+          meta.providerNames[providerId])) ||
       providerId;
     // Live server catalog wins over the on-disk cache: `~/.cache/opencode/models.json`
     // can be days stale (e.g. "DeepSeek V4.1 Flash Free" vs "DeepSeek V4.1 Flash 1214 Free").
@@ -952,6 +987,7 @@ const discoveredIdsCache = new Map<
 
 async function discoverOpenCodeModels(bin: string): Promise<RuntimeModelOption[]> {
   const meta = readOpenCodeLocalMetadata();
+  await applyOpenCodeGatewayNames(meta);
   const cached = discoveredIdsCache.get(bin);
   if (cached && Date.now() - cached.fetchedAt < MODELS_DISCOVERY_TTL_MS) {
     return buildOpenCodeModelOptions(cached.ids, meta, cached.live);

@@ -4,12 +4,32 @@ import {
   CodexAppServerAdapter,
   computeMissingCommandOutput,
   createStreamedCommandOutputState,
+  parseCodexProviderBaseUrl,
   recordStreamedCommandDelta,
   sanitizeCodexToolArgs,
 } from "./codex-app.js";
 import type { RuntimeEvent } from "@haoagent/shared";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("reads the active Codex provider base URL so routers can be detected", () => {
+  const raw = [
+    'model_provider = "magpie"',
+    'model = "deepseek/deepseek-flash"',
+    "",
+    "[model_providers.magpie]",
+    'name = "magpie"',
+    'base_url = "http://127.0.0.1:3425/v1"',
+    'wire_api = "responses"',
+    "",
+    "[model_providers.custom]",
+    'base_url = "https://api.example.com/v1"',
+  ].join("\n");
+  expect(parseCodexProviderBaseUrl(raw)).toBe("http://127.0.0.1:3425/v1");
+  expect(parseCodexProviderBaseUrl('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://api.example.com/v1"')).toBe(
+    "https://api.example.com/v1"
+  );
+});
 
 it.each(["thread/start", "thread/resume"])("passes configured MCP servers and protects Hub auth on %s", async method => {
   vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});

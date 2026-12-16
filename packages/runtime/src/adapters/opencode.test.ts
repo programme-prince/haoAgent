@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReasoningEffort, RuntimeEvent } from "@haoagent/shared";
 import {
+  applyOpenCodeGatewayNames,
   buildOpenCodeMcpConfigs,
   buildOpenCodeModelOptions,
   buildOpenCodeRunArgs,
@@ -182,6 +183,50 @@ describe("OpenCode model discovery & variant helpers", () => {
       id: "qingyangwanxi/gpt-6.2-sol",
       label: "GPT-6.2 Sol",
       description: "Qingyang · qingyangwanxi/gpt-6.2-sol",
+    });
+  });
+
+  it("detects a local router from the provider baseURL instead of its user-chosen name", async () => {
+    const cfgDir = path.join(tmpHome, ".config", "opencode");
+    await mkdir(cfgDir, { recursive: true });
+    await writeFile(
+      path.join(cfgDir, "opencode.json"),
+      JSON.stringify({
+        provider: {
+          custom: {
+            name: "custom",
+            options: { baseURL: "http://127.0.0.1:3901/v1" },
+            models: { "deepseek/deepseek-flash": { name: "DeepSeek Flash" } },
+          },
+        },
+      }),
+      "utf8"
+    );
+    const meta = readOpenCodeLocalMetadata(tmpHome);
+    expect(meta.providerBaseUrls).toEqual({ custom: "http://127.0.0.1:3901/v1" });
+
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url === "http://127.0.0.1:3901/") {
+        return new Response(JSON.stringify({ name: "magpie", models: 21 }), { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await applyOpenCodeGatewayNames(meta);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(meta.gatewayLabels).toEqual({ custom: "Magpie" });
+    // The live catalog reports the user-chosen name (`custom`); the detected router wins.
+    const live = { providerNames: { custom: "custom" }, models: {} };
+    const models = buildOpenCodeModelOptions(["custom/deepseek/deepseek-flash"], meta, live);
+    expect(models[0]).toMatchObject({
+      id: "custom/deepseek/deepseek-flash",
+      providerId: "custom",
+      providerLabel: "Magpie",
     });
   });
 

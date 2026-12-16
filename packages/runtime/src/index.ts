@@ -1,5 +1,6 @@
 export * from "./interface.js";
 export * from "./jsonrpc/stdio-client.js";
+export * from "./routing-gateway.js";
 export * from "./adapters/acp.js";
 export * from "./adapters/antigravity.js";
 export * from "./adapters/claude-sdk.js";

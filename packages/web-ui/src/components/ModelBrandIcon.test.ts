@@ -46,11 +46,34 @@ it("uses the platform mark for a provider's own models", () => {
     resolveModelBrand({ modelId: "agnes/agnes-2.5-flash", modelLabel: "Agnes 2.5 Flash", providerId: "agnes" })
   ).toBe("agnes");
   expect(
-    resolveModelBrand({ modelId: "group/trae[1m]", modelLabel: "Trae", providerId: "group", providerLabel: "Routing group" })
+    resolveModelBrand({ modelId: "trae-cn/trae", modelLabel: "Trae", providerId: "trae-cn", providerLabel: "Trae CN" })
   ).toBe("trae");
   expect(
     resolveModelBrand({ modelId: "opencode/big-pickle", modelLabel: "Big Pickle", providerId: "opencode", providerLabel: "OpenCode" })
   ).toBe("opencode");
+});
+
+it("does not brand a routing group after its user-chosen name", () => {
+  // `group/trae[1m]` is a routing group named "Trae" by the user, not Trae CN.
+  // Once the router is detected, the group wears the router's mark, never Trae's.
+  expect(
+    resolveModelBrand({ modelId: "group/trae[1m]", modelLabel: "Trae", providerId: "group", providerLabel: "Magpie" })
+  ).toBe("magpie");
+  expect(
+    resolveModelBrand({ modelId: "group/trae[1m]", modelLabel: "Trae", providerId: "group", providerLabel: "Routing group" })
+  ).toBe("generic");
+  const html = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, {
+      modelId: "group/trae[1m]",
+      modelLabel: "Trae",
+      providerId: "group",
+      providerLabel: "Magpie",
+      size: 16,
+    })
+  );
+  expect(html).toContain("#161616");
+  expect(html).not.toContain("#32F08C");
+  expect(html).not.toContain("ag-brand-mono");
 });
 
 it("falls back to a monogram only when the provider also has no known mark", () => {
@@ -58,6 +81,7 @@ it("falls back to a monogram only when the provider also has no known mark", () 
     resolveModelBrand({ modelId: "group/smart-split", modelLabel: "smart split", providerId: "group", providerLabel: "Routing group" })
   ).toBe("generic");
   expect(monogramLetter("Routing group", "group")).toBe("R");
+  expect(monogramLetter("Magpie", "group")).toBe("M");
   expect(monogramLetter(undefined, "qingyangwanxi")).toBe("Q");
   expect(monogramLetter(undefined, undefined)).toBe("");
 });
@@ -77,6 +101,20 @@ it("renders a provider monogram instead of a foreign brand mark", () => {
   expect(html).not.toContain("#D97757");
 });
 
+it("renders the official magpie bird mark for detected magpie groups", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, {
+      modelId: "group/smart-split",
+      modelLabel: "smart split",
+      providerId: "group",
+      providerLabel: "Magpie",
+      size: 16,
+    })
+  );
+  expect(html).toContain('viewBox="0 0 44 44"');
+  expect(html).toContain("#161616");
+});
+
 it("renders the Z.ai mark for GLM models", () => {
   const html = renderToStaticMarkup(
     React.createElement(ModelBrandIcon, { modelId: "zcode/GLM-5.4", modelLabel: "GLM-5.4" })
@@ -86,7 +124,7 @@ it("renders the Z.ai mark for GLM models", () => {
 
 it("renders the Trae, OpenCode and Agnes marks", () => {
   const trae = renderToStaticMarkup(
-    React.createElement(ModelBrandIcon, { modelId: "group/trae[1m]", modelLabel: "Trae" })
+    React.createElement(ModelBrandIcon, { modelId: "trae-cn/trae", modelLabel: "Trae", providerLabel: "Trae CN" })
   );
   const opencode = renderToStaticMarkup(
     React.createElement(ModelBrandIcon, { modelId: "opencode/big-pickle", modelLabel: "Big Pickle" })

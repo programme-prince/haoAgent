@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { parseClaudeProvider, stripProviderSuffix } from "./claude-sdk.js";
+import { parseClaudeProvider } from "./claude-sdk.js";
+import { stripProviderSuffix } from "../routing-gateway.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn() }));
 
@@ -17,6 +18,15 @@ it("derives the upstream provider from a routed model id", () => {
   expect(parseClaudeProvider("zcode/GLM-5.4")).toEqual({
     providerId: "zcode",
     providerLabel: "ZCode",
+  });
+  // `group/<name>` is a router routing group; the label comes from detection, not the name.
+  expect(parseClaudeProvider("group/trae[1m]")).toEqual({
+    providerId: "group",
+    providerLabel: "Routing group",
+  });
+  expect(parseClaudeProvider("group/trae[1m]", "Magpie")).toEqual({
+    providerId: "group",
+    providerLabel: "Magpie",
   });
 });
 
@@ -55,6 +65,9 @@ it("drops a provider suffix that matches the model's provider", () => {
     "Agnes 2.5 Flash"
   );
   expect(stripProviderSuffix("GLM-5.4 · ZCode", parseClaudeProvider("zcode/GLM-5.4"))).toBe("GLM-5.4");
+  expect(
+    stripProviderSuffix("Trae · routing group", parseClaudeProvider("group/trae[1m]"))
+  ).toBe("Trae");
 });
 
 it("keeps labels whose suffix names a different provider or no provider", () => {

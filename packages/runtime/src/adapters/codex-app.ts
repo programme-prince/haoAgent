@@ -21,6 +21,11 @@ import {
   type StartSessionOptions,
 } from "../interface.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
+import {
+  detectGatewayLabel,
+  parseRoutedModelId,
+  stripProviderSuffix,
+} from "../routing-gateway.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -64,10 +69,32 @@ function extractCodexEfforts(item: CodexModelListItem): ReasoningEffort[] {
   return ["low", "medium", "high", "xhigh"];
 }
 
+function readTomlTable(raw: string, name: string): string | undefined {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const header = new RegExp(`^\\s*\\[\\s*${escaped}\\s*\\]\\s*$`, "m").exec(raw);
+  if (!header) return undefined;
+  const rest = raw.slice(header.index + header[0].length);
+  const nextSection = rest.search(/^\s*\[/m);
+  return nextSection >= 0 ? rest.slice(0, nextSection) : rest;
+}
+
+/**
+ * Codex providers are declared as `[model_providers.<id>]` tables. Only the active
+ * provider's `base_url` matters: when it points at a local router, the router names
+ * itself and can label `group/*` models for every agent, not just Claude.
+ */
+export function parseCodexProviderBaseUrl(raw: string): string | undefined {
+  const providerId = raw.match(/^\s*model_provider\s*=\s*["']([^"']+)["']/m)?.[1]?.trim();
+  if (!providerId) return undefined;
+  const table = readTomlTable(raw, `model_providers.${providerId}`);
+  return table?.match(/^\s*base_url\s*=\s*["']([^"']+)["']/m)?.[1]?.trim();
+}
+
 function readCodexConfigInfo(): {
   defaultModel?: string;
   defaultEffort?: ReasoningEffort;
   catalogPath?: string;
+  providerBaseUrl?: string;
 } {
   try {
     const cfgPath = path.join(os.homedir(), ".codex", "config.toml");
@@ -80,6 +107,7 @@ function readCodexConfigInfo(): {
       defaultModel: modelMatch?.[1]?.trim(),
       defaultEffort: normalizeEffort(effortMatch?.[1]),
       catalogPath: catalogMatch?.[1]?.trim(),
+      providerBaseUrl: parseCodexProviderBaseUrl(raw),
     };
   } catch {
     return {};
@@ -191,7 +219,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> {
-  const { defaultModel, defaultEffort, catalogPath } = readCodexConfigInfo();
+  const { defaultModel, defaultEffort, catalogPath, providerBaseUrl } = readCodexConfigInfo();
+  // Only `group/*` ids need the router's name, and probing a remote base URL can
+  // take a second, so keep the lookup lazy and shared across all ids.
+  let gatewayLabel: Promise<string> | undefined;
+  const providerFor = async (id: string) => {
+    if (!/^group\//i.test(id.trim())) return parseRoutedModelId(id);
+    gatewayLabel ??= detectGatewayLabel(providerBaseUrl);
+    return parseRoutedModelId(id, await gatewayLabel);
+  };
   let items: CodexModelListItem[] = [];
 
   // 1. 优先实时向本机 codex app-server 请求 model/list
@@ -238,22 +274,27 @@ async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> 
       normalizeEffort(item.defaultReasoningEffort ?? item.default_reasoning_level) ??
       defaultEffort ??
       "medium";
+    const label = (item.displayName || item.display_name || id).trim();
+    const provider = await providerFor(id);
     models.push({
       id,
-      label: (item.displayName || item.display_name || id).trim(),
+      label: provider ? stripProviderSuffix(label, provider) : label,
       description: item.description?.trim(),
       isDefault: defaultModel ? id === defaultModel : Boolean(item.isDefault),
+      ...(provider ?? {}),
       reasoningEfforts: efforts,
       defaultReasoningEffort: efforts.includes(modelDefEffort) ? modelDefEffort : efforts[0],
     });
   }
 
   if (defaultModel && !seen.has(defaultModel)) {
+    const provider = await providerFor(defaultModel);
     models.unshift({
       id: defaultModel,
-      label: defaultModel,
+      label: provider ? stripProviderSuffix(defaultModel, provider) : defaultModel,
       description: "来自 ~/.codex/config.toml 默认配置",
       isDefault: true,
+      ...(provider ?? {}),
       reasoningEfforts: ["low", "medium", "high", "xhigh"],
       defaultReasoningEffort: defaultEffort ?? "medium",
     });
