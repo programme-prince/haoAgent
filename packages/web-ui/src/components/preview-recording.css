@@ -1,0 +1,39 @@
+.preview-recording-dialog {
+  width: min(var(--space-modal-max-width), 90vw);
+  max-height: 90vh;
+  margin: auto;
+  padding: var(--space-2xl);
+  color: var(--color-primary);
+  border: 1px solid var(--color-glass-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-glass-surface-strong);
+  backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: var(--shadow-modal);
+  font-size: var(--font-headline-sm-size);
+}
+.preview-recording-dialog::backdrop { background: var(--color-backdrop-glass); }
+.preview-recording-dialog p {
+  margin: var(--space-lg) 0 var(--space-xl);
+  font-size: var(--font-body-md-size);
+  line-height: var(--font-body-md-line-height);
+  color: var(--color-secondary);
+}
+.preview-recording-dialog video {
+  display: block;
+  margin-top: var(--space-lg);
+  width: 100%;
+  max-height: 50vh;
+  border-radius: var(--radius-md);
+  background: var(--color-primary);
+}
+.preview-recording-actions, .preview-recording-live {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+}
+.preview-recording-actions a { text-decoration: none; }
+.preview-recording-live { font-size: var(--font-label-sm-size); color: var(--color-error); }
+.preview-recording-live .btn { padding: var(--space-xs) var(--space-sm); font-size: inherit; }

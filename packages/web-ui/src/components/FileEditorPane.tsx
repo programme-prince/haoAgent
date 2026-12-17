@@ -45,6 +45,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   onSaved: () => Promise<void>;
   onReference: (selection: CodeSelection, savedVersion: string) => void;
   onBuffer: (id: string, content?: string) => void;
+  recordingChannelId?: string;
   onSendToChat?: (payload: BrowserChatCapturePayload) => void;
   onToast: (msg: string) => void;
 }) {
@@ -360,6 +361,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           reloadSignal={browserReloadNonce}
           hidden={props.hidden}
           onOpenSource={() => setViewMode("edit")}
+          recordingChannelId={props.recordingChannelId}
           onSendToChat={props.onSendToChat}
           onToast={props.onToast}
         />

@@ -16,18 +16,21 @@ import {
   type GrabbedElementInfo,
   type ViewportPreset,
 } from "./browser-utils.js";
+import { PreviewRecorder } from "./PreviewRecorder.js";
 import { ScreenshotAnnotator } from "./ScreenshotAnnotator.js";
 
 export interface BrowserChatCapturePayload {
   text?: string;
   imageDataUrl?: string;
   imageFileName?: string;
+  recording?: { file: File; channelId: string };
 }
 
 interface DesktopBrowserBridge {
   supported: boolean;
   openExternal: (url: string) => Promise<void>;
   openDevTools: (guestId: number) => Promise<void>;
+  recordingFrame?: (guestId: number, url: string) => Promise<Uint8Array<ArrayBuffer>>;
   capturePage: (
     guestId: number,
     rect?: { x: number; y: number; width: number; height: number }
@@ -76,6 +79,7 @@ export function BrowserPreviewPane(props: {
   reloadSignal?: number;
   hidden?: boolean;
   onOpenSource?: () => void;
+  recordingChannelId?: string;
   onSendToChat?: (payload: BrowserChatCapturePayload) => void;
   onToast: (msg: string) => void;
 }) {
@@ -784,6 +788,17 @@ export function BrowserPreviewPane(props: {
 
         {/* Right Controls: Grab/Annotate + Browser Menu */}
         <div className="browser-right-actions">
+          {!props.hidden && desktopBridge?.recordingFrame && (
+            <PreviewRecorder
+              key={JSON.stringify([props.recordingChannelId, props.initialUrl, profile.partition])}
+              channelId={props.recordingChannelId}
+              disabled={!webviewReady || isLoading || Boolean(loadError) || grabActive || Boolean(annotatorImage)}
+              webviewRef={webviewRef}
+              capture={desktopBridge.recordingFrame}
+              onAttach={props.onSendToChat}
+              onToast={props.onToast}
+            />
+          )}
           <button
             type="button"
             className={`icon-btn browser-grab-btn ${grabActive ? "active" : ""}`}

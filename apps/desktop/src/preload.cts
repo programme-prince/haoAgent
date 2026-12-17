@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
     return ipcRenderer.invoke("haoagent:browser-open-external", url);
   },
   openDevTools: (guestId: number) => ipcRenderer.invoke("haoagent:browser-open-devtools", guestId),
+  recordingFrame: (guestId: number, url: string) =>
+    ipcRenderer.invoke("haoagent:browser-recording-frame", guestId, url),
   capturePage: (guestId: number, rect?: { x: number; y: number; width: number; height: number }) =>
     ipcRenderer.invoke("haoagent:browser-capture-page", { guestId, rect }),
   onShortcut: (cb: (data: { guestId: number; action: string }) => void) => {
