@@ -3,6 +3,7 @@ export * from "./types/bot.js";
 export * from "./types/channel.js";
 export * from "./types/memory.js";
 export * from "./types/item.js";
+export * from "./types/github.js";
 export * from "./types/offer.js";
 export * from "./types/automation.js";
 export * from "./types/events.js";
