@@ -242,6 +242,65 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(html).not.toContain("activity-spinner");
   });
 
+  it("renders the actual picture when a tool reads an image inside a known root", () => {
+    const html = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      imageRoots: { botsDir: "C:\\Users\\me\\.haoagent\\bots", channelId: "ch_dm_maomao" },
+      blocks: [{ type: "tool", callId: "read-img" }],
+      toolCalls: [{
+        callId: "read-img",
+        toolName: "Read",
+        args: { file_path: "C:\\Users\\me\\.haoagent\\bots\\maomao\\workspace\\uploads\\shot.png" },
+        status: "completed",
+      }],
+    });
+    expect(html).toContain('class="trace-image"');
+    expect(html).toContain("/api/v1/bots/maomao/file/raw?path=workspace%2Fuploads%2Fshot.png");
+    expect(html).toContain("shot.png");
+  });
+
+  it("keeps read images visible as thumbnails after the process steps collapse", () => {
+    const html = renderTimeline({
+      status: "done",
+      content: "图片看完了。",
+      thought: "",
+      imageRoots: { botsDir: "C:\\Users\\me\\.haoagent\\bots", channelId: "ch_dm_maomao" },
+      blocks: [
+        { type: "tool", callId: "read-img" },
+        { type: "text", text: "图片看完了。" },
+      ],
+      toolCalls: [{
+        callId: "read-img",
+        toolName: "Read",
+        args: { file_path: "C:\\Users\\me\\.haoagent\\bots\\maomao\\workspace\\uploads\\shot.png" },
+        status: "completed",
+      }],
+    });
+    expect(html).toContain('class="trace-image-strip"');
+    expect(html).toContain("查看图片 shot.png");
+    expect(html).not.toContain('class="trace-image"');
+  });
+
+  it("keeps the plain path row when an image cannot be served from a known root", () => {
+    const html = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      imageRoots: { botsDir: "C:\\Users\\me\\.haoagent\\bots", channelId: "ch_dm_maomao" },
+      blocks: [{ type: "tool", callId: "read-img" }],
+      toolCalls: [{
+        callId: "read-img",
+        toolName: "Read",
+        args: { file_path: "C:\\Windows\\shot.png" },
+        status: "completed",
+      }],
+    });
+    expect(html).not.toContain("trace-image");
+    expect(html).toContain("读取文件");
+  });
+
   it("shows live pill only for running commands and uses subtle hover icon for finished commands", () => {
     const html = renderTimeline({
       status: "streaming",

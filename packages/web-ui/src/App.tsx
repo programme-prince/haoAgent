@@ -52,6 +52,7 @@ import {
   readFileAsDataUrl,
 } from "./attachment-utils.js";
 import { ImageLightbox, type LightboxImageItem } from "./components/ImageLightbox.js";
+import type { ToolImageRoots, ToolImageTarget } from "./tool-image.js";
 import { shellNames, useTerminalPreferences } from "./terminal-preferences.js";
 import { chatAppearanceStyle, useChatAppearance } from "./chat-appearance.js";
 import type { TerminalAgentContext, TerminalAgentDirectoryPreset } from "./components/TerminalAgentLauncher.js";
@@ -2384,6 +2385,10 @@ export function App() {
     });
   };
 
+  const openToolImageLightbox = (target: ToolImageTarget) => {
+    setLightboxState({ images: [{ src: target.url, name: target.name }], index: 0 });
+  };
+
   const handleBrowserSendToChat = (payload: BrowserChatCapturePayload) => {
     if (!activeChannelId) {
       showToastMsg("请先打开一个会话再附带内容");
@@ -3002,6 +3007,13 @@ export function App() {
   const currentProject = project?.key === projectKey ? project.data : undefined;
   const fileIndex = useMemo(() => currentProject && indexProject(currentProject.dir, currentProject.tree), [currentProject]);
   const chatWorkspace = currentProject?.dir || workspaceDir;
+  // Roots the transcript may read image bytes from when a tool reports a path.
+  const toolImageRoots = useMemo<ToolImageRoots>(() => ({
+    botsDir: systemInfo?.botsDir,
+    groupsDir: systemInfo?.groupsDir,
+    channelId: activeChannel?.type === "group" || activeChannel?.type === "dm" ? activeChannel.id : undefined,
+    workspace: chatWorkspace,
+  }), [systemInfo?.botsDir, systemInfo?.groupsDir, activeChannel?.id, activeChannel?.type, chatWorkspace]);
   const openChatFile = async (
     absolutePath: string,
     line?: number,
@@ -5379,6 +5391,8 @@ export function App() {
                                 workspace={chatWorkspace}
                                 fileIndex={fileIndex}
                                 onOpenFile={openChatFile}
+                                imageRoots={toolImageRoots}
+                                onOpenImage={openToolImageLightbox}
                                 getToolOutput={toolOutputs.getEntry}
                                 onOpenToolOutput={(messageId, tc) => {
                                   if (!activeChannel) return;
