@@ -620,12 +620,14 @@ export function MessageTimeline(props: {
   onStopTurn?: () => void;
   onStopAndRetry?: () => void;
   onRetryEmpty?: () => Promise<void>;
+  onRetryBusy?: () => Promise<void>;
   onResumeTask?: () => Promise<void>;
   getToolOutput?: (messageId: string, callId: string) => ToolOutputEntry | undefined;
   onOpenToolOutput?: (messageId: string, tc: ToolCallSnapshot) => void;
 }) {
   const isStreaming = props.status === "streaming";
   const [retrying, setRetrying] = useState(false);
+  const [busyRetrying, setBusyRetrying] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [completedOpenOverrides, setCompletedOpenOverrides] = useState<Record<string, boolean>>({});
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
@@ -1451,12 +1453,18 @@ export function MessageTimeline(props: {
           })}
         </div>
       )}
-      {(props.onRetryEmpty || props.onResumeTask) && <div className="msg-conn-notice-actions">
+      {(props.onRetryEmpty || props.onRetryBusy || props.onResumeTask) && <div className="msg-conn-notice-actions">
         {props.onRetryEmpty && (
           <button type="button" className="btn xs" disabled={retrying} onClick={async () => {
             setRetrying(true);
             try { await props.onRetryEmpty?.(); } finally { setRetrying(false); }
           }}>{retrying ? "正在重试…" : "重试本轮"}</button>
+        )}
+        {props.onRetryBusy && (
+          <button type="button" className="btn xs" disabled={busyRetrying} onClick={async () => {
+            setBusyRetrying(true);
+            try { await props.onRetryBusy?.(); } finally { setBusyRetrying(false); }
+          }}>{busyRetrying ? "正在重试…" : "重试"}</button>
         )}
         {props.onResumeTask && (
           <button type="button" className="btn xs" disabled={resuming} onClick={async () => {

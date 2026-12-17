@@ -2,6 +2,7 @@ import { host, child, ownsSession, useSessionWindow, type BufferState } from "./
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
+  CODEX_THREAD_BUSY_NOTICE,
   EMPTY_REPLY_NOTICE,
   getTokenMilestoneIndex,
   normalizeMcpServerPayload,
@@ -3016,6 +3017,17 @@ export function App() {
       } catch (error) { showToastMsg(error instanceof Error ? error.message : "重试失败"); }
     };
   };
+  const retryBusyThread = (message: MessageRecord) => {
+    if (!activeChannel || activeChannel.type !== "dm" || isStreaming || lastReply?.id !== message.id ||
+        message.status !== "error" || !message.content.includes(CODEX_THREAD_BUSY_NOTICE) ||
+        message.toolCalls.length || message.traceId.startsWith("wake_task_")) return;
+    const parent = messages.find(m => m.id === message.parentMessageId && m.senderType === "user");
+    if (!parent) return;
+    return async () => {
+      try { await api.sendMessage(activeChannel.id, parent.content, [], parent.attachments, "normal"); }
+      catch (error) { showToastMsg(error instanceof Error ? error.message : "重试失败"); }
+    };
+  };
   const resumeInterruptedTask = (message: MessageRecord) => {
     if (!activeChannel || activeChannel.archived || isStreaming || lastReply?.id !== message.id ||
         message.senderType !== "bot" || effectiveMessageStatus(message) !== "cancelled") return;
@@ -5732,6 +5744,7 @@ export function App() {
                               </div>
                               <MessageTimeline
                                 onRetryEmpty={retryEmptyReply(m)}
+                                onRetryBusy={retryBusyThread(m)}
                                 onResumeTask={resumeInterruptedTask(m)}
                                 workspace={chatWorkspace}
                                 fileIndex={fileIndex}
