@@ -67,6 +67,7 @@ import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./compone
 import { InlineRenameInput, type InlineRenameTarget } from "./components/InlineRenameInput.js";
 import { ProjectSettings } from "./components/ProjectSettings.js";
 import { BotActions } from "./components/SidebarActions.js";
+import { SessionGroups, SessionGroupDialog, useSessionGroups } from "./components/SessionGroups.js";
 import { SessionSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
@@ -2918,6 +2919,8 @@ export function App() {
     try { await api.removeProject(project.id); setProjectSettings(null); await refreshCore(); }
     catch (e) { showToastMsg(String(e)); }
   };
+  const sessionGroups = useSessionGroups(showToastMsg);
+  const groupProps = { model: sessionGroups, channels: channelMap, bots: botMap, projects };
   const q = searchQuery.trim().toLowerCase();
   const dmChannels = channels.filter((c) => c.type === "dm" && !c.projectId);
   const filteredBots = bots.filter((b) => {
@@ -4143,6 +4146,7 @@ export function App() {
               <IconSearch size={15} />搜索会话内容
             </button>
             <div className="sidebar-scroll" ref={bindSidebarScroll} onScroll={() => setSidebarContextMenu(null)}>
+              <SessionGroups {...groupProps} activeId={activeChannelId} onOpen={jumpToSession} query={q} />
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
                   <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
@@ -6550,7 +6554,9 @@ export function App() {
         />
       )}
 
+      {sessionGroups.draft && <SessionGroupDialog {...groupProps} />}
       <SidebarContextMenu
+        onGroupSession={channel => sessionGroups.edit({ channel })}
         menu={sidebarContextMenu}
         onClose={() => setSidebarContextMenu(null)}
         onRenameBot={(bot) =>
