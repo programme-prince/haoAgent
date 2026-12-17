@@ -56,7 +56,7 @@ export function useCodeReferences(channelId: string, workspace: string, visible:
     return () => { live = false; window.removeEventListener("focus", refresh); };
   }, [check, items, visible]);
 
-  return { items, has: (id: string) => Boolean(drafts[id]?.length), add, remove, clear, restore, setBuffer, stale, setStale, check };
+  return { items, replace: (id: string, items: CodeReference[]) => setDrafts(prev => ({ ...prev, [id]: items })), has: (id: string) => Boolean(drafts[id]?.length), add, remove, clear, restore, setBuffer, stale, setStale, check };
 }
 
 export function CodeReferences({ refs, receiver, onJump, onSideChat }: {

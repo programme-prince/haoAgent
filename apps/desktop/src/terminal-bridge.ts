@@ -84,6 +84,7 @@ export interface TerminalBridgePersistenceOptions {
 
 export interface RegisterTerminalBridgeOptions {
   persistence?: TerminalBridgePersistenceOptions;
+  canAccess?: (id: string, channelId?: string) => boolean;
 }
 
 export function registerTerminalBridge(
@@ -100,8 +101,9 @@ export function registerTerminalBridge(
     event.sender === contents && event.senderFrame === contents.mainFrame && event.senderFrame.url === entry;
   let closing = false;
   const persistence = bridgeOptions?.persistence;
+  const allowed = bridgeOptions?.canAccess ?? (() => true);
   const deliverToRenderer = (id: string, message: TerminalEvent) => {
-    if (!contents.isDestroyed() && contents.getURL() === entry) {
+    if (allowed(id) && !contents.isDestroyed() && contents.getURL() === entry) {
       contents.send("haoagent:terminal-event", id, message);
     }
   };
@@ -174,12 +176,13 @@ export function registerTerminalBridge(
       return { persistent: true, sessions: [] };
     }
   });
-  contents.ipc.handle("haoagent:terminal-attach", async (event, id: string, cols: number, rows: number): Promise<TerminalAttachResult> => {
+  contents.ipc.handle("haoagent:terminal-attach", async (event, id: string, cols: number, rows: number, channelId?: string): Promise<TerminalAttachResult> => {
     if (closing || !trusted(event) || !daemonClient) return { found: false };
     if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || !validSize({ cols, rows })) {
       return { found: false };
     }
     try {
+      if (!allowed(id, channelId)) return { found: false };
       const res = await daemonClient.attach(id, cols, rows);
       if (res.found && res.status === "running") liveDaemonIds.add(id);
       return res;
@@ -195,6 +198,7 @@ export function registerTerminalBridge(
   contents.ipc.handle("haoagent:terminal-clear-history", async (event, id?: string) => {
     if (!trusted(event) || !daemonClient) return;
     if (id !== undefined && (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))) return;
+    if (!allowed(id ?? "")) return;
     await daemonClient.clearHistory(id).catch(() => {});
   });
   contents.ipc.handle("haoagent:terminal-home", event => trusted(event) ? homedir() : "");
@@ -210,6 +214,7 @@ export function registerTerminalBridge(
   });
   contents.ipc.handle("haoagent:terminal-start", async (event, options: TerminalStart) => {
     if (closing || !trusted(event) || !validTerminalStart(options)) throw new Error("无法在此页面或目录启动终端");
+    if (!allowed(options.id, options.channelId)) throw new Error("终端属于另一个窗口");
     const activeCount = daemonClient ? liveDaemonIds.size : hosts.size;
     const alreadyExists = daemonClient ? liveDaemonIds.has(options.id) : hosts.has(options.id);
     if (alreadyExists || pendingStarts.has(options.id) || activeCount + pendingStarts.size >= 16) {
@@ -267,7 +272,7 @@ export function registerTerminalBridge(
     host.send({ type: "start", options: hostOptions }, error => { if (error) stop(host); });
   });
   contents.ipc.on("haoagent:terminal-action", (event, id: string, action: TerminalAction) => {
-    if (!trusted(event) || !validTerminalAction(action)) return;
+    if (!trusted(event) || !validTerminalAction(action) || !allowed(id)) return;
     if (action.type === "stop") {
       const pending = pendingStarts.get(id);
       if (pending) pending.cancelled = true;

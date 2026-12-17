@@ -1,3 +1,4 @@
+import { host, child, ownsSession, useSessionWindow, type BufferState } from "./session-window.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
@@ -191,6 +192,7 @@ import {
   IconClose,
   IconCopy,
   IconExternalLink,
+  IconMaximize,
   IconFile,
   IconPin,
   IconFolder,
@@ -220,7 +222,7 @@ import {
 
 type WorkspaceView = "chat" | "items" | "automations" | "skills";
 
-interface PendingAttachment extends AttachmentRecord {
+export interface PendingAttachment extends AttachmentRecord {
   id: string;
   previewUrl?: string;
   uploading?: boolean;
@@ -231,7 +233,7 @@ interface PendingAttachment extends AttachmentRecord {
   file?: File;
 }
 
-interface ReplyTarget {
+export interface ReplyTarget {
   messageId: string;
   senderName: string;
   senderBotId?: string | null;
@@ -394,11 +396,13 @@ export function App() {
   if (!initialWorkspaceTabsRef.current) {
     let raw: string | null = null;
     try {
-      raw = localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY);
+      raw = child ? JSON.stringify({ openTabIds: [child], activeChannelId: child }) : localStorage.getItem(WORKSPACE_TABS_STORAGE_KEY);
     } catch {
       raw = null;
     }
-    initialWorkspaceTabsRef.current = parsePersistedWorkspaceTabs(raw);
+    const tabs = parsePersistedWorkspaceTabs(raw);
+    tabs.openFileTabs = tabs.openFileTabs.filter(t => !t.channelId || ownsSession(t.channelId));
+    initialWorkspaceTabsRef.current = tabs;
   }
   const [openTabIds, setOpenTabIds] = useState<string[]>(
     () => initialWorkspaceTabsRef.current?.openTabIds ?? []
@@ -446,7 +450,7 @@ export function App() {
   // 布局折叠与弹窗状态
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("chat");
   const [focusedSkillName, setFocusedSkillName] = useState<string>("");
-  const [showSidebar, setShowSidebar] = useState(true);
+  const [showSidebar, setShowSidebar] = useState(!child);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [showSettings, setShowSettings] = useState(false);
@@ -478,6 +482,7 @@ export function App() {
     try { return JSON.parse(localStorage.getItem("haoagent:collapsedRoots") || "{}") || {}; } catch { return {}; }
   });
   useEffect(() => {
+    if (child) return;
     try { localStorage.setItem("haoagent:collapsedRoots", JSON.stringify(collapsedRoots)); } catch { /* optional persistence */ }
   }, [collapsedRoots]);
   const [collapsedBotIds, setCollapsedBotIds] = useState<Record<string, boolean>>(() => {
@@ -577,6 +582,7 @@ export function App() {
     [bots]
   );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
+  const away = !!activeChannelId && !ownsSession(activeChannelId);
   const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
   const resolveBotWorkspacePath = (bot: BotConfig) =>
     bot.workspaceRoot ||
@@ -592,6 +598,14 @@ export function App() {
     activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
   const [annotation, setAnnotation] = useState<{ anchor: DiffAnchor; channel: ChannelRecord; workspace: string }>();
   const codeRefs = useCodeReferences(activeChannelId, workspaceDir, !activeFileTabId);
+  const buffers = useRef(new Map<string, BufferState>());
+  const backupDirty = useRef(false);
+  const trackBuffer = useCallback((id: string, content?: string, original?: string) => {
+    if (content === undefined) buffers.current.delete(id);
+    else buffers.current.set(id, { content, original: original ?? "" });
+    backupDirty.current = true;
+    codeRefs.setBuffer(id, content);
+  }, [codeRefs.setBuffer]);
   const checkingRefs = useRef(new Set<string>());
   const sendInputs = { channel: activeChannelId, workspaceDir, draft, refs: codeRefs.items,
     attachments: pendingAttachments[activeChannelId], reply: replyTargets[activeChannelId], group: groupReplyDrafts[activeChannelId] };
@@ -615,7 +629,7 @@ export function App() {
   const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
   const activeTerminalDir = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
   const terminals = useTerminals(activeChannelId, activeTerminalDir,
-    !showSettings && workspaceView === "chat", terminalPrefs.value.shell, false, () => toolOutputsRef.current?.select(""));
+    !away && !showSettings && workspaceView === "chat", terminalPrefs.value.shell, false, () => toolOutputsRef.current?.select(""));
   const terminalsSelectRef = useRef(terminals.select);
   terminalsSelectRef.current = terminals.select;
   const terminalsUpdateRef = useRef(terminals.update);
@@ -779,7 +793,7 @@ export function App() {
             : "";
   const expandedTerminal = terminals.active && terminals.expanded ? terminals.active.id : "";
   const expandedAiOutput = toolOutputs.active && toolOutputs.expanded ? toolOutputs.active.key : "";
-  const visibleChatId = !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal && !expandedAiOutput
+  const visibleChatId = !away && !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal && !expandedAiOutput
     ? activeChannelId
     : "";
   const visibleChatIdRef = useRef(visibleChatId);
@@ -855,6 +869,7 @@ export function App() {
   };
 
   useEffect(() => {
+    if (child) return;
     try {
       localStorage.setItem("haoagent:collapsedBots", JSON.stringify(collapsedBotIds));
     } catch {
@@ -863,6 +878,7 @@ export function App() {
   }, [collapsedBotIds]);
 
   useEffect(() => {
+    if (child) return;
     try {
       localStorage.setItem(
         "haoagent:lastPrimarySessionByBot",
@@ -887,6 +903,7 @@ export function App() {
   };
 
   useEffect(() => {
+    if (child) return;
     try {
       localStorage.setItem("haoagent:pinnedTabs", JSON.stringify(pinnedTabKeys.filter(key => !key.startsWith("term:"))));
     } catch {
@@ -895,6 +912,7 @@ export function App() {
   }, [pinnedTabKeys]);
 
   useEffect(() => {
+    if (child) return;
     try {
       localStorage.setItem(
         WORKSPACE_TABS_STORAGE_KEY,
@@ -911,6 +929,7 @@ export function App() {
   }, [openTabIds, activeChannelId, openFileTabs, activeFileTabId]);
 
   useEffect(() => {
+    if (child) return;
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       if (!mod || e.altKey || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
@@ -1035,7 +1054,7 @@ export function App() {
       }
       setTokenMilestones(data);
       if (
-        allowAutoCelebrate &&
+        !child && allowAutoCelebrate &&
         data.highestUnlockedId &&
         getTokenMilestoneIndex(data.highestUnlockedId) >
           Math.max(
@@ -1077,6 +1096,7 @@ export function App() {
   };
 
   const openChannelTab = (channelId: string) => {
+    if (child && channelId !== child) return host?.focus(channelId);
     terminals.setExpanded("");
     toolOutputs.setExpanded("");
     saveVisibleChatScroll();
@@ -1092,6 +1112,7 @@ export function App() {
   };
   openChannelTabRef.current = openChannelTab;
   const openNotificationChannel = (channelId: string, approvalId?: string) => {
+    if (!ownsSession(channelId)) return host?.focus(channelId);
     if (approvalId) setSelectedQuestionId(approvalId);
     if (channelId) openChannelTabRef.current(channelId);
   };
@@ -1162,6 +1183,7 @@ export function App() {
 
   const openChannelFileInCenter = (channel: ChannelRecord, relPath: string, pin = false, scope: "channel" | "workspace" = "channel", line?: number) => {
     saveVisibleChatScroll();
+    if (!ownsSession(channel.id)) return host?.focus(channel.id);
     const tabId = `${scope === "workspace" ? "wsfile" : "chfile"}:${channel.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
     closeSettings();
@@ -1207,6 +1229,7 @@ export function App() {
     opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }
   ) => {
     saveVisibleChatScroll();
+    if (!ownsSession(channel.id)) return host?.focus(channel.id);
     const tabId = `gitchanges:${channel.id}`;
     const gitChanges = {
       scope: opts.scope,
@@ -1304,6 +1327,8 @@ export function App() {
 
   const closeChannelTab = (channelId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    if (child) return window.close();
+    if (!ownsSession(channelId)) return host?.recall(channelId);
     rememberOrDiscardClosedSession(channelId);
     setPinnedTabKeys((prev) => prev.filter((k) => k !== channelTabKey(channelId)));
     setOpenTabIds((prev) => {
@@ -1415,6 +1440,7 @@ export function App() {
   const closeTabsByKeys = (keysToClose: string[], focusKey?: string) => {
     if (keysToClose.length === 0) return;
     const closeSet = new Set(keysToClose);
+    if (openTabIds.some(id => closeSet.has(channelTabKey(id)) && (child || !ownsSession(id)))) return false;
     const dirty = openFileTabs.filter(t => t.isDirty && closeSet.has(fileTabKey(t.tabId)));
     if (dirty.length && !window.confirm(`放弃 ${dirty.length} 个文件未保存的修改？`)) return false;
     const closing = terminals.tabs.filter(t => closeSet.has(`term:${t.id}`));
@@ -1525,6 +1551,7 @@ export function App() {
         openChannelTab(entry.channelId);
         return;
       } else {
+        if (entry.tab.channelId && !ownsSession(entry.tab.channelId)) continue;
         if (openFileTabs.some((t) => t.tabId === entry.tab.tabId)) continue;
         setClosedTabHistory((prev) => prev.filter((_, idx) => idx !== i));
         closeSettings();
@@ -1746,7 +1773,7 @@ export function App() {
         ev.type === "notification.cleared"
       ) {
         setNotifications((prev) => applyNotificationEvent(prev, ev));
-        if (ev.type === "notification.created") {
+        if (!child && ev.type === "notification.created") {
           const n = ev.notification;
           if (shouldShowSystemNotification(n, notifPrefsRef.current, {
             windowFocused: isAppForeground(),
@@ -1771,7 +1798,7 @@ export function App() {
       if (ev.type === "terminal.grants_updated") {
         setTerminalGrants((prev) => ({ ...prev, [ev.terminalId]: ev.grants }));
       } else if (ev.type === "terminal.op_requested") {
-        terminalOpHandlerRef.current?.(ev.op);
+        if (ownsSession(ev.op.channelId)) terminalOpHandlerRef.current?.(ev.op);
       } else if (ev.type === "terminal.control_updated") {
         terminalsUpdateRef.current(ev.terminalId, { controlOwner: ev.controlOwner });
       }
@@ -2552,6 +2579,7 @@ export function App() {
   };
 
   const handleSend = async (explicitMode?: "normal" | "queue" | "steer") => {
+    if (!ownsSession(activeChannelId) || pendingSends.current.has(activeChannelId)) return;
     const text = draft.trim();
     const attached = pendingAttachments[activeChannelId] ?? [];
     const replyTarget = replyTargets[activeChannelId] ?? null;
@@ -3305,6 +3333,7 @@ export function App() {
   }, [visibleChatId, visibleChatUnreadCount]);
 
   useEffect(() => {
+    if (child) { document.title = (activeChannel?.name || "独立会话") + " · haoAgent"; return; }
     setAppBadge(totalUnreadNotifications);
     if (typeof document !== "undefined") {
       document.title =
@@ -3312,7 +3341,7 @@ export function App() {
           ? `(${totalUnreadNotifications > 99 ? "99+" : totalUnreadNotifications}) haoAgent`
           : "haoAgent";
     }
-  }, [totalUnreadNotifications]);
+  }, [totalUnreadNotifications, activeChannel?.name]);
 
   const handleToggleMuteChannel = async (channelId: string) => {
     const current = notificationPrefs.mutedChannelIds;
@@ -3353,6 +3382,8 @@ export function App() {
   };
 
   const handleArchiveChannel = async (channel: ChannelRecord) => {
+    if (channels.some(ch => !ownsSession(ch.id) && (ch.id === channel.id || ch.session?.parentSessionId === channel.id)))
+      return showToastMsg("请先收回独立窗口，再归档");
     if (openFileTabs.some(tab => tab.isDirty && tab.channelId && (tab.channelId === channel.id ||
         channelMap.get(tab.channelId)?.session?.parentSessionId === channel.id))) {
       showToastMsg("请先保存会话中的文件修改，再归档");
@@ -3411,6 +3442,11 @@ export function App() {
 
   const handleConfirmDelete = async () => {
     if (!deleteDialog) return;
+    if (channels.some(ch => !ownsSession(ch.id) && (deleteDialog.kind === "channel"
+      ? ch.id === deleteDialog.id || ch.session?.parentSessionId === deleteDialog.id : ch.memberBotIds.includes(deleteDialog.id)))) {
+      setDeleteDialog(null);
+      return showToastMsg("请先收回独立窗口，再删除");
+    }
     if (openFileTabs.some(tab => tab.isDirty && (deleteDialog.kind === "channel"
       ? tab.channelId === deleteDialog.id
       : tab.botId === deleteDialog.id || (tab.channelId && channelMap.get(tab.channelId)?.memberBotIds[0] === deleteDialog.id)))) {
@@ -3533,8 +3569,8 @@ export function App() {
   const projectSessionChannel =
     activeChannel?.projectId || activeChannel?.worktreeBranch ? activeChannel : null;
   const terminalBridgeAvailable = Boolean(window.__HAOAGENT_TERMINAL__);
-  const canCreateTerminal = Boolean(terminalBridgeAvailable && activeChannelId && activeTerminalDir);
-  const terminalUnavailableHint = !activeChannelId || !activeChannel ? "请先打开一个会话" : "当前会话缺少工作目录";
+  const canCreateTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId && activeTerminalDir);
+  const terminalUnavailableHint = away ? "请在独立窗口新建终端" : !activeChannelId || !activeChannel ? "请先打开一个会话" : "当前会话缺少工作目录";
   const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
     .filter((shell) => (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
     .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
@@ -3558,6 +3594,58 @@ export function App() {
       label: RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type,
     }));
   const developerMode = systemInfo?.settings.developerMode ?? false;
+  const sessionWindow = useSessionWindow({
+    backupDirty,
+    channel: activeChannelId, ready: !!systemInfo && wsConnected && !daemonError && (!child || !!activeChannel),
+    busy: () => uploadingFiles || pendingSends.current.has(activeChannelId) || checkingRefs.current.has(activeChannelId) ||
+      !!annotation || !!document.querySelector(".preview-recording-live, .preview-recording-dialog") ||
+      terminals.local.some(g => g.panes.some(p => p.status === "starting")),
+    inventory: () => {
+      const ids = new Set([activeChannelId, ...openTabIds, ...openFileTabs.map(t => t.channelId)]);
+      const rows = [...ids].filter((id): id is string => !!id && ownsSession(id)).map(id => {
+        const channel = channelMap.get(id);
+        return { channelId: id, cwd: channel && channelWorkspace(channel) || "",
+          dirty: openFileTabs.some(t => t.channelId === id && !!t.isDirty) };
+      });
+      if (openFileTabs.some(t => !t.channelId && t.isDirty)) rows.push({ channelId: "", cwd: "", dirty: true });
+      return [...rows, ...[...terminals.groups, ...floating.groups].flatMap(g => g.panes.filter(p => p.status !== "exited")
+        .map(p => ({ channelId: p.channelId, cwd: p.cwd, terminal: true, dirty: false })))];
+    },
+    snapshot: () => {
+      const files = openFileTabs.filter(t => t.channelId === activeChannelId);
+      const groups = terminals.groups.filter(g => g.channelId === activeChannelId);
+      return { draft, refs: codeRefs.items, reply: activeReplyTarget, group: draftGroupReply, files, groups,
+        active: terminals.active?.id, attachments: channelAttachments,
+        side: sideSource?.parent === activeChannelId ? { ...sideSource,
+          selectedId: document.querySelector<HTMLElement>(".side-chat")?.dataset.chatId || sideSource.selectedId } : undefined,
+        grants: Object.fromEntries(groups.flatMap(g => g.panes.map(p => [p.id, terminalGrants[p.id] ?? []]))),
+        buffers: Object.fromEntries(files.flatMap(t => buffers.current.has(t.tabId) ? [[t.tabId, buffers.current.get(t.tabId)!]] : [])) };
+    },
+    restore: (id, view) => {
+      setDrafts(prev => ({ ...prev, [id]: view.draft }));
+      setPendingAttachments(prev => ({ ...prev, [id]: view.attachments }));
+      setGroupReplyDrafts(prev => ({ ...prev, [id]: view.group }));
+      setReplyTargets(prev => ({ ...prev, [id]: view.reply ?? null }));
+      codeRefs.replace(id, view.refs);
+      for (const [key, value] of Object.entries(view.buffers)) buffers.current.set(key, value);
+      setOpenFileTabs(prev => [...prev.filter(t => t.channelId !== id), ...view.files]);
+      setSideSource(view.side);
+      setTerminalGrants(prev => ({ ...prev, ...view.grants }));
+      terminals.receive(id, view.groups, view.active);
+      openChannelTab(id);
+      if (!child) queueMicrotask(() => void recoverProjectRuns().catch(error => showToastMsg(error.message)));
+    },
+    remove: id => {
+      setOpenFileTabs(prev => prev.filter(t => t.channelId !== id));
+      setDrafts(prev => ({ ...prev, [id]: "" }));
+      setPendingAttachments(prev => ({ ...prev, [id]: [] }));
+      codeRefs.clear(id);
+      terminals.receive(id, []);
+      if (activeChannelId === id) setActiveFileTabId("");
+      setSideSource(prev => prev?.parent === id ? undefined : prev);
+    },
+    error: showToastMsg,
+  });
   const sideVisible = !!visibleChatId && sideSource?.parent === visibleChatId;
   const openSideChat = (msg: MessageRecord, selection?: string) =>
     setSideSource({ parent: msg.channelId, messageId: msg.id, selection });
@@ -3565,7 +3653,7 @@ export function App() {
     <button type="button" className="msg-action-btn" title="从此消息开启只读旁聊" aria-label="从此消息开启只读旁聊"
       onClick={() => openSideChat(msg)}><IconChat size={14} /></button>
   );
-  const inspectorVisible = showInspector && !showSettings && workspaceView === "chat";
+  const inspectorVisible = !away && showInspector && !showSettings && workspaceView === "chat";
   const daemonEndpointLabel = (() => {
     try {
       const url = new URL(getApiBase());
@@ -3576,7 +3664,7 @@ export function App() {
   })();
 
   return (
-    <div className={`shell${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}
+    <div className={`shell${child ? " single-session" : ""}${showSidebar ? " sidebar-open" : ""}${window.__HAOAGENT_WINDOWS_TITLEBAR__ ? " windows-titlebar" : ""}`}
       style={{
         "--sidebar-user-width": leftPanelWidth === null ? undefined : `${leftPanelWidth}px`,
         "--inspector-user-width": rightPanelWidth === null ? undefined : `${rightPanelWidth}px`,
@@ -3933,6 +4021,11 @@ export function App() {
         </div>
         </div>
         <div className={`topbar-right${inspectorVisible ? " inspector-open" : ""}`}>
+        {host && (child || visibleChatId) && <button className="chrome-button session-window-action"
+          aria-label={child ? "收回主窗口" : "弹出会话"} title={child ? "收回主窗口" : "弹出会话"}
+          disabled={sessionWindow.moving} onClick={() => void sessionWindow.move()}>
+          {child ? <IconRotateCcw size={16} /> : <IconMaximize size={16} />}
+        </button>}
         {floating.available && <button className="chrome-button" aria-label="浮动终端" aria-expanded={!!floating.active}
           title={`浮动终端${terminalPrefs.value.key ? ` (Ctrl + Alt + ${terminalPrefs.value.key})` : ""}`} onClick={floating.toggle}><IconExternalLink size={16} /></button>}
         {(terminals.available || toolOutputs.localTabs.length > 0) && <button className="chrome-button term-topbar-btn" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={Boolean(terminals.active || toolOutputs.active)}
@@ -4157,7 +4250,7 @@ export function App() {
           )}
 
         {/* Left Sidebar */}
-        {showSidebar && (
+        {!child && showSidebar && (
           <aside className="sidebar">
             <PanelResizeHandle side="left" onResize={setLeftPanelWidth} />
             <div className="cp-launchers">
@@ -4920,6 +5013,13 @@ export function App() {
                 />
               </div>
             </div>
+          ) : away ? (
+            <section className="session-away">
+              <strong>{activeChannel?.name} 已在独立窗口打开</strong>
+              <p>消息和终端仍在运行。收回时会带回草稿和附件。</p>
+              <button className="btn primary" onClick={() => host?.focus(activeChannelId)}>聚焦独立窗口</button>
+              <button className="btn" onClick={() => host?.recall(activeChannelId)}>收回会话</button>
+            </section>
           ) : activeFileTab || expandedTerminal ? null : (
             <>
           {daemonError && (
@@ -6418,7 +6518,8 @@ export function App() {
                 onClose={() => closeFileTab(tab.tabId)}
                 onDirtyChange={setFileTabDirty}
                 onReference={(selection, saved) => referenceSelection(tab, selection, saved)}
-                onBuffer={codeRefs.setBuffer}
+                resume={buffers.current.get(tab.tabId)}
+                onBuffer={trackBuffer}
                 workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
                   projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
                 onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}
@@ -6558,7 +6659,7 @@ export function App() {
       </footer>
 
       {/* Modals */}
-      {palette.open && <CommandPalette palette={palette} channels={channelMap} bots={botMap} projects={projects}
+      {!child && palette.open && <CommandPalette palette={palette} channels={channelMap} bots={botMap} projects={projects}
         groups={sessionGroups.groups} onOpen={jumpToSession} toast={showToastMsg}
         onSettings={openSettings} onNew={project => setWorkspaceTarget({ kind: "project", project })}
         onItem={item => {

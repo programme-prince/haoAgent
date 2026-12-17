@@ -1,3 +1,4 @@
+import { ownsSession } from "../session-window.js";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BotConfig, NotificationKind, NotificationRecord, OfferRecord } from "@haoagent/shared";
 import { api } from "../api.js";
@@ -295,7 +296,7 @@ export function NotificationCenter(props: {
                     {n.body && <div className="notif-item-body">{n.body}</div>}
                   </button>
 
-                  {isActionable && n.kind === "approval_requested" && (n.meta.question === true || n.body === "AskUserQuestion" ? (
+                  {isActionable && n.kind === "approval_requested" && (!ownsSession(n.channelId) || n.meta.question === true || n.body === "AskUserQuestion" ? (
                     <div className="notif-item-actions"><button type="button" className="btn xs" onClick={() => openItem(n)}>去回答</button></div>
                   ) : (
                     <div className="notif-item-actions">

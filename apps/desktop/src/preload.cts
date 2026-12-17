@@ -71,12 +71,32 @@ contextBridge.exposeInMainWorld(
 // Only the packaged/local desktop document gets a Shell bridge. A custom web
 // URL may point at a remote server and must not inherit local terminal access.
 if (process.isMainFrame && location.protocol === "file:") {
+  if (process.argv.includes("--hao-session-host")) {
+    const state = ipcRenderer.sendSync("haoagent:window-init");
+    if (state) {
+      const { id } = state;
+      contextBridge.exposeInMainWorld("__HAOAGENT_WINDOW__", {
+        ...state,
+        listen(callback) {
+          const handler = (_: Electron.IpcRendererEvent, message: import("@haoagent/shared").WindowEvent) => callback(message);
+          ipcRenderer.on("haoagent:window-event", handler);
+          return () => { ipcRenderer.removeListener("haoagent:window-event", handler); };
+        },
+        report: (rows, probe) => ipcRenderer.send("haoagent:window-report", id, rows, probe),
+        backup: data => ipcRenderer.send("haoagent:window-backup", id, data),
+        open: data => ipcRenderer.invoke("haoagent:window-open", id, data),
+        focus: channel => ipcRenderer.send("haoagent:window-focus", id, channel),
+        recall: channel => ipcRenderer.send("haoagent:window-recall", id, channel),
+        release: data => ipcRenderer.invoke("haoagent:window-release", id, data),
+      } satisfies import("@haoagent/shared").DesktopSessionWindow);
+    }
+  }
   contextBridge.exposeInMainWorld("__HAOAGENT_TERMINAL__", {
     windows: process.platform === "win32",
     shells: () => ipcRenderer.invoke("haoagent:terminal-shells"),
     agents: overrides => ipcRenderer.invoke("haoagent:terminal-agents", overrides),
     listSessions: () => ipcRenderer.invoke("haoagent:terminal-list"),
-    attach: (id, cols, rows) => ipcRenderer.invoke("haoagent:terminal-attach", id, cols, rows),
+    attach: (id, cols, rows, channelId) => ipcRenderer.invoke("haoagent:terminal-attach", id, cols, rows, channelId),
     clearHistory: id => ipcRenderer.invoke("haoagent:terminal-clear-history", id),
     filePath: file => webUtils.getPathForFile(file as File),
     home: () => ipcRenderer.invoke("haoagent:terminal-home"),

@@ -41,10 +41,11 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   workspaceLabel?: string;
   hidden: boolean;
   onClose: () => void;
+  resume?: { content: string; original: string };
   onDirtyChange: (tabId: string, dirty: boolean) => void;
   onSaved: () => Promise<void>;
   onReference: (selection: CodeSelection, savedVersion: string) => void;
-  onBuffer: (id: string, content?: string) => void;
+  onBuffer: (id: string, content?: string, original?: string) => void;
   recordingChannelId?: string;
   onSendToChat?: (payload: BrowserChatCapturePayload) => void;
   onToast: (msg: string) => void;
@@ -58,8 +59,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const [viewMode, setViewMode] = useState<"browser" | "preview" | "formatted" | "edit">("preview");
   const [wordWrap, setWordWrap] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [content, setContent] = useState("");
-  const [savedContent, setSavedContent] = useState("");
+  const [content, setContent] = useState(props.resume?.content ?? "");
+  const [savedContent, setSavedContent] = useState(props.resume?.original ?? "");
   const [readonly, setReadonly] = useState(false);
   const [isImage, setIsImage] = useState(false);
   const [isHtml, setIsHtml] = useState(isHtmlByName);
@@ -83,15 +84,15 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   const jumpMode = Boolean(props.tab.jump) && !isVisualPreview;
   const formattedMarkdown = viewMode === "formatted" && !jumpMode;
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     props.onDirtyChange(props.tab.tabId, dirty);
   }, [props.tab.tabId, dirty]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!dirty) return;
-    props.onBuffer(props.tab.tabId, content);
+    props.onBuffer(props.tab.tabId, content, savedContent);
     return () => props.onBuffer(props.tab.tabId);
-  }, [props.onBuffer, props.tab.tabId, dirty, content]);
+  }, [props.onBuffer, props.tab.tabId, dirty, content, savedContent]);
 
   const isChannelScope = Boolean(props.tab.channelId);
   const loadSeqRef = useRef(0);
@@ -153,7 +154,10 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   };
 
   useEffect(() => {
-    void load();
+    if (props.resume) {
+      setLoading(false);
+      setViewMode("edit");
+    } else void load();
     return () => {
       loadSeqRef.current += 1;
     };

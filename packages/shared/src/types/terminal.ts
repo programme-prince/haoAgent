@@ -74,6 +74,7 @@ export interface TerminalAgentLaunch {
 }
 
 export type TerminalStart = {
+  channelId?: string;
   id: string;
   cwd: string;
   shell: TerminalShell;
@@ -201,7 +202,7 @@ export interface DesktopTerminal {
   shells(): Promise<TerminalShell[]>;
   agents(overrides?: Partial<Record<TerminalAgentId, string>>): Promise<TerminalAgentInfo[]>;
   listSessions(): Promise<TerminalSessionListResult>;
-  attach(id: string, cols: number, rows: number): Promise<TerminalAttachResult>;
+  attach(id: string, cols: number, rows: number, channelId?: string): Promise<TerminalAttachResult>;
   clearHistory(id?: string): Promise<void>;
   filePath(file: unknown): string;
   home(): Promise<string>;
