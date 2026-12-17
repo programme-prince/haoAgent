@@ -103,7 +103,7 @@ export type SettingsTab =
   | "storage";
 
 /** Breadcrumb label per tab; kept beside the type so a new tab cannot ship unnamed. */
-const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
+export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
   usage: "用量",
   runtimes: "智能体 CLI",
   mcp: "MCP 服务器",

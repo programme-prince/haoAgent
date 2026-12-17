@@ -43,10 +43,10 @@ export function SessionGroups({ model, channels, bots, projects, activeId, onOpe
       const match = group.name.toLowerCase().includes(query);
       const shown = match ? members : members.filter(c => (c.name + " " + sessionSource(c, bots, projectMap)).toLowerCase().includes(query));
       if (!match && !shown.length) return null;
-      const open = !group.collapsed || !!query;
+      const open = !group.collapsed;
       return <div key={group.id} className="sg-block">
         <div className="sg-line">
-          <button className="sg-toggle" aria-expanded={open} onClick={() => model.update({ ...group, collapsed: !open })}>
+          <button className="sg-toggle" aria-expanded={open} onClick={() => model.update({ ...group, collapsed: open })}>
             <IconChevronRight size={12} className={`disclosure-chevron ${open ? "open" : ""}`} />
             {group.pinned ? <IconPin /> : <IconListTree />}<strong className="project-text">{group.name}</strong><small>{shown.length}</small>
           </button>
@@ -106,7 +106,7 @@ export function SessionGroupDialog({ model, channels, bots, projects }: Props) {
           <input autoFocus id="sg-name" value={name} maxLength={64} placeholder="例如，本次发布" onChange={e => setName(e.target.value)} />
           {duplicate && <span role="alert" className="project-error">此名称已被使用</span>}
         </div>
-        {!channel && <input type="search" aria-label="筛选会话组成员" placeholder="搜索会话、项目、Bot 或目录" value={query} onChange={e => setQuery(e.target.value)} />}
+        {!channel && <div className="field"><input type="search" aria-label="筛选会话组成员" placeholder="搜索会话、项目、Bot 或目录" value={query} onChange={e => setQuery(e.target.value)} /></div>}
         <div className="sg-choices">
           {channel ? model.groups.map(g => <label key={g.id}><input type="checkbox" checked={selected.includes(g.id)}
             onChange={() => setSelected(toggleMember(selected, g.id))} /><span>{g.name}</span></label>)

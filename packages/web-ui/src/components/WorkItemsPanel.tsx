@@ -15,8 +15,12 @@ export function WorkItemsPanel(props: {
   bots: BotConfig[];
   refreshSignal?: number;
   showAllByDefault?: boolean;
+  target?: { id: string; closed: boolean };
+  onLocated?: () => void;
   onToast: (msg: string) => void;
 }) {
+  const targetRef = React.useRef<HTMLDivElement>(null);
+  const [highlight, setHighlight] = useState("");
   const [items, setItems] = useState<WorkItemRecord[]>([]);
   const [includeClosed, setIncludeClosed] = useState(false);
   const [scopeAll, setScopeAll] = useState(Boolean(props.showAllByDefault));
@@ -26,21 +30,38 @@ export function WorkItemsPanel(props: {
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState("");
 
-  const load = async () => {
+  const load = async (current = () => true) => {
     try {
       const res = await api.listItems({
         channelId: scopeAll ? undefined : props.activeChannel?.id,
-        includeClosed,
+        includeClosed, limit: 200,
       });
-      setItems(res.items);
+      if (current()) setItems(res.items);
     } catch {
       // ignore transient load failure
     }
   };
 
   useEffect(() => {
-    void load();
-  }, [props.activeChannel?.id, scopeAll, includeClosed, props.refreshSignal]);
+    if (props.target) {
+      setScopeAll(true);
+      if (props.target.closed) setIncludeClosed(true);
+      setHighlight(props.target.id);
+    }
+  }, [props.target]);
+
+  useEffect(() => {
+    let alive = true;
+    void load(() => alive);
+    return () => { alive = false; };
+  }, [props.activeChannel?.id, scopeAll, includeClosed, props.refreshSignal, props.target]);
+
+  useEffect(() => {
+    if (!props.target || !targetRef.current || props.target.id !== highlight) return;
+    targetRef.current.focus({ preventScroll: true });
+    targetRef.current.scrollIntoView({ block: "center" });
+    props.onLocated?.();
+  }, [items, props.target, highlight]);
 
   const handleCreate = async () => {
     if (!props.activeChannel || !title.trim()) return;
@@ -178,6 +199,8 @@ export function WorkItemsPanel(props: {
             return (
               <div
                 key={item.id}
+                ref={highlight === item.id ? targetRef : undefined}
+                tabIndex={-1} data-palette-item={highlight === item.id}
                 style={{
                   border: "1px solid var(--border)",
                   borderRadius: 10,

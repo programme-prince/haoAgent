@@ -9,7 +9,8 @@ declare global {
 
 type Action = { label: string; command: string; edit?: boolean } | { label: string; run: () => void };
 
-export function ApplicationMenu({ onCreateBot, onCreateGroup, onToggleSidebar, onToggleInspector }: {
+export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onToggleSidebar, onToggleInspector }: {
+  onCommands: () => void;
   onCreateBot: () => void;
   onCreateGroup: () => void;
   onToggleSidebar: () => void;
@@ -46,6 +47,7 @@ export function ApplicationMenu({ onCreateBot, onCreateGroup, onToggleSidebar, o
       { label: "全选", command: "selectAll", edit: true },
     ] },
     { label: "查看", actions: [
+      { label: "命令面板", run: onCommands },
       { label: "切换左侧栏", run: onToggleSidebar },
       ...(onToggleInspector ? [{ label: "切换右侧检查器", run: onToggleInspector }] : []),
       { label: "刷新", command: "reload" },

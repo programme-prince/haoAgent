@@ -13,12 +13,13 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.length)}</mark>{text.slice(index + query.length)}</>;
 }
 
-export function SessionSearch({ channels, projects, bots, active, initialScope, onOpen, onClose }: {
+export function SessionSearch({ initialQuery = "", channels, projects, bots, active, initialScope, onOpen, onClose }: {
+  initialQuery?: string;
   channels: ChannelRecord[]; projects: ProjectRecord[]; bots: ReadonlyMap<string, BotConfig>;
   active: ChannelRecord | null; initialScope: string; onClose: () => void;
   onOpen: (channel: ChannelRecord, messageId?: string) => void;
 }) {
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(initialQuery);
   const [scope, setScope] = useState(initialScope);
   const [hits, setHits] = useState<MessageHit[]>([]);
   const [before, setBefore] = useState<string>();
@@ -61,7 +62,7 @@ export function SessionSearch({ channels, projects, bots, active, initialScope, 
   const row = (c: ChannelRecord, hit?: MessageHit) => {
     const project = c.projectId && projectMap.get(c.projectId);
     const sender = hit?.senderType === "user" ? "我" : bots.get(hit?.senderBotId ?? "")?.name ?? "Bot";
-    return <button key={hit?.id ?? c.id} className="finder-result" onClick={() => onOpen(c, hit?.id)}>
+    return <button key={hit?.id ?? c.id} className="finder-result" title={c.workspaceRoot} onClick={() => onOpen(c, hit?.id)}>
       {project ? <ProjectMark project={project} /> : c.type === "group" ? <IconChat /> : <BotAvatar value={bots.get(c.memberBotIds[0])?.avatar} size="sm" />}
       <span className="finder-copy">
         <span className="finder-title"><strong className="project-text"><Highlight text={c.name} query={query} /></strong>
@@ -91,7 +92,7 @@ export function SessionSearch({ channels, projects, bots, active, initialScope, 
       </div>
       <div className="finder-scope"><InspectorCompactSelect ariaLabel="搜索范围" value={scope}
         options={[{ value: "", label: "全部会话" }, ...(active ? [{ value: "current", label: "当前会话", sublabel: active.name }] : []),
-          ...projects.map(p => ({ value: p.id, label: p.name, icon: <ProjectMark project={p} /> }))]}
+          ...projects.map(p => ({ value: p.id, label: p.name, sublabel: p.root, icon: <ProjectMark project={p} /> }))]}
         onChange={value => { if (scope !== value) { reset(); setScope(value); } inputRef.current?.focus(); }} />
         {loading && <span className="activity-spinner" />}
       </div>
