@@ -73,6 +73,7 @@ import { ApprovalHub } from "./core/approval-hub.js";
 import type { TerminalAuthStore } from "./core/terminal-auth-store.js";
 import { AutomationEngine } from "./core/automation-engine.js";
 import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
+import { pruneOrphanUploads } from "./upload-gc.js";
 import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
@@ -559,6 +560,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   // 一次性幂等迁移旧版各 Bot 的 MEMORY.md 到 SQLite（SQLite 为唯一真相源）
   memoryStore.migrateAllLegacyMarkdown(botRegistry.listBots().map((b) => b.id));
   collabEngine.ensureAllGroupScaffolds();
+
+  // 启动时清理历史遗留的未引用上传文件（只删超过保留期的孤儿文件）。
+  // 删除不可逆，保留 HAOAGENT_DISABLE_UPLOAD_GC=1 作为逃生开关。
+  if (process.env.HAOAGENT_DISABLE_UPLOAD_GC !== "1") {
+    try {
+      const gc = pruneOrphanUploads(db, dataDir);
+      if (gc.removed.length > 0) {
+        console.log(`[upload-gc] 已清理 ${gc.removed.length} 个未发送的上传文件`);
+      }
+    } catch (err) {
+      console.error("[upload-gc] 清理孤儿上传文件失败", err);
+    }
+  }
 
   let watcher: MemoryFileWatcher | null = null;
   // SQLite 已作为唯一真相源，仅在显式开启 watchMemoryFiles === true 时兼容旧文件监听

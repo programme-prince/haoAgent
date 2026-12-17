@@ -216,6 +216,11 @@ interface PendingAttachment extends AttachmentRecord {
   id: string;
   previewUrl?: string;
   uploading?: boolean;
+  /**
+   * 本地原始文件；发送时才上传到工作区，未发送的附件不会落盘。
+   * 只保留 File 引用（磁盘句柄），不在这里存 dataURL，避免几十 MB 的附件常驻内存。
+   */
+  file?: File;
 }
 
 interface ReplyTarget {
@@ -2252,7 +2257,7 @@ export function App() {
       mimeType?: string;
       size: number;
       isImg: boolean;
-      dataUrl: string;
+      file: File;
     }> = [];
     let largeCount = 0;
 
@@ -2274,79 +2279,114 @@ export function App() {
         if (isImg && isLargeImageSize(file.size)) {
           largeCount += 1;
         }
-        const dataUrl = await readFileAsDataUrl(file, resolvedName);
         prepared.push({
           tempId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}_${i}`,
           name: resolvedName,
           mimeType: file.type || undefined,
           size: file.size,
           isImg,
-          dataUrl,
+          file,
         });
       }
       if (prepared.length === 0) return;
 
-      const optimistic: PendingAttachment[] = prepared.map((item) => ({
-        id: item.tempId,
-        type: item.isImg ? "image" : "file",
-        path: item.tempId,
-        name: item.name,
-        mimeType: item.mimeType,
-        size: item.size,
-        previewUrl: item.isImg ? item.dataUrl : undefined,
-        uploading: true,
-      }));
+      // 图片才读取缩略预览（dataURL 只用于显示）；文件本身只保留 File 引用，
+      // 等用户真正点发送时再上传到工作区，未发送的附件不会落盘。
+      // 预览失败不影响附件本身，仍然允许发送。
+      const withPreview = await Promise.all(
+        prepared.map(async (item) => ({
+          ...item,
+          previewUrl: item.isImg
+            ? await readFileAsDataUrl(item.file, item.name).catch(() => undefined)
+            : undefined,
+        }))
+      );
+
       setPendingAttachments((prev) => ({
         ...prev,
-        [channelId]: [...(prev[channelId] ?? []), ...optimistic],
+        [channelId]: [
+          ...(prev[channelId] ?? []),
+          ...withPreview.map((item) => ({
+            id: item.tempId,
+            type: item.isImg ? ("image" as const) : ("file" as const),
+            path: item.tempId,
+            name: item.name,
+            mimeType: item.mimeType,
+            size: item.size,
+            previewUrl: item.previewUrl,
+            file: item.file,
+          })),
+        ],
       }));
       if (largeCount > 0) {
         showToastMsg(`有 ${largeCount} 张图片超过 5MB，发送或加载可能较慢`);
-      }
-
-      const payload = prepared.map((item) => ({
-        name: item.name,
-        dataBase64: item.dataUrl,
-        mimeType: item.mimeType,
-      }));
-      const res = await api.uploadChannelFiles(channelId, payload);
-      const uploadedByTempId = new Map<string, PendingAttachment>();
-      prepared.forEach((item, idx) => {
-        const att = res.attachments[idx];
-        if (!att) return;
-        uploadedByTempId.set(item.tempId, {
-          ...att,
-          id: item.tempId,
-          size: att.size ?? item.size,
-          previewUrl: item.isImg ? item.dataUrl : undefined,
-          uploading: false,
-        });
-      });
-
-      setPendingAttachments((prev) => ({
-        ...prev,
-        [channelId]: (prev[channelId] ?? []).flatMap((existing) => {
-          const resolved = uploadedByTempId.get(existing.id);
-          if (resolved) return [resolved];
-          if (prepared.some((p) => p.tempId === existing.id)) return [];
-          return [existing];
-        }),
-      }));
-      if (largeCount === 0) {
-        showToastMsg(`已附带 ${res.attachments.length} 个文件`);
+      } else {
+        showToastMsg(`已附带 ${prepared.length} 个文件，发送时上传`);
       }
     } catch (err) {
-      const failedIds = new Set(prepared.map((p) => p.tempId));
-      if (failedIds.size > 0) {
-        setPendingAttachments((prev) => ({
-          ...prev,
-          [channelId]: (prev[channelId] ?? []).filter((item) => !failedIds.has(item.id)),
-        }));
-      }
-      showToastMsg(err instanceof Error ? err.message : "上传文件失败");
+      showToastMsg(err instanceof Error ? err.message : "读取文件失败");
     } finally {
       setUploadingFiles(false);
     }
+  };
+
+  /**
+   * 发送前把仍停留在本地的待发送附件上传到会话工作区。
+   * 已上传过的附件（带真实 path、没有本地 file）直接原样复用，不重复上传。
+   */
+  const uploadPendingAttachments = async (
+    channelId: string,
+    list: PendingAttachment[]
+  ): Promise<AttachmentRecord[]> => {
+    const local = list.filter((item) => Boolean(item.file));
+    if (local.length === 0) {
+      return list.map(({ type, path, name, mimeType, size }) => ({
+        type,
+        path,
+        name,
+        mimeType,
+        ...(typeof size === "number" ? { size } : {}),
+      }));
+    }
+    const localIds = new Set(local.map((item) => item.id));
+    setPendingAttachments((prev) => ({
+      ...prev,
+      [channelId]: (prev[channelId] ?? []).map((item) =>
+        localIds.has(item.id) ? { ...item, uploading: true } : item
+      ),
+    }));
+    // 到发送这一刻才把本地文件读成 base64，避免大附件长期占用内存。
+    const payload = await Promise.all(
+      local.map(async (item) => ({
+        name: item.name || item.path,
+        dataBase64: await readFileAsDataUrl(item.file!, item.name || item.path),
+        mimeType: item.mimeType,
+      }))
+    );
+    const res = await api.uploadChannelFiles(channelId, payload);
+    const uploadedById = new Map<string, AttachmentRecord>();
+    local.forEach((item, idx) => {
+      const att = res.attachments[idx];
+      if (!att) return;
+      uploadedById.set(item.id, {
+        ...att,
+        size: att.size ?? item.size,
+      });
+    });
+    if (uploadedById.size !== local.length) {
+      throw new Error("附件上传失败，请重试");
+    }
+    return list.map((item) => {
+      const uploaded = uploadedById.get(item.id);
+      if (uploaded) return uploaded;
+      return {
+        type: item.type,
+        path: item.path,
+        name: item.name,
+        mimeType: item.mimeType,
+        ...(typeof item.size === "number" ? { size: item.size } : {}),
+      };
+    });
   };
 
   const removePendingAttachment = (idx: number) => {
@@ -2494,41 +2534,43 @@ export function App() {
     const finalContent = replyTarget
       ? `> 引用 ${replyTarget.senderName}：${replyTarget.preview}\n\n${baseContent}`
       : baseContent;
-    const sendAttachments: AttachmentRecord[] = attached.map(({ type, path, name, mimeType, size }) => ({
-      type,
-      path,
-      name,
-      mimeType,
-      ...(typeof size === "number" ? { size } : {}),
-    }));
     const groupReply = draftReplyOrder.length > 1 ? {
       mode: draftReplyMode,
       ...(draftReplyMode === "sequential" ? { order: draftReplyOrder } : {}),
     } : undefined;
-    pendingSends.current.set(activeChannelId, (pendingSends.current.get(activeChannelId) ?? 0) + 1);
+    const channelId = activeChannelId;
+    const sentIds = new Set(attached.map((item) => item.id));
+    let uploadedAttachments: AttachmentRecord[] | null = null;
+    pendingSends.current.set(channelId, (pendingSends.current.get(channelId) ?? 0) + 1);
     setDraft("");
-    setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: undefined }));
-    setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: [] }));
+    setGroupReplyDrafts((prev) => ({ ...prev, [channelId]: undefined }));
     if (replyTarget) {
-      setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }));
+      setReplyTargets((prev) => ({ ...prev, [channelId]: null }));
     }
     setShowMentionMenu(false);
     autoFollowRef.current = true;
     setShowScrollBottom(false);
-    channelScrollSnapshotsRef.current.set(activeChannelId, {
+    channelScrollSnapshotsRef.current.set(channelId, {
       scrollTop: chatScrollRef.current?.scrollHeight ?? 0,
       atBottom: true,
     });
     requestAnimationFrame(() => scrollToBottom(true));
     try {
-      const res = await api.sendMessage(activeChannelId, finalContent, draftMentions, sendAttachments, mode, groupReply);
+      // 附件在发送时才落盘：上传成功后再发消息，上传失败则保留在输入框等待重试。
+      const sendAttachments = await uploadPendingAttachments(channelId, attached);
+      uploadedAttachments = sendAttachments;
+      setPendingAttachments((prev) => ({
+        ...prev,
+        [channelId]: (prev[channelId] ?? []).filter((item) => !sentIds.has(item.id)),
+      }));
+      const res = await api.sendMessage(channelId, finalContent, draftMentions, sendAttachments, mode, groupReply);
       if (res.queued) {
         if (res.queueItem) {
           const added = res.queueItem;
           setChannelQueues((prev) => {
-            const list = prev[activeChannelId] ?? [];
+            const list = prev[channelId] ?? [];
             if (list.some((item) => item.id === added.id)) return prev;
-            return { ...prev, [activeChannelId]: [...list, added] };
+            return { ...prev, [channelId]: [...list, added] };
           });
         }
         showToastMsg(`已加入排队（第 ${res.queueLength ?? 1} 条），点击上方「发送」可立即介入`);
@@ -2537,18 +2579,32 @@ export function App() {
       }
     } catch (err) {
       setDraft((current) => current || text);
-      if (groupReply) setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: prev[activeChannelId] ?? groupReply }));
+      if (groupReply) setGroupReplyDrafts((prev) => ({ ...prev, [channelId]: prev[channelId] ?? groupReply }));
       if (attached.length > 0) {
-        setPendingAttachments((prev) => ({ ...prev, [activeChannelId]: attached }));
+        const restored = attached.map((item, idx) => {
+          const uploaded = uploadedAttachments?.[idx];
+          if (!uploaded) return { ...item, uploading: false };
+          // 已经上传成功的附件复用服务端路径，避免重试时再传一份重复文件。
+          return {
+            ...uploaded,
+            id: item.id,
+            previewUrl: item.previewUrl,
+            uploading: false,
+          };
+        });
+        setPendingAttachments((prev) => ({
+          ...prev,
+          [channelId]: [...restored, ...(prev[channelId] ?? []).filter((item) => !sentIds.has(item.id))],
+        }));
       }
       if (replyTarget) {
-        setReplyTargets((prev) => ({ ...prev, [activeChannelId]: replyTarget }));
+        setReplyTargets((prev) => ({ ...prev, [channelId]: replyTarget }));
       }
       showToastMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      const remaining = (pendingSends.current.get(activeChannelId) ?? 1) - 1;
-      if (remaining) pendingSends.current.set(activeChannelId, remaining);
-      else pendingSends.current.delete(activeChannelId);
+      const remaining = (pendingSends.current.get(channelId) ?? 1) - 1;
+      if (remaining) pendingSends.current.set(channelId, remaining);
+      else pendingSends.current.delete(channelId);
     }
   };
 
@@ -6036,7 +6092,7 @@ export function App() {
                       <button
                         type="button"
                         className="composer-attach-btn"
-                        title={uploadingFiles ? "正在上传..." : "上传文件或图片到当前工作区"}
+                        title={uploadingFiles ? "正在读取文件..." : "添加文件或图片（发送时上传到工作区）"}
                         aria-label="上传文件"
                         disabled={uploadingFiles}
                         onClick={() => fileUploadRef.current?.click()}
