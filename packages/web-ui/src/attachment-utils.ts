@@ -263,10 +263,62 @@ function escapeClipboardHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-/** Builds the text/html representation written alongside a haoAgent message copy. */
-export function buildRichMessageClipboardHtml(text: string): string {
-  const body = text ? escapeClipboardHtml(text).replace(/\r?\n/g, "<br>") : "";
+/**
+ * Builds the text/html representation written alongside a haoAgent message copy.
+ * Images are embedded as data URLs because the OS clipboard only carries one bitmap per write;
+ * the HTML channel is the only way to carry every image of a multi-image message.
+ */
+export function buildRichMessageClipboardHtml(
+  text: string,
+  imageDataUrls: readonly string[] = []
+): string {
+  const parts: string[] = [];
+  if (text) parts.push(escapeClipboardHtml(text).replace(/\r?\n/g, "<br>"));
+  for (const url of imageDataUrls) {
+    if (!url) continue;
+    parts.push(`<img src="${escapeClipboardHtml(url)}" alt="image">`);
+  }
+  const body = parts.join("<br>");
   return `<meta charset="utf-8"><div ${RICH_MESSAGE_CLIPBOARD_MARKER}>${body}</div>`;
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${blob.type || "image/png"};base64,${btoa(binary)}`;
+}
+
+function dataUrlToImageFile(dataUrl: string, name: string): File | null {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,(.*)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  try {
+    const binary = atob(match[2]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new File([bytes], name, { type: match[1] });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts images embedded as data URLs in a copied message's HTML, so pasting back into
+ * haoAgent restores every image as an attachment rather than only the single bitmap entry.
+ */
+export function extractHtmlEmbeddedImages(html: string): File[] {
+  if (!html) return [];
+  const files: File[] = [];
+  const pattern = /<img\b[^>]*\bsrc\s*=\s*["'](data:image\/[^"']+)["']/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(html)) !== null) {
+    const file = dataUrlToImageFile(match[1], "image.png");
+    if (file) files.push(file);
+  }
+  return files;
 }
 
 /** Detects a clipboard payload produced by copyRichMessageToClipboard (text + images). */
@@ -281,10 +333,25 @@ export interface RichMessageClipboardResult {
   imageError?: boolean;
 }
 
+/** Upper bound for images embedded in the clipboard HTML, so a huge screenshot cannot stall the copy. */
+export const MAX_CLIPBOARD_EMBED_BYTES = 24 * 1024 * 1024;
+
+type LoadedClipboardImage = { pngBlob: Blob; dataUrl: string };
+
+async function loadClipboardImage(src: string): Promise<LoadedClipboardImage> {
+  const blob = await fetchImageBlob(src);
+  const pngBlob = await convertImageToPngBlob(blob);
+  // Keep the original encoding when the server already serves a browser-friendly image type.
+  const source = /^image\/(png|jpeg|jpg|webp|gif|bmp)$/i.test(blob.type) ? blob : pngBlob;
+  return { pngBlob, dataUrl: await blobToDataUrl(source) };
+}
+
 /**
- * Copies a message's text together with (at most) its first image.
- * The custom HTML marker lets RichComposer distinguish this payload from Word/Excel rich copies
- * and restore both the text and the image attachment on paste.
+ * Copies a message's text together with all of its images.
+ * A clipboard write carries at most one bitmap, so the first image also goes into `image/png`
+ * (what chat apps read) while every image is embedded as a data URL in `text/html`
+ * (what rich editors and haoAgent itself read). The HTML marker lets RichComposer tell this
+ * payload apart from Word/Excel rich copies and restore the text plus all image attachments.
  */
 export async function copyRichMessageToClipboard(params: {
   text: string;
@@ -303,20 +370,47 @@ export async function copyRichMessageToClipboard(params: {
     return { copiedText: true, copiedImages: 0, skippedImages: imageSources.length };
   }
 
-  // Start loading the image bytes within the click gesture so clipboard.write keeps user activation.
-  const pngBlob = fetchImageBlob(imageSources[0]).then(convertImageToPngBlob);
-  void pngBlob.catch(() => {});
-  const entries: Record<string, Blob | Promise<Blob>> = { "image/png": pngBlob };
-  if (text) {
-    entries["text/plain"] = new Blob([text], { type: "text/plain" });
-    entries["text/html"] = new Blob([buildRichMessageClipboardHtml(text)], { type: "text/html" });
-  }
+  // Start loading every image within the click gesture so clipboard.write keeps user activation.
+  const loads = imageSources.map((src) =>
+    loadClipboardImage(src).then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const })
+    )
+  );
+  // One bitmap slot: use the first image that actually loads.
+  const firstPng = (async () => {
+    for (const load of loads) {
+      const result = await load;
+      if (result.ok) return result.value.pngBlob;
+    }
+    throw new Error("读取原图失败");
+  })();
+  void firstPng.catch(() => {});
+  const htmlBlob = Promise.all(loads).then((results) => {
+    const dataUrls: string[] = [];
+    let embeddedBytes = 0;
+    for (const result of results) {
+      if (!result.ok) continue;
+      if (embeddedBytes + result.value.dataUrl.length > MAX_CLIPBOARD_EMBED_BYTES) continue;
+      embeddedBytes += result.value.dataUrl.length;
+      dataUrls.push(result.value.dataUrl);
+    }
+    return new Blob([buildRichMessageClipboardHtml(text, dataUrls)], { type: "text/html" });
+  });
+  const entries: Record<string, Blob | Promise<Blob>> = {
+    "image/png": firstPng,
+    "text/html": htmlBlob,
+  };
+  if (text) entries["text/plain"] = new Blob([text], { type: "text/plain" });
   try {
     await navigator.clipboard.write([new ClipboardItem(entries)]);
+    const results = await Promise.all(loads);
+    const copiedImages = results.filter((result) => result.ok).length;
     return {
       copiedText: Boolean(text),
-      copiedImages: 1,
-      skippedImages: imageSources.length - 1,
+      copiedImages,
+      skippedImages: imageSources.length - copiedImages,
+      imageError: copiedImages === 0,
     };
   } catch (err) {
     if (!text) throw err;

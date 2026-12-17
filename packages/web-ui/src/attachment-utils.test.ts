@@ -4,6 +4,7 @@ import {
   buildRichMessageClipboardHtml,
   copyRichMessageToClipboard,
   extractClipboardFiles,
+  extractHtmlEmbeddedImages,
   isRichMessageClipboardHtml,
   extractClipboardImages,
   formatAttachmentTypeLabel,
@@ -138,7 +139,7 @@ describe("rich message clipboard (#23)", () => {
     expect(isRichMessageClipboardHtml("<p>hello</p>")).toBe(false);
   });
 
-  it("copies text, marker html and the first image, reporting skipped images", async () => {
+  it("copies text, marker html and every image, with the first also in the bitmap slot", async () => {
     const writes: Array<{ items: Record<string, unknown> }> = [];
     const writeText = vi.fn(async () => {});
     class FakeClipboardItem {
@@ -162,17 +163,29 @@ describe("rich message clipboard (#23)", () => {
         text: "看图",
         imageSources: ["https://example.test/1.png", "https://example.test/2.png"],
       });
-      expect(result).toEqual({ copiedText: true, copiedImages: 1, skippedImages: 1 });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ copiedText: true, copiedImages: 2, skippedImages: 0, imageError: false });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(writes).toHaveLength(1);
       const items = writes[0].items;
       expect(await (items["image/png"] as Promise<Blob>)).toBeInstanceOf(Blob);
       expect(await (items["text/plain"] as Blob).text()).toBe("看图");
-      expect(isRichMessageClipboardHtml(await (items["text/html"] as Blob).text())).toBe(true);
+      const html = await (await (items["text/html"] as Promise<Blob>)).text();
+      expect(isRichMessageClipboardHtml(html)).toBe(true);
+      // 两张图片都以 data URL 内嵌，粘回输入框时可全部还原。
+      expect(extractHtmlEmbeddedImages(html)).toHaveLength(2);
       expect(writeText).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("embeds images as data URLs that round-trip back into pasteable files", () => {
+    const png = "data:image/png;base64,iVBORw0KGgo=";
+    const html = buildRichMessageClipboardHtml("说明", [png, png]);
+    const files = extractHtmlEmbeddedImages(html);
+    expect(files).toHaveLength(2);
+    expect(files[0].type).toBe("image/png");
+    expect(extractHtmlEmbeddedImages("<p><img src=\"https://example.test/a.png\"></p>")).toHaveLength(0);
   });
 
   it("falls back to text-only copy when the image write fails", async () => {

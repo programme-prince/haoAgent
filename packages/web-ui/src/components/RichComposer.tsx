@@ -6,7 +6,12 @@ import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import katex from "katex";
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { extractClipboardFiles, isRichMessageClipboardHtml, shouldAttachPastedFiles } from "../attachment-utils.js";
+import {
+  extractClipboardFiles,
+  extractHtmlEmbeddedImages,
+  isRichMessageClipboardHtml,
+  shouldAttachPastedFiles,
+} from "../attachment-utils.js";
 import {
   markdownToEditorHtml,
   plainTextToEditorHtml,
@@ -332,8 +337,13 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             const vscodeEditorData = clipboard.getData("vscode-editor-data") || "";
 
             // haoAgent 自身复制的图文消息：同时还原文字与图片附件（Ctrl+Shift+V 纯文本粘贴时跳过图片）。
+            // 剪贴板位图只能带一张，多图消息的全部图片都在 HTML 的 data URL 里。
             if (isRichMessageClipboardHtml(html) && !isPlainPaste) {
-              const richImages = pastedFiles.filter((file) => file.type.startsWith("image/"));
+              const embeddedImages = extractHtmlEmbeddedImages(html);
+              const richImages =
+                embeddedImages.length > 0
+                  ? embeddedImages
+                  : pastedFiles.filter((file) => file.type.startsWith("image/"));
               if (richImages.length > 0) {
                 event.preventDefault();
                 propsRef.current.onDismissCompletion();
