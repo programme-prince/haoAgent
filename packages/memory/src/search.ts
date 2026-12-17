@@ -50,10 +50,22 @@ const TOKEN_CACHE_MAX = 4096;
 const tokenCache = new Map<string, string[]>();
 
 export function stripStatusTail(query: string): string {
-  return query
-    .replace(STATUS_TAIL, "")
-    .replace(/[\s，,：:;]+$/, "")
-    .trim();
+  const stripped = query.replace(STATUS_TAIL, "").trim();
+  let end = stripped.length;
+  while (end > 0 && /[\s，,：:;]/.test(stripped[end - 1])) end--;
+  return stripped.slice(0, end);
+}
+
+function isTopicEdgeChar(ch: string): boolean {
+  return /\s/.test(ch) || ch === "," || ch === "，" || ch === ":" || ch === "：";
+}
+
+function trimTopicEdges(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && isTopicEdgeChar(text[start])) start++;
+  while (end > start && isTopicEdgeChar(text[end - 1])) end--;
+  return text.slice(start, end);
 }
 
 const QUOTE_PAIRS: Record<string, string> = { '"': '"', "“": "”", "「": "」" };
@@ -185,10 +197,9 @@ export function extractLocalQueries(rawQuery: string): string[] {
   const queries: string[] = [];
   const seen = new Set<string>();
   for (let topic of topics) {
-    topic = topic
-      .trimStart()
-      .replace(/^(?:[-*]|\d+[.)、])\s*/, "")
-      .replace(/^[\s,，:：]+|[\s,，:：]+$/g, "");
+    topic = trimTopicEdges(
+      topic.trimStart().replace(/^(?:[-*]|\d+[.)、])\s*/, "")
+    );
     topic = stripStatusTail(topic);
     topic = topic.replace(TASK_PREFIX, "").trim();
     if (topic.length > MAX_SUBQUERY_CHARS) {
