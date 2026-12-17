@@ -1,3 +1,4 @@
+import { type Annotate, type DiffAnchor, contentVersion, diffLabel, gitBases } from "../code-references.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { GitChange, GitCompareResult } from "@haoagent/shared";
 import { api } from "../api.js";
@@ -31,6 +32,7 @@ export interface GitChangesPaneProps {
   focusPath?: string;
   focusNonce?: number;
   hidden: boolean;
+  onAnnotate?: Annotate;
   onOpenFile: (relPath: string) => void;
   onToast?: (msg: string) => void;
 }
@@ -110,7 +112,9 @@ export function GitChangesPane(props: GitChangesPaneProps) {
     [channelId, scope, baseRef, compareRev, changes]
   );
 
+  const diffRevision = useRef(0);
   useEffect(() => {
+    diffRevision.current++;
     setDiffs({});
   }, [cacheEpoch]);
 
@@ -132,6 +136,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   // Fetch diffs for expanded cards
   useEffect(() => {
     if (hidden) return;
+    const revision = diffRevision.current;
     const validPaths = new Set(changes.map((c) => c.path));
     for (const filePath of expanded) {
       if (!validPaths.has(filePath)) continue;
@@ -146,9 +151,11 @@ export function GitChangesPane(props: GitChangesPaneProps) {
       api
         .gitDiff(channelId, filePath, diffOpts)
         .then((res) => {
+          if (revision !== diffRevision.current) return;
           setDiffs((prev) => ({ ...prev, [filePath]: { text: res.diff } }));
         })
         .catch((err) => {
+          if (revision !== diffRevision.current) return;
           setDiffs((prev) => ({
             ...prev,
             [filePath]: { error: err instanceof Error ? err.message : "加载差异失败" },
@@ -195,7 +202,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
 
   const handleRefresh = () => {
     git.refresh();
-    if (scope === "compare") setCompareRev((n) => n + 1);
+    setCompareRev((n) => n + 1);
   };
 
   const scopeTitle =
@@ -376,6 +383,9 @@ export function GitChangesPane(props: GitChangesPaneProps) {
 
               {isOpen && (
                 <DiffCardBody
+                  path={change.path}
+                  git={scope === "compare" ? { base: baseRef } : { section: scope }}
+                  onAnnotate={props.onAnnotate}
                   loading={Boolean(entry?.loading)}
                   text={entry?.text}
                   error={entry?.error}
@@ -393,6 +403,9 @@ export function GitChangesPane(props: GitChangesPaneProps) {
 }
 
 function DiffCardBody(props: {
+  path: string;
+  git: DiffAnchor["git"];
+  onAnnotate?: Annotate;
   loading: boolean;
   text?: string;
   error?: string;
@@ -411,6 +424,17 @@ function DiffCardBody(props: {
     () => (sideBySide ? buildSideBySideRows(visibleLines) : []),
     [sideBySide, visibleLines]
   );
+
+  const version = useMemo(() => contentVersion(text ?? ""), [text]);
+  const bases = useMemo(() => gitBases(sideBySide ? splitRows.map(row => row.metaText) : visibleLines.map(row =>
+    row.kind === "meta" ? row.text : undefined), props.git), [sideBySide, splitRows, visibleLines, props.git]);
+  const numberCell = (idx: number, line: number | undefined, kind: string, raw: string) => {
+    if (!props.onAnnotate || !line || (kind !== "del" && kind !== "add")) return line ?? "";
+    const anchor: DiffAnchor = { path: props.path, git: props.git, side: kind === "del" ? "remove" : "add",
+      line, text: raw, version, base: bases[idx] };
+    return <button className="diff-annotate" type="button" title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
+      onClick={() => props.onAnnotate?.(anchor)}>{line}</button>;
+  };
 
   if (loading) return <div className="git-diff-loading">正在加载差异…</div>;
   if (error) return <div className="git-diff-loading">{error}</div>;
@@ -450,7 +474,7 @@ function DiffCardBody(props: {
                           : ""
                     }`}
                   >
-                    {left.line ?? ""}
+                    {numberCell(idx, left.line, left.kind, left.text)}
                   </td>
                   <td
                     className={`git-diff-code ${
@@ -472,7 +496,7 @@ function DiffCardBody(props: {
                           : ""
                     }`}
                   >
-                    {right.line ?? ""}
+                    {numberCell(idx, right.line, right.kind, right.text)}
                   </td>
                   <td
                     className={`git-diff-code ${
@@ -518,8 +542,8 @@ function DiffCardBody(props: {
                         : ""
                   }
                 >
-                  <td className="git-diff-ln">{line.oldLine ?? ""}</td>
-                  <td className="git-diff-ln">{line.newLine ?? ""}</td>
+                  <td className="git-diff-ln">{numberCell(idx, line.oldLine, line.kind, line.text)}</td>
+                  <td className="git-diff-ln">{numberCell(idx, line.newLine, line.kind, line.text)}</td>
                   <td className="git-diff-sign">
                     {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
                   </td>

@@ -15,3 +15,35 @@
 .code-ref button { background: transparent; color: var(--color-secondary); border: none; border-radius: var(--radius-xs); padding: 4px; font: inherit; cursor: pointer; }
 .code-ref button:hover { color: var(--color-accent); background: var(--color-surface-hover); }
 .code-ref svg { vertical-align: middle; }
+
+.diff-annotate {
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font: inherit;
+  line-height: inherit;
+  padding: 0 4px;
+  min-width: 24px;
+  cursor: pointer;
+}
+.diff-annotate:hover, .diff-annotate:focus-visible { background: var(--color-accent); color: var(--color-on-primary); }
+.code-annotation {
+  width: min(440px, 90vw);
+  border: 1px solid var(--color-glass-border);
+  border-radius: var(--radius-xl);
+  padding: 20px;
+  background: var(--color-glass-surface-strong);
+  backdrop-filter: blur(22px) saturate(160%);
+  color: var(--color-primary);
+  box-shadow: var(--shadow-modal);
+  overflow-wrap: anywhere;
+  margin: auto;
+}
+.code-annotation::backdrop { background: var(--color-backdrop-glass); }
+.code-annotation form { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.code-annotation form div { color: var(--color-secondary); font-size: var(--font-body-sm-size); }
+.code-annotation pre { max-height: 25vh; overflow: auto; padding: 8px; margin: 0; background: var(--color-surface-chrome); border-radius: var(--radius-md); }
+.code-annotation textarea { width: 100%; resize: vertical; padding: 8px; font: inherit; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); }
+.code-annotation textarea:focus { outline: 1px solid var(--color-accent); }
+.code-annotation footer { display: flex; min-width: 0; gap: 8px; justify-content: flex-end; }

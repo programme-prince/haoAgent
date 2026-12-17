@@ -94,8 +94,8 @@ import {
 import { useGitWorkspace } from "./components/GitPanel.js";
 import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPane.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
-import { CodeReferences, useCodeReferences } from "./components/CodeReferences.js";
-import { type CodeReference, type CodeSelection, formatReferences } from "./code-references.js";
+import { AnnotationDialog, CodeReferences, useCodeReferences } from "./components/CodeReferences.js";
+import { type Annotate, type CodeReference, type CodeSelection, type DiffAnchor, formatReferences } from "./code-references.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
@@ -581,7 +581,8 @@ export function App() {
   const activeDmBot = activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
     activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
-  const codeRefs = useCodeReferences(activeChannelId, workspaceDir);
+  const [annotation, setAnnotation] = useState<{ anchor: DiffAnchor; channel: ChannelRecord; workspace: string }>();
+  const codeRefs = useCodeReferences(activeChannelId, workspaceDir, !activeFileTabId);
   const checkingRefs = useRef(new Set<string>());
   const sendInputs = { channel: activeChannelId, workspaceDir, draft, refs: codeRefs.items,
     attachments: pendingAttachments[activeChannelId], reply: replyTargets[activeChannelId], group: groupReplyDrafts[activeChannelId] };
@@ -3169,15 +3170,28 @@ export function App() {
     requestAnimationFrame(() => composerRef.current?.focus());
   } : undefined;
 
+  const channelWorkspace = (target: ChannelRecord) => {
+    if (target.type === "group") return resolveChannelWorkspacePath(target);
+    const owner = botMap.get(target.memberBotIds[0]);
+    return target.workspaceRoot || (owner && resolveBotWorkspacePath(owner));
+  };
+  const annotate = (target: ChannelRecord, anchor: DiffAnchor) => {
+    const workspace = channelWorkspace(target);
+    if (!workspace) return showToastMsg("工作区尚未就绪");
+    setAnnotation({ anchor, channel: target, workspace });
+  };
   const referenceSelection = (tab: OpenFileTab, selection: CodeSelection, savedVersion: string) => {
     const target = tab.channelId ? channelMap.get(tab.channelId) : activeChannel;
     if (!target) return showToastMsg("请先打开接收引用的会话");
     const scope = tab.channelId ? tab.scope === "workspace" ? "workspace" : "channel" : "bot";
-    const owner = botMap.get(target.memberBotIds[0]);
-    const root = target.type === "group" ? resolveChannelWorkspacePath(target) : target.workspaceRoot || (owner && resolveBotWorkspacePath(owner));
-    const workspace = scope === "bot" ? `${systemInfo?.botsDir}/${tab.botId}` : scope === "channel" &&
-      root === `${systemInfo?.groupsDir}\\${target.id}\\workspace` ? `${systemInfo?.groupsDir}/${target.id}` : root;
-    if (!workspace || !systemInfo) return showToastMsg("工作区尚未就绪");
+    if (!systemInfo) return showToastMsg("工作区尚未就绪");
+    let workspace = channelWorkspace(target);
+    if (scope === "bot") workspace = `${systemInfo.botsDir}/${tab.botId}`;
+    if (scope === "channel") {
+      const groupDir = `${systemInfo.groupsDir}/${target.id}`.replaceAll("\\", "/");
+      if (workspace?.replaceAll("\\", "/") === `${groupDir}/workspace`) workspace = groupDir;
+    }
+    if (!workspace) return showToastMsg("工作区尚未就绪");
     if ((target.id !== activeChannelId || scope !== "workspace") &&
         !window.confirm(`将 ${workspace}/${tab.relPath} 的选区加入「${target.name}」的草稿？`)) return;
     codeRefs.add({ ...selection, savedVersion, workspace, scope, botId: tab.botId, channelId: target.id,
@@ -5770,7 +5784,8 @@ export function App() {
                       );
                     }} />
                     {!isStreaming && sessionChanges.length > 0 && (
-                      <SessionChangesCard changes={sessionChanges} onOpenChange={openSessionChange} />
+                      <SessionChangesCard changes={sessionChanges} onOpenChange={openSessionChange}
+                        onAnnotate={anchor => annotate(activeChannel, anchor)} />
                     )}
                     </ThoughtTranslation.Provider>
                     <div ref={bottomRef} />
@@ -6309,6 +6324,15 @@ export function App() {
           )}
             </>
           )}
+          {annotation && <AnnotationDialog anchor={annotation.anchor} receiver={annotation.channel.name}
+            channelId={annotation.channel.id} workspace={annotation.workspace} onCancel={() => setAnnotation(undefined)}
+            onAdd={ref => {
+              setAnnotation(undefined);
+              const target = channelMap.get(ref.channelId);
+              if (!target || channelWorkspace(target) !== ref.workspace) return showToastMsg("原会话或工作区已变化，请重新批注");
+              codeRefs.add(ref);
+              showToastMsg(`批注已加入「${target.name}」草稿`);
+            }} />}
           {openFileTabs.filter(tab => tab.isDirty || tab === activeFileTab).map(tab => {
             const isHidden = showSettings || workspaceView !== "chat" || tab !== activeFileTab;
             if (tab.scope === "git-changes" && tab.channelId) {
@@ -6318,6 +6342,7 @@ export function App() {
                   key={tab.tabId}
                   tab={tab}
                   channel={targetChannel}
+                  onAnnotate={targetChannel ? anchor => annotate(targetChannel, anchor) : undefined}
                   sharedGit={tab.channelId === activeChannelId ? git : undefined}
                   hidden={isHidden}
                   onOpenFile={(relPath) => {
@@ -6723,6 +6748,7 @@ function GitChangesTabHost(props: {
   tab: OpenFileTab;
   channel?: ChannelRecord;
   sharedGit?: ReturnType<typeof useGitWorkspace>;
+  onAnnotate?: Annotate;
   hidden: boolean;
   onOpenFile: (relPath: string) => void;
   onToast: (msg: string) => void;
@@ -6743,6 +6769,7 @@ function GitChangesTabHost(props: {
       focusNonce={props.tab.gitChanges?.focusNonce}
       hidden={props.hidden}
       onOpenFile={props.onOpenFile}
+      onAnnotate={props.onAnnotate}
       onToast={props.onToast}
     />
   );
