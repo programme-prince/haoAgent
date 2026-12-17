@@ -36,6 +36,9 @@
   height: 20px;
   flex: none;
   font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
   border-radius: var(--radius-sm);
   font-weight: 600;
   color: color-mix(in srgb, var(--tint) 68%, var(--text));

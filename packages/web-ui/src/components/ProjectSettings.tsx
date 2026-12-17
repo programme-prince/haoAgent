@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, GitWorkspace, InteractiveRuntimeType, ProjectPreferences, ProjectRecord, RegisteredWorktree } from "@haoagent/shared";
 import { api } from "../api.js";
+import { initials } from "../project-initials.js";
 import { IconBot, IconCheck, IconChevronRight, IconClose, IconFolder, IconGitFork, IconRotateCcw, IconSparkles, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { BotAvatar } from "./BotAvatar.js";
 import { InspectorSelectRow } from "./InspectorSelect.js";
@@ -9,10 +10,6 @@ import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 export type RuntimeChoice = { type: InteractiveRuntimeType; label: string };
 const palette = { teal: "青石", amber: "琥珀", rose: "玫红", green: "松绿", blue: "湖蓝", violet: "紫罗兰" };
 const colors = Object.keys(palette) as (keyof typeof palette)[];
-function initials(name: string) {
-  const words = name.trim().split(/[-_ .]+|(?=[A-Z][a-z])/).filter(Boolean);
-  return Array.from(words.length > 1 ? words.map(w => Array.from(w)[0]).join("") : name.trim()).slice(0, 2).join("").toUpperCase() || "P";
-}
 function defaultColor(id: string) { return colors[id.charCodeAt(0) % colors.length]; }
 export function ProjectMark({ project }: { project: ProjectRecord }) {
   return <span aria-hidden="true" className="project-mark" data-color={project.preferences?.color ?? defaultColor(project.id)}>

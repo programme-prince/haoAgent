@@ -253,6 +253,84 @@ export async function copyImageToClipboard(source: Blob | string): Promise<void>
   await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
 }
 
+const RICH_MESSAGE_CLIPBOARD_MARKER = 'data-haoagent-rich-message="1"';
+
+function escapeClipboardHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/** Builds the text/html representation written alongside a haoAgent message copy. */
+export function buildRichMessageClipboardHtml(text: string): string {
+  const body = text ? escapeClipboardHtml(text).replace(/\r?\n/g, "<br>") : "";
+  return `<meta charset="utf-8"><div ${RICH_MESSAGE_CLIPBOARD_MARKER}>${body}</div>`;
+}
+
+/** Detects a clipboard payload produced by copyRichMessageToClipboard (text + images). */
+export function isRichMessageClipboardHtml(html: string): boolean {
+  return html.includes(RICH_MESSAGE_CLIPBOARD_MARKER);
+}
+
+export interface RichMessageClipboardResult {
+  copiedText: boolean;
+  copiedImages: number;
+  skippedImages: number;
+  imageError?: boolean;
+}
+
+/**
+ * Copies a message's text together with (at most) its first image.
+ * The custom HTML marker lets RichComposer distinguish this payload from Word/Excel rich copies
+ * and restore both the text and the image attachment on paste.
+ */
+export async function copyRichMessageToClipboard(params: {
+  text: string;
+  imageSources?: readonly string[];
+}): Promise<RichMessageClipboardResult> {
+  const text = params.text;
+  const imageSources = (params.imageSources ?? []).filter(Boolean);
+  const canWriteRich =
+    typeof navigator !== "undefined" &&
+    !!navigator.clipboard?.write &&
+    typeof ClipboardItem !== "undefined";
+
+  if (imageSources.length === 0 || !canWriteRich) {
+    if (!text) throw new Error("当前环境不支持直接复制图片到剪贴板");
+    await navigator.clipboard.writeText(text);
+    return { copiedText: true, copiedImages: 0, skippedImages: imageSources.length };
+  }
+
+  // Start loading the image bytes within the click gesture so clipboard.write keeps user activation.
+  const pngBlob = fetchImageBlob(imageSources[0]).then(convertImageToPngBlob);
+  void pngBlob.catch(() => {});
+  const entries: Record<string, Blob | Promise<Blob>> = { "image/png": pngBlob };
+  if (text) {
+    entries["text/plain"] = new Blob([text], { type: "text/plain" });
+    entries["text/html"] = new Blob([buildRichMessageClipboardHtml(text)], { type: "text/html" });
+  }
+  try {
+    await navigator.clipboard.write([new ClipboardItem(entries)]);
+    return {
+      copiedText: Boolean(text),
+      copiedImages: 1,
+      skippedImages: imageSources.length - 1,
+    };
+  } catch (err) {
+    if (!text) throw err;
+    // Image fetch/encode failed: keep the text copy working.
+    await navigator.clipboard.writeText(text);
+    return {
+      copiedText: true,
+      copiedImages: 0,
+      skippedImages: imageSources.length,
+      imageError: true,
+    };
+  }
+}
+
 export async function downloadImage(src: string, displayName?: string): Promise<void> {
   const blob = await fetchImageBlob(src);
   const objectUrl = URL.createObjectURL(blob);

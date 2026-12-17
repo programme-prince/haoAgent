@@ -6,7 +6,7 @@ import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import katex from "katex";
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { extractClipboardFiles, shouldAttachPastedFiles } from "../attachment-utils.js";
+import { extractClipboardFiles, isRichMessageClipboardHtml, shouldAttachPastedFiles } from "../attachment-utils.js";
 import {
   markdownToEditorHtml,
   plainTextToEditorHtml,
@@ -330,6 +330,24 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             const plainText = clipboard.getData("text/plain") || "";
             const html = clipboard.getData("text/html") || "";
             const vscodeEditorData = clipboard.getData("vscode-editor-data") || "";
+
+            // haoAgent 自身复制的图文消息：同时还原文字与图片附件（Ctrl+Shift+V 纯文本粘贴时跳过图片）。
+            if (isRichMessageClipboardHtml(html) && !isPlainPaste) {
+              const richImages = pastedFiles.filter((file) => file.type.startsWith("image/"));
+              if (richImages.length > 0) {
+                event.preventDefault();
+                propsRef.current.onDismissCompletion();
+                const richInsideCodeBlock = view.state.selection.$from.parent.type.name === "codeBlock";
+                if (richInsideCodeBlock || !plainText.includes("\n")) {
+                  if (plainText) view.dispatch(view.state.tr.insertText(plainText).scrollIntoView());
+                } else {
+                  const slice = parseHtmlToSlice(view.state, plainTextToEditorHtml(plainText));
+                  view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
+                }
+                propsRef.current.onPasteFiles(richImages, { skippedDirectoryCount });
+                return true;
+              }
+            }
 
             if (
               shouldAttachPastedFiles({

@@ -43,6 +43,7 @@ import {
 } from "./api.js";
 import {
   buildPastedImageName,
+  copyRichMessageToClipboard,
   extractClipboardFiles,
   formatAttachmentTypeLabel,
   formatFileSize,
@@ -2613,17 +2614,30 @@ export function App() {
       message.senderType === "bot"
         ? extractFinalReplyText(message)
         : message.content?.trim() || "";
-    if (!text) {
+    const copyChannelId = message.channelId || activeChannelId || "";
+    const imageSources = copyChannelId
+      ? (message.attachments ?? [])
+          .filter((att) => isImageAttachment(att) && att.path)
+          .map((att) => getChannelFileRawUrl(copyChannelId, att.path))
+      : [];
+    if (!text && imageSources.length === 0) {
       showToastMsg("该消息没有可复制的文本内容");
       return;
     }
     try {
-      await navigator.clipboard.writeText(text);
+      const result = await copyRichMessageToClipboard({ text, imageSources });
       setCopiedMessageId(message.id);
       setTimeout(() => {
         setCopiedMessageId((cur) => (cur === message.id ? null : cur));
       }, 1800);
-      showToastMsg("已复制消息内容");
+      let toast = "已复制消息内容";
+      if (result.copiedImages > 0) {
+        const skipped = result.skippedImages > 0 ? `（其余 ${result.skippedImages} 张图片未复制）` : "";
+        toast = text ? `已复制文字和图片${skipped}` : `已复制图片${skipped}`;
+      } else if (result.imageError) {
+        toast = text ? "已复制文字，图片复制失败" : "图片复制失败";
+      }
+      showToastMsg(toast);
     } catch {
       showToastMsg("复制失败，请手动选中复制");
     }

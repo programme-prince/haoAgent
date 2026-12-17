@@ -1,7 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildPastedImageName,
+  buildRichMessageClipboardHtml,
+  copyRichMessageToClipboard,
   extractClipboardFiles,
+  isRichMessageClipboardHtml,
   extractClipboardImages,
   formatAttachmentTypeLabel,
   formatFileSize,
@@ -123,5 +126,87 @@ describe("attachment-utils (#6 & #7)", () => {
         isPlainPaste: true,
       })
     ).toBe(false);
+  });
+});
+
+describe("rich message clipboard (#23)", () => {
+  it("marks and detects rich message clipboard HTML", () => {
+    const html = buildRichMessageClipboardHtml("第一行\n<img>x");
+    expect(isRichMessageClipboardHtml(html)).toBe(true);
+    expect(html).not.toContain("<img>");
+    expect(html).toContain("第一行<br>&lt;img&gt;x");
+    expect(isRichMessageClipboardHtml("<p>hello</p>")).toBe(false);
+  });
+
+  it("copies text, marker html and the first image, reporting skipped images", async () => {
+    const writes: Array<{ items: Record<string, unknown> }> = [];
+    const writeText = vi.fn(async () => {});
+    class FakeClipboardItem {
+      constructor(public items: Record<string, unknown>) {}
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        write: vi.fn(async (items: Array<{ items: Record<string, unknown> }>) => {
+          writes.push(...items);
+        }),
+        writeText,
+      },
+    });
+    const fetchMock = vi.fn(
+      async () => new Response(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }))
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await copyRichMessageToClipboard({
+        text: "看图",
+        imageSources: ["https://example.test/1.png", "https://example.test/2.png"],
+      });
+      expect(result).toEqual({ copiedText: true, copiedImages: 1, skippedImages: 1 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(writes).toHaveLength(1);
+      const items = writes[0].items;
+      expect(await (items["image/png"] as Promise<Blob>)).toBeInstanceOf(Blob);
+      expect(await (items["text/plain"] as Blob).text()).toBe("看图");
+      expect(isRichMessageClipboardHtml(await (items["text/html"] as Blob).text())).toBe(true);
+      expect(writeText).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back to text-only copy when the image write fails", async () => {
+    class FakeClipboardItem {
+      constructor(public items: Record<string, unknown>) {}
+    }
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        write: vi.fn(async () => {
+          throw new Error("denied");
+        }),
+        writeText,
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Blob([new Uint8Array([1])], { type: "image/png" })))
+    );
+    try {
+      const result = await copyRichMessageToClipboard({
+        text: "文字",
+        imageSources: ["https://example.test/1.png"],
+      });
+      expect(result).toEqual({
+        copiedText: true,
+        copiedImages: 0,
+        skippedImages: 1,
+        imageError: true,
+      });
+      expect(writeText).toHaveBeenCalledWith("文字");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
