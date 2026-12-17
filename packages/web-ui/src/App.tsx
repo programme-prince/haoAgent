@@ -2452,6 +2452,13 @@ export function App() {
       showToastMsg("请先打开一个会话再附带内容");
       return;
     }
+    if (payload.recording) {
+      if (payload.recording.channelId !== activeChannelId) {
+        showToastMsg("会话已切换，录屏未附加");
+        return;
+      }
+      void handleUploadFiles([payload.recording.file]);
+    }
     if (payload.text?.trim()) {
       const snippet = payload.text.trim();
       setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${snippet}` : snippet));
@@ -6277,6 +6284,7 @@ export function App() {
                 workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
                   projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
                 onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}
+                recordingChannelId={activeChannelId}
                 onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
                 onToast={showToastMsg}
               />

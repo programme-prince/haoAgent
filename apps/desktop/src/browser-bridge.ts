@@ -194,6 +194,26 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
     }
   });
 
+  // Pull one bounded frame at a time. No desktop source, audio or background subscription.
+  win.webContents.ipc.handle("haoagent:browser-recording-frame", async (event, guestId: unknown, url: unknown) => {
+    verifySender(event);
+    const guest = getOwnedGuestWebContents(win, guestId);
+    const checkPage = () => {
+      if (guest.isDestroyed() || guest.isLoadingMainFrame() || !url || guest.getURL() !== url) {
+        throw new Error("预览页已关闭或切换");
+      }
+    };
+    checkPage();
+    const image = await guest.capturePage();
+    checkPage();
+    if (image.isEmpty()) throw new Error("预览页暂无可录制的画面");
+    const { width, height } = image.getSize();
+    const frame = Math.max(width, height) <= 1280 ? image : image.resize(
+      width >= height ? { width: 1280, quality: "good" } : { height: 1280, quality: "good" }
+    );
+    return frame.toJPEG(85);
+  });
+
   win.webContents.ipc.handle(
     "haoagent:browser-capture-page",
     async (event, payload: { guestId?: unknown; rect?: unknown } | undefined) => {
