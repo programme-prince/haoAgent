@@ -191,7 +191,7 @@ describe("sidebar-sessions helpers", () => {
     const wtA = makeChannel({
       id: "ch_wt_a",
       memberBotIds: ["haohao"],
-      workspaceRoot: `${root}\\worktree\\feat-ui`,
+      workspaceRoot: `${root}\\.haoagent\\worktrees\\feat-ui`,
       worktreeBranch: "feat/ui",
     });
     const mainSession = makeChannel({
@@ -202,7 +202,7 @@ describe("sidebar-sessions helpers", () => {
     const wtB = makeChannel({
       id: "ch_wt_b",
       memberBotIds: ["haohao"],
-      workspaceRoot: `${root}\\worktree\\fix-api`,
+      workspaceRoot: `${root}\\.haoagent\\worktrees\\fix-api`,
       worktreeBranch: "fix/api",
     });
 

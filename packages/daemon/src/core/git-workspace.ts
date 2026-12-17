@@ -92,28 +92,84 @@ export async function removeWorktree(directory: string, target: string, missing:
     }
     await git(root, ["worktree", "remove", "--", tree.path]);
   });
+  await pruneManagedWorktree(root, tree.path, trees);
+}
+
+/** Worktrees live in a hidden tool directory so they never mix with source folders. */
+const WORKTREE_SEGMENTS = [".haoagent", "worktrees"];
+
+function managedWorktreeRoot(projectDirectory: string) {
+  return path.join(projectDirectory, ...WORKTREE_SEGMENTS);
+}
+
+/** Directory-level ignore rule, so no per-worktree rule piles up in .git/info/exclude. */
+function directoryRule(root: string, directory: string) {
+  return "/" + path.relative(root, directory).split(path.sep).join("/") + "/";
+}
+
+async function excludePath(root: string) {
+  const args = ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"];
+  return path.normalize((await git(root, args)).trimEnd());
+}
+
+async function appendExcludeRule(root: string, rule: string) {
+  const exclude = await excludePath(root);
+  const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf8") : "";
+  if (existing.split(/\r?\n/).includes(rule)) return false;
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  const separator = existing && !existing.endsWith("\n") ? "\n" : "";
+  fs.appendFileSync(exclude, separator + rule + "\n");
+  return true;
+}
+
+async function dropExcludeRule(root: string, rule: string) {
+  try {
+    const exclude = await excludePath(root);
+    if (!fs.existsSync(exclude)) return;
+    const current = fs.readFileSync(exclude, "utf8");
+    const next = current.split(/(?<=\n)/).filter(line => line.replace(/\r?\n$/, "") !== rule).join("");
+    if (next !== current) fs.writeFileSync(exclude, next);
+  } catch {}
+}
+
+/** Drops the ignore rule and empty .haoagent/worktrees folders once the last worktree is gone. */
+async function pruneManagedWorktree(root: string, treePath: string, trees: RegisteredWorktree[]) {
+  const parent = path.dirname(treePath);
+  if (path.basename(parent) !== WORKTREE_SEGMENTS[1] || path.basename(path.dirname(parent)) !== WORKTREE_SEGMENTS[0]) return;
+  if (!containsDirectory(root, parent)) return;
+  if (trees.some(tree => tree.path !== treePath && containsDirectory(parent, tree.path))) return;
+  // Keep the ignore rule while the folder is still occupied (e.g. user files),
+  // otherwise those files would suddenly surface as untracked in Git.
+  try {
+    fs.rmdirSync(parent);
+  } catch {
+    return;
+  }
+  await dropExcludeRule(root, directoryRule(root, parent));
+  try {
+    fs.rmdirSync(path.dirname(parent));
+  } catch {}
 }
 
 async function addProjectWorktree(root: string, projectDirectory: string, branch: string) {
-  const { root: projectRepo, prefix } = await repository(projectDirectory);
-  const excludePath = ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"];
-  const exclude = path.normalize((await git(projectRepo, excludePath)).trimEnd());
-  if (path.relative(root, projectRepo) && path.relative(exclude, (await git(root, excludePath)).trimEnd())) {
+  const { root: projectRepo } = await repository(projectDirectory);
+  const exclude = await excludePath(projectRepo);
+  if (path.relative(root, projectRepo) && path.relative(exclude, await excludePath(root))) {
     throw new Error("来源会话与项目目录不属于同一 Git 仓库");
   }
 
   let name = branch.replace(/[\/<>"|]/g, "-");
   if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)) name = "-" + name;
-  const parent = path.join(projectDirectory, "worktree");
+  const parent = managedWorktreeRoot(projectDirectory);
   const target = path.join(parent, name);
-  const relative = "worktree/" + name;
-  const tracked = (await git(projectDirectory, ["ls-files", "-z", "--", "worktree"])).split("\0");
-  if (tracked.some(file => file === "worktree" || file === relative || file.startsWith(relative + "/"))) {
+  const relative = path.relative(projectDirectory, target).split(path.sep).join("/");
+  const tracked = (await git(projectDirectory, ["ls-files", "-z", "--", ...WORKTREE_SEGMENTS])).split("\0");
+  if (tracked.some(file => file === WORKTREE_SEGMENTS[0] || file === relative || file.startsWith(relative + "/"))) {
     throw new Error("Worktree 目标路径包含 Git 已跟踪的文件");
   }
 
   fs.mkdirSync(parent, { recursive: true });
-  if (!fs.lstatSync(parent).isDirectory()) throw new Error("项目的 worktree 路径必须是实际目录");
+  if (!fs.lstatSync(parent).isDirectory()) throw new Error("Worktree 存放位置必须是实际目录");
   try {
     fs.mkdirSync(target);
   } catch (error) {
@@ -121,20 +177,12 @@ async function addProjectWorktree(root: string, projectDirectory: string, branch
     throw error;
   }
 
-  // Exclude only this checkout, leaving other files under worktree/ visible to Git.
-  const pattern = "/" + [prefix, relative].filter(Boolean).join("/").replace(/[\\*?\[]/g, "\\$&") + "/";
+  const rule = directoryRule(projectRepo, parent);
   let addedRule = false;
   try {
-    const info = path.dirname(exclude);
-    fs.mkdirSync(info, { recursive: true });
-    const existing = fs.existsSync(exclude) ? fs.readFileSync(exclude, "utf8") : "";
-    if (!existing.split(/\r?\n/).includes(pattern)) {
-      const separator = existing && !existing.endsWith("\n") ? "\n" : "";
-      fs.appendFileSync(exclude, separator + pattern + "\n");
-      addedRule = true;
-    }
+    addedRule = await appendExcludeRule(projectRepo, rule);
     await git(projectDirectory, ["check-ignore", "-q", "--no-index", "--", relative + "/"]).catch(() => {
-      throw new Error("Git 忽略规则未排除 Worktree 目标目录，请检查项目的 .gitignore");
+      throw new Error("Git 忽略规则未排除 Worktree 存放目录，请检查项目的 .gitignore");
     });
     await git(root, ["worktree", "add", "-b", branch, "--", target, "HEAD"]);
     return target;
@@ -142,10 +190,7 @@ async function addProjectWorktree(root: string, projectDirectory: string, branch
     // Keep the exclusion if Git left files in the reserved directory.
     try {
       fs.rmdirSync(target);
-      if (addedRule) {
-        const rules = fs.readFileSync(exclude, "utf8").split(/(?<=\n)/);
-        fs.writeFileSync(exclude, rules.filter(rule => rule !== pattern + "\n").join(""));
-      }
+      if (addedRule) await dropExcludeRule(projectRepo, rule);
     } catch {}
     throw error;
   }

@@ -158,12 +158,13 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
   const tree = await session({ projectId: project.id, worktree: { branch: "feature/test" } });
   expect(tree.worktreeBranch).toBe("feature/test");
   expect(await request(`channels/${tree.id}/git`)).toMatchObject({ mainWorktree: false, branch: "feature/test" });
-  expect(tree.workspaceRoot).toBe(path.join(root, "worktree", "feature-test"));
+  expect(tree.workspaceRoot).toBe(path.join(root, ".haoagent", "worktrees", "feature-test"));
   expect(tree.projectId).toBe(project.id);
-  expect(git("status", "--porcelain", "--", "worktree").toString()).toBe("");
+  expect(git("status", "--porcelain", "--", ".haoagent").toString()).toBe("");
   expect(fs.readFileSync(path.join(root, ".gitignore"), "utf8")).toBe("out/\n");
-  fs.writeFileSync(path.join(root, "worktree", "notes.txt"), "user file");
-  expect(git("status", "--porcelain", "-uall", "--", "worktree").toString().trim()).toBe("?? worktree/notes.txt");
+  expect(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8")).toContain("/.haoagent/worktrees/");
+  fs.writeFileSync(path.join(root, ".haoagent", "worktrees", "notes.txt"), "user file");
+  expect(git("status", "--porcelain", "-uall", "--", ".haoagent").toString()).toBe("");
   await expect(session({ projectId: project.id, worktree: { branch: "feature-test" } })).rejects.toThrow("目标目录已存在");
   expect(git("branch", "--list", "feature-test").toString()).toBe("");
   expect(fs.readFileSync(path.join(tree.workspaceRoot, "a b.md"), "utf8")).toBe("initial\n");
@@ -211,7 +212,7 @@ it("creates project worktrees from an existing external checkout and retains the
   const old = await session({ projectId: project.id, worktree: { path: path.join(oldRoot, "packages", "app") } });
   expect(old.worktreeBranch).toBe("legacy/test");
   const tree = await session({ sourceChannelId: old.id, worktree: { branch: "haohao/test" } });
-  const target = path.join(projectRoot, "worktree", "haohao-test");
+  const target = path.join(projectRoot, ".haoagent", "worktrees", "haohao-test");
   expect(tree.workspaceRoot).toBe(path.join(target, "packages", "app"));
   expect(tree.worktreeBranch).toBe("haohao/test");
   expect(tree.projectId).toBe(project.id);
@@ -220,8 +221,9 @@ it("creates project worktrees from an existing external checkout and retains the
   expect(await session({ projectId: project.id, worktree: { path: tree.workspaceRoot } })).toMatchObject({ id: tree.id });
   const exclude = path.join(root, ".git", "info", "exclude");
   const rules = fs.readFileSync(exclude, "utf8");
+  expect(rules).toContain("/packages/app/.haoagent/worktrees/");
   await expect(session({ projectId: project.id, worktree: { branch: "legacy/test" } })).rejects.toThrow();
-  expect(fs.existsSync(path.join(projectRoot, "worktree", "legacy-test"))).toBe(false);
+  expect(fs.existsSync(path.join(projectRoot, ".haoagent", "worktrees", "legacy-test"))).toBe(false);
   expect(fs.readFileSync(exclude, "utf8")).toBe(rules);
 }, 20000);
 
@@ -275,6 +277,8 @@ it("removes one clean worktree while preserving its branch and conversation", as
 
   await expect(remove(directory)).resolves.toEqual({ removed: true });
   expect(fs.existsSync(directory)).toBe(false);
+  expect(fs.existsSync(path.join(root, ".haoagent"))).toBe(false);
+  expect(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8")).not.toContain(".haoagent");
   expect(git("branch", "--list", "remove/me").toString().trim()).toBe("remove/me");
   expect(daemon.collabEngine.getChannel(tree.id)?.workspaceRoot).toBe(directory);
   expect(daemon.collabEngine.listMessages(tree.id).some(message => message.content === "worktree history")).toBe(true);
@@ -308,6 +312,20 @@ it("cleans a selected missing registration without pruning other worktrees", asy
   expect(replacement.workspaceRoot).toBe(oldDir);
   expect(replacement.id).not.toBe(tree.id);
   expect(replacement.worktreeBranch).toBe("gone-one");
+}, 30000);
+
+it("keeps the worktree exclude rule while user files remain in the managed folder", async () => {
+  const { project } = await request<{ project: ProjectRecord }>("projects", { root });
+  const endpoint = "projects/" + project.id + "/git";
+  const tree = await session({ projectId: project.id, worktree: { branch: "keep/rule" } });
+  const managed = path.join(root, ".haoagent", "worktrees");
+  fs.writeFileSync(path.join(managed, "notes.txt"), "user file");
+  await expect(request(endpoint + "/worktrees/remove", { path: tree.workspaceRoot, missing: false }))
+    .resolves.toEqual({ removed: true });
+  expect(fs.existsSync(path.join(managed, "keep-rule"))).toBe(false);
+  expect(fs.existsSync(path.join(managed, "notes.txt"))).toBe(true);
+  expect(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8")).toContain("/.haoagent/worktrees/");
+  expect(git("status", "--porcelain", "-uall").toString()).not.toContain(".haoagent");
 }, 30000);
 
 it("serves 3D model metadata and raw binary bytes for workspace and bot files", async () => {
