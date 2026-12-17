@@ -1,5 +1,5 @@
 import { type Annotate, type DiffAnchor, contentVersion, diffLabel, isWorkspacePath } from "../code-references.js";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   IconChevronDown,
   IconChevronRight,
@@ -8,7 +8,11 @@ import {
   IconGitFork,
 } from "../icons.js";
 import { fileChangeRows } from "../file-changes.js";
-import type { SessionFileChange } from "../session-changes.js";
+import type { MessageRecord } from "@haoagent/shared";
+import { reviewKey, reviewVersion, useReviewProgress } from "../review-progress.js";
+import { ReviewRead } from "./ReviewRead.js";
+import { api } from "../api.js";
+import { collectSessionChanges, reviewCoverage, reviewTurns, type SessionFileChange } from "../session-changes.js";
 import { formatDiffCount, splitFilePath } from "./git-utils.js";
 
 const MAX_DIFF_ROWS = 200;
@@ -59,19 +63,94 @@ function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAn
   );
 }
 
+export function SessionReview({ messages, channelId, workspace, onOpenChange, onAnnotate, onNet }: {
+  messages: MessageRecord[];
+  channelId: string;
+  workspace: string;
+  onOpenChange: (change: SessionFileChange) => void;
+  onAnnotate: Annotate;
+  onNet: () => void;
+}) {
+  const [scope, setScope] = useState("all");
+  const [older, setOlder] = useState<MessageRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const all = useMemo(() => {
+    const merged = new Map([...older, ...messages].map(m => [m.id, m]));
+    return [...merged.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  }, [older, messages]);
+  const { turns, detached } = useMemo(() => reviewTurns(all), [all]);
+  const selected = scope === "latest" ? turns.at(-1) : turns.find(turn => turn.user.id === scope);
+  const replies = useMemo(() => selected?.replies ?? (scope === "all" ? all.filter(m => m.senderType === "bot") : []),
+    [all, selected, scope]);
+  const changes = useMemo(() => collectSessionChanges(replies, workspace), [replies, workspace]);
+  const info = useMemo(() => reviewCoverage(replies), [replies]);
+  const incomplete = all.length >= (older.length ? 1000 : 100);
+  const key = reviewKey(workspace, channelId, "log", selected?.user.id ?? scope);
+  if (!turns.length && !changes.length && !detached.length) return null;
+  if (!incomplete && scope === "all" && !changes.length && !info.missing &&
+    !replies.some(m => m.toolCalls?.length)) return null;
+
+  async function loadMore() {
+    setLoading(true);
+    setError(false);
+    try { setOlder((await api.listMessages(channelId, 1000)).messages); }
+    catch { setError(true); }
+    finally { setLoading(false); }
+  }
+
+  return <SessionChangesCard key={key} progressKey={key} changes={changes} onOpenChange={onOpenChange}
+    onAnnotate={onAnnotate} scopeLabel={scope === "all" ? "本次会话" : "本轮记录"}
+    controls={<>
+      <div className="review-controls">
+        <select aria-label="审查范围" value={scope} onChange={e => setScope(e.target.value)}>
+          <option value="all">整场会话</option>
+          <option value="latest" disabled={!turns.length}>本轮</option>
+          {turns.map(({ user }, i) => <option key={user.id} value={user.id}>
+            第 {i + 1} 轮 · {user.content.trim().slice(0, 42) || "附件消息"}
+          </option>)}
+        </select>
+        <button type="button" className="btn xs" onClick={onNet}>磁盘净变化 · HEAD</button>
+        {incomplete && !older.length && <button type="button" className="btn xs" disabled={loading}
+          onClick={loadMore}>{loading ? "加载中…" : error ? "重试加载" : "加载更早记录"}</button>}
+      </div>
+      <div className="review-note">
+        工具补丁累计 · 已加载 {all.length} 条消息 · {replies.length} 条回复
+        {info.bots.length > 0 && ` · ${info.bots.join("、")}`}。重复修改分别计数，Shell 等未提供补丁的写入可能遗漏。
+        <span className="review-warning">
+          {incomplete && " 历史可能不完整，轮次按已加载记录编号。"}
+          {detached.length > 0 && ` ${detached.length} 条回复缺少关联，仅计入整场。`}
+          {info.missing > 0 && ` ${info.missing} 次写入缺少补丁。`}
+          {info.skipped > 0 && ` 已跳过 ${info.skipped} 次未完成或待确认的工具调用。`}
+          {info.interrupted > 0 && ` ${info.interrupted} 条回复中断或未完成，仅统计已执行补丁。`}
+          {!replies.length && " 未找到关联回复。"}
+          {changes.some(file => file.changes.some(c => c.contentsOnly)) && " 部分写入缺少旧版本。"}
+        </span>
+      </div>
+    </>} />;
+}
+
 export function SessionChangesCard({
   changes,
+  controls,
+  progressKey = "",
+  scopeLabel = "本次会话",
   onAnnotate,
   onOpenChange,
 }: {
   changes: SessionFileChange[];
+  progressKey?: string;
+  scopeLabel?: string;
+  controls?: React.ReactNode;
   onAnnotate?: Annotate;
   onOpenChange: (change: SessionFileChange) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 
-  if (changes.length === 0) return null;
+  const versions = useMemo(() => new Map(changes.map(file => [file.key, reviewVersion(file.changes)])), [changes]);
+  const progress = useReviewProgress(progressKey, versions);
+  if (!controls && !changes.length) return null;
   const additions = changes.reduce((sum, change) => sum + change.additions, 0);
   const deletions = changes.reduce((sum, change) => sum + change.deletions, 0);
   const toggleFile = (key: string) =>
@@ -92,7 +171,7 @@ export function SessionChangesCard({
       >
         <IconGitFork size={13} />
         <span className="session-changes-count">{changes.length} 个已更改的文件</span>
-        <span className="session-changes-scope">本次会话</span>
+        <span className="session-changes-scope">{scopeLabel} · 已读 {progress.count}/{changes.length}</span>
         {(additions > 0 || deletions > 0) && (
           <span className="git-stat-pair session-changes-total">
             {additions > 0 && <span className="git-stat-add">+{formatDiffCount(additions)}</span>}
@@ -107,6 +186,9 @@ export function SessionChangesCard({
       </button>
       {!collapsed && (
         <div className="session-changes-list">
+          {controls}
+          {progress.temporary && <span className="review-note">本地存储不可用，进度仅本次有效。</span>}
+          {!changes.length && <span className="review-note">此范围没有可展示的工具补丁。</span>}
           {changes.map((change) => {
             const isOpen = expanded.has(change.key);
             const { name, dir } = splitFilePath(change.relPath);
@@ -133,6 +215,7 @@ export function SessionChangesCard({
                     </span>
                     <IconChevronRight size={12} className="session-change-chevron" />
                   </button>
+                  <ReviewRead path={change.key} progress={progress} />
                   <button
                     type="button"
                     className="session-change-open"

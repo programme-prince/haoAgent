@@ -647,8 +647,8 @@ export const api = {
     ),
   getClaudeContext: (channelId: string) =>
     request<{ usage: ClaudeContextUsage | null }>(`/api/v1/channels/${encodeURIComponent(channelId)}/context-usage`),
-  listMessages: (channelId: string) =>
-    request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages?includeGroupReplies=1`),
+  listMessages: (channelId: string, limit = 100) =>
+    request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages?includeGroupReplies=1&limit=${limit}`),
   sendMessage: (
     channelId: string,
     content: string,

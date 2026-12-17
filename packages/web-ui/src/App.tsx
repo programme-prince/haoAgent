@@ -78,8 +78,8 @@ import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
-import { collectSessionChanges, type SessionFileChange } from "./session-changes.js";
-import { SessionChangesCard } from "./components/SessionChangesCard.js";
+import type { SessionFileChange } from "./session-changes.js";
+import { SessionReview } from "./components/SessionChangesCard.js";
 import { FileTypeIcon, resolveFileIconKind } from "./components/FileTypeIcon.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { PrivateMemoryApprovalCard } from "./components/PrivateMemoryApprovalCard.js";
@@ -3234,11 +3234,6 @@ export function App() {
     openChannelFileInCenter(activeChannel, plan.relPath, true, "workspace", line);
   };
 
-  // The summary stays put across follow-up turns and only hides while a turn is running.
-  const sessionChanges = useMemo(
-    () => (isStreaming ? [] : collectSessionChanges(messages, chatWorkspace)),
-    [isStreaming, messages, chatWorkspace]
-  );
   const openSessionChange = (change: SessionFileChange) => {
     if (!activeChannel) return;
     const resolved =
@@ -5798,8 +5793,10 @@ export function App() {
                         </div>
                       );
                     }} />
-                    {!isStreaming && sessionChanges.length > 0 && (
-                      <SessionChangesCard changes={sessionChanges} onOpenChange={openSessionChange}
+                    {!isStreaming && loadedChannelId === activeChannel.id && (
+                      <SessionReview key={JSON.stringify([activeChannel.id, chatWorkspace])} messages={messages}
+                        channelId={activeChannel.id} workspace={chatWorkspace} onOpenChange={openSessionChange}
+                        onNet={() => openGitChangesInCenter(activeChannel, { scope: "compare", baseRef: "HEAD" })}
                         onAnnotate={anchor => annotate(activeChannel, anchor)} />
                     )}
                     </ThoughtTranslation.Provider>

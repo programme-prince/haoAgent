@@ -88,3 +88,55 @@ export function collectSessionChanges(
     return sizeDelta !== 0 ? sizeDelta : a.relPath.localeCompare(b.relPath);
   });
 }
+
+export interface ReviewTurn {
+  user: MessageRecord;
+  replies: MessageRecord[];
+}
+
+// Concurrent replies can finish after the next user message. Never infer
+// parentage by adjacency, or by a trace shared by multiple user messages.
+export function reviewTurns(messages: readonly MessageRecord[]) {
+  const byId = new Map(messages.map(message => [message.id, message]));
+  const turns = new Map<string, ReviewTurn>();
+  const traces = new Map<string, ReviewTurn | null>();
+  for (const user of messages) {
+    if (user.senderType !== "user") continue;
+    const turn: ReviewTurn = { user, replies: [] };
+    turns.set(user.id, turn);
+    if (user.traceId) traces.set(user.traceId, traces.has(user.traceId) ? null : turn);
+  }
+  const detached: MessageRecord[] = [];
+  for (const reply of byId.values()) {
+    if (reply.senderType !== "bot") continue;
+    const seen = new Set<string>();
+    let parent = reply.parentMessageId;
+    let turn: ReviewTurn | null | undefined;
+    while (parent && !seen.has(parent)) {
+      seen.add(parent);
+      turn = turns.get(parent);
+      if (turn) break;
+      parent = byId.get(parent)?.parentMessageId ?? null;
+    }
+    if (!turn && !reply.parentMessageId) turn = traces.get(reply.traceId);
+    if (turn && turn.user.channelId === reply.channelId) turn.replies.push(reply);
+    else detached.push(reply);
+  }
+  return { turns: [...turns.values()], detached };
+}
+
+export function reviewCoverage(replies: readonly MessageRecord[]) {
+  const bots = new Set<string>();
+  let interrupted = 0, missing = 0, skipped = 0;
+  for (const reply of replies) {
+    if (reply.senderBotId) bots.add(reply.senderBotId);
+    if (reply.status !== "done") interrupted++;
+    for (const tool of reply.toolCalls ?? []) {
+      if (tool.status !== "completed" || tool.filePatch?.staged) { skipped++; continue; }
+      if (tool.filePatch ? !tool.filePatch.lines.length :
+        /^(filechange|write(_file)?|edit(_file)?|multiedit|apply_patch)$/i.test(tool.toolName) &&
+        !fileChanges(tool).some(file => file.path && file.lines.length)) missing++;
+    }
+  }
+  return { bots: [...bots], interrupted, missing, skipped };
+}

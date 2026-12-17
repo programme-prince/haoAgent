@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageRecord, ToolCallSnapshot } from "@haoagent/shared";
-import { collectSessionChanges } from "./session-changes.js";
+import { reviewTurns, reviewCoverage, collectSessionChanges } from "./session-changes.js";
 
 const root = "D:\\repo";
 
@@ -119,5 +119,38 @@ describe("collectSessionChanges", () => {
     expect(summary(changes)).toEqual([
       { key: "src/overwritten.ts", path: "src/overwritten.ts", relPath: "src/overwritten.ts", additions: 0, deletions: 0 },
     ]);
+  });
+});
+
+describe("review turns", () => {
+  it("keeps parallel and late replies, nested retries and cancelled writes in their own turn", () => {
+    const first = { ...message("a", "bot", [edit("add", "main.ts", "", "line")]), parentMessageId: "u1", status: "cancelled" as const };
+    const retry = { ...message("retry", "bot"), parentMessageId: "a" };
+    const parallel = { ...message("b", "bot"), senderBotId: "other", parentMessageId: "u1" };
+    const second = { ...message("c", "bot", [edit("delete", "main.ts", "line", "")]), parentMessageId: "u2" };
+    const all = [message("u1", "user"), first, message("u2", "user"), second, parallel, retry];
+    const { turns } = reviewTurns(all);
+    expect(turns[0].replies.map(m => m.id)).toEqual(["a", "b", "retry"]);
+    expect(reviewCoverage(turns[0].replies)).toMatchObject({ bots: ["bot", "other"], interrupted: 1 });
+    expect(collectSessionChanges(turns[0].replies)[0]).toMatchObject({ additions: 1, deletions: 0 });
+    expect(collectSessionChanges(turns[1].replies)[0]).toMatchObject({ additions: 0, deletions: 1 });
+    expect(collectSessionChanges(all)[0]).toMatchObject({ additions: 1, deletions: 1 });
+  });
+
+  it("does not attribute missing, cyclic, ambiguous or cross-channel parents to the last turn", () => {
+    const user = message("u", "user");
+    const reply = message("r", "bot");
+    expect(reviewTurns([user, reply]).turns[0].replies).toEqual([reply]);
+    const { detached } = reviewTurns([user, message("u2", "user"), reply,
+      { ...reply, id: "cycle", parentMessageId: "cycle" },
+      { ...reply, id: "missing", parentMessageId: "gone" },
+      { ...reply, id: "foreign", parentMessageId: "u", channelId: "other" }]);
+    expect(detached).toHaveLength(4);
+  });
+
+  it("counts missing and excluded patches", () => {
+    const tool = edit("e", "demo.ts", "a", "b");
+    expect(reviewCoverage([message("m", "bot", [{ ...tool, args: {} }, { ...tool, status: "error" }])]))
+      .toMatchObject({ missing: 1, skipped: 1 });
   });
 });

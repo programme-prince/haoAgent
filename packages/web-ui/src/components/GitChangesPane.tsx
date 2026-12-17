@@ -21,6 +21,8 @@ import {
   renderVisibleWhitespace,
 } from "./git-utils.js";
 import "./git-panel.css";
+import { ReviewRead } from "./ReviewRead.js";
+import { reviewKey, useReviewProgress } from "../review-progress.js";
 
 export type GitChangesScope = "all" | "staged" | "unstaged" | "compare";
 
@@ -85,6 +87,17 @@ export function GitChangesPane(props: GitChangesPaneProps) {
     return all;
   }, [scope, compareData, git.git]);
 
+  const progressKey = reviewKey(git.git?.directory ?? "", channelId, "git", scope, baseRef ?? "");
+  const versions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const file of changes) {
+      const text = diffs[file.path]?.text;
+      if (text) map.set(file.path, contentVersion(text));
+    }
+    return map;
+  }, [changes, diffs]);
+  const progress = useReviewProgress(progressKey, versions);
+
   const totals = useMemo(() => {
     let additions = 0;
     let deletions = 0;
@@ -116,7 +129,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   useEffect(() => {
     diffRevision.current++;
     setDiffs({});
-  }, [cacheEpoch]);
+  }, [cacheEpoch, git.git]);
 
   // Focus & expand specific file when clicked from sidebar
   useEffect(() => {
@@ -138,7 +151,9 @@ export function GitChangesPane(props: GitChangesPaneProps) {
     if (hidden) return;
     const revision = diffRevision.current;
     const validPaths = new Set(changes.map((c) => c.path));
-    for (const filePath of expanded) {
+    const requested = new Set(expanded);
+    for (const path of validPaths) if (progress.has(path)) requested.add(path);
+    for (const filePath of requested) {
       if (!validPaths.has(filePath)) continue;
       if (diffs[filePath]?.loading || diffs[filePath]?.text !== undefined || diffs[filePath]?.error) {
         continue;
@@ -280,6 +295,11 @@ export function GitChangesPane(props: GitChangesPaneProps) {
         </div>
       </div>
 
+      <div className="review-controls">
+        {scope === "compare" ? `磁盘相对 ${baseRef} 的净变化 · 不含未跟踪文件` :
+          scope === "all" ? "Git 暂存与未暂存分段统计 · 非磁盘净变化" : scopeTitle}
+        <span className="review-count">已读 {progress.count}/{changes.length}{progress.temporary && " · 仅本次"}</span>
+      </div>
       <div className="git-changes-scroll">
         {compareError && (
           <div className="git-error-banner">
@@ -327,6 +347,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                   </span>
                 </button>
                 <div className="git-diff-card-right">
+                  <ReviewRead path={change.path} progress={progress} ready={versions.has(change.path)} />
                   {(addCount > 0 || delCount > 0) && (
                     <span className="git-stat-pair">
                       {addCount > 0 && <span className="git-stat-add">+{formatDiffCount(addCount)}</span>}
