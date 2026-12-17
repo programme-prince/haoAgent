@@ -3584,105 +3584,9 @@ body,
   max-width: 100%;
 }
 
-/* ── Inline image preview for image-reading tools ── */
-.trace-image {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-  min-width: 0;
-  max-width: 100%;
-  margin: 4px 0 8px 22px;
-}
-
-.trace-image-frame {
-  position: relative;
-  align-self: flex-start;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  max-width: 100%;
-  padding: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-subtle);
-  overflow: hidden;
-  cursor: zoom-in;
-  transition: border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
-    box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing);
-}
-
-.trace-image-frame:hover {
-  border-color: var(--color-border-strong);
-  box-shadow: var(--shadow-card);
-}
-
-.trace-image-frame:focus-visible {
-  outline: 1px solid var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-ring);
-}
-
-.trace-image-frame img {
-  display: block;
-  max-width: 100%;
-  max-height: 260px;
-  width: auto;
-  height: auto;
-  object-fit: contain;
-}
-
-.trace-image-loading {
-  display: block;
-  width: 100%;
-  min-width: 160px;
-  min-height: 96px;
-  background: linear-gradient(
-    100deg,
-    var(--color-surface-subtle) 30%,
-    var(--color-surface-hover) 50%,
-    var(--color-surface-subtle) 70%
-  );
-  background-size: 220% 100%;
-  animation: traceImageShimmer 1.2s ease-in-out infinite;
-}
-
-@keyframes traceImageShimmer {
-  from {
-    background-position: 140% 0;
-  }
-  to {
-    background-position: -40% 0;
-  }
-}
-
-.trace-image-caption {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-sm);
-  min-width: 0;
-  color: var(--color-muted);
-  font-size: var(--font-label-xs-size);
-}
-
-.trace-image-name {
-  flex-shrink: 0;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--color-secondary);
-  font-weight: var(--font-label-sm-weight);
-}
-
-.trace-image-path {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-code-sm-family);
-  font-size: var(--font-label-xs-size);
-}
-
+/* ── Image thumbnails for image-reading tools ──
+   Deliberately small: a batch of reads should read as one compact row, and the
+   click target opens the full-size lightbox. */
 .trace-image-strip {
   display: flex;
   flex-wrap: wrap;
@@ -3693,8 +3597,9 @@ body,
 
 .trace-image-thumb {
   display: block;
-  width: 56px;
-  height: 56px;
+  flex: 0 0 auto;
+  width: 48px;
+  height: 48px;
   padding: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -3703,6 +3608,15 @@ body,
   cursor: zoom-in;
   transition: border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
     transform var(--motion-control-toggle-duration) var(--motion-control-toggle-easing);
+}
+
+/* One image keeps its own aspect ratio, just capped to a small box. */
+.trace-image-strip.single .trace-image-thumb {
+  width: auto;
+  height: auto;
+  max-width: 160px;
+  max-height: 120px;
+  border-radius: var(--radius-lg);
 }
 
 .trace-image-thumb:hover {
@@ -3720,6 +3634,13 @@ body,
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.trace-image-strip.single .trace-image-thumb img {
+  width: auto;
+  height: auto;
+  max-width: 160px;
+  max-height: 120px;
 }
 
 .trace-card-head {
@@ -10694,43 +10615,51 @@ body,
   color: var(--color-primary);
 }
 
-/* ── Image Lightbox Modal ──────────────────────────────────── */
+/* ── Image Lightbox ──────────────────────────────────────────
+   The picture floats directly on the scrim — no card shell around it — with a
+   translucent toolbar along the top. Clicking the scrim or the picture closes. */
 .image-lightbox-backdrop {
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: rgba(20, 38, 43, 0.74);
-  backdrop-filter: blur(3px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-.image-lightbox-shell {
-  position: relative;
-  width: min(92vw, 980px);
-  max-height: 90vh;
-  background: var(--color-surface-elevated);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-modal);
+  background: rgba(20, 38, 43, 0.82);
+  backdrop-filter: blur(6px);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  align-items: stretch;
+  padding: 0;
+  /* The window titlebar underneath is a drag region; without this the top
+     strip of the overlay would drag the window instead of pressing buttons. */
+  -webkit-app-region: no-drag;
 }
 .image-lightbox-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-chrome);
+  gap: var(--space-lg);
+  flex-shrink: 0;
+  padding: var(--space-sm) var(--space-lg);
+  background: rgba(20, 38, 43, 0.34);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+
+/* The window caption buttons are painted over the top-right corner, so the
+   toolbar must stop before them or its actions are unclickable. */
+.shell.windows-titlebar .image-lightbox-bar {
+  padding-inline-end: max(
+    var(--space-lg),
+    calc(
+      100% - env(titlebar-area-x, 0px) - env(
+        titlebar-area-width, calc(100% - var(--caption-fallback-width))
+      ) + var(--space-md)
+    )
+  );
 }
 .image-lightbox-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-sm);
   min-width: 0;
 }
 .image-lightbox-actions {
@@ -10738,6 +10667,44 @@ body,
   align-items: center;
   gap: var(--space-xs);
   flex-shrink: 0;
+}
+.image-lightbox-fit {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 var(--space-md);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.92);
+  font-family: inherit;
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-sm-weight);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+.image-lightbox-fit:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+.image-lightbox-fit:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.7);
+  outline-offset: 1px;
+}
+.image-lightbox-bar .icon-btn {
+  color: rgba(255, 255, 255, 0.82);
+}
+.image-lightbox-bar .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+.image-lightbox-bar .icon-btn:focus-visible {
+  outline: 1px solid rgba(255, 255, 255, 0.7);
+  outline-offset: -1px;
 }
 
 .image-lightbox-menu {
@@ -10767,79 +10734,110 @@ body,
   max-width: calc(100% - 2 * var(--space-lg));
   margin-inline: auto;
   padding: var(--space-sm) var(--space-lg);
-  border: 1px solid var(--color-border);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  background: rgba(20, 38, 43, 0.86);
   box-shadow: var(--shadow-card);
-  color: var(--color-primary);
+  color: var(--color-on-primary);
   font-size: var(--font-body-sm-size);
   overflow-wrap: anywhere;
   pointer-events: none;
 }
 
 .image-lightbox-notice.error {
-  color: var(--color-error);
+  color: var(--color-error-border);
 }
 
 .image-lightbox-name {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-primary);
+  font-size: var(--font-label-md-size);
+  font-weight: var(--font-label-md-weight);
+  color: rgba(255, 255, 255, 0.94);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .image-lightbox-size,
 .image-lightbox-counter {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  color: var(--color-muted);
-  background: var(--color-surface-hover);
+  flex-shrink: 0;
   padding: 2px 6px;
   border-radius: var(--radius-full);
-  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.72);
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-label-xs-size);
 }
 .image-lightbox-stage {
   position: relative;
   flex: 1;
-  min-height: 240px;
-  max-height: calc(90vh - 54px);
-  padding: 16px;
+  min-height: 0;
+  /* Side gutters are wide enough for the paging arrows, so a fitted picture
+     never runs underneath them. The same box is used in both modes, which also
+     keeps the "does it fit?" measurement stable while toggling. */
+  padding: var(--space-2xl) calc(var(--space-2xl) * 3);
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--color-surface);
   overflow: auto;
+  cursor: zoom-out;
 }
 .image-lightbox-img {
   max-width: 100%;
-  max-height: calc(90vh - 88px);
+  max-height: 100%;
   border-radius: var(--radius-md);
+  box-shadow: 0 24px 64px rgba(8, 18, 22, 0.45);
   object-fit: contain;
   display: block;
+  cursor: inherit;
 }
+
+/* Original size: let the picture overflow and the stage scroll to it.
+   Auto margins centre it while it still fits and pin it to the start once it
+   does not, so no edge becomes unreachable. */
+.image-lightbox-stage.actual {
+  align-items: flex-start;
+  justify-content: flex-start;
+  cursor: default;
+}
+
+.image-lightbox-stage.actual .image-lightbox-img {
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  border-radius: 0;
+  cursor: inherit;
+}
+/* Dark pill rather than a white one: at original size the picture slides under
+   the arrows, and a light button on a light screenshot disappears. */
 .image-lightbox-nav {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  width: 34px;
-  height: 34px;
+  width: 40px;
+  height: 40px;
   border-radius: var(--radius-full);
-  border: 1px solid var(--color-border-strong);
-  background: var(--color-surface-elevated);
-  color: var(--color-primary);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(16, 32, 37, 0.62);
+  color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: var(--shadow-card);
   z-index: 2;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(8, 18, 22, 0.35);
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing);
 }
 .image-lightbox-nav:hover {
-  background: var(--color-surface-hover);
+  background: rgba(16, 32, 37, 0.82);
+  border-color: rgba(255, 255, 255, 0.5);
 }
-.image-lightbox-nav.prev { left: 14px; }
-.image-lightbox-nav.next { right: 14px; }
+.image-lightbox-nav:focus-visible {
+  outline: 1px solid #ffffff;
+  outline-offset: 1px;
+}
+.image-lightbox-nav.prev { left: var(--space-md); }
+.image-lightbox-nav.next { right: var(--space-md); }
 
 .composer-attach-btn {
   width: 30px;

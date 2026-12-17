@@ -242,7 +242,7 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(html).not.toContain("activity-spinner");
   });
 
-  it("renders the actual picture when a tool reads an image inside a known root", () => {
+  it("renders a thumbnail when a tool reads an image inside a known root", () => {
     const html = renderTimeline({
       status: "streaming",
       content: "",
@@ -256,9 +256,9 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
         status: "completed",
       }],
     });
-    expect(html).toContain('class="trace-image"');
+    expect(html).toContain('class="trace-image-strip single"');
     expect(html).toContain("/api/v1/bots/maomao/file/raw?path=workspace%2Fuploads%2Fshot.png");
-    expect(html).toContain("shot.png");
+    expect(html).toContain("查看图片 shot.png");
   });
 
   it("keeps read images visible as thumbnails after the process steps collapse", () => {
@@ -278,9 +278,30 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
         status: "completed",
       }],
     });
-    expect(html).toContain('class="trace-image-strip"');
+    expect(html).toContain('class="trace-image-strip single"');
     expect(html).toContain("查看图片 shot.png");
-    expect(html).not.toContain('class="trace-image"');
+  });
+
+  it("collects a batch of read images into one strip", () => {
+    const html = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      imageRoots: { botsDir: "C:\\Users\\me\\.haoagent\\bots", channelId: "ch_dm_maomao" },
+      blocks: [
+        { type: "tool", callId: "read-a" },
+        { type: "tool", callId: "read-b" },
+        { type: "tool", callId: "read-c" },
+      ],
+      toolCalls: [
+        { callId: "read-a", toolName: "Read", args: { file_path: "C:\\Users\\me\\.haoagent\\bots\\maomao\\workspace\\uploads\\a.png" }, status: "completed" },
+        { callId: "read-b", toolName: "Read", args: { file_path: "C:\\Users\\me\\.haoagent\\bots\\maomao\\workspace\\uploads\\b.png" }, status: "completed" },
+        { callId: "read-c", toolName: "Read", args: { file_path: "C:\\Users\\me\\.haoagent\\bots\\maomao\\workspace\\uploads\\c.png" }, status: "completed" },
+      ],
+    });
+    expect(html.match(/class="trace-image-strip/g)).toHaveLength(1);
+    expect(html).toContain("本轮读取的 3 张图片");
+    expect(html).not.toContain("trace-image-strip single");
   });
 
   it("keeps the plain path row when an image cannot be served from a known root", () => {

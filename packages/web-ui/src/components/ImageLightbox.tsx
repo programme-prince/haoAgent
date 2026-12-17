@@ -1,11 +1,35 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { IconArrowDown, IconChevronLeft, IconChevronRight, IconClose, IconCopy, IconMoreHorizontal } from "../icons.js";
+import {
+  IconArrowDown,
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconCopy,
+  IconMaximize,
+  IconMinimize,
+  IconMoreHorizontal,
+} from "../icons.js";
 import { copyImageToClipboard, downloadImage, formatFileSize } from "../attachment-utils.js";
 
 export interface LightboxImageItem {
   src: string;
   name?: string;
   size?: number;
+}
+
+/**
+ * Whether the picture is larger than the space it is fitted into. Only then do
+ * "fit to window" and "actual size" differ, so only then is the toggle shown.
+ */
+export function isImageOversized(
+  naturalWidth: number,
+  naturalHeight: number,
+  availableWidth: number,
+  availableHeight: number
+): boolean {
+  if (!naturalWidth || !naturalHeight) return false;
+  if (availableWidth <= 0 || availableHeight <= 0) return false;
+  return naturalWidth > availableWidth + 1 || naturalHeight > availableHeight + 1;
 }
 
 export function ImageLightbox(props: {
@@ -20,8 +44,63 @@ export function ImageLightbox(props: {
   const current = images[safeIndex];
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [notice, setNotice] = useState<{ src: string; text: string; error: boolean } | null>(null);
+  // Fit the picture to the window by default; actual size scrolls the stage.
+  const [fit, setFit] = useState(true);
+  // Only offer the toggle when actual size actually differs from the fitted one.
+  const [oversized, setOversized] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<HTMLButtonElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+
+  useLayoutEffect(() => {
+    setFit(true);
+    setOversized(false);
+  }, [current?.src]);
+
+  // Measure against the stage rather than the viewport: the fitted picture is
+  // bounded by the stage's content box, so anything larger can be zoomed.
+  const measureOversize = (img: HTMLImageElement) => {
+    const stage = stageRef.current;
+    if (!stage || !img.naturalWidth) return;
+    const style = getComputedStyle(stage);
+    const availableWidth = stage.clientWidth
+      - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const availableHeight = stage.clientHeight
+      - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    const larger = isImageOversized(
+      img.naturalWidth, img.naturalHeight, availableWidth, availableHeight
+    );
+    setOversized(larger);
+    // A window resize can make the picture fit again; drop back to fitted so
+    // the mode is never stuck without its toggle.
+    if (!larger) setFit(true);
+  };
+
+  // Cached pictures may already be decoded before `onLoad` is attached, so
+  // measure on mount and whenever the picture changes as well.
+  useLayoutEffect(() => {
+    const img = imageRef.current;
+    if (img?.complete) measureOversize(img);
+  }, [current?.src]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onResize = () => {
+      const img = stage.querySelector("img");
+      if (img) measureOversize(img);
+    };
+    const observer = new ResizeObserver(onResize);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  // Switching modes restarts the view: fitted always shows the whole picture,
+  // actual size starts at its top-left corner.
+  useLayoutEffect(() => {
+    stageRef.current?.scrollTo({ top: 0, left: 0 });
+  }, [fit, current?.src]);
 
   useLayoutEffect(() => {
     const element = menuRef.current;
@@ -63,11 +142,14 @@ export function ImageLightbox(props: {
       } else if (!menu && e.key === "ArrowRight" && total > 1) {
         e.preventDefault();
         onIndexChange((safeIndex + 1) % total);
+      } else if (!menu && oversized && (e.key === "f" || e.key === "F")) {
+        e.preventDefault();
+        setFit((prev) => !prev);
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [safeIndex, total, menu, onClose, onIndexChange]);
+  }, [safeIndex, total, menu, oversized, onClose, onIndexChange]);
 
   if (!current) return null;
   const sizeLabel = formatFileSize(current.size);
@@ -96,116 +178,135 @@ export function ImageLightbox(props: {
       aria-label={current.name ? `查看原图：${current.name}` : "查看原图"}
       onClick={onClose}
     >
-      <div className="image-lightbox-shell" onClick={(e) => e.stopPropagation()}>
-        <div className="image-lightbox-bar">
-          <div className="image-lightbox-meta">
-            <span className="image-lightbox-name" title={current.name || "图片预览"}>
-              {current.name || "图片预览"}
+      <div className="image-lightbox-bar" onClick={(e) => e.stopPropagation()}>
+        <div className="image-lightbox-meta">
+          <span className="image-lightbox-name" title={current.name || "图片预览"}>
+            {current.name || "图片预览"}
+          </span>
+          {sizeLabel && <span className="image-lightbox-size">{sizeLabel}</span>}
+          {total > 1 && (
+            <span className="image-lightbox-counter">
+              {safeIndex + 1} / {total}
             </span>
-            {sizeLabel && <span className="image-lightbox-size">{sizeLabel}</span>}
-            {total > 1 && (
-              <span className="image-lightbox-counter">
-                {safeIndex + 1} / {total}
-              </span>
-            )}
-          </div>
-          <div className="image-lightbox-actions">
-            <button
-              ref={actionsRef}
-              type="button"
-              className="icon-btn"
-              aria-label="图片操作"
-              aria-haspopup="menu"
-              aria-expanded={Boolean(menu)}
-              title="图片操作"
-              onClick={(event) => {
-                const { left, bottom } = event.currentTarget.getBoundingClientRect();
-                setMenu(menu ? null : { x: left, y: bottom });
-              }}
-            >
-              <IconMoreHorizontal size={15} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn image-lightbox-close"
-              aria-label="关闭图片预览"
-              title="关闭 (Esc)"
-              onClick={onClose}
-            >
-              <IconClose size={15} />
-            </button>
-          </div>
-        </div>
-
-        <div className="image-lightbox-stage">
-          {total > 1 && (
-            <button
-              type="button"
-              className="image-lightbox-nav prev"
-              aria-label="上一张"
-              title="上一张 (←)"
-              onClick={() => onIndexChange((safeIndex - 1 + total) % total)}
-            >
-              <IconChevronLeft size={18} />
-            </button>
-          )}
-          <img
-            src={current.src}
-            alt={current.name || "预览图片"}
-            className="image-lightbox-img"
-            onContextMenu={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              setMenu({ x: event.clientX, y: event.clientY });
-            }}
-          />
-          {total > 1 && (
-            <button
-              type="button"
-              className="image-lightbox-nav next"
-              aria-label="下一张"
-              title="下一张 (→)"
-              onClick={() => onIndexChange((safeIndex + 1) % total)}
-            >
-              <IconChevronRight size={18} />
-            </button>
           )}
         </div>
-        {visibleNotice && (
-          <div className={`image-lightbox-notice${visibleNotice.error ? " error" : ""}`} role="status">
-            {visibleNotice.text}
-          </div>
-        )}
-        {menu && (
-          <div
-            ref={menuRef}
-            className="sidebar-context-menu image-lightbox-menu"
-            role="menu"
+        <div className="image-lightbox-actions">
+          {oversized && (
+            <button
+              type="button"
+              className="image-lightbox-fit"
+              aria-label={fit ? "按原始尺寸显示" : "适配窗口"}
+              title={fit ? "原始尺寸 (F)" : "适配窗口 (F)"}
+              onClick={() => setFit((prev) => !prev)}
+            >
+              {fit ? <IconMaximize size={13} /> : <IconMinimize size={13} />}
+              <span>{fit ? "原始尺寸" : "适配窗口"}</span>
+            </button>
+          )}
+          <button
+            ref={actionsRef}
+            type="button"
+            className="icon-btn"
             aria-label="图片操作"
-            onContextMenu={(event) => event.preventDefault()}
-            onKeyDown={(event) => {
-              if (event.key === "Tab") {
-                setMenu(null);
-                actionsRef.current?.focus({ preventScroll: true });
-                return;
-              }
-              if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
-              const index = items.indexOf(document.activeElement as HTMLButtonElement);
-              const delta = event.key === "ArrowUp" ? -1 : 1;
-              event.preventDefault();
-              items[(index + delta + items.length) % items.length]?.focus();
+            aria-haspopup="menu"
+            aria-expanded={Boolean(menu)}
+            title="图片操作"
+            onClick={(event) => {
+              const { left, bottom } = event.currentTarget.getBoundingClientRect();
+              setMenu(menu ? null : { x: left, y: bottom });
             }}
           >
-            <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("copy")}>
-              <IconCopy size={14} /> 复制图片
-            </button>
-            <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("download")}>
-              <IconArrowDown size={14} /> 下载图片
-            </button>
-          </div>
+            <IconMoreHorizontal size={15} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn image-lightbox-close"
+            aria-label="关闭图片预览"
+            title="关闭 (Esc)"
+            onClick={onClose}
+          >
+            <IconClose size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div ref={stageRef} className={`image-lightbox-stage ${fit ? "fit" : "actual"}`}>
+        {total > 1 && (
+          <button
+            type="button"
+            className="image-lightbox-nav prev"
+            aria-label="上一张"
+            title="上一张 (←)"
+            onClick={(event) => {
+              event.stopPropagation();
+              onIndexChange((safeIndex - 1 + total) % total);
+            }}
+          >
+            <IconChevronLeft size={18} />
+          </button>
+        )}
+        <img
+          ref={imageRef}
+          src={current.src}
+          alt={current.name || "预览图片"}
+          className="image-lightbox-img"
+          onLoad={(event) => measureOversize(event.currentTarget)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setMenu({ x: event.clientX, y: event.clientY });
+          }}
+        />
+        {total > 1 && (
+          <button
+            type="button"
+            className="image-lightbox-nav next"
+            aria-label="下一张"
+            title="下一张 (→)"
+            onClick={(event) => {
+              event.stopPropagation();
+              onIndexChange((safeIndex + 1) % total);
+            }}
+          >
+            <IconChevronRight size={18} />
+          </button>
         )}
       </div>
+      {visibleNotice && (
+        <div className={`image-lightbox-notice${visibleNotice.error ? " error" : ""}`} role="status">
+          {visibleNotice.text}
+        </div>
+      )}
+      {menu && (
+        <div
+          ref={menuRef}
+          className="sidebar-context-menu image-lightbox-menu"
+          role="menu"
+          aria-label="图片操作"
+          onClick={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.preventDefault()}
+          onKeyDown={(event) => {
+            if (event.key === "Tab") {
+              setMenu(null);
+              actionsRef.current?.focus({ preventScroll: true });
+              return;
+            }
+            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            const delta = event.key === "ArrowUp" ? -1 : 1;
+            event.preventDefault();
+            items[(index + delta + items.length) % items.length]?.focus();
+          }}
+        >
+          <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("copy")}>
+            <IconCopy size={14} /> 复制图片
+          </button>
+          <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("download")}>
+            <IconArrowDown size={14} /> 下载图片
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -2385,8 +2385,14 @@ export function App() {
     });
   };
 
-  const openToolImageLightbox = (target: ToolImageTarget) => {
-    setLightboxState({ images: [{ src: target.url, name: target.name }], index: 0 });
+  const openToolImageLightbox = (target: ToolImageTarget, group: ToolImageTarget[] = [target]) => {
+    // Open the whole strip so a batch of reads can be paged with ← →.
+    const images = (group.length > 0 ? group : [target]).map((item) => ({
+      src: item.url,
+      name: item.name,
+    }));
+    const index = Math.max(0, images.findIndex((image) => image.src === target.url));
+    setLightboxState({ images, index });
   };
 
   const handleBrowserSendToChat = (payload: BrowserChatCapturePayload) => {

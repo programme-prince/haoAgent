@@ -328,6 +328,24 @@ export const IconLink = ({ size = 15, className }: IconProps) => (
   </svg>
 );
 
+export const IconMaximize = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polyline points="9 4 4 4 4 9" />
+    <polyline points="15 4 20 4 20 9" />
+    <polyline points="20 15 20 20 15 20" />
+    <polyline points="4 15 4 20 9 20" />
+  </svg>
+);
+
+export const IconMinimize = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <polyline points="4 9 9 9 9 4" />
+    <polyline points="20 9 15 9 15 4" />
+    <polyline points="15 20 15 15 20 15" />
+    <polyline points="9 20 9 15 4 15" />
+  </svg>
+);
+
 export const IconMoreHorizontal = ({ size = 15, className }: IconProps) => (
   <svg {...base(size)} className={className}>
     <circle cx="5" cy="12" r="1" fill="currentColor" />

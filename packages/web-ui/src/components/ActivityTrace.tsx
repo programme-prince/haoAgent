@@ -416,69 +416,69 @@ function TraceToolRow({ info, status, title, open, onToggle, suffix }: {
 }
 
 /**
- * Compact thumbnail strip so images the Bot read stay visible after the turn
- * collapses its process steps. Without it the picture disappears with the trace.
+ * Thumbnails for the images a process segment read. They stay visible after the
+ * turn collapses its steps, and a whole batch wraps into one compact row instead
+ * of stacking full-size previews — the click target opens the original.
  */
 function TraceImageStrip({ targets, onOpen }: {
   targets: ToolImageTarget[];
-  onOpen?: (target: ToolImageTarget) => void;
+  onOpen?: (target: ToolImageTarget, group: ToolImageTarget[]) => void;
 }) {
   if (targets.length === 0) return null;
   return (
-    <div className="trace-image-strip" aria-label="本轮读取的图片">
+    <div
+      className={`trace-image-strip ${targets.length === 1 ? "single" : ""}`}
+      aria-label={`本轮读取的 ${targets.length} 张图片`}
+    >
       {targets.map((target) => (
-        <button
-          key={target.url}
-          type="button"
-          className="trace-image-thumb"
-          title={`点击查看大图：${target.name}`}
-          aria-label={`查看图片 ${target.name}`}
-          onClick={() => onOpen?.(target)}
-        >
-          <img src={target.url} alt={target.name} loading="lazy" decoding="async" />
-        </button>
+        <TraceImageThumb key={target.url} target={target} group={targets} onOpen={onOpen} />
       ))}
     </div>
   );
 }
 
-/**
- * Inline preview for tools that read an image. Without it the transcript only
- * shows a path, which tells the user nothing about what the model actually saw.
- * Falls back to the regular detail card when the bytes cannot be served.
- */
-function ToolImagePreview({ target, onOpen }: {
+function TraceImageThumb({ target, group, onOpen }: {
   target: ToolImageTarget;
-  onOpen?: (target: ToolImageTarget) => void;
+  group: ToolImageTarget[];
+  onOpen?: (target: ToolImageTarget, group: ToolImageTarget[]) => void;
 }) {
   const [failed, setFailed] = useState(false);
-  const [loaded, setLoaded] = useState(false);
   if (failed) return null;
   return (
-    <figure className="trace-image">
-      <button
-        type="button"
-        className="trace-image-frame"
-        title={`点击查看大图：${target.name}`}
-        aria-label={`查看图片 ${target.name}`}
-        onClick={() => onOpen?.(target)}
-      >
-        {!loaded && <span className="trace-image-loading" aria-hidden="true" />}
-        <img
-          src={target.url}
-          alt={target.name}
-          loading="lazy"
-          decoding="async"
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-        />
-      </button>
-      <figcaption className="trace-image-caption">
-        <span className="trace-image-name">{target.name}</span>
-        <span className="trace-image-path" title={target.path}>{target.path}</span>
-      </figcaption>
-    </figure>
+    <button
+      type="button"
+      className="trace-image-thumb"
+      title={`点击查看大图：${target.name}`}
+      aria-label={`查看图片 ${target.name}`}
+      onClick={() => onOpen?.(target, group)}
+    >
+      <img
+        src={target.url}
+        alt={target.name}
+        loading="lazy"
+        decoding="async"
+        onError={() => setFailed(true)}
+      />
+    </button>
   );
+}
+
+/** Image targets among the tool entries of one process segment. */
+function readImageTargets(
+  entries: readonly { kind: string; step?: ResolvedToolStep }[],
+  roots: ToolImageRoots
+): ToolImageTarget[] {
+  const seen = new Set<string>();
+  const targets: ToolImageTarget[] = [];
+  for (const entry of entries) {
+    const step = entry.kind === "tool" ? entry.step : undefined;
+    if (!step || step.info.category !== "read" || step.effectiveStatus === "error") continue;
+    const target = resolveToolImage(step.info.fullTarget, roots);
+    if (!target || seen.has(target.url)) continue;
+    seen.add(target.url);
+    targets.push(target);
+  }
+  return targets;
 }
 
 function FileChangePreview({ change, files, status }: { change: FileChange; files?: ChatFiles; status: ToolCallSnapshot["status"] }) {
@@ -613,7 +613,7 @@ export function MessageTimeline(props: {
   onOpenFile?: (path: string, line?: number) => void;
   /** Roots used to turn a tool-read image path into a servable preview URL. */
   imageRoots?: ToolImageRoots;
-  onOpenImage?: (target: ToolImageTarget) => void;
+  onOpenImage?: (target: ToolImageTarget, group: ToolImageTarget[]) => void;
   onReconnectNow?: () => void;
   onRefreshProgress?: () => void;
   onCopyPartial?: () => void;
@@ -666,20 +666,6 @@ export function MessageTimeline(props: {
       };
     });
   }, [props.toolCalls, isStreaming, props.status]);
-
-  // Images the Bot actually looked at, kept visible after the trace collapses.
-  const readImages = useMemo<ToolImageTarget[]>(() => {
-    const seen = new Set<string>();
-    const targets: ToolImageTarget[] = [];
-    for (const step of steps) {
-      if (step.info.category !== "read" || step.effectiveStatus === "error") continue;
-      const target = resolveToolImage(step.info.fullTarget, props.imageRoots ?? {});
-      if (!target || seen.has(target.url)) continue;
-      seen.add(target.url);
-      targets.push(target);
-    }
-    return targets;
-  }, [steps, props.imageRoots]);
 
   const items = useMemo<TimelineItem[]>(() => {
     const result: TimelineItem[] = [];
@@ -1012,10 +998,6 @@ export function MessageTimeline(props: {
         : "查看输出"
       : "在终端面板中查看命令输出";
     const exitCode = outputEntry?.exitCode ?? tc.exitCode;
-    // Reading an image should show the picture itself; the path alone is unreadable.
-    const imageTarget = info.category === "read" && effectiveStatus !== "error"
-      ? resolveToolImage(info.fullTarget, props.imageRoots ?? {})
-      : undefined;
 
     return (
       <div
@@ -1052,10 +1034,6 @@ export function MessageTimeline(props: {
             </button>
           )}
         </div>
-
-        {imageTarget && (
-          <ToolImagePreview target={imageTarget} onOpen={props.onOpenImage} />
-        )}
 
         {isStepOpen && hasDetails && (
           isCommand ? (
@@ -1214,6 +1192,12 @@ export function MessageTimeline(props: {
             const isLiveGroup = isLastSegment && !isDisconnected;
             const isOpen = groupOpenOverrides[seg.key] ?? true;
             const summaryText = buildProcessSummary(seg.entries);
+            const imageStrip = (
+              <TraceImageStrip
+                targets={readImageTargets(seg.entries, props.imageRoots ?? {})}
+                onOpen={props.onOpenImage}
+              />
+            );
 
             return (
               <div
@@ -1236,6 +1220,8 @@ export function MessageTimeline(props: {
                   )}
                   <span className="activity-summary-text">{summaryText}</span>
                 </button>
+
+                {imageStrip}
 
                 {isOpen && (
                   <div className="trace-group-list">
@@ -1384,9 +1370,10 @@ export function MessageTimeline(props: {
               )}
             </button>
 
-            {segIdx === lastCompletedProcessIdx && !open && (
-              <TraceImageStrip targets={readImages} onOpen={props.onOpenImage} />
-            )}
+            <TraceImageStrip
+              targets={readImageTargets(seg.items, props.imageRoots ?? {})}
+              onOpen={props.onOpenImage}
+            />
 
             {open && (
               <div className="trace-group-list">

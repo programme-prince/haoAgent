@@ -77,13 +77,14 @@ it("lays out the group reply strip and inline image preview without overflow", a
                 h("div", { className: "composer-card", id: "sequential" },
                   h(GroupReplyComposer, { mode: "sequential", order, bots, onModeChange: noop, onMove: noop })),
                 h("div", { className: "composer-card", id: "image" },
-                  h("div", { className: "trace-image" },
-                    h("button", { type: "button", className: "trace-image-frame" },
-                      h("img", { src: tallSvg, alt: "shot" })),
-                    h("figcaption", { className: "trace-image-caption" },
-                      h("span", { className: "trace-image-name" }, "screenshot-20261216-165609.png"),
-                      h("span", { className: "trace-image-path" }, "C:/Users/me/.haoagent/bots/maomao/workspace/uploads/screenshot-20261216-165609.png")))
-                )
+                  h("div", { className: "trace-image-strip" },
+                    ["a", "b", "c", "d", "e", "f"].map(name =>
+                      h("button", { key: name, type: "button", className: "trace-image-thumb" },
+                        h("img", { src: tallSvg, alt: name }))))),
+                h("div", { className: "composer-card", id: "image-single" },
+                  h("div", { className: "trace-image-strip single" },
+                    h("button", { type: "button", className: "trace-image-thumb" },
+                      h("img", { src: tallSvg, alt: "solo" }))))
               )
             );
           }
@@ -97,18 +98,21 @@ it("lays out the group reply strip and inline image preview without overflow", a
             const meta = card.querySelector(".composer-reply-mode-meta");
             const title = card.querySelector(".composer-reply-mode-title");
             const relay = card.querySelector(".composer-relay");
-            const frame = card.querySelector(".trace-image-frame");
-            const img = card.querySelector(".trace-image-frame img");
-            const box = (el) => el ? el.getBoundingClientRect() : { width: 0, height: 0, top: 0 };
+            const strip = card.querySelector(".trace-image-strip");
+            const thumb = card.querySelector(".trace-image-thumb");
+            const box = (el) => el ? el.getBoundingClientRect() : { width: 0, height: 0, top: 0, left: 0 };
+            const stripBox = box(strip);
             return {
               cardOverflow: card.scrollWidth - card.clientWidth,
               headHeight: box(head).height,
               metaTop: box(meta).top,
               titleTop: box(title).top,
               relayColumns: relay ? getComputedStyle(relay).flexWrap : null,
-              frameWidth: box(frame).width,
+              stripHeight: stripBox.height,
+              stripWidth: stripBox.width,
               cardWidth: card.getBoundingClientRect().width,
-              imgHeight: box(img).height,
+              thumbWidth: box(thumb).width,
+              thumbHeight: box(thumb).height,
             };
           };
 
@@ -117,12 +121,13 @@ it("lays out the group reply strip and inline image preview without overflow", a
               parallel: measure("parallel"),
               sequential: measure("sequential"),
               image: measure("image"),
+              imageSingle: measure("image-single"),
             });
           };
 
-          // Wait for the data-URI image to decode before measuring its box.
-          const img = document.querySelector(".trace-image-frame img");
-          const decoded = img && img.decode ? img.decode().catch(() => {}) : Promise.resolve();
+          // Wait for the data-URI images to decode before measuring their boxes.
+          const imgs = [...document.querySelectorAll(".trace-image-thumb img")];
+          const decoded = Promise.all(imgs.map(img => img.decode ? img.decode().catch(() => {}) : Promise.resolve()));
           decoded.then(() => requestAnimationFrame(() => requestAnimationFrame(report)));
         `;
       },
@@ -168,7 +173,7 @@ it("lays out the group reply strip and inline image preview without overflow", a
     expect(result).toBeTruthy();
 
     // Nothing may spill sideways out of the composer card.
-    for (const key of ["parallel", "sequential", "image"] as const) {
+    for (const key of ["parallel", "sequential", "image", "imageSingle"] as const) {
       expect(result[key].cardOverflow).toBeLessThanOrEqual(0);
     }
 
@@ -180,12 +185,17 @@ it("lays out the group reply strip and inline image preview without overflow", a
     expect(result.sequential.relayColumns).toBe("wrap");
     expect(result.sequential.headHeight).toBeLessThan(34);
 
-    // A tall screenshot is capped so it cannot dominate the transcript,
-    // but still renders at a usable size.
-    expect(result.image.imgHeight).toBeGreaterThan(50);
-    expect(result.image.imgHeight).toBeLessThanOrEqual(261);
-    expect(result.image.frameWidth).toBeGreaterThan(100);
-    expect(result.image.frameWidth).toBeLessThanOrEqual(result.image.cardWidth);
+    // A batch of read images stays one compact thumbnail row, even though the
+    // source pictures are 800x1200. The click target opens the full size.
+    expect(result.image.thumbWidth).toBeLessThanOrEqual(50);
+    expect(result.image.thumbHeight).toBeLessThanOrEqual(50);
+    expect(result.image.stripHeight).toBeLessThanOrEqual(52);
+    expect(result.image.stripWidth).toBeLessThanOrEqual(result.image.cardWidth);
+
+    // A lone image keeps its aspect ratio, capped to a small box.
+    expect(result.imageSingle.thumbWidth).toBeGreaterThan(60);
+    expect(result.imageSingle.thumbWidth).toBeLessThanOrEqual(162);
+    expect(result.imageSingle.thumbHeight).toBeLessThanOrEqual(122);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     await Promise.all(profiles.map(p => rm(p, { recursive: true, force: true }).catch(() => {})));
