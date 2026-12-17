@@ -201,7 +201,7 @@ export async function resolveWorktree(directory: string, selection: NonNullable<
   if ("path" in selection) {
     const tree = availableWorktrees(await registeredWorktrees(root), prefix).find(t => !path.relative(t.path, selection.path));
     if (!tree || !path.isAbsolute(selection.path)) throw new Error("所选 Worktree 不属于此仓库或已被移除");
-    return { directory: localDirectory(tree.path), branch: tree.branch };
+    return { directory: localDirectory(tree.path), branch: tree.branch, created: false };
   }
   const { branch } = selection;
   if (branch.startsWith("-") || branch.includes("@{") || branch === "HEAD") throw new Error("分支名称无效");
@@ -212,7 +212,7 @@ export async function resolveWorktree(directory: string, selection: NonNullable<
   }
   if (projectDirectory) {
     const target = await addProjectWorktree(root, projectDirectory, branch);
-    return { directory: path.join(target, prefix), branch };
+    return { directory: path.join(target, prefix), branch, created: true };
   }
   const parent = path.resolve(dataDir, "worktrees");
   const relative = path.relative(root, parent);
@@ -221,7 +221,7 @@ export async function resolveWorktree(directory: string, selection: NonNullable<
   }
   const target = path.join(parent, `${path.basename(root)}-${randomUUID().slice(0, 8)}`);
   await git(root, ["worktree", "add", "-b", branch, "--", target, "HEAD"]);
-  return { directory: path.join(target, prefix), branch };
+  return { directory: path.join(target, prefix), branch, created: true };
 }
 
 // Porcelain v2 -z leaves paths untouched, including whitespace and non-ASCII characters.

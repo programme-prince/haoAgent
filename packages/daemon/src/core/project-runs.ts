@@ -1,12 +1,22 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ProjectPreferences, ProjectRun, ProjectRunRequest } from "@haoagent/shared";
+import type { ChannelRecord, ProjectAction, ProjectPreferences, ProjectRun, ProjectRunRequest } from "@haoagent/shared";
 import type { CollabEngine } from "./collab-engine.js";
-import { localDirectory } from "./git-workspace.js";
+import { containsDirectory, localDirectory } from "./git-workspace.js";
 
 export function isRunning(run: ProjectRun) {
   return run.status === "running" || run.status === "cancelling";
+}
+
+function directoryKey(cwd: string) {
+  const normalized = path.resolve(cwd);
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function waiting(run: ProjectRun) {
+  return run.initialization && run.status !== "succeeded" && run.status !== "skipped";
 }
 
 // Only the trusted desktop starts a PTY. The daemon owns validation and attempt identity.
@@ -17,10 +27,45 @@ export class ProjectRuns {
     return this.db.prepare("SELECT state FROM project_runs").all().map(row => JSON.parse(String(row.state)));
   }
 
+  action(projectId: string, actionId: string) {
+    const row = this.db.prepare("SELECT preferences FROM projects WHERE id=?").get(projectId);
+    const prefs: ProjectPreferences = JSON.parse(String(row?.preferences ?? "{}"));
+    const action = prefs.actions?.find(item => item.id === actionId);
+    if (!action) throw new Error("项目动作不存在，请刷新项目设置");
+    return action;
+  }
+
+  initialize(channel: ChannelRecord, action: ProjectAction) {
+    return this.save(channel.id, { id: randomUUID(), channelId: channel.id, projectId: channel.projectId!,
+      cwd: channel.workspaceRoot, action, initialization: true, status: "pending" });
+  }
+
+  blocked(cwd: string) {
+    if (!cwd) return;
+    const row = this.db.prepare("SELECT state FROM project_runs WHERE blocked_cwd=?").get(directoryKey(cwd));
+    return row ? JSON.parse(String(row.state)) as ProjectRun : undefined;
+  }
+
+  protectsChannel(id: string) {
+    const row = this.db.prepare("SELECT state FROM project_runs WHERE scope=?").get(id);
+    if (!row) return false;
+    const run: ProjectRun = JSON.parse(String(row.state));
+    return isRunning(run) || waiting(run);
+  }
+
+  protectsProject(id: string) {
+    return this.list().some(run => run.projectId === id && (isRunning(run) || waiting(run)));
+  }
+
+  protects(cwd: string) {
+    return this.list().some(run => containsDirectory(cwd, run.cwd) && (isRunning(run) || waiting(run)));
+  }
+
   private save(scope: string, run: ProjectRun) {
-    this.db.prepare(`INSERT INTO project_runs(scope, run_id, state) VALUES (?, ?, ?)
-      ON CONFLICT(scope) DO UPDATE SET run_id=excluded.run_id, state=excluded.state`)
-      .run(scope, run.id, JSON.stringify(run));
+    this.db.prepare(`INSERT INTO project_runs(scope, run_id, state, blocked_cwd) VALUES (?, ?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET run_id=excluded.run_id, state=excluded.state, blocked_cwd=excluded.blocked_cwd`)
+      .run(scope, run.id, JSON.stringify(run), waiting(run) ? directoryKey(run.cwd) : null);
+    if (run.initialization && (run.status === "skipped" || run.status === "succeeded")) this.engine.releaseInitialization(run.cwd);
     return run;
   }
 
@@ -32,15 +77,22 @@ export class ProjectRuns {
         throw new Error("项目或工作目录已变化，请重新确认");
       }
       this.engine.assertWorkspaceAvailable(cwd);
-      const row = this.db.prepare("SELECT preferences FROM projects WHERE id=?").get(projectId);
-      const prefs: ProjectPreferences = JSON.parse(String(row?.preferences ?? "{}"));
-      if (!prefs.actions?.some(item => isDeepStrictEqual(item, action))) throw new Error("项目动作已修改，请刷新后重新确认");
-      if (this.list().some(run => run.channelId === channelId && isRunning(run))) throw new Error("此会话已有项目动作在运行");
-      return this.save(channelId, { id: randomUUID(), channelId, projectId, cwd, action, status: "running" });
+      const gate = this.blocked(cwd);
+      if (gate ? gate.id !== request.initializationId || gate.channelId !== channelId || gate.action.id !== action.id : request.initializationId) {
+        throw new Error("初始化状态已变化，请检查当前 Worktree");
+      }
+      if (!isDeepStrictEqual(this.action(projectId, action.id), action)) throw new Error("项目动作已修改，请刷新后重新确认");
+      if (gate ? isRunning(gate) : this.protectsChannel(channelId)) throw new Error("此会话已有项目动作在运行");
+      return this.save(channelId, { id: randomUUID(), channelId, projectId, cwd, action, initialization: !!gate, status: "running" });
     }
     const row = this.db.prepare("SELECT scope, state FROM project_runs WHERE run_id=?").get(request.id);
     if (!row) throw new Error("该次执行已过期");
     const run: ProjectRun = JSON.parse(String(row.state));
+    if (request.type === "skip") {
+      if (isRunning(run) || !run.initialization) throw new Error("请先取消正在运行的初始化");
+      if (run.status === "skipped" || run.status === "succeeded") return run;
+      return this.save(run.channelId, { ...run, status: "skipped" });
+    }
     if (!isRunning(run)) return run;
     if (request.type === "cancel") return this.save(String(row.scope), { ...run, status: "cancelling" });
     const status = run.status === "cancelling" ? "cancelled" : request.code === 0 && !request.error ? "succeeded" : "failed";

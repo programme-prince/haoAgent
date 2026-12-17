@@ -298,6 +298,7 @@ export function WorkspaceDialog(props: {
   const bot = bots.find(b => b.id === botId);
   const preferred = target.kind === "channel" ? target.channel.session?.runtimeType : bot?.runtimeType;
   const runtime = runtimes.find(r => r.type === (selectedRuntime || preferred)) ?? runtimes[0];
+  const [initialization, setInitialization] = useState("");
   const [branch, setBranch] = useState("");
   const [mode, setMode] = useState<string>(target.kind === "bot" || (target.kind === "channel" && !target.current) ? "new" : defaults?.directory ?? "current");
   const [error, setError] = useState("");
@@ -327,7 +328,7 @@ export function WorkspaceDialog(props: {
         setAdding(true);
         props.onAdded((await api.addProject(root.trim())).project);
       } else if (bot && runtime) {
-        const worktree = mode === "current" ? undefined : mode === "new" ? { branch: branch.trim() } : { path: mode };
+        const worktree = mode === "current" ? undefined : mode === "new" ? { branch: branch.trim(), initializeWith: selectedAction?.id } : { path: mode };
         await props.onCreate(bot.id, runtime.type, { projectId, sourceChannelId, worktree });
       }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -337,6 +338,8 @@ export function WorkspaceDialog(props: {
   const title = addingProject ? "添加项目" : "新建会话";
   const disabled = addingProject ? !root.trim() : !bot || !runtime || (mode !== "current" && !git) || (mode === "new" && !branch.trim());
   const project = target.kind === "project" ? target.project : props.projects.find(p => p.id === (target.kind === "channel" ? target.channel.projectId : selectedProject));
+  const actions = project?.preferences?.actions ?? [];
+  const selectedAction = actions.find(item => item.id === initialization);
   const directory = git?.directory || (target.kind === "channel" ? target.channel.workspaceRoot : project?.root || bot?.workspaceRoot);
   const trees = git?.worktrees.filter(w => w.path !== git.directory) ?? [];
   const sources = props.projects.filter(p => !p.preferences?.hidden || p.id === project?.id);
@@ -390,6 +393,14 @@ export function WorkspaceDialog(props: {
           </div>
           {mode === "new" && git && <div className="field"><label htmlFor="project-branch">新分支 · 基于 {git.branch}</label>
             <input id="project-branch" autoFocus maxLength={160} value={branch} required placeholder="feature/…" onChange={e => setBranch(e.target.value)} /></div>}
+          {mode === "new" && git && !!actions.length && <div className="field">
+            <label htmlFor="project-initialization">启动 Bot 前初始化</label>
+            <select id="project-initialization" value={selectedAction?.id ?? ""} onChange={e => setInitialization(e.target.value)}>
+              <option value="">不运行初始化</option>
+              {actions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+            {selectedAction && <div className="project-location">{selectedAction.command}<div>创建后确认实际目录与命令，消息将等待初始化完成。</div></div>}
+          </div>}
           {gitError && <div className="project-location">{gitError}</div>}
         </>}
         {error && <div className="project-error" role="alert">{error}</div>}

@@ -96,6 +96,7 @@ import type { WorkItemStore } from "./item-store.js";
 import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
 import { ToolOutputStore } from "./tool-output-store.js";
+import { ProjectRuns } from "./project-runs.js";
 import { TerminalAuthStore } from "./terminal-auth-store.js";
 import { syncBotSkills } from "./skills-sync.js";
 import {
@@ -424,6 +425,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
   private readonly toolOutputStore: ToolOutputStore;
+  readonly projectRuns: ProjectRuns;
   private readonly terminalAuthStore: TerminalAuthStore;
 
   constructor(
@@ -456,6 +458,10 @@ export class CollabEngine implements HubBackendBridge {
       },
     });
     this.terminalAuthStore = new TerminalAuthStore(this.eventBus);
+    this.projectRuns = new ProjectRuns(this.db, this);
+    for (const row of this.db.prepare("SELECT * FROM initialization_queues").all()) {
+      this.channelQueues.set(String(row.channel_id), JSON.parse(String(row.items)));
+    }
   }
 
   getTerminalAuthStore(): TerminalAuthStore {
@@ -1028,7 +1034,7 @@ export class CollabEngine implements HubBackendBridge {
     const channel = this.getChannel(channelId);
     if (!channel?.session || channel.type !== "dm" || channel.archived ||
         channelId === `ch_dm_${channel.memberBotIds[0]}` ||
-        this.isSessionBusy(channelId) || this.listChannelQueue(channelId).length) return false;
+        this.projectRuns.protectsChannel(channelId) || this.isSessionBusy(channelId) || this.listChannelQueue(channelId).length) return false;
 
     // Check at the point of deletion so a message accepted by another client protects the session.
     const result = this.db.prepare(`
@@ -1048,6 +1054,7 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   deleteChannel(channelId: string): boolean {
+    if (this.projectRuns.protectsChannel(channelId)) throw new Error("请先结束项目动作或跳过初始化");
     if (this.isSessionBusy(channelId)) void this.cancelChannel(channelId, { drainQueue: false });
     const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ?").all(channelId) as { id: string }[];
     const deleted = this.db.prepare("DELETE FROM channels WHERE id = ? RETURNING parent_session_id").get(channelId);
@@ -1074,6 +1081,7 @@ export class CollabEngine implements HubBackendBridge {
 
     const ids = this.channelSubtreeIds(channelId);
     const blocked = ids.some((id) =>
+      this.projectRuns.protectsChannel(id) ||
       this.isSessionBusy(id) ||
       this.listChannelQueue(id).length > 0 ||
       Boolean(this.db.prepare("SELECT 1 FROM approvals WHERE channel_id = ? AND status = 'pending' LIMIT 1").get(id))
@@ -1520,7 +1528,26 @@ export class CollabEngine implements HubBackendBridge {
     return [...(this.channelQueues.get(channelId) ?? [])];
   }
 
+  releaseInitialization(cwd: string) {
+    for (const id of this.channelQueues.keys()) {
+      const channel = this.getChannel(id);
+      if (!channel || path.relative(cwd, channel.workspaceRoot)) continue;
+      this.db.prepare("DELETE FROM initialization_queues WHERE channel_id=?").run(id);
+      this.drainChannelQueue(id);
+    }
+  }
+
+  private waitingForInitialization(channelId: string) {
+    return this.projectRuns.blocked(this.getChannel(channelId)?.workspaceRoot ?? "");
+  }
+
   private emitQueueUpdate(channelId: string): void {
+    if (this.waitingForInitialization(channelId)) {
+      const queue = this.listChannelQueue(channelId);
+      if (queue.length) this.db.prepare("INSERT OR REPLACE INTO initialization_queues(channel_id, items) VALUES (?, ?)")
+        .run(channelId, JSON.stringify(queue));
+      else this.db.prepare("DELETE FROM initialization_queues WHERE channel_id=?").run(channelId);
+    }
     this.eventBus.emit(channelId, "queue", {
       type: "queue.updated",
       queue: this.listChannelQueue(channelId),
@@ -1550,6 +1577,7 @@ export class CollabEngine implements HubBackendBridge {
     queueLength?: number;
   }> {
     const queue = this.channelQueues.get(channelId);
+    if (this.waitingForInitialization(channelId)) throw new Error("请先完成或跳过 Worktree 初始化");
     const idx = queue ? queue.findIndex((item) => item.id === queueId) : -1;
     if (!queue || idx < 0) {
       throw new Error("排队消息不存在或已开始执行");
@@ -1577,7 +1605,7 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   private drainChannelQueue(channelId: string): void {
-    if (this.isSessionBusy(channelId)) return;
+    if (this.isSessionBusy(channelId) || this.waitingForInitialization(channelId)) return;
     const queue = this.channelQueues.get(channelId);
     if (!queue || queue.length === 0) return;
     const next = queue.shift()!;
@@ -1611,8 +1639,9 @@ export class CollabEngine implements HubBackendBridge {
     this.assertWorkspaceAvailable(channel.workspaceRoot);
 
     const mode = input.mode ?? "normal";
-    if (this.isSessionBusy(channelId)) {
-      if (mode === "steer") {
+    const waiting = this.projectRuns.blocked(channel.workspaceRoot);
+    if (waiting || this.isSessionBusy(channelId)) {
+      if (!waiting && mode === "steer") {
         await this.cancelChannel(channelId, { drainQueue: false });
         const becameIdle = await this.waitForChannelIdle(channelId, 8_000);
         if (!becameIdle) {
@@ -2299,7 +2328,7 @@ export class CollabEngine implements HubBackendBridge {
       ...[...this.activeTurns.values()].map(turn => turn.cwd),
       ...[...activeChannels].map(id => this.getChannel(id)?.workspaceRoot),
     ];
-    if (activePaths.some(directory => directory && containsDirectory(cwd, directory))) {
+    if (this.projectRuns.protects(cwd) || activePaths.some(directory => directory && containsDirectory(cwd, directory))) {
       throw new Error("此 Worktree 有正在运行或排队的会话，请等待结束后再移除");
     }
     this.removingWorktrees.add(cwd);

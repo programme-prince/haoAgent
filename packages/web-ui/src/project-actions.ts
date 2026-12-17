@@ -20,8 +20,11 @@ function subscribe(notify: () => void) {
   listeners.add(notify);
   return () => { listeners.delete(notify); };
 }
-export function useProjectRun(channelId: string) {
-  return useSyncExternalStore(subscribe, () => views.get(channelId));
+export function waiting(run?: ProjectRun) {
+  return !!run?.initialization && run.status !== "skipped" && run.status !== "succeeded";
+}
+export function useProjectRun(channelId: string, cwd: string) {
+  return useSyncExternalStore(subscribe, () => Array.from(views.values()).find(run => run.cwd === cwd && waiting(run)) ?? views.get(channelId));
 }
 export function active(run: ProjectRun) {
   return run.status === "running" || run.status === "cancelling";
@@ -61,18 +64,20 @@ async function register(bridge: DesktopTerminal, run: ProjectRun) {
 // Reconnection only attaches to an existing attempt. A missing PTY never implies success.
 export async function recoverProjectRuns() {
   const bridge = window.__HAOAGENT_TERMINAL__;
-  if (!bridge) return;
-  listen(bridge);
+  if (bridge) listen(bridge);
+  const before = new Map(views);
   const { runs } = await api.projectRuns();
   await Promise.all(runs.map(async run => {
     const { channelId, id } = run;
     const prev = views.get(channelId);
-    if (starting.has(channelId) || attaching.has(id) || (prev?.id === id && !active(prev))) return;
+    if (prev !== before.get(channelId) || starting.has(channelId) || attaching.has(id) || (prev?.id === id && !active(prev) && prev.status === run.status)) return;
     attaching.add(id);
     publish({ ...run, log: prev?.id === id ? prev.log : undefined });
     try {
+      if (!bridge || run.status === "pending") return;
       const snapshot = await bridge.attach(id, size.cols, size.rows);
-      if (views.get(channelId)?.id !== id) return;
+      const current = views.get(channelId);
+      if (current?.id !== id || current.status !== run.status) return;
       const view = { ...run, log: plain(snapshot.snapshot ?? "") };
       publish(view);
       if (!active(run)) return;
@@ -85,7 +90,8 @@ export async function recoverProjectRuns() {
 }
 
 /** Shared by the composer and command palette. Always confirm the exact saved action and bound cwd. */
-export async function executeProjectAction(project: ProjectRecord, channel: ChannelRecord, actionId: string) {
+export async function executeProjectAction(project: ProjectRecord, channel: ChannelRecord, actionId: string, initialization?: ProjectRun) {
+  if (initialization) publish(initialization);
   const bridge = window.__HAOAGENT_TERMINAL__;
   if (!bridge) throw new Error("请在桌面端运行项目动作");
   if (starting.has(channel.id)) return;
@@ -97,18 +103,27 @@ export async function executeProjectAction(project: ProjectRecord, channel: Chan
   starting.add(channel.id);
   try {
     listen(bridge);
-    const { run } = await api.updateProjectRun({ type: "start", channelId: channel.id, projectId: project.id, cwd, action });
+    const { run } = await api.updateProjectRun({ type: "start", channelId: channel.id, projectId: project.id, cwd, action, initializationId: initialization?.id });
     publish(run);
     try {
       await register(bridge, run);
+      if (views.get(channel.id)?.status === "cancelling") return await finish(run, -1);
       await bridge.start({ id: run.id, cwd, shell, projectCommand: action.command, ...size });
+      if (views.get(channel.id)?.status === "cancelling") bridge.send(run.id, { type: "stop" });
     } catch (e) { await finish(run, -1, String(e)); }
   } finally { starting.delete(channel.id); }
 }
 
+export async function skipInitialization(view: View) {
+  if (!window.confirm(`跳过「${view.action.name}」并继续发送排队消息？\n${view.cwd}`)) return;
+  const { run } = await api.updateProjectRun({ type: "skip", id: view.id });
+  publish({ ...run, log: view.log });
+}
+
 export async function cancelProjectRun(view: View) {
+  if (!window.__HAOAGENT_TERMINAL__) throw new Error("请在桌面端取消执行");
   const { run } = await api.updateProjectRun({ type: "cancel", id: view.id });
-  if (run.status !== "cancelling") return;
+  if (run.status !== "cancelling" || views.get(run.channelId)?.status !== "running") return;
   publish({ ...run, log: views.get(run.channelId)?.log });
-  window.__HAOAGENT_TERMINAL__?.send(run.id, { type: "stop" });
+  if (!starting.has(run.channelId)) window.__HAOAGENT_TERMINAL__.send(run.id, { type: "stop" });
 }

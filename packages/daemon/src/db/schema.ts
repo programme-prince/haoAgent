@@ -61,9 +61,15 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 
 CREATE TABLE IF NOT EXISTS project_runs (
-    scope TEXT PRIMARY KEY,
+    scope TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
     run_id TEXT UNIQUE NOT NULL,
+    blocked_cwd TEXT UNIQUE,
     state TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS initialization_queues (
+    channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    items TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS channels (

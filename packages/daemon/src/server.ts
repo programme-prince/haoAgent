@@ -79,7 +79,6 @@ import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { getTokenMilestones, markTokenMilestoneCelebrated } from "./core/usage-milestones.js";
-import { ProjectRuns } from "./core/project-runs.js";
 import { taskProject } from "./core/project-root.js";
 import {
   containsDirectory,
@@ -550,7 +549,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     offerHub,
     automationEngine
   );
-  const projectRuns = new ProjectRuns(db, collabEngine);
+  const { projectRuns } = collabEngine;
   automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
   if (options.startAutomationScheduler !== false) {
     automationEngine.start();
@@ -872,6 +871,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, { project: projectRecord(row) });
       }
       if (projectMatch && req.method === "DELETE") {
+        if (projectRuns.protectsProject(projectMatch[1])) throw new Error("请先结束项目动作并完成或跳过初始化");
         const removed = db.prepare("DELETE FROM projects WHERE id = ?").run(projectMatch[1]);
         return sendJson(res, 200, { deleted: Boolean(removed.changes) });
       }
@@ -1001,17 +1001,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           : undefined;
         const base = source ? previewRoot(source) : projectRoot || bot.workspaceRoot ||
           settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir);
+        const initializeWith = input.worktree && "branch" in input.worktree ? input.worktree.initializeWith : undefined;
+        if (initializeWith && !projectId) throw new Error("只有项目 Worktree 可以选择初始化动作");
+        const action = initializeWith && projectId ? projectRuns.action(projectId, initializeWith) : undefined;
         const tree = input.worktree ? await resolveWorktree(base, input.worktree, dataDir, projectRoot) : undefined;
         const workspaceRoot = tree?.directory ?? base;
         collabEngine.assertWorkspaceAvailable(workspaceRoot);
         const worktreeBranch = tree?.branch ?? source?.worktreeBranch;
         const binding = input.parentSessionId ? undefined : { projectId, workspaceRoot, worktreeBranch };
-        const existingEmpty = input.reuseEmpty
+        const existingEmpty = input.reuseEmpty && !tree?.created
           ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, binding)
           : null;
-        const channel = existingEmpty ?? collabEngine.createBotSession(botId, input, binding);
+        const channel = existingEmpty ?? collabEngine.createBotSession(botId, tree?.created ? { ...input, reuseEmpty: false } : input, binding);
+        const initialization = tree?.created && action ? projectRuns.initialize(channel, action) : undefined;
         return sendJson(res, existingEmpty ? 200 : 201, {
           channel,
+          initialization,
           reused: Boolean(existingEmpty),
         });
       }

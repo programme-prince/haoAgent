@@ -563,7 +563,7 @@ export const api = {
   ensureBotHome: (botId: string) =>
     request<{ channel: ChannelRecord }>(`/api/v1/bots/${encodeURIComponent(botId)}/home`, { method: "POST" }),
   createBotSession: (botId: string, input: CreateBotSessionInput) =>
-    request<{ channel: ChannelRecord; reused?: boolean }>(
+    request<{ channel: ChannelRecord; reused?: boolean; initialization?: ProjectRun }>(
       `/api/v1/bots/${encodeURIComponent(botId)}/sessions`,
       {
         method: "POST",

@@ -13,7 +13,7 @@ export const CreateBotSessionInputSchema = z.object({
   projectId: z.string().min(1).optional(),
   sourceChannelId: z.string().min(1).optional(),
   worktree: z.union([
-    z.object({ branch: z.string().trim().min(1).max(160) }),
+    z.object({ branch: z.string().trim().min(1).max(160), initializeWith: z.string().uuid().optional() }),
     z.object({ path: z.string().min(1) }),
   ]).optional(),
   runtimeType: InteractiveRuntimeTypeSchema,
@@ -59,11 +59,13 @@ export const ProjectActionSchema = z.object({
 export type ProjectAction = z.infer<typeof ProjectActionSchema>;
 export type ProjectRun = {
   id: string; channelId: string; projectId: string; cwd: string; action: ProjectAction;
-  status: "running" | "cancelling" | "cancelled" | "failed" | "succeeded";
+  initialization?: boolean;
+  status: "pending" | "skipped" | "running" | "cancelling" | "cancelled" | "failed" | "succeeded";
   code?: number; error?: string;
 };
 export const ProjectRunRequestSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start"), channelId: z.string(), projectId: z.string(), cwd: z.string(), action: ProjectActionSchema }),
+  z.object({ type: z.literal("start"), channelId: z.string(), projectId: z.string(), cwd: z.string(), action: ProjectActionSchema, initializationId: z.string().uuid().optional() }),
+  z.object({ type: z.literal("skip"), id: z.string().uuid() }),
   z.object({ type: z.literal("cancel"), id: z.string().uuid() }),
   z.object({ type: z.literal("exit"), id: z.string().uuid(), code: z.number().int(), error: z.string().max(1024).optional() }),
 ]);
