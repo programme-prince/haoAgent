@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { BotConfig, GroupReplyInput, MessageRecord } from "@haoagent/shared";
 import { BotAvatar } from "./BotAvatar.js";
-import { IconArrowDown, IconArrowUp } from "../icons.js";
+import { IconChevronDown, IconChevronUp, IconGroup } from "../icons.js";
 
 export function GroupReplyList({ messages, grouped, bots, renderMessage }: {
   messages: MessageRecord[];
@@ -46,6 +46,11 @@ export function GroupReplyList({ messages, grouped, bots, renderMessage }: {
   });
 }
 
+/**
+ * Compact reply-mode strip that sits at the top of the group composer.
+ * Parallel mode only needs a switch and a participant count; sequential mode
+ * adds an ordered relay track with per-Bot reorder controls.
+ */
 export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: {
   mode: GroupReplyInput["mode"];
   order: string[];
@@ -53,38 +58,81 @@ export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: 
   onModeChange: (mode: GroupReplyInput["mode"]) => void;
   onMove: (index: number, direction: -1 | 1) => void;
 }) {
+  const sequential = mode === "sequential";
   return (
-    <div className="composer-group-replies">
-      <label className="composer-group-replies-label">
-        回复方式
-        <select value={mode} onChange={(event) => onModeChange(event.target.value as GroupReplyInput["mode"])}>
-          <option value="parallel">并行回答</option>
-          <option value="sequential">依次接力</option>
-        </select>
-      </label>
-      {mode === "sequential" ? (
-        <ol className="composer-reply-order" aria-label="接力顺序">
+    <section className="composer-reply-mode" aria-label="群聊回复方式">
+      <div className="composer-reply-mode-head">
+        <span className="composer-reply-mode-title">
+          <IconGroup size={12} />
+          回复方式
+        </span>
+        <div className="composer-reply-mode-switch" role="radiogroup" aria-label="回复方式">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!sequential}
+            className={`composer-reply-mode-option ${!sequential ? "active" : ""}`}
+            onClick={() => onModeChange("parallel")}
+          >
+            并行
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={sequential}
+            className={`composer-reply-mode-option ${sequential ? "active" : ""}`}
+            onClick={() => onModeChange("sequential")}
+          >
+            接力
+          </button>
+        </div>
+        <span className="composer-reply-mode-meta">
+          {!sequential && (
+            <span className="composer-reply-faces" aria-hidden="true">
+              {order.map((id) => (
+                <BotAvatar key={id} value={bots.get(id)?.avatar} size="xs" />
+              ))}
+            </span>
+          )}
+          <span>{sequential ? "按顺序依次回答" : "同时回答"}</span>
+          <span className="composer-reply-mode-count">{order.length} 位 Bot</span>
+        </span>
+      </div>
+      {sequential && (
+        <ol className="composer-relay" aria-label="接力顺序">
           {order.map((id, index) => {
             const bot = bots.get(id);
             const name = bot?.name ?? id;
             return (
-              <li key={id}>
-                <span className="composer-reply-order-number" aria-hidden="true">{index + 1}</span>
+              <li key={id} className="composer-relay-item">
+                <span className="composer-relay-step" aria-hidden="true">{index + 1}</span>
                 <BotAvatar value={bot?.avatar} size="xs" />
-                <span className="composer-reply-order-name" title={name}>{name}</span>
-                <button type="button" className="icon-btn" aria-label={`提前 ${name}`} title={`提前 ${name}`}
-                  disabled={index === 0} onClick={() => onMove(index, -1)}>
-                  <IconArrowUp size={12} />
-                </button>
-                <button type="button" className="icon-btn" aria-label={`推后 ${name}`} title={`推后 ${name}`}
-                  disabled={index === order.length - 1} onClick={() => onMove(index, 1)}>
-                  <IconArrowDown size={12} />
-                </button>
+                <span className="composer-relay-name" title={name}>{name}</span>
+                <span className="composer-relay-move">
+                  <button
+                    type="button"
+                    aria-label={`提前 ${name}`}
+                    title={`提前 ${name}`}
+                    disabled={index === 0}
+                    onClick={() => onMove(index, -1)}
+                  >
+                    <IconChevronUp size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`推后 ${name}`}
+                    title={`推后 ${name}`}
+                    disabled={index === order.length - 1}
+                    onClick={() => onMove(index, 1)}
+                  >
+                    <IconChevronDown size={11} />
+                  </button>
+                </span>
               </li>
             );
           })}
         </ol>
-      ) : <span>{order.length} 位 Bot</span>}
-    </div>
+      )}
+    </section>
   );
 }

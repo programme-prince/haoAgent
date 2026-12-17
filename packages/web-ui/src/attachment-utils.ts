@@ -55,8 +55,13 @@ export function isLargeImageSize(bytes?: number): boolean {
 export function isImageAttachment(att: { type?: string; mimeType?: string; name?: string; path?: string }): boolean {
   if (att.type === "image") return true;
   if (att.mimeType?.toLowerCase().startsWith("image/")) return true;
-  const target = (att.name || att.path || "").toLowerCase();
-  return /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i.test(target);
+  return isImagePath(att.name || att.path || "");
+}
+
+/** Whether a file path/name points at a previewable image. */
+export function isImagePath(pathOrName?: string): boolean {
+  if (!pathOrName) return false;
+  return /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i.test(pathOrName.trim());
 }
 
 function pad2(n: number): string {
