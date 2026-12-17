@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { truncateToolPreview } from "../preview.js";
+import { CODEX_THREAD_BUSY_NOTICE } from "@haoagent/shared";
 import type {
   McpServerConfig,
   ReasoningEffort,
@@ -28,6 +29,18 @@ import {
 } from "../routing-gateway.js";
 
 const execFileAsync = promisify(execFile);
+
+export function toFriendlyCodexError(err: unknown, threadId?: string | null): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  if (!/already has an active writer/i.test(message)) return err instanceof Error ? err : new Error(message);
+  const reported = message.match(/thread\s+([^\s]+)\s+already has an active writer/i)?.[1];
+  const id = reported ?? threadId ?? undefined;
+  return new Error(
+    `${CODEX_THREAD_BUSY_NOTICE}${id ? `（thread ${id}）` : ""}\n` +
+    `这个会话正被 Codex 官方桌面端或 CLI 打开。Codex 同一时间只允许一个客户端写入同一会话。\n` +
+    `请先在另一个客户端关闭该会话，再点「重试」；若消息没有重试按钮，发送任意一条消息即可自动继续。`
+  );
+}
 
 interface CodexModelListItem {
   id?: string;
@@ -515,15 +528,22 @@ class CodexAppSession implements RuntimeSession {
     const approvalPolicy = full ? "never" : "on-request";
     const approvalsReviewer = automatic ? "auto_review" : "user";
     const sandbox = full ? "danger-full-access" : "workspace-write";
-    const res = await this.rpc.request<{
+    let res: {
       thread?: { id?: string }; model?: string; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
-    }>(this.externalSessionId ? "thread/resume" : "thread/start", {
-      ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: false }),
-      model: this.options.runtimeConfig.model,
-      cwd: this.options.cwd,
-      approvalPolicy, approvalsReviewer, sandbox,
-      config: this.mcpConfig,
-    });
+    };
+    try {
+      res = await this.rpc.request<{
+        thread?: { id?: string }; model?: string; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
+      }>(this.externalSessionId ? "thread/resume" : "thread/start", {
+        ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: false }),
+        model: this.options.runtimeConfig.model,
+        cwd: this.options.cwd,
+        approvalPolicy, approvalsReviewer, sandbox,
+        config: this.mcpConfig,
+      });
+    } catch (err) {
+      throw toFriendlyCodexError(err, this.externalSessionId);
+    }
     const sandboxType = full ? "dangerFullAccess" : "workspaceWrite";
     if (res.approvalPolicy !== approvalPolicy || res.sandbox?.type !== sandboxType ||
         (automatic ? !["auto_review", "guardian_subagent"].includes(res.approvalsReviewer ?? "") :
@@ -568,7 +588,7 @@ class CodexAppSession implements RuntimeSession {
         queue.push({
           type: "error",
           code: "CODEX_TURN_ERROR",
-          message: err instanceof Error ? err.message : String(err),
+          message: toFriendlyCodexError(err, this.externalSessionId).message,
         });
         queue.push({
           type: "turn_complete",

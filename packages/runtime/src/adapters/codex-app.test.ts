@@ -7,10 +7,62 @@ import {
   parseCodexProviderBaseUrl,
   recordStreamedCommandDelta,
   sanitizeCodexToolArgs,
+  toFriendlyCodexError,
 } from "./codex-app.js";
+import { CODEX_THREAD_BUSY_NOTICE } from "@haoagent/shared";
 import type { RuntimeEvent } from "@haoagent/shared";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("turns a Codex active-writer conflict into a friendly notice with the thread id", () => {
+  const friendly = toFriendlyCodexError(
+    new Error("thread 01a28314-72b6-7a83-a73d-e252516b23cb already has an active writer"),
+    "01a28314-72b6-7a83-a73d-e252516b23cb"
+  );
+  expect(friendly.message).toContain(CODEX_THREAD_BUSY_NOTICE);
+  expect(friendly.message).toContain("thread 01a28314-72b6-7a83-a73d-e252516b23cb");
+  expect(friendly.message).toContain("关闭该会话");
+  expect(toFriendlyCodexError(new Error("already has an active writer"), "thr_fallback").message)
+    .toContain("thread thr_fallback");
+
+  const other = new Error("Codex 未采用所选原生审批或沙箱设置");
+  expect(toFriendlyCodexError(other)).toBe(other);
+});
+
+it("rewrites active-writer errors from thread/resume during session creation", async () => {
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) => {
+    if (method === "initialize") return {};
+    throw new Error("thread thr_busy already has an active writer");
+  });
+  await expect(new CodexAppServerAdapter().createSession({
+    botId: "bot", botName: "bot", channelId: "channel", cwd: process.cwd(), systemPrompt: "",
+    runtimeConfig: {}, approvalPolicy: "ask-all", resumeExternalSessionId: "thr_busy", mcpServers: [],
+  })).rejects.toThrow(new RegExp(`${CODEX_THREAD_BUSY_NOTICE}（thread thr_busy）[\\s\\S]*关闭该会话`));
+});
+
+it("rewrites active-writer errors from turn/start into an error event", async () => {
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  const request = vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) => {
+    if (method === "initialize") return {};
+    if (method === "thread/start") return { thread: { id: "thr_turn" }, approvalPolicy: "on-request", sandbox: { type: "workspaceWrite" } };
+    throw new Error("thread thr_turn already has an active writer");
+  });
+  const session = await new CodexAppServerAdapter().createSession({
+    botId: "bot", botName: "bot", channelId: "channel", cwd: process.cwd(), systemPrompt: "",
+    runtimeConfig: {}, approvalPolicy: "ask-all", mcpServers: [],
+  });
+  const events: RuntimeEvent[] = [];
+  for await (const event of session.sendTurn("continue")) events.push(event);
+  await session.close();
+  const errors = events.filter((event): event is Extract<RuntimeEvent, { type: "error" }> => event.type === "error");
+  expect(errors).toHaveLength(1);
+  expect(errors[0].message).toContain(CODEX_THREAD_BUSY_NOTICE);
+  expect(errors[0].message).toContain("thread thr_turn");
+  expect(request).toHaveBeenCalledWith("turn/start", expect.anything());
+});
 
 it("reads the active Codex provider base URL so routers can be detected", () => {
   const raw = [
