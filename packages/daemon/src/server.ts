@@ -1,3 +1,4 @@
+import { WindowOccupancy } from "./core/window-occupancy.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { isUtf8 } from "node:buffer";
@@ -121,6 +122,7 @@ export interface DaemonServerOptions {
 }
 
 export interface DaemonInstance {
+  readonly windowOccupancy: WindowOccupancy;
   readonly port: number;
   readonly host: string;
   readonly baseUrl: string;
@@ -2499,7 +2501,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const wss = new WebSocketServer({ server, path: "/ws" });
   const wsSubs = new Map<WebSocket, Set<string>>();
 
-  wss.on("connection", (ws) => {
+  const windowOccupancy = new WindowOccupancy();
+  wss.on("connection", (ws, req) => {
+    const url = new URL(req.url || "/", "http://localhost");
+    windowOccupancy.connect(ws, url.searchParams.get("window") || "");
     wsSubs.set(ws, new Set(["*"]));
     ws.on("message", (raw) => {
       try {
@@ -2514,6 +2519,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
     });
     ws.on("close", () => {
+      windowOccupancy.disconnect(ws);
       wsSubs.delete(ws);
     });
   });
@@ -2623,6 +2629,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     botRegistry,
     memoryStore,
     collabEngine,
+    windowOccupancy,
     approvalHub,
     terminalAuthStore: collabEngine.getTerminalAuthStore(),
     workItemStore,

@@ -1,3 +1,4 @@
+import { ownsSession } from "../session-window.js";
 import { fileDrag, fileLinks, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -600,7 +601,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         if (tab.recoveryKind === "readonly_history") {
           exited = true;
           term.options.disableStdin = true;
-          const attached = await api.attach(id, term.cols, term.rows).catch(() => ({ found: false as const }));
+          const attached = await api.attach(id, term.cols, term.rows, tab.channelId).catch(() => ({ found: false as const }));
           const text = (attached.found && attached.snapshot) ? attached.snapshot : (tab.historySnapshot || "");
           if (!disposed && text) term.write(text);
           if (!disposed && attached.found) {
@@ -615,7 +616,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
           return;
         }
         if (tab.recoveryKind === "reattached") {
-          const attached = await api.attach(id, term.cols, term.rows);
+          const attached = await api.attach(id, term.cols, term.rows, tab.channelId);
           if (disposed) return;
           if (attached.found && attached.status === "running") {
             if (attached.snapshot) {
@@ -677,7 +678,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
               binaryOverride: tab.agent.binaryOverride,
             }
           : undefined;
-        if (!disposed) await api.start({ id, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch });
+        if (!disposed) await api.start({ id, channelId: tab.channelId, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch });
       };
       void launch().catch(error => {
         exited = true;
@@ -698,10 +699,10 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       unsubscribe();
       opRegistry?.current.delete(id);
       focusRegistry?.current.delete(id);
-      if (!state.floating) {
-        void daemonApi.unregisterTerminal(id).catch(() => {});
+      if (ownsSession(tab.channelId) && started) {
+        if (!state.floating) void daemonApi.unregisterTerminal(id).catch(() => {});
+        if (!exited) api.send(id, { type: "stop" });
       }
-      if (started && !exited) api.send(id, { type: "stop" });
       trackerRef.current = null;
       instance.current = null;
       term.dispose();

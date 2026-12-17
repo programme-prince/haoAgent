@@ -1,3 +1,4 @@
+import { ownsSession } from "./session-window.js";
 import { useSyncExternalStore } from "react";
 import type { ChannelRecord, DesktopTerminal, ProjectRecord, ProjectRun } from "@haoagent/shared";
 import { api } from "./api.js";
@@ -69,13 +70,14 @@ export async function recoverProjectRuns() {
   const { runs } = await api.projectRuns();
   await Promise.all(runs.map(async run => {
     const { channelId, id } = run;
+    if (!ownsSession(channelId)) return;
     const prev = views.get(channelId);
     if (prev !== before.get(channelId) || starting.has(channelId) || attaching.has(id) || (prev?.id === id && !active(prev) && prev.status === run.status)) return;
     attaching.add(id);
     publish({ ...run, log: prev?.id === id ? prev.log : undefined });
     try {
       if (!bridge || run.status === "pending") return;
-      const snapshot = await bridge.attach(id, size.cols, size.rows);
+      const snapshot = await bridge.attach(id, size.cols, size.rows, channelId);
       const current = views.get(channelId);
       if (current?.id !== id || current.status !== run.status) return;
       const view = { ...run, log: plain(snapshot.snapshot ?? "") };
@@ -91,6 +93,7 @@ export async function recoverProjectRuns() {
 
 /** Shared by the composer and command palette. Always confirm the exact saved action and bound cwd. */
 export async function executeProjectAction(project: ProjectRecord, channel: ChannelRecord, actionId: string, initialization?: ProjectRun) {
+  if (!ownsSession(channel.id)) throw new Error("请在会话所属窗口运行动作");
   if (initialization) publish(initialization);
   const bridge = window.__HAOAGENT_TERMINAL__;
   if (!bridge) throw new Error("请在桌面端运行项目动作");
@@ -108,7 +111,7 @@ export async function executeProjectAction(project: ProjectRecord, channel: Chan
     try {
       await register(bridge, run);
       if (views.get(channel.id)?.status === "cancelling") return await finish(run, -1);
-      await bridge.start({ id: run.id, cwd, shell, projectCommand: action.command, ...size });
+      await bridge.start({ id: run.id, channelId: channel.id, cwd, shell, projectCommand: action.command, ...size });
       if (views.get(channel.id)?.status === "cancelling") bridge.send(run.id, { type: "stop" });
     } catch (e) { await finish(run, -1, String(e)); }
   } finally { starting.delete(channel.id); }

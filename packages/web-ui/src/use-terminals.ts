@@ -60,11 +60,12 @@ const agentDisplayNames: Record<TerminalAgentId, string> = {
   pi: "Pi CLI",
 };
 
-type Group = { root: string; id: string; channelId: string; cwd: string; layout: Layout; focus: string; panes: Pane[] };
+export type Group = { root: string; id: string; channelId: string; cwd: string; layout: Layout; focus: string; panes: Pane[] };
 export type ShellTab = Group & Pick<Pane, "title" | "status" | "pid" | "activity">;
 
 export function useTerminals(channelId: string, cwd: string, enabled: boolean, defaultShell: TerminalShell, floating = false, onActivate?: () => void) {
-  const bridge = window.__HAOAGENT_TERMINAL__;
+  const child = window.__HAOAGENT_WINDOW__?.channelId;
+  const bridge = floating && child ? undefined : window.__HAOAGENT_TERMINAL__;
   const [groups, setTabs] = useState<Group[]>([]);
   const tabs: ShellTab[] = groups.map(g => {
     const pane = g.panes.find(p => p.id === g.focus)!;
@@ -89,7 +90,7 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
   const available = !!(bridge && enabled && channelId && cwd);
 
   useEffect(() => {
-    if (!bridge || hydratedRef.current) return;
+    if (child || !bridge || hydratedRef.current) return;
     hydratedRef.current = true;
     let alive = true;
     void bridge.listSessions().then(({ persistent, sessions }) => {
@@ -99,7 +100,7 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
       if (!saved) return;
       const daemonById = new Map(sessions.map(s => [s.id, s]));
       let maxNum = 0;
-      const restoredGroups: Group[] = saved.groups.map(g => {
+      const restoredGroups: Group[] = saved.groups.filter(g => !window.__HAOAGENT_WINDOW__?.detached.includes(g.channelId)).map(g => {
         const panes: Pane[] = g.panes.map(p => {
           const match = p.title.match(/(\d+)$/);
           if (match) maxNum = Math.max(maxNum, Number(match[1]));
@@ -150,7 +151,7 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
         setDockHeight(saved.dockHeight);
       }
     }).catch(() => {});
-    return () => { alive = false; };
+    return () => { alive = false; hydratedRef.current = false; };
   }, [bridge, floating]);
 
   useEffect(() => {
@@ -371,6 +372,17 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
       })
       .filter((g): g is Group => g !== null));
   }
-  return { floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createAgent, select, toggle, close, update };
+  function receive(scope: string, next: Group[], selectedId = "") {
+    setTabs(prev => [...prev.filter(g => g.channelId !== scope), ...next.map(g => ({
+      ...g, panes: g.panes.map((p): Pane => ({ ...p, recoveryKind: p.status === "exited" ? "readonly_history" : "reattached" })),
+    }))]);
+    setSelected(prev => {
+      const result = { ...prev };
+      for (const g of next) result[JSON.stringify([scope, g.root])] = selectedId;
+      return result;
+    });
+    setExpanded("");
+  }
+  return { groups, receive, floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createAgent, select, toggle, close, update };
 }
 export type TerminalState = ReturnType<typeof useTerminals>;

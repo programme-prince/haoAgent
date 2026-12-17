@@ -935,7 +935,8 @@ export function connectDaemonWs(
   onStateChange: (state: WsConnectionState) => void,
   options?: ConnectDaemonWsOptions
 ): DaemonWsHandle {
-  const wsUrl = options?.wsUrl ?? getApiBase().replace(/^http/, "ws") + "/ws";
+  const wsUrl = options?.wsUrl ?? getApiBase().replace(/^http/, "ws") + "/ws" +
+    (typeof window !== "undefined" && window.__HAOAGENT_WINDOW__ ? "?window=" + window.__HAOAGENT_WINDOW__.id : "");
   const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? 15_000;
   const heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? 10_000;
   const maxAttempts = options?.maxAttempts ?? 5;

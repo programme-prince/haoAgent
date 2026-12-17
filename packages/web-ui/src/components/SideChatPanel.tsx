@@ -4,7 +4,7 @@ import { api } from "../api.js";
 import { IconChat, IconClose } from "../icons.js";
 import "./side-chat.css";
 
-export type SideSource = { parent: string; messageId?: string; selection?: string };
+export type SideSource = { parent: string; selectedId?: string; messageId?: string; selection?: string };
 
 function Answer({ turn, onReturn }: { turn: SideChatTurn; onReturn: (value: string) => void }) {
   const body = useRef<HTMLDivElement>(null);
@@ -67,6 +67,7 @@ function Conversation({ initial, onReturn, onLocate }: {
   // Serialize saves so a delayed response never replaces newer input. Flush
   // on unmount or send without tying the model request to the panel lifetime.
   const unsaved = useRef<string | null>(null);
+  const saveError = useRef<unknown>(null);
   const flush = () => {
     const text = unsaved.current;
     unsaved.current = null;
@@ -74,10 +75,18 @@ function Conversation({ initial, onReturn, onLocate }: {
     pending.current = pending.current.then(async () => {
       const { chat } = await api.sideChat(parent, { action: "draft", id, draft: text, revision: latest.current.revision });
       latest.current = chat;
-    }).catch(err => setError(String(err)));
+      saveError.current = null;
+    }).catch(err => { saveError.current = err; setError(String(err)); });
     return pending.current;
   };
-  useEffect(() => () => { void flush(); }, []);
+  useEffect(() => {
+    const save = (event: Event) => {
+      const saves = (event as CustomEvent<Promise<void>[]>).detail;
+      saves.push(flush().then(() => { if (saveError.current) throw saveError.current; }));
+    };
+    window.addEventListener("haoagent:flush-side", save);
+    return () => { window.removeEventListener("haoagent:flush-side", save); void flush(); };
+  }, []);
   useEffect(() => {
     if (unsaved.current === null) return;
     const timer = window.setTimeout(flush, 350);
@@ -154,11 +163,11 @@ export function SideChatPanel({ source, name, onClose, onReturn, onLocate }: {
     } catch (err) { if (seq === sequence.current) setStatus(String(err)); }
   }
   useEffect(() => {
-    void load();
+    void load(source.selectedId);
     return () => { sequence.current++; };
   }, [source]);
 
-  return <aside className="side-chat" aria-label="只读旁聊">
+  return <aside data-chat-id={current?.id} className="side-chat" aria-label="只读旁聊">
     <header>
       <IconChat /><strong>只读旁聊</strong><span title={name}>主线 · {name}</span>
       <button className="icon-btn" type="button" aria-label="关闭旁聊" title="关闭旁聊，回答会继续" onClick={onClose}><IconClose /></button>

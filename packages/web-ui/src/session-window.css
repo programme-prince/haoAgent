@@ -1,0 +1,13 @@
+.session-away {
+  margin: auto;
+  padding: var(--space-xl);
+  color: var(--color-secondary);
+  text-align: center;
+  line-height: 1.55;
+}
+.session-away strong { color: var(--color-primary); font-size: 15px; }
+.session-away button + button { margin-left: var(--space-md); }
+.single-session .rail, .single-session .topbar-left > :not(.app-logo),
+.single-session .new-session-chat, .single-session .new-session-popover-foot { display: none; }
+.single-session .topbar-left { width: auto; }
+.session-window-action { -webkit-app-region: no-drag; }

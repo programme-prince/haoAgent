@@ -1,3 +1,4 @@
+import { registerSessionWindows } from "./session-windows.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -6,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, getDataDir } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
-import { registerTerminalBridge } from "./terminal-bridge.js";
+import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerNotificationBridge } from "./notifications.js";
 
@@ -26,6 +27,7 @@ const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagen
 let daemonProc: ChildProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
 let terminals: ReturnType<typeof registerTerminalBridge> | undefined;
+let sessionWindows: ReturnType<typeof registerSessionWindows> | undefined;
 let checkingClose = false;
 let closeApproved = false;
 let daemonShutdownPromise: Promise<void> | null = null;
@@ -106,6 +108,10 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
   if (checkingClose || win.isDestroyed()) return;
   checkingClose = true;
   try {
+    if (sessionWindows?.hasChildren()) {
+      sessionWindows.recallAll();
+      return;
+    }
     let activeWork: boolean | undefined;
     try {
       const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(1500) });
@@ -288,6 +294,7 @@ async function createMainWindow(): Promise<void> {
     }),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
+      additionalArguments: ["--hao-session-host"],
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
@@ -421,11 +428,13 @@ async function createMainWindow(): Promise<void> {
     ? path.join(process.resourcesPath, "app.asar.unpacked", "dist", "terminal-host.js") : undefined;
   const terminalDaemon = app.isPackaged
     ? path.join(process.resourcesPath, "app.asar.unpacked", "dist", "terminal-daemon.js") : undefined;
-  terminals = entryUrl.href === pathToFileURL(builtIndex).href
-    ? registerTerminalBridge(win, entryUrl.href, terminalHost, {
+  sessionWindows = entryUrl.href === pathToFileURL(builtIndex).href
+    ? registerSessionWindows(win, entryUrl.href, {
+        daemon: daemonProc, baseUrl: DAEMON_URL, icon: APP_ICON, terminalHost,
         persistence: { stateDir: app.getPath("userData"), daemonPath: terminalDaemon },
       })
     : undefined;
+  terminals = sessionWindows?.terminals;
   registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
   await mainWindow.loadURL(entryUrl.href);
