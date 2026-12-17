@@ -8,7 +8,7 @@
 - **不重造 Agent Loop**：通过统一 Runtime Adapter 驱动本机已安装的 **Claude Code**、**Codex** 或任意 **ACP（Agent Client Protocol）** 智能体，复用本机订阅并随上游自动升级。
 - **独立人设与记忆 + 透明协作**：每个 Bot 拥有独立人设（`persona.md`）与独立记忆（`MEMORY.md` + SQLite FTS5）；通过内置 **Hub MCP Server** 实现 Bot 间 `@` 协同与记忆读写，支持「单聊 + 协作群聊」双视图与多端权限审批。
 
-完整架构与协议规范见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。内嵌终端的功能、进度与验收记录见 [终端实施清单](docs/TERMINAL.md)。
+完整架构与协议规范见本地文档 `docs/ARCHITECTURE.md`，内嵌终端的功能、进度与验收记录见 `docs/TERMINAL.md`（`docs/` 为本机文档目录，不随仓库分发）。
 
 ## 快速开始
 

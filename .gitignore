@@ -13,3 +13,6 @@ coverage/
 *.db-wal
 
 /apps/desktop/build/
+
+# local docs (not published)
+/docs/
