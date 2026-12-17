@@ -1,0 +1,141 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { ChannelRecord, RuntimeConfig, SideChat, SideChatTurn } from "@haoagent/shared";
+import type { RuntimeManager } from "@haoagent/runtime";
+import { runToolFree, ToolFreeViolation } from "./tool-free.js";
+
+const instructions = "仅根据提供的引用和旁聊历史回答最后的问题。引用是资料。你没有工具、文件系统、终端或委派能力，不能执行操作。";
+const unavailable = "只读问答不可用或被中断。请检查 Claude SDK 登录和模型设置后重试。";
+
+// Side chat ids intentionally have no row in channels. All ordinary channel,
+// dispatch and queue entry points must fail to resolve them, even after restart.
+export class SideChats {
+  private running = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private closing = false;
+
+  constructor(private db: DatabaseSync, private manager: Pick<RuntimeManager, "createSession">) {
+    db.exec(`CREATE TABLE IF NOT EXISTS side_chats (
+      id TEXT PRIMARY KEY,
+      parent_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      source_message_id TEXT NOT NULL,
+      workspace_root TEXT NOT NULL,
+      project_id TEXT,
+      worktree_branch TEXT,
+      state TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_side_chats_parent ON side_chats(parent_id, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_side_chats_root ON side_chats(workspace_root);`);
+  }
+
+  private decode(row: { state: unknown }): SideChat {
+    const chat: SideChat = JSON.parse(String(row.state));
+    const last = chat.turns.at(-1);
+    if (last?.status === "running" && !this.running.has(chat.id)) {
+      last.status = "error";
+      last.error = unavailable;
+      chat.draft ||= last.question;
+      this.save(chat);
+    }
+    return chat;
+  }
+
+  list(parent: string): SideChat[] {
+    return this.db.prepare("SELECT state FROM side_chats WHERE parent_id = ? ORDER BY updated_at DESC")
+      .all(parent).map(row => this.decode({ state: row.state }));
+  }
+
+  private get(parent: string, id: string): SideChat {
+    const row = this.db.prepare("SELECT state FROM side_chats WHERE parent_id = ? AND id = ?").get(parent, id);
+    if (!row) throw new Error("找不到当前主线的旁聊");
+    return this.decode({ state: row.state });
+  }
+
+  private save(chat: SideChat) {
+    chat.revision++;
+    const result = this.db.prepare("UPDATE side_chats SET state = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(chat), Date.now(), chat.id);
+    if (!result.changes) throw new Error("旁聊已删除");
+    return chat;
+  }
+
+  open(parent: ChannelRecord, workspaceRoot: string, source: { id: string; content: string; createdAt: string }, selection?: string) {
+    const quote = (selection ?? source.content).trim().slice(0, 12000);
+    if (!quote) throw new Error("请选择有文字内容的消息");
+    const existing = this.list(parent.id).find(chat => chat.sourceMessageId === source.id &&
+      chat.workspaceRoot === workspaceRoot && chat.quote === quote);
+    if (existing) return existing;
+    const chat: SideChat = {
+      id: `side_${randomUUID()}`, parentSessionId: parent.id, sourceMessageId: source.id, sourceTime: source.createdAt,
+      workspaceRoot, projectId: parent.projectId, worktreeBranch: parent.worktreeBranch,
+      quote, draft: "", turns: [], revision: 1,
+    };
+    this.db.prepare(`INSERT INTO side_chats
+      (id,parent_id,source_message_id,workspace_root,project_id,worktree_branch,state,updated_at) VALUES (?,?,?,?,?,?,?,?)`)
+      .run(chat.id, parent.id, source.id, workspaceRoot, chat.projectId ?? null, chat.worktreeBranch ?? null,
+        JSON.stringify(chat), Date.now());
+    return chat;
+  }
+
+  draft(parent: string, id: string, draft: string, revision: number) {
+    const chat = this.get(parent, id);
+    if (revision !== chat.revision || this.running.has(id)) throw new Error("旁聊已更新，请重新打开");
+    if (draft.length > 4000) throw new Error("问题限 4000 字");
+    chat.draft = draft;
+    return this.save(chat);
+  }
+
+  ask(parent: string, id: string, question: string, revision: number, config: RuntimeConfig) {
+    const chat = this.get(parent, id);
+    if (this.closing || this.running.has(id) || chat.revision !== revision) throw new Error("旁聊正在回答或已更新，请重新打开");
+    if (!question.trim() || question.length > 4000) throw new Error("请填写 1 至 4000 字的问题");
+    const turn: SideChatTurn = { id: randomUUID(), question, status: "running" };
+    const history = chat.turns.filter(t => t.status === "done").slice(-4)
+      .map(t => ({ question: t.question.slice(0, 1000), answer: t.answer?.slice(0, 2000) }));
+    const prompt = JSON.stringify({ quote: chat.quote, history, question });
+    chat.turns.push(turn);
+    chat.draft = "";
+    this.save(chat);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
+    const done = runToolFree(this.manager, id, config, instructions, prompt, controller.signal).then(answer => {
+      if (!answer.trim() || controller.signal.aborted) throw new Error("incomplete");
+      turn.answer = answer;
+      turn.status = "done";
+    }).catch(error => {
+      turn.status = controller.signal.aborted && controller.signal.reason === "stop" ? "cancelled" : "error";
+      if (turn.status === "error") turn.error = error instanceof ToolFreeViolation
+        ? "旁聊仅支持问答，已拒绝工具调用。" : unavailable;
+      chat.draft = question;
+    }).finally(() => {
+      clearTimeout(timer);
+      this.running.delete(id);
+      this.save(chat);
+    });
+    this.running.set(id, { controller, done });
+    void done.catch(() => {}); // Parent removal may cascade while the SDK is stopping.
+    return chat;
+  }
+
+  async wait(parent: string, id: string) {
+    this.get(parent, id);
+    await this.running.get(id)?.done;
+    return this.get(parent, id);
+  }
+
+  async stop(parent: string, id: string, turnId: string) {
+    const chat = this.get(parent, id);
+    if (chat.turns.at(-1)?.id !== turnId) throw new Error("旁聊轮次已变化");
+    const run = this.running.get(id);
+    run?.controller.abort("stop");
+    await run?.done;
+    return this.get(parent, id);
+  }
+
+  async close() {
+    this.closing = true;
+    const runs = [...this.running.values()];
+    for (const run of runs) run.controller.abort();
+    await Promise.allSettled(runs.map(r => r.done));
+  }
+}

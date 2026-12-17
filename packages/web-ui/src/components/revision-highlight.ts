@@ -295,8 +295,9 @@ export function extractSelectionAnchor(
   const ignoredSelector = ".msg-actions-bar, .md-code-bar, .msg-revision-drawer, .activity-trace";
   if (startEl.closest(ignoredSelector) || endEl.closest(ignoredSelector)) return null;
 
-  const startBody = startEl.closest<HTMLElement>('[data-revisable-body="true"]');
-  const endBody = endEl.closest<HTMLElement>('[data-revisable-body="true"]');
+  const body = '[data-revisable-body="true"], .msg-bot-text, .md-body-user';
+  const startBody = startEl.closest<HTMLElement>(body);
+  const endBody = endEl.closest<HTMLElement>(body);
   if (!startBody || startBody !== endBody) return null;
 
   const msgRow = startBody.closest<HTMLElement>("[data-msg-id]");

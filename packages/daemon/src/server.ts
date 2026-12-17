@@ -590,6 +590,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     watcher.start();
   }
 
+  function toolFreeConfig(channel: ChannelRecord) {
+    const bot = channel.type === "dm" && botRegistry.getBot(channel.memberBotIds[0]);
+    const config = bot && bot.runtimeType === "claude-sdk" ? bot.runtimeConfig : {};
+    const binary = config.binary || settingsStore.getSettings().runtimeBinaryOverrides?.["claude-sdk"];
+    const model = channel.session?.runtimeType === "claude-sdk" ? channel.session.model || config.model : config.model;
+    return { binary, model, env: config.env };
+  }
+
   function previewRoot(channel: ChannelRecord) {
     if (channel.type === "group") return channel.workspaceRoot || getGroupWorkspaceDir(channel.id, dataDir);
     const id = channel.memberBotIds[0];
@@ -640,6 +648,40 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     const pathname = url.pathname;
 
     try {
+      const side = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/side-chats$/);
+      if (side) {
+        const id = decodeURIComponent(side[1]);
+        const channel = collabEngine.getChannel(id);
+        if (!channel) return sendJson(res, 404, { error: "父会话已不存在" });
+        const chats = collabEngine.sideChats;
+        if (req.method === "GET") return sendJson(res, 200, { chats: chats.list(id) });
+        if (req.method !== "POST") return sendJson(res, 405, { error: "不支持该操作" });
+        const input = await readJsonBody(req) as Record<string, unknown> | null;
+        if (!input || typeof input !== "object") return sendJson(res, 400, { error: "旁聊参数无效" });
+        try {
+          const { action, id: child, messageId, selection, draft, revision, question, turnId } = input;
+          if (action === "open" && typeof messageId === "string" && (selection === undefined || typeof selection === "string")) {
+            const chat = collabEngine.openSideChat(id, previewRoot(channel), messageId, selection);
+            return sendJson(res, 200, { chat });
+          }
+          if (typeof child === "string") {
+            if (action === "wait") return sendJson(res, 200, { chat: await chats.wait(id, child) });
+            if (action === "stop" && typeof turnId === "string") {
+              return sendJson(res, 200, { chat: await chats.stop(id, child, turnId) });
+            }
+            if (action === "draft" && typeof draft === "string" && typeof revision === "number") {
+              return sendJson(res, 200, { chat: chats.draft(id, child, draft, revision) });
+            }
+            if (action === "ask" && typeof question === "string" && typeof revision === "number") {
+              if (req.headers["x-haoagent-review"] !== "confirm") return sendJson(res, 403, { error: "请确认发送旁聊问题" });
+              return sendJson(res, 202, { chat: chats.ask(id, child, question, revision, toolFreeConfig(channel)) });
+            }
+          }
+          return sendJson(res, 400, { error: "旁聊操作无效" });
+        } catch (error) {
+          return sendJson(res, 409, { error: error instanceof Error ? error.message : "旁聊操作失败" });
+        }
+      }
       const review = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/review-guide$/);
       if (review && req.method === "POST") {
         const id = decodeURIComponent(review[1]);
@@ -649,16 +691,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const files = reviewInput(await readJsonBody(req));
         if (!files) return sendJson(res, 400, { error: "审查范围无效或超出限制" });
         if (reviewing.has(id)) return sendJson(res, 409, { error: "上一份导览仍在结束，请稍后重试" });
-        const bot = channel.type === "dm" && botRegistry.getBot(channel.memberBotIds[0]);
-        const config = bot && bot.runtimeType === "claude-sdk" ? bot.runtimeConfig : {};
-        const binary = config.binary || settingsStore.getSettings().runtimeBinaryOverrides?.["claude-sdk"];
-        const model = channel.session?.runtimeType === "claude-sdk" ? channel.session.model || config.model : config.model;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 60000);
         res.once("close", () => controller.abort());
         reviewing.add(id);
         try {
-          const steps = await generateReview(runtimeManager, id, { binary, model, env: config.env }, files, controller.signal);
+          const steps = await generateReview(runtimeManager, id, toolFreeConfig(channel), files, controller.signal);
           if (!res.destroyed) sendJson(res, 200, { steps });
         } catch {
           if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "导览生成超时" :
