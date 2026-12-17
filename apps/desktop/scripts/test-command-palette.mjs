@@ -133,6 +133,7 @@ async function verify() {
   const tabs = { openTabIds: [a.id, b.id], activeChannelId: a.id, openFileTabs: [file], activeFileTabId: file.tabId };
   await run(`localStorage.setItem('haoagent:workspaceTabs', ${JSON.stringify(JSON.stringify(tabs))})`);
   await load();
+  await press('编辑');
   await wait('!!document.querySelector(".monaco-editor .view-line")');
   const pos = await run(`(() => {const r=document.querySelector('.monaco-editor .view-line').getBoundingClientRect();return {x:Math.floor(r.x+18),y:Math.floor(r.y+10)}})()`);
   for (const type of ['mouseDown','mouseUp']) wc.sendInputEvent({ type, ...pos, button: 'left', clickCount: 1 });

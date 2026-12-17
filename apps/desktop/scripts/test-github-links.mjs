@@ -164,6 +164,17 @@ async function verify() {
   assert.equal(items()[0].channelId,"ch_dm_alpha");
   assert.equal(items()[0].githubIssueUrl,issue.toLowerCase());
   await snap("issue");
+  await run("document.activeElement.blur()");
+  for (const type of ["keyDown", "keyUp"]) {
+    win.webContents.sendInputEvent({ type, keyCode: "P", modifiers: ["control", "shift"] });
+  }
+  await fill("\u641c\u7d22\u547d\u4ee4", items()[0].title);
+  const result = '[role="option"]';
+  await check(`[...document.querySelectorAll(${JSON.stringify(result)})].some(el=>el.innerText.includes(${JSON.stringify(items()[0].title)}))`);
+  await run(`[...document.querySelectorAll(${JSON.stringify(result)})].find(el=>el.innerText.includes(${JSON.stringify(items()[0].title)})).click()`);
+  await check("document.activeElement.dataset.paletteItem === 'true'");
+  assert.equal(await run("document.activeElement.querySelector('a').href"), issue.toLowerCase());
+  await snap("palette-issue");
   await button("处理会话 · ALPHA");
   await check(draft);
   await click('[title="工作事项看板"]');
