@@ -150,7 +150,6 @@ import {
   type TabContextTarget,
 } from "./components/TabContextMenu.js";
 import {
-  channelTabKey,
   computeClosableTabKeys,
   fileTabKey,
   orderWorkspaceTabs,
@@ -509,14 +508,15 @@ export function App() {
     try {
       const raw = localStorage.getItem("haoagent:pinnedTabs");
       const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+      // 会话标签已不在顶部显示，历史遗留的 `ch:` 固定项不再有意义。
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === "string" && !x.startsWith("ch:"))
+        : [];
     } catch {
       return [];
     }
   });
-  const [closedTabHistory, setClosedTabHistory] = useState<
-    Array<{ kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }>
-  >([]);
+  const [closedTabHistory, setClosedTabHistory] = useState<OpenFileTab[]>([]);
   const reopenLastClosedTabRef = useRef<() => void>(() => {});
   const [inlineRename, setInlineRename] = useState<InlineRenameTarget | null>(null);
   const [renameSaving, setRenameSaving] = useState(false);
@@ -1288,20 +1288,13 @@ export function App() {
     });
   };
 
-  const recordClosedTabs = (
-    entries: Array<{ kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }>
-  ) => {
+  const recordClosedTabs = (entries: OpenFileTab[]) => {
     if (entries.length === 0) return;
     setClosedTabHistory((prev) => {
       const next = [...prev];
       for (const entry of entries) {
-        const entryKey =
-          entry.kind === "channel" ? channelTabKey(entry.channelId) : fileTabKey(entry.tab.tabId);
-        const existingIdx = next.findIndex((item) =>
-          item.kind === "channel"
-            ? channelTabKey(item.channelId) === entryKey
-            : fileTabKey(item.tab.tabId) === entryKey
-        );
+        const entryKey = fileTabKey(entry.tabId);
+        const existingIdx = next.findIndex((item) => fileTabKey(item.tabId) === entryKey);
         if (existingIdx !== -1) next.splice(existingIdx, 1);
         next.push(entry);
       }
@@ -1314,7 +1307,7 @@ export function App() {
     const closing = openFileTabs.find((t) => t.tabId === tabId);
     if (closing?.isDirty && !window.confirm(`放弃「${closing.fileName}」未保存的修改？`)) return;
     if (closing) {
-      recordClosedTabs([{ kind: "file", tab: { ...closing, isDirty: false } }]);
+      recordClosedTabs([{ ...closing, isDirty: false }]);
     }
     setPinnedTabKeys((prev) => prev.filter((k) => k !== fileTabKey(tabId)));
     setOpenFileTabs((prev) => {
@@ -1326,65 +1319,14 @@ export function App() {
     });
   };
 
-  const closeChannelTab = (channelId: string, e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    if (child) return window.close();
-    if (!ownsSession(channelId)) return host?.recall(channelId);
-    rememberOrDiscardClosedSession(channelId);
-    setPinnedTabKeys((prev) => prev.filter((k) => k !== channelTabKey(channelId)));
-    setOpenTabIds((prev) => {
-      const next = prev.filter((id) => id !== channelId);
-      if (activeChannelId === channelId) {
-        setActiveChannelId(next[next.length - 1] ?? "");
-      }
-      return next;
-    });
-  };
-
-  const rememberOrDiscardClosedSession = (channelId: string) => {
-    const remember = () => recordClosedTabs([{ kind: "channel", channelId }]);
-    const channel = channelMap.get(channelId);
-    if (channel?.type !== "dm" || !channel.session || channelId === `ch_dm_${channel.memberBotIds[0]}` ||
-        openFileTabs.some(tab => tab.channelId === channelId) ||
-        drafts[channelId]?.trim() || codeRefs.has(channelId) || pendingAttachments[channelId]?.length || pendingSends.current.has(channelId) ||
-        messageRows.some(message => message.channelId === channelId)) {
-      remember();
-      return;
-    }
-    void api.discardEmptyBotSession(channelId).then(({ deleted }) => {
-      if (!deleted) {
-        remember();
-        return;
-      }
-      setChannels(previous => previous.filter(item => item.id !== channelId));
-      setOpenTabIds(previous => previous.filter(id => id !== channelId));
-      setActiveChannelId(current => current === channelId ? "" : current);
-      setClosedTabHistory(previous => previous.filter(entry => entry.kind !== "channel" || entry.channelId !== channelId));
-      setPinnedTabKeys(previous => previous.filter(key => key !== channelTabKey(channelId)));
-    }).catch(remember);
-  };
-
   const pinnedTabSet = useMemo(() => new Set(pinnedTabKeys), [pinnedTabKeys]);
 
+  // 会话不在顶部标签栏显示（侧边栏已有完整列表），这里只排文件与终端标签。
   const orderedWorkspaceTabs = useMemo(() => {
     type RawTab =
       | { key: string; kind: "terminal"; terminal: ShellTab; title: string; active: boolean }
-      | { key: string; kind: "channel"; channel: ChannelRecord; title: string; active: boolean }
       | { key: string; kind: "file"; fileTab: OpenFileTab; title: string; active: boolean };
     const raw: RawTab[] = [];
-    for (const id of openTabIds) {
-      const ch = channelMap.get(id);
-      if (!ch) continue;
-      const dmBot = ch.type === "dm" ? botMap.get(ch.memberBotIds[0]) : null;
-      const projectName = ch.worktreeBranch || projects.find(p => p.id === ch.projectId)?.name;
-      const title =
-        dmBot && ch.id !== `ch_dm_${dmBot.id}`
-          ? `${projectName || dmBot.name} · ${ch.name}`
-          : dmBot?.name || ch.name;
-      const active =
-        !showSettings && workspaceView === "chat" && !activeFileTabId && activeChannelId === id;
-      raw.push({ key: channelTabKey(id), kind: "channel", channel: ch, title, active: active && !expandedTerminal });
-    }
     for (const ft of openFileTabs) {
       const active = !showSettings && workspaceView === "chat" && activeFileTabId === ft.tabId;
       raw.push({ key: fileTabKey(ft.tabId), kind: "file", fileTab: ft, title: ft.fileName, active: active && !expandedTerminal });
@@ -1396,15 +1338,10 @@ export function App() {
     }
     return orderWorkspaceTabs(raw, pinnedTabSet);
   }, [
-    openTabIds,
     openFileTabs,
-    projects,
-    channelMap,
-    botMap,
     showSettings,
     workspaceView,
     activeFileTabId,
-    activeChannelId,
     pinnedTabSet,
     terminals.tabs,
     expandedTerminal,
@@ -1423,11 +1360,8 @@ export function App() {
   const activeWorkspaceTabKey = useMemo(() => {
     if (expandedTerminal) return `term:${expandedTerminal}`;
     if (activeFileTabId) return fileTabKey(activeFileTabId);
-    if (activeChannelId && openTabIds.includes(activeChannelId)) {
-      return channelTabKey(activeChannelId);
-    }
     return "";
-  }, [activeFileTabId, activeChannelId, openTabIds, expandedTerminal]);
+  }, [activeFileTabId, expandedTerminal]);
 
   const togglePinTab = (tabKey: string) => {
     setPinnedTabKeys((prev) =>
@@ -1441,27 +1375,18 @@ export function App() {
   const closeTabsByKeys = (keysToClose: string[], focusKey?: string) => {
     if (keysToClose.length === 0) return;
     const closeSet = new Set(keysToClose);
-    if (openTabIds.some(id => closeSet.has(channelTabKey(id)) && (child || !ownsSession(id)))) return false;
     const dirty = openFileTabs.filter(t => t.isDirty && closeSet.has(fileTabKey(t.tabId)));
     if (dirty.length && !window.confirm(`放弃 ${dirty.length} 个文件未保存的修改？`)) return false;
     const closing = terminals.tabs.filter(t => closeSet.has(`term:${t.id}`));
     if (closing.length && !terminals.close(closing.map(t => t.id))) return false;
-    const closedEntries: Array<
-      { kind: "channel"; channelId: string } | { kind: "file"; tab: OpenFileTab }
-    > = [];
+    const closedEntries: OpenFileTab[] = [];
     for (const tab of orderedWorkspaceTabs) {
-      if (!closeSet.has(tab.key)) continue;
-      if (tab.kind === "channel") {
-        rememberOrDiscardClosedSession(tab.channel.id);
-      } else if (tab.kind === "file") {
-        closedEntries.push({ kind: "file", tab: { ...tab.fileTab, isDirty: false } });
-      }
+      if (!closeSet.has(tab.key) || tab.kind !== "file") continue;
+      closedEntries.push({ ...tab.fileTab, isDirty: false });
     }
     recordClosedTabs(closedEntries);
 
-    const remainingChannelIds = openTabIds.filter((id) => !closeSet.has(channelTabKey(id)));
     const remainingFileTabs = openFileTabs.filter((ft) => !closeSet.has(fileTabKey(ft.tabId)));
-    setOpenTabIds(remainingChannelIds);
     setOpenFileTabs(remainingFileTabs);
     setPinnedTabKeys((prev) => prev.filter((k) => !closeSet.has(k)));
 
@@ -1471,21 +1396,16 @@ export function App() {
         if (keep) activateTerminal(keep);
       } else if (focusKey.startsWith("ft:")) {
         terminals.setExpanded("");
-    toolOutputs.setExpanded("");
+        toolOutputs.setExpanded("");
         closeSettings();
         setWorkspaceView("chat");
         setActiveFileTabId(focusKey.slice(3));
-      } else if (focusKey.startsWith("ch:")) {
-        openChannelTab(focusKey.slice(3));
       }
       return;
     }
 
     if (activeFileTabId && closeSet.has(fileTabKey(activeFileTabId))) {
       setActiveFileTabId(remainingFileTabs[remainingFileTabs.length - 1]?.tabId ?? "");
-    }
-    if (activeChannelId && closeSet.has(channelTabKey(activeChannelId))) {
-      setActiveChannelId(remainingChannelIds[remainingChannelIds.length - 1] ?? "");
     }
   };
 
@@ -1545,24 +1465,16 @@ export function App() {
   const reopenLastClosedTab = () => {
     for (let i = closedTabHistory.length - 1; i >= 0; i--) {
       const entry = closedTabHistory[i];
-      if (entry.kind === "channel") {
-        if (openTabIds.includes(entry.channelId)) continue;
-        if (!channelMap.has(entry.channelId)) continue;
-        setClosedTabHistory((prev) => prev.filter((_, idx) => idx !== i));
-        openChannelTab(entry.channelId);
-        return;
-      } else {
-        if (entry.tab.channelId && !ownsSession(entry.tab.channelId)) continue;
-        if (openFileTabs.some((t) => t.tabId === entry.tab.tabId)) continue;
-        setClosedTabHistory((prev) => prev.filter((_, idx) => idx !== i));
-        closeSettings();
-        setWorkspaceView("chat");
-        setOpenFileTabs((prev) => [...prev, { ...entry.tab, isPreview: false, isDirty: false }]);
-        terminals.setExpanded("");
-    toolOutputs.setExpanded("");
-        setActiveFileTabId(entry.tab.tabId);
-        return;
-      }
+      if (entry.channelId && !ownsSession(entry.channelId)) continue;
+      if (openFileTabs.some((t) => t.tabId === entry.tabId)) continue;
+      setClosedTabHistory((prev) => prev.filter((_, idx) => idx !== i));
+      closeSettings();
+      setWorkspaceView("chat");
+      setOpenFileTabs((prev) => [...prev, { ...entry, isPreview: false, isDirty: false }]);
+      terminals.setExpanded("");
+      toolOutputs.setExpanded("");
+      setActiveFileTabId(entry.tabId);
+      return;
     }
     showToastMsg("没有可恢复的已关闭标签页");
   };
@@ -3167,7 +3079,7 @@ export function App() {
     setOpenFileTabs(previous => previous.filter(tab => !matches(tab)));
     setActiveFileTabId(current => removed.has(current) ? "" : current);
     setPinnedTabKeys(previous => previous.filter(tabKey => !tabKey.startsWith("ft:") || !removed.has(tabKey.slice(3))));
-    setClosedTabHistory(previous => previous.filter(entry => entry.kind !== "file" || !matches(entry.tab)));
+    setClosedTabHistory(previous => previous.filter(entry => !matches(entry)));
     return result;
   };
 
@@ -3705,7 +3617,7 @@ export function App() {
 
         <div className="topbar-main">
         <div
-          className="tabs-strip"
+          className={`tabs-strip${orderedWorkspaceTabs.length === 0 ? " is-empty" : ""}`}
           ref={tabsRef}
           role="group"
           aria-label="工作区标签"
@@ -3723,71 +3635,6 @@ export function App() {
         >
           {orderedWorkspaceTabs.map((item, idx) => {
             const pinned = pinnedTabSet.has(item.key);
-            if (item.kind === "channel") {
-              const ch = item.channel;
-              const groupMembers =
-                ch.type === "group"
-                  ? ch.memberBotIds.map((botId) => botMap.get(botId) ?? { id: botId, name: botId })
-                  : [];
-              return (
-                <div
-                  key={item.key}
-                  className={`tab-item ${item.active ? "active" : ""} ${pinned ? "pinned" : ""}`}
-                  onContextMenu={(e) =>
-                    openTabContextMenu(e, {
-                      kind: "channel",
-                      tabKey: item.key,
-                      channel: ch,
-                      title: item.title,
-                      pinned,
-                      index: idx,
-                    })
-                  }
-                  onAuxClick={(e) => {
-                    if (e.button === 1) {
-                      e.preventDefault();
-                      closeChannelTab(ch.id, e);
-                    }
-                  }}
-                >
-                  <button
-                    className="tab-select"
-                    aria-pressed={item.active}
-                    title={`${item.title}${ch.workspaceRoot ? "\n" + ch.workspaceRoot : ""}${pinned ? "（已固定 · 右键管理标签）" : "（右键管理标签 · 中键关闭）"}`}
-                    onClick={() => openChannelTab(ch.id)}
-                  >
-                    {ch.type === "group" ? (
-                      <GroupAvatar members={groupMembers} size="xs" />
-                    ) : (
-                      <IconBot size={14} />
-                    )}
-                    <span className="tab-label">{item.title}</span>
-                  </button>
-                  {pinned ? (
-                    <button
-                      type="button"
-                      className="tab-pin-btn"
-                      title="取消固定标签页"
-                      aria-label={`取消固定 ${item.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        togglePinTab(item.key);
-                      }}
-                    >
-                      <IconPin size={11} />
-                    </button>
-                  ) : (
-                    <button
-                      className="tab-close"
-                      aria-label={`关闭 ${item.title}`}
-                      onClick={(e) => closeChannelTab(ch.id, e)}
-                    >
-                      <IconClose size={12} />
-                    </button>
-                  )}
-                </div>
-              );
-            }
             if (item.kind === "terminal") {
               const t = item.terminal;
               return <div key={item.key} className={`tab-item ${item.active ? "active" : ""} ${pinned ? "pinned" : ""}`}
@@ -6856,8 +6703,7 @@ export function App() {
         onTogglePinTab={togglePinTab}
         onKeepPreviewFileTab={pinFileTab}
         onCloseTab={(target) => {
-          if (target.kind === "channel") closeChannelTab(target.channel.id);
-          else if (target.kind === "terminal") terminals.close([target.tabId]);
+          if (target.kind === "terminal") terminals.close([target.tabId]);
           else closeFileTab(target.tabId);
         }}
         onCloseOtherTabs={handleCloseOtherTabs}
@@ -6865,14 +6711,6 @@ export function App() {
         onCloseRightTabs={handleCloseRightTabs}
         onCloseAllTabs={handleCloseAllTabs}
         onReopenClosedTab={reopenLastClosedTab}
-        onRevealChannelInSidebar={(channel) => {
-          setShowSidebar(true);
-          jumpToSession(channel.id);
-        }}
-        onCopyChannelPath={(channel) =>
-          void copyPathToClipboard(resolveChannelWorkspacePath(channel))
-        }
-        onResetChannel={(channel, title) => void handleResetChannelContext(channel.id, title)}
         onCopyFilePath={(relPath) => void copyPathToClipboard(relPath)}
       />
 

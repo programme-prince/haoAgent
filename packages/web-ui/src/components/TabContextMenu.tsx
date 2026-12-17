@@ -1,27 +1,16 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ChannelRecord } from "@haoagent/shared";
 import {
   IconArrowLeft,
   IconArrowRight,
   IconClose,
   IconCopy,
-  IconCrosshair,
   IconPin,
-  IconRefresh,
   IconRotateCcw,
   IconXCircle,
 } from "../icons.js";
 
 export type TabContextTarget =
   | { kind: "terminal"; tabKey: string; tabId: string; pinned: boolean; index: number }
-  | {
-      kind: "channel";
-      tabKey: string;
-      channel: ChannelRecord;
-      title: string;
-      pinned: boolean;
-      index: number;
-    }
   | {
       kind: "file";
       tabKey: string;
@@ -70,9 +59,6 @@ export function TabContextMenu(props: {
   onCloseRightTabs: (targetKey: string) => void;
   onCloseAllTabs: () => void;
   onReopenClosedTab: () => void;
-  onRevealChannelInSidebar: (channel: ChannelRecord) => void;
-  onCopyChannelPath: (channel: ChannelRecord) => void;
-  onResetChannel: (channel: ChannelRecord, title: string) => void;
   onCopyFilePath: (relPath: string) => void;
 }) {
   const { menu, onClose } = props;
@@ -230,29 +216,7 @@ export function TabContextMenu(props: {
       }
     );
 
-    if (target.kind === "channel") {
-      rows.push(
-        { type: "divider", key: "div-channel-util" },
-        {
-          key: "reveal-sidebar",
-          label: "在侧边栏中定位",
-          icon: <IconCrosshair size={14} />,
-          onClick: () => props.onRevealChannelInSidebar(target.channel),
-        },
-        {
-          key: "copy-path",
-          label: "复制工作区路径",
-          icon: <IconCopy size={14} />,
-          onClick: () => props.onCopyChannelPath(target.channel),
-        },
-        {
-          key: "reset-context",
-          label: "重置会话上下文",
-          icon: <IconRefresh size={14} />,
-          onClick: () => props.onResetChannel(target.channel, target.title),
-        }
-      );
-    } else if (target.kind === "file") {
+    if (target.kind === "file") {
       rows.push(
         { type: "divider", key: "div-file-util" },
         {
