@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { CheckpointPreview, CheckpointSummary, DiskChange, DiskSummary } from "@haoagent/shared";
+import { RecoveryConfirm, RecoveryResult } from "./RecoveryActions.js";
 import { api } from "../api.js";
 import { IconClose } from "../icons.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
@@ -8,7 +9,10 @@ import "./checkpoint-preview.css";
 
 const states = { done: "已完成", error: "失败", running: "采集中", cancelled: "已取消", interrupted: "重启中断" };
 const kinds = { added: "新增", deleted: "删除", modified: "修改", index: "仅索引", unknown: "无法确认" };
-type Props = { turnId: string; channelId: string; dirty?: boolean; terminal?: boolean };
+type Props = {
+  turnId: string; channelId: string; turnLabel: string; dirty?: boolean; terminal?: boolean;
+  onFork?: () => void; onRecovered?: (paths: string[]) => void;
+};
 
 export function CheckpointButton(props: Props) {
   const [open, setOpen] = useState(false);
@@ -47,8 +51,11 @@ function Version({ title, disk }: { title: string; disk?: DiskSummary }) {
   </details>;
 }
 
-function PreviewDialog({ turnId, channelId, dirty, terminal, close }: Props & { close: () => void }) {
-  const dialog = useWorkspaceDialog<HTMLDivElement>(close);
+function PreviewDialog({ turnId, channelId, turnLabel, dirty, terminal, onFork, onRecovered, close }: Props & { close: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [writeError, setWriteError] = useState("");
+  const dialog = useWorkspaceDialog<HTMLDivElement>(close, busy);
   const [records, setRecords] = useState<CheckpointSummary[]>();
   const [selected, setSelected] = useState("");
   const [preview, setPreview] = useState<CheckpointPreview>();
@@ -57,6 +64,7 @@ function PreviewDialog({ turnId, channelId, dirty, terminal, close }: Props & { 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    setConfirming(false);
     setError("");
     setPreview(undefined);
     void (async () => {
@@ -73,19 +81,39 @@ function PreviewDialog({ turnId, channelId, dirty, terminal, close }: Props & { 
   }, [channelId, turnId, selected, refresh]);
   const comparable = preview?.before.identity && preview.before.identity === preview.after?.identity &&
     preview.before.identity === preview.current?.identity;
-  const blockers = [...(preview?.blockers ?? []), ...(dirty ? ["当前窗口有未保存编辑"] : []), ...(terminal ? ["当前目录有活动终端"] : [])];
-  return <div className="modal-backdrop" onClick={e => { if (e.target === e.currentTarget) close(); }}>
-    <div ref={dialog} tabIndex={-1} className="modal checkpoint-dialog" role="dialog" aria-modal="true" aria-label="只读恢复预览">
-      <div className="modal-header"><h3>磁盘检查点 · 只读恢复预览</h3>
-        <button className="icon-btn" type="button" aria-label="关闭预览" onClick={close}><IconClose /></button></div>
+  const plan = preview?.recovery;
+  const blockers = [...(plan?.blockers ?? preview?.blockers ?? []), ...(dirty ? ["当前窗口有未保存编辑"] : []), ...(terminal ? ["当前目录有活动终端"] : [])];
+  async function commit() {
+    if (busy || !preview || !plan?.confirmation || blockers.length) return;
+    setBusy(true);
+    setWriteError("");
+    try {
+      const { record } = await api.recoverCheckpoint(channelId, preview.checkpoint.id, plan.action, plan.confirmation, preview.previewVersion);
+      onRecovered?.(record.completed);
+    } catch (error) {
+      setWriteError(error instanceof Error ? error.message : "无法确认执行结果，请重新检查");
+    } finally {
+      setBusy(false);
+      setConfirming(false);
+      setPreview(undefined);
+      setRefresh(n => n + 1);
+    }
+  }
+  return <div className="modal-backdrop" onClick={e => { if (!busy && e.target === e.currentTarget) close(); }}>
+    <div ref={dialog} tabIndex={-1} className="modal checkpoint-dialog" role="dialog" aria-modal="true" aria-label="恢复预览">
+      <div className="modal-header"><h3>磁盘检查点 · 恢复预览</h3>
+        <button className="icon-btn" type="button" aria-label="关闭预览" disabled={busy} onClick={close}><IconClose /></button></div>
       <div className="modal-body">
-        <div>直接比较轮前、轮末和当前磁盘。变化可能来自 Shell 或其他会话，无法归因到具体工具。不会写回文件。</div>
-        {!!records?.length && <select aria-label="选择检查点" value={selected || records[0].id} onChange={e => setSelected(e.target.value)}>
+        <strong>{turnLabel}</strong>
+        <div>预览只读取磁盘。变化可能来自 Shell 或其他会话。仅在确认后写入文件。</div>
+        {writeError && <div className="review-warning" role="alert">{writeError}</div>}
+        {!!records?.length && <select disabled={busy || confirming} aria-label="选择检查点" value={selected || records[0].id} onChange={e => { setPreview(undefined); setWriteError(""); setSelected(e.target.value); }}>
           {records.map(r => <option key={r.id} value={r.id}>第 {r.attempt} 次 · {r.botId} · {states[r.status]} · {new Date(r.startedAt).toLocaleString()}</option>)}
         </select>}
         {error ? <div className="project-error" role="alert">{error}</div> : records?.length === 0 ?
           <div className="checkpoint-notice">本轮没有可用快照，可能未采集或已过期。仍可查看审查页的工具记录。</div>
           : !preview ? <div>正在读取磁盘版本…</div> : <>
+            {plan?.record && <RecoveryResult record={plan.record} />}
             <div className="checkpoint-notice">
               <strong>{preview.before.managed ? "受管 Worktree" : "普通目录"} · {blockers.length ? "存在恢复阻断项" : "未发现已知冲突"}</strong>
               <div>{preview.before.cwd}</div>
@@ -99,12 +127,21 @@ function PreviewDialog({ turnId, channelId, dirty, terminal, close }: Props & { 
             {!comparable && <div className="review-warning">版本缺失或工作区身份不同，部分差异无法比较。</div>}
             {preview.after && <Changes title="本轮磁盘变化" files={preview.changes} />}
             {preview.current && preview.after && <Changes title="轮后变化 · 可能含手动编辑" files={preview.later} />}
-            {preview.current && <Changes title="回到轮前将影响的文件 · 当前 → 轮前" files={preview.restore} />}
+            {plan?.action === "undo" ? <Changes title="撤销将影响的文件 · 当前 → 备份" files={plan.files} /> :
+              preview.current && <Changes title="回到轮前将影响的文件 · 当前 → 轮前" files={preview.restore} />}
             <small>重命名按删除和新增列出。忽略文件不在范围内，未跟踪文件不保存正文。仅显示可比的版本。</small>
           </>}
       </div>
-      <div className="modal-footer"><button className="btn" type="button" onClick={() => setRefresh(n => n + 1)}>重新检查</button>
-        <button className="btn primary" type="button" onClick={close}>关闭</button></div>
+      {confirming && plan && preview && !blockers.length ?
+        <RecoveryConfirm plan={plan} turn={turnLabel} cwd={preview.before.cwd} busy={busy}
+          cancel={() => setConfirming(false)} confirm={() => void commit()} /> :
+        <div className="modal-footer recovery-buttons">
+          {onFork && <button className="btn" type="button" disabled={busy} onClick={() => { close(); onFork(); }}>从这里另开对话，保留当前文件</button>}
+          {plan && <button className="btn primary" type="button" disabled={busy || !!blockers.length || !plan.confirmation}
+            onClick={() => setConfirming(true)}>{plan.action === "undo" ? "撤销恢复" : "从此轮之前恢复文件并继续"}</button>}
+          <button className="btn" type="button" disabled={busy} onClick={() => { setPreview(undefined); setWriteError(""); setRefresh(n => n + 1); }}>重新检查</button>
+          <button className="btn" type="button" disabled={busy} onClick={close}>关闭</button>
+        </div>}
     </div>
   </div>;
 }

@@ -5832,6 +5832,12 @@ export function App() {
                     {!isStreaming && loadedChannelId === activeChannel.id && (
                       <SessionReview key={JSON.stringify([activeChannel.id, chatWorkspace])} messages={messages}
                         checkpoints={!!(activeChannel.projectId || activeChannel.worktreeBranch)}
+                        onFork={message => void handleForkFromMessage(message)}
+                        onRecovered={paths => {
+                          setOpenFileTabs(tabs => tabs.filter(tab => tab.isDirty || tab.channelId !== activeChannel.id ||
+                            (tab.scope !== "git-changes" && (tab.scope !== "workspace" || !paths.includes(tab.relPath)))));
+                          void refreshProject();
+                        }}
                         dirty={openFileTabs.some(tab => tab.isDirty)}
                         terminal={terminals.inUse(chatWorkspace) || floating.inUse(chatWorkspace)}
                         channelId={activeChannel.id} workspace={chatWorkspace} onOpenChange={openSessionChange}

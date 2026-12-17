@@ -20,7 +20,9 @@ async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, tim
   try {
     const pathspec = args[0] === "check-ignore" ? [] : ["--literal-pathspecs"];
     const defaultTimeout = args[0] === "worktree" && ["add", "remove"].includes(args[1]) ? 120000 : 15000;
-    const { stdout } = await run("git", ["--no-optional-locks", ...pathspec, "-c", "core.fsmonitor=false", ...args], {
+    // A read-only diff can refresh index stat bytes after a restore, invalidating undo.
+    const diffOptions = args[0] === "diff" ? ["-c", "diff.autoRefreshIndex=false"] : [];
+    const { stdout } = await run("git", ["--no-optional-locks", ...pathspec, "-c", "core.fsmonitor=false", ...diffOptions, ...args], {
       cwd, windowsHide: true, maxBuffer, timeout: timeoutMs ?? defaultTimeout,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });

@@ -57,8 +57,10 @@ function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAn
   );
 }
 
-export function SessionReview({ checkpoints, dirty, terminal, messages, channelId, workspace, onOpenChange, onAnnotate, onNet }: {
+export function SessionReview({ checkpoints, onFork, onRecovered, dirty, terminal, messages, channelId, workspace, onOpenChange, onAnnotate, onNet }: {
   checkpoints?: boolean;
+  onFork?: (message: MessageRecord) => void;
+  onRecovered?: (paths: string[]) => void;
   dirty?: boolean;
   terminal?: boolean;
   messages: MessageRecord[];
@@ -113,7 +115,9 @@ export function SessionReview({ checkpoints, dirty, terminal, messages, channelI
           </option>)}
         </select>
         <button type="button" className="btn xs" onClick={onNet}>磁盘净变化 · HEAD</button>
-        {selected && <CheckpointButton key={selected.user.id} channelId={channelId} turnId={selected.user.id} dirty={dirty} terminal={terminal} />}
+        {selected && <CheckpointButton key={selected.user.id} channelId={channelId} turnId={selected.user.id} dirty={dirty}
+          turnLabel={`第 ${turns.indexOf(selected) + 1} 轮 · ${selected.user.content.trim().slice(0, 64) || "附件消息"}`}
+          onFork={onFork && (() => onFork(selected.user))} onRecovered={onRecovered} terminal={terminal} />}
         {incomplete && <button type="button" className="btn xs" disabled={loading}
           onClick={loadMore}>{loading ? "加载中…" : error ? "重试加载" : "加载更早记录"}</button>}
       </div>

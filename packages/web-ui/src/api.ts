@@ -10,6 +10,7 @@ import type {
   ChannelRecord,
   CheckpointSummary,
   CheckpointPreview,
+  RecoveryRecord,
   ClaudeContextUsage,
   CreateAutomationInput,
   CreateBotInput,
@@ -156,6 +157,10 @@ export const api = {
     }),
   checkpoints: (channelId: string, turnId: string, signal: AbortSignal) =>
     request<{ checkpoints: CheckpointSummary[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/checkpoints?turn=${encodeURIComponent(turnId)}`, { signal }),
+  recoverCheckpoint: (channelId: string, id: string, action: "restore" | "undo", confirmation: string, previewVersion: string) =>
+    request<{ record: RecoveryRecord }>(`/api/v1/channels/${encodeURIComponent(channelId)}/checkpoints/${encodeURIComponent(id)}`, {
+      method: "POST", headers: { Authorization: "Confirm-Checkpoint" }, body: JSON.stringify({ action, confirmation, previewVersion }),
+    }),
   checkpointPreview: (channelId: string, id: string, signal: AbortSignal) =>
     request<CheckpointPreview>(`/api/v1/channels/${encodeURIComponent(channelId)}/checkpoints/${encodeURIComponent(id)}`, { signal }),
   projectRuns: () => request<{ runs: ProjectRun[] }>("/api/v1/project-runs"),
