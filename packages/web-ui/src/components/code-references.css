@@ -1,0 +1,17 @@
+.code-refs {
+  max-height: min(25vh, 200px);
+  overflow: auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-secondary);
+  font-size: var(--font-body-sm-size);
+}
+.code-refs header { overflow-wrap: anywhere; margin-bottom: 4px; }
+.code-ref { display: flex; min-width: 0; gap: 4px; align-items: baseline; }
+.code-ref details { flex: 1; min-width: 0; }
+.code-ref summary { color: var(--color-accent); cursor: pointer; overflow-wrap: anywhere; }
+.code-ref strong { margin-left: 8px; color: var(--color-warning); }
+.code-ref pre { overflow: auto; margin: 4px 0; padding: 8px; background: var(--color-surface-chrome); border-radius: var(--radius-sm); }
+.code-ref button { background: transparent; color: var(--color-secondary); border: none; border-radius: var(--radius-xs); padding: 4px; font: inherit; cursor: pointer; }
+.code-ref button:hover { color: var(--color-accent); background: var(--color-surface-hover); }
+.code-ref svg { vertical-align: middle; }

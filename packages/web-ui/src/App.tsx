@@ -94,6 +94,8 @@ import {
 import { useGitWorkspace } from "./components/GitPanel.js";
 import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPane.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
+import { CodeReferences, useCodeReferences } from "./components/CodeReferences.js";
+import { type CodeReference, type CodeSelection, formatReferences } from "./code-references.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
@@ -579,6 +581,12 @@ export function App() {
   const activeDmBot = activeChannel?.type === "dm" ? botMap.get(activeChannel.memberBotIds[0]) ?? null : null;
   const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
     activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
+  const codeRefs = useCodeReferences(activeChannelId, workspaceDir);
+  const checkingRefs = useRef(new Set<string>());
+  const sendInputs = { channel: activeChannelId, workspaceDir, draft, refs: codeRefs.items,
+    attachments: pendingAttachments[activeChannelId], reply: replyTargets[activeChannelId], group: groupReplyDrafts[activeChannelId] };
+  const currentSendInputs = useRef(sendInputs);
+  currentSendInputs.current = sendInputs;
   const terminalPrefs = useTerminalPreferences();
   const { prefs: chatAppearance } = useChatAppearance();
   const floating = useTerminals("floating", terminalPrefs.value.directory || terminalPrefs.home, true, terminalPrefs.value.shell, true);
@@ -1096,7 +1104,7 @@ export function App() {
     openChannelTab(channelId);
   };
 
-  const openFileInCenter = (bot: BotConfig, relPath: string, pin = false) => {
+  const openFileInCenter = (bot: BotConfig, relPath: string, pin = false, line?: number) => {
     saveVisibleChatScroll();
     const tabId = `file:${bot.id}:${relPath}`;
     const fileName = relPath.split("/").pop() || relPath;
@@ -1105,14 +1113,15 @@ export function App() {
     setOpenFileTabs((prev) => {
       const existingIdx = prev.findIndex((t) => t.tabId === tabId);
       if (existingIdx !== -1) {
-        if (pin && prev[existingIdx].isPreview) {
-          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false } : t));
+        if (line || (pin && prev[existingIdx].isPreview)) {
+          return prev.map((t, i) => (i === existingIdx ? { ...t, isPreview: false, jump: line ? { line } : undefined } : t));
         }
         return prev;
       }
       const nextTab: OpenFileTab = {
         tabId,
         scope: "bot",
+        jump: line ? { line } : undefined,
         botId: bot.id,
         botName: bot.name,
         relPath,
@@ -1295,7 +1304,7 @@ export function App() {
     const channel = channelMap.get(channelId);
     if (channel?.type !== "dm" || !channel.session || channelId === `ch_dm_${channel.memberBotIds[0]}` ||
         openFileTabs.some(tab => tab.channelId === channelId) ||
-        drafts[channelId]?.trim() || pendingAttachments[channelId]?.length || pendingSends.current.has(channelId) ||
+        drafts[channelId]?.trim() || codeRefs.has(channelId) || pendingAttachments[channelId]?.length || pendingSends.current.has(channelId) ||
         messageRows.some(message => message.channelId === channelId)) {
       remember();
       return;
@@ -2522,15 +2531,32 @@ export function App() {
     const text = draft.trim();
     const attached = pendingAttachments[activeChannelId] ?? [];
     const replyTarget = replyTargets[activeChannelId] ?? null;
-    if ((!text && attached.length === 0) || !activeChannelId) return;
+    if ((!text && !codeRefs.items.length && attached.length === 0) || !activeChannelId) return;
     if (attached.some((a) => a.uploading)) {
       showToastMsg("附件正在上传，请稍候再发送");
       return;
     }
     const mode: "normal" | "queue" | "steer" =
       explicitMode ?? (isStreaming ? "queue" : "normal");
+    let references = "";
+    if (codeRefs.items.length) {
+      if (checkingRefs.current.has(activeChannelId)) return;
+      checkingRefs.current.add(activeChannelId);
+      try {
+        const stale = await codeRefs.check();
+        // A slow disk read must not clear a newer draft or send to a different session.
+        if ((Object.keys(sendInputs) as (keyof typeof sendInputs)[]).some(key => currentSendInputs.current[key] !== sendInputs[key])) {
+          return showToastMsg("会话或草稿已更改，请重新发送");
+        }
+        codeRefs.setStale(stale);
+        if (stale.size && !window.confirm(`${stale.size} 条引用的原片段可能已过期，仍发送引用时的快照？`)) return;
+        references = formatReferences(codeRefs.items, stale);
+      } finally {
+        checkingRefs.current.delete(activeChannelId);
+      }
+    }
     const baseContent =
-      text ||
+      [text, references].filter(Boolean).join("\n\n") ||
       `请查看我上传的 ${attached.length} 个文件：${attached.map((a) => a.name || a.path).join("、")}`;
     const finalContent = replyTarget
       ? `> 引用 ${replyTarget.senderName}：${replyTarget.preview}\n\n${baseContent}`
@@ -2544,6 +2570,7 @@ export function App() {
     let uploadedAttachments: AttachmentRecord[] | null = null;
     pendingSends.current.set(channelId, (pendingSends.current.get(channelId) ?? 0) + 1);
     setDraft("");
+    if (references) codeRefs.clear(channelId);
     setGroupReplyDrafts((prev) => ({ ...prev, [channelId]: undefined }));
     if (replyTarget) {
       setReplyTargets((prev) => ({ ...prev, [channelId]: null }));
@@ -2580,6 +2607,7 @@ export function App() {
       }
     } catch (err) {
       setDraft((current) => current || text);
+      if (references) codeRefs.restore();
       if (groupReply) setGroupReplyDrafts((prev) => ({ ...prev, [channelId]: prev[channelId] ?? groupReply }));
       if (attached.length > 0) {
         const restored = attached.map((item, idx) => {
@@ -3141,6 +3169,34 @@ export function App() {
     requestAnimationFrame(() => composerRef.current?.focus());
   } : undefined;
 
+  const referenceSelection = (tab: OpenFileTab, selection: CodeSelection, savedVersion: string) => {
+    const target = tab.channelId ? channelMap.get(tab.channelId) : activeChannel;
+    if (!target) return showToastMsg("请先打开接收引用的会话");
+    const scope = tab.channelId ? tab.scope === "workspace" ? "workspace" : "channel" : "bot";
+    const owner = botMap.get(target.memberBotIds[0]);
+    const root = target.type === "group" ? resolveChannelWorkspacePath(target) : target.workspaceRoot || (owner && resolveBotWorkspacePath(owner));
+    const workspace = scope === "bot" ? `${systemInfo?.botsDir}/${tab.botId}` : scope === "channel" &&
+      root === `${systemInfo?.groupsDir}\\${target.id}\\workspace` ? `${systemInfo?.groupsDir}/${target.id}` : root;
+    if (!workspace || !systemInfo) return showToastMsg("工作区尚未就绪");
+    if ((target.id !== activeChannelId || scope !== "workspace") &&
+        !window.confirm(`将 ${workspace}/${tab.relPath} 的选区加入「${target.name}」的草稿？`)) return;
+    codeRefs.add({ ...selection, savedVersion, workspace, scope, botId: tab.botId, channelId: target.id,
+      id: crypto.randomUUID(), tabId: tab.tabId, path: tab.relPath });
+    openChannelTab(target.id);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  const jumpToReference = (ref: CodeReference) => {
+    if (!activeChannel || ref.channelId !== activeChannel.id) return;
+    if (ref.scope === "bot") {
+      const bot = botMap.get(ref.botId!);
+      if (bot) openFileInCenter(bot, ref.path, true, ref.start);
+      return;
+    }
+    if (ref.scope === "workspace" && ref.workspace !== workspaceDir) return showToastMsg("原工作区已变化，请查看引用快照");
+    openChannelFileInCenter(activeChannel, ref.path, true, ref.scope, ref.start);
+  };
+
   const openTerminalFile = (absolutePath: string, line?: number) => {
     const plan = planChatFileOpen({ absolutePath, workspace: workspaceDir, line,
       hasActiveChannel: !!activeChannel, hasDesktopReveal: false });
@@ -3352,6 +3408,7 @@ export function App() {
       await Promise.all([api.deleteChannel(id), minAnimDelay]);
       cleanupDeletedChannelTabs(id);
       setMessages(prev => prev.filter(row => row.channelId !== id));
+      codeRefs.clear(id);
       setDrafts(prev => { const next = { ...prev }; delete next[id]; return next; });
       setPendingAttachments(prev => { const next = { ...prev }; delete next[id]; return next; });
       setChannels((prev) => prev.filter((ch) => ch.id !== id));
@@ -5940,6 +5997,9 @@ export function App() {
                       onMove={moveDraftReply}
                     />
                   )}
+                  {codeRefs.items.length > 0 && (
+                    <CodeReferences refs={codeRefs} receiver={activeChannel.name} onJump={jumpToReference} />
+                  )}
                   {channelAttachments.length > 0 && (
                     <div className="composer-attachments" aria-label="已添加附件列表">
                       {channelAttachments.map((att, idx) => {
@@ -6226,11 +6286,11 @@ export function App() {
                           (activeDmBot?.extraMcpServers?.length ?? 0)
                         }
                       />
-                      {isStreaming && !draft.trim() && !channelAttachments.length ? (
+                      {isStreaming && !draft.trim() && !channelAttachments.length && !codeRefs.items.length ? (
                         <button type="button" className="send-circle stop" title="停止当前运行" aria-label="停止当前运行"
                           onClick={() => void api.cancelChannel(activeChannel.id)}><IconStop size={11} /></button>
                       ) : (
-                        <button type="button" className="send-circle" disabled={!draft.trim() && !channelAttachments.length}
+                        <button type="button" className="send-circle" disabled={!draft.trim() && !channelAttachments.length && !codeRefs.items.length}
                           title={isStreaming ? "发送并排队" : "发送"} aria-label={isStreaming ? "发送并排队" : "发送"}
                           onClick={() => void handleSend(isStreaming ? "queue" : "normal")}><IconArrowUp size={15} /></button>
                       )}
@@ -6274,6 +6334,8 @@ export function App() {
                 hidden={isHidden}
                 onClose={() => closeFileTab(tab.tabId)}
                 onDirtyChange={setFileTabDirty}
+                onReference={(selection, saved) => referenceSelection(tab, selection, saved)}
+                onBuffer={codeRefs.setBuffer}
                 workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
                   projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
                 onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}

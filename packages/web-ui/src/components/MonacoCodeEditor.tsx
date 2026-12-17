@@ -1,3 +1,4 @@
+import { codeSelection, type CodeSelection } from "../code-references.js";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
@@ -17,6 +18,7 @@ export interface MonacoCodeEditorProps {
   readOnly?: boolean;
   hidden?: boolean;
   onChange?: (value: string) => void;
+  onReference?: (selection: CodeSelection) => void;
   onSave?: () => void;
 }
 
@@ -34,6 +36,7 @@ function MonacoCodeEditorImpl({
   hidden = false,
   onChange,
   onSave,
+  onReference,
 }: MonacoCodeEditorProps) {
   const safeValue = typeof value === "string" ? value : "";
   const isLargeFile = safeValue.length > LARGE_FILE_CHAR_THRESHOLD;
@@ -42,8 +45,8 @@ function MonacoCodeEditorImpl({
   const latestValueRef = useRef(safeValue);
   latestValueRef.current = safeValue;
   const eolRef = useRef<"\r\n" | "\n" | null>(null);
-  const callbacksRef = useRef({ onChange, onSave });
-  callbacksRef.current = { onChange, onSave };
+  const callbacksRef = useRef({ onChange, onSave, onReference });
+  callbacksRef.current = { onChange, onSave, onReference };
   const jumpRef = useRef(jump);
   jumpRef.current = jump;
 
@@ -84,6 +87,19 @@ function MonacoCodeEditorImpl({
     }
 
     if (jumpRef.current) reveal(editor, jumpRef.current.line);
+    editor.addAction({
+      id: "haoagent.referenceSelection",
+      label: "引用到会话草稿",
+      precondition: "editorHasSelection",
+      contextMenuGroupId: "navigation",
+      contextMenuOrder: 0,
+      run: current => {
+        const range = current.getSelection();
+        const model = current.getModel();
+        if (!range || range.isEmpty() || !model) return;
+        callbacksRef.current.onReference?.(codeSelection(model.getValue(), model.getValueInRange(range), range));
+      },
+    });
     editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, () => {
       callbacksRef.current.onSave?.();
     });
