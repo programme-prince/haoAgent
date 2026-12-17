@@ -5,7 +5,7 @@ import type { CollabEngine } from "./collab-engine.js";
 import { pack, unpack } from "./checkpoints.js";
 import { compareDisk, digest, type Snapshot } from "./checkpoint-disk.js";
 import { intermediate, replaceFile, validatePlan, verifyPaths, checkGitLocks } from "./recovery-files.js";
-import { windowReport, type WindowOccupancy } from "./recovery-windows.js";
+import { windowReport, type WindowProbe, type WindowProbeProvider } from "./recovery-windows.js";
 
 type State = {
   id: string;
@@ -34,7 +34,8 @@ export class CheckpointRecovery {
   private grants = new Map<string, Grant>();
   private busy = false;
 
-  constructor(private db: DatabaseSync, private engine: CollabEngine, private probe?: WindowOccupancy) {
+  constructor(private db: DatabaseSync, private engine: CollabEngine, private probe?: WindowProbeProvider,
+    private currentWindowReasons?: (target: WindowProbe) => string[]) {
     // Do not touch the workspace on startup. Reconcile the single outstanding file on next preview.
     db.exec(`UPDATE checkpoint_recoveries SET state=json_set(state,'$.status','interrupted')
       WHERE json_extract(state,'$.status') IN ('applying','undoing')`);
@@ -149,6 +150,8 @@ export class CheckpointRecovery {
       if (live.before.version !== before.version || live.after?.version !== backup.version) throw new Error("快照版本已变化");
       const guard = () => {
         if (Date.now() >= grant.expiresAt || Date.now() - report.checkedAt > 3000) throw new Error("检查已过期");
+        const windowReasons = this.currentWindowReasons?.(context);
+        if (windowReasons?.length) throw new Error(windowReasons.join(" · "));
         checkGitLocks(expected);
         const channel = this.engine.getChannel(channelId);
         if (!channel || channel.archived || channel.workspaceRoot !== context.cwd ||

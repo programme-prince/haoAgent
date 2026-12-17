@@ -62,9 +62,15 @@ function createWindowHarness() {
     })`);
     throw new Error(`Timeout waiting for ${expr}\nDiag: ${JSON.stringify(diag, null, 2)}`);
   };
-  const typeInFocused = async (text) => {
-    await run(`document.querySelector('.term-screen[data-active="true"]:not([hidden]) textarea.xterm-helper-textarea')?.focus()`);
-    w.webContents.insertText(text);
+  const typeInFocused = async (text, pid) => {
+    w.showInactive();
+    const screen = pid ? '.term-screen[data-pid="' + pid + '"]:not([hidden])' : '.term-screen[data-active="true"]:not([hidden])';
+    const selector = JSON.stringify(screen);
+    await wait('!!document.querySelector(' + selector + ')?.querySelector("textarea.xterm-helper-textarea")');
+    await run('document.querySelector(' + selector + ').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));' +
+      'document.querySelector(' + selector + ').querySelector("textarea.xterm-helper-textarea").focus()');
+    await wait('document.activeElement.closest(' + selector + ')?.dataset.active === "true"');
+    await w.webContents.insertText(text);
     await sleep(100);
     w.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
     w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
@@ -109,25 +115,25 @@ async function verify() {
   await h.run(`document.querySelector('[aria-label="切换终端"]').click()`);
   await h.wait(`Number(document.querySelector('.term-screen:not([hidden])')?.dataset.pid || 0) > 0`);
   const pid1 = Number(await h.run(`document.querySelector('.term-screen:not([hidden])').dataset.pid`));
-  await h.typeInFocused('set T23_VAR=ALIVE_42');
+  await h.typeInFocused('set T23_VAR=ALIVE_42', pid1);
   await sleep(200);
   await h.run(`document.querySelector('[title="左右分屏"]').click()`);
   await h.wait(`document.querySelectorAll('.term-screen:not([hidden])').length === 2`);
   await h.wait(`Array.from(document.querySelectorAll('.term-screen:not([hidden])')).every(el => Number(el.dataset.pid || 0) > 0)`);
   const pid2 = Number(await h.run(`document.querySelector('.term-screen[data-active="true"]:not([hidden])').dataset.pid`));
   assert.ok(pid1 > 0 && pid2 > 0 && pid1 !== pid2);
-  await h.typeInFocused('set T23_SPLIT=SECOND_99');
+  await h.typeInFocused('set T23_SPLIT=SECOND_99', pid2);
   await sleep(200);
 
   // Tab 2: outputs a sensitive API key and exits 0 -> becomes read-only redacted history!
-  await h.run(`document.querySelector('[title="新建终端"]').click()`);
+  await h.run(`document.querySelector('[aria-label="新建终端"]').click()`);
   await h.wait(`document.querySelectorAll('.term-tab').length === 2`);
   await h.wait(`Number(document.querySelector('.term-screen:not([hidden])')?.dataset.pid || 0) > 0`);
   await h.typeInFocused('echo SECRET_LINE sk-proj-supersecret1234567890abcdef && exit 0');
   await h.wait(`(document.querySelector('.term-screen:not([hidden]) .term-end')?.innerText || '').includes('退出码 0')`);
 
   // Tab 3: open and MANUALLY CLOSE -> must NEVER resurrect!
-  await h.run(`document.querySelector('[title="新建终端"]').click()`);
+  await h.run(`document.querySelector('[aria-label="新建终端"]').click()`);
   await h.wait(`document.querySelectorAll('.term-tab').length === 3`);
   await h.wait(`Number(document.querySelector('.term-screen:not([hidden])')?.dataset.pid || 0) > 0`);
   await h.run(`document.querySelector('[title="结束并关闭当前终端"]').click()`);
@@ -148,7 +154,7 @@ async function verify() {
   assert.deepEqual(new Set(reloadPids), new Set([pid1, pid2]), `Expected exact same PIDs [${pid1},${pid2}] after reload, got ${JSON.stringify(reloadPids)}`);
 
   // Verify shell state truly survived in the live process!
-  await h.typeInFocused('echo CHECK_SPLIT_%T23_SPLIT%');
+  await h.typeInFocused('echo CHECK_SPLIT_%T23_SPLIT%', pid2);
   await h.wait(`Array.from(document.querySelectorAll('.term-screen:not([hidden]) .xterm-rows')).some(el => el.innerText.includes('CHECK_SPLIT_SECOND_99'))`);
   const reloadShot = await h.snap('T23-reload-reattached.png');
 
@@ -171,7 +177,7 @@ async function verify() {
   // Verify Pane 1 still holds T23_VAR=ALIVE_42!
   await h.run(`document.querySelector('.term-screen[data-pid="${pid1}"]')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
   await h.wait(`document.querySelector('.term-screen[data-pid="${pid1}"]')?.dataset.active === 'true'`);
-  await h.typeInFocused('echo CHECK_MAIN_%T23_VAR%');
+  await h.typeInFocused('echo CHECK_MAIN_%T23_VAR%', pid1);
   await h.wait(`(document.querySelector('.term-screen[data-pid="${pid1}"] .xterm-rows')?.innerText || '').includes('CHECK_MAIN_ALIVE_42')`);
 
   // Check Tab 2: MUST be read-only history snapshot, secret REDACTED in persisted storage, and NOT resurrected as live!

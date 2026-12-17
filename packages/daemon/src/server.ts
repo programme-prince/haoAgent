@@ -110,10 +110,10 @@ import { SettingsStore } from "./core/settings-store.js";
 import { discoverLocalSkills, readLocalSkillContent, syncBotSkills } from "./core/skills-sync.js";
 import { openDaemonDatabase } from "./db/schema.js";
 import { CheckpointRecovery } from "./core/checkpoint-recovery.js";
-import type { WindowOccupancy } from "./core/recovery-windows.js";
+import type { WindowProbeProvider } from "./core/recovery-windows.js";
 
 export interface DaemonServerOptions {
-  windowOccupancy?: WindowOccupancy;
+  windowOccupancy?: WindowProbeProvider;
   host?: string;
   port?: number;
   dataDir?: string;
@@ -562,7 +562,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const { projectRuns, checkpoints } = collabEngine;
-  const recovery = new CheckpointRecovery(db, collabEngine, options.windowOccupancy);
+  const windowOccupancy = new WindowOccupancy();
+  const recovery = new CheckpointRecovery(db, collabEngine,
+    options.windowOccupancy ?? (async target => {
+      const reasons = await windowOccupancy.verify(target);
+      return { checkedAt: Date.now(), reasons };
+    }),
+    options.windowOccupancy ? undefined : target => windowOccupancy.reasons(target));
   const checkpointCleanup = setInterval(() => checkpoints.clean(), 60 * 60_000);
   checkpointCleanup.unref();
   automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
@@ -2523,7 +2529,6 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const wss = new WebSocketServer({ server, path: "/ws" });
   const wsSubs = new Map<WebSocket, Set<string>>();
 
-  const windowOccupancy = new WindowOccupancy();
   wss.on("connection", (ws, req) => {
     const url = new URL(req.url || "/", "http://localhost");
     windowOccupancy.connect(ws, url.searchParams.get("window") || "");

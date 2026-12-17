@@ -1,12 +1,14 @@
 // B3/B4 isolated Electron smoke. Build all packages and desktop before running.
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { registerSessionWindows } from '../dist/session-windows.js';
 
 const tmp = mkdtempSync(join(tmpdir(), 'hao-b4-ui-'));
 app.setPath('userData', tmp);
@@ -15,7 +17,8 @@ process.env.HAOAGENT_HOST = '127.0.0.1';
 delete process.env.HAOAGENT_EXPECT_IPC_PRIVACY_KEY;
 const { startDaemonServer } = await import('../../../packages/daemon/dist/server.js');
 const url = new URL('../../../packages/web-ui/dist/index.html', import.meta.url).href;
-let win, daemon;
+let win, daemon, childDaemon;
+app.on('window-all-closed', () => {});
 const run = code => win.webContents.executeJavaScript(code, true);
 async function wait(expr) {
   for (let i = 0; i < 160; i++) {
@@ -52,6 +55,37 @@ async function request(path, body) {
   return data;
 }
 
+async function launchRecoveryDaemon() {
+  const entry = fileURLToPath(new URL('../../../packages/daemon/dist/index.js', import.meta.url));
+  childDaemon = spawn(process.execPath, [entry], {
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HAOAGENT_RUN_DAEMON: '1', HAOAGENT_PORT: '0' },
+  });
+  const startupSignal = AbortSignal.timeout(15000);
+  const baseUrl = await new Promise((resolve, reject) => {
+    startupSignal.addEventListener('abort', () => reject(new Error('Recovery daemon did not start')), { once: true });
+    childDaemon.once('error', reject);
+    childDaemon.once('exit', code => reject(new Error('Recovery daemon exited: ' + code)));
+    let output = '';
+    childDaemon.stdout.on('data', chunk => {
+      output = (output + chunk).slice(-8192);
+      const match = output.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/);
+      if (match) resolve(match[1]);
+    });
+  });
+  process.env.HAOAGENT_PORT = new URL(baseUrl).port;
+  assert.notEqual(process.env.HAOAGENT_PORT, '18790');
+  return { baseUrl };
+}
+
+async function jsonGet(path) {
+  const response = await fetch(daemon.baseUrl + '/api/v1/' + path);
+  const data = await response.json();
+  assert.ok(response.ok, JSON.stringify(data));
+  return data;
+}
+
 async function verify() {
   const root = join(tmp, 'demo'), home = join(tmp, 'home');
   mkdirSync(root);
@@ -61,12 +95,11 @@ async function verify() {
   writeFileSync(join(root, 'index.ts'), 'export const version = 1;');
   git(root, 'add', '.');
   git(root, '-c', 'user.name=B3', '-c', 'user.email=b3@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'fixture');
-  let windowReasons = [];
   daemon = await startDaemonServer({ windowOccupancy: context => {
     assert.equal(context.channelId, id);
     assert.equal(context.cwd, cwd);
-    return { checkedAt: Date.now(), reasons: windowReasons };
-  }, port: 0, dataDir: tmp, dbPath: join(tmp, 'demo.db'), seedDefaults: false,
+    return { checkedAt: Date.now(), reasons: [] };
+  }, port: 0, dataDir: tmp, seedDefaults: false,
     watchMemoryFiles: false, startAutomationScheduler: false });
   assert.notEqual(daemon.port, 18790);
   process.env.HAOAGENT_PORT = String(daemon.port);
@@ -162,24 +195,115 @@ async function verify() {
   assert.equal(await run(version), v1);
   const restore = '从此轮之前恢复文件并继续';
   const history = engine.listMessages(id).map(m => m.id);
+  const checkpointId = engine.checkpoints.list(id, turn)[0].id;
+  const endpoint = 'channels/' + id + '/checkpoints/' + checkpointId;
+  const messages = async () => (await jsonGet('channels/' + id + '/messages')).messages.map(message => message.id);
+  const waitForPlan = async (pattern, available = false) => {
+    for (let i = 0; i < 25; i++) {
+      const preview = await jsonGet(endpoint);
+      if (available ? preview.recovery.confirmation : pattern.test(preview.recovery.blockers.join())) return preview;
+      await delay(120);
+    }
+    throw new Error('Unexpected recovery plan: ' + JSON.stringify((await jsonGet(endpoint)).recovery));
+  };
+  const rejectConfirmation = async (preview, reason) => {
+    const { recovery, previewVersion } = preview;
+    const response = await fetch(daemon.baseUrl + '/api/v1/' + endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Confirm-Checkpoint' },
+      body: JSON.stringify({ action: recovery.action, confirmation: recovery.confirmation, previewVersion }),
+    });
+    assert.equal(response.status, 409);
+    assert.match((await response.json()).error, reason);
+  };
+
+  // Keep the seeded fixture, then use the production daemon entry and real parent IPC.
+  win.destroy();
+  await daemon.close();
+  daemon = await launchRecoveryDaemon();
+  origins.clear();
+  const main = win = new BrowserWindow({ show: false, width: 1400, height: 1000, webPreferences: {
+    additionalArguments: ['--hao-session-host'],
+    preload: fileURLToPath(new URL('../dist/preload.cjs', import.meta.url)),
+    backgroundThrottling: false, contextIsolation: true, nodeIntegration: false } });
+  main.webContents.ipc.handle('haoagent:set-badge', () => {});
+  main.webContents.ipc.handle('haoagent:notify', () => {});
+  registerSessionWindows(main, url, { daemon: childDaemon, baseUrl: daemon.baseUrl,
+    persistence: { stateDir: tmp, idleExitMs: 10000 } });
+  main.webContents.session.webRequest.onCompleted({ urls: ['http://*/*','ws://*/*'] }, req => {
+    origins.add(new URL(req.url).host);
+  });
+  await main.loadURL(url);
+  assert.equal(await run('window.__HAOAGENT_API__'), daemon.baseUrl);
+  main.webContents.debugger.attach();
+  await waitForPlan(null, true);
+  const file = { tabId: 'wsfile:' + id + ':index.ts', scope: 'workspace', channelId: id,
+    fileName: 'index.ts', relPath: 'index.ts', botName: 'Dev' };
+  await run('localStorage.setItem("haoagent:workspaceTabs", ' +
+    JSON.stringify(JSON.stringify({ ...tabs, openFileTabs: [file] })) + ')');
+  await main.loadURL(url);
+  const park = async () => {
+    await wait('!!document.querySelector(\'[aria-label="弹出会话"]:enabled\')');
+    await run('document.querySelector(\'[aria-label="弹出会话"]\').click()');
+    await wait("!!document.querySelector('.session-away')");
+    const windows = BrowserWindow.getAllWindows().filter(window => window !== main);
+    assert.equal(windows.length, 1);
+    win = windows[0];
+    await wait("!!document.querySelector('.single-session .composer-card')");
+    assert.equal(await run('window.__HAOAGENT_API__'), daemon.baseUrl);
+  };
+  const recall = async () => {
+    win = main;
+    await press('收回会话');
+    await wait("!document.querySelector('.session-away')");
+  };
+  const staleRestore = await waitForPlan(null, true);
+  await park();
+  await waitForPlan(/独立窗口/);
+  await wait("!![...document.querySelectorAll('.tab-select')].find(el=>el.innerText.includes('index.ts'))");
+  await run("[...document.querySelectorAll('.tab-select')].find(el=>el.innerText.includes('index.ts')).click()");
+  await wait("!!document.querySelector('.monaco-editor .view-line')");
+  const renderer = win.webContents;
+  renderer.debugger.attach();
+  const point = await run("(() => { const r = document.querySelector('.monaco-editor .view-line').getBoundingClientRect(); return { x: Math.round(r.x + 18), y: Math.round(r.y + 8) }; })()");
+  for (const type of ['mouseDown', 'mouseUp']) renderer.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
+  await wait("!!document.activeElement.closest('.monaco-editor')");
+  await renderer.debugger.sendCommand('Input.insertText', { text: '/* unsaved */' });
+  await wait("!!document.querySelector('.file-dirty-dot')");
+  const blocked = await waitForPlan(/未保存编辑/);
+  assert.match(blocked.recovery.blockers.join(), /独立窗口/);
+  await rejectConfirmation(staleRestore, /未保存编辑|独立窗口/);
+  assert.deepEqual(disk(), initial);
+  await snap('detached-dirty');
+  console.log('Dual-window restore denied:', blocked.recovery.blockers.join(' | '));
+  await recall();
+  await waitForPlan(/未保存编辑/);
+  await run('window.confirm = () => true; true');
+  await wait('!!document.querySelector(\'[aria-label="关闭 index.ts"]\')');
+  await run('document.querySelector(\'[aria-label="关闭 index.ts"]\').click()');
+  await waitForPlan(null, true);
+  await open(turn);
   await press(restore);
   await snap('confirm');
   await press('取消');
   assert.deepEqual(disk(), initial);
   await press(restore);
-  windowReasons = ['另一窗口有未保存编辑'];
-  await press('确认备份并写入');
-  await wait("document.body.innerText.includes('另一窗口有未保存编辑')");
-  assert.deepEqual(disk(), initial);
-  windowReasons = [];
-  await press('重新检查');
-  await press(restore);
   await press('确认备份并写入');
   await wait("document.body.innerText.includes('恢复完成')");
   assert.equal(readFileSync(join(cwd, 'index.ts'), 'utf8'), 'export const version = 1;');
   assert.deepEqual(disk().slice(0, 2), initial.slice(0, 2));
-  assert.deepEqual(engine.listMessages(id).map(m => m.id), history);
+  assert.deepEqual(await messages(), history);
   await snap('restored');
+  const staleUndo = await waitForPlan(null, true);
+  const restored = disk();
+  await run("document.querySelector('[aria-label=关闭预览]').click()");
+  await park();
+  await waitForPlan(/独立窗口/);
+  await rejectConfirmation(staleUndo, /独立窗口/);
+  assert.deepEqual(disk(), restored);
+  await recall();
+  await waitForPlan(null, true);
+  await open(turn);
   await press('撤销恢复');
   await press('确认撤销并写入');
   await wait("document.body.innerText.includes('撤销完成')");
@@ -200,12 +324,13 @@ async function verify() {
   assert.deepEqual(disk(), modified);
   assert.deepEqual([...origins], [new URL(daemon.baseUrl).host]);
   const v2 = await run(version);
-  const channels = engine.listChannels().length;
+  const countChannels = async () => (await jsonGet('channels')).channels.length;
+  const channels = await countChannels();
   await press('从这里另开对话，保留当前文件');
   await wait("!document.querySelector('.checkpoint-dialog')");
-  for (let i = 0; i < 80 && engine.listChannels().length === channels; i++) await delay(50);
-  assert.equal(engine.listChannels().length, channels + 1);
-  assert.deepEqual(engine.listMessages(id).map(m => m.id), history);
+  for (let i = 0; i < 80 && await countChannels() === channels; i++) await delay(50);
+  assert.equal(await countChannels(), channels + 1);
+  assert.deepEqual(await messages(), history);
   assert.deepEqual(disk(), modified);
   console.log('B4 PASS', { tmp, origins: [...origins], cwd, v1, v2, head: initial[0] });
 }
@@ -219,8 +344,13 @@ app.whenReady().then(async () => {
     }
     process.exitCode = 1;
   } finally {
-    if (win && !win.isDestroyed()) win.destroy();
-    await daemon?.close().catch(() => {});
+    for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.destroy();
+    await daemon?.close?.().catch(() => {});
+    if (childDaemon?.connected) {
+      const exit = once(childDaemon, 'exit', { signal: AbortSignal.timeout(5000) });
+      childDaemon.send({ type: 'shutdown' }, () => {});
+      await exit.catch(() => childDaemon.kill());
+    }
     app.exit(process.exitCode || 0);
   }
 });
