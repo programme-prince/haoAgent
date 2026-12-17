@@ -2,7 +2,7 @@ import { Editor } from "@tiptap/core";
 import Placeholder from "@tiptap/extension-placeholder";
 import { TableKit } from "@tiptap/extension-table";
 import { DOMParser as PMDOMParser } from "@tiptap/pm/model";
-import type { EditorState } from "@tiptap/pm/state";
+import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import katex from "katex";
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
@@ -24,6 +24,7 @@ import {
   MentionHighlight,
 } from "./composer-extensions.js";
 import { buildMentionRegex } from "./MarkdownContent.js";
+import { navigateComposerHistory } from "../composer-history.js";
 
 export interface RichComposerHandle {
   focus: () => void;
@@ -35,6 +36,8 @@ export interface RichComposerProps {
   channelId: string;
   value: string;
   onChange: (markdown: string) => void;
+  /** Previously sent user messages for the active channel (oldest → newest), used by ↑/↓ history recall. */
+  history: string[];
   placeholder: string;
   mentionTokens: string[];
   enableMentionMenu: boolean;
@@ -83,6 +86,11 @@ function isCaretAtDocEnd(state: EditorState): boolean {
   return selection.from === endPos;
 }
 
+function isCaretAtDocStart(state: EditorState): boolean {
+  if (!state.selection.empty) return false;
+  return state.selection.from === TextSelection.atStart(state.doc).from;
+}
+
 function parseHtmlToSlice(state: EditorState, html: string) {
   const container = document.createElement("div");
   container.innerHTML = html;
@@ -102,6 +110,27 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
     const prevChannelIdRef = useRef(props.channelId);
     const plainPasteRequestedRef = useRef(false);
     const plainPasteTimerRef = useRef<number | null>(null);
+    const historyIndexRef = useRef(-1);
+    const historyDraftRef = useRef("");
+    const historyRecalledRef = useRef<string | null>(null);
+
+    const resetHistoryNavigation = () => {
+      historyIndexRef.current = -1;
+      historyDraftRef.current = "";
+      historyRecalledRef.current = null;
+    };
+
+    const replaceEditorMarkdown = (markdown: string) => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.commands.setContent(markdownToEditorHtml(markdown), { emitUpdate: false });
+      lastEmittedRef.current = markdown;
+      const currentProps = propsRef.current;
+      currentProps.onChange(markdown);
+      currentProps.onCloseMentionMenu();
+      editor.commands.focus("end");
+      currentProps.onAtEndChange(isCaretAtDocEnd(editor.state));
+    };
 
     const [mathEdit, setMathEdit] = useState<MathEditRequest | null>(null);
     const mathInputRef = useRef<HTMLInputElement>(null);
@@ -399,6 +428,61 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
               }
             }
 
+            // ↑/↓ 呼出并切换已发送消息历史
+            if (
+              (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey
+            ) {
+              const direction: -1 | 1 = event.key === "ArrowUp" ? -1 : 1;
+              const browsing = historyIndexRef.current >= 0;
+              if (direction === -1 || browsing) {
+                const { selection } = view.state;
+                if (selection.empty) {
+                  const currentMarkdown = prosemirrorDocToMarkdown(view.state.doc);
+                  const unmodified =
+                    browsing &&
+                    historyRecalledRef.current !== null &&
+                    currentMarkdown === historyRecalledRef.current;
+                  const atEdge =
+                    unmodified ||
+                    (direction === -1
+                      ? isCaretAtDocStart(view.state)
+                      : isCaretAtDocEnd(view.state));
+                  if (atEdge) {
+                    const navigation = navigateComposerHistory({
+                      history: currentProps.history,
+                      state: {
+                        index: historyIndexRef.current,
+                        draft: historyDraftRef.current,
+                      },
+                      direction,
+                      currentText: currentMarkdown,
+                    });
+                    if (navigation.handled) {
+                      event.preventDefault();
+                      if (navigation.stashDraft !== undefined) {
+                        historyDraftRef.current = navigation.stashDraft;
+                      }
+                      historyIndexRef.current = navigation.nextIndex;
+                      if (navigation.nextIndex < 0) {
+                        historyRecalledRef.current = null;
+                      }
+                      if (navigation.nextText !== null) {
+                        replaceEditorMarkdown(navigation.nextText);
+                        if (navigation.nextIndex >= 0) {
+                          historyRecalledRef.current = prosemirrorDocToMarkdown(view.state.doc);
+                        }
+                      }
+                      return true;
+                    }
+                  }
+                }
+              }
+            }
+
             // Tab 接受文末淡色补全
             if (
               event.key === "Tab" &&
@@ -580,6 +664,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       }
 
       if (channelChanged || props.value !== lastEmittedRef.current) {
+        resetHistoryNavigation();
         lastEmittedRef.current = props.value;
         const html = markdownToEditorHtml(props.value);
         editor.commands.setContent(html, { emitUpdate: false });

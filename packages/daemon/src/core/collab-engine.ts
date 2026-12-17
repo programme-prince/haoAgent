@@ -123,6 +123,7 @@ interface ChannelRow {
   workspace_root: string;
   max_hops: number;
   archived: number;
+  archived_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -481,10 +482,14 @@ export class CollabEngine implements HubBackendBridge {
   listArchivedChannels(): ChannelRecord[] {
     const all = this.listChannels(true);
     const archived = new Set(all.filter((channel) => channel.archived).map((channel) => channel.id));
-    return all.filter((channel) =>
-      channel.archived && channel.type === "dm" &&
-      (!channel.session?.parentSessionId || !archived.has(channel.session.parentSessionId))
-    );
+    return all
+      .filter((channel) =>
+        channel.archived && channel.type === "dm" &&
+        (!channel.session?.parentSessionId || !archived.has(channel.session.parentSessionId))
+      )
+      .sort((a, b) =>
+        (b.archivedAt || b.updatedAt).localeCompare(a.archivedAt || a.updatedAt)
+      );
   }
 
   getChannel(channelId: string): ChannelRecord | null {
@@ -1078,10 +1083,10 @@ export class CollabEngine implements HubBackendBridge {
     const now = new Date().toISOString();
     this.db.exec("BEGIN");
     try {
-      const update = this.db.prepare("UPDATE channels SET archived = 1, updated_at = ? WHERE id = ?");
+      const update = this.db.prepare("UPDATE channels SET archived = 1, archived_at = ?, updated_at = ? WHERE id = ?");
       const archiveRuntime = this.db.prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'");
       for (const id of ids) {
-        update.run(now, id);
+        update.run(now, now, id);
         archiveRuntime.run(id);
       }
       this.db.exec("COMMIT");
@@ -1111,7 +1116,7 @@ export class CollabEngine implements HubBackendBridge {
     const now = new Date().toISOString();
     this.db.exec("BEGIN");
     try {
-      const update = this.db.prepare("UPDATE channels SET archived = 0, updated_at = ? WHERE id = ?");
+      const update = this.db.prepare("UPDATE channels SET archived = 0, archived_at = NULL, updated_at = ? WHERE id = ?");
       for (const id of ids) update.run(now, id);
       this.db.exec("COMMIT");
     } catch (error) {
@@ -2091,8 +2096,8 @@ export class CollabEngine implements HubBackendBridge {
   private archiveChannelSilently(channelId: string): void {
     const now = new Date().toISOString();
     this.db
-      .prepare("UPDATE channels SET archived = 1, updated_at = ? WHERE id = ?")
-      .run(now, channelId);
+      .prepare("UPDATE channels SET archived = 1, archived_at = ?, updated_at = ? WHERE id = ?")
+      .run(now, now, channelId);
     this.db
       .prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'")
       .run(channelId);
@@ -5455,6 +5460,7 @@ export class CollabEngine implements HubBackendBridge {
           ? (row.parent_session_id ? getBotDir(botId, this.dataDir) : getBotWorkspaceDir(botId, this.dataDir)) : ""),
       maxHops: row.max_hops,
       archived: row.archived === 1,
+      archivedAt: row.archived === 1 ? (row.archived_at ?? undefined) : undefined,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };

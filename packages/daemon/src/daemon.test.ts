@@ -60,7 +60,9 @@ describe("haoAgent Daemon end-to-end", () => {
     const archived = await fetch(`${daemon.baseUrl}/api/v1/channels/${primary.id}/archive`, { method: "POST" });
     expect(archived.status).toBe(200);
     expect(engine.getChannel(primary.id)?.archived).toBe(true);
+    expect(engine.getChannel(primary.id)?.archivedAt).toBeTruthy();
     expect(engine.getChannel(child.id)?.archived).toBe(true);
+    expect(engine.getChannel(child.id)?.archivedAt).toBeTruthy();
     expect((await (await fetch(`${daemon.baseUrl}/api/v1/channels/archived`)).json()).channels)
       .toEqual(expect.arrayContaining([expect.objectContaining({ id: primary.id })]));
     expect((await (await fetch(`${daemon.baseUrl}/api/v1/channels`)).json()).channels)
@@ -69,7 +71,9 @@ describe("haoAgent Daemon end-to-end", () => {
     const restored = await fetch(`${daemon.baseUrl}/api/v1/channels/${primary.id}/restore`, { method: "POST" });
     expect(restored.status).toBe(200);
     expect(engine.getChannel(primary.id)?.archived).toBe(false);
+    expect(engine.getChannel(primary.id)?.archivedAt).toBeUndefined();
     expect(engine.getChannel(child.id)?.archived).toBe(false);
+    expect(engine.getChannel(child.id)?.archivedAt).toBeUndefined();
     expect(engine.getChannel(child.id)?.session).toMatchObject({ primary: false, parentSessionId: primary.id });
 
     const homeArchive = await fetch(`${daemon.baseUrl}/api/v1/channels/ch_dm_${bot.id}/archive`, { method: "POST" });

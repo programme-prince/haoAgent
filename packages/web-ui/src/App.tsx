@@ -151,6 +151,15 @@ import {
 } from "./tab-utils.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
+import { collectComposerHistory } from "./composer-history.js";
+import {
+  archiveTimestamp,
+  buildArchivedMeta,
+  buildArchivedMetaTooltip,
+  deriveArchivedTitle,
+  formatArchivedRelative,
+  groupArchivedChannels,
+} from "./archived-sessions.js";
 import {
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
@@ -170,6 +179,7 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
+  IconClock,
   IconClose,
   IconCopy,
   IconExternalLink,
@@ -509,6 +519,7 @@ export function App() {
   const [hideSuggestion, setHideSuggestion] = useState(false);
   const completion = atDraftEnd && !composing && !hideSuggestion && !showMentionMenu
     ? suggestContinuation(draft, messages) : "";
+  const composerHistory = useMemo(() => collectComposerHistory(messages), [messages]);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNewSessionMenu, setShowNewSessionMenu] = useState(false);
   const [newSessionMenuPos, setNewSessionMenuPos] = useState<{ top: number; left: number } | null>(null);
@@ -4541,45 +4552,87 @@ export function App() {
                     </button>
                   </div>
                   <Collapsible open={archivedOpen || !!q} className="sec-collapsible">
-                    <div className="sec-list">
-                      {filteredArchivedChannels.map(channel => {
-                        const bot = botMap.get(channel.memberBotIds[0]);
-                        const source = [bot?.name || channel.memberBotIds[0], projects.find(p => p.id === channel.projectId)?.name,
-                          channel.worktreeBranch].filter(Boolean).join(" · ");
-                        const isRenamingArchived = inlineRename?.kind === "channel" && inlineRename.id === channel.id;
-                        if (isRenamingArchived) {
-                          return (
-                            <div key={channel.id} className="archived-session-row is-renaming">
-                              <BotAvatar value={bot?.avatar} size="sm" />
-                              <span className="bot-row-info">
-                                <InlineRenameInput
-                                  initialValue={channel.name}
-                                  ariaLabel={`重命名会话 ${channel.name}`}
-                                  disabled={renameSaving}
-                                  onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
-                                  onCancel={() => setInlineRename(null)}
-                                />
-                                <span className="bot-row-sub">{source}</span>
-                              </span>
-                            </div>
-                          );
-                        }
-                        return (
-                          <button key={channel.id} type="button" className="archived-session-row"
-                            aria-label={`恢复会话 ${channel.name} · ${source}`}
-                            title={`恢复会话「${channel.name}」\n${source} · ${formatMessageTimestamp(channel.updatedAt)}`}
-                            onClick={() => void handleRestoreChannel(channel)}
-                            onContextMenu={e => openSidebarContextMenu(e, { kind: "session", channel, bot })}>
-                            <BotAvatar value={bot?.avatar} size="sm" />
-                            <span className="bot-row-info">
-                              <span className="bot-row-name">{channel.name}</span>
-                              <span className="bot-row-sub">{source}</span>
-                            </span>
-                            <time dateTime={channel.updatedAt}>{sidebarTime(channel.updatedAt)}</time>
-                            <span className="archived-session-action"><IconRotateCcw size={14} /><span>恢复</span></span>
-                          </button>
-                        );
-                      })}
+                    <div className="archived-list">
+                      {groupArchivedChannels(filteredArchivedChannels).map(group => (
+                        <div key={group.key} className="archived-group">
+                          <div className="archived-group-label">{group.label}</div>
+                          <div className="archived-group-list">
+                            {group.rows.map(channel => {
+                              const bot = botMap.get(channel.memberBotIds[0]);
+                              const botName = bot?.name || channel.memberBotIds[0];
+                              const projectName = projects.find(p => p.id === channel.projectId)?.name;
+                              const isRenamingArchived = inlineRename?.kind === "channel" && inlineRename.id === channel.id;
+                              const titleParts = deriveArchivedTitle(channel.name);
+                              const meta = buildArchivedMeta({
+                                stamp: titleParts.stamp,
+                                botName,
+                                projectName,
+                                branch: channel.worktreeBranch,
+                              });
+                              const metaTooltip = buildArchivedMetaTooltip({
+                                stamp: titleParts.stamp,
+                                botName,
+                                projectName,
+                                branch: channel.worktreeBranch,
+                              });
+                              const archivedAt = archiveTimestamp(channel);
+                              const archivedTimeLabel = formatArchivedRelative(archivedAt);
+                              const archivedTimeTooltip = `${channel.archivedAt ? "归档于" : "最后更新于"} ${formatMessageTimestamp(archivedAt)}`;
+                              return (
+                                <div
+                                  key={channel.id}
+                                  className={`archived-session-row${isRenamingArchived ? " is-renaming" : ""}`}
+                                  onContextMenu={e => openSidebarContextMenu(e, { kind: "session", channel, bot })}
+                                >
+                                  <BotAvatar value={bot?.avatar} size="sm" />
+                                  <div className="bot-row-info archived-row-info">
+                                    <div className="archived-row-title-line">
+                                      {isRenamingArchived ? (
+                                        <InlineRenameInput
+                                          initialValue={channel.name}
+                                          ariaLabel={`重命名会话 ${channel.name}`}
+                                          disabled={renameSaving}
+                                          onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
+                                          onCancel={() => setInlineRename(null)}
+                                        />
+                                      ) : (
+                                        <>
+                                          <span className="archived-row-title" title={titleParts.fullTitle}>
+                                            {titleParts.title}
+                                          </span>
+                                          {titleParts.scheduled && (
+                                            <span className="archived-badge" title="由定时任务创建">
+                                              <IconClock size={10} />
+                                              <span>定时</span>
+                                            </span>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                    <div className="archived-row-meta-line">
+                                      <span className="archived-row-sub" title={metaTooltip}>{meta}</span>
+                                      {!isRenamingArchived && (
+                                        <time dateTime={archivedAt} title={archivedTimeTooltip}>{archivedTimeLabel}</time>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {!isRenamingArchived && (
+                                    <button
+                                      type="button"
+                                      className="archived-restore-btn"
+                                      aria-label={`恢复会话 ${channel.name}`}
+                                      title={`恢复会话「${channel.name}」`}
+                                      onClick={() => void handleRestoreChannel(channel)}
+                                    >
+                                      <IconRotateCcw size={13} />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </Collapsible>
                 </>
@@ -5906,6 +5959,7 @@ export function App() {
                       setHideSuggestion(false);
                       setDraft(nextDraft);
                     }}
+                    history={composerHistory}
                     placeholder={
                       isStreaming
                         ? "会话运行中：发送将默认排队，可在上方排队条点击「发送」立即介入（Shift+Enter 换行）"

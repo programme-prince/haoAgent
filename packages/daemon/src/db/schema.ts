@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS channels (
     workspace_root      TEXT DEFAULT '',
     max_hops            INTEGER NOT NULL DEFAULT 4,
     archived            INTEGER NOT NULL DEFAULT 0,
+    archived_at         TEXT,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
@@ -355,6 +356,11 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!channelCols.some(column => column.name === "project_id")) {
     db.exec("ALTER TABLE channels ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL");
+  }
+  if (!channelCols.some(column => column.name === "archived_at")) {
+    db.exec("ALTER TABLE channels ADD COLUMN archived_at TEXT");
+    // Backfill existing archived sessions with their last update time as a best-effort archive time.
+    db.exec("UPDATE channels SET archived_at = updated_at WHERE archived = 1 AND archived_at IS NULL");
   }
   if (!channelCols.some(column => column.name === "parent_session_id")) {
     db.exec(`BEGIN IMMEDIATE;

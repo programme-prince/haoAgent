@@ -182,6 +182,8 @@ export interface ChannelRecord {
     externalSessionCwd?: string;
   };
   archived: boolean;
+  /** ISO timestamp when the channel was archived; cleared on restore. */
+  archivedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
