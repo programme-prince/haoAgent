@@ -1,0 +1,62 @@
+.review-controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--color-secondary);
+  font-size: var(--font-body-sm-size);
+}
+.review-controls select {
+  min-width: 0;
+  max-width: min(100%, 280px);
+  font: inherit;
+  color: var(--color-primary);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  padding: 4px;
+}
+.review-note {
+  color: var(--color-secondary);
+  padding: 0 12px 8px;
+  font-size: var(--font-label-xs-size);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.review-warning { color: var(--color-warning); }
+.review-read {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+}
+.review-read input { margin: 0; accent-color: var(--color-accent); }
+.review-read:has(:checked) { color: var(--color-accent); }
+.review-read:has(:disabled) { cursor: default; }
+.review-controls .review-count { margin-left: auto; white-space: nowrap; }
+.git-changes-pane > .review-controls { border-bottom: 1px solid var(--color-border); }
+
+.review-guide {
+  min-width: 0;
+  flex: none;
+  max-height: 38vh;
+  overflow: auto;
+  padding: 4px 12px;
+  color: var(--color-secondary);
+  font-size: var(--font-body-sm-size);
+  overflow-wrap: anywhere;
+}
+.review-guide p, .review-guide ol, .review-guide details { margin: 6px 0; }
+.review-guide ol { padding-left: 20px; }
+.review-guide .btn { margin: 0 6px 0 0; }
+.review-guide .btn-link { margin-right: 8px; overflow-wrap: anywhere; }
+.review-guide summary { cursor: pointer; color: var(--color-accent); }
+.review-guide pre { white-space: pre-wrap; background: var(--color-surface-chrome); padding: 8px; }
+.review-options { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.review-options input { vertical-align: middle; accent-color: var(--color-accent); margin-right: 4px; }
+.diff-annotate:focus { outline: 2px solid var(--color-accent); }

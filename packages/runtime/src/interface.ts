@@ -9,6 +9,8 @@ import type {
 } from "@haoagent/shared";
 
 export interface StartSessionOptions {
+  /** Private one-shot Claude review, never enabled for normal chat. */
+  reviewOnly?: true;
   botId: string;
   botName: string;
   channelId: string;

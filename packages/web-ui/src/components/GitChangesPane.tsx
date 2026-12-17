@@ -21,6 +21,10 @@ import {
   renderVisibleWhitespace,
 } from "./git-utils.js";
 import "./git-panel.css";
+import { type GuideFile, gitGuideFile, anchorKey } from "../review-guide.js";
+import { ReviewGuide, revealAnchor } from "./ReviewGuide.js";
+import { ReviewRead } from "./ReviewRead.js";
+import { reviewKey, useReviewProgress } from "../review-progress.js";
 
 export type GitChangesScope = "all" | "staged" | "unstaged" | "compare";
 
@@ -51,7 +55,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   const [sideBySide, setSideBySide] = useState(false);
   const [wordWrap, setWordWrap] = useState(true);
   const [showWhitespace, setShowWhitespace] = useState(false);
-  const [diffs, setDiffs] = useState<Record<string, { loading?: boolean; text?: string; error?: string }>>({});
+  const [diffs, setDiffs] = useState<Record<string, { loading?: boolean; text?: string; error?: string; guide?: GuideFile }>>({});
   const [busyPath, setBusyPath] = useState<string | null>(null);
 
   const cardRefs = useRef(new Map<string, HTMLDivElement>());
@@ -85,6 +89,21 @@ export function GitChangesPane(props: GitChangesPaneProps) {
     return all;
   }, [scope, compareData, git.git]);
 
+  const progressKey = reviewKey(git.git?.directory ?? "", channelId, "git", scope, baseRef ?? "");
+  const versions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const file of changes) {
+      const guide = diffs[file.path]?.guide;
+      if (guide) map.set(file.path, guide.version);
+    }
+    return map;
+  }, [changes, diffs]);
+  const progress = useReviewProgress(progressKey, versions);
+
+  const guideFiles = useMemo(() => changes.map(({ path }) => diffs[path]?.guide ?? {
+    path, anchors: [], version: "",
+  }), [changes, diffs]);
+
   const totals = useMemo(() => {
     let additions = 0;
     let deletions = 0;
@@ -116,7 +135,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
   useEffect(() => {
     diffRevision.current++;
     setDiffs({});
-  }, [cacheEpoch]);
+  }, [cacheEpoch, git.git]);
 
   // Focus & expand specific file when clicked from sidebar
   useEffect(() => {
@@ -138,11 +157,16 @@ export function GitChangesPane(props: GitChangesPaneProps) {
     if (hidden) return;
     const revision = diffRevision.current;
     const validPaths = new Set(changes.map((c) => c.path));
-    for (const filePath of expanded) {
+    const requested = new Set(expanded);
+    for (const path of validPaths) if (progress.has(path)) requested.add(path);
+    let slots = 4 - Object.values(diffs).filter(entry => entry.loading).length;
+    for (const filePath of requested) {
+      if (slots <= 0) break;
       if (!validPaths.has(filePath)) continue;
       if (diffs[filePath]?.loading || diffs[filePath]?.text !== undefined || diffs[filePath]?.error) {
         continue;
       }
+      slots--;
       setDiffs((prev) => ({ ...prev, [filePath]: { loading: true } }));
       const diffOpts =
         scope === "compare" && baseRef
@@ -152,7 +176,8 @@ export function GitChangesPane(props: GitChangesPaneProps) {
         .gitDiff(channelId, filePath, diffOpts)
         .then((res) => {
           if (revision !== diffRevision.current) return;
-          setDiffs((prev) => ({ ...prev, [filePath]: { text: res.diff } }));
+          const guide = gitGuideFile(filePath, res.diff, diffOpts);
+          setDiffs((prev) => ({ ...prev, [filePath]: { text: res.diff, guide } }));
         })
         .catch((err) => {
           if (revision !== diffRevision.current) return;
@@ -280,6 +305,17 @@ export function GitChangesPane(props: GitChangesPaneProps) {
         </div>
       </div>
 
+      <div className="review-controls">
+        {scope === "compare" ? `磁盘相对 ${baseRef} 的净变化 · 不含未跟踪文件` :
+          scope === "all" ? "Git 暂存与未暂存分段统计 · 非磁盘净变化" : scopeTitle}
+        <span className="review-count">已读 {progress.count}/{changes.length}{progress.temporary && " · 仅本次"}</span>
+      </div>
+      {changes.length > 0 && !hidden && <ReviewGuide key={progressKey} channelId={channelId}
+        files={guideFiles} onAnnotate={props.onAnnotate}
+        onJump={anchor => {
+          setExpanded(prev => new Set(prev).add(anchor.path));
+          revealAnchor(cardRefs.current.get(anchor.path) ?? null, anchor);
+        }} />}
       <div className="git-changes-scroll">
         {compareError && (
           <div className="git-error-banner">
@@ -327,6 +363,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                   </span>
                 </button>
                 <div className="git-diff-card-right">
+                  <ReviewRead path={change.path} progress={progress} ready={versions.has(change.path)} />
                   {(addCount > 0 || delCount > 0) && (
                     <span className="git-stat-pair">
                       {addCount > 0 && <span className="git-stat-add">+{formatDiffCount(addCount)}</span>}
@@ -432,7 +469,7 @@ function DiffCardBody(props: {
     if (!props.onAnnotate || !line || (kind !== "del" && kind !== "add")) return line ?? "";
     const anchor: DiffAnchor = { path: props.path, git: props.git, side: kind === "del" ? "remove" : "add",
       line, text: raw, version, base: bases[idx] };
-    return <button className="diff-annotate" type="button" title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
+    return <button className="diff-annotate" data-anchor={anchorKey(anchor)} type="button" title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
       onClick={() => props.onAnnotate?.(anchor)}>{line}</button>;
   };
 
