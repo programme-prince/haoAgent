@@ -17,12 +17,12 @@ type Ticket = { id: string; cwd: string; project?: string };
 type Input = { channel: ChannelRecord; traceId: string; parentMessageId: string | null; botId: string };
 type Occupancy = { cwd: string; channelId: string };
 
-function pack(snapshot: Snapshot) {
+export function pack(snapshot: Snapshot) {
   const data = JSON.stringify(snapshot);
   return gzipSync(Buffer.byteLength(data) <= 12 * 1024 * 1024 ? data : JSON.stringify(missing(snapshot.cwd, "快照超过存储限制")), { level: 1 });
 }
 
-function unpack(data: Uint8Array): Snapshot {
+export function unpack(data: Uint8Array): Snapshot {
   try {
     const snapshot = JSON.parse(gunzipSync(data, { maxOutputLength: 12 * 1024 * 1024 }).toString("utf8"));
     if (verifySnapshot(snapshot)) return snapshot;
@@ -57,7 +57,8 @@ export class Checkpoints {
     this.db.exec(`DELETE FROM turn_checkpoints WHERE id IN (
       SELECT id FROM (SELECT id, status, ROW_NUMBER() OVER (ORDER BY started_at DESC, rowid DESC) AS pos,
         SUM(length(before_disk)+coalesce(length(after_disk),0)) OVER (ORDER BY started_at DESC, rowid DESC) AS bytes
-        FROM turn_checkpoints) WHERE status!='running' AND (pos>200 OR bytes>${STORE_BYTES}))`);
+        FROM turn_checkpoints) WHERE status!='running' AND (pos>200 OR bytes>${STORE_BYTES})
+          AND id NOT IN (SELECT checkpoint_id FROM checkpoint_recoveries))`);
   }
 
   private projectRoot(channel: ChannelRecord) {
@@ -148,7 +149,7 @@ export class Checkpoints {
     return [...reasons].sort();
   }
 
-  async preview(channelId: string, id: string): Promise<CheckpointPreview> {
+  async preview(channelId: string, id: string, expectedDiskVersion?: string): Promise<CheckpointPreview> {
     const { checkpoint, before, after } = this.read(channelId, id);
     const channel = this.engine.getChannel(channelId);
     const blockers = new Set<string>();
@@ -171,7 +172,7 @@ export class Checkpoints {
       if (disk.head !== before.head || disk.branch !== before.branch) blockers.add("HEAD 或分支已变化");
       if (disk.index !== before.index) blockers.add("Git 索引已变化");
     }
-    if (current && after && after.version !== current.version) blockers.add("轮次结束后磁盘已变化");
+    if (current && after && (expectedDiskVersion ?? after.version) !== current.version) blockers.add(expectedDiskVersion ? "恢复后磁盘已变化" : "轮次结束后磁盘已变化");
     const previewVersion = digest(JSON.stringify([checkpoint, before.version, after?.version, current?.version, occupancy, [...blockers]]));
     return { checkpoint, previewVersion, before: summary(before), after: after && summary(after), current: current && summary(current),
       changes: after ? compareDisk(before, after) : [], later: current && after ? compareDisk(after, current) : [],

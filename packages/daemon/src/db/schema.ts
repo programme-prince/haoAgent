@@ -135,6 +135,14 @@ CREATE TABLE IF NOT EXISTS turn_checkpoints (
 );
 CREATE INDEX IF NOT EXISTS idx_checkpoints_expiry ON turn_checkpoints(expires_at);
 
+CREATE TABLE IF NOT EXISTS checkpoint_recoveries (
+    checkpoint_id TEXT PRIMARY KEY REFERENCES turn_checkpoints(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,
+    backup BLOB NOT NULL,
+    state TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS message_revisions (
     id                  TEXT PRIMARY KEY,
     message_id          TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

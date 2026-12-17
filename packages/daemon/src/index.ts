@@ -1,5 +1,6 @@
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
 import { parsePrivacyKeyString } from "@haoagent/memory";
+import { parentWindowOccupancy } from "./core/recovery-windows.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 
 export * from "./server.js";
@@ -65,7 +66,7 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
     }
   });
 
-  startDaemonServer({ host, port })
+  startDaemonServer({ host, port, windowOccupancy: parentWindowOccupancy })
     .then((daemon) => {
       activeDaemon = daemon;
       if (pendingPrivacyKey) {

@@ -109,8 +109,11 @@ import { OfferHub } from "./core/offer-hub.js";
 import { SettingsStore } from "./core/settings-store.js";
 import { discoverLocalSkills, readLocalSkillContent, syncBotSkills } from "./core/skills-sync.js";
 import { openDaemonDatabase } from "./db/schema.js";
+import { CheckpointRecovery } from "./core/checkpoint-recovery.js";
+import type { WindowOccupancy } from "./core/recovery-windows.js";
 
 export interface DaemonServerOptions {
+  windowOccupancy?: WindowOccupancy;
   host?: string;
   port?: number;
   dataDir?: string;
@@ -559,6 +562,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const { projectRuns, checkpoints } = collabEngine;
+  const recovery = new CheckpointRecovery(db, collabEngine, options.windowOccupancy);
   const checkpointCleanup = setInterval(() => checkpoints.clean(), 60 * 60_000);
   checkpointCleanup.unref();
   automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
@@ -687,7 +691,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
       const checkpointRoute = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/checkpoints(?:\/([^/]+))?$/);
-      if (checkpointRoute && req.method === "GET") {
+      if (checkpointRoute && (req.method === "GET" || req.method === "POST")) {
         const origin = req.headers.origin;
         if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
           return sendJson(res, 403, { error: "仅允许本机工作台查看检查点" });
@@ -695,8 +699,26 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = decodeURIComponent(checkpointRoute[1]);
         const id = checkpointRoute[2];
         res.setHeader("Cache-Control", "no-store");
+        if (req.method === "POST") {
+          if (!id || req.headers.authorization !== "Confirm-Checkpoint" || !req.headers["content-type"]?.startsWith("application/json")) {
+            return sendJson(res, 403, { error: "请在工作台确认文件操作" });
+          }
+          const body = await readJsonBody(req) as Record<string, unknown> | null;
+          if (!body || (body.action !== "restore" && body.action !== "undo") ||
+              typeof body.confirmation !== "string" || typeof body.previewVersion !== "string") {
+            return sendJson(res, 400, { error: "缺少预览版本或确认信息" });
+          }
+          try {
+            const record = await recovery.execute(channelId, decodeURIComponent(id), {
+              action: body.action, confirmation: body.confirmation, previewVersion: body.previewVersion,
+            });
+            return sendJson(res, 200, { record });
+          } catch (error) {
+            return sendJson(res, 409, { error: error instanceof Error ? error.message : "检查点已变化，请重新检查" });
+          }
+        }
         if (!id) return sendJson(res, 200, { checkpoints: checkpoints.list(channelId, url.searchParams.get("turn") ?? "") });
-        try { return sendJson(res, 200, await checkpoints.preview(channelId, decodeURIComponent(id))); }
+        try { return sendJson(res, 200, await recovery.preview(channelId, decodeURIComponent(id))); }
         catch { return sendJson(res, 404, { error: "检查点不存在、已过期或无法校验" }); }
       }
       const review = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/review-guide$/);

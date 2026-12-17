@@ -1,4 +1,4 @@
-// B3 isolated Electron smoke. Build all packages and desktop before running.
+// B3/B4 isolated Electron smoke. Build all packages and desktop before running.
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const tmp = mkdtempSync(join(tmpdir(), 'hao-b3-ui-'));
+const tmp = mkdtempSync(join(tmpdir(), 'hao-b4-ui-'));
 app.setPath('userData', tmp);
 process.env.HAOAGENT_DATA_DIR = tmp;
 process.env.HAOAGENT_HOST = '127.0.0.1';
@@ -61,11 +61,16 @@ async function verify() {
   writeFileSync(join(root, 'index.ts'), 'export const version = 1;');
   git(root, 'add', '.');
   git(root, '-c', 'user.name=B3', '-c', 'user.email=b3@example.invalid', 'commit', '--no-gpg-sign', '-qm', 'fixture');
-  daemon = await startDaemonServer({ port: 0, dataDir: tmp, dbPath: join(tmp, 'demo.db'), seedDefaults: false,
+  let windowReasons = [];
+  daemon = await startDaemonServer({ windowOccupancy: context => {
+    assert.equal(context.channelId, id);
+    assert.equal(context.cwd, cwd);
+    return { checkedAt: Date.now(), reasons: windowReasons };
+  }, port: 0, dataDir: tmp, dbPath: join(tmp, 'demo.db'), seedDefaults: false,
     watchMemoryFiles: false, startAutomationScheduler: false });
   assert.notEqual(daemon.port, 18790);
   process.env.HAOAGENT_PORT = String(daemon.port);
-  console.log('B3 isolated', tmp, daemon.baseUrl);
+  console.log('B4 isolated', tmp, daemon.baseUrl);
   daemon.runtimeManager.checkAllHealth = async () => [{ type: 'codex-app', available: true }];
   daemon.botRegistry.createBot({ id: 'dev', name: 'Dev', role: 'dev', persona: '', runtimeType: 'mock', avatar: '',
     runtimeConfig: {}, workspaceRoot: home, isMaster: true, extraMcpServers: [], approvalPolicy: 'ask-all' });
@@ -155,6 +160,31 @@ async function verify() {
   await press('\u91cd\u65b0\u68c0\u67e5');
   await wait("document.querySelector('.checkpoint-dialog').innerText.includes('\u672a\u53d1\u73b0\u5df2\u77e5\u51b2\u7a81')");
   assert.equal(await run(version), v1);
+  const restore = '从此轮之前恢复文件并继续';
+  const history = engine.listMessages(id).map(m => m.id);
+  await press(restore);
+  await snap('confirm');
+  await press('取消');
+  assert.deepEqual(disk(), initial);
+  await press(restore);
+  windowReasons = ['另一窗口有未保存编辑'];
+  await press('确认备份并写入');
+  await wait("document.body.innerText.includes('另一窗口有未保存编辑')");
+  assert.deepEqual(disk(), initial);
+  windowReasons = [];
+  await press('重新检查');
+  await press(restore);
+  await press('确认备份并写入');
+  await wait("document.body.innerText.includes('恢复完成')");
+  assert.equal(readFileSync(join(cwd, 'index.ts'), 'utf8'), 'export const version = 1;');
+  assert.deepEqual(disk().slice(0, 2), initial.slice(0, 2));
+  assert.deepEqual(engine.listMessages(id).map(m => m.id), history);
+  await snap('restored');
+  await press('撤销恢复');
+  await press('确认撤销并写入');
+  await wait("document.body.innerText.includes('撤销完成')");
+  assert.deepEqual(disk(), initial);
+  await snap('undone');
   await create('并行会话', { path: cwd });
   writeFileSync(join(cwd, 'index.ts'), 'export const version = 3;');
   git(cwd, 'add', 'index.ts');
@@ -169,7 +199,15 @@ async function verify() {
   await snap('conflict');
   assert.deepEqual(disk(), modified);
   assert.deepEqual([...origins], [new URL(daemon.baseUrl).host]);
-  console.log('B3 PASS', { tmp, origins: [...origins], cwd, v1, v2: await run(version), head: initial[0] });
+  const v2 = await run(version);
+  const channels = engine.listChannels().length;
+  await press('从这里另开对话，保留当前文件');
+  await wait("!document.querySelector('.checkpoint-dialog')");
+  for (let i = 0; i < 80 && engine.listChannels().length === channels; i++) await delay(50);
+  assert.equal(engine.listChannels().length, channels + 1);
+  assert.deepEqual(engine.listMessages(id).map(m => m.id), history);
+  assert.deepEqual(disk(), modified);
+  console.log('B4 PASS', { tmp, origins: [...origins], cwd, v1, v2, head: initial[0] });
 }
 app.whenReady().then(async () => {
   try { await verify(); }

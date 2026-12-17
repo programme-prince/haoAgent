@@ -68,7 +68,7 @@ export function verifySnapshot(snapshot: Snapshot) {
     body.entries.every(file => file.text === undefined || digest(file.text) === file.hash);
 }
 
-function seal(input: Omit<Snapshot, "version" | "count">): Snapshot {
+export function seal(input: Omit<Snapshot, "version" | "count">): Snapshot {
   return { ...input, count: input.entries.length, version: digest(JSON.stringify(input)) };
 }
 
@@ -76,7 +76,7 @@ export function missing(cwd: string, reason: string) {
   return seal({ cwd, managed: false, staged: [], entries: [], reasons: [reason] });
 }
 
-function safeRelative(name: string) {
+export function safeRelative(name: string) {
   return !path.isAbsolute(name) && !/[\\:\x00-\x1f\u007f]/.test(name) &&
     name.split("/").every(part => !!part && part !== "." && part !== ".." && !/^\.git$/i.test(part));
 }
