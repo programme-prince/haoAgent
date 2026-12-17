@@ -97,6 +97,7 @@ import {
   removeWorktree,
   resolveWorktree,
 } from "./core/git-workspace.js";
+import { generateReview, reviewInput } from "./core/review-guide.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
@@ -525,6 +526,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
   const botRegistry = new BotRegistry(db, dataDir, memoryStore);
   const runtimeManager = new RuntimeManager();
+  const reviewing = new Set<string>();
   const approvalHub = new ApprovalHub(db, eventBus);
   const workItemStore = new WorkItemStore(db, eventBus);
   const offerHub = new OfferHub(db, eventBus);
@@ -633,6 +635,35 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     const pathname = url.pathname;
 
     try {
+      const review = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/review-guide$/);
+      if (review && req.method === "POST") {
+        const id = decodeURIComponent(review[1]);
+        const channel = collabEngine.getChannel(id);
+        if (!channel) return sendJson(res, 404, { error: "会话已不存在" });
+        if (req.headers["x-haoagent-review"] !== "confirm") return sendJson(res, 403, { error: "请确认所选片段" });
+        const files = reviewInput(await readJsonBody(req));
+        if (!files) return sendJson(res, 400, { error: "审查范围无效或超出限制" });
+        if (reviewing.has(id)) return sendJson(res, 409, { error: "上一份导览仍在结束，请稍后重试" });
+        const bot = channel.type === "dm" && botRegistry.getBot(channel.memberBotIds[0]);
+        const config = bot && bot.runtimeType === "claude-sdk" ? bot.runtimeConfig : {};
+        const binary = config.binary || settingsStore.getSettings().runtimeBinaryOverrides?.["claude-sdk"];
+        const model = channel.session?.runtimeType === "claude-sdk" ? channel.session.model || config.model : config.model;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 60000);
+        res.once("close", () => controller.abort());
+        reviewing.add(id);
+        try {
+          const steps = await generateReview(runtimeManager, id, { binary, model, env: config.env }, files, controller.signal);
+          if (!res.destroyed) sendJson(res, 200, { steps });
+        } catch {
+          if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "导览生成超时" :
+            "Claude SDK 不可用或导览格式不完整，请检查登录和模型设置后重试" });
+        } finally {
+          clearTimeout(timer);
+          reviewing.delete(id);
+        }
+        return;
+      }
       if (pathname === "/api/v1/thought-translation" && req.method === "POST") {
         const input = await readJsonBody(req);
         if (!isTranslation(input)) return sendJson(res, 400, { error: "翻译参数无效" });

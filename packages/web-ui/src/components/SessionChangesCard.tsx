@@ -1,4 +1,4 @@
-import { type Annotate, type DiffAnchor, contentVersion, diffLabel, isWorkspacePath } from "../code-references.js";
+import { type Annotate, diffLabel, isWorkspacePath } from "../code-references.js";
 import React, { useMemo, useState } from "react";
 import {
   IconChevronDown,
@@ -7,7 +7,8 @@ import {
   IconFile,
   IconGitFork,
 } from "../icons.js";
-import { fileChangeRows } from "../file-changes.js";
+import { anchorKey, sessionRows } from "../review-guide.js";
+import { ReviewGuide, revealAnchor } from "./ReviewGuide.js";
 import type { MessageRecord } from "@haoagent/shared";
 import { reviewKey, reviewVersion, useReviewProgress } from "../review-progress.js";
 import { ReviewRead } from "./ReviewRead.js";
@@ -18,17 +19,13 @@ import { formatDiffCount, splitFilePath } from "./git-utils.js";
 const MAX_DIFF_ROWS = 200;
 
 function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAnnotate?: Annotate }) {
-  const rows = file.changes.flatMap((change, i) => {
-    const version = contentVersion(change.lines.join("\n"));
-    const base = `会话补丁 ${i + 1} · ${version}`;
-    return fileChangeRows(change).map((row, j) => ({ row, version, base, fragment: j + 1 }));
-  });
+  const rows = useMemo(() => sessionRows(file), [file]);
   const visible = rows.slice(0, MAX_DIFF_ROWS);
 
   return (
     <div className="session-change-diff">
       <div className="file-change-lines">
-        {visible.map(({ row, version, base, fragment }, index) => {
+        {visible.map(({ row, anchor }, index) => {
           if (row.kind === "hunk" || row.kind === "note") {
             return (
               <div key={index} className="file-change-range">
@@ -36,14 +33,10 @@ function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAn
               </div>
             );
           }
-          const anchor: DiffAnchor | undefined = row.kind === "context" ? undefined : {
-            path: file.relPath, side: row.kind, line: row.oldNumber ?? row.newNumber,
-            text: row.text, version, base, fragment,
-          };
           return (
             <div key={index} className={`file-change-line ${row.kind}`}>
               {anchor && onAnnotate && isWorkspacePath(file.relPath) && (
-                <button type="button" className="diff-annotate" title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
+                <button type="button" className="diff-annotate" data-anchor={anchorKey(anchor)} title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
                   onClick={() => onAnnotate(anchor)}>{anchor.line ?? "+"}</button>
               )}
               <span className="file-change-marker" aria-hidden="true">
@@ -73,6 +66,7 @@ export function SessionReview({ messages, channelId, workspace, onOpenChange, on
 }) {
   const [scope, setScope] = useState("all");
   const [older, setOlder] = useState<MessageRecord[]>([]);
+  const [limit, setLimit] = useState(100);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const all = useMemo(() => {
@@ -85,7 +79,7 @@ export function SessionReview({ messages, channelId, workspace, onOpenChange, on
     [all, selected, scope]);
   const changes = useMemo(() => collectSessionChanges(replies, workspace), [replies, workspace]);
   const info = useMemo(() => reviewCoverage(replies), [replies]);
-  const incomplete = all.length >= (older.length ? 1000 : 100);
+  const incomplete = all.length >= limit;
   const key = reviewKey(workspace, channelId, "log", selected?.user.id ?? scope);
   if (!turns.length && !changes.length && !detached.length) return null;
   if (!incomplete && scope === "all" && !changes.length && !info.missing &&
@@ -94,13 +88,17 @@ export function SessionReview({ messages, channelId, workspace, onOpenChange, on
   async function loadMore() {
     setLoading(true);
     setError(false);
-    try { setOlder((await api.listMessages(channelId, 1000)).messages); }
+    try {
+      const next = Math.max(1000, all.length + 500);
+      setOlder((await api.listMessages(channelId, next)).messages);
+      setLimit(next);
+    }
     catch { setError(true); }
     finally { setLoading(false); }
   }
 
-  return <SessionChangesCard key={key} progressKey={key} changes={changes} onOpenChange={onOpenChange}
-    onAnnotate={onAnnotate} scopeLabel={scope === "all" ? "本次会话" : "本轮记录"}
+  return <SessionChangesCard key={key} channelId={channelId} progressKey={key} changes={changes} onOpenChange={onOpenChange}
+    onAnnotate={onAnnotate} scopeLabel={scope === "all" ? "本次会话" : scope === "latest" ? "本轮记录" : "指定轮记录"}
     controls={<>
       <div className="review-controls">
         <select aria-label="审查范围" value={scope} onChange={e => setScope(e.target.value)}>
@@ -111,7 +109,7 @@ export function SessionReview({ messages, channelId, workspace, onOpenChange, on
           </option>)}
         </select>
         <button type="button" className="btn xs" onClick={onNet}>磁盘净变化 · HEAD</button>
-        {incomplete && !older.length && <button type="button" className="btn xs" disabled={loading}
+        {incomplete && <button type="button" className="btn xs" disabled={loading}
           onClick={loadMore}>{loading ? "加载中…" : error ? "重试加载" : "加载更早记录"}</button>}
       </div>
       <div className="review-note">
@@ -133,12 +131,14 @@ export function SessionReview({ messages, channelId, workspace, onOpenChange, on
 export function SessionChangesCard({
   changes,
   controls,
+  channelId,
   progressKey = "",
   scopeLabel = "本次会话",
   onAnnotate,
   onOpenChange,
 }: {
   changes: SessionFileChange[];
+  channelId?: string;
   progressKey?: string;
   scopeLabel?: string;
   controls?: React.ReactNode;
@@ -150,6 +150,11 @@ export function SessionChangesCard({
 
   const versions = useMemo(() => new Map(changes.map(file => [file.key, reviewVersion(file.changes)])), [changes]);
   const progress = useReviewProgress(progressKey, versions);
+  const container = React.useRef<HTMLElement>(null);
+  const files = useMemo(() => changes.map(file => ({
+    path: file.relPath, version: versions.get(file.key)!,
+    anchors: sessionRows(file).slice(0, MAX_DIFF_ROWS).flatMap(item => item.anchor ? [item.anchor] : []),
+  })), [changes, versions]);
   if (!controls && !changes.length) return null;
   const additions = changes.reduce((sum, change) => sum + change.additions, 0);
   const deletions = changes.reduce((sum, change) => sum + change.deletions, 0);
@@ -162,7 +167,7 @@ export function SessionChangesCard({
     });
 
   return (
-    <section className="session-changes-card" aria-label="本次会话文件改动">
+    <section ref={container} className="session-changes-card" aria-label="本次会话文件改动">
       <button
         type="button"
         className="session-changes-head"
@@ -187,6 +192,12 @@ export function SessionChangesCard({
       {!collapsed && (
         <div className="session-changes-list">
           {controls}
+          {channelId && changes.length > 0 && <ReviewGuide channelId={channelId} files={files} onAnnotate={onAnnotate}
+            onJump={anchor => {
+              const file = changes.find(change => change.relPath === anchor.path);
+              if (file) setExpanded(prev => new Set(prev).add(file.key));
+              revealAnchor(container.current, anchor);
+            }} />}
           {progress.temporary && <span className="review-note">本地存储不可用，进度仅本次有效。</span>}
           {!changes.length && <span className="review-note">此范围没有可展示的工具补丁。</span>}
           {changes.map((change) => {

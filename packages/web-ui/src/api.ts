@@ -206,6 +206,11 @@ export const api = {
     request<{ message: string }>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/suggest-message`, {
       method: "POST", body: JSON.stringify({}),
     }),
+  reviewGuide: (channelId: string, files: { path: string; lines: string[] }[], signal: AbortSignal) =>
+    request<{ steps: { file: number; row: number; question: string }[] }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/review-guide`, {
+        method: "POST", signal, headers: { "X-Haoagent-Review": "confirm" }, body: JSON.stringify({ files }),
+      }),
   translateThought: (provider: "bing" | "google", target: string, text: string, signal: AbortSignal) =>
     request<{ text: string }>("/api/v1/thought-translation", {
       method: "POST", body: JSON.stringify({ provider, target, text }), signal,

@@ -139,6 +139,18 @@ class ClaudeCodeSession implements RuntimeSession {
         canUseTool: pushApproval,
         includePartialMessages: true,
         mcpServers,
+        ...(this.options.reviewOnly && {
+          systemPrompt: this.options.systemPrompt,
+          tools: [],
+          mcpServers: {},
+          strictMcpConfig: true,
+          settingSources: [],
+          settings: { disableAllHooks: true },
+          persistSession: false,
+          maxTurns: 1,
+          maxBudgetUsd: 0.25,
+          canUseTool: async () => ({ behavior: "deny" as const, message: "审查导览不允许调用工具" }),
+        }),
       };
       this.activeQuery = query({ prompt, options });
       for await (const message of this.activeQuery) {
