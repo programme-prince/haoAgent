@@ -1,3 +1,4 @@
+import { contentVersion, type CodeSelection } from "../code-references.js";
 import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { api, type DocumentFormat, resolveApiUrl } from "../api.js";
@@ -42,6 +43,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   onClose: () => void;
   onDirtyChange: (tabId: string, dirty: boolean) => void;
   onSaved: () => Promise<void>;
+  onReference: (selection: CodeSelection, savedVersion: string) => void;
+  onBuffer: (id: string, content?: string) => void;
   onSendToChat?: (payload: BrowserChatCapturePayload) => void;
   onToast: (msg: string) => void;
 }) {
@@ -82,6 +85,12 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   useEffect(() => {
     props.onDirtyChange(props.tab.tabId, dirty);
   }, [props.tab.tabId, dirty]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    props.onBuffer(props.tab.tabId, content);
+    return () => props.onBuffer(props.tab.tabId);
+  }, [props.onBuffer, props.tab.tabId, dirty, content]);
 
   const isChannelScope = Boolean(props.tab.channelId);
   const loadSeqRef = useRef(0);
@@ -400,7 +409,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                 <MonacoCodeEditor
                   jump={props.tab.jump}
                   tabId={props.tab.tabId}
-                  value={readonly ? (jumpMode ? content : displayCode) : content}
+                  value={content}
+                  onReference={selection => props.onReference(selection, contentVersion(savedContent))}
                   fileName={props.tab.fileName}
                   wrap={wordWrap}
                   readOnly={readonly || saving}

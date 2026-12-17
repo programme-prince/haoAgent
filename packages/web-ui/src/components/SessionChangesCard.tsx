@@ -1,3 +1,4 @@
+import { type Annotate, type DiffAnchor, contentVersion, diffLabel, isWorkspacePath } from "../code-references.js";
 import React, { useState } from "react";
 import {
   IconChevronDown,
@@ -6,20 +7,24 @@ import {
   IconFile,
   IconGitFork,
 } from "../icons.js";
-import { fileChangeRows, type FileChange } from "../file-changes.js";
+import { fileChangeRows } from "../file-changes.js";
 import type { SessionFileChange } from "../session-changes.js";
 import { formatDiffCount, splitFilePath } from "./git-utils.js";
 
 const MAX_DIFF_ROWS = 200;
 
-function SessionChangeDiff({ changes }: { changes: FileChange[] }) {
-  const rows = changes.flatMap((change) => fileChangeRows(change));
+function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAnnotate?: Annotate }) {
+  const rows = file.changes.flatMap((change, i) => {
+    const version = contentVersion(change.lines.join("\n"));
+    const base = `会话补丁 ${i + 1} · ${version}`;
+    return fileChangeRows(change).map((row, j) => ({ row, version, base, fragment: j + 1 }));
+  });
   const visible = rows.slice(0, MAX_DIFF_ROWS);
 
   return (
     <div className="session-change-diff">
       <div className="file-change-lines">
-        {visible.map((row, index) => {
+        {visible.map(({ row, version, base, fragment }, index) => {
           if (row.kind === "hunk" || row.kind === "note") {
             return (
               <div key={index} className="file-change-range">
@@ -27,8 +32,16 @@ function SessionChangeDiff({ changes }: { changes: FileChange[] }) {
               </div>
             );
           }
+          const anchor: DiffAnchor | undefined = row.kind === "context" ? undefined : {
+            path: file.relPath, side: row.kind, line: row.oldNumber ?? row.newNumber,
+            text: row.text, version, base, fragment,
+          };
           return (
             <div key={index} className={`file-change-line ${row.kind}`}>
+              {anchor && onAnnotate && isWorkspacePath(file.relPath) && (
+                <button type="button" className="diff-annotate" title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
+                  onClick={() => onAnnotate(anchor)}>{anchor.line ?? "+"}</button>
+              )}
               <span className="file-change-marker" aria-hidden="true">
                 {row.kind === "add" ? "+" : row.kind === "remove" ? "−" : ""}
               </span>
@@ -48,9 +61,11 @@ function SessionChangeDiff({ changes }: { changes: FileChange[] }) {
 
 export function SessionChangesCard({
   changes,
+  onAnnotate,
   onOpenChange,
 }: {
   changes: SessionFileChange[];
+  onAnnotate?: Annotate;
   onOpenChange: (change: SessionFileChange) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -128,7 +143,7 @@ export function SessionChangesCard({
                     <IconExternalLink size={12} />
                   </button>
                 </div>
-                {isOpen && <SessionChangeDiff changes={change.changes} />}
+                {isOpen && <SessionChangeDiff file={change} onAnnotate={onAnnotate} />}
               </div>
             );
           })}
