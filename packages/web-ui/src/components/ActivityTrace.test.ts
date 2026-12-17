@@ -26,6 +26,14 @@ describe("MessageTimeline turn outcome", () => {
     expect(html).toContain("重试本轮");
     expect(html).toContain("引擎未返回有效回复");
   });
+  it("offers a retry action for a busy Codex thread error", () => {
+    const content = "会话正被另一个 Codex 客户端占用（thread 01a28314-72b6-7a83-a73d-e252516b23cb）";
+    const withRetry = renderTimeline({ status: "error", content, onRetryBusy: async () => {} });
+    expect(withRetry).toContain("重试");
+    expect(withRetry).toContain("会话正被另一个 Codex 客户端占用");
+    const withoutRetry = renderTimeline({ status: "error", content });
+    expect(withoutRetry).not.toContain(">重试<");
+  });
   it("keeps the summary neutral when a tool failed and the Bot finished with a reply", () => {
     const html = renderTimeline();
     expect(html).toContain('class="activity-status-dot ok"');

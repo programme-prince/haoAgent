@@ -7,6 +7,7 @@ export const DEFAULT_MAX_HOPS = 4;
 export const DEFAULT_MAX_BOT_TURNS = 10;
 export const NO_REPLY_TOKEN = "NO_REPLY";
 export const EMPTY_REPLY_NOTICE = "引擎未返回有效回复";
+export const CODEX_THREAD_BUSY_NOTICE = "会话正被另一个 Codex 客户端占用";
 
 export function getDataDir(): string {
   return process.env.HAOAGENT_DATA_DIR || path.join(os.homedir(), ".haoagent");
