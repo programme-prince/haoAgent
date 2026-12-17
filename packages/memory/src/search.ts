@@ -41,7 +41,7 @@ const TASK_PREFIX =
   /^(?:(?:请帮我|帮我|麻烦|继续|接着|检查|修复|优化|实现|分析|处理|完成|查看|介绍|比较|分别|请|再|也)\s*|(?:please|help me|implement|fix|check|review|explain|compare|optimize)\b\s*)+/i;
 
 const STATUS_TAIL =
-  /(?:[，,：:\s]*(?:目前|现在|当前)?(?:的)?(?:状态|进展|进度)(?!机|条)(?:现在|目前|如何|怎么样|怎样|到哪(?:里)?|到什么程度|是什么|怎样了|怎么样了|了|呢|吗|啊|\s)*[？?！!。.]*)$|(?:[,;:\s]+(?:what(?:'s| is) (?:the )?)?(?:current )?(?:status|progress)(?: update| now| so far)?[?!.\s]*)$/i;
+  /(?:目前|现在|当前)?的?(?:状态|进展|进度)(?!机|条)了?(?:(?:现在|目前|如何|怎么样|怎样|到哪(?:里)?|到什么程度|是什么|[呢吗啊]|\s)了?)*[？?！!。.]*$|(?:what(?:'s| is) (?:the )?)?(?:current )?(?:status|progress)(?: update| now| so far)?[?!.\s]*$/i;
 
 const CODE_OR_LOG_LINE =
   /^(?:>|["“「]|\[?(?:DEBUG|INFO|WARN(?:ING)?|ERROR|TRACE)\b|\d{4}-\d{2}-\d{2}[ T]|Traceback|File "|at \S+\(|(?:def|class|import|from|const|let|var|function|return)\s|[{}\[\]])/i;
@@ -50,7 +50,40 @@ const TOKEN_CACHE_MAX = 4096;
 const tokenCache = new Map<string, string[]>();
 
 export function stripStatusTail(query: string): string {
-  return query.replace(STATUS_TAIL, "").trim();
+  return query
+    .replace(STATUS_TAIL, "")
+    .replace(/[\s，,：:;]+$/, "")
+    .trim();
+}
+
+const QUOTE_PAIRS: Record<string, string> = { '"': '"', "“": "”", "「": "」" };
+
+function stripQuotedSpans(text: string): string {
+  let out = "";
+  let closer: string | null = null;
+  let buffer = "";
+  for (const ch of text) {
+    if (closer) {
+      if (ch === closer) {
+        out += " ";
+        closer = null;
+        buffer = "";
+      } else if (ch === "\n") {
+        out += buffer + ch;
+        closer = null;
+        buffer = "";
+      } else {
+        buffer += ch;
+      }
+    } else if (Object.hasOwn(QUOTE_PAIRS, ch)) {
+      closer = QUOTE_PAIRS[ch];
+      buffer = ch;
+    } else {
+      out += ch;
+    }
+  }
+  if (closer) out += buffer;
+  return out;
 }
 
 export function tokenizeText(text: string): string[] {
@@ -130,9 +163,7 @@ export function extractLocalQueries(rawQuery: string): string[] {
     fallback.push(stripped);
     if (fenced || CODE_OR_LOG_LINE.test(stripped)) continue;
 
-    let cleaned = stripped
-      .replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」/g, " ")
-      .replace(/`([^`\n]*)`/g, "$1");
+    let cleaned = stripQuotedSpans(stripped).replace(/`([^`\n]*)`/g, "$1");
     if (TASK_PREFIX.test(cleaned) && queryContentUnits(cleaned.replace(TASK_PREFIX, "")).length === 0) {
       cleaned = stripped.replace(/["“”「」`]/g, "");
     }
@@ -154,7 +185,10 @@ export function extractLocalQueries(rawQuery: string): string[] {
   const queries: string[] = [];
   const seen = new Set<string>();
   for (let topic of topics) {
-    topic = topic.replace(/^\s*(?:[-*]|\d+[.)、])\s*/, "").replace(/^[\s,，:：]+|[\s,，:：]+$/g, "");
+    topic = topic
+      .trimStart()
+      .replace(/^(?:[-*]|\d+[.)、])\s*/, "")
+      .replace(/^[\s,，:：]+|[\s,，:：]+$/g, "");
     topic = stripStatusTail(topic);
     topic = topic.replace(TASK_PREFIX, "").trim();
     if (topic.length > MAX_SUBQUERY_CHARS) {

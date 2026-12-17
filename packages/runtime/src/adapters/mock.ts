@@ -23,9 +23,18 @@ class MockSession implements RuntimeSession {
     let reply: string;
     if (prompt.includes("[HAOAGENT_INLINE_REVISION]")) {
       const selectedMatch = prompt.match(/选中片段：(.+)/);
-      const instructionMatch = prompt.match(/【用户提问 \/ 修改意见】\n([\s\S]*?)\n\n【原回复 Markdown】/);
+      const instructionMarker = "【用户提问 / 修改意见】\n";
+      const replyMarker = "\n\n【原回复 Markdown】";
       const selected = selectedMatch?.[1]?.trim() ?? "";
-      const instruction = instructionMatch?.[1]?.trim() ?? "";
+      const instructionStart = prompt.indexOf(instructionMarker);
+      const instructionEnd =
+        instructionStart >= 0
+          ? prompt.indexOf(replyMarker, instructionStart + instructionMarker.length)
+          : -1;
+      const instruction =
+        instructionStart >= 0 && instructionEnd >= 0
+          ? prompt.slice(instructionStart + instructionMarker.length, instructionEnd).trim()
+          : "";
       const quotedReplacement =
         instruction.match(/[“"「『]([^“”"「」『』]+)[”"」』]/)?.[1]?.trim() ??
         instruction.match(/(?:改成|改为|换成|变成|应该是)\s*([^\n。！？!?]+)/)?.[1]?.trim() ??

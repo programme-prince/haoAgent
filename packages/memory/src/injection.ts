@@ -13,7 +13,7 @@ const IDENTITY_ANCHOR_MAX_CHARS = 60;
 const PREFERENCE_STALE_DAYS = 180;
 
 const INVENTORY_ZH =
-  /(?:关于我|我的(?:资料|信息|背景|经历|履历|简历|偏好|记忆)|你记得我|你知道我哪些|帮我写(?:一份)?简历|个人介绍|盘点.*(?:记忆|经历|事实))/;
+  /(?:关于我|我的(?:资料|信息|背景|经历|履历|简历|偏好|记忆)|你记得我|你知道我哪些|帮我写(?:一份)?简历|个人介绍)/;
 const INVENTORY_EN =
   /(?:what do you (?:know|remember) about me|my (?:profile|resume|cv|background|experiences?)|list (?:all )?(?:my )?(?:facts|memories|experiences))/i;
 
@@ -36,10 +36,20 @@ export function charCount(text: string): number {
   return [...String(text)].length;
 }
 
+function mentionsInventoryScan(query: string): boolean {
+  for (const line of query.split("\n")) {
+    const idx = line.indexOf("盘点");
+    if (idx < 0) continue;
+    const rest = line.slice(idx + 2);
+    if (rest.includes("记忆") || rest.includes("经历") || rest.includes("事实")) return true;
+  }
+  return false;
+}
+
 export function isInventoryQuery(query: string): boolean {
   const q = (query || "").trim();
   if (!q) return false;
-  return INVENTORY_ZH.test(q) || INVENTORY_EN.test(q);
+  return INVENTORY_ZH.test(q) || INVENTORY_EN.test(q) || mentionsInventoryScan(q);
 }
 
 export function decayFactScore(fact: MemoryFact, nowMs = Date.now()): number {

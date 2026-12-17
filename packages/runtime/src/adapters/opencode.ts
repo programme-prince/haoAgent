@@ -922,7 +922,7 @@ export function mapUserQuestionAnswersToFormAnswer(
       result[field.key] = Number.isFinite(n) ? n : raw;
     } else if (field.type === "multiselect") {
       const labels = raw
-        .split(/\s*,\s*/)
+        .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
       const mapOptionValue = (label: string): string => {
