@@ -33,6 +33,21 @@ function resumeCommandLabel(agent: TerminalAgentId): string {
   return `${agent} --session`;
 }
 
+/** `broken` means the CLI is on disk but cannot run — that is not "not installed". */
+export function isBrokenAgent(info: TerminalAgentInfo): boolean {
+  return !info.available && info.status === "broken";
+}
+
+export function agentStatusLabel(info: TerminalAgentInfo): string {
+  if (info.available) return info.version ? `已安装 · ${info.version}` : "已安装";
+  return isBrokenAgent(info) ? "安装不完整" : "未检测到";
+}
+
+export function agentPillClass(info: TerminalAgentInfo): string {
+  if (info.available) return "ok";
+  return isBrokenAgent(info) ? "broken" : "missing";
+}
+
 export function TerminalAgentLauncher({
   context,
   defaultCwd,
@@ -84,9 +99,11 @@ export function TerminalAgentLauncher({
 
   const orderedAgents = useMemo(() => {
     if (!agents) return [];
-    const installed = agents.filter((a) => a.available);
-    const missing = agents.filter((a) => !a.available);
-    return [...installed, ...missing];
+    const rank = (info: TerminalAgentInfo): number => {
+      if (info.available) return 0;
+      return info.status === "broken" ? 1 : 2;
+    };
+    return [...agents].sort((a, b) => rank(a) - rank(b));
   }, [agents]);
 
   const trimmedDir = directory.trim();
@@ -242,9 +259,10 @@ export function TerminalAgentLauncher({
             return (
               <div
                 key={info.id}
-                className={`term-agent-card${info.available ? "" : " is-missing"}`}
+                className={`term-agent-card${info.available ? "" : isBrokenAgent(info) ? " is-broken" : " is-missing"}`}
                 data-agent={info.id}
                 data-available={info.available}
+                data-status={info.status ?? (info.available ? "ready" : "missing")}
               >
                 <div className="term-agent-card-top">
                   <div className="term-agent-card-meta">
@@ -252,8 +270,8 @@ export function TerminalAgentLauncher({
                       <RuntimeBrandIcon type={info.runtimeType} size={16} />
                     </span>
                     <strong>{info.displayName}</strong>
-                    <span className={`term-agent-pill ${info.available ? "ok" : "missing"}`}>
-                      {info.available ? (info.version ? `已安装 · ${info.version}` : "已安装") : "未检测到"}
+                    <span className={`term-agent-pill ${agentPillClass(info)}`}>
+                      {agentStatusLabel(info)}
                     </span>
                   </div>
                   {info.available && (
@@ -296,7 +314,9 @@ export function TerminalAgentLauncher({
 
                 {!info.available && (
                   <div className="term-agent-missing">
-                    {info.hint && <div className="term-agent-hint">{info.hint}</div>}
+                    {info.hint && (
+                      <div className={`term-agent-hint${isBrokenAgent(info) ? " is-broken" : ""}`}>{info.hint}</div>
+                    )}
                     <div className="term-agent-install-row">
                       <code>{info.installCommand}</code>
                       <button
@@ -304,7 +324,7 @@ export function TerminalAgentLauncher({
                         className="btn sm"
                         onClick={() => copyInstallCommand(info)}
                       >
-                        {copiedId === info.id ? "已复制" : "复制安装命令"}
+                        {copiedId === info.id ? "已复制" : isBrokenAgent(info) ? "复制重装命令" : "复制安装命令"}
                       </button>
                       {context?.onOpenRuntimeSettings && (
                         <button

@@ -5,12 +5,17 @@ import { piSessionId } from "@haoagent/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildAgentLaunchArgs,
+  isValidWindowsExecutable,
+  locateExecutableCandidates,
   probeAgentCli,
   resolveAgentSpawn,
   unwrapWindowsExecutable,
   validAgentSessionId,
   validTerminalAgentLaunch,
 } from "./terminal-agent.js";
+
+/** Minimal "MZ" header — enough for the PE sniff, no real binary needed. */
+const MZ_EXE = Buffer.concat([Buffer.from("MZ"), Buffer.alloc(62)]);
 
 const tempDirs: string[] = [];
 
@@ -88,23 +93,69 @@ describe("terminal agent CLI helpers", () => {
 
     const claudeExe = path.join(claudeBinDir, "claude.exe");
     const claudeCmd = path.join(root, "claude.cmd");
-    writeFileSync(claudeExe, "fake-exe");
+    writeFileSync(claudeExe, MZ_EXE);
     writeFileSync(claudeCmd, '@ECHO off\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n');
 
     const codexJs = path.join(codexBinDir, "codex.js");
     const codexCmd = path.join(root, "codex.cmd");
     const localNode = path.join(root, "node.exe");
     writeFileSync(codexJs, "console.log('codex');\n");
-    writeFileSync(localNode, "fake-node");
+    writeFileSync(localNode, MZ_EXE);
     writeFileSync(codexCmd, '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
 
     const unwrappedClaude = await unwrapWindowsExecutable(claudeCmd);
     expect(unwrappedClaude.file).toBe(claudeExe);
     expect(unwrappedClaude.prefixArgs).toEqual([]);
+    expect(unwrappedClaude.quality).toBe("direct");
 
     const unwrappedCodex = await unwrapWindowsExecutable(codexCmd);
     expect(unwrappedCodex.file).toBe(localNode);
     expect(unwrappedCodex.prefixArgs).toEqual([codexJs]);
+    expect(unwrappedCodex.quality).toBe("direct");
+  });
+
+  it("enumerates every extension variant of an explicit path, not just the first", async () => {
+    const root = makeTempDir("hao-agent-candidates-");
+    writeFileSync(path.join(root, "agent.cmd"), "@ECHO off\r\n");
+    writeFileSync(path.join(root, "agent.exe"), MZ_EXE);
+
+    const candidates = await locateExecutableCandidates(path.join(root, "agent"), {}, "win32");
+    expect(candidates).toEqual([path.join(root, "agent.exe"), path.join(root, "agent.cmd")]);
+  });
+
+  it("degrades a .cmd shim to cmd.exe when the target .exe is an npm placeholder", async () => {
+    const root = makeTempDir("hao-agent-placeholder-");
+    const binDir = path.join(root, "node_modules", "@anthropic-ai", "claude-code", "bin");
+    mkdirSync(binDir, { recursive: true });
+
+    // Exactly what a skipped/failed postinstall leaves behind: a 500-byte script,
+    // not a PE. Spawning it directly yields the opaque `spawn UNKNOWN`.
+    const placeholderExe = path.join(binDir, "claude.exe");
+    const shim = path.join(root, "claude.cmd");
+    writeFileSync(
+      placeholderExe,
+      "#!/usr/bin/env node\nconsole.error('Error: claude native binary not installed');\n"
+    );
+    writeFileSync(shim, '@ECHO off\r\n"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe" %*\r\n');
+
+    expect(isValidWindowsExecutable(placeholderExe)).toBe(false);
+
+    const unwrapped = await unwrapWindowsExecutable(shim);
+    expect(unwrapped.quality).toBe("degraded");
+    expect(unwrapped.file.toLowerCase()).toContain("cmd.exe");
+    // No `/s`: cmd would strip the outer quotes and break paths with spaces.
+    expect(unwrapped.prefixArgs).toEqual(["/d", "/c", shim]);
+    expect(unwrapped.problem).toContain("不是有效的 Windows 可执行文件");
+  });
+
+  it("flags a bare placeholder .exe as broken instead of trying to spawn it", async () => {
+    const root = makeTempDir("hao-agent-broken-");
+    const placeholderExe = path.join(root, "claude.exe");
+    writeFileSync(placeholderExe, "Error: claude native binary not installed\n");
+
+    const unwrapped = await unwrapWindowsExecutable(placeholderExe);
+    expect(unwrapped.quality).toBe("broken");
+    expect(unwrapped.problem).toContain("不是有效的 Windows 可执行文件");
   });
 
   it("probes a script override via --version and fails clearly when binary is missing", async () => {
@@ -128,9 +179,40 @@ describe("terminal agent CLI helpers", () => {
     const missingPath = path.join(root, "does-not-exist.exe");
     const missingInfo = await probeAgentCli("claude", missingPath);
     expect(missingInfo.available).toBe(false);
+    expect(missingInfo.status).toBe("missing");
     expect(missingInfo.hint).toContain("路径无效或不存在");
     await expect(
       resolveAgentSpawn({ agent: "claude", mode: "new", binaryOverride: missingPath })
     ).rejects.toThrow("路径无效或不存在");
+  });
+
+  it("reports a found-but-unrunnable CLI as broken rather than missing", async () => {
+    const root = makeTempDir("hao-agent-probe-broken-");
+    const placeholderExe = path.join(root, "claude.exe");
+    writeFileSync(placeholderExe, "Error: claude native binary not installed\n");
+
+    // platform is pinned to win32: a broken placeholder is never spawned, so this
+    // stays hermetic on any host OS.
+    const brokenInfo = await probeAgentCli("claude", placeholderExe, process.env, "win32");
+    expect(brokenInfo.available).toBe(false);
+    expect(brokenInfo.status).toBe("broken");
+    expect(brokenInfo.binaryPath).toBe(path.resolve(placeholderExe));
+    expect(brokenInfo.hint).toContain("安装文件不完整");
+    expect(brokenInfo.hint).toContain("重新运行");
+  });
+
+  it("surfaces the CLI's own stderr when --version fails", async () => {
+    const root = makeTempDir("hao-agent-probe-stderr-");
+    const failingCli = path.join(root, "fake-claude.mjs");
+    writeFileSync(
+      failingCli,
+      'console.error("Error: claude native binary not installed");\nprocess.exit(1);\n'
+    );
+
+    const info = await probeAgentCli("claude", failingCli);
+    expect(info.available).toBe(false);
+    expect(info.status).toBe("broken");
+    expect(info.hint).toContain("claude native binary not installed");
+    expect(info.hint).not.toContain("spawn UNKNOWN");
   });
 });

@@ -42,11 +42,20 @@ export interface TerminalActivitySnapshot {
   oscTitle?: string;
 }
 
+/**
+ * - `ready`: found and `--version` answered.
+ * - `broken`: found on disk but not runnable (incomplete install, corrupt shim).
+ * - `missing`: not on PATH at all.
+ * `available` stays `true` only for `ready`, so existing launch gates hold.
+ */
+export type TerminalAgentStatus = "ready" | "broken" | "missing";
+
 export interface TerminalAgentInfo {
   id: TerminalAgentId;
   displayName: string;
   runtimeType: "codex-app" | "claude-sdk" | "opencode" | "pi";
   available: boolean;
+  status?: TerminalAgentStatus;
   binaryPath?: string;
   version?: string;
   installCommand: string;
