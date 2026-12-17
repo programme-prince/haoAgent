@@ -1,6 +1,7 @@
 export * from "./constants.js";
 export * from "./types/bot.js";
 export * from "./types/channel.js";
+export * from "./types/checkpoint.js";
 export * from "./types/memory.js";
 export * from "./types/item.js";
 export * from "./types/github.js";

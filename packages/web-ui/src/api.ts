@@ -7,6 +7,8 @@ import type {
   BotConfig,
   BotFileNode,
   ChannelRecord,
+  CheckpointSummary,
+  CheckpointPreview,
   ClaudeContextUsage,
   CreateAutomationInput,
   CreateBotInput,
@@ -151,6 +153,10 @@ export const api = {
     request<GitHubPullView>(`/api/v1/channels/${encodeURIComponent(channelId)}/github-pull`, {
       method: "POST", body: JSON.stringify(input),
     }),
+  checkpoints: (channelId: string, turnId: string, signal: AbortSignal) =>
+    request<{ checkpoints: CheckpointSummary[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/checkpoints?turn=${encodeURIComponent(turnId)}`, { signal }),
+  checkpointPreview: (channelId: string, id: string, signal: AbortSignal) =>
+    request<CheckpointPreview>(`/api/v1/channels/${encodeURIComponent(channelId)}/checkpoints/${encodeURIComponent(id)}`, { signal }),
   projectRuns: () => request<{ runs: ProjectRun[] }>("/api/v1/project-runs"),
   updateProjectRun: (input: ProjectRunRequest) => request<{ run: ProjectRun }>("/api/v1/project-runs", {
     method: "POST", body: JSON.stringify(input),
