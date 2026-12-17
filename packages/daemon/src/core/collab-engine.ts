@@ -472,6 +472,8 @@ export class CollabEngine implements HubBackendBridge {
         channelId, cwd: this.getChannel(channelId)?.workspaceRoot ?? "",
       })),
     ]);
+    this.checkpoints.additionalOccupancy = ({ channelId, cwd }) =>
+      this.sideChats.occupiesWorkspace(channelId, cwd) ? ["共享目录 · 旁聊正在回答"] : [];
     for (const row of this.db.prepare("SELECT * FROM initialization_queues").all()) {
       this.channelQueues.set(String(row.channel_id), JSON.parse(String(row.items)));
     }

@@ -44,7 +44,9 @@ async function snap(name) {
   writeFileSync(join(tmp, name + '.png'), Buffer.from(data, 'base64'));
 }
 async function request(path, body) {
-  const res = await fetch(daemon.baseUrl + '/api/v1/' + path, { method: 'POST', body: JSON.stringify(body) });
+  const res = await fetch(daemon.baseUrl + '/api/v1/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-haoagent-review': 'confirm' }, body: JSON.stringify(body),
+  });
   const data = await res.json();
   assert.ok(res.ok, JSON.stringify(data));
   return data;
@@ -81,14 +83,22 @@ async function verify() {
   insert('已更新', old, [{ callId: 'old', toolName: 'fileChange', status: 'completed',
     args: { changes: [{ path: 'index.ts', diff: '@@ -1 +1 @@\n-old\n+new' }] } }]);
   const turn = insert('用 Shell 更新版本号');
+  let releaseSideChat;
   daemon.runtimeManager.createSession = async (_type, options) => ({
     id, async *sendTurn() {
+      if (options.reviewOnly) {
+        assert.notEqual(options.cwd, cwd);
+        assert.deepEqual(options.mcpServers, []);
+        await new Promise(resolve => { releaseSideChat = resolve; });
+        yield { type: 'turn_complete', stopReason: 'end_turn', finalText: 'Read-only answer' };
+        return;
+      }
       assert.equal(options.cwd, cwd);
       execFileSync(process.execPath, ['-e', "require('fs').writeFileSync('index.ts','export const version = 2;')"],
         { windowsHide: true, cwd, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
       yield { type: 'turn_complete', stopReason: 'end_turn', finalText: '已更新版本号。' };
     },
-    async resolveApproval() {}, async cancelTurn() {}, async close() {},
+    async resolveApproval() {}, async cancelTurn() { releaseSideChat?.(); }, async close() {},
   });
   await engine.runBotTurn({ channel, botId: 'dev', traceId: 'b3', parentMessageId: turn, hopDepth: 0, prompt: 'go' });
   assert.equal(engine.checkpoints.list(id, turn)[0]?.status, 'done');
@@ -128,6 +138,23 @@ async function verify() {
   await wait("document.body.innerText.includes('export const version = 2;')");
   await snap('preview');
   assert.deepEqual(disk(), initial);
+  const sideEndpoint = `channels/${id}/side-chats`;
+  const { chat } = await request(sideEndpoint, { action: 'open', messageId: turn });
+  assert.equal(chat.workspaceRoot, cwd);
+  await request(sideEndpoint, { action: 'ask', id: chat.id, revision: chat.revision, question: 'Explain this change' });
+  await press('\u91cd\u65b0\u68c0\u67e5');
+  await wait("document.querySelector('.checkpoint-dialog').innerText.includes('\u5171\u4eab\u76ee\u5f55 \u00b7 \u65c1\u804a\u6b63\u5728\u56de\u7b54')");
+  assert.notEqual(await run(version), v1);
+  assert.deepEqual(disk(), initial);
+  await snap('side-chat-occupancy');
+  releaseSideChat();
+  const { chat: completed } = await request(sideEndpoint, { action: 'wait', id: chat.id });
+  assert.equal(completed.turns.at(-1).status, 'done');
+  assert.equal(engine.checkpoints.list(id, turn).length, 1);
+  assert.equal(engine.checkpoints.list(chat.id, turn).length, 0);
+  await press('\u91cd\u65b0\u68c0\u67e5');
+  await wait("document.querySelector('.checkpoint-dialog').innerText.includes('\u672a\u53d1\u73b0\u5df2\u77e5\u51b2\u7a81')");
+  assert.equal(await run(version), v1);
   await create('并行会话', { path: cwd });
   writeFileSync(join(cwd, 'index.ts'), 'export const version = 3;');
   git(cwd, 'add', 'index.ts');

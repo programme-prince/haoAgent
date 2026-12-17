@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { containsDirectory } from "./git-workspace.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { ChannelRecord, RuntimeConfig, SideChat, SideChatTurn } from "@haoagent/shared";
 import type { RuntimeManager } from "@haoagent/runtime";
@@ -43,6 +45,23 @@ export class SideChats {
   list(parent: string): SideChat[] {
     return this.db.prepare("SELECT state FROM side_chats WHERE parent_id = ? ORDER BY updated_at DESC")
       .all(parent).map(row => this.decode({ state: row.state }));
+  }
+
+  occupiesWorkspace(parent: string, cwd: string): boolean {
+    if (!this.running.size) return false;
+    const lookup = this.db.prepare("SELECT parent_id, workspace_root FROM side_chats WHERE id = ?");
+    for (const id of this.running.keys()) {
+      const row = lookup.get(id);
+      if (!row || typeof row.workspace_root !== "string" || !row.workspace_root) {
+        if (!row || row.parent_id === parent) return true;
+        continue;
+      }
+      const registered = row.workspace_root;
+      let resolved = registered;
+      try { resolved = realpathSync.native(registered); } catch { /* compare the recorded path */ }
+      if ([registered, resolved].some(dir => containsDirectory(cwd, dir) || containsDirectory(dir, cwd))) return true;
+    }
+    return false;
   }
 
   private get(parent: string, id: string): SideChat {
