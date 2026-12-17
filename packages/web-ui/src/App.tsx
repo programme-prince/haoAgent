@@ -5831,6 +5831,9 @@ export function App() {
                     }} />
                     {!isStreaming && loadedChannelId === activeChannel.id && (
                       <SessionReview key={JSON.stringify([activeChannel.id, chatWorkspace])} messages={messages}
+                        checkpoints={!!(activeChannel.projectId || activeChannel.worktreeBranch)}
+                        dirty={openFileTabs.some(tab => tab.isDirty)}
+                        terminal={terminals.inUse(chatWorkspace) || floating.inUse(chatWorkspace)}
                         channelId={activeChannel.id} workspace={chatWorkspace} onOpenChange={openSessionChange}
                         onNet={() => openGitChangesInCenter(activeChannel, { scope: "compare", baseRef: "HEAD" })}
                         onAnnotate={anchor => annotate(activeChannel, anchor)} />

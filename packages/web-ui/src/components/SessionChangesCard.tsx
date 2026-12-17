@@ -11,6 +11,7 @@ import { anchorKey, sessionRows } from "../review-guide.js";
 import { ReviewGuide, revealAnchor } from "./ReviewGuide.js";
 import type { MessageRecord } from "@haoagent/shared";
 import { reviewKey, reviewVersion, useReviewProgress } from "../review-progress.js";
+import { CheckpointButton } from "./CheckpointPreview.js";
 import { ReviewRead } from "./ReviewRead.js";
 import { api } from "../api.js";
 import { collectSessionChanges, reviewCoverage, reviewTurns, type SessionFileChange } from "../session-changes.js";
@@ -56,7 +57,10 @@ function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAn
   );
 }
 
-export function SessionReview({ messages, channelId, workspace, onOpenChange, onAnnotate, onNet }: {
+export function SessionReview({ checkpoints, dirty, terminal, messages, channelId, workspace, onOpenChange, onAnnotate, onNet }: {
+  checkpoints?: boolean;
+  dirty?: boolean;
+  terminal?: boolean;
   messages: MessageRecord[];
   channelId: string;
   workspace: string;
@@ -82,7 +86,7 @@ export function SessionReview({ messages, channelId, workspace, onOpenChange, on
   const incomplete = all.length >= limit;
   const key = reviewKey(workspace, channelId, "log", selected?.user.id ?? scope);
   if (!turns.length && !changes.length && !detached.length) return null;
-  if (!incomplete && scope === "all" && !changes.length && !info.missing &&
+  if (!checkpoints && !incomplete && scope === "all" && !changes.length && !info.missing &&
     !replies.some(m => m.toolCalls?.length)) return null;
 
   async function loadMore() {
@@ -109,6 +113,7 @@ export function SessionReview({ messages, channelId, workspace, onOpenChange, on
           </option>)}
         </select>
         <button type="button" className="btn xs" onClick={onNet}>磁盘净变化 · HEAD</button>
+        {selected && <CheckpointButton key={selected.user.id} channelId={channelId} turnId={selected.user.id} dirty={dirty} terminal={terminal} />}
         {incomplete && <button type="button" className="btn xs" disabled={loading}
           onClick={loadMore}>{loading ? "加载中…" : error ? "重试加载" : "加载更早记录"}</button>}
       </div>
@@ -175,7 +180,7 @@ export function SessionChangesCard({
         onClick={() => setCollapsed((value) => !value)}
       >
         <IconGitFork size={13} />
-        <span className="session-changes-count">{changes.length} 个已更改的文件</span>
+        <span className="session-changes-count">{controls && "工具记录 · "}{changes.length} 个已更改的文件</span>
         <span className="session-changes-scope">{scopeLabel} · 已读 {progress.count}/{changes.length}</span>
         {(additions > 0 || deletions > 0) && (
           <span className="git-stat-pair session-changes-total">

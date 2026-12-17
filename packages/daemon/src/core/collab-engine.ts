@@ -97,6 +97,7 @@ import type { WorkItemStore } from "./item-store.js";
 import type { OfferHub } from "./offer-hub.js";
 import type { SettingsStore } from "./settings-store.js";
 import { ToolOutputStore } from "./tool-output-store.js";
+import { Checkpoints } from "./checkpoints.js";
 import { ProjectRuns } from "./project-runs.js";
 import { TerminalAuthStore } from "./terminal-auth-store.js";
 import { syncBotSkills } from "./skills-sync.js";
@@ -426,6 +427,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
   private readonly toolOutputStore: ToolOutputStore;
+  readonly checkpoints: Checkpoints;
   readonly projectRuns: ProjectRuns;
   private readonly terminalAuthStore: TerminalAuthStore;
 
@@ -463,6 +465,13 @@ export class CollabEngine implements HubBackendBridge {
     this.terminalAuthStore = new TerminalAuthStore(this.eventBus);
     this.sideChats = new SideChats(db, runtimeManager);
     this.projectRuns = new ProjectRuns(this.db, this);
+    this.checkpoints = new Checkpoints(db, this, () => [
+      ...[...this.activeTurns.values()].map(turn => ({ channelId: turn.channelId,
+        cwd: turn.cwd ?? this.getChannel(turn.channelId)?.workspaceRoot ?? "" })),
+      ...[...this.channelQueues.keys(), ...this.activeGroupReplies.keys()].map(channelId => ({
+        channelId, cwd: this.getChannel(channelId)?.workspaceRoot ?? "",
+      })),
+    ]);
     for (const row of this.db.prepare("SELECT * FROM initialization_queues").all()) {
       this.channelQueues.set(String(row.channel_id), JSON.parse(String(row.items)));
     }
@@ -2687,12 +2696,14 @@ export class CollabEngine implements HubBackendBridge {
       },
     };
     this.activeTurnBlockAppenders.set(turnKey, appender);
-
+    let checkpoint: Awaited<ReturnType<Checkpoints["begin"]>>;
     try {
       signal.throwIfAborted();
       if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`工作目录不存在，请检查项目或 Worktree：${cwd}`);
       }
+      checkpoint = await this.checkpoints.begin(params, cwd);
+      signal.throwIfAborted();
       session = await this.runtimeManager.createSession(runtimeType, {
         botId: bot.id,
         botName: bot.name,
@@ -3133,6 +3144,7 @@ export class CollabEngine implements HubBackendBridge {
         this.activeTurnBlockAppenders.delete(turnKey);
       }
       if (signal.aborted) finalStatus = "cancelled";
+      await this.checkpoints.finish(checkpoint, finalStatus);
     }
 
     // 收口任何残留为 running/pending 的工具调用状态，避免消息完成后 UI 仍显示 running

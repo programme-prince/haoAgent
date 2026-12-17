@@ -556,7 +556,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   );
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
-  const { projectRuns } = collabEngine;
+  const { projectRuns, checkpoints } = collabEngine;
+  const checkpointCleanup = setInterval(() => checkpoints.clean(), 60 * 60_000);
+  checkpointCleanup.unref();
   automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
   if (options.startAutomationScheduler !== false) {
     automationEngine.start();
@@ -681,6 +683,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         } catch (error) {
           return sendJson(res, 409, { error: error instanceof Error ? error.message : "旁聊操作失败" });
         }
+      }
+      const checkpointRoute = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/checkpoints(?:\/([^/]+))?$/);
+      if (checkpointRoute && req.method === "GET") {
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+          return sendJson(res, 403, { error: "仅允许本机工作台查看检查点" });
+        }
+        const channelId = decodeURIComponent(checkpointRoute[1]);
+        const id = checkpointRoute[2];
+        res.setHeader("Cache-Control", "no-store");
+        if (!id) return sendJson(res, 200, { checkpoints: checkpoints.list(channelId, url.searchParams.get("turn") ?? "") });
+        try { return sendJson(res, 200, await checkpoints.preview(channelId, decodeURIComponent(id))); }
+        catch { return sendJson(res, 404, { error: "检查点不存在、已过期或无法校验" }); }
       }
       const review = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/review-guide$/);
       if (review && req.method === "POST") {
@@ -2618,6 +2633,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore,
     notificationService,
     async close() {
+      clearInterval(checkpointCleanup);
       pulls.close();
       collabEngine.getTerminalAuthStore().clear();
       automationEngine.stop();

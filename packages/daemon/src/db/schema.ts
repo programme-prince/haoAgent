@@ -118,6 +118,23 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_channel_time ON messages(channel_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_trace ON messages(trace_id);
 
+CREATE TABLE IF NOT EXISTS turn_checkpoints (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    trace_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    expires_at INTEGER NOT NULL,
+    before_disk BLOB NOT NULL,
+    after_disk BLOB,
+    UNIQUE(channel_id, turn_id, attempt)
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_expiry ON turn_checkpoints(expires_at);
+
 CREATE TABLE IF NOT EXISTS message_revisions (
     id                  TEXT PRIMARY KEY,
     message_id          TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
