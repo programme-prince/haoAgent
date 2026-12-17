@@ -1,3 +1,4 @@
+import { SideChats } from "./side-chat.js";
 import { readClaudeContext } from "./claude-context.js";
 import { readCodexContext } from "./codex-context.js";
 import { readOpenCodeContext } from "./opencode-context.js";
@@ -428,6 +429,8 @@ export class CollabEngine implements HubBackendBridge {
   readonly projectRuns: ProjectRuns;
   private readonly terminalAuthStore: TerminalAuthStore;
 
+  readonly sideChats: SideChats;
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly botRegistry: BotRegistry,
@@ -458,6 +461,7 @@ export class CollabEngine implements HubBackendBridge {
       },
     });
     this.terminalAuthStore = new TerminalAuthStore(this.eventBus);
+    this.sideChats = new SideChats(db, runtimeManager);
     this.projectRuns = new ProjectRuns(this.db, this);
     for (const row of this.db.prepare("SELECT * FROM initialization_queues").all()) {
       this.channelQueues.set(String(row.channel_id), JSON.parse(String(row.items)));
@@ -598,6 +602,23 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  private branchPoint(channelId: string, messageId: string) {
+    const row = this.db.prepare("SELECT id, content, created_at, sender_type FROM messages WHERE channel_id = ? AND id = ?")
+      .get(channelId, messageId);
+    if (!row) throw new Error(`Message not found in channel: ${messageId}`);
+    return row;
+  }
+
+  openSideChat(channelId: string, workspaceRoot: string, messageId: string, selection?: string) {
+    const parent = this.getChannel(channelId);
+    if (!parent) throw new Error("找不到父会话");
+    const row = this.branchPoint(channelId, messageId);
+    if (row.sender_type !== "user" && row.sender_type !== "bot") throw new Error("请选择用户消息或 Bot 回复");
+    return this.sideChats.open(parent, workspaceRoot, {
+      id: messageId, content: String(row.content), createdAt: String(row.created_at),
+    }, selection);
+  }
+
   forkChannelSession(
     channelId: string,
     options?: { upToMessageId?: string; name?: string }
@@ -607,12 +628,7 @@ export class CollabEngine implements HubBackendBridge {
 
     let sourceRows: MessageRow[];
     if (options?.upToMessageId) {
-      const targetExists = this.db
-        .prepare("SELECT id FROM messages WHERE channel_id = ? AND id = ?")
-        .get(channelId, options.upToMessageId);
-      if (!targetExists) {
-        throw new Error(`Message not found in channel: ${options.upToMessageId}`);
-      }
+      this.branchPoint(channelId, options.upToMessageId);
       sourceRows = this.db
         .prepare("SELECT * FROM messages WHERE channel_id = ? AND id <= ? ORDER BY id ASC")
         .all(channelId, options.upToMessageId) as unknown as MessageRow[];
@@ -3764,6 +3780,7 @@ export class CollabEngine implements HubBackendBridge {
 
   async stopTaskDelivery(): Promise<void> {
     this.deliveryStopped = true;
+    await this.sideChats.close();
     for (const { timer } of this.dispatchCallbackRetryTimers.values()) clearTimeout(timer);
     this.dispatchCallbackRetryTimers.clear();
     const channels = [...new Set([

@@ -59,10 +59,11 @@ export function useCodeReferences(channelId: string, workspace: string, visible:
   return { items, has: (id: string) => Boolean(drafts[id]?.length), add, remove, clear, restore, setBuffer, stale, setStale, check };
 }
 
-export function CodeReferences({ refs, receiver, onJump }: {
+export function CodeReferences({ refs, receiver, onJump, onSideChat }: {
   refs: ReturnType<typeof useCodeReferences>;
   receiver: string;
   onJump: (ref: CodeReference) => void;
+  onSideChat?: (ref: CodeReference) => void;
 }) {
   return <section className="code-refs" aria-label="代码引用草稿">
     <header>发送给 {receiver} · {refs.items.length} 条引用</header>
@@ -79,6 +80,7 @@ export function CodeReferences({ refs, receiver, onJump }: {
       </details>
       {(!ref.annotation || (ref.annotation.side === "add" && ref.annotation.line)) &&
         <button type="button" onClick={() => onJump(ref)}>跳回</button>}
+      {onSideChat && <button type="button" onClick={() => onSideChat(ref)}>旁聊</button>}
       <button type="button" aria-label={`删除引用 ${locationLabel(ref)}`} onClick={() => refs.remove(ref.id)}><IconClose size={13} /></button>
     </div>)}
   </section>;

@@ -196,6 +196,7 @@ export function MessageRevisionOverlay(props: {
   disabled?: boolean;
   inspectedRevision: InspectedRevisionState | null;
   onCloseInspectedRevision: () => void;
+  onSideChat: (message: MessageRecord, selectedText: string) => void;
   onQuoteSelection: (message: MessageRecord, selectedText: string) => void;
   onMoveQuestionToComposer: (message: MessageRecord, selectedText: string, question: string) => void;
   onMessageUpdated: (message: MessageRecord) => void;
@@ -294,7 +295,7 @@ export function MessageRevisionOverlay(props: {
         return;
       }
       const msg = messageMap.get(anchor.messageId);
-      if (!msg || msg.senderType !== "bot" || msg.status !== "done") {
+      if (!msg || msg.senderType === "system") {
         setSelectionAnchor(null);
         return;
       }
@@ -305,7 +306,7 @@ export function MessageRevisionOverlay(props: {
       if (toolbarRef.current?.contains(e.target as Node)) return;
       if (askCardRef.current?.contains(e.target as Node)) return;
       if (inspectCardRef.current?.contains(e.target as Node)) return;
-      requestAnimationFrame(refreshSelection);
+      refreshSelection();
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
@@ -463,8 +464,9 @@ export function MessageRevisionOverlay(props: {
     ? clampPopoverPosition(hoveredData.rect, 280, 34, true)
     : null;
 
+  const selected = selectionAnchor && messageMap.get(selectionAnchor.messageId);
   const toolbarPos = selectionAnchor
-    ? clampPopoverPosition(selectionAnchor.rect, 142, 34, true)
+    ? clampPopoverPosition(selectionAnchor.rect, 216, 34, true)
     : null;
 
   const [askHeight, setAskHeight] = useState(210);
@@ -519,17 +521,24 @@ export function MessageRevisionOverlay(props: {
             <IconReply size={13} />
             <span>引用</span>
           </button>
-          <span className="msg-selection-divider" aria-hidden="true" />
-          <button
-            type="button"
-            className="msg-selection-btn primary"
-            disabled={props.disabled}
-            onClick={openAskForSelection}
-            title={props.disabled ? "当前会话运行中，请稍候" : "针对选中内容提问或原位修改"}
-          >
-            <IconChat size={13} />
-            <span>提问</span>
-          </button>
+          <button type="button" className="msg-selection-btn" title="在只读旁聊中追问" onClick={() => {
+            if (selected) props.onSideChat(selected, selectionAnchor.selectedText);
+            window.getSelection()?.removeAllRanges();
+            setSelectionAnchor(null);
+          }}><IconChat size={13} />旁聊</button>
+          {selected?.senderType === "bot" && selected.status === "done" && <>
+            <span className="msg-selection-divider" aria-hidden="true" />
+            <button
+              type="button"
+              className="msg-selection-btn primary"
+              disabled={props.disabled}
+              onClick={openAskForSelection}
+              title={props.disabled ? "当前会话运行中，请稍候" : "针对选中内容提问或原位修改"}
+            >
+              <IconChat size={13} />
+              <span>提问</span>
+            </button>
+          </>}
         </div>
       )}
 

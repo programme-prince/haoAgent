@@ -1,3 +1,4 @@
+import type { SideChat, SideChatAction } from "@haoagent/shared";
 import type {
   AppSettings,
   ApprovalRecord,
@@ -216,6 +217,12 @@ export const api = {
   gitSuggestMessage: (channelId: string) =>
     request<{ message: string }>(`/api/v1/channels/${encodeURIComponent(channelId)}/git/suggest-message`, {
       method: "POST", body: JSON.stringify({}),
+    }),
+  sideChats: (parent: string) =>
+    request<{ chats: SideChat[] }>(`/api/v1/channels/${encodeURIComponent(parent)}/side-chats`),
+  sideChat: (parent: string, input: SideChatAction, signal?: AbortSignal) =>
+    request<{ chat: SideChat }>(`/api/v1/channels/${encodeURIComponent(parent)}/side-chats`, {
+      method: "POST", signal, body: JSON.stringify(input), headers: { "X-Haoagent-Review": "confirm" },
     }),
   reviewGuide: (channelId: string, files: { path: string; lines: string[] }[], signal: AbortSignal) =>
     request<{ steps: { file: number; row: number; question: string }[] }>(

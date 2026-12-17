@@ -81,6 +81,7 @@ import { UsagePanel } from "./components/UsagePanel.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import type { SessionFileChange } from "./session-changes.js";
+import { SideChatPanel, type SideSource } from "./components/SideChatPanel.js";
 import { SessionReview } from "./components/SessionChangesCard.js";
 import { FileTypeIcon, resolveFileIconKind } from "./components/FileTypeIcon.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
@@ -541,6 +542,7 @@ export function App() {
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, PendingAttachment[]>>({});
   const [replyTargets, setReplyTargets] = useState<Record<string, ReplyTarget | null>>({});
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const [sideSource, setSideSource] = useState<SideSource>();
   const [forkingMessageId, setForkingMessageId] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [inspectedRevision, setInspectedRevision] = useState<InspectedRevisionState | null>(null);
@@ -2711,7 +2713,7 @@ export function App() {
 
   const handleQuoteSelection = (message: MessageRecord, selectedText: string) => {
     if (!activeChannelId) return;
-    const senderName =
+    const senderName = message.senderType === "user" ? "你" :
       (message.senderBotId ? botMap.get(message.senderBotId)?.name : null) ||
       message.senderBotId ||
       "助手";
@@ -3556,6 +3558,13 @@ export function App() {
       label: RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type,
     }));
   const developerMode = systemInfo?.settings.developerMode ?? false;
+  const sideVisible = !!visibleChatId && sideSource?.parent === visibleChatId;
+  const openSideChat = (msg: MessageRecord, selection?: string) =>
+    setSideSource({ parent: msg.channelId, messageId: msg.id, selection });
+  const sideAction = (msg: MessageRecord) => msg.content.trim() && (
+    <button type="button" className="msg-action-btn" title="从此消息开启只读旁聊" aria-label="从此消息开启只读旁聊"
+      onClick={() => openSideChat(msg)}><IconChat size={14} /></button>
+  );
   const inspectorVisible = showInspector && !showSettings && workspaceView === "chat";
   const daemonEndpointLabel = (() => {
     try {
@@ -3939,12 +3948,16 @@ export function App() {
               toolOutputs.select(toolOutputs.localTabs[toolOutputs.localTabs.length - 1].key);
             }
           }}><IconTerminal size={17} />{terminalTopbarTone && <span className={`term-topbar-badge term-status-dot ${terminalTopbarTone}`} aria-hidden="true" />}</button>}
+        {visibleChatId && <button type="button" className="chrome-button" aria-label="只读旁聊" title="只读旁聊"
+          aria-expanded={sideVisible} onClick={() => setSideSource(sideVisible ? undefined : { parent: visibleChatId })}>
+          <IconChat size={16} />
+        </button>}
         {!showSettings && workspaceView === "chat" && (
           <button
             className="chrome-button inspector-toggle"
-            onClick={() => setShowInspector((v) => !v)}
+            onClick={() => { if (sideVisible) { setSideSource(undefined); setShowInspector(true); } else setShowInspector(v => !v); }}
             aria-label="切换右侧检查器"
-            aria-expanded={showInspector}
+            aria-expanded={showInspector && !sideVisible}
             title="切换右侧检查器"
           >
             <IconSidebarRight size={16} />
@@ -5492,6 +5505,7 @@ export function App() {
                               )}
                             </div>
                             <div className="msg-actions-bar user-bar">
+                              {sideAction(m)}
                               <span
                                 className="msg-timestamp"
                                 title={m.createdAt ? new Date(m.createdAt).toLocaleString() : ""}
@@ -5746,6 +5760,7 @@ export function App() {
                               {displayStatus !== "streaming" && displayStatus !== "queued" && displayStatus !== "blocked" &&
                                 (!m.groupReplyMode || Boolean(m.content || m.attachments.length || m.blocks?.length)) && (
                                 <div className="msg-actions-bar">
+                                  {sideAction(m)}
                                   <button
                                     type="button"
                                     className={`msg-action-btn ${copiedMessageId === m.id ? "copied" : ""}`}
@@ -5840,6 +5855,7 @@ export function App() {
                     disabled={isStreaming}
                     inspectedRevision={inspectedRevision}
                     onCloseInspectedRevision={() => setInspectedRevision(null)}
+                    onSideChat={openSideChat}
                     onQuoteSelection={handleQuoteSelection}
                     onMoveQuestionToComposer={handleMoveQuestionToComposer}
                     onMessageUpdated={handleMessageUpdatedLocally}
@@ -6046,7 +6062,11 @@ export function App() {
                     />
                   )}
                   {codeRefs.items.length > 0 && (
-                    <CodeReferences refs={codeRefs} receiver={activeChannel.name} onJump={jumpToReference} />
+                    <CodeReferences refs={codeRefs} receiver={activeChannel.name} onJump={jumpToReference}
+                      onSideChat={messages.length ? ref => {
+                        const point = [...messages].reverse().find(m => m.senderType !== "system");
+                        if (point) openSideChat(point, formatReferences([ref], codeRefs.stale));
+                      } : undefined} />
                   )}
                   {channelAttachments.length > 0 && (
                     <div className="composer-attachments" aria-label="已添加附件列表">
@@ -6410,7 +6430,17 @@ export function App() {
 
         {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
-        {inspectorVisible && (
+        {sideVisible && sideSource && activeChannel && (
+          <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}
+            onClose={() => setSideSource(undefined)} onLocate={jumpToMessageById}
+            onReturn={text => {
+              if (activeChannelRef.current !== sideSource.parent) return;
+              setDraft(prior => `${prior}${prior ? "\n\n" : ""}${text}`);
+              requestAnimationFrame(() => composerRef.current?.focus());
+              showToastMsg("已加入主线草稿，确认后发送");
+            }} />
+        )}
+        {inspectorVisible && !sideVisible && (
           <Inspector
             git={git}
             onWorktree={channel => setWorkspaceTarget({ kind: "channel", channel })}

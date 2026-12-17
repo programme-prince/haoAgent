@@ -1,0 +1,68 @@
+.side-chat {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 clamp(300px, 28vw, 440px);
+  min-width: 0;
+  min-height: 0;
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font-size: var(--font-body-md-size);
+  border-left: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+.side-chat header, .side-chat footer {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.side-chat header { padding: 12px; border-bottom: 1px solid var(--color-border); }
+.side-chat header > svg { color: var(--color-accent); }
+.side-chat header span, .side-source > div {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-secondary);
+  font-size: var(--font-label-sm-size);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-chat select, .side-compose textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  padding: 8px;
+}
+.side-chat select { margin: 12px 12px 0; }
+.side-source, .side-compose { padding: 12px; }
+.side-source { max-height: 32%; overflow: auto; }
+.side-source > div { margin-top: 4px; }
+.side-source blockquote {
+  margin: 8px 0 0;
+  padding: 8px;
+  background: var(--color-surface-chrome);
+  border-left: 2px solid var(--color-accent);
+  white-space: pre-wrap;
+}
+.side-history { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; line-height: 1.6; }
+.side-history > p, .side-chat footer { color: var(--color-secondary); font-size: var(--font-body-sm-size); }
+.side-history article { margin-bottom: 16px; }
+.side-question {
+  padding: 8px 12px;
+  background: var(--color-accent-soft);
+  border-radius: var(--radius-lg);
+  white-space: pre-wrap;
+  margin: 0 0 12px;
+}
+.side-answer { white-space: pre-wrap; margin-bottom: 8px; }
+.side-error { color: var(--color-error); }
+.side-compose { border-top: 1px solid var(--color-border); }
+.side-compose textarea { display: block; width: 100%; resize: vertical; max-height: 22vh; }
+.side-compose textarea:focus { outline: 1px solid var(--color-accent); }
+.side-chat footer { justify-content: space-between; margin-top: 8px; }
+@media (max-width: 960px) {
+  .side-chat { flex-basis: min(44vw, 320px); }
+  .side-chat footer { flex-wrap: wrap; }
+}
