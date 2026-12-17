@@ -1090,6 +1090,10 @@ export function App() {
   const openNotification = (notification: NotificationRecord) => {
     const approvalId = notification.kind === "approval_requested" && !notification.resolvedAt ? notification.refId : undefined;
     openNotificationChannel(notification.channelId, approvalId);
+    if (notification.kind === "github_pull") {
+      setShowInspector(true);
+      setInspectorTab("pr");
+    }
   };
 
   const jumpToSession = (channelId: string) => {
@@ -4859,6 +4863,9 @@ export function App() {
               </div>
               <div className="hub-view-scroll">
                 <WorkItemsPanel
+                  key={activeChannelId}
+                  channels={channels}
+                  onOpenChannel={jumpToSession}
                   activeChannel={activeChannel}
                   bots={bots}
                   refreshSignal={itemsRefreshSignal}
@@ -6428,6 +6435,12 @@ export function App() {
             onJumpToSession={jumpToSession}
             onOpenFile={openFileInCenter}
             onOpenChannelFile={openChannelFileInCenter}
+            onAnalyzePull={(text) => {
+              openChannelTab(activeChannelId);
+              setDraft(prev => prev ? prev.trimEnd() + "\n\n" + text : text);
+              requestAnimationFrame(() => composerRef.current?.focus());
+              showToastMsg("分析请求已填入草稿，确认后发送");
+            }}
             onOpenGitChanges={openGitChangesInCenter}
             onTerminal={terminals.available ? path => terminals.create(undefined, path) : undefined}
             onFileTreeMutation={handleFileTreeMutation}

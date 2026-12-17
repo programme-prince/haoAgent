@@ -48,6 +48,7 @@ export interface WorkItemRecord {
   questions: WorkItemQuestion[];
   linkedDispatches: string[];
   linkedUrls: string[];
+  githubIssueUrl?: string;
   version: number;
   closeReason: string;
   createdAt: string;

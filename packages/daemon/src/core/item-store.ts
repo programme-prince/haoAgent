@@ -7,6 +7,7 @@ import type {
   CommentWorkItemInput,
   CreateWorkItemInput,
   UpdateWorkItemInput,
+  GitHubIssueAction,
   WorkItemComment,
   WorkItemQuestion,
   WorkItemRecord,
@@ -26,6 +27,7 @@ interface WorkItemRow {
   questions_json: string;
   linked_dispatches: string;
   linked_urls: string;
+  github_issue_url: string | null;
   version: number;
   close_reason: string;
   created_at: string;
@@ -61,8 +63,35 @@ export class WorkItemStore {
     private readonly bus: DaemonEventBus
   ) {}
 
+  applyIssue(input: GitHubIssueAction, title: string) {
+    const source = input.url;
+    if (input.action !== "unlink") {
+      const match = this.db.prepare("SELECT id FROM work_items WHERE github_issue_url=?").get(source);
+      if (match) return { item: this.getItem(String(match.id), false)!, duplicate: true };
+    }
+    if (input.action === "create") {
+      const item = this.createItem({
+        channelId: input.channelId, ownerBotId: input.ownerBotId,
+        title: title.slice(0, 160), description: "", doneMeans: input.doneMeans, linkedUrls: [],
+      }, source);
+      return { item, duplicate: false };
+    }
+    const existing = this.getItem(input.itemId, false);
+    if (!existing || existing.channelId !== input.channelId) throw new Error("工作项不属于当前会话");
+    if (input.action === "link" ? !!existing.githubIssueUrl : existing.githubIssueUrl !== source)
+      throw new Error("工作项的 Issue 关联已变化，请刷新后再试");
+    const updated = this.db.prepare(`UPDATE work_items SET github_issue_url=?, updated_at=?, version=version+1
+      WHERE id=? AND version=?`).run(input.action === "link" ? source : null,
+      new Date().toISOString(), existing.id, input.expectedVersion);
+    if (!updated.changes) throw new Error("VERSION_CONFLICT: 工作项已更新，请刷新后再试");
+    const item = this.getItem(existing.id, false)!;
+    this.bus.emit(item.channelId, item.id, { type: "item.updated", item });
+    return { item, duplicate: false };
+  }
+
   createItem(
-    input: CreateWorkItemInput & { channelId: string; ownerBotId?: string | null }
+    input: CreateWorkItemInput & { channelId: string; ownerBotId?: string | null },
+    githubIssueUrl?: string
   ): WorkItemRecord {
     const id = makeId("itm");
     const now = new Date().toISOString();
@@ -72,8 +101,8 @@ export class WorkItemStore {
       .prepare(
         `INSERT INTO work_items
          (id, channel_id, owner_bot_id, title, description, done_means, status, waiting_note,
-          questions_json, linked_dispatches, linked_urls, version, close_reason, created_at, updated_at, closed_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'in_progress', '', '[]', '[]', ?, 1, '', ?, ?, '')`
+          questions_json, linked_dispatches, linked_urls, version, close_reason, created_at, updated_at, closed_at, github_issue_url)
+         VALUES (?, ?, ?, ?, ?, ?, 'in_progress', '', '[]', '[]', ?, 1, '', ?, ?, '', ?)`
       )
       .run(
         id,
@@ -84,7 +113,8 @@ export class WorkItemStore {
         (input.doneMeans ?? "").trim(),
         JSON.stringify(linkedUrls),
         now,
-        now
+        now,
+        githubIssueUrl ?? null
       );
 
     const item = this.getItem(id, true)!;
@@ -429,6 +459,7 @@ export class WorkItemStore {
       questions: safeJsonParse<WorkItemQuestion[]>(row.questions_json, []),
       linkedDispatches: safeJsonParse<string[]>(row.linked_dispatches, []),
       linkedUrls: safeJsonParse<string[]>(row.linked_urls, []),
+      ...(row.github_issue_url ? { githubIssueUrl: row.github_issue_url } : {}),
       version: row.version,
       closeReason: row.close_reason,
       createdAt: row.created_at,

@@ -35,6 +35,7 @@ import {
   type GitFileTreeNode,
 } from "./git-utils.js";
 import "./git-panel.css";
+import { GitHubPullPanel } from "./GitHubPullPanel.js";
 
 const TREE_VIEW_STORAGE_KEY = "haoagent:gitTreeView";
 
@@ -478,6 +479,7 @@ export interface GitPanelProps {
   data: ReturnType<typeof useGitWorkspace>;
   channelId: string;
   pr: boolean;
+  onAnalyzePull?: (text: string) => void;
   onWorktree: () => void;
   onFile: (path: string) => void;
   onOpenChanges?: (opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
@@ -599,6 +601,7 @@ export function GitPanel(props: GitPanelProps) {
     }
   };
 
+  if (!git && pr) return <GitHubPullPanel channelId={channelId} onAnalyze={props.onAnalyzePull} />;
   if (!git) {
     return (
       <div className="git-line">
@@ -955,6 +958,7 @@ export function GitPanel(props: GitPanelProps) {
             <IconRefresh size={14} />
           </button>
         </div>
+        <GitHubPullPanel channelId={channelId} repo={git.githubRepo} onAnalyze={props.onAnalyzePull} />
         <div className="git-summary">
           <strong>
             {git.branch === git.baseBranch

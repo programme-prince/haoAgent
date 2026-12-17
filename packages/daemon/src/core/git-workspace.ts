@@ -13,6 +13,8 @@ import type {
   RegisteredWorktree,
 } from "@haoagent/shared";
 
+import { githubRepository } from "./github-read.js";
+
 const run = promisify(execFile);
 async function git(cwd: string, args: string[], maxBuffer = 8 * 1024 * 1024, timeoutMs?: number) {
   try {
@@ -380,11 +382,11 @@ export async function gitWorkspace(directory: string, includeRegistered = false)
   }));
   const worktrees = availableWorktrees(registered, prefix);
   const baseBranch = head.trim().replace(/^origin\//, "") || worktrees.find(t => /^(main|master)$/.test(t.branch))?.branch;
-  const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)$/.exec(remote.trim())?.[1].replace(/\.git$/, "");
+  const repo = githubRepository(remote);
   const compareUrl = repo && baseBranch !== state.branch && state.branch !== "(detached)"
     ? `https://github.com/${repo}/compare/${baseBranch ? encodeURIComponent(baseBranch) + "..." : ""}${encodeURIComponent(state.branch)}?expand=1` : undefined;
   return {
-    directory, ...state, changes: enrichedChanges, totalAdditions, totalDeletions, worktrees, baseBranch, compareUrl,
+    directory, ...state, changes: enrichedChanges, totalAdditions, totalDeletions, worktrees, baseBranch, compareUrl, githubRepo: repo,
     mainWorktree: registered.find(tree => !path.relative(root, tree.path))?.main,
     registeredWorktrees: includeRegistered ? registered.map(tree => ({ ...tree, current: !path.relative(root, tree.path) })) : undefined,
   };

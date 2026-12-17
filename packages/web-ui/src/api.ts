@@ -22,6 +22,9 @@ import type {
   GitCompareResult,
   GitRefList,
   GitWorkspace,
+  GitHubIssueAction,
+  GitHubPullAction,
+  GitHubPullView,
   ProjectRecord,
   ProjectRun,
   ProjectRunRequest,
@@ -140,6 +143,14 @@ export interface RuntimeLoginResult {
 }
 
 export const api = {
+  githubIssue: (input: GitHubIssueAction) =>
+    request<{ item: WorkItemRecord; duplicate: boolean }>("/api/v1/github-issue", {
+      method: "POST", body: JSON.stringify(input),
+    }),
+  githubPull: (channelId: string, input: GitHubPullAction) =>
+    request<GitHubPullView>(`/api/v1/channels/${encodeURIComponent(channelId)}/github-pull`, {
+      method: "POST", body: JSON.stringify(input),
+    }),
   projectRuns: () => request<{ runs: ProjectRun[] }>("/api/v1/project-runs"),
   updateProjectRun: (input: ProjectRunRequest) => request<{ run: ProjectRun }>("/api/v1/project-runs", {
     method: "POST", body: JSON.stringify(input),

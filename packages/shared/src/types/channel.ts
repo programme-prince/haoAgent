@@ -167,6 +167,7 @@ export interface GitWorkspace {
   behind: number;
   baseBranch?: string;
   compareUrl?: string;
+  githubRepo?: string;
   worktrees: { path: string; branch: string }[];
   registeredWorktrees?: RegisteredWorktree[];
   changes: GitChange[];
