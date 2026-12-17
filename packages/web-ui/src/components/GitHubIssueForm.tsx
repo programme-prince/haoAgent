@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { BotConfig, ChannelRecord, WorkItemRecord } from "@haoagent/shared";
 import { api } from "../api.js";
-import "./github-links.css";
+import { IconGithub } from "../icons.js";
+import "./work-items.css";
 
 export function GitHubIssueForm(props: {
   channel: ChannelRecord;
@@ -39,35 +40,52 @@ export function GitHubIssueForm(props: {
       setBusy(false);
     }
   }
-  return <section className="gh-card">
-    <div className="gh-line">
-      <strong>GitHub Issue · {channel.name}</strong>
-      <button type="button" className="btn xs" onClick={() => setOpen(!open)}>{open ? "收起" : "导入或关联"}</button>
+  return <section className={`wi-import ${open ? "open" : ""}`} aria-label="GitHub Issue 导入">
+    <div className="wi-import-head">
+      <span className="wi-import-title">
+        <IconGithub size={14} />
+        GitHub Issue
+        <span className="wi-import-channel">{channel.name}</span>
+      </span>
+      <button type="button" className="btn xs" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "收起" : "导入或关联"}
+      </button>
     </div>
-    {open && <>
-      <span>只读获取 Issue。工作项在本地跟进，标记完成不会关闭 GitHub Issue。</span>
+    {open && <div className="wi-import-body">
+      <p className="wi-import-note">只读获取 Issue。工作项在本地跟进，标记完成不会关闭 GitHub Issue。</p>
       <input className="input" aria-label="Issue 链接" value={url} placeholder="https://github.com/owner/repo/issues/123"
         onChange={e => setUrl(e.target.value)} />
-      <label>处理方式
-        <select className="input" value={target} onChange={e => setTarget(e.target.value)}>
-          <option value="">新建工作项</option>
-          {candidates.map(i => <option key={i.id} value={i.id}>关联 · {i.title}</option>)}
-        </select>
-      </label>
-      {target ? <span>保留原工作项的负责人和验收条件。</span> : <>
-        <label>负责人
-          <select className="input" value={owner} onChange={e => setOwner(e.target.value)}>
-            {channel.memberBotIds.map(id => <option key={id} value={id}>{props.bots.find(b => b.id === id)?.name ?? id}</option>)}
-          </select>
+      <div className="wi-import-grid">
+        <label className="wi-import-field">处理方式
+          <span className="wi-select">
+            <select className="input" value={target} onChange={e => setTarget(e.target.value)}>
+              <option value="">新建工作项</option>
+              {candidates.map(i => <option key={i.id} value={i.id}>关联 · {i.title}</option>)}
+            </select>
+          </span>
         </label>
-        <input className="input" aria-label="Issue 验收条件" placeholder="填写本地验收条件" maxLength={500}
-          value={done} onChange={e => setDone(e.target.value)} />
-      </>}
-      {error && <span role="alert">{error}</span>}
-      <button type="button" className="btn primary xs" onClick={() => void submit()}
-        disabled={busy || !url.trim() || (target ? !item : !owner || !done.trim())}>
-        {busy ? "正在读取…" : target ? "关联已有工作项" : "从 Issue 创建工作项"}
-      </button>
-    </>}
+        {target ? <p className="wi-import-note wi-import-field-wide">保留原工作项的负责人和验收条件。</p> : <>
+          <label className="wi-import-field">负责人
+            <span className="wi-select">
+              <select className="input" value={owner} onChange={e => setOwner(e.target.value)}>
+                {channel.memberBotIds.map(id => <option key={id} value={id}>{props.bots.find(b => b.id === id)?.name ?? id}</option>)}
+              </select>
+            </span>
+          </label>
+          <label className="wi-import-field wi-import-field-wide">验收条件
+            <input className="input" aria-label="Issue 验收条件" placeholder="填写本地验收条件" maxLength={500}
+              value={done} onChange={e => setDone(e.target.value)} />
+          </label>
+        </>}
+      </div>
+      {error && <span className="wi-import-error" role="alert">{error}</span>}
+      <div className="wi-import-actions">
+        <button type="button" className="btn sm primary" onClick={() => void submit()}
+          disabled={busy || !url.trim() || (target ? !item : !owner || !done.trim())}>
+          {busy ? "正在读取…" : target ? "关联已有工作项" : "从 Issue 创建工作项"}
+        </button>
+        <button type="button" className="btn sm" onClick={() => setOpen(false)}>取消</button>
+      </div>
+    </div>}
   </section>;
 }

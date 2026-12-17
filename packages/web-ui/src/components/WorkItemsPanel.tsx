@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, ChannelRecord, WorkItemRecord, WorkItemStatus } from "@haoagent/shared";
 import { api } from "../api.js";
+import { IconCheckSquare, IconGithub, IconPlus } from "../icons.js";
 import { GitHubIssueForm } from "./GitHubIssueForm.js";
+import "./work-items.css";
 
-const STATUS_META: Record<WorkItemStatus, { label: string; color: string; bg: string }> = {
-  in_progress: { label: "进行中", color: "#0f766e", bg: "#e6f7f5" },
-  waiting: { label: "等待外部", color: "#b45309", bg: "#fef3c7" },
-  needs_you: { label: "待你拍板", color: "#b91c1c", bg: "#fee2e2" },
-  done: { label: "已完成", color: "#15803d", bg: "#dcfce7" },
-  cancelled: { label: "已取消", color: "#6b7280", bg: "#f3f4f6" },
+const STATUS_LABEL: Record<WorkItemStatus, string> = {
+  in_progress: "进行中",
+  waiting: "等待外部",
+  needs_you: "待你拍板",
+  done: "已完成",
+  cancelled: "已取消",
 };
 
 export function WorkItemsPanel(props: {
@@ -149,32 +151,63 @@ export function WorkItemsPanel(props: {
   const botName = (id: string | null) =>
     (id && props.bots.find((b) => b.id === id)?.name) || id || "未指派";
 
+  const createForm = showCreate && props.activeChannel && (
+    <div className="wi-create">
+      <div className="wi-create-head">
+        <span className="wi-create-title">新建工作项</span>
+        <span className="wi-create-hint">归属于「{props.activeChannel.name}」</span>
+      </div>
+      <input
+        className="input"
+        placeholder="工作项标题（例如：修复登录态刷新异常）"
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") void handleCreate(); }}
+      />
+      <input
+        className="input"
+        placeholder="验收标准 done means（可选）"
+        value={doneMeans}
+        onChange={(e) => setDoneMeans(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") void handleCreate(); }}
+      />
+      <div className="wi-create-actions">
+        <button type="button" className="btn sm primary" onClick={() => void handleCreate()} disabled={!title.trim()}>
+          创建工作项
+        </button>
+        <button type="button" className="btn sm" onClick={() => setShowCreate(false)}>取消</button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="ins-section">
-      <div className="ins-row-between">
-        <div className="ins-title">工作项看板 ({displayed.length})</div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+    <div className="wi-board">
+      <div className="wi-toolbar">
+        <div className="wi-toolbar-left">
           {props.activeChannel && (
-            <div className="skills-filter-pills" style={{ gap: 4 }}>
+            <div className="wi-segmented" role="group" aria-label="看板范围">
               <button
                 type="button"
-                className={`skills-pill ${scopeAll ? "active" : ""}`}
-                style={{ padding: "3px 8px", fontSize: 11.5 }}
+                className={`wi-seg-btn ${scopeAll ? "active" : ""}`}
+                aria-pressed={scopeAll}
                 onClick={() => { setLocated(undefined); setScopeAll(true); }}
               >
                 全部会话
               </button>
               <button
                 type="button"
-                className={`skills-pill ${!scopeAll ? "active" : ""}`}
-                style={{ padding: "3px 8px", fontSize: 11.5 }}
+                className={`wi-seg-btn ${!scopeAll ? "active" : ""}`}
+                aria-pressed={!scopeAll}
                 onClick={() => { setLocated(undefined); setScopeAll(false); }}
               >
                 当前会话
               </button>
             </div>
           )}
-          <label style={{ fontSize: 11.5, color: "var(--muted)", display: "flex", gap: 4, alignItems: "center" }}>
+          <span className="wi-count">{displayed.length} 个工作项</span>
+        </div>
+        <div className="wi-toolbar-right">
+          <label className="wi-check">
             <input
               type="checkbox"
               checked={includeClosed}
@@ -183,153 +216,113 @@ export function WorkItemsPanel(props: {
             含已关闭
           </label>
           {props.activeChannel && (
-            <button className="btn xs" onClick={() => setShowCreate((v) => !v)}>
-              {showCreate ? "收起" : "+ 新建"}
+            <button type="button" className="btn sm" onClick={() => setShowCreate((v) => !v)}>
+              <IconPlus size={12} />
+              {showCreate ? "收起" : "新建"}
             </button>
           )}
         </div>
       </div>
 
       {props.activeChannel && <GitHubIssueForm channel={props.activeChannel} bots={props.bots} items={items} onImported={locate} />}
-
-      {showCreate && (
-        <div
-          style={{
-            border: "1px solid var(--border)",
-            borderRadius: 10,
-            padding: 10,
-            display: "flex",
-            flexDirection: "column",
-            gap: 6,
-            background: "var(--bg-elevated, #fafafa)",
-          }}
-        >
-          <input
-            className="input"
-            placeholder="工作项标题（例如：修复登录态刷新异常）"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-          <input
-            className="input"
-            placeholder="验收标准 done means（可选）"
-            value={doneMeans}
-            onChange={(e) => setDoneMeans(e.target.value)}
-          />
-          <button className="btn primary xs" onClick={() => void handleCreate()} disabled={!title.trim()}>
-            创建工作项
-          </button>
-        </div>
-      )}
+      {createForm}
 
       {displayed.length === 0 ? (
-        <div className="ins-empty">
-          当前频道暂无活跃工作项。Bot 接手正式交付任务或你点击「+ 新建」后会在此集中跟踪状态。
+        <div className="wi-empty">
+          <div className="wi-empty-icon">
+            <IconCheckSquare size={20} />
+          </div>
+          <div className="wi-empty-title">还没有工作项</div>
+          <p className="wi-empty-desc">Bot 接手正式交付任务后会在这里登记进展与待你拍板的问题；也可以手动新建一条。</p>
+          {props.activeChannel && (
+            <button type="button" className="btn sm primary" onClick={() => setShowCreate(true)}>
+              <IconPlus size={12} />
+              新建工作项
+            </button>
+          )}
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="wi-list">
           {displayed.map((item) => {
-            const meta = STATUS_META[item.status] ?? STATUS_META.in_progress;
+            const status = STATUS_LABEL[item.status] ? item.status : "in_progress";
             const unanswered = item.questions.filter((q) => !q.answer);
             const isClosed = item.status === "done" || item.status === "cancelled";
             return (
-              <div
+              <article
                 key={item.id}
                 ref={highlight === item.id ? targetRef : undefined}
-                tabIndex={-1} data-palette-item={highlight === item.id}
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: 10,
-                  padding: 10,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                }}
+                tabIndex={-1}
+                data-palette-item={highlight === item.id ? "" : undefined}
+                className={`wi-card is-${status}`}
               >
-                <div className="ins-row-between" style={{ gap: 6, alignItems: "flex-start" }}>
-                  <div style={{ fontWeight: 600, fontSize: 13, lineHeight: 1.35, flex: 1 }}>
-                    {item.title}
-                  </div>
-                  <span
-                    style={{
-                      fontSize: 11,
-                      padding: "2px 7px",
-                      borderRadius: 999,
-                      color: meta.color,
-                      background: meta.bg,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {meta.label}
-                  </span>
+                <div className="wi-card-head">
+                  <h3 className="wi-card-title">{item.title}</h3>
+                  <span className={`wi-status is-${status}`}>{STATUS_LABEL[status]}</span>
                 </div>
 
-                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                  负责人：{botName(item.ownerBotId)} · v{item.version}
+                <div className="wi-card-meta">
+                  <span>负责人 · {botName(item.ownerBotId)}</span>
+                  <span className="wi-meta-dot" aria-hidden="true">·</span>
+                  <span className="wi-version">v{item.version}</span>
                 </div>
 
                 {item.githubIssueUrl && (
-                  <div className="gh-line">
-                    <a href={item.githubIssueUrl} target="_blank" rel="noreferrer">
+                  <div className="wi-issue-row">
+                    <a className="wi-issue-link" href={item.githubIssueUrl} target="_blank" rel="noreferrer">
+                      <IconGithub size={13} />
                       {item.githubIssueUrl.replace("https://github.com/", "").replace("/issues/", " #")}
                     </a>
-                    <button className="btn xs" onClick={() => props.onOpenChannel(item.channelId)}>
+                    <button type="button" className="btn xs" onClick={() => props.onOpenChannel(item.channelId)}>
                       处理会话 · {props.channels.find(c => c.id === item.channelId)?.name ?? "查看"}
                     </button>
-                    <button className="btn xs" disabled={busyId === item.id} onClick={() => void unlink(item)}>解除 Issue 关联</button>
+                    <button type="button" className="btn xs" disabled={busyId === item.id} onClick={() => void unlink(item)}>
+                      解除 Issue 关联
+                    </button>
                   </div>
                 )}
 
                 {item.doneMeans && (
-                  <div style={{ fontSize: 12, color: "var(--text)" }}>
-                    <strong>验收：</strong>
-                    {item.doneMeans}
+                  <div className="wi-done">
+                    <span className="wi-field-label">验收</span>
+                    <span>{item.doneMeans}</span>
                   </div>
                 )}
 
                 {item.waitingNote && item.status === "waiting" && (
-                  <div style={{ fontSize: 12, color: "#92400e", background: "#fffbeb", padding: "5px 8px", borderRadius: 6 }}>
-                    等待：{item.waitingNote}
+                  <div className="wi-note is-waiting">
+                    <span className="wi-field-label">等待</span>
+                    <span>{item.waitingNote}</span>
                   </div>
                 )}
 
                 {unanswered.length > 0 && (
-                  <div
-                    style={{
-                      background: "#fef2f2",
-                      border: "1px solid #fecaca",
-                      borderRadius: 8,
-                      padding: 8,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                    }}
-                  >
+                  <div className="wi-question">
+                    <div className="wi-question-head">需要你拍板</div>
                     {unanswered.map((q) => (
-                      <div key={q.id} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                        <div style={{ fontSize: 12, fontWeight: 600, color: "#991b1b" }}>
-                          ❓ {q.prompt}
-                        </div>
+                      <div key={q.id} className="wi-question-item">
+                        <div className="wi-question-prompt">{q.prompt}</div>
                         {q.options.length > 0 && (
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                          <div className="wi-options">
                             {q.options.map((opt, idx) => (
                               <button
                                 key={opt}
-                                className={`btn xs ${idx === q.recommendedIndex ? "primary" : ""}`}
+                                type="button"
+                                className={`wi-option ${idx === q.recommendedIndex ? "is-recommended" : ""}`}
                                 disabled={busyId === item.id}
+                                title={idx === q.recommendedIndex ? "推荐选项" : undefined}
                                 onClick={() => void handleAnswer(item.id, opt, q.id)}
                               >
-                                {idx === q.recommendedIndex ? `★ ${opt}` : opt}
+                                {idx === q.recommendedIndex && <span className="wi-option-star" aria-hidden="true">★</span>}
+                                {opt}
                               </button>
                             ))}
                           </div>
                         )}
                       </div>
                     ))}
-                    <div style={{ display: "flex", gap: 5 }}>
+                    <div className="wi-reply-row">
                       <input
                         className="input"
-                        style={{ flex: 1, fontSize: 12, padding: "4px 8px" }}
                         placeholder="或输入自定义回复..."
                         value={answerDrafts[item.id] ?? ""}
                         onChange={(e) =>
@@ -342,7 +335,8 @@ export function WorkItemsPanel(props: {
                         }}
                       />
                       <button
-                        className="btn primary xs"
+                        type="button"
+                        className="btn sm primary"
                         disabled={busyId === item.id || !(answerDrafts[item.id] ?? "").trim()}
                         onClick={() => void handleAnswer(item.id, answerDrafts[item.id] ?? "")}
                       >
@@ -353,8 +347,9 @@ export function WorkItemsPanel(props: {
                 )}
 
                 {!isClosed && (
-                  <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
+                  <div className="wi-card-actions">
                     <button
+                      type="button"
                       className="btn xs"
                       disabled={busyId === item.id}
                       onClick={() => void handleClose(item.id, "done")}
@@ -362,6 +357,7 @@ export function WorkItemsPanel(props: {
                       ✓ 标记完成
                     </button>
                     <button
+                      type="button"
                       className="btn xs"
                       disabled={busyId === item.id}
                       onClick={() => void handleClose(item.id, "cancelled")}
@@ -370,7 +366,7 @@ export function WorkItemsPanel(props: {
                     </button>
                   </div>
                 )}
-              </div>
+              </article>
             );
           })}
         </div>
