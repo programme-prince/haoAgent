@@ -1,0 +1,20 @@
+.session-groups .sec-header { padding-left: var(--space-sm); }
+.sg-line, .sg-toggle, .sg-choices label { display: flex; align-items: center; min-width: 0; gap: var(--space-sm); }
+.sg-line, .sg-choices label { border-radius: var(--radius-md); }
+.sg-line:hover, .sg-choices label:hover { background: var(--bg-hover); }
+.sg-toggle, .sg-open, .sg-empty {
+  border: none; cursor: pointer; background: transparent; font: inherit; font-size: var(--font-body-sm-size);
+  color: var(--text); min-width: 0; flex: 1; text-align: left; padding: var(--space-sm);
+}
+.sg-toggle svg, .sg-line .sec-add-btn { flex: none; }
+.sg-toggle strong { font-weight: 500; }
+.sg-member { margin-left: var(--space-xl); }
+.sg-member[data-current="true"] { background: var(--blue-soft); }
+.sg-member[data-current="true"] .sg-open { color: var(--blue); }
+.sg-open > *, .sg-choices small { display: block; }
+.session-groups small, .sg-dialog small, .sg-empty { color: var(--text-2); font-size: var(--font-label-xs-size); }
+.sg-empty { padding-left: var(--space-2xl); }
+.sg-choices { overflow: auto; max-height: 34vh; }
+.sg-choices label { padding: var(--space-md); cursor: pointer; font-size: var(--font-body-sm-size); overflow-wrap: anywhere; }
+.sg-choices input[type=checkbox] { flex: none; width: 16px; height: 16px; accent-color: var(--blue); }
+.sg-choices small { margin-top: var(--space-xs); }

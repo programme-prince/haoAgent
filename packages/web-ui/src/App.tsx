@@ -67,6 +67,8 @@ import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./compone
 import { InlineRenameInput, type InlineRenameTarget } from "./components/InlineRenameInput.js";
 import { ProjectSettings } from "./components/ProjectSettings.js";
 import { BotActions } from "./components/SidebarActions.js";
+import { SessionGroups, SessionGroupDialog, useSessionGroups } from "./components/SessionGroups.js";
+import { CommandPalette, useCommandPalette } from "./components/CommandPalette.js";
 import { SessionSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
@@ -456,6 +458,9 @@ export function App() {
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
+  const palette = useCommandPalette();
+  const [searchText, setSearchText] = useState("");
+  const [itemTarget, setItemTarget] = useState<{ id: string; closed: boolean }>();
   const [searchScope, setSearchScope] = useState<string | null>(null);
   const [projectSettings, setProjectSettings] = useState<ProjectRecord | null>(null);
   const [hidePaused, setHidePaused] = useState(false);
@@ -906,7 +911,8 @@ export function App() {
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (!mod || e.altKey) return;
+      if (!mod || e.altKey || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+          (e.target as HTMLElement | null)?.closest?.(".monaco-editor, .monaco-diff-editor, .xterm, .term-screen")) return;
       const target = e.target as HTMLElement | null;
       const isEditing =
         target instanceof HTMLInputElement ||
@@ -2922,6 +2928,8 @@ export function App() {
     try { await api.removeProject(project.id); setProjectSettings(null); await refreshCore(); }
     catch (e) { showToastMsg(String(e)); }
   };
+  const sessionGroups = useSessionGroups(showToastMsg);
+  const groupProps = { model: sessionGroups, channels: channelMap, bots: botMap, projects };
   const q = searchQuery.trim().toLowerCase();
   const dmChannels = channels.filter((c) => c.type === "dm" && !c.projectId);
   const filteredBots = bots.filter((b) => {
@@ -3569,6 +3577,7 @@ export function App() {
         <div className="topbar-left">
           <img className="app-logo" src="./haoagent-logo.svg" width={26} height={22} alt="haoAgent" draggable={false} />
           <ApplicationMenu
+            onCommands={palette.show}
             onCreateBot={() => setShowCreateBot(true)}
             onCreateGroup={() => setShowCreateGroup(true)}
             onToggleSidebar={() => setShowSidebar((v) => !v)}
@@ -4138,10 +4147,14 @@ export function App() {
         {showSidebar && (
           <aside className="sidebar">
             <PanelResizeHandle side="left" onResize={setLeftPanelWidth} />
-            <button className="session-search-trigger" title="搜索会话内容 (Ctrl+Shift+F)" onClick={() => setSearchScope("")}>
-              <IconSearch size={15} />搜索会话内容
-            </button>
+            <div className="cp-launchers">
+              <button className="session-search-trigger" title="搜索会话内容 (Ctrl+Shift+F)" onClick={() => setSearchScope("")}>
+                <IconSearch size={15} /><span className="project-text">搜索会话内容</span>
+              </button>
+              <button className="session-search-trigger" aria-label="命令面板" title={`命令面板 (Ctrl+Shift+${palette.shortcut})`} onClick={palette.show}>命令</button>
+            </div>
             <div className="sidebar-scroll" ref={bindSidebarScroll} onScroll={() => setSidebarContextMenu(null)}>
+              <SessionGroups {...groupProps} activeId={activeChannelId} onOpen={jumpToSession} query={q} />
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
                   <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
@@ -4861,6 +4874,7 @@ export function App() {
                   key={activeChannelId}
                   channels={channels}
                   onOpenChannel={jumpToSession}
+                  target={itemTarget} onLocated={() => setItemTarget(undefined)}
                   activeChannel={activeChannel}
                   bots={bots}
                   refreshSignal={itemsRefreshSignal}
@@ -6511,8 +6525,17 @@ export function App() {
       </footer>
 
       {/* Modals */}
-      {searchScope !== null && <SessionSearch channels={channels} bots={botMap} projects={projects} active={activeChannel}
-        initialScope={searchScope} onClose={() => setSearchScope(null)} onOpen={(channel, id) => {
+      {palette.open && <CommandPalette palette={palette} channels={channelMap} bots={botMap} projects={projects}
+        groups={sessionGroups.groups} onOpen={jumpToSession} toast={showToastMsg}
+        onSettings={openSettings} onNew={project => setWorkspaceTarget({ kind: "project", project })}
+        onItem={item => {
+          closeSettings(); setWorkspaceView("items");
+          setItemTarget({ id: item.id, closed: item.status === "done" || item.status === "cancelled" });
+        }}
+        onSearch={text => { setSearchText(text); setSearchScope(""); }} />}
+      {searchScope !== null && <SessionSearch initialQuery={searchText} channels={channels} bots={botMap} projects={projects} active={activeChannel}
+        initialScope={searchScope} onClose={() => { setSearchText(""); setSearchScope(null); }} onOpen={(channel, id) => {
+          setSearchText("");
           setSearchScope(null); setHistoryContext([]); jumpToSession(channel.id);
           setSearchTarget(id ? { channelId: channel.id, id } : null);
         }} />}
@@ -6560,7 +6583,9 @@ export function App() {
         />
       )}
 
+      {sessionGroups.draft && <SessionGroupDialog {...groupProps} />}
       <SidebarContextMenu
+        onGroupSession={channel => sessionGroups.edit({ channel })}
         menu={sidebarContextMenu}
         onClose={() => setSidebarContextMenu(null)}
         onRenameBot={(bot) =>

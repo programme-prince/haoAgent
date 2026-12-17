@@ -808,10 +808,11 @@ export const api = {
       method: "DELETE",
     }),
 
-  listItems: (params?: { channelId?: string; includeClosed?: boolean }) => {
+  listItems: (params?: { channelId?: string; includeClosed?: boolean; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params?.channelId) qs.set("channelId", params.channelId);
     if (params?.includeClosed) qs.set("includeClosed", "1");
+    if (params?.limit) qs.set("limit", String(params.limit));
     const q = qs.toString();
     return request<{ items: WorkItemRecord[] }>(`/api/v1/items${q ? `?${q}` : ""}`);
   },
