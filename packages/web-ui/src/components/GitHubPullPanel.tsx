@@ -28,11 +28,12 @@ export function GitHubPullPanel({ channelId, repo, onAnalyze }: {
     setError("");
     try {
       const next = await api.githubPull(channelId, action);
-      if (action.action === "watch" && !action.enabled && next.url === pr?.url)
+      if (action.action === "watch" && !action.enabled && !next.failure && next.url === pr?.url)
         next.details = pr;
       setView(next);
       if (next.url) setUrl("");
     } catch (err) {
+      setView(prev => ({ url: prev.url, watching: prev.watching }));
       setError(err instanceof Error ? err.message : "读取失败");
     } finally {
       setPending(false);

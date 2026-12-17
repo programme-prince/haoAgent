@@ -18,6 +18,10 @@ export interface GitHubDetails extends GitHubResource {
   head?: string;
 }
 
+export type GitHubIssueAction =
+  | { action: "create"; url: string; channelId: string; ownerBotId: string; doneMeans: string }
+  | { action: "link" | "unlink"; url: string; channelId: string; itemId: string; expectedVersion: number };
+
 export type GitHubPullAction =
   | { action: "refresh" }
   | { action: "bind" | "unlink"; url: string }

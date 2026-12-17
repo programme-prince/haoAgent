@@ -62,7 +62,9 @@ export class GitHubPulls {
 
   async action(channel: string, input: GitHubPullAction, background = false): Promise<GitHubPullView> {
     const old = this.link(channel);
+    if (background && !old?.watching) return {};
     if (input.action === "unlink") {
+      if (old && old.url !== input.url) throw new Error("PR 关联已变化，请刷新");
       this.db.prepare("DELETE FROM github_pulls WHERE channel_id=? AND url=?").run(channel, input.url);
       return {};
     }
@@ -86,7 +88,11 @@ export class GitHubPulls {
     if (this.closed) return {};
     // A later unlink, account switch or newer response invalidates this in-flight read.
     const current = this.link(channel);
-    if (current?.revision !== old?.revision) return { url: current?.url, watching: !!current?.watching };
+    if (current?.revision !== old?.revision) {
+      if (current && !background) return { url: current.url, watching: !!current.watching,
+        failure: { code: "unknown", message: "关联状态已变化，请刷新后再试" } };
+      return {};
+    }
     const account = digest(result.account);
     if (old && old.account !== account) {
       this.db.prepare("UPDATE github_pulls SET watching=0,revision=? WHERE channel_id=?").run(randomUUID(), channel);

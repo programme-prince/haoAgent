@@ -4863,6 +4863,9 @@ export function App() {
               </div>
               <div className="hub-view-scroll">
                 <WorkItemsPanel
+                  key={activeChannelId}
+                  channels={channels}
+                  onOpenChannel={jumpToSession}
                   activeChannel={activeChannel}
                   bots={bots}
                   refreshSignal={itemsRefreshSignal}

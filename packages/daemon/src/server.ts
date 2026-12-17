@@ -99,7 +99,7 @@ import {
 } from "./core/git-workspace.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
-import { readGitHub, type GitHubReader } from "./core/github-read.js";
+import { parseGitHub, readGitHub, type GitHubReader } from "./core/github-read.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { NotificationService } from "./core/notification-service.js";
@@ -2102,6 +2102,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
 
       const pullMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github-pull$/);
+      if ((pullMatch || pathname === "/api/v1/github-issue") && req.method === "POST") {
+        // The desktop uses file:// (null origin). Never let embedded preview pages drive the user's CLI.
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)))
+          return sendJson(res, 403, { error: "请在 haoAgent 中操作 GitHub 关联" });
+        if (!req.headers["content-type"]?.startsWith("application/json"))
+          return sendJson(res, 415, { error: "请提交 JSON" });
+      }
       if (pullMatch && req.method === "POST") {
         const channelId = decodeURIComponent(pullMatch[1]);
         if (collabEngine.getChannel(channelId)?.type !== "dm") return sendJson(res, 404, { error: "会话不存在" });
@@ -2115,6 +2123,33 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             return sendJson(res, 200, await pulls.action(channelId, { action, url, enabled }));
         }
         return sendJson(res, 400, { error: "无效的 PR 操作" });
+      }
+
+      if (pathname === "/api/v1/github-issue" && req.method === "POST") {
+        const body = await readJsonBody(req) as Record<string, unknown>;
+        const { action, url, channelId, ownerBotId, itemId, expectedVersion, doneMeans } = body;
+        if (typeof url !== "string" || url.length > 2048 || typeof channelId !== "string")
+          return sendJson(res, 400, { error: "缺少 Issue 或会话" });
+        const ref = parseGitHub(url, "issues");
+        const channel = collabEngine.getChannel(channelId);
+        if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+        if (action === "create") {
+          if (typeof ownerBotId !== "string" || !channel.memberBotIds.includes(ownerBotId)
+            || typeof doneMeans !== "string" || !doneMeans.trim() || doneMeans.length > 500)
+            return sendJson(res, 400, { error: "请选择会话成员并填写验收条件" });
+          const { details } = await githubReader(ref);
+          return sendJson(res, 200, workItemStore.applyIssue({
+            action, channelId, ownerBotId, doneMeans, url: ref.url,
+          }, details.title));
+        }
+        if ((action === "link" || action === "unlink") && typeof itemId === "string"
+          && typeof expectedVersion === "number" && Number.isSafeInteger(expectedVersion)) {
+          if (action === "link") await githubReader(ref);
+          return sendJson(res, 200, workItemStore.applyIssue({
+            action, channelId, itemId, expectedVersion, url: ref.url,
+          }, ""));
+        }
+        return sendJson(res, 400, { error: "无效的 Issue 操作" });
       }
 
       // ── Work Items API ──

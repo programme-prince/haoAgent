@@ -63,7 +63,7 @@ describe("session PR follow", () => {
   it("never resurrects an unlinked PR after an in-flight read", async () => {
     const pending = pulls.action("a", refresh);
     await pulls.action("a", { action: "unlink", url });
-    expect(await pending).toEqual({ watching: false });
+    expect(await pending).toEqual({});
     expect(await pulls.action("a", refresh)).toEqual({});
     expect(pullChanged).not.toHaveBeenCalled();
   });

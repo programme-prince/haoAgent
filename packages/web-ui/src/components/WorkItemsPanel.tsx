@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, ChannelRecord, WorkItemRecord, WorkItemStatus } from "@haoagent/shared";
 import { api } from "../api.js";
+import { GitHubIssueForm } from "./GitHubIssueForm.js";
 
 const STATUS_META: Record<WorkItemStatus, { label: string; color: string; bg: string }> = {
   in_progress: { label: "进行中", color: "#0f766e", bg: "#e6f7f5" },
@@ -13,6 +14,8 @@ const STATUS_META: Record<WorkItemStatus, { label: string; color: string; bg: st
 export function WorkItemsPanel(props: {
   activeChannel: ChannelRecord | null;
   bots: BotConfig[];
+  channels: ChannelRecord[];
+  onOpenChannel: (id: string) => void;
   refreshSignal?: number;
   showAllByDefault?: boolean;
   onToast: (msg: string) => void;
@@ -25,14 +28,44 @@ export function WorkItemsPanel(props: {
   const [doneMeans, setDoneMeans] = useState("");
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState("");
+  const [located, setLocated] = useState<WorkItemRecord>();
+  const requestId = React.useRef(0);
+  const displayed = located ? [items.find(i => i.id === located.id) ?? located, ...items.filter(i => i.id !== located.id)] : items;
+  const locate = (item: WorkItemRecord, duplicate: boolean) => {
+    setLocated(item);
+    if (duplicate) {
+      setScopeAll(true);
+      if (item.closedAt) setIncludeClosed(true);
+    }
+    props.onToast(duplicate ? "此 Issue 已导入，已定位原工作项" : "已关联 GitHub Issue");
+    void load();
+  };
+
+  const unlink = async (item: WorkItemRecord) => {
+    if (!item.githubIssueUrl) return;
+    setBusyId(item.id);
+    try {
+      await api.githubIssue({ action: "unlink", itemId: item.id, channelId: item.channelId,
+        expectedVersion: item.version, url: item.githubIssueUrl });
+      setLocated(undefined);
+      await load();
+      props.onToast("已解除本地关联，GitHub Issue 保持不变");
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : String(err));
+      await load();
+    } finally {
+      setBusyId("");
+    }
+  };
 
   const load = async () => {
+    const seq = ++requestId.current;
     try {
       const res = await api.listItems({
         channelId: scopeAll ? undefined : props.activeChannel?.id,
         includeClosed,
       });
-      setItems(res.items);
+      if (seq === requestId.current) setItems(res.items);
     } catch {
       // ignore transient load failure
     }
@@ -81,6 +114,7 @@ export function WorkItemsPanel(props: {
   const handleClose = async (itemId: string, status: "done" | "cancelled") => {
     setBusyId(itemId);
     try {
+      setLocated(undefined);
       await api.closeItem(itemId, status, status === "done" ? "用户手动标记完成" : "用户取消");
       await load();
       props.onToast(status === "done" ? "工作项已完成" : "工作项已取消");
@@ -97,7 +131,7 @@ export function WorkItemsPanel(props: {
   return (
     <div className="ins-section">
       <div className="ins-row-between">
-        <div className="ins-title">工作项看板 ({items.length})</div>
+        <div className="ins-title">工作项看板 ({displayed.length})</div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {props.activeChannel && (
             <div className="skills-filter-pills" style={{ gap: 4 }}>
@@ -105,7 +139,7 @@ export function WorkItemsPanel(props: {
                 type="button"
                 className={`skills-pill ${scopeAll ? "active" : ""}`}
                 style={{ padding: "3px 8px", fontSize: 11.5 }}
-                onClick={() => setScopeAll(true)}
+                onClick={() => { setLocated(undefined); setScopeAll(true); }}
               >
                 全部会话
               </button>
@@ -113,7 +147,7 @@ export function WorkItemsPanel(props: {
                 type="button"
                 className={`skills-pill ${!scopeAll ? "active" : ""}`}
                 style={{ padding: "3px 8px", fontSize: 11.5 }}
-                onClick={() => setScopeAll(false)}
+                onClick={() => { setLocated(undefined); setScopeAll(false); }}
               >
                 当前会话
               </button>
@@ -123,7 +157,7 @@ export function WorkItemsPanel(props: {
             <input
               type="checkbox"
               checked={includeClosed}
-              onChange={(e) => setIncludeClosed(e.target.checked)}
+              onChange={(e) => { setLocated(undefined); setIncludeClosed(e.target.checked); }}
             />
             含已关闭
           </label>
@@ -134,6 +168,8 @@ export function WorkItemsPanel(props: {
           )}
         </div>
       </div>
+
+      {props.activeChannel && <GitHubIssueForm channel={props.activeChannel} bots={props.bots} items={items} onImported={locate} />}
 
       {showCreate && (
         <div
@@ -165,13 +201,13 @@ export function WorkItemsPanel(props: {
         </div>
       )}
 
-      {items.length === 0 ? (
+      {displayed.length === 0 ? (
         <div className="ins-empty">
           当前频道暂无活跃工作项。Bot 接手正式交付任务或你点击「+ 新建」后会在此集中跟踪状态。
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {items.map((item) => {
+          {displayed.map((item) => {
             const meta = STATUS_META[item.status] ?? STATUS_META.in_progress;
             const unanswered = item.questions.filter((q) => !q.answer);
             const isClosed = item.status === "done" || item.status === "cancelled";
@@ -208,6 +244,18 @@ export function WorkItemsPanel(props: {
                 <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
                   负责人：{botName(item.ownerBotId)} · v{item.version}
                 </div>
+
+                {item.githubIssueUrl && (
+                  <div className="gh-line">
+                    <a href={item.githubIssueUrl} target="_blank" rel="noreferrer">
+                      {item.githubIssueUrl.replace("https://github.com/", "").replace("/issues/", " #")}
+                    </a>
+                    <button className="btn xs" onClick={() => props.onOpenChannel(item.channelId)}>
+                      处理会话 · {props.channels.find(c => c.id === item.channelId)?.name ?? "查看"}
+                    </button>
+                    <button className="btn xs" disabled={busyId === item.id} onClick={() => void unlink(item)}>解除 Issue 关联</button>
+                  </div>
+                )}
 
                 {item.doneMeans && (
                   <div style={{ fontSize: 12, color: "var(--text)" }}>

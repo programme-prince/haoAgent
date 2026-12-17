@@ -22,6 +22,7 @@ import type {
   GitCompareResult,
   GitRefList,
   GitWorkspace,
+  GitHubIssueAction,
   GitHubPullAction,
   GitHubPullView,
   ProjectRecord,
@@ -142,6 +143,10 @@ export interface RuntimeLoginResult {
 }
 
 export const api = {
+  githubIssue: (input: GitHubIssueAction) =>
+    request<{ item: WorkItemRecord; duplicate: boolean }>("/api/v1/github-issue", {
+      method: "POST", body: JSON.stringify(input),
+    }),
   githubPull: (channelId: string, input: GitHubPullAction) =>
     request<GitHubPullView>(`/api/v1/channels/${encodeURIComponent(channelId)}/github-pull`, {
       method: "POST", body: JSON.stringify(input),
