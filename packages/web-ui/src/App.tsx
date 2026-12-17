@@ -93,6 +93,8 @@ import {
 } from "./channel-scroll.js";
 import { useGitWorkspace } from "./components/GitPanel.js";
 import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPane.js";
+import { ProjectActionBar } from "./components/ProjectActions.js";
+import { recoverProjectRuns } from "./project-actions.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
@@ -1565,6 +1567,7 @@ export function App() {
   const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
   const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
   const refreshCore = async (forceRuntimeRefresh = false) => {
+    void recoverProjectRuns().catch(error => showToastMsg(error.message));
     try {
       const [bRes, cRes, aRes, rRes, sRes, mRes, oRes] = await Promise.all([
         api.listBots(),
@@ -6238,6 +6241,8 @@ export function App() {
                   </div>
                 </div>
                 <ComposerWorkspace
+                  actions={activeChannel && activeChannelProject && <ProjectActionBar key={activeChannel.id}
+                    project={activeChannelProject} channel={activeChannel} onSettings={() => setProjectSettings(activeChannelProject)} />}
                   bot={activeDmBot?.name}
                   directory={git.git?.directory || chatWorkspace}
                   git={git.git}

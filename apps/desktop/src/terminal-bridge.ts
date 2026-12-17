@@ -48,11 +48,24 @@ export function validSize({ cols, rows }: { cols: number; rows: number }) {
   return Number.isInteger(cols) && Number.isInteger(rows) && cols >= 2 && cols <= 1000 && rows >= 1 && rows <= 500;
 }
 
+// Run once in a fresh, non-interactive shell. Never type into a selected pane.
+export function projectCommandSpawn(command: string) {
+  if (process.platform !== "win32") return { file: "/bin/sh", args: ["-c", command], runAsNode: false };
+  const script = `$ErrorActionPreference = 'Stop'\n${command}\nif (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }`;
+  return {
+    file: join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    runAsNode: false,
+  };
+}
+
 export function validTerminalStart(value: TerminalStart) {
   return !!value && typeof value.id === "string" && /^[a-f0-9-]{36}$/.test(value.id) && validSize(value) &&
     (process.platform === "win32" ? ["cmd", "powershell", "wsl", "git-bash"].includes(value.shell) : value.shell === "shell") &&
     typeof value.cwd === "string" && isAbsolute(value.cwd) && !value.cwd.includes("\0") &&
     (process.platform !== "win32" || /^[a-z]:[\\/]/i.test(value.cwd)) &&
+    (value.projectCommand === undefined || (!value.agentLaunch && value.shell === (process.platform === "win32" ? "powershell" : "shell") &&
+      typeof value.projectCommand === "string" && !!value.projectCommand.trim() && value.projectCommand.length <= 4096 && !/[\x00-\x1f\x7f]/.test(value.projectCommand))) &&
     (value.agentLaunch === undefined || validTerminalAgentLaunch(value.agentLaunch));
 }
 
@@ -209,7 +222,7 @@ export function registerTerminalBridge(
     pendingStarts.set(options.id, pending);
     let resolvedAgent;
     try {
-      resolvedAgent = options.agentLaunch ? await resolveAgentSpawn(options.agentLaunch) : undefined;
+      resolvedAgent = options.projectCommand ? projectCommandSpawn(options.projectCommand) : options.agentLaunch ? await resolveAgentSpawn(options.agentLaunch) : undefined;
       if (pending.cancelled) return;
       if (closing) throw new Error("无法在此页面或目录启动终端");
       if (daemonClient) {

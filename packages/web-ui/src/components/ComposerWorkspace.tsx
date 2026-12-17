@@ -1,7 +1,8 @@
 import type { GitWorkspace } from "@haoagent/shared";
 import { IconBot, IconFolder, IconGitFork } from "../icons.js";
 
-export function ComposerWorkspace({ bot, directory, git, onCopy, onOpenGit }: {
+export function ComposerWorkspace({ bot, directory, git, onCopy, onOpenGit, actions }: {
+  actions?: React.ReactNode;
   bot?: string;
   directory: string;
   git?: GitWorkspace;
@@ -23,6 +24,7 @@ export function ComposerWorkspace({ bot, directory, git, onCopy, onOpenGit }: {
       {branch && (onOpenGit ? (
         <button type="button" className="mono" title={`${branch}\n查看 Git 更改`} onClick={onOpenGit}>{branchLabel}</button>
       ) : <span className="mono" title={branch}>{branchLabel}</span>)}
+      {actions}
     </div>
   );
 }

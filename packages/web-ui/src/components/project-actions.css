@@ -1,0 +1,9 @@
+.action-editor > .btn { margin-top: var(--space-md); }
+.composer-foot .project-action-trigger { margin-left: auto; color: var(--blue); }
+.project-actions.modal.project-dialog { max-width: 600px; }
+.project-actions .modal-body { overflow-wrap: anywhere; font-size: var(--font-body-sm-size); }
+.project-actions .action-row { display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
+.project-actions .action-row > :first-child { min-width: 0; flex: 1; }
+.project-actions .mono { color: var(--text-2); margin-top: var(--space-xs); }
+.project-actions pre { background: var(--color-surface-subtle); border: 1px solid var(--border); border-radius: var(--radius-md);
+  max-height: 32vh; overflow: auto; white-space: pre-wrap; padding: var(--space-lg); font: 12px/1.5 var(--font-code-sm-family); }

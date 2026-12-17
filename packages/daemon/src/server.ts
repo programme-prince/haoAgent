@@ -50,6 +50,7 @@ import {
   SearchMemoryInputSchema,
   MessageSearchSchema,
   UpdateProjectSchema,
+  ProjectRunRequestSchema,
   SendMessageInputSchema,
   UpdateAppSettingsInputSchema,
   UpdateAutomationInputSchema,
@@ -78,6 +79,7 @@ import { CollabEngine } from "./core/collab-engine.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { getTokenMilestones, markTokenMilestoneCelebrated } from "./core/usage-milestones.js";
+import { ProjectRuns } from "./core/project-runs.js";
 import { taskProject } from "./core/project-root.js";
 import {
   containsDirectory,
@@ -548,6 +550,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     offerHub,
     automationEngine
   );
+  const projectRuns = new ProjectRuns(db, collabEngine);
   automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
   if (options.startAutomationScheduler !== false) {
     automationEngine.start();
@@ -840,6 +843,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const id = botRegistry.ensureHomeChannel(decodeURIComponent(homeMatch[1]));
         if (!id) return sendJson(res, 404, { error: "Bot not found" });
         return sendJson(res, 200, { channel: collabEngine.getChannel(id) });
+      }
+      if (pathname === "/api/v1/project-runs") {
+        if (req.method === "GET") return sendJson(res, 200, { runs: projectRuns.list() });
+        if (req.method === "POST") {
+          const request = ProjectRunRequestSchema.parse(await readJsonBody(req));
+          return sendJson(res, 200, { run: projectRuns.update(request) });
+        }
       }
       if (pathname === "/api/v1/projects") {
         if (req.method === "GET") return sendJson(res, 200, { projects: listProjects() });

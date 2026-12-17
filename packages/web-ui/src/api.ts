@@ -23,6 +23,8 @@ import type {
   GitRefList,
   GitWorkspace,
   ProjectRecord,
+  ProjectRun,
+  ProjectRunRequest,
   LocalSkillsResponse,
   MemoryBackupPayload,
   MemoryCandidate,
@@ -138,6 +140,10 @@ export interface RuntimeLoginResult {
 }
 
 export const api = {
+  projectRuns: () => request<{ runs: ProjectRun[] }>("/api/v1/project-runs"),
+  updateProjectRun: (input: ProjectRunRequest) => request<{ run: ProjectRun }>("/api/v1/project-runs", {
+    method: "POST", body: JSON.stringify(input),
+  }),
   addProject: (root: string) => request<{ project: ProjectRecord }>("/api/v1/projects", {
     method: "POST", body: JSON.stringify({ root }),
   }),

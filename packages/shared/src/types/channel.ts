@@ -50,7 +50,27 @@ export interface ClaudeContextUsage {
   lastCompaction: { automatic: boolean; tokens: number | null } | null;
 }
 
+export const ProjectActionSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string().trim().min(1).max(64),
+  command: z.string().trim().min(1).max(4096).regex(/^[^\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+$/),
+  previewUrl: z.string().trim().max(2048).url().regex(/^https?:\/\//i).optional(),
+}).strict();
+export type ProjectAction = z.infer<typeof ProjectActionSchema>;
+export type ProjectRun = {
+  id: string; channelId: string; projectId: string; cwd: string; action: ProjectAction;
+  status: "running" | "cancelling" | "cancelled" | "failed" | "succeeded";
+  code?: number; error?: string;
+};
+export const ProjectRunRequestSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("start"), channelId: z.string(), projectId: z.string(), cwd: z.string(), action: ProjectActionSchema }),
+  z.object({ type: z.literal("cancel"), id: z.string().uuid() }),
+  z.object({ type: z.literal("exit"), id: z.string().uuid(), code: z.number().int(), error: z.string().max(1024).optional() }),
+]);
+export type ProjectRunRequest = z.infer<typeof ProjectRunRequestSchema>;
+
 export const ProjectPreferencesSchema = z.object({
+  actions: z.array(ProjectActionSchema).max(24).refine(items => new Set(items.map(a => a.id)).size === items.length).optional(),
   initials: z.string().trim().max(2).optional(),
   color: z.enum(["teal", "amber", "rose", "green", "blue", "violet"]).optional(),
   hidden: z.boolean().optional(),

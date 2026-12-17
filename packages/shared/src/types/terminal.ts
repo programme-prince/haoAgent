@@ -79,6 +79,7 @@ export type TerminalStart = {
   shell: TerminalShell;
   cols: number;
   rows: number;
+  projectCommand?: string;
   agentLaunch?: TerminalAgentLaunch;
 };
 export type TerminalAction =
