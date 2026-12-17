@@ -48,6 +48,7 @@ function renderKindIcon(kind: NotificationKind): { icon: React.ReactNode; toneCl
       return { icon: <IconAlertCircle size={15} />, toneClass: "is-err" };
     case "automation_completed":
       return { icon: <IconZap size={15} />, toneClass: "is-ok" };
+    case "github_pull":
     case "item_commented":
       return { icon: <IconChat size={15} />, toneClass: "is-muted" };
   }

@@ -225,6 +225,7 @@ const NOTIFICATION_KIND_META: Record<
     label: "自动化失败",
     desc: "定时任务或主动巡检运行失败",
   },
+  github_pull: { label: "关注的 PR", desc: "已关联的 GitHub PR 检查、审查或活动发生变化" },
   item_commented: {
     label: "Bot 评论工作项",
     desc: "Bot 在工作项下发表了新的进展评论",

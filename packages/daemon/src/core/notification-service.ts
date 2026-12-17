@@ -185,6 +185,14 @@ export class NotificationService {
     return count;
   }
 
+  pullChanged(channelId: string, refId: string, repo: string, number: number): void {
+    this.create({
+      kind: "github_pull", priority: "normal", channelId, refId, botId: "", actionable: false,
+      title: `PR 有新动态 · ${repo}#${number}`,
+      body: "检查、审查或活动已更新。打开原会话查看详情。",
+    });
+  }
+
   private create(input: {
     kind: NotificationKind;
     priority: NotificationPriority;

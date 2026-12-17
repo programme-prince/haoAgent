@@ -98,6 +98,8 @@ import {
   resolveWorktree,
 } from "./core/git-workspace.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
+import { GitHubPulls } from "./core/github-pulls.js";
+import { readGitHub, type GitHubReader } from "./core/github-read.js";
 import { WorkItemStore } from "./core/item-store.js";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
 import { NotificationService } from "./core/notification-service.js";
@@ -114,6 +116,7 @@ export interface DaemonServerOptions {
   seedDefaults?: boolean;
   watchMemoryFiles?: boolean;
   startAutomationScheduler?: boolean;
+  githubReader?: GitHubReader;
 }
 
 export interface DaemonInstance {
@@ -549,6 +552,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     offerHub,
     automationEngine
   );
+  const githubReader = options.githubReader ?? readGitHub;
+  const pulls = new GitHubPulls(db, githubReader, notificationService);
   const { projectRuns } = collabEngine;
   automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
   if (options.startAutomationScheduler !== false) {
@@ -2096,6 +2101,22 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, result.removed ? 200 : 404, result);
       }
 
+      const pullMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github-pull$/);
+      if (pullMatch && req.method === "POST") {
+        const channelId = decodeURIComponent(pullMatch[1]);
+        if (collabEngine.getChannel(channelId)?.type !== "dm") return sendJson(res, 404, { error: "会话不存在" });
+        const body = await readJsonBody(req) as Record<string, unknown>;
+        const { action, url, enabled } = body;
+        if (action === "refresh") return sendJson(res, 200, await pulls.action(channelId, { action }));
+        if (typeof url === "string" && url.length <= 2048) {
+          if (action === "bind" || action === "unlink")
+            return sendJson(res, 200, await pulls.action(channelId, { action, url }));
+          if (action === "watch" && typeof enabled === "boolean")
+            return sendJson(res, 200, await pulls.action(channelId, { action, url, enabled }));
+        }
+        return sendJson(res, 400, { error: "无效的 PR 操作" });
+      }
+
       // ── Work Items API ──
       if (pathname === "/api/v1/items" && req.method === "GET") {
         const channelId = url.searchParams.get("channelId") || undefined;
@@ -2468,6 +2489,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
   collabEngine.recoverCollaboration();
   automationEngine.recoverInterruptedRuns();
+  pulls.start();
   return {
     get port() {
       return actualPort;
@@ -2492,6 +2514,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     settingsStore,
     notificationService,
     async close() {
+      pulls.close();
       collabEngine.getTerminalAuthStore().clear();
       automationEngine.stop();
       await collabEngine.stopTaskDelivery();

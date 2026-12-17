@@ -7,6 +7,7 @@ export const NotificationKindSchema = z.enum([
   "turn_failed",
   "automation_completed",
   "automation_failed",
+  "github_pull",
   "item_commented",
 ]);
 export type NotificationKind = z.infer<typeof NotificationKindSchema>;
@@ -58,6 +59,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
     turn_failed: { inApp: true, system: true },
     automation_completed: { inApp: true, system: false },
     automation_failed: { inApp: true, system: true },
+    github_pull: { inApp: true, system: false },
     item_commented: { inApp: true, system: false },
   },
 };
@@ -76,6 +78,7 @@ export function cloneDefaultNotificationPreferences(): NotificationPreferences {
       turn_failed: { ...DEFAULT_NOTIFICATION_PREFERENCES.kinds.turn_failed },
       automation_completed: { ...DEFAULT_NOTIFICATION_PREFERENCES.kinds.automation_completed },
       automation_failed: { ...DEFAULT_NOTIFICATION_PREFERENCES.kinds.automation_failed },
+      github_pull: { ...DEFAULT_NOTIFICATION_PREFERENCES.kinds.github_pull },
       item_commented: { ...DEFAULT_NOTIFICATION_PREFERENCES.kinds.item_commented },
     },
   };

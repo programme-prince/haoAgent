@@ -218,6 +218,7 @@ export function Inspector(props: {
   onRefresh: () => Promise<void>;
   onOpenSettings?: (tab: "runtimes" | "mcp" | "bots" | "storage", botId?: string) => void;
   onOpenSkills?: (skillName?: string) => void;
+  onAnalyzePull?: (text: string) => void;
   onOpenChannel?: (channelId: string) => void;
   onJumpToMessage?: (messageId: string) => void;
   onJumpToSession?: (sessionId: string) => void;
@@ -870,6 +871,7 @@ export function Inspector(props: {
             data={git}
             channelId={dm.id}
             pr={effectiveTab === "pr"}
+            onAnalyzePull={props.onAnalyzePull}
             onWorktree={() => props.onWorktree(dm)}
             onFile={(file) => props.onOpenChannelFile?.(dm, file, true, "workspace")}
             onOpenChanges={(opts) => props.onOpenGitChanges?.(dm, opts)}

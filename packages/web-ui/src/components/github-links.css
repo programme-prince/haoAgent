@@ -1,0 +1,38 @@
+.gh-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+  padding: var(--space-lg);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  font-size: var(--font-body-sm-size);
+  color: var(--color-secondary);
+  overflow-wrap: anywhere;
+}
+.gh-card strong { color: var(--color-primary); font-size: var(--font-body-md-size); }
+.gh-card a, .gh-line a { color: var(--color-accent); overflow-wrap: anywhere; }
+.gh-line, .gh-states {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.gh-card .input { min-width: 0; flex: 1 1 130px; width: 100%; font-size: var(--font-body-sm-size); }
+.gh-card label { display: flex; min-width: 0; gap: var(--space-xs); align-items: center; }
+.gh-card input[type=checkbox] { accent-color: var(--color-accent); }
+.gh-states { justify-content: flex-start; }
+.gh-states span {
+  border-radius: var(--radius-sm);
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--color-surface-hover);
+}
+.gh-card [role=alert], .gh-states [data-alert=true] {
+  color: var(--color-error);
+  background: var(--color-error-soft);
+  padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-sm);
+}

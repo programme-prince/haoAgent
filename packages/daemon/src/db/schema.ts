@@ -243,6 +243,15 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at          TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS github_pulls (
+    channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    account TEXT NOT NULL,
+    watching INTEGER NOT NULL DEFAULT 0,
+    fingerprint TEXT NOT NULL,
+    revision TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS work_items (
     id                  TEXT PRIMARY KEY,
     channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,

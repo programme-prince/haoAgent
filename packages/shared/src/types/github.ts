@@ -18,4 +18,16 @@ export interface GitHubDetails extends GitHubResource {
   head?: string;
 }
 
+export type GitHubPullAction =
+  | { action: "refresh" }
+  | { action: "bind" | "unlink"; url: string }
+  | { action: "watch"; url: string; enabled: boolean };
+
+export interface GitHubPullView {
+  url?: string;
+  watching?: boolean;
+  details?: GitHubDetails;
+  failure?: { code: GitHubFailure; message: string };
+}
+
 export type GitHubFailure = "login" | "forbidden" | "offline" | "rate" | "invalid" | "unknown";
