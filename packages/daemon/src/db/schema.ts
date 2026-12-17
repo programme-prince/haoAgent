@@ -60,6 +60,18 @@ CREATE TABLE IF NOT EXISTS projects (
     preferences         TEXT NOT NULL DEFAULT '{}'
 );
 
+CREATE TABLE IF NOT EXISTS project_runs (
+    scope TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    run_id TEXT UNIQUE NOT NULL,
+    blocked_cwd TEXT UNIQUE,
+    state TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS initialization_queues (
+    channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    items TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS channels (
     project_id          TEXT REFERENCES projects(id) ON DELETE SET NULL,
     worktree_branch     TEXT,

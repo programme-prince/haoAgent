@@ -93,6 +93,8 @@ import {
 } from "./channel-scroll.js";
 import { useGitWorkspace } from "./components/GitPanel.js";
 import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPane.js";
+import { ProjectActionBar } from "./components/ProjectActions.js";
+import { executeProjectAction, recoverProjectRuns, useProjectRun, waiting } from "./project-actions.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
@@ -629,6 +631,7 @@ export function App() {
     opencode: systemInfo?.settings.runtimeBinaryOverrides?.["opencode"] || undefined,
     pi: systemInfo?.settings.runtimeBinaryOverrides?.["pi"] || undefined,
   }), [systemInfo?.settings.runtimeBinaryOverrides]);
+  const awaitingInitialization = waiting(useProjectRun(activeChannelId, activeChannel?.workspaceRoot ?? ""));
   const activeChannelProject = activeChannel?.projectId ? projects.find((p) => p.id === activeChannel.projectId) : undefined;
   const workspaceAgentContext = useMemo<TerminalAgentContext>(() => {
     const presets: TerminalAgentDirectoryPreset[] = [];
@@ -1565,6 +1568,7 @@ export function App() {
   const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
   const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
   const refreshCore = async (forceRuntimeRefresh = false) => {
+    void recoverProjectRuns().catch(error => showToastMsg(error.message));
     try {
       const [bRes, cRes, aRes, rRes, sRes, mRes, oRes] = await Promise.all([
         api.listBots(),
@@ -2574,7 +2578,7 @@ export function App() {
             return { ...prev, [channelId]: [...list, added] };
           });
         }
-        showToastMsg(`已加入排队（第 ${res.queueLength ?? 1} 条），点击上方「发送」可立即介入`);
+        showToastMsg(awaitingInitialization ? "已排队，等待 Worktree 初始化完成" : `已加入排队（第 ${res.queueLength ?? 1} 条），点击上方「发送」可立即介入`);
       } else if (mode === "steer") {
         showToastMsg("已打断当前轮次并立即介入");
       }
@@ -2963,7 +2967,7 @@ export function App() {
     workspace?: Pick<CreateBotSessionInput, "projectId" | "worktree" | "sourceChannelId">) => {
     setCreatingSession(true);
     try {
-      const { channel, reused } = await api.createBotSession(botId, {
+      const { channel, reused, initialization } = await api.createBotSession(botId, {
         ...workspace,
         runtimeType,
         parentSessionId,
@@ -2983,6 +2987,10 @@ export function App() {
         setInspectorTab(workspace.worktree ? "git" : "files");
       }
       openChannelTab(channel.id);
+      const project = projects.find(p => p.id === channel.projectId);
+      if (initialization && project) {
+        void executeProjectAction(project, channel, initialization.action.id, initialization).catch(e => showToastMsg(e.message));
+      }
       if (reused) {
         showToastMsg(`已切换到现有空会话「${channel.name}」`);
       }
@@ -5823,7 +5831,7 @@ export function App() {
                   <div className="composer-queue-bar" aria-label="排队消息">
                     <div className="composer-queue-head">
                       <span>排队中 ({activeQueue.length})</span>
-                      <span className="composer-queue-hint">当前轮次完成后自动发送 · 点击「发送」立即介入</span>
+                      <span className="composer-queue-hint">{awaitingInitialization ? "完成或跳过 Worktree 初始化后发送" : "当前轮次完成后自动发送 · 点击「发送」立即介入"}</span>
                     </div>
                     <div className="composer-queue-list">
                       {activeQueue.map((item, idx) => {
@@ -5843,7 +5851,7 @@ export function App() {
                             <button
                               type="button"
                               className="composer-queue-steer"
-                              disabled={steeringQueueId !== null}
+                              disabled={awaitingInitialization || steeringQueueId !== null}
                               title="打断当前轮次并立即发送介入"
                               onClick={async () => {
                                 setSteeringQueueId(item.id);
@@ -6238,6 +6246,8 @@ export function App() {
                   </div>
                 </div>
                 <ComposerWorkspace
+                  actions={activeChannel && activeChannelProject && <ProjectActionBar key={activeChannel.id}
+                    project={activeChannelProject} channel={activeChannel} onSettings={() => setProjectSettings(activeChannelProject)} />}
                   bot={activeDmBot?.name}
                   directory={git.git?.directory || chatWorkspace}
                   git={git.git}

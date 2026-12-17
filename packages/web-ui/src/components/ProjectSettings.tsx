@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, GitWorkspace, InteractiveRuntimeType, ProjectPreferences, ProjectRecord, RegisteredWorktree } from "@haoagent/shared";
 import { api } from "../api.js";
+import { ProjectActionEditor } from "./ProjectActions.js";
 import { initials } from "../project-initials.js";
 import { IconBot, IconCheck, IconChevronRight, IconClose, IconFolder, IconGitFork, IconRotateCcw, IconSparkles, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { BotAvatar } from "./BotAvatar.js";
@@ -96,6 +97,7 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
               onChange={value => update({ directory: value === "new" ? "new" : "current" })} />
           </div>
         </div>
+        <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />
         {git ? <details className="project-trees">
           <summary><IconGitFork /><span>仓库与工作树</span><small className="project-text">{git.branch} · {git.registeredWorktrees?.length ?? git.worktrees.length} 个工作树</small><IconChevronRight size={13} /></summary>
           {git.registeredWorktrees?.map(tree => <div key={tree.path} className="project-location project-worktree">
