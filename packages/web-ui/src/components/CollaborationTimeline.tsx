@@ -87,6 +87,7 @@ function renderAvatarBadge(avatar: TimelineAvatar, dimmed = false) {
 
 interface NodeGeometry {
   anchors: Record<string, number>;
+  bottoms: Record<string, number>;
   height: number;
 }
 
@@ -122,7 +123,7 @@ export function CollaborationTimeline(props: {
 
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [geom, setGeom] = useState<NodeGeometry>({ anchors: {}, height: 0 });
+  const [geom, setGeom] = useState<NodeGeometry>({ anchors: {}, bottoms: {}, height: 0 });
 
   const rowsRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -160,10 +161,12 @@ export function CollaborationTimeline(props: {
 
     const measure = () => {
       const nextAnchors: Record<string, number> = {};
+      const nextBottoms: Record<string, number> = {};
       for (const node of data.nodes) {
         const el = rowRefs.current.get(node.id);
         if (el) {
           nextAnchors[node.id] = el.offsetTop + ANCHOR_OFFSET_Y;
+          nextBottoms[node.id] = el.offsetTop + el.offsetHeight;
         }
       }
       const nextHeight = stage.clientHeight;
@@ -173,12 +176,16 @@ export function CollaborationTimeline(props: {
           const nextKeys = Object.keys(nextAnchors);
           if (
             prevKeys.length === nextKeys.length &&
-            nextKeys.every((k) => Math.abs((prev.anchors[k] ?? -1) - nextAnchors[k]) < 0.5)
+            nextKeys.every(
+              (k) =>
+                Math.abs((prev.anchors[k] ?? -1) - nextAnchors[k]) < 0.5 &&
+                Math.abs((prev.bottoms[k] ?? -1) - nextBottoms[k]) < 0.5
+            )
           ) {
             return prev;
           }
         }
-        return { anchors: nextAnchors, height: nextHeight };
+        return { anchors: nextAnchors, bottoms: nextBottoms, height: nextHeight };
       });
     };
 
@@ -201,11 +208,56 @@ export function CollaborationTimeline(props: {
   const lastAnchorY = lastNode ? (geom.anchors[lastNode.id] ?? geom.height - 16) : 0;
   const spineEndY = Math.max(lastAnchorY + 22, geom.height - 8);
 
+  // A roundtrip whose reply row is folded into the dispatch row: close the loop
+  // beside the row and return into the spine at its bottom.
+  const foldedLoop = (edge: TimelineEdge) => {
+    if (edge.kind !== "roundtrip" || !edge.foldedEnd || !edge.startNodeId) return undefined;
+    const y1 = geom.anchors[edge.startNodeId];
+    const bottom = geom.bottoms[edge.startNodeId];
+    if (y1 === undefined || bottom === undefined) return undefined;
+    return {
+      xLane: SPINE_X + edge.lane * LANE_STEP,
+      y1,
+      y2: Math.max(y1 + 32, bottom - 3),
+    };
+  };
+
   const renderEdgeGraphics = (edge: TimelineEdge) => {
     const xLane = SPINE_X + edge.lane * LANE_STEP;
     const stroke = toneStrokeVar(edge.tone);
 
     if (edge.kind === "roundtrip") {
+      const loop = foldedLoop(edge);
+      if (loop) {
+        const { xLane: lx, y1, y2 } = loop;
+        const topTurn = y1 + 16;
+        const botTurn = Math.max(topTurn + 4, y2 - 12);
+        const pathD = [
+          `M ${SPINE_X} ${y1}`,
+          `C ${SPINE_X} ${y1 + 10}, ${lx} ${y1 + 5}, ${lx} ${topTurn}`,
+          `L ${lx} ${botTurn}`,
+          `C ${lx} ${y2}, ${SPINE_X + 11} ${y2}, ${SPINE_X} ${y2}`,
+        ].join(" ");
+        return (
+          <g key={edge.id}>
+            <path
+              d={pathD}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={1.6}
+              strokeLinecap="round"
+            />
+            <path
+              d={`M ${SPINE_X + 5.2} ${y2 - 3.4} L ${SPINE_X + 0.5} ${y2} L ${SPINE_X + 5.2} ${y2 + 3.4}`}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={1.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+        );
+      }
       const y1 = edge.startNodeId ? geom.anchors[edge.startNodeId] : undefined;
       const y2 = edge.endNodeId ? geom.anchors[edge.endNodeId] : undefined;
       if (y1 === undefined || y2 === undefined) return null;
@@ -364,6 +416,19 @@ export function CollaborationTimeline(props: {
       : undefined;
 
     if (edge.kind === "roundtrip") {
+      const loop = foldedLoop(edge);
+      if (loop) {
+        return (
+          <div
+            key={`ov-${edge.id}`}
+            className={`tl-overlay-badge ${clickableSession ? "clickable" : ""}`}
+            style={{ left: loop.xLane, top: loop.y1 + 30 }}
+            onClick={onBadgeClick}
+          >
+            {renderAvatarBadge(edge.avatar)}
+          </div>
+        );
+      }
       const y1 = edge.startNodeId ? geom.anchors[edge.startNodeId] : undefined;
       const y2 = edge.endNodeId ? geom.anchors[edge.endNodeId] : undefined;
       if (y1 === undefined || y2 === undefined) return null;

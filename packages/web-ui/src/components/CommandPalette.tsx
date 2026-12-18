@@ -54,12 +54,13 @@ type Props = Catalog & {
   onItem: (item: WorkItemRecord) => void;
   onSearch: (query: string) => void;
   toast: (message: string) => void;
+  initialQuery?: string;
 };
 
 export function CommandPalette(props: Props) {
   const { palette, channels, bots, projects, groups } = props;
   const [scope, setScope] = useState<{ target: Scope; title: string; query: string }>();
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(props.initialQuery ?? "");
   const [index, setIndex] = useState(0);
   const [items, setItems] = useState<WorkItemRecord[]>([]);
   const [itemsError, setItemsError] = useState(false);

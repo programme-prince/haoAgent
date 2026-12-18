@@ -80,6 +80,11 @@ export interface TimelineEdge {
   durationLabel?: string;
   runningSince?: number;
   sessionId?: string;
+  /**
+   * The end node (reply/report) was folded into this dispatch row in task view,
+   * so the roundtrip must close back onto the spine without a separate end row.
+   */
+  foldedEnd?: boolean;
 }
 
 export interface CollaborationTimelineData {
@@ -769,7 +774,8 @@ export function buildCollaborationTimeline(params: {
     start.node.taskState = state;
     start.node.statusText = running ? (!taskView && progress?.activity ? "运行中 · " + progress.activity : "运行中…") :
       cancelled ? "已中断" : issue ? "执行失败" : state === "done" ? "已完成" : "已派发";
-    start.edge.kind = running ? "running" : issue ? "failed" : "outgoing";
+    start.edge.kind = running ? "running" : issue ? "failed" : "roundtrip";
+    if (start.edge.kind === "roundtrip") start.edge.foldedEnd = true;
     if (running) start.edge.runningSince = Date.parse(progress?.createdAt || start.node.timestamp);
   }
 
@@ -951,12 +957,23 @@ export function buildCollaborationTimeline(params: {
       if (hasStart && hasEnd) {
         visibleEdges.push({ ...edge });
       } else if (hasStart && edge.startNodeId) {
-        visibleEdges.push({
-          ...edge,
-          kind: "outgoing",
-          endNodeId: undefined,
-          anchorNodeId: edge.startNodeId,
-        });
+        // A folded reply/report still finished and came back: keep the roundtrip
+        // and let the renderer close the loop onto the spine beside this row.
+        const foldedEnd = Boolean(edge.foldedEnd || (edge.endNodeId && folded.has(edge.endNodeId)));
+        visibleEdges.push(foldedEnd
+          ? {
+              ...edge,
+              foldedEnd: true,
+              endNodeId: undefined,
+              anchorNodeId: edge.startNodeId,
+            }
+          : {
+              ...edge,
+              kind: "outgoing",
+              foldedEnd: false,
+              endNodeId: undefined,
+              anchorNodeId: edge.startNodeId,
+            });
       } else if (hasEnd && edge.endNodeId) {
         visibleEdges.push({
           ...edge,

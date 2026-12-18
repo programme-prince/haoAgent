@@ -176,6 +176,24 @@ describe("correlating collaboration history", () => {
     expect(data.edges.map(e => e.kind)).not.toContain("roundtrip");
   });
 
+  it("closes a returned task back onto the spine when its reply row is folded in task view", () => {
+    const start = { ...carrier("start", sub), createdAt: "2026-12-11T14:10:00.000Z" };
+    const report = { ...carrier("report", { ...sub, kind: "report", state: "done", summary: "ok" }),
+      createdAt: "2026-12-11T14:20:00.000Z", updatedAt: "2026-12-11T14:20:00.000Z" };
+    const data = buildCollaborationTimeline({ activeChannel: primary, messages: [start, report],
+      channels: [primary], bots: [], taskView: {} });
+    expect(data.nodes.map(n => n.kind)).toEqual(["subsession_dispatch"]);
+    expect(data.edges).toMatchObject([{ kind: "roundtrip", foldedEnd: true, endNodeId: undefined,
+      startNodeId: data.nodes[0].id, durationLabel: "10 分钟" }]);
+
+    const child = makeChannel({ id: "child", session: { ...primary.session!, primary: false, parentSessionId: primary.id,
+      taskProgress: { taskId: "old", state: "done", activity: "", updatedAt: target.updatedAt } } });
+    const viaProgress = buildCollaborationTimeline({ activeChannel: primary, messages: [start],
+      channels: [primary, child], bots: [], taskView: {} });
+    expect(viaProgress.nodes[0].statusText).toBe("已完成");
+    expect(viaProgress.edges).toMatchObject([{ kind: "roundtrip", foldedEnd: true, endNodeId: undefined }]);
+  });
+
   it("keeps an unidentified finding separate from the latest dispatch on a reused session", () => {
     const old = carrier("old-notice", { ...sub, kind: "blocker", taskId: undefined, summary: "earlier problem" });
     const latest = carrier("next", { ...sub, kind: "reused", taskId: "next-task" });
