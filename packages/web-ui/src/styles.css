@@ -272,6 +272,11 @@ body,
   -webkit-app-region: no-drag;
 }
 
+/* 没有文件或终端标签时不再占满顶栏，只留下右侧的「新建」按钮。 */
+.tabs-strip.is-empty {
+  flex: 0 0 auto;
+}
+
 .tabs-strip::-webkit-scrollbar {
   display: none;
 }
