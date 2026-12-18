@@ -113,7 +113,7 @@ function AiOutputScreen({
     const term = new Terminal({
       ...appearance(node, prefs.value),
       lineHeight: 1.35,
-      scrollback: 5000,
+      scrollback: 3000,
       minimumContrastRatio: 5,
       cursorBlink: false,
       cursorInactiveStyle: "none",
@@ -446,7 +446,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     const term = new Terminal({
       ...appearance(node, prefs.value),
       lineHeight: 1.35,
-      scrollback: 5000,
+      scrollback: 3000,
       minimumContrastRatio: 5,
       cursorBlink: true,
       disableStdin: true,
@@ -457,7 +457,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     const search = new SearchAddon();
     term.loadAddon(fit);
     term.loadAddon(search);
-    let started = false, disposed = false, exited = tab.recoveryKind === "readonly_history", replayingSnapshot = false;
+    let started = false, disposed = false, exited = tab.recoveryKind === "readonly_history" || tab.status === "exited", replayingSnapshot = false;
     const reflow = createTerminalReflow(term, () => fit.fit());
     const fitAndSync = () => {
       if (!node.clientWidth || !node.clientHeight || disposed) return;
@@ -599,7 +599,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       if (started) return;
       started = true;
       const launch = async () => {
-        if (tab.recoveryKind === "readonly_history") {
+        if (tab.recoveryKind === "readonly_history" || tab.status === "exited") {
           exited = true;
           term.options.disableStdin = true;
           const attached = await api.attach(id, term.cols, term.rows, tab.channelId).catch(() => ({ found: false as const }));
@@ -608,7 +608,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
           if (!disposed && attached.found) {
             update(id, {
               status: "exited",
-              recoveryKind: "readonly_history",
+              ...(tab.recoveryKind === "readonly_history" ? { recoveryKind: "readonly_history" as const } : {}),
               code: attached.exitCode ?? tab.code,
               error: attached.error ?? tab.error,
               historyTruncated: attached.truncated || tab.historyTruncated,
@@ -1506,22 +1506,22 @@ export default function TerminalDock({
       document.body
     )}
     <div className="term-stage" data-dark={prefs.value.dark} ref={stage}>
-      {tabs.flatMap(t => t.panes).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} tab={p} box={boxes.get(p.id)} state={state}
+      {tabs.flatMap(t => t.panes).filter(p => p.status !== "exited" || boxes.has(p.id)).map(p => <TerminalScreen key={p.id} insertDraft={insertDraft} openFile={openFile} prefs={prefs} tab={p} box={boxes.get(p.id)} state={state}
         focused={manualActive?.focus === p.id} expanded={isExpanded} update={update} find={findId === p.id} dismiss={() => setFindId("")} onOpenRuntimeSettings={agentContext?.onOpenRuntimeSettings} opRegistry={opRegistryRef} paneGrants={terminalGrants?.[p.id]} focusRegistry={focusRegistryRef} />)}
-      {!state.floating && aiOutputs && aiOutputs.openEntries.map(entry => (
+      {!state.floating && aiOutputs && aiActive && (
         <AiOutputScreen
-          key={`ai:${entry.key}`}
-          entry={entry}
-          botName={botNames?.get(entry.botId)}
-          visible={aiActive?.key === entry.key}
+          key={`ai:${aiActive.key}`}
+          entry={aiActive}
+          botName={botNames?.get(aiActive.botId)}
+          visible={true}
           prefs={prefs}
           openFile={openFile}
           insertDraft={insertDraft}
-          find={findId === `ai:${entry.key}`}
+          find={findId === `ai:${aiActive.key}`}
           dismiss={() => setFindId("")}
           wsPhase={aiOutputs.wsPhase}
         />
-      ))}
+      )}
       {dividers.map(({ id, axis, box, start, span, ratio }) => <div key={`split:${id}`} className={`term-split ${axis}`}
         role="separator" tabIndex={0} aria-orientation={axis === "x" ? "vertical" : "horizontal"} aria-label="调整窗格比例"
         aria-valuenow={Math.round(ratio * 100)} style={box} onDoubleClick={() => state.resize(id, .5)}

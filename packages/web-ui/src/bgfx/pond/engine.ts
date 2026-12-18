@@ -2471,8 +2471,12 @@ export function mountPond(opts: MountOptions): EngineHandle {
     ctx.globalAlpha = 1
   }
 
+  let paused = false
   const tick = (nowMs) => {
-    if (disposed || reducedMotion) return
+    if (disposed || reducedMotion || paused) {
+      rafId = 0
+      return
+    }
     if (typeof document === 'object' && document && document.visibilityState === 'hidden') {
       rafId = 0
       return
@@ -2507,7 +2511,7 @@ export function mountPond(opts: MountOptions): EngineHandle {
   }
 
   const startLoop = () => {
-    if (disposed || reducedMotion || rafId) return
+    if (disposed || reducedMotion || paused || rafId) return
     if (typeof document === 'object' && document && document.visibilityState === 'hidden') return
     if (typeof window.requestAnimationFrame !== 'function') return
     lastMs = 0
@@ -2644,6 +2648,18 @@ export function mountPond(opts: MountOptions): EngineHandle {
     yieldFor(ms: number) {
       if (disposed || !Number.isFinite(ms) || ms <= 0) return;
       yieldMs = Math.max(yieldMs, ms);
+    },
+    setPaused(nextPaused: boolean) {
+      if (disposed) return;
+      const normalized = Boolean(nextPaused);
+      if (paused === normalized) return;
+      paused = normalized;
+      if (paused) {
+        if (!lastMs && width && height) renderFrame(0);
+        stopLoop();
+      } else {
+        startLoop();
+      }
     },
     dispose() {
       if (disposed) return;

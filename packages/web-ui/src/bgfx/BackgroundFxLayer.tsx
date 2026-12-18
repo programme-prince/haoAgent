@@ -34,6 +34,8 @@ export interface BackgroundFxLayerProps {
   className?: string;
 }
 
+const BLUR_PAUSE_DELAY_MS = 3000;
+
 export function BackgroundFxLayer({
   prefs,
   stageRef,
@@ -50,6 +52,7 @@ export function BackgroundFxLayer({
   const busyRef = useRef(busy);
   const textRef = useRef(prefs.text);
   const avoidRectRef = useRef<BgFxAvoidRect | null>(null);
+  const blurPausedRef = useRef(false);
 
   busyRef.current = busy;
   textRef.current = prefs.text;
@@ -151,6 +154,9 @@ export function BackgroundFxLayer({
           },
           getAvoidRect: () => avoidRectRef.current,
         });
+        if (blurPausedRef.current) {
+          handleRef.current.setPaused?.(true);
+        }
       })
       .catch(() => {
         // Ignore dynamic chunk load failures during teardown/navigation
@@ -166,6 +172,51 @@ export function BackgroundFxLayer({
   useEffect(() => {
     handleRef.current?.setText(prefs.text);
   }, [prefs.text]);
+
+  useEffect(() => {
+    if (!prefs.enabled) {
+      blurPausedRef.current = false;
+      return;
+    }
+    let blurTimer: number | null = null;
+    const clearBlurTimer = () => {
+      if (blurTimer !== null) {
+        window.clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+    };
+    const scheduleBlurPause = () => {
+      clearBlurTimer();
+      blurTimer = window.setTimeout(() => {
+        blurTimer = null;
+        if (typeof document !== "undefined" && typeof document.hasFocus === "function" && document.hasFocus()) {
+          return;
+        }
+        blurPausedRef.current = true;
+        handleRef.current?.setPaused?.(true);
+      }, BLUR_PAUSE_DELAY_MS);
+    };
+    const onFocus = () => {
+      clearBlurTimer();
+      blurPausedRef.current = false;
+      handleRef.current?.setPaused?.(false);
+    };
+    const onBlur = () => {
+      scheduleBlurPause();
+    };
+    if (typeof document !== "undefined" && typeof document.hasFocus === "function" && !document.hasFocus()) {
+      scheduleBlurPause();
+    } else {
+      blurPausedRef.current = false;
+    }
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearBlurTimer();
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [prefs.enabled]);
 
   useEffect(() => {
     if (!prefs.enabled) return;

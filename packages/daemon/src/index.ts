@@ -75,6 +75,13 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
       console.log(`[haoAgent Daemon] listening on ${daemon.baseUrl}`);
       console.log(`[haoAgent Daemon] Hub MCP endpoint: ${daemon.baseUrl}/mcp`);
       console.log(`[haoAgent Daemon] WebSocket bus:   ws://${daemon.host}:${daemon.port}/ws`);
+      if (process.connected && typeof process.send === "function") {
+        try {
+          process.send({ type: "daemon_ready", port: daemon.port });
+        } catch {
+          // ignore if parent IPC channel already closed
+        }
+      }
     })
     .catch((err) => {
       console.error("[haoAgent Daemon] failed to start:", err);

@@ -50,6 +50,7 @@ export interface EngineHandle {
   setText(text: string): void;
   triggerHeart(): void;
   yieldFor(ms: number): void;
+  setPaused?(paused: boolean): void;
   dispose(): void;
 }
 

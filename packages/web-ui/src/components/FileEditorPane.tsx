@@ -203,12 +203,12 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   }, [isJson, content, isEditing]);
 
   const isLargePlainPreview =
-    !isEditing && !readonly && !isMarkdown && !isVisualPreview && displayCode.length > MAX_PREVIEW_LINES_CHARS;
+    !isEditing && !isMarkdown && !isVisualPreview && displayCode.length > MAX_PREVIEW_LINES_CHARS;
 
   const highlightedLines = useMemo(() => {
-    if (isEditing || readonly || isMarkdown || isVisualPreview || !displayCode || isLargePlainPreview) return [];
+    if (isEditing || isMarkdown || isVisualPreview || !displayCode || isLargePlainPreview) return [];
     return highlightCodeLines(displayCode, langMeta.hljsLang);
-  }, [displayCode, isMarkdown, isVisualPreview, langMeta.hljsLang, isEditing, readonly, isLargePlainPreview]);
+  }, [displayCode, isMarkdown, isVisualPreview, langMeta.hljsLang, isEditing, isLargePlainPreview]);
 
   const handleCopyCode = async () => {
     try {
@@ -263,9 +263,9 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
               </button>
             </div>
           )}
-          {!loading && !error && !isVisualPreview && !isHtml && !readonly && (
+          {!loading && !error && !isVisualPreview && !isHtml && (
             <div className="mode-segmented">
-              {isMarkdown && (
+              {!readonly && isMarkdown && (
                 <button
                   type="button"
                   className={formattedMarkdown ? "active" : ""}
@@ -286,7 +286,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                 className={viewMode === "edit" ? "active" : ""}
                 onClick={() => setViewMode("edit")}
               >
-                {isMarkdown ? "源码" : "编辑"}
+                {readonly ? "只读源码" : isMarkdown ? "源码" : "编辑"}
               </button>
             </div>
           )}
@@ -413,7 +413,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                 />
               </Suspense>
             </ErrorBoundary>
-          ) : isEditing || readonly ? (
+          ) : isEditing ? (
             <ErrorBoundary
               variant="pane"
               resetKey={`${props.tab.tabId}:monaco`}

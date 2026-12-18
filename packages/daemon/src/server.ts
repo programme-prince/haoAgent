@@ -527,6 +527,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const dbPath = options.dbPath ?? path.join(dataDir, "haoagent.db");
 
   const db = openDaemonDatabase(dbPath);
+  const walCheckpointTimer = dbPath !== ":memory:"
+    ? setInterval(() => {
+        try {
+          db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+        } catch {
+          // ignore transient busy checkpoint errors during active writes
+        }
+      }, 30 * 60 * 1000)
+    : null;
+  walCheckpointTimer?.unref();
   const projectRecord = (row: Record<string, unknown>) => ({ ...row, preferences: JSON.parse(String(row.preferences)) });
   const listProjects = () => db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all().map(projectRecord);
   const eventBus = new DaemonEventBus();
@@ -2696,6 +2706,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     notificationService,
     async close() {
       clearInterval(checkpointCleanup);
+      if (walCheckpointTimer) clearInterval(walCheckpointTimer);
       pulls.close();
       collabEngine.getTerminalAuthStore().clear();
       automationEngine.stop();
@@ -2713,6 +2724,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         server.close(() => resolve());
         server.closeAllConnections?.();
       });
+      if (dbPath !== ":memory:") {
+        try {
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        } catch {
+          // best-effort WAL truncation before close
+        }
+      }
       db.close();
     },
   };

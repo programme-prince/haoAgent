@@ -1615,6 +1615,80 @@ export function App() {
 
   useEffect(() => {
     void refreshCore();
+    type BufferedStreamChunk = {
+      channelId: string;
+      messageId: string;
+      kind: "delta" | "thought";
+      delta: string;
+    };
+    let pendingStreamChunks: BufferedStreamChunk[] = [];
+    let streamFlushTimer: number | null = null;
+
+    const flushStreamChunks = () => {
+      if (streamFlushTimer !== null) {
+        window.clearTimeout(streamFlushTimer);
+        streamFlushTimer = null;
+      }
+      if (pendingStreamChunks.length === 0) return;
+      const batch = pendingStreamChunks;
+      pendingStreamChunks = [];
+      const activeId = activeChannelRef.current;
+      const relevant = batch.filter((item) => item.channelId === activeId);
+      if (relevant.length === 0) return;
+      const byMessage = new Map<string, BufferedStreamChunk[]>();
+      for (const item of relevant) {
+        const list = byMessage.get(item.messageId);
+        if (list) list.push(item);
+        else byMessage.set(item.messageId, [item]);
+      }
+      setMessages((prev) => {
+        let changed = false;
+        const next = prev.map((m) => {
+          const chunks = byMessage.get(m.id);
+          if (!chunks) return m;
+          changed = true;
+          let content = m.content;
+          let thought = m.thought;
+          let blocks = m.blocks;
+          for (const chunk of chunks) {
+            if (chunk.kind === "delta") {
+              const lastBlock = blocks?.[blocks.length - 1];
+              const needsBreak =
+                Boolean(lastBlock && lastBlock.type !== "text") &&
+                content.trim().length > 0 &&
+                !content.endsWith("\n") &&
+                !chunk.delta.startsWith("\n") &&
+                chunk.delta.trim().length > 0;
+              content += needsBreak ? `\n\n${chunk.delta}` : chunk.delta;
+              blocks = appendMessageBlock(blocks, "text", chunk.delta);
+            } else {
+              thought += chunk.delta;
+              blocks = appendMessageBlock(blocks, "thought", chunk.delta);
+            }
+          }
+          return { ...m, content, thought, blocks };
+        });
+        return changed ? next : prev;
+      });
+    };
+
+    const enqueueStreamChunk = (chunk: BufferedStreamChunk) => {
+      const last = pendingStreamChunks[pendingStreamChunks.length - 1];
+      if (
+        last &&
+        last.channelId === chunk.channelId &&
+        last.messageId === chunk.messageId &&
+        last.kind === chunk.kind
+      ) {
+        last.delta += chunk.delta;
+      } else {
+        pendingStreamChunks.push(chunk);
+      }
+      if (streamFlushTimer === null) {
+        streamFlushTimer = window.setTimeout(flushStreamChunks, 48);
+      }
+    };
+
     const disconnect = connectDaemonWs((env: WsServerEnvelope) => {
       const ev = env.event;
       if (ev.type === "bot.status") {
@@ -1740,6 +1814,28 @@ export function App() {
 
       if (env.channelId !== activeChannelRef.current) return;
 
+      if (ev.type === "message.delta") {
+        enqueueStreamChunk({
+          channelId: env.channelId,
+          messageId: ev.messageId,
+          kind: "delta",
+          delta: ev.delta,
+        });
+        return;
+      }
+      if (ev.type === "message.thought") {
+        enqueueStreamChunk({
+          channelId: env.channelId,
+          messageId: ev.messageId,
+          kind: "thought",
+          delta: ev.delta,
+        });
+        return;
+      }
+
+      // Preserve strict ordering whenever a structural message event arrives.
+      flushStreamChunks();
+
       if (ev.type === "message.created") {
         setMessages((prev) =>
           prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
@@ -1753,37 +1849,6 @@ export function App() {
       } else if (ev.type === "message.runtime_notice") {
         setMessages(previous => previous.map(message => message.id === ev.messageId
           ? { ...message, runtimeNotice: ev.notice, runtimeNoticeMeta: ev.notice ? ev.meta : undefined } : message));
-      } else if (ev.type === "message.delta") {
-        setMessages((prev) =>
-          prev.map((m) => {
-            if (m.id !== ev.messageId) return m;
-            const prevBlocks = m.blocks;
-            const lastBlock = prevBlocks?.[prevBlocks.length - 1];
-            const needsBreak =
-              Boolean(lastBlock && lastBlock.type !== "text") &&
-              m.content.trim().length > 0 &&
-              !m.content.endsWith("\n") &&
-              !ev.delta.startsWith("\n") &&
-              ev.delta.trim().length > 0;
-            return {
-              ...m,
-              content: m.content + (needsBreak ? `\n\n${ev.delta}` : ev.delta),
-              blocks: appendMessageBlock(prevBlocks, "text", ev.delta),
-            };
-          })
-        );
-      } else if (ev.type === "message.thought") {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === ev.messageId
-              ? {
-                  ...m,
-                  thought: m.thought + ev.delta,
-                  blocks: appendMessageBlock(m.blocks, "thought", ev.delta),
-                }
-              : m
-          )
-        );
       } else if (ev.type === "message.tool") {
         setMessages((prev) =>
           prev.map((m) => {
@@ -1869,6 +1934,11 @@ export function App() {
     });
     wsHandleRef.current = disconnect;
     return () => {
+      if (streamFlushTimer !== null) {
+        window.clearTimeout(streamFlushTimer);
+        streamFlushTimer = null;
+      }
+      pendingStreamChunks = [];
       if (reconnectBannerTimerRef.current) {
         clearTimeout(reconnectBannerTimerRef.current);
         reconnectBannerTimerRef.current = null;
@@ -3151,7 +3221,7 @@ export function App() {
     channelId: activeChannel?.type === "group" || activeChannel?.type === "dm" ? activeChannel.id : undefined,
     workspace: chatWorkspace,
   }), [systemInfo?.botsDir, systemInfo?.groupsDir, activeChannel?.id, activeChannel?.type, chatWorkspace]);
-  const openChatFile = async (
+  const openChatFileImpl = async (
     absolutePath: string,
     line?: number,
     mode: "editor" | "reveal" = "editor"
@@ -3178,6 +3248,13 @@ export function App() {
       showToastMsg(plan.message);
     }
   };
+  const openChatFileRef = useRef(openChatFileImpl);
+  openChatFileRef.current = openChatFileImpl;
+  const openChatFile = useCallback(
+    (absolutePath: string, line?: number, mode: "editor" | "reveal" = "editor") =>
+      openChatFileRef.current(absolutePath, line, mode),
+    []
+  );
 
   const insertTerminalSelection = activeChannel ? (text: string) => {
     if (!text.trim()) return;

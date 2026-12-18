@@ -172,9 +172,9 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
   }
 }
 
-async function isDaemonHealthy(): Promise<boolean> {
+async function isDaemonHealthy(timeoutMs = 350): Promise<boolean> {
   try {
-    const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(1200) });
+    const res = await fetch(`${DAEMON_URL}/api/v1/health`, { signal: AbortSignal.timeout(timeoutMs) });
     return res.ok;
   } catch {
     return false;
@@ -227,14 +227,14 @@ function ensureDesktopPrivacyKey(): { keyBase64: string; mode: "safeStorage" } |
   }
 }
 
-async function ensureDaemonRunning(): Promise<void> {
-  if (await isDaemonHealthy()) return;
+async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
+  if (await isDaemonHealthy()) return { ready: Promise.resolve() };
 
   const daemonEntry = app.isPackaged ? path.join(process.resourcesPath, "daemon", "dist", "index.js")
     : path.resolve(__dirname, "../../../packages/daemon/dist/index.js");
   if (!fs.existsSync(daemonEntry)) {
     console.warn(`[haoAgent Desktop] Daemon build not found at ${daemonEntry}; run pnpm build first.`);
-    return;
+    return { ready: Promise.resolve() };
   }
 
   const desktopKey = ensureDesktopPrivacyKey();
@@ -265,10 +265,35 @@ async function ensureDaemonRunning(): Promise<void> {
     if (daemonProc === proc) daemonProc = null;
   });
 
-  for (let i = 0; i < 30; i++) {
-    if (await isDaemonHealthy()) return;
-    await new Promise((r) => setTimeout(r, 200));
-  }
+  // Wait for either the daemon's immediate IPC ready signal or a fast 50ms health poll.
+  const ready = new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      proc.off("message", onMessage);
+      proc.off("exit", done);
+      resolve();
+    };
+    const onMessage = (msg: unknown) => {
+      if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "daemon_ready") {
+        done();
+      }
+    };
+    proc.on("message", onMessage);
+    proc.once("exit", done);
+    void (async () => {
+      for (let i = 0; i < 120 && !settled; i++) {
+        if (await isDaemonHealthy()) {
+          done();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      done();
+    })();
+  });
+  return { ready };
 }
 
 function loadAppIcon(): Electron.NativeImage | undefined {
@@ -277,7 +302,7 @@ function loadAppIcon(): Electron.NativeImage | undefined {
   return img.isEmpty() ? undefined : img;
 }
 
-async function createMainWindow(): Promise<void> {
+async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()): Promise<void> {
   const winIcon = process.platform === "win32" ? loadAppIcon() : undefined;
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -437,7 +462,11 @@ async function createMainWindow(): Promise<void> {
   terminals = sessionWindows?.terminals;
   registerBrowserBridge(win, entryUrl.href);
   registerNotificationBridge(mainWindow, entryUrl.href, APP_ICON);
-  await mainWindow.loadURL(entryUrl.href);
+  // Overlap BrowserWindow/bridge setup with daemon boot, then load once daemon is ready so the UI boots cleanly.
+  await daemonReady;
+  if (!mainWindow.isDestroyed()) {
+    await mainWindow.loadURL(entryUrl.href);
+  }
 }
 
 function ensureDevStartMenuShortcut(): void {
@@ -480,8 +509,8 @@ app.whenReady().then(async () => {
     ensureDevStartMenuShortcut();
   }
   configureAboutPanel();
-  await ensureDaemonRunning();
-  await createMainWindow();
+  const { ready: daemonReady } = await startDaemonIfNeeded();
+  await createMainWindow(daemonReady);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

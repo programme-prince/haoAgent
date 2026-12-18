@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { memo, useMemo, useRef, useState } from "react";
 import type { MessageRevisionRecord } from "@haoagent/shared";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
@@ -326,7 +326,9 @@ function highlightChildrenMentions(
   });
 }
 
-export function MarkdownContent(props: {
+const EMPTY_MENTION_TOKENS: string[] = [];
+
+export interface MarkdownContentProps {
   content: string;
   mentionTokens?: string[];
   className?: string;
@@ -334,8 +336,40 @@ export function MarkdownContent(props: {
   files?: ChatFiles;
   revisions?: MessageRevisionRecord[];
   onClickRevision?: (revisionId: string, rect: DOMRect) => void;
-}) {
-  const mentionTokens = props.mentionTokens ?? [];
+}
+
+function areStringArraysEqual(a?: string[], b?: string[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function areChatFilesEqual(a?: ChatFiles, b?: ChatFiles): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.root === b.root && a.index === b.index && areStringArraysEqual(a.paths, b.paths);
+}
+
+function areMarkdownPropsEqual(prev: MarkdownContentProps, next: MarkdownContentProps): boolean {
+  return (
+    prev.content === next.content &&
+    prev.className === next.className &&
+    prev.preserveLineBreaks === next.preserveLineBreaks &&
+    prev.revisions === next.revisions &&
+    areStringArraysEqual(prev.mentionTokens, next.mentionTokens) &&
+    areChatFilesEqual(prev.files, next.files)
+  );
+}
+
+function MarkdownContentImpl(props: MarkdownContentProps) {
+  const mentionTokens = props.mentionTokens ?? EMPTY_MENTION_TOKENS;
+  const onClickRevisionRef = useRef(props.onClickRevision);
+  onClickRevisionRef.current = props.onClickRevision;
+  const openFileRef = useRef(props.files?.open);
+  openFileRef.current = props.files?.open;
   const normalized = useMemo(() => normalizeLatexDelimiters(props.content), [props.content]);
   const remarkPlugins = useMemo(
     () => {
@@ -360,7 +394,7 @@ export function MarkdownContent(props: {
   const components = useMemo(
     () => ({
       button: ({ node: _node, ...p }: React.ButtonHTMLAttributes<HTMLButtonElement> & { node?: unknown; "data-chat-file"?: string }) => (
-        <button {...p} type="button" onClick={event => p["data-chat-file"] && props.files?.open(p["data-chat-file"], Number(event.currentTarget.dataset.chatLine) || undefined)} />
+        <button {...p} type="button" onClick={event => p["data-chat-file"] && openFileRef.current?.(p["data-chat-file"], Number(event.currentTarget.dataset.chatLine) || undefined)} />
       ),
       pre: ({ node: _node, ...p }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => (
         <CodeBlockPre {...p} />
@@ -416,17 +450,17 @@ export function MarkdownContent(props: {
         <th {...rest}>{highlightChildrenMentions(children, mentionTokens)}</th>
       ),
     }),
-    [mentionTokens, props.files]
+    [mentionTokens]
   );
 
   const handleRevisionTrigger = (target: EventTarget | null) => {
-    if (!props.onClickRevision || !(target instanceof HTMLElement)) return;
+    if (!onClickRevisionRef.current || !(target instanceof HTMLElement)) return;
     const mark = target.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
     const revisionId = mark?.dataset.revisionId;
     if (!mark || !revisionId) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
-    props.onClickRevision(revisionId, mark.getBoundingClientRect());
+    onClickRevisionRef.current(revisionId, mark.getBoundingClientRect());
   };
 
   return (
@@ -453,3 +487,5 @@ export function MarkdownContent(props: {
     </div>
   );
 }
+
+export const MarkdownContent = memo(MarkdownContentImpl, areMarkdownPropsEqual);

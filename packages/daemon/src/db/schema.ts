@@ -31,6 +31,7 @@ CREATE INDEX IF NOT EXISTS idx_subtask_child ON subsession_tasks(child_id, id DE
 
 export const DAEMON_SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 
