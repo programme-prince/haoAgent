@@ -31,6 +31,44 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/** Claude Code answers a queued system item (e.g. a background-task notice) with this placeholder. */
+const NO_RESPONSE_TEXT = "No response requested.";
+/**
+ * A queued system item can produce a zero-turn result before the real answer is
+ * written. Wait this long for the next message before ending the turn.
+ */
+const EMPTY_RESULT_GRACE_MS = 15_000;
+
+/**
+ * A result with `num_turns: 0` and no text is not an answer: Claude Code emits
+ * one for a queued notification that needs no reply, and the real turn follows.
+ */
+function isNoopResult(message: Record<string, unknown>): boolean {
+  if (message.is_error) return false;
+  if (message.num_turns !== 0) return false;
+  if (typeof message.result === "string" && message.result.trim()) return false;
+  const denials = message.permission_denials;
+  return !Array.isArray(denials) || denials.length === 0;
+}
+
+/** Reads the next streamed message, or gives up after `timeoutMs` (0 = wait forever). */
+async function nextWithin<T>(iterator: AsyncIterator<T>, timeoutMs: number): Promise<IteratorResult<T> | "timeout"> {
+  const pending = iterator.next();
+  if (!timeoutMs) return pending;
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    const step = await Promise.race([pending, expired]);
+    if (step === "timeout") pending.catch(() => {});
+    return step;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function resolveClaudeExecutable(bin: string): Promise<string> {
   if (process.platform !== "win32") return bin;
   const located = fs.existsSync(bin) ? bin :
@@ -153,7 +191,17 @@ class ClaudeCodeSession implements RuntimeSession {
         }),
       };
       this.activeQuery = query({ prompt, options });
-      for await (const message of this.activeQuery) {
+      const iterator = this.activeQuery[Symbol.asyncIterator]();
+      let noopResults = 0;
+      let awaitingAfterNoop = false;
+      for (;;) {
+        // Only the read right after a skipped no-op result gets a deadline: the
+        // real turn either starts then, or never comes. Later reads wait as long
+        // as they like, so a slow tool never truncates a live turn.
+        const step = await nextWithin(iterator, awaitingAfterNoop ? EMPTY_RESULT_GRACE_MS : 0);
+        if (step === "timeout" || step.done) break;
+        awaitingAfterNoop = false;
+        const message = step.value;
         if (message.type === "system" && message.subtype === "api_retry") {
           const cause = message.error_status ? `HTTP ${message.error_status}` :
             message.error === "unknown" ? "未返回具体错误信息" : message.error;
@@ -184,9 +232,18 @@ class ClaudeCodeSession implements RuntimeSession {
           toolCalls,
           thoughtState,
           (text) => { finalText += text; },
-          (text) => { if (text) finalFallback = text; }
+          // The placeholder is not an answer; never surface it as the turn's text.
+          (text) => { if (text && text.trim() !== NO_RESPONSE_TEXT) finalFallback = text; }
         );
         if (message.type === "result") {
+          // A queued background-task notice can end as a zero-turn result while
+          // the user's own prompt is still being answered. Skipping it keeps the
+          // real reply (and its tool calls) instead of reporting an empty turn.
+          if (isNoopResult(message as unknown as Record<string, unknown>)) {
+            noopResults++;
+            awaitingAfterNoop = true;
+            continue;
+          }
           resultSeen = true;
           nativeStopReason = message.stop_reason ?? message.subtype;
           nativeTurns = message.num_turns;
@@ -198,7 +255,14 @@ class ClaudeCodeSession implements RuntimeSession {
           break;
         }
       }
-      if (!resultSeen && !this.controller.signal.aborted) throw new Error("Claude Code 未返回执行结果");
+      // Only queued system items answered themselves. Report a clean empty turn
+      // so the host can retry, instead of a hard "no result" failure.
+      if (!resultSeen && !this.controller.signal.aborted) {
+        if (!noopResults) throw new Error("Claude Code 未返回执行结果");
+        queue.push({ type: "turn_complete", stopReason: "end_turn", nativeStopReason: "success",
+          nativeTurns: 0, finalText: "" });
+        return;
+      }
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "end_turn",
         finalText: finalText.trim() ? finalText : finalFallback, nativeStopReason, nativeTurns });
     } catch (error) {

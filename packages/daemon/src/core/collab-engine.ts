@@ -2880,7 +2880,11 @@ export class CollabEngine implements HubBackendBridge {
             return;
           }
           const reason = completion?.nativeStopReason || completion?.stopReason || "missing_result";
-          const retry = wake && attempt === 1 && !unsafe && !thought.trim() && !blocks.some(b => b.type === "plan") &&
+          // A clean empty turn is worth one automatic repeat: the queue item that
+          // swallowed it (a background-task notice) is consumed by then, exactly
+          // like the user re-sending the message. Never repeat a run that touched
+          // tools, approvals or activity.
+          const retry = attempt === 1 && !unsafe && !thought.trim() && !blocks.some(b => b.type === "plan") &&
             completion?.stopReason === "end_turn" && ["end_turn", "success", "stop_sequence"].includes(reason) && (completion.nativeTurns ?? 1) <= 1;
           const totals = [...usage.values()].reduce((a, u) => ({ input: a.input + u.input, output: a.output + u.output }), { input: 0, output: 0 });
           db.prepare(`INSERT INTO empty_turns (message_id,attempt,runtime,reason,native_turns,input,output,action,at)
@@ -2892,7 +2896,9 @@ export class CollabEngine implements HubBackendBridge {
             yield { type: "error", code: "EMPTY_REPLY", message: `${EMPTY_REPLY_NOTICE}（${runtimeType}）。${detail}${wake ? "分会话回报已保留。" : ""}` };
             return;
           }
-          yield { type: "runtime_notice", message: "主会话返回空结果，正在重试分会话回报（1/1）…" };
+          yield { type: "runtime_notice", message: wake
+            ? "主会话返回空结果，正在重试分会话回报（1/1）…"
+            : "本轮返回空结果，正在自动重试（1/1）…" };
         }
       }
       for await (const ev of guardedEvents()) {

@@ -654,6 +654,48 @@ describe("haoAgent Daemon end-to-end", () => {
     } finally { db.close(); }
   });
 
+  it("repeats a clean empty DM turn once so a swallowed reply still lands", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "empty-dm", name: "Empty", avatar: "", role: "", persona: "",
+      runtimeType: "claude-sdk", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.getChannel(`ch_dm_${bot.id}`)!;
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    const prompts: string[] = [];
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "empty-dm", async *sendTurn(prompt) {
+      prompts.push(prompt);
+      yield { type: "turn_complete", stopReason: "end_turn", nativeStopReason: "success", nativeTurns: 0,
+        finalText: prompts.length === 1 ? "" : "第二次拿到了正文" };
+    }, async close() {}, async cancelTurn() {}, async resolveApproval() {} });
+    try {
+      const result = await engine.runBotTurn({ botId: bot.id, channel, prompt: "居中", traceId: "empty-dm", parentMessageId: null, hopDepth: 0 });
+      expect(prompts).toHaveLength(2);
+      expect(result.message).toMatchObject({ status: "done", content: "第二次拿到了正文" });
+      expect(result.emptyReply).toBe(false);
+      expect(db.prepare("SELECT attempt, action FROM empty_turns ORDER BY attempt").all()).toEqual([{ attempt: 1, action: "retry" }]);
+    } finally { db.close(); }
+  });
+
+  it("still fails a DM turn that stays empty after the single retry", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "empty-dm-twice", name: "Empty", avatar: "", role: "", persona: "",
+      runtimeType: "claude-sdk", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.getChannel(`ch_dm_${bot.id}`)!;
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    let turns = 0;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "empty-dm-twice", async *sendTurn() {
+      turns++;
+      yield { type: "turn_complete", stopReason: "end_turn", nativeStopReason: "success", nativeTurns: 0, finalText: "" };
+    }, async close() {}, async cancelTurn() {}, async resolveApproval() {} });
+    try {
+      const result = await engine.runBotTurn({ botId: bot.id, channel, prompt: "居中", traceId: "empty-dm-twice", parentMessageId: null, hopDepth: 0 });
+      expect(turns).toBe(2);
+      expect(result.message.status).toBe("error");
+      expect(result.message.content).toContain("自动重试一次后仍为空");
+      expect(db.prepare("SELECT attempt, action FROM empty_turns ORDER BY attempt").all())
+        .toEqual([{ attempt: 1, action: "retry" }, { attempt: 2, action: "failed" }]);
+    } finally { db.close(); }
+  });
+
   it.each(["recover", "exhaust", "tool", "silent", "cancel"])("handles empty report wake: %s", async mode => {
     const bot = daemon.botRegistry.createBot({ id: "wake", name: "Wake", avatar: "", role: "", persona: "",
       runtimeType: "claude-sdk", runtimeConfig: {}, workspaceRoot: tmpDir, extraMcpServers: [], isMaster: false, approvalPolicy: "ask-all" });
