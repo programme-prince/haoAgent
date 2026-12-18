@@ -1,5 +1,8 @@
 appId: com.haoagent.desktop
 productName: haoAgent
+electronLanguages:
+  - zh-CN
+  - en-US
 directories:
   output: release
 files:
@@ -23,6 +26,11 @@ win:
   icon: assets/haoagent.ico
   target:
     - nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
 mac:
   target:
     - dmg
