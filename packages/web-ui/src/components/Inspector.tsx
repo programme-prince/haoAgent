@@ -60,6 +60,20 @@ import {
 } from "../icons.js";
 
 export type InspectorTab = "overview" | "timeline" | "files" | "git" | "pr";
+
+/**
+ * 计算实际展示的 tab。项目会话默认落在「文件」，但用户显式点过「主页」后要尊重该选择，
+ * 否则项目会话里永远看不到主页（事项列表挂在这里）。
+ */
+export function resolveInspectorTab(
+  activeTab: InspectorTab,
+  ctx: { isDm: boolean; projectSession: boolean; homeRequested: boolean },
+): InspectorTab {
+  const fallback: InspectorTab = ctx.projectSession ? "files" : "overview";
+  const requested: InspectorTab =
+    !ctx.isDm && (activeTab === "git" || activeTab === "pr") ? fallback : activeTab;
+  return ctx.projectSession && requested === "overview" && !ctx.homeRequested ? "files" : requested;
+}
 type InspectorSubview = null | "settings" | "memory" | "automations";
 type OpenPopover = null | "filter" | "more" | "fileScope" | "fileMore";
 
@@ -341,10 +355,16 @@ export function Inspector(props: {
   const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
   const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
   const projectSession = Boolean(props.activeChannel?.projectId);
-  const fallbackTab: InspectorTab = projectSession ? "files" : "overview";
-  const requestedTab: InspectorTab =
-    (!dm && (props.activeTab === "git" || props.activeTab === "pr")) ? fallbackTab : props.activeTab;
-  const effectiveTab: InspectorTab = projectSession && requestedTab === "overview" ? "files" : requestedTab;
+  // 记录用户在哪个会话里显式点过「主页」；切换会话后重置，项目会话重新默认到「文件」。
+  const [homeRequestedChannelId, setHomeRequestedChannelId] = useState<string | null>(null);
+  useEffect(() => {
+    setHomeRequestedChannelId(null);
+  }, [props.activeChannel?.id]);
+  const effectiveTab: InspectorTab = resolveInspectorTab(props.activeTab, {
+    isDm: Boolean(dm),
+    projectSession,
+    homeRequested: Boolean(props.activeChannel) && homeRequestedChannelId === props.activeChannel?.id,
+  });
   const { git } = props;
   const scrollRef = useIdleScrollbar();
 
@@ -793,22 +813,21 @@ export function Inspector(props: {
       ) : (
         <div className={`ins-topbar ${dm ? "with-git" : ""}`}>
           <div className="ins-tab-strip" role="tablist">
-            {!projectSession && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveTab === "overview"}
-                title="主页" aria-label="主页"
-                className={`ins-pill-tab ${effectiveTab === "overview" ? "active" : ""}`}
-                onClick={() => {
-                  setSubview(null);
-                  props.onTabChange("overview");
-                }}
-              >
-                <IconHome size={14} />
-                <span>主页</span>
-              </button>
-            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveTab === "overview"}
+              title="主页" aria-label="主页"
+              className={`ins-pill-tab ${effectiveTab === "overview" ? "active" : ""}`}
+              onClick={() => {
+                setSubview(null);
+                if (props.activeChannel) setHomeRequestedChannelId(props.activeChannel.id);
+                props.onTabChange("overview");
+              }}
+            >
+              <IconHome size={14} />
+              <span>主页</span>
+            </button>
             {(projectSession || !isGroup) && (
               <button
                 type="button"

@@ -1,0 +1,35 @@
+import { describe, expect, it } from "vitest";
+import { resolveInspectorTab } from "./components/Inspector.js";
+
+describe("resolveInspectorTab", () => {
+  it("非项目会话保持请求的 tab", () => {
+    expect(resolveInspectorTab("overview", { isDm: true, projectSession: false, homeRequested: false }))
+      .toBe("overview");
+    expect(resolveInspectorTab("files", { isDm: true, projectSession: false, homeRequested: false }))
+      .toBe("files");
+  });
+
+  it("项目会话默认落在文件", () => {
+    expect(resolveInspectorTab("overview", { isDm: true, projectSession: true, homeRequested: false }))
+      .toBe("files");
+  });
+
+  it("项目会话里用户显式点主页后显示主页", () => {
+    expect(resolveInspectorTab("overview", { isDm: true, projectSession: true, homeRequested: true }))
+      .toBe("overview");
+  });
+
+  it("项目会话里其他 tab 不受影响", () => {
+    expect(resolveInspectorTab("timeline", { isDm: true, projectSession: true, homeRequested: false }))
+      .toBe("timeline");
+    expect(resolveInspectorTab("git", { isDm: true, projectSession: true, homeRequested: false }))
+      .toBe("git");
+  });
+
+  it("群聊没有 Git/PR tab，回退到主页", () => {
+    expect(resolveInspectorTab("git", { isDm: false, projectSession: false, homeRequested: false }))
+      .toBe("overview");
+    expect(resolveInspectorTab("pr", { isDm: false, projectSession: false, homeRequested: false }))
+      .toBe("overview");
+  });
+});
