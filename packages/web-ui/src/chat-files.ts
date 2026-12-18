@@ -17,6 +17,37 @@ export function indexProject(root: string, tree: BotFileNode[]) {
   return names;
 }
 
+/**
+ * 把懒加载返回的子树（`?dir=` 请求的 `tree`）合并进整棵树：
+ * 按 `dirPath` 定位对应目录节点并替换其 children（清掉 lazy 标记）。
+ * 目录不存在（例如刷新后被删除）时返回原树。
+ */
+export function mergeLazySubtree(tree: BotFileNode[], dirPath: string, children: BotFileNode[]): BotFileNode[] {
+  if (!dirPath) return tree;
+  const parts = dirPath.split("/");
+  const walk = (nodes: BotFileNode[], i: number): BotFileNode[] | null => {
+    for (let idx = 0; idx < nodes.length; idx++) {
+      const node = nodes[idx];
+      if (node.type !== "dir" || node.path !== parts.slice(0, i + 1).join("/")) continue;
+      if (i === parts.length - 1) {
+        const { lazy: _dropped, ...clean } = node;
+        const next = nodes.slice();
+        next[idx] = { ...clean, children };
+        return next;
+      }
+      const merged = walk(node.children ?? [], i + 1);
+      if (merged) {
+        const next = nodes.slice();
+        next[idx] = { ...node, children: merged };
+        return next;
+      }
+      return null;
+    }
+    return null;
+  };
+  return walk(tree, 0) ?? tree;
+}
+
 export interface ChatFiles {
   root: string;
   paths: string[];

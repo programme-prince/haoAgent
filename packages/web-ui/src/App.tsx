@@ -81,7 +81,7 @@ import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
-import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
+import { indexProject, mergeLazySubtree, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import type { SessionFileChange } from "./session-changes.js";
 import { SideChatPanel, type SideSource } from "./components/SideChatPanel.js";
 import { SessionReview } from "./components/SessionChangesCard.js";
@@ -6416,6 +6416,14 @@ export function App() {
             onWorktree={channel => setWorkspaceTarget({ kind: "channel", channel })}
             project={currentProject}
             onRefreshProject={refreshProject}
+            onExpandProjectDir={async (dirPath) => {
+              if (!dmId || !currentProject) return;
+              const sub = await api.listChannelFiles(dmId, dirPath);
+              if (sub.dirPath == null) return;
+              setProject(prev => prev && prev.key === projectKey
+                ? { ...prev, data: { ...prev.data, tree: mergeLazySubtree(prev.data.tree, sub.dirPath!, sub.tree) } }
+                : prev);
+            }}
             attentionChannels={attentionChannelSet}
             resizeHandle={<PanelResizeHandle side="right" onResize={setRightPanelWidth} />}
             activeTab={inspectorTab}

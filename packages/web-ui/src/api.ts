@@ -560,9 +560,9 @@ export const api = {
       body: JSON.stringify({}),
     }),
 
-  listBotFiles: (botId: string) =>
-    request<{ botId: string; dir: string; tree: BotFileNode[]; files: BotFileEntry[] }>(
-      `/api/v1/bots/${encodeURIComponent(botId)}/files`
+  listBotFiles: (botId: string, dir?: string) =>
+    request<{ botId: string; dir: string; dirPath?: string; tree: BotFileNode[]; files?: BotFileEntry[] }>(
+      `/api/v1/bots/${encodeURIComponent(botId)}/files${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`
     ),
   applyFileTreeAction: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) =>
     request<{ path: string }>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
@@ -637,16 +637,17 @@ export const api = {
     request<{ deleted: boolean }>(`/api/v1/channels/${encodeURIComponent(channelId)}/empty-session`, {
       method: "DELETE",
     }),
-  listChannelFiles: (channelId: string) =>
+  listChannelFiles: (channelId: string, dir?: string) =>
     request<{
       channelId: string;
       dir: string;
-      workspaceDir: string;
-      groupDir: string;
+      dirPath?: string;
+      workspaceDir?: string;
+      groupDir?: string;
       tree: BotFileNode[];
       /** DM 会话工作区是否允许在文件树中增删改。 */
       writable?: boolean;
-    }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files`),
+    }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`),
   readChannelFile: (channelId: string, relPath: string, workspacePreview = false) =>
     request<{
       path: string;

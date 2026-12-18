@@ -14157,6 +14157,13 @@ body,
   white-space: nowrap;
 }
 
+/* Lazy 目录子树按需加载时的占位行，弱化展示避免与真实文件混淆。 */
+.ins-file-loading {
+  color: var(--color-muted);
+  font-style: italic;
+  cursor: default;
+}
+
 /* In-place rename keeps the row's metrics so the tree does not shift. */
 .ins-file-row-renaming {
   background: var(--color-surface-hover);
