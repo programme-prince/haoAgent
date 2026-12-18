@@ -13,6 +13,7 @@ import type {
   WorkItemRecord,
 } from "@haoagent/shared";
 import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
+import { mergeLazySubtree } from "../chat-files.js";
 import { baseNameSelection, validateRename } from "../file-tree-rename.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { CollaborationTimeline } from "./CollaborationTimeline.js";
@@ -104,6 +105,20 @@ function collectDirPaths(nodes: BotFileNode[]): Record<string, boolean> {
   };
   walk(nodes);
   return map;
+}
+
+/** 收集树中所有 lazy 目录的路径，用于「展开全部」时按需加载。 */
+function collectLazyDirPaths(nodes: BotFileNode[]): string[] {
+  const out: string[] = [];
+  const walk = (list: BotFileNode[]) => {
+    for (const node of list) {
+      if (node.type !== "dir") continue;
+      if (node.lazy) out.push(node.path);
+      if (node.children) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return out;
 }
 
 /**
@@ -205,6 +220,8 @@ export function Inspector(props: {
   project?: Awaited<ReturnType<typeof api.listChannelFiles>>;
   git: ReturnType<typeof useGitWorkspace>;
   onRefreshProject?: () => void;
+  /** 项目工作区树由 App 持有，lazy 目录展开时经此回调按需加载并合并子树。 */
+  onExpandProjectDir?: (dirPath: string) => Promise<void>;
   onWorktree: (channel: ChannelRecord) => void;
   channels: ChannelRecord[];
   bots: BotConfig[];
@@ -461,6 +478,49 @@ export function Inspector(props: {
 
   const toggleDir = (dirPath: string) => {
     setExpandedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
+    if (!expandedDirs[dirPath]) void expandLazyDir(dirPath);
+  };
+
+  /** 展开标记为 lazy 的目录时按需加载其子树，再合并进当前树。 */
+  const expandLazyDir = async (dirPath: string) => {
+    if (projectView) {
+      if (!props.onExpandProjectDir) return;
+      try {
+        await props.onExpandProjectDir(dirPath);
+      } catch {
+        props.onToast("目录内容加载失败");
+      }
+      return;
+    }
+    if (!listedFiles || listedFiles.source !== fileSource) return;
+    const findNode = (nodes: BotFileNode[]): BotFileNode | null => {
+      for (const node of nodes) {
+        if (node.path === dirPath) return node;
+        if (node.type === "dir") {
+          const found = findNode(node.children ?? []);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    if (!findNode(listedFiles.tree)?.lazy) return;
+    try {
+      if (groupFileId) {
+        const sub = await api.listChannelFiles(groupFileId, dirPath);
+        if (fileRequest.current && fileSourceRef.current !== fileSource) return;
+        setListedFiles(prev => prev && prev.source === fileSource && sub.dirPath != null
+          ? { ...prev, tree: mergeLazySubtree(prev.tree, sub.dirPath, sub.tree) }
+          : prev);
+      } else if (inspectedBotId) {
+        const sub = await api.listBotFiles(inspectedBotId, dirPath);
+        if (fileSourceRef.current !== fileSource) return;
+        setListedFiles(prev => prev && prev.source === fileSource && sub.dirPath != null
+          ? { ...prev, tree: mergeLazySubtree(prev.tree, sub.dirPath, sub.tree) }
+          : prev);
+      }
+    } catch {
+      props.onToast("目录内容加载失败");
+    }
   };
 
   const openTreeFile = (relativePath: string, pin: boolean) => {
@@ -596,6 +656,9 @@ export function Inspector(props: {
               <span className="ins-file-name" data-status={mark?.status}>{node.name}</span>
               {mark && <GitMark change={mark} />}
             </button>
+          )}
+          {isDir && isExpanded && (!node.children || node.children.length === 0) && node.lazy && (
+            <div className="ins-file-row ins-file-loading" style={rowStyle}>加载中…</div>
           )}
           {isDir && isExpanded && node.children && node.children.length > 0 && (
             <div>{renderTreeNodes(node.children, depth + 1)}</div>
@@ -1520,6 +1583,7 @@ export function Inspector(props: {
                             className="ins-popover-item"
                             onClick={() => {
                               setExpandedDirs(collectDirPaths(fileTree));
+                              for (const lazyPath of collectLazyDirPaths(fileTree)) void expandLazyDir(lazyPath);
                               setOpenPopover(null);
                             }}
                           >

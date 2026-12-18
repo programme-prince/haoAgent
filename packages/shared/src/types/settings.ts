@@ -72,6 +72,11 @@ export interface BotFileNode {
   path: string;
   type: "file" | "dir";
   children?: BotFileNode[];
+  /**
+   * 目录内容未随本次树一起返回（超出深度或节点预算），前端展开时需
+   * 通过 `?dir=` 子树接口按需加载；没有该标记的目录内容已内联。
+   */
+  lazy?: true;
 }
 
 export interface LocalSkillInfo {

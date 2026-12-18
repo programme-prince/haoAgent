@@ -166,30 +166,35 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   res.end(body);
 }
 
-const IGNORED_TREE_DIRS = new Set(["node_modules", ".git", "dist", ".next", "__pycache__"]);
+/** 单次树请求递归的最大深度与节点总数，超出部分标记 lazy 由前端按需展开。 */
+const TREE_MAX_DEPTH = 16;
+const TREE_MAX_NODES = 8000;
 
-function buildFileTree(rootDir: string, relDir = "", depth = 0): BotFileNode[] {
-  if (depth > 5) return [];
+/**
+ * 构建文件树：正常目录递归内联；达到深度或节点预算的目录标记 `lazy`
+ * （children 不返回），前端展开该目录时再通过子树接口按需加载。
+ */
+function buildFileTree(rootDir: string, relDir = "", depth = 0, budget = { nodes: TREE_MAX_NODES }): BotFileNode[] {
+  if (depth > TREE_MAX_DEPTH) return [];
   const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
   if (!fs.existsSync(absDir)) return [];
   const entries = fs.readdirSync(absDir, { withFileTypes: true });
   const nodes: BotFileNode[] = [];
   for (const entry of entries) {
-    if (entry.name === ".git" || (entry.isDirectory() && IGNORED_TREE_DIRS.has(entry.name))) continue;
+    // 仅隐藏 .git：git 内部数据库，误操作可能损坏仓库历史；其余目录（含
+    // node_modules / dist 等构建产物）照常展示，与系统资源管理器保持一致。
+    if (entry.name === ".git" && entry.isDirectory()) continue;
     const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
-      nodes.push({
-        name: entry.name,
-        path: relPath,
-        type: "dir",
-        children: buildFileTree(rootDir, relPath, depth + 1),
-      });
+      if (budget.nodes <= 0 || depth >= TREE_MAX_DEPTH) {
+        nodes.push({ name: entry.name, path: relPath, type: "dir", lazy: true });
+        continue;
+      }
+      const children = buildFileTree(rootDir, relPath, depth + 1, budget);
+      nodes.push({ name: entry.name, path: relPath, type: "dir", children });
     } else {
-      nodes.push({
-        name: entry.name,
-        path: relPath,
-        type: "file",
-      });
+      budget.nodes -= 1;
+      nodes.push({ name: entry.name, path: relPath, type: "file" });
     }
   }
   nodes.sort((a, b) => {
@@ -197,6 +202,17 @@ function buildFileTree(rootDir: string, relDir = "", depth = 0): BotFileNode[] {
     return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
   });
   return nodes;
+}
+
+/** 请求单个目录（含子树）的内容，供前端懒加载展开 lazy 目录。 */
+function buildLazySubtree(rootDir: string, dirRel: string): { dir: string; tree: BotFileNode[] } | null {
+  const cleaned = dirRel.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!cleaned || cleaned.split("/").some(part => part === "." || part === "..")) return null;
+  const absDir = path.join(rootDir, cleaned);
+  const resolvedRoot = path.resolve(rootDir);
+  if (path.resolve(absDir) !== resolvedRoot && !path.resolve(absDir).startsWith(resolvedRoot + path.sep)) return null;
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) return null;
+  return { dir: cleaned, tree: buildFileTree(rootDir, cleaned) };
 }
 
 function resolveSafeBotPath(botDir: string, relPath: string): string | null {
@@ -1714,6 +1730,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const botDir = getBotDir(botId, dataDir);
 
         if (!fileName && req.method === "GET") {
+          const lazyDir = url.searchParams.get("dir") || "";
+          if (lazyDir) {
+            const subtree = buildLazySubtree(botDir, lazyDir);
+            if (!subtree) return sendJson(res, 400, { error: "Invalid directory" });
+            return sendJson(res, 200, { botId, dir: botDir, dirPath: subtree.dir, tree: subtree.tree });
+          }
           const tree = buildFileTree(botDir);
           const flat = tree.map((n) => ({ name: n.name, type: n.type }));
           return sendJson(res, 200, { botId, dir: botDir, tree, files: flat });
@@ -1813,6 +1835,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           Boolean(channel.workspaceRoot) &&
           path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
         const browseDir = channel.type === "dm" ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
+        const lazyDir = url.searchParams.get("dir") || "";
+        if (lazyDir) {
+          const subtree = buildLazySubtree(browseDir, lazyDir);
+          if (!subtree) return sendJson(res, 400, { error: "Invalid directory" });
+          return sendJson(res, 200, { channelId, dir: browseDir, dirPath: subtree.dir, tree: subtree.tree });
+        }
         const tree = buildFileTree(browseDir);
         return sendJson(res, 200, {
           channelId,
