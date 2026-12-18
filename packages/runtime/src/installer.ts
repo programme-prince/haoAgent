@@ -82,11 +82,17 @@ export async function findNpmPrefix(binaryPath: string, packageName: string, bin
   }
 }
 
-export function npmInstallCommand(packageName: string, prefix?: string): InstallCommand {
-  const args = ["install", "-g", packageName];
-  const command = `npm ${args.join(" ")}${prefix ? ` --prefix "${prefix}"` : ""}`;
+export function npmInstallCommand(packageName: string, prefix?: string, registry?: string): InstallCommand {
+  const args = [
+    "install", "-g", packageName,
+    ...(prefix ? ["--prefix", prefix] : []),
+    ...(registry ? ["--registry", registry] : []),
+  ];
+  const command = `npm ${args.slice(0, 3).join(" ")}${prefix ? ` --prefix "${prefix}"` : ""}${
+    registry ? ` --registry ${registry}` : ""
+  }`;
   if (process.platform !== "win32") {
-    return { command, file: "npm", args: prefix ? [...args, "--prefix", prefix] : args };
+    return { command, file: "npm", args };
   }
 
   // cmd runs npm.cmd. Expand the prefix once, inside quotes, so spaces and shell characters
@@ -94,8 +100,9 @@ export function npmInstallCommand(packageName: string, prefix?: string): Install
   return {
     command,
     shell: "cmd.exe",
-    shellArgs: ["/d", "/v:off", "/s", "/c", "npm", ...args,
-      ...(prefix ? ["--prefix", '"%HAOAGENT_RUNTIME_NPM_PREFIX%"'] : [])],
+    shellArgs: ["/d", "/v:off", "/s", "/c", "npm", ...args.slice(0, 3),
+      ...(prefix ? ["--prefix", '"%HAOAGENT_RUNTIME_NPM_PREFIX%"'] : []),
+      ...(registry ? ["--registry", registry] : [])],
     options: {
       windowsVerbatimArguments: true,
       env: { ...process.env, HAOAGENT_RUNTIME_NPM_PREFIX: prefix?.endsWith(path.sep) ? prefix + "." : prefix },

@@ -62,10 +62,15 @@ describe("RuntimeManager CLI install/update", () => {
     await mkdir(otherNode);
     const npmScript = path.join(otherNode, "npm.cjs");
     await writeFile(npmScript, `
+      const args = process.argv.slice(2);
+      if (args[0] === "config" && args[1] === "list") {
+        process.stdout.write(JSON.stringify({ registry: process.env.HAOAGENT_TEST_REGISTRY || "https://registry.npmjs.org" }));
+        process.exit(0);
+      }
       const fs = require("node:fs");
       const log = process.env.HAOAGENT_TEST_NPM_LOG;
       const retry = !fs.existsSync(log) && process.env.HAOAGENT_TEST_FAIL_ONCE === "1";
-      fs.appendFileSync(log, JSON.stringify(process.argv.slice(2)) + "\\n");
+      fs.appendFileSync(log, JSON.stringify(args) + "\\n");
       if (retry) {
         console.error("simulated npm failure");
         process.exit(23);
@@ -135,6 +140,45 @@ describe("RuntimeManager CLI install/update", () => {
     expect(result.output).toMatch(/第 1\/2 次尝试 · exitCode=23 · signal=— · 耗时 \d+ ms/);
     expect(result.output).toContain("simulated npm failure");
     expect(result.output).toMatch(/第 2\/2 次尝试 · exitCode=0/);
+  });
+
+  it("probes the latest version from the registry npm installs from", async () => {
+    vi.stubEnv("HAOAGENT_TEST_REGISTRY", "https://registry.npmmirror.com/");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ version: "0.178.0" }))));
+    const { shim } = await fakeNpmInstall("@openai/codex", "codex");
+    const manager = withHealth("codex-app",
+      { available: true, binaryPath: shim, version: "0.178.0" },
+      { available: true, binaryPath: shim, version: "0.178.0" },
+    );
+    const result = await manager.installOrUpdate("codex-app");
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      "https://registry.npmmirror.com/%40openai%2Fcodex/latest",
+      expect.anything()
+    );
+    expect(result.ok).toBe(true);
+    expect(result.runtime.hasUpdate).toBe(false);
+  });
+
+  it("installs from the official registry when the configured mirror lags behind", async () => {
+    vi.stubEnv("HAOAGENT_TEST_REGISTRY", "https://registry.npmmirror.com");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const version = String(input).includes("registry.npmmirror.com") ? "0.178.0" : "0.179.0";
+      return new Response(JSON.stringify({ version }));
+    }));
+    const { shim } = await fakeNpmInstall("@openai/codex", "codex");
+    const manager = withHealth("codex-app",
+      { available: true, binaryPath: shim, version: "0.178.0", latestVersion: "0.179.0", hasUpdate: true },
+      { available: true, binaryPath: shim, version: "0.179.0" },
+    );
+    const result = await manager.installOrUpdate("codex-app");
+    expect(await npmCalls()).toEqual([[
+      "install", "-g", "@openai/codex@latest",
+      "--prefix", prefix,
+      "--registry", "https://registry.npmjs.org",
+    ]]);
+    expect(result.output).toContain("registry.npmmirror.com");
+    expect(result.ok).toBe(true);
+    expect(result.runtime).toMatchObject({ version: "0.179.0", latestVersion: "0.179.0", hasUpdate: false });
   });
 
   it("finds the global prefix when Claude health returns the executable inside its npm package", async () => {

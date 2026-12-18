@@ -1,5 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
+import { promisify } from "node:util";
 import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
 import { AntigravityAdapter } from "./adapters/antigravity.js";
@@ -52,6 +53,14 @@ const LOGIN_SPECS: Partial<
 };
 
 const LATEST_VERSION_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
+const execFileAsync = promisify(execFile);
+
+function normalizeNpmRegistry(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed.replace(/\/+$/, "") : undefined;
+}
 
 export interface RuntimeInstallResult {
   ok: boolean;
@@ -59,6 +68,14 @@ export interface RuntimeInstallResult {
   command: string;
   output: string;
   runtime: RuntimeHealthInfo;
+}
+
+interface NpmLatestInfo {
+  version: string | null;
+  /** Registry that reported the selected version. */
+  registry: string;
+  /** Registry npm uses by default for this package. */
+  configuredRegistry: string;
 }
 
 export type RuntimeLoginMode = "link" | "device" | "terminal";
@@ -199,7 +216,12 @@ function psSingleQuote(str: string): string {
 
 export class RuntimeManager {
   private readonly adapters = new Map<RuntimeType, AgentRuntimeAdapter>();
-  private readonly latestVersionCache = new Map<string, { version: string | null; checkedAt: number }>();
+  private readonly latestVersionCache = new Map<string, NpmLatestInfo & { checkedAt: number }>();
+  private npmRegistryCache: {
+    registry: string;
+    scoped: Record<string, string>;
+    checkedAt: number;
+  } | null = null;
   private readonly lastHealthCache = new Map<RuntimeType, RuntimeHealthInfo>();
   private readonly activeInstalls = new Map<RuntimeType, Promise<RuntimeInstallResult>>();
   private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
@@ -237,28 +259,86 @@ export class RuntimeManager {
     return adapter;
   }
 
-  private async getLatestNpmVersion(pkgName: string, forceRefresh = false): Promise<string | null> {
-    const cached = this.latestVersionCache.get(pkgName);
-    if (!forceRefresh && cached && Date.now() - cached.checkedAt < LATEST_VERSION_TTL_MS) {
-      return cached.version;
+  /**
+   * Resolve the registry npm will actually use for installs. Probing registry.npmjs.org
+   * while `npm install` follows the user's configured mirror (e.g. npmmirror) makes the
+   * app advertise versions the mirror does not serve yet, so every update appears to fail.
+   */
+  private async getNpmRegistryConfig(): Promise<{ registry: string; scoped: Record<string, string> }> {
+    if (this.npmRegistryCache && Date.now() - this.npmRegistryCache.checkedAt < LATEST_VERSION_TTL_MS) {
+      return this.npmRegistryCache;
     }
+    const result = { registry: DEFAULT_NPM_REGISTRY, scoped: {} as Record<string, string> };
     try {
-      const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkgName)}/latest`, {
+      const { stdout } = await execFileAsync("npm", ["config", "list", "--json"], {
+        shell: process.platform === "win32",
+        timeout: 4000,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+      });
+      const parsed = JSON.parse(stdout) as Record<string, unknown>;
+      const registry = normalizeNpmRegistry(parsed.registry);
+      if (registry) result.registry = registry;
+      for (const [key, value] of Object.entries(parsed)) {
+        if (!key.startsWith("@") || !key.endsWith(":registry")) continue;
+        const scoped = normalizeNpmRegistry(value);
+        if (scoped) result.scoped[key.slice(0, -":registry".length)] = scoped;
+      }
+    } catch {
+      // Fall back to the public registry when npm config is unavailable.
+    }
+    this.npmRegistryCache = { ...result, checkedAt: Date.now() };
+    return result;
+  }
+
+  private async fetchLatestNpmVersionFromRegistry(registry: string, pkgName: string): Promise<string | null> {
+    try {
+      const res = await fetch(`${registry}/${encodeURIComponent(pkgName)}/latest`, {
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(2500),
       });
-      if (!res.ok) {
-        this.latestVersionCache.set(pkgName, { version: null, checkedAt: Date.now() });
-        return null;
-      }
+      if (!res.ok) return null;
       const data = (await res.json()) as { version?: string };
-      const version = typeof data.version === "string" ? data.version.trim() : null;
-      this.latestVersionCache.set(pkgName, { version, checkedAt: Date.now() });
-      return version;
+      return typeof data.version === "string" ? data.version.trim() : null;
     } catch {
-      this.latestVersionCache.set(pkgName, { version: null, checkedAt: Date.now() });
       return null;
     }
+  }
+
+  /**
+   * Public mirrors (e.g. npmmirror) lag behind registry.npmjs.org. Probe the registry
+   * npm will use first, and only consult the official registry as a fallback source so
+   * the app neither advertises versions the mirror cannot serve nor hides releases the
+   * mirror has not synced yet.
+   */
+  private async getLatestNpmInfo(pkgName: string, forceRefresh = false): Promise<NpmLatestInfo> {
+    const cached = this.latestVersionCache.get(pkgName);
+    if (!forceRefresh && cached && Date.now() - cached.checkedAt < LATEST_VERSION_TTL_MS) {
+      return cached;
+    }
+    const registryConfig = await this.getNpmRegistryConfig();
+    const scope = pkgName.startsWith("@") ? pkgName.slice(0, pkgName.indexOf("/")) : "";
+    const configuredRegistry = (scope && registryConfig.scoped[scope]) || registryConfig.registry;
+    const registries = configuredRegistry.toLowerCase() === DEFAULT_NPM_REGISTRY
+      ? [configuredRegistry]
+      : [configuredRegistry, DEFAULT_NPM_REGISTRY];
+    const candidates = await Promise.all(registries.map(async (registry) => ({
+      registry,
+      version: await this.fetchLatestNpmVersionFromRegistry(registry, pkgName),
+    })));
+    let chosen = candidates[0]!;
+    for (const candidate of candidates.slice(1)) {
+      if (candidate.version && (!chosen.version || isNewerSemver(chosen.version, candidate.version))) {
+        chosen = candidate;
+      }
+    }
+    const info: NpmLatestInfo = {
+      version: chosen.version,
+      registry: chosen.version ? chosen.registry : configuredRegistry,
+      configuredRegistry,
+    };
+    this.latestVersionCache.set(pkgName, { ...info, checkedAt: Date.now() });
+    return info;
   }
 
   private async checkHealthWithUpdates(
@@ -270,7 +350,7 @@ export class RuntimeManager {
     const pkgName = NPM_INSTALLERS[type]?.packageName;
     const canInstall = Boolean(pkgName || SCRIPT_INSTALLERS[type]);
     const latestVersion = options?.checkUpdates !== false && info.available && pkgName
-      ? (await this.getLatestNpmVersion(pkgName, options?.forceRefresh)) ?? undefined
+      ? (await this.getLatestNpmInfo(pkgName, options?.forceRefresh)).version ?? undefined
       : undefined;
     const result: RuntimeHealthInfo = {
       ...info,
@@ -314,6 +394,7 @@ export class RuntimeManager {
       : before.binaryPath;
     let plan: InstallCommand;
     let usesNpm = false;
+    let registryNotice: string | undefined;
     if (npm) {
       const prefix = beforePath && await findNpmPrefix(beforePath, npm.packageName, npm.bin);
       const nativeClaude = type === "claude-sdk" && before.available && beforePath && !prefix &&
@@ -329,7 +410,15 @@ export class RuntimeManager {
           runtime: before,
         };
       } else {
-        plan = npmInstallCommand(packageName, prefix || undefined);
+        const latestInfo = await this.getLatestNpmInfo(npm.packageName, true);
+        const registryOverride = latestInfo.version &&
+          latestInfo.registry.toLowerCase() !== latestInfo.configuredRegistry.toLowerCase()
+          ? latestInfo.registry
+          : undefined;
+        if (registryOverride) {
+          registryNotice = `已配置的 npm 源（${latestInfo.configuredRegistry}）尚未提供 ${latestInfo.version}，本次改用 ${registryOverride} 安装。`;
+        }
+        plan = npmInstallCommand(packageName, prefix || undefined, registryOverride);
         usesNpm = true;
       }
     } else {
@@ -348,6 +437,7 @@ export class RuntimeManager {
     const pathChanged = Boolean(beforePath && afterPath &&
       (isWin ? beforePath.toLowerCase() !== afterPath.toLowerCase() : beforePath !== afterPath));
     const diagnostics = [result.output];
+    if (registryNotice) diagnostics.push(registryNotice);
     if (!runtime.available) {
       diagnostics.push(`安装命令结束后未检测到可用的 CLI。${runtime.hint || ""}`);
     }
