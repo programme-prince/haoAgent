@@ -106,6 +106,8 @@ export default function RichMarkdownEditor({
   const editorRef = useRef<Editor | null>(null);
   const isSyncingRef = useRef(false);
   const sourceMetaRef = useRef<MarkdownSourceMeta>(extractMarkdownSourceMeta(value));
+  const originalValueRef = useRef<string>(value);
+  const baselineMarkdownRef = useRef<string>("");
   const lastEmittedRef = useRef<string>(value);
   const callbacksRef = useRef({ onChange, onSave });
   callbacksRef.current = { onChange, onSave };
@@ -120,6 +122,7 @@ export default function RichMarkdownEditor({
     if (!host) return;
 
     sourceMetaRef.current = extractMarkdownSourceMeta(value);
+    originalValueRef.current = value;
     lastEmittedRef.current = value;
     isSyncingRef.current = true;
 
@@ -130,6 +133,7 @@ export default function RichMarkdownEditor({
       extensions: [
         StarterKit.configure({
           heading: { levels: [1, 2, 3, 4, 5, 6] },
+          trailingNode: false,
           link: {
             openOnClick: false,
             autolink: true,
@@ -166,7 +170,15 @@ export default function RichMarkdownEditor({
       },
       onUpdate: ({ editor: instance }) => {
         if (isSyncingRef.current) return;
-        const serialized = applyMarkdownSourceMeta(instance.getMarkdown(), sourceMetaRef.current);
+        const rawMarkdown = instance.getMarkdown();
+        if (normalizeMarkdownForCompare(rawMarkdown) === baselineMarkdownRef.current) {
+          if (lastEmittedRef.current !== originalValueRef.current) {
+            lastEmittedRef.current = originalValueRef.current;
+            callbacksRef.current.onChange(originalValueRef.current);
+          }
+          return;
+        }
+        const serialized = applyMarkdownSourceMeta(rawMarkdown, sourceMetaRef.current);
         lastEmittedRef.current = serialized;
         callbacksRef.current.onChange(serialized);
       },
@@ -181,6 +193,7 @@ export default function RichMarkdownEditor({
     });
 
     editorRef.current = editor;
+    baselineMarkdownRef.current = normalizeMarkdownForCompare(editor.getMarkdown());
     setToolbar(readToolbarState(editor));
     isSyncingRef.current = false;
 
@@ -205,11 +218,14 @@ export default function RichMarkdownEditor({
     if (value === lastEmittedRef.current) return;
     if (normalizeMarkdownForCompare(value) === normalizeMarkdownForCompare(editor.getMarkdown())) {
       sourceMetaRef.current = extractMarkdownSourceMeta(value);
+      originalValueRef.current = value;
+      baselineMarkdownRef.current = normalizeMarkdownForCompare(editor.getMarkdown());
       lastEmittedRef.current = value;
       return;
     }
 
     sourceMetaRef.current = extractMarkdownSourceMeta(value);
+    originalValueRef.current = value;
     lastEmittedRef.current = value;
     isSyncingRef.current = true;
     try {
@@ -217,6 +233,7 @@ export default function RichMarkdownEditor({
         contentType: "markdown",
         emitUpdate: false,
       });
+      baselineMarkdownRef.current = normalizeMarkdownForCompare(editor.getMarkdown());
       setToolbar(readToolbarState(editor));
     } finally {
       isSyncingRef.current = false;

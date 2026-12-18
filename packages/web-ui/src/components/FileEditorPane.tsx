@@ -2,6 +2,7 @@ import { contentVersion, type CodeSelection } from "../code-references.js";
 import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { api, type DocumentFormat, resolveApiUrl } from "../api.js";
+import { confirmDialog } from "../app-dialog.js";
 import { IconCheck, IconClose, IconCopy, IconRefresh } from "../icons.js";
 import { ErrorBoundary } from "./ErrorBoundary.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
@@ -301,9 +302,18 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
               </button>
             </>
           )}
-          <button className="icon-btn" title="重新加载文件" disabled={loading || saving} onClick={() => {
-            if (!dirty || window.confirm("重新加载将放弃未保存的修改，继续吗？")) void load();
-          }}>
+          <button className="icon-btn" title="重新加载文件" disabled={loading || saving} onClick={() => void (async () => {
+            if (
+              !dirty ||
+              (await confirmDialog("重新加载将放弃未保存的修改，继续吗？", {
+                title: "重新加载文件",
+                confirmLabel: "重新加载",
+                danger: true,
+              }))
+            ) {
+              void load();
+            }
+          })()}>
             <IconRefresh size={14} />
           </button>
           {!readonly && !isVisualPreview && !isBrowserView && (

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, GitWorkspace, InteractiveRuntimeType, ProjectPreferences, ProjectRecord, RegisteredWorktree } from "@haoagent/shared";
 import { api } from "../api.js";
+import { confirmDialog } from "../app-dialog.js";
 import { ProjectActionEditor } from "./ProjectActions.js";
 import { initials } from "../project-initials.js";
 import { IconBot, IconCheck, IconChevronRight, IconClose, IconFolder, IconGitFork, IconRotateCcw, IconSparkles, IconTrash, RuntimeBrandIcon } from "../icons.js";
@@ -45,7 +46,16 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
     const action = tree.missing ? "清理失效记录" : "删除工作目录";
     const effect = tree.missing ? "将清理 Git 中的失效记录，保留分支与会话历史。"
       : "将删除磁盘上的工作目录，保留分支与会话历史。原会话需要恢复目录才能继续使用。";
-    if (busy || !window.confirm(action + "「" + tree.branch + "」？\n" + tree.path + "\n\n" + effect)) return;
+    if (
+      busy ||
+      !(await confirmDialog(action + "「" + tree.branch + "」？\n" + tree.path + "\n\n" + effect, {
+        title: action,
+        confirmLabel: action,
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     setBusy(true);
     setWorktreeError("");
     try {

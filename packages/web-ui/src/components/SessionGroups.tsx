@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import type { BotConfig, ChannelRecord, ProjectRecord } from "@haoagent/shared";
 import { IconChevronRight, IconClose, IconEdit, IconListTree, IconMoreHorizontal, IconPin, IconPlus, IconTrash } from "../icons.js";
+import { confirmDialog } from "../app-dialog.js";
 import { GROUPS_KEY, orderGroups, readGroups, sessionSource, toggleMember, visibleMembers, type SessionGroup } from "../session-groups.js";
 import { SidebarMenu } from "./SidebarActions.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
@@ -53,9 +54,17 @@ export function SessionGroups({ model, channels, bots, projects, activeId, onOpe
           <SidebarMenu title={group.name + " 的会话组操作"} icon={<IconMoreHorizontal />} entries={[
             { label: group.pinned ? "取消置顶" : "置顶会话组", icon: <IconPin />, run: () => model.update({ ...group, pinned: !group.pinned }) },
             { label: "修改名称与成员", icon: <IconEdit />, run: () => model.edit({ group }) },
-            { label: "解散会话组", icon: <IconTrash />, danger: true, run: () => {
-              if (window.confirm(`解散「${group.name}」？所有会话和聊天记录都会保留。`)) model.save(model.groups.filter(g => g.id !== group.id));
-            } },
+            { label: "解散会话组", icon: <IconTrash />, danger: true, run: () => void (async () => {
+              if (
+                await confirmDialog(`解散「${group.name}」？所有会话和聊天记录都会保留。`, {
+                  title: "解散会话组",
+                  confirmLabel: "解散会话组",
+                  danger: true,
+                })
+              ) {
+                model.save(model.groups.filter(g => g.id !== group.id));
+              }
+            })() },
           ]} />
         </div>
         {open && !shown.length && <button className="sg-empty" onClick={() => model.edit({ group })}>暂无可用会话 · 添加成员</button>}

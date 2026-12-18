@@ -7,6 +7,7 @@ import type {
   GitWorkspace,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { confirmDialog } from "../app-dialog.js";
 import {
   IconCheck,
   IconChevronDown,
@@ -668,11 +669,19 @@ export function GitPanel(props: GitPanelProps) {
       notify(paths?.length ? `已取消暂存 ${paths.length} 个文件` : "已取消暂存全部更改");
     });
 
-  const handleDiscard = (paths?: string[]) => {
+  const handleDiscard = async (paths?: string[]) => {
     const promptText = paths?.length
       ? `确定丢弃「${paths[0]}」的未暂存更改吗？未跟踪文件将被删除且无法恢复。`
       : `确定丢弃全部 ${unstagedChanges.length} 个未暂存更改吗？未跟踪文件将被删除且无法恢复。`;
-    if (!window.confirm(promptText)) return;
+    if (
+      !(await confirmDialog(promptText, {
+        title: "丢弃未暂存更改",
+        confirmLabel: "丢弃更改",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     return runAction("丢弃更改", async () => {
       const next = await api.gitDiscard(channelId, paths);
       applyGit(next);

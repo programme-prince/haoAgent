@@ -73,13 +73,13 @@ function MonacoCodeEditorImpl({
         eolRef.current === "\r\n"
           ? monacoInstance.editor.EndOfLineSequence.CRLF
           : monacoInstance.editor.EndOfLineSequence.LF;
-      if (model.getEOL() !== eolRef.current) {
-        model.setEOL(targetEol);
-      }
-      if (model.getValue() !== currentValue) {
+      const needsEolSync = model.getEOL() !== eolRef.current;
+      const needsValueSync = model.getValue() !== currentValue;
+      if (needsEolSync || needsValueSync) {
         isSyncingRef.current = true;
         try {
-          model.setValue(currentValue);
+          if (needsEolSync) model.setEOL(targetEol);
+          if (needsValueSync) model.setValue(currentValue);
         } finally {
           isSyncingRef.current = false;
         }

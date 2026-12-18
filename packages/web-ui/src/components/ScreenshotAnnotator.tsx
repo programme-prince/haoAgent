@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { IconCheck, IconClose, IconCopy } from "../icons.js";
+import { promptDialog } from "../app-dialog.js";
 
 type DrawTool = "rect" | "arrow" | "pen" | "text";
 
@@ -162,10 +163,15 @@ export function ScreenshotAnnotator(props: {
     if (e.button !== 0) return;
     const pt = getLocalPoint(e);
     if (tool === "text") {
-      const entered = window.prompt("输入标注文字：", "");
-      if (entered && entered.trim()) {
-        setShapes((prev) => [...prev, { tool: "text", color, strokeWidth, points: [pt], text: entered.trim() }]);
-      }
+      void promptDialog("输入标注文字：", "", {
+        title: "添加文字标注",
+        confirmLabel: "添加标注",
+        placeholder: "请输入标注内容…",
+      }).then((entered) => {
+        if (entered && entered.trim()) {
+          setShapes((prev) => [...prev, { tool: "text", color, strokeWidth, points: [pt], text: entered.trim() }]);
+        }
+      });
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);

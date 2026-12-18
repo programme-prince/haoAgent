@@ -10108,6 +10108,15 @@ body,
   line-height: 1.6;
   color: var(--text-2);
 }
+
+.app-dialog-backdrop {
+  z-index: 320;
+}
+
+.app-dialog-desc {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .avatar.bot-avatar {
   overflow: hidden;
 }

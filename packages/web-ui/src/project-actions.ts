@@ -2,6 +2,7 @@ import { ownsSession } from "./session-window.js";
 import { useSyncExternalStore } from "react";
 import type { ChannelRecord, DesktopTerminal, ProjectRecord, ProjectRun } from "@haoagent/shared";
 import { api } from "./api.js";
+import { confirmDialog } from "./app-dialog.js";
 
 export function listProjectActions(project: ProjectRecord) {
   return project.preferences?.actions ?? [];
@@ -102,7 +103,14 @@ export async function executeProjectAction(project: ProjectRecord, channel: Chan
   if (!action || project.id !== channel.projectId || !channel.workspaceRoot) throw new Error("项目动作或会话不可用");
   const cwd = channel.workspaceRoot;
   const shell = bridge.windows ? "powershell" : "shell";
-  if (!window.confirm(`运行「${action.name}」？\n来源：本机项目设置 · ${project.name}\n工作目录：${cwd}\n${bridge.windows ? "PowerShell" : "/bin/sh"} 命令：\n${action.command}`)) return;
+  if (
+    !(await confirmDialog(
+      `运行「${action.name}」？\n来源：本机项目设置 · ${project.name}\n工作目录：${cwd}\n${bridge.windows ? "PowerShell" : "/bin/sh"} 命令：\n${action.command}`,
+      { title: "运行项目动作", confirmLabel: "运行命令" }
+    ))
+  ) {
+    return;
+  }
   starting.add(channel.id);
   try {
     listen(bridge);
@@ -118,7 +126,14 @@ export async function executeProjectAction(project: ProjectRecord, channel: Chan
 }
 
 export async function skipInitialization(view: View) {
-  if (!window.confirm(`跳过「${view.action.name}」并继续发送排队消息？\n${view.cwd}`)) return;
+  if (
+    !(await confirmDialog(`跳过「${view.action.name}」并继续发送排队消息？\n${view.cwd}`, {
+      title: "跳过初始化动作",
+      confirmLabel: "跳过并发送",
+    }))
+  ) {
+    return;
+  }
   const { run } = await api.updateProjectRun({ type: "skip", id: view.id });
   publish({ ...run, log: view.log });
 }

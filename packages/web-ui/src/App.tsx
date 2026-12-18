@@ -122,6 +122,8 @@ import { MessageJumpRail } from "./components/MessageJumpRail.js";
 import { animateScrollTop, cancelScrollAnimation } from "./smooth-scroll.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
+import { AppDialogHost } from "./components/AppDialogHost.js";
+import { confirmDialog } from "./app-dialog.js";
 import { ModelPicker } from "./components/ModelPicker.js";
 import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
@@ -1302,21 +1304,29 @@ export function App() {
     });
   };
 
-  const closeFileTab = (tabId: string, e?: React.MouseEvent) => {
+  const closeFileTab = async (tabId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
-    const closing = openFileTabs.find((t) => t.tabId === tabId);
-    if (closing?.isDirty && !window.confirm(`放弃「${closing.fileName}」未保存的修改？`)) return;
-    if (closing) {
-      recordClosedTabs([{ ...closing, isDirty: false }]);
+    const closing = openFileTabsRef.current.find((t) => t.tabId === tabId);
+    if (
+      closing?.isDirty &&
+      !(await confirmDialog(`放弃「${closing.fileName}」未保存的修改？`, {
+        title: "关闭未保存文件",
+        confirmLabel: "放弃修改",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    const latestClosing = openFileTabsRef.current.find((t) => t.tabId === tabId);
+    if (latestClosing) {
+      recordClosedTabs([{ ...latestClosing, isDirty: false }]);
     }
     setPinnedTabKeys((prev) => prev.filter((k) => k !== fileTabKey(tabId)));
-    setOpenFileTabs((prev) => {
-      const next = prev.filter((t) => t.tabId !== tabId);
-      if (activeFileTabId === tabId) {
-        setActiveFileTabId(next[next.length - 1]?.tabId ?? "");
-      }
-      return next;
-    });
+    const next = openFileTabsRef.current.filter((t) => t.tabId !== tabId);
+    setOpenFileTabs(next);
+    setActiveFileTabId((currentActive) =>
+      currentActive === tabId ? next[next.length - 1]?.tabId ?? "" : currentActive
+    );
   };
 
   const pinnedTabSet = useMemo(() => new Set(pinnedTabKeys), [pinnedTabKeys]);
@@ -1372,13 +1382,22 @@ export function App() {
     }
   };
 
-  const closeTabsByKeys = (keysToClose: string[], focusKey?: string) => {
-    if (keysToClose.length === 0) return;
+  const closeTabsByKeys = async (keysToClose: string[], focusKey?: string): Promise<boolean> => {
+    if (keysToClose.length === 0) return true;
     const closeSet = new Set(keysToClose);
-    const dirty = openFileTabs.filter(t => t.isDirty && closeSet.has(fileTabKey(t.tabId)));
-    if (dirty.length && !window.confirm(`放弃 ${dirty.length} 个文件未保存的修改？`)) return false;
+    const dirty = openFileTabsRef.current.filter(t => t.isDirty && closeSet.has(fileTabKey(t.tabId)));
+    if (
+      dirty.length &&
+      !(await confirmDialog(`放弃 ${dirty.length} 个文件未保存的修改？`, {
+        title: "关闭未保存文件",
+        confirmLabel: "放弃修改",
+        danger: true,
+      }))
+    ) {
+      return false;
+    }
     const closing = terminals.tabs.filter(t => closeSet.has(`term:${t.id}`));
-    if (closing.length && !terminals.close(closing.map(t => t.id))) return false;
+    if (closing.length && !(await terminals.close(closing.map(t => t.id)))) return false;
     const closedEntries: OpenFileTab[] = [];
     for (const tab of orderedWorkspaceTabs) {
       if (!closeSet.has(tab.key) || tab.kind !== "file") continue;
@@ -1386,7 +1405,7 @@ export function App() {
     }
     recordClosedTabs(closedEntries);
 
-    const remainingFileTabs = openFileTabs.filter((ft) => !closeSet.has(fileTabKey(ft.tabId)));
+    const remainingFileTabs = openFileTabsRef.current.filter((ft) => !closeSet.has(fileTabKey(ft.tabId)));
     setOpenFileTabs(remainingFileTabs);
     setPinnedTabKeys((prev) => prev.filter((k) => !closeSet.has(k)));
 
@@ -1401,15 +1420,18 @@ export function App() {
         setWorkspaceView("chat");
         setActiveFileTabId(focusKey.slice(3));
       }
-      return;
+      return true;
     }
 
-    if (activeFileTabId && closeSet.has(fileTabKey(activeFileTabId))) {
-      setActiveFileTabId(remainingFileTabs[remainingFileTabs.length - 1]?.tabId ?? "");
-    }
+    setActiveFileTabId((currentActive) =>
+      currentActive && closeSet.has(fileTabKey(currentActive))
+        ? remainingFileTabs[remainingFileTabs.length - 1]?.tabId ?? ""
+        : currentActive
+    );
+    return true;
   };
 
-  const handleCloseOtherTabs = (keepKey?: string) => {
+  const handleCloseOtherTabs = async (keepKey?: string) => {
     const anchor = keepKey || activeWorkspaceTabKey;
     if (!anchor) return;
     const keys = computeClosableTabKeys(
@@ -1418,45 +1440,45 @@ export function App() {
       "others",
       anchor
     );
-    if (closeTabsByKeys(keys, anchor) === false) return;
+    if (!(await closeTabsByKeys(keys, anchor))) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭其他 ${keys.length} 个标签页`);
     }
   };
 
-  const handleCloseLeftTabs = (targetKey: string) => {
+  const handleCloseLeftTabs = async (targetKey: string) => {
     const keys = computeClosableTabKeys(
       orderedWorkspaceTabs.map((t) => t.key),
       pinnedTabSet,
       "left",
       targetKey
     );
-    if (closeTabsByKeys(keys) === false) return;
+    if (!(await closeTabsByKeys(keys))) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭左侧 ${keys.length} 个标签页`);
     }
   };
 
-  const handleCloseRightTabs = (targetKey: string) => {
+  const handleCloseRightTabs = async (targetKey: string) => {
     const keys = computeClosableTabKeys(
       orderedWorkspaceTabs.map((t) => t.key),
       pinnedTabSet,
       "right",
       targetKey
     );
-    if (closeTabsByKeys(keys) === false) return;
+    if (!(await closeTabsByKeys(keys))) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭右侧 ${keys.length} 个标签页`);
     }
   };
 
-  const handleCloseAllTabs = () => {
+  const handleCloseAllTabs = async () => {
     const keys = computeClosableTabKeys(
       orderedWorkspaceTabs.map((t) => t.key),
       pinnedTabSet,
       "all"
     );
-    if (closeTabsByKeys(keys) === false) return;
+    if (!(await closeTabsByKeys(keys))) return;
     if (keys.length > 0) {
       showToastMsg(`已关闭 ${keys.length} 个标签页`);
     }
@@ -2514,7 +2536,18 @@ export function App() {
           return showToastMsg("会话或草稿已更改，请重新发送");
         }
         codeRefs.setStale(stale);
-        if (stale.size && !window.confirm(`${stale.size} 条引用的原片段可能已过期，仍发送引用时的快照？`)) return;
+        if (
+          stale.size &&
+          !(await confirmDialog(`${stale.size} 条引用的原片段可能已过期，仍发送引用时的快照？`, {
+            title: "引用快照可能已过期",
+            confirmLabel: "仍然发送",
+          }))
+        ) {
+          return;
+        }
+        if ((Object.keys(sendInputs) as (keyof typeof sendInputs)[]).some(key => currentSendInputs.current[key] !== sendInputs[key])) {
+          return showToastMsg("会话或草稿已更改，请重新发送");
+        }
         references = formatReferences(codeRefs.items, stale);
       } finally {
         checkingRefs.current.delete(activeChannelId);
@@ -2867,7 +2900,14 @@ export function App() {
     setProjects(prev => prev.map(p => p.id === project.id ? result.project : p));
   };
   const removeProject = async (project: ProjectRecord) => {
-    if (!window.confirm(`从列表移除「${project.name}」？会话将保留在各自的 Bot 下，文件和 Worktree 不会删除。`)) return;
+    if (
+      !(await confirmDialog(
+        `从列表移除「${project.name}」？会话将保留在各自的 Bot 下，文件和 Worktree 不会删除。`,
+        { title: "移除项目", confirmLabel: "移除项目", danger: true }
+      ))
+    ) {
+      return;
+    }
     try { await api.removeProject(project.id); setProjectSettings(null); await refreshCore(); }
     catch (e) { showToastMsg(String(e)); }
   };
@@ -3161,7 +3201,7 @@ export function App() {
     if (!workspace) return showToastMsg("工作区尚未就绪");
     setAnnotation({ anchor, channel: target, workspace });
   };
-  const referenceSelection = (tab: OpenFileTab, selection: CodeSelection, savedVersion: string) => {
+  const referenceSelection = async (tab: OpenFileTab, selection: CodeSelection, savedVersion: string) => {
     const target = tab.channelId ? channelMap.get(tab.channelId) : activeChannel;
     if (!target) return showToastMsg("请先打开接收引用的会话");
     const scope = tab.channelId ? tab.scope === "workspace" ? "workspace" : "channel" : "bot";
@@ -3173,8 +3213,15 @@ export function App() {
       if (workspace?.replaceAll("\\", "/") === `${groupDir}/workspace`) workspace = groupDir;
     }
     if (!workspace) return showToastMsg("工作区尚未就绪");
-    if ((target.id !== activeChannelId || scope !== "workspace") &&
-        !window.confirm(`将 ${workspace}/${tab.relPath} 的选区加入「${target.name}」的草稿？`)) return;
+    if (
+      (target.id !== activeChannelId || scope !== "workspace") &&
+      !(await confirmDialog(`将 ${workspace}/${tab.relPath} 的选区加入「${target.name}」的草稿？`, {
+        title: "跨会话引用代码",
+        confirmLabel: "加入草稿",
+      }))
+    ) {
+      return;
+    }
     codeRefs.add({ ...selection, savedVersion, workspace, scope, botId: tab.botId, channelId: target.id,
       id: crypto.randomUUID(), tabId: tab.tabId, path: tab.relPath });
     openChannelTab(target.id);
@@ -6791,6 +6838,7 @@ export function App() {
           onToast={showToastMsg}
         />
       )}
+      <AppDialogHost />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
