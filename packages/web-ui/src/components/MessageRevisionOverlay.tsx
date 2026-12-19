@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { INLINE_ANSWER_RETRY, unwrapInlineAnswer } from "@haoagent/shared";
 import type {
   MessageRecord,
   MessageRevisionRecord,
@@ -12,12 +13,14 @@ import {
   IconClose,
   IconEdit,
   IconReply,
+  IconTrash,
 } from "../icons.js";
 import {
   extractSelectionAnchor,
   type SelectionAnchorInfo,
 } from "./revision-highlight.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+import { loadAskSession, saveAskSession, type AskDialogState, type PersistedAskSession } from "./ask-session.js";
 
 function clampPopoverPosition(
   anchorRect: { top: number; bottom: number; left: number; width: number },
@@ -182,63 +185,9 @@ export function MessageRevisionDrawer(props: {
   );
 }
 
-interface AskDialogState {
-  messageId: string;
-  selectedText: string;
-  prefixContext: string;
-  suffixContext: string;
-  rect: { top: number; bottom: number; left: number; width: number };
-}
-
-interface PersistedAskSession {
-  dialog: AskDialogState;
-  answerReply: string | null;
-  lastAskedInstruction: string;
-  instruction: string;
-}
-
-const ASK_SESSION_STORAGE_PREFIX = "haoagent:ask-popover:";
-
-function loadAskSession(channelId: string): PersistedAskSession | null {
-  try {
-    const raw = window.sessionStorage.getItem(ASK_SESSION_STORAGE_PREFIX + channelId);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedAskSession> | null;
-    const dialog = parsed?.dialog;
-    if (
-      !dialog ||
-      typeof dialog.messageId !== "string" ||
-      typeof dialog.selectedText !== "string" ||
-      !dialog.rect ||
-      typeof dialog.rect.top !== "number" ||
-      typeof dialog.rect.left !== "number"
-    ) {
-      return null;
-    }
-    return {
-      dialog,
-      answerReply: typeof parsed?.answerReply === "string" ? parsed.answerReply : null,
-      lastAskedInstruction:
-        typeof parsed?.lastAskedInstruction === "string" ? parsed.lastAskedInstruction : "",
-      instruction: typeof parsed?.instruction === "string" ? parsed.instruction : "",
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveAskSession(channelId: string, session: PersistedAskSession | null): void {
-  try {
-    const key = ASK_SESSION_STORAGE_PREFIX + channelId;
-    if (session) window.sessionStorage.setItem(key, JSON.stringify(session));
-    else window.sessionStorage.removeItem(key);
-  } catch {
-    // 忽略隐私模式或存储配额异常，弹窗仍可在当前页面内收起/恢复
-  }
-}
-
 export function MessageRevisionOverlay(props: {
   channelId: string;
+  channelCreatedAt: string;
   messages: MessageRecord[];
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   disabled?: boolean;
@@ -264,7 +213,11 @@ export function MessageRevisionOverlay(props: {
   const [errorText, setErrorText] = useState("");
   const [answerReply, setAnswerReply] = useState<string | null>(null);
   const [lastAskedInstruction, setLastAskedInstruction] = useState("");
-  const [askCollapsed, setAskCollapsed] = useState(false);
+  // The overlay is keyed by channel. A saved question is independent of an
+  // open selection so a collapsed question never blocks the next selection.
+  const [savedAsk, setSavedAsk] = useState(() => loadAskSession(props.channelId, props.channelCreatedAt));
+  const compact = savedAsk?.compact;
+  const [reopened, setReopened] = useState(false);
   const [reverting, setReverting] = useState(false);
 
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -277,25 +230,26 @@ export function MessageRevisionOverlay(props: {
     [props.messages]
   );
 
-  // 切换频道时清理浮窗，并恢复该会话上次收起/未关闭的局部提问
-  useEffect(() => {
+  const rememberAsk = (session: PersistedAskSession | null) => {
+    setSavedAsk(session);
+    if (!saveAskSession(props.channelId, props.channelCreatedAt, session)) {
+      props.onNotify(session ? "无法保存到本机，重启后可能无法恢复这次提问" : "无法清除本机保存的提问");
+    }
+  };
+
+  const reopenAsk = () => {
+    if (!savedAsk) return;
+    props.onCloseInspectedRevision();
     setSelectionAnchor(null);
     setHoveredRevision(null);
-    setAskDialog(null);
-    setInstruction("");
-    setErrorText("");
-    setAnswerReply(null);
-    setLastAskedInstruction("");
-    setAskCollapsed(false);
-    const saved = loadAskSession(props.channelId);
-    if (saved) {
-      setAskDialog(saved.dialog);
-      setAnswerReply(saved.answerReply);
-      setLastAskedInstruction(saved.lastAskedInstruction);
-      setInstruction(saved.instruction);
-      setAskCollapsed(true);
-    }
-  }, [props.channelId]);
+    setReopened(true);
+    setAskDialog(savedAsk.dialog);
+    const retry = savedAsk.answerReply === INLINE_ANSWER_RETRY;
+    setAnswerReply(retry ? null : savedAsk.answerReply);
+    setErrorText(retry ? INLINE_ANSWER_RETRY : "");
+    setLastAskedInstruction(savedAsk.lastAskedInstruction);
+    setInstruction(savedAsk.instruction || (retry ? savedAsk.lastAskedInstruction : ""));
+  };
 
   // 监听已修订高亮片段的悬停预览（position: fixed，不受表格横向滚动容器裁剪）
   useEffect(() => {
@@ -304,7 +258,7 @@ export function MessageRevisionOverlay(props: {
 
     const handleMouseOver = (e: MouseEvent) => {
       if (askDialog || props.inspectedRevision) return;
-      const target = e.target instanceof HTMLElement ? e.target : null;
+      const target = e.target instanceof Element ? e.target : null;
       const mark = target?.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
       if (!mark || !container.contains(mark)) return;
       const msgRow = mark.closest<HTMLElement>("[data-msg-id]");
@@ -321,10 +275,10 @@ export function MessageRevisionOverlay(props: {
     };
 
     const handleMouseOut = (e: MouseEvent) => {
-      const target = e.target instanceof HTMLElement ? e.target : null;
+      const target = e.target instanceof Element ? e.target : null;
       const fromMark = target?.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
       if (!fromMark) return;
-      const related = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null;
+      const related = e.relatedTarget instanceof Element ? e.relatedTarget : null;
       if (related && fromMark.contains(related)) return;
       setHoveredRevision(null);
     };
@@ -409,24 +363,23 @@ export function MessageRevisionOverlay(props: {
     }
   }, [askDialog]);
 
-  const discardAskDialog = () => {
-    saveAskSession(props.channelId, null);
+  const closeAskDialog = () => {
     setAskDialog(null);
     setErrorText("");
     setAnswerReply(null);
     setLastAskedInstruction("");
     setInstruction("");
-    setAskCollapsed(false);
+    setReopened(false);
   };
 
   const collapseAskDialog = () => {
     if (!askDialog) return;
     if (answerReply || lastAskedInstruction || instruction.trim()) {
-      saveAskSession(props.channelId, { dialog: askDialog, answerReply, lastAskedInstruction, instruction });
-      setAskCollapsed(true);
-      return;
+      rememberAsk({ dialog: askDialog, answerReply, lastAskedInstruction, instruction });
+    } else if (reopened) {
+      rememberAsk(null);
     }
-    discardAskDialog();
+    closeAskDialog();
   };
 
   // 全局 Esc 收起/关闭弹窗
@@ -435,7 +388,6 @@ export function MessageRevisionOverlay(props: {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (askDialog && !submitting) {
-        if (askCollapsed) return;
         collapseAskDialog();
       } else if (props.inspectedRevision) {
         props.onCloseInspectedRevision();
@@ -445,7 +397,7 @@ export function MessageRevisionOverlay(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     askDialog,
-    askCollapsed,
+    reopened,
     submitting,
     answerReply,
     lastAskedInstruction,
@@ -467,7 +419,7 @@ export function MessageRevisionOverlay(props: {
   const openAskForSelection = () => {
     if (!selectionAnchor) return;
     props.onCloseInspectedRevision();
-    setAskCollapsed(false);
+    setReopened(false);
     setAskDialog({
       messageId: selectionAnchor.messageId,
       selectedText: selectionAnchor.selectedText,
@@ -507,16 +459,21 @@ export function MessageRevisionOverlay(props: {
       );
       props.onMessageUpdated(result.message);
       if (result.mode === "revise") {
-        discardAskDialog();
+        if (savedAsk?.dialog.messageId === askDialog.messageId) rememberAsk(null);
+        closeAskDialog();
         props.onNotify(result.reply || "已完成原位修订");
       } else {
-        setAnswerReply(result.reply);
+        const reply = unwrapInlineAnswer(result.reply) ?? result.reply;
+        if (reply === INLINE_ANSWER_RETRY) {
+          setErrorText(reply);
+          return;
+        }
+        setAnswerReply(reply);
         setLastAskedInstruction(text);
         setInstruction("");
-        setAskCollapsed(false);
-        saveAskSession(props.channelId, {
+        rememberAsk({
           dialog: askDialog,
-          answerReply: result.reply,
+          answerReply: reply,
           lastAskedInstruction: text,
           instruction: "",
         });
@@ -568,13 +525,10 @@ export function MessageRevisionOverlay(props: {
     if (askCardRef.current) {
       setAskHeight(askCardRef.current.offsetHeight);
     }
-  }, [askDialog, askCollapsed, answerReply, errorText]);
+  }, [askDialog, answerReply, errorText]);
 
-  const askPos = askDialog
-    ? clampPopoverPosition(askDialog.rect, 380, askHeight, false)
-    : null;
-  const collapsedAskPos = askDialog
-    ? clampPopoverPosition(askDialog.rect, 300, 36, false)
+  const askPos = askDialog && !reopened
+    ? clampPopoverPosition(askDialog.rect, 400, askHeight, false)
     : null;
 
   const inspectPos =
@@ -639,42 +593,46 @@ export function MessageRevisionOverlay(props: {
         </div>
       )}
 
-      {askDialog && askCollapsed && collapsedAskPos && (
+      {!askDialog && savedAsk && (
         <div
-          className="msg-ask-collapsed"
-          style={{ top: collapsedAskPos.top, left: collapsedAskPos.left }}
-          role="dialog"
+          className={`msg-ask-collapsed${compact ? " compact" : ""}`}
+          role="group"
           aria-label="已收起的局部提问"
         >
           <button
             type="button"
             className="msg-ask-collapsed-main"
-            title="展开局部提问弹窗"
-            onClick={() => setAskCollapsed(false)}
+            title={savedAsk.answerReply ? "查看上次提问" : "继续上次提问"}
+            aria-label={savedAsk.answerReply ? "查看上次提问" : "继续上次提问"}
+            onClick={reopenAsk}
           >
             <IconChat size={13} />
-            <span className="msg-ask-collapsed-title">
-              {answerReply ? "查看上次提问" : "继续上次提问"}
-            </span>
-            <span className="msg-ask-collapsed-quote">{askDialog.selectedText}</span>
+            {!compact && <>
+              <span className="msg-ask-collapsed-title">
+                {savedAsk.answerReply ? "查看上次提问" : "继续上次提问"}
+              </span>
+              <span className="msg-ask-collapsed-quote">
+                {savedAsk.lastAskedInstruction || savedAsk.instruction || savedAsk.dialog.selectedText}
+              </span>
+            </>}
           </button>
-          <button
+          {!compact && <button
             type="button"
             className="icon-btn"
-            title="丢弃本次提问"
-            aria-label="丢弃本次提问"
-            onClick={discardAskDialog}
+            title="收起为图标，保留提问"
+            aria-label="收起为图标，保留提问"
+            onClick={() => rememberAsk({ ...savedAsk, compact: true })}
           >
             <IconClose size={12} />
-          </button>
+          </button>}
         </div>
       )}
 
-      {askDialog && !askCollapsed && askPos && (
+      {askDialog && (
         <div
           ref={askCardRef}
-          className="msg-ask-popover"
-          style={{ top: askPos.top, left: askPos.left }}
+          className={`msg-ask-popover${reopened ? " reopened" : ""}`}
+          style={askPos ?? undefined}
           role="dialog"
           aria-label="局部提问或原位修订"
         >
@@ -683,6 +641,13 @@ export function MessageRevisionOverlay(props: {
               <span className="msg-ask-quote-label">选中片段</span>
               <span className="msg-ask-quote-text">{askDialog.selectedText}</span>
             </div>
+            {(reopened || answerReply) && (
+              <button type="button" className="icon-btn" disabled={submitting}
+                title="删除本次提问" aria-label="删除本次提问"
+                onClick={() => { rememberAsk(null); closeAskDialog(); }}>
+                <IconTrash size={13} />
+              </button>
+            )}
             <button
               type="button"
               className="icon-btn"
@@ -726,7 +691,7 @@ export function MessageRevisionOverlay(props: {
                         lastAskedInstruction
                       );
                     }
-                    discardAskDialog();
+                    collapseAskDialog();
                   }}
                 >
                   转入主对话
@@ -824,7 +789,8 @@ export function MessageRevisionOverlay(props: {
                 const firstPatch = inspectedData.revision.patches[0];
                 const rect = props.inspectedRevision!.rect;
                 props.onCloseInspectedRevision();
-                setAskCollapsed(false);
+                setReopened(false);
+                setLastAskedInstruction("");
                 setAskDialog({
                   messageId: inspectedData.message.id,
                   selectedText: firstPatch?.revisedText || inspectedData.revision.selectedText,

@@ -386,7 +386,8 @@ function MarkdownContentImpl(props: MarkdownContentProps) {
     ];
     const revisions = props.revisions;
     if (revisions && revisions.some((r) => r.status === "applied")) {
-      base.push(() => rehypeRevisionHighlights(revisions));
+      // KaTeX 会替换带源位置的公式节点，必须先在外层标注修订。
+      base.unshift(() => rehypeRevisionHighlights(revisions, normalizeLatexDelimiters));
     }
     return base as React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"];
   }, [props.revisions]);
@@ -454,7 +455,7 @@ function MarkdownContentImpl(props: MarkdownContentProps) {
   );
 
   const handleRevisionTrigger = (target: EventTarget | null) => {
-    if (!onClickRevisionRef.current || !(target instanceof HTMLElement)) return;
+    if (!onClickRevisionRef.current || !(target instanceof Element)) return;
     const mark = target.closest<HTMLElement>(".msg-revision-mark[data-revision-id]");
     const revisionId = mark?.dataset.revisionId;
     if (!mark || !revisionId) return;

@@ -15,6 +15,26 @@ import type { RuntimeEvent } from "@haoagent/shared";
 
 afterEach(() => vi.restoreAllMocks());
 
+it.each([true, undefined])("requires native tool isolation before sending a side question (ack %s)", async ack => {
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  const request = vi.spyOn(StdioJsonRpcClient.prototype, "request").mockResolvedValue({
+    thread: { id: "fresh" }, approvalPolicy: "never", sandbox: { type: "readOnly" }, isolatedDynamicTools: ack,
+  });
+  const session = new CodexAppServerAdapter().createSession({
+    botId: "test", botName: "test", channelId: "side", cwd: process.cwd(), systemPrompt: "readonly",
+    runtimeConfig: {}, reviewOnly: true, approvalPolicy: "full-auto", resumeExternalSessionId: "main",
+    mcpServers: [{ name: "other", transport: "stdio", command: "ignored" }],
+  });
+  if (ack) await (await session).close();
+  else await expect(session).rejects.toThrow("无工具隔离");
+  expect(request).toHaveBeenCalledWith("thread/start", expect.objectContaining({
+    isolatedDynamicTools: true, dynamicTools: [], ephemeral: true, environments: [],
+    sandbox: "read-only", approvalPolicy: "never", config: undefined,
+  }));
+  expect(request).not.toHaveBeenCalledWith("turn/start", expect.anything());
+});
+
 it("turns a Codex active-writer conflict into a friendly notice with the thread id", () => {
   const friendly = toFriendlyCodexError(
     new Error("thread 01a28314-72b6-7a83-a73d-e252516b23cb already has an active writer"),

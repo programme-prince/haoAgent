@@ -808,6 +808,42 @@ describe("OpenCode model discovery & variant helpers", () => {
 
   type SendSse = (type: string, data?: Record<string, unknown>) => void;
 
+  it.each([true, false])("checks OpenCode's deny-all permissions and cleans up only the fresh side session (ack %s)", async ack => {
+    const calls: string[] = [];
+    const server = http.createServer((req, res) => {
+      calls.push(`${req.method} ${req.url}`);
+      if (req.url === "/api/event") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write("event: server.connected\ndata: {}\n\n");
+        return;
+      }
+      let body = "";
+      req.on("data", c => { body += c; });
+      req.on("end", () => {
+        if (req.url !== "/api/session") return res.writeHead(204).end();
+        const { permissions } = JSON.parse(body);
+        expect(permissions).toEqual([{ action: "*", resource: "*", effect: "deny" }]);
+        res.end(JSON.stringify({ data: { id: "side", permissions: ack ? permissions : [] } }));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const session = new OpenCodeServerSession({
+      botId: "test", botName: "test", channelId: "side", cwd: tmpHome, systemPrompt: "readonly",
+      reviewOnly: true, resumeExternalSessionId: "main", approvalPolicy: "full-auto", runtimeConfig: {},
+      mcpServers: [{ name: "ignored", transport: "stdio", command: "ignored" }],
+    }, { baseUrl: `http://127.0.0.1:${port}`, authHeader: "Basic test", close() {} });
+    try {
+      if (ack) await session.init();
+      else await expect(session.init()).rejects.toThrow("禁用工具");
+    } finally {
+      await session.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+    expect(calls).toEqual(["GET /api/event", "POST /api/session", "DELETE /api/session/side"]);
+  });
+
   async function runToolStream(
     onPrompt: (send: SendSse) => void,
     onOutput?: (cursor: number) => { output: string; cursor: number; size: number },

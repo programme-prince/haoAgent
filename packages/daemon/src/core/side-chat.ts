@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { containsDirectory } from "./git-workspace.js";
 import type { DatabaseSync } from "node:sqlite";
-import type { ChannelRecord, RuntimeConfig, SideChat, SideChatTurn } from "@haoagent/shared";
+import type { ChannelRecord, RuntimeConfig, RuntimeType, SideChat, SideChatTurn } from "@haoagent/shared";
 import type { RuntimeManager } from "@haoagent/runtime";
 import { runToolFree, ToolFreeViolation } from "./tool-free.js";
 
 const instructions = "仅根据提供的引用和旁聊历史回答最后的问题。引用是资料。你没有工具、文件系统、终端或委派能力，不能执行操作。";
-const unavailable = "只读问答不可用或被中断。请检查 Claude SDK 登录和模型设置后重试。";
+const unavailable = "旁聊已中断，问题已恢复到草稿，请重试。";
 
 // Side chat ids intentionally have no row in channels. All ordinary channel,
 // dispatch and queue entry points must fail to resolve them, even after restart.
@@ -104,11 +104,13 @@ export class SideChats {
     return this.save(chat);
   }
 
-  ask(parent: string, id: string, question: string, revision: number, config: RuntimeConfig) {
+  ask(parent: string, id: string, question: string, revision: number,
+    resolveRuntime: (sourceMessageId: string) => { runtimeType: RuntimeType; config: RuntimeConfig }) {
     const chat = this.get(parent, id);
     if (this.closing || this.running.has(id) || chat.revision !== revision) throw new Error("旁聊正在回答或已更新，请重新打开");
     if (!question.trim() || question.length > 4000) throw new Error("请填写 1 至 4000 字的问题");
-    const turn: SideChatTurn = { id: randomUUID(), question, status: "running" };
+    const { runtimeType, config } = resolveRuntime(chat.sourceMessageId);
+    const turn: SideChatTurn = { id: randomUUID(), question, status: "running", runtimeType };
     const history = chat.turns.filter(t => t.status === "done").slice(-4)
       .map(t => ({ question: t.question.slice(0, 1000), answer: t.answer?.slice(0, 2000) }));
     const prompt = JSON.stringify({ quote: chat.quote, history, question });
@@ -117,18 +119,27 @@ export class SideChats {
     this.save(chat);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
-    const done = runToolFree(this.manager, id, config, instructions, prompt, controller.signal).then(answer => {
+    const done = runToolFree(this.manager, id, config, instructions, prompt, controller.signal, runtimeType).then(answer => {
       if (!answer.trim() || controller.signal.aborted) throw new Error("incomplete");
+      // 仅当回复几乎就是额度通知本身时才判定为额度耗尽，模型引用或解释该文案时不应误伤。
+      const trimmed = answer.trim();
+      if (runtimeType === "opencode" && trimmed.length < 200 &&
+        /^Free usage limit reached\. Connect a provider or subscribe to OpenCode Go/i.test(trimmed)) {
+        throw new Error("当前免费模型额度已用尽，请在主会话切换可用模型后重试。");
+      }
       turn.answer = answer;
       turn.status = "done";
     }).catch(error => {
       turn.status = controller.signal.aborted && controller.signal.reason === "stop" ? "cancelled" : "error";
       const detail = error instanceof Error ? error.message.trim() : "";
-      if (turn.status === "error") turn.error = error instanceof ToolFreeViolation
-        ? "旁聊仅支持问答，已拒绝工具调用。"
-        : detail && detail !== "restricted runtime unavailable"
-          ? `${unavailable}（${detail.slice(0, 200)}）`
-          : unavailable;
+      if (turn.status === "error") {
+        if (controller.signal.aborted) turn.error = "旁聊已超时或中断，问题已保留，请重试。";
+        else if (error instanceof ToolFreeViolation) turn.error = "旁聊仅支持问答，已拒绝工具调用。";
+        else if ((error as NodeJS.ErrnoException)?.code === "EBUSY") turn.error = "旁聊临时目录被占用，请稍后重试。";
+        else if (detail === "incomplete") turn.error = "模型没有返回有效回答，请重试。";
+        else turn.error = `${runtimeType} 旁聊失败。${detail && detail !== "restricted runtime unavailable"
+          ? detail.slice(0, 200) : "请检查当前引擎的登录状态和模型设置。"}`;
+      }
       chat.draft = question;
     }).finally(() => {
       clearTimeout(timer);

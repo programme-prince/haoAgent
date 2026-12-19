@@ -111,6 +111,7 @@ import { dataUrlToFile } from "./components/browser-utils.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
+import { clearAskSession } from "./components/ask-session.js";
 import {
   MessageRevisionDrawer,
   MessageRevisionOverlay,
@@ -3186,7 +3187,7 @@ export function App() {
   const cleanupDeletedBotTabs = (botId: string) => {
     const botChannelIds = new Set([
       `ch_dm_${botId}`,
-      ...channels
+      ...[...channels, ...archivedChannels]
         .filter((c) => c.type === "dm" && c.memberBotIds[0] === botId)
         .map((c) => c.id),
     ]);
@@ -3199,13 +3200,14 @@ export function App() {
       return next;
     });
     for (const id of botChannelIds) {
+      clearAskSession(id);
       channelScrollSnapshotsRef.current.delete(id);
     }
     if (botChannelIds.has(activeChannelId)) setActiveChannelId("");
     if (activeFileTab?.botId === botId) setActiveFileTabId("");
   };
 
-  const cleanupDeletedChannelTabs = (channelId: string) => {
+  const cleanupChannelTabs = (channelId: string) => {
     setOpenTabIds((prev) => prev.filter((x) => x !== channelId));
     setOpenFileTabs((prev) => prev.filter((t) => t.channelId !== channelId));
     setLastPrimarySessionByBot((prev) => {
@@ -3507,7 +3509,7 @@ export function App() {
     }
     try {
       await api.archiveChannel(channel.id);
-      if (activeChannelId === channel.id) cleanupDeletedChannelTabs(channel.id);
+      if (activeChannelId === channel.id) cleanupChannelTabs(channel.id);
       showToastMsg(`已归档「${channel.name}」`);
       await refreshCore();
     } catch (err) {
@@ -3596,7 +3598,8 @@ export function App() {
 
     try {
       await Promise.all([api.deleteChannel(id), minAnimDelay]);
-      cleanupDeletedChannelTabs(id);
+      clearAskSession(id);
+      cleanupChannelTabs(id);
       setMessages(prev => prev.filter(row => row.channelId !== id));
       codeRefs.clear(id);
       setDrafts(prev => { const next = { ...prev }; delete next[id]; return next; });
@@ -6048,7 +6051,9 @@ export function App() {
                 )}
                 {activeChannelId && (
                   <MessageRevisionOverlay
+                    key={`${activeChannelId}:${activeChannel.createdAt}`}
                     channelId={activeChannelId}
+                    channelCreatedAt={activeChannel.createdAt}
                     messages={messages}
                     scrollContainerRef={chatScrollRef}
                     disabled={isStreaming}
@@ -6640,6 +6645,8 @@ export function App() {
         {/* Right Inspector Panel */}
         {sideVisible && sideSource && activeChannel && (
           <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}
+            runtime={activeRuntime || activeDmBot?.runtimeType}
+            runtimeLabels={RUNTIME_SHORT_LABELS}
             onClose={() => setSideSource(undefined)} onLocate={jumpToMessageById}
             onReturn={text => {
               if (activeChannelRef.current !== sideSource.parent) return;
@@ -6701,7 +6708,7 @@ export function App() {
             onOpenGitChanges={openGitChangesInCenter}
             onTerminal={terminals.available ? path => terminals.create(undefined, path) : undefined}
             onFileTreeMutation={handleFileTreeMutation}
-            onChannelDeleted={cleanupDeletedChannelTabs}
+            onChannelDeleted={id => { clearAskSession(id); cleanupChannelTabs(id); }}
             onBotDeleted={cleanupDeletedBotTabs}
             onToast={showToastMsg}
           />

@@ -385,13 +385,13 @@ class CodexAppSession implements RuntimeSession {
   constructor(private readonly options: StartSessionOptions) {
     const binary = options.runtimeConfig.binary || "codex";
     const args = options.runtimeConfig.args?.length ? options.runtimeConfig.args : ["app-server"];
-    const { config, hubToken } = buildCodexMcpConfig(options.mcpServers);
+    const { config, hubToken } = buildCodexMcpConfig(options.reviewOnly ? [] : options.mcpServers);
     this.mcpConfig = config;
     this.rpc = new StdioJsonRpcClient(binary, args, {
       cwd: options.cwd || process.cwd(),
       env: hubToken ? { ...options.runtimeConfig.env, HAOAGENT_HUB_TOKEN: hubToken } : options.runtimeConfig.env,
     });
-    this.externalSessionId = options.resumeExternalSessionId;
+    this.externalSessionId = options.reviewOnly ? undefined : options.resumeExternalSessionId;
   }
 
   async init(): Promise<void> {
@@ -565,19 +565,23 @@ class CodexAppSession implements RuntimeSession {
     this.rpc.notify("initialized", {});
 
     const policy = this.options.approvalPolicy;
-    const full = policy === "full-auto";
-    const automatic = policy === "auto-safe";
-    const approvalPolicy = full ? "never" : "on-request";
+    const isolated = this.options.reviewOnly;
+    const full = !isolated && policy === "full-auto";
+    const automatic = !isolated && policy === "auto-safe";
+    const approvalPolicy = full || isolated ? "never" : "on-request";
     const approvalsReviewer = automatic ? "auto_review" : "user";
-    const sandbox = full ? "danger-full-access" : "workspace-write";
+    const sandbox = isolated ? "read-only" : full ? "danger-full-access" : "workspace-write";
     let res: {
+      isolatedDynamicTools?: boolean;
       thread?: { id?: string }; model?: string; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
     };
     try {
-      res = await this.rpc.request<{
-        thread?: { id?: string }; model?: string; approvalPolicy?: string; approvalsReviewer?: string; sandbox?: { type?: string };
-      }>(this.externalSessionId ? "thread/resume" : "thread/start", {
-        ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: false }),
+      res = await this.rpc.request<typeof res>(this.externalSessionId ? "thread/resume" : "thread/start", {
+        ...(this.externalSessionId ? { threadId: this.externalSessionId } : { ephemeral: !!isolated }),
+        ...(isolated && {
+          isolatedDynamicTools: true, dynamicTools: [], environments: [],
+          baseInstructions: this.options.systemPrompt, developerInstructions: "仅回答问题，禁止使用工具。",
+        }),
         model: this.options.runtimeConfig.model,
         cwd: this.options.cwd,
         approvalPolicy, approvalsReviewer, sandbox,
@@ -586,7 +590,10 @@ class CodexAppSession implements RuntimeSession {
     } catch (err) {
       throw toFriendlyCodexError(err, this.externalSessionId);
     }
-    const sandboxType = full ? "dangerFullAccess" : "workspaceWrite";
+    if (isolated && res.isolatedDynamicTools !== true) {
+      throw new Error("Codex 未确认无工具隔离，请更新 Codex CLI 后重试");
+    }
+    const sandboxType = isolated ? "readOnly" : full ? "dangerFullAccess" : "workspaceWrite";
     if (res.approvalPolicy !== approvalPolicy || res.sandbox?.type !== sandboxType ||
         (automatic ? !["auto_review", "guardian_subagent"].includes(res.approvalsReviewer ?? "") :
           Boolean(res.approvalsReviewer && res.approvalsReviewer !== "user"))) {
@@ -610,7 +617,7 @@ class CodexAppSession implements RuntimeSession {
       queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });
     }
 
-    const fullText = `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
+    const fullText = this.options.reviewOnly ? prompt : `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
 
     const codexEffort = normalizeEffort(this.options.runtimeConfig.reasoningEffort);
 

@@ -17232,12 +17232,23 @@ body,
   color: var(--color-error);
   border-radius: var(--radius-xs);
   box-shadow: inset 0 -1.5px 0 var(--color-revision-border);
-  padding: 1px 4px;
+  padding: 1px 0;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   cursor: pointer;
   transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
     box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+/* 让块公式的底色和定位框覆盖整个可滚动区域，保留 KaTeX 内部排版。 */
+.msg-revision-mark:has(> .katex-display) {
+  display: block;
+  margin: 0.75em 0;
+  padding: 0;
+}
+
+.md-body .msg-revision-mark > .katex-display {
+  margin: 0;
 }
 
 .msg-revision-mark:hover,
@@ -17400,19 +17411,41 @@ body,
   overflow: hidden;
 }
 
+.msg-ask-popover.reopened {
+  position: absolute;
+  bottom: var(--space-md);
+  left: max(var(--space-2xl), calc((100% - var(--chat-reading-width, var(--space-composer-max-width))) / 2 + var(--space-2xl)));
+  width: min(400px, calc(100% - 40px));
+  max-height: min(640px, calc(100% - 16px));
+  overflow-y: auto;
+}
+
 .msg-ask-collapsed {
-  position: fixed;
-  z-index: 65;
+  align-self: flex-start;
+  flex: none;
+  margin: var(--space-md) 0;
+  margin-left: max(var(--space-2xl), calc((100% - var(--chat-reading-width, var(--space-composer-max-width))) / 2 + var(--space-2xl)));
+  z-index: 24;
   display: inline-flex;
   align-items: center;
   gap: var(--space-xs);
-  max-width: min(340px, calc(100vw - 24px));
+  max-width: min(340px, calc(100% - 92px));
   padding: 4px 6px 4px 10px;
   border-radius: var(--radius-full);
   background: var(--color-surface-elevated);
   border: 1px solid var(--color-border-strong);
   box-shadow: var(--shadow-card);
   animation: rev-pop-in var(--motion-surface-enter-duration) var(--motion-surface-enter-easing);
+}
+
+.msg-ask-collapsed.compact {
+  padding: 0;
+}
+
+.msg-ask-collapsed.compact .msg-ask-collapsed-main {
+  width: 32px;
+  height: 32px;
+  justify-content: center;
 }
 
 .msg-ask-collapsed-main {

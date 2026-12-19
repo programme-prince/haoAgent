@@ -1,3 +1,4 @@
+import { INLINE_ANSWER_RETRY, unwrapInlineAnswer } from "@haoagent/shared";
 import type {
   MessageRevisionPatch,
   MessageRevisionRecord,
@@ -173,8 +174,9 @@ export function buildSilentRevisionPrompt(params: {
     "3. 修订原则：保持局部最小改动，只修改选中处及同一条回复中与该改动直接冲突的关联表述；必须保留原有 Markdown 格式（加粗 `**...**`、表格分隔符、行内代码等）。",
     "4. patches 中每项的 find 必须是下方【原回复 Markdown】里原样精确存在的子串。",
     "5. 上下文权威性：一旦返回 mode=\"revise\"，你在本会话后续的所有讨论与代码/任务执行中，必须严格以修订后的内容为准，不要再沿用修改前的旧表述。",
-    "6. 只输出一个合法 JSON 对象，不要输出 JSON 以外的多余解释或前后缀：",
-    '{"mode":"revise"|"answer","reply":"一句简短清晰的中文回复或修改说明","patches":[{"find":"原文精确Markdown子串","replace":"修订后Markdown子串"}]}',
+    "6. 只输出一个合法 JSON 对象。字符串中的换行写成 \\n，LaTeX 的每个反斜杠写成两个反斜杠。reply 只填正文，不要嵌套 JSON。",
+    '回答示例：{"mode":"answer","reply":"$\\\\sum_{k=0}^n$ 表示从 0 阶加到 n 阶。","patches":[]}',
+    '修订示例：{"mode":"revise","reply":"修改说明","patches":[{"find":"原文精确Markdown子串","replace":"修订后Markdown子串"}]}',
     "",
     "【用户选区】",
     ...ctxLines,
@@ -252,10 +254,14 @@ export function parseRevisionResponse(raw: string): ParsedRevisionResponse {
     candidates.push(obj);
   }
 
-  for (const cand of candidates) {
+  for (const cand of new Set(candidates)) {
+    const answer = unwrapInlineAnswer(cand);
+    if (answer === INLINE_ANSWER_RETRY) continue;
+    if (answer !== undefined) return { mode: "answer", reply: answer, patches: [] };
     const parsed = tryParseJsonCandidate(cand);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     const obj = parsed as Record<string, unknown>;
+    if (!("reply" in obj || "patches" in obj || obj.mode === "answer" || obj.mode === "revise")) continue;
     const rawPatches = Array.isArray(obj.patches)
       ? obj.patches
           .filter(
@@ -281,11 +287,12 @@ export function parseRevisionResponse(raw: string): ParsedRevisionResponse {
         ? obj.reply.trim()
         : mode === "revise"
           ? "已按你的要求完成原位修订。"
-          : trimmed;
+          : INLINE_ANSWER_RETRY;
     return { mode, reply, patches: mode === "revise" ? rawPatches : [] };
   }
 
-  return { mode: "answer", reply: trimmed, patches: [] };
+  const brokenEnvelope = /\{\s*"(?:mode"\s*:\s*"(?:answer|revise)|reply"\s*:|patches"\s*:)/.test(trimmed);
+  return { mode: "answer", reply: brokenEnvelope ? INLINE_ANSWER_RETRY : trimmed, patches: [] };
 }
 
 function patchBlocksText(

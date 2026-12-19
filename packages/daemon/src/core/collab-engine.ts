@@ -28,6 +28,7 @@ import {
   getGroupWorkspaceDir,
   normalizeMcpServerPayload,
   resolveReasoningEffortForModel,
+  sideChatEngine,
   SHARED_SYSTEM_PROMPT_BASE,
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -640,10 +641,27 @@ export class CollabEngine implements HubBackendBridge {
   }
 
   private branchPoint(channelId: string, messageId: string) {
-    const row = this.db.prepare("SELECT id, content, created_at, sender_type FROM messages WHERE channel_id = ? AND id = ?")
+    const row = this.db.prepare("SELECT id, content, created_at, sender_type, sender_bot_id FROM messages WHERE channel_id = ? AND id = ?")
       .get(channelId, messageId);
     if (!row) throw new Error(`Message not found in channel: ${messageId}`);
     return row;
+  }
+
+  sideChatRuntime(channel: ChannelRecord, messageId: string) {
+    const source = channel.type === "group" ? this.branchPoint(channel.id, messageId) : null;
+    const sender = source?.sender_type === "bot" && typeof source.sender_bot_id === "string" && source.sender_bot_id;
+    const botId = channel.type === "dm" ? channel.memberBotIds[0] : sender || channel.masterBotId || channel.memberBotIds[0];
+    const bot = botId && this.botRegistry.getBot(botId);
+    if (!bot || !bot.enabled) throw new Error("对应的 Bot 当前不可用");
+    const parentType = channel.session?.runtimeType ?? bot.runtimeType;
+    const runtimeType = sideChatEngine(parentType);
+    const base = runtimeType === bot.runtimeType ? bot.runtimeConfig : {};
+    const session = parentType === runtimeType ? channel.session : undefined;
+    const model = session?.model || base.model;
+    const reasoningEffort = this.resolveRuntimeEffortForModel(runtimeType, model,
+      session?.reasoningEffort ?? base.reasoningEffort);
+    const binary = base.binary || this.settingsStore?.getSettings().runtimeBinaryOverrides?.[runtimeType];
+    return { runtimeType, config: { binary, model, reasoningEffort, env: base.env } };
   }
 
   openSideChat(channelId: string, workspaceRoot: string, messageId: string, selection?: string) {

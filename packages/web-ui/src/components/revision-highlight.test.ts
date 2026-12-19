@@ -55,6 +55,108 @@ describe("revision highlight rendering", () => {
     expect(markMatches).toHaveLength(1);
   });
 
+  function renderRevision(content: string, revisedMarkdown: string, revisedText = revisedMarkdown) {
+    const patch = {
+      ...sampleRevision.patches[0],
+      originalMarkdown: "$$f(x)$$",
+      revisedMarkdown,
+      revisedText,
+      prefixContext: "",
+      suffixContext: "",
+    };
+    return renderToStaticMarkup(
+      React.createElement(MarkdownContent, {
+        content,
+        revisions: [{ ...sampleRevision, patches: [patch] }],
+      })
+    );
+  }
+
+  it("marks a formula replaced by bold prose, paragraphs, math and a list in the original body", () => {
+    const replacement = [
+      "**一句话：在 $x$ 处展开。**",
+      "",
+      "逐段读这个式子：",
+      "$$\\underbrace{f(x)}_{求值}=\\sum_{n=0}^\\infty a_n$$",
+      "",
+      "- $a$：展开点",
+      "- $x$：目标点",
+      "",
+      "**直观类比**：积木。",
+    ].join("\n");
+    const content = "## 原标题 $x$\n\n" + replacement + "\n\n原文结尾";
+    const html = renderRevision(content, replacement, replacement.replaceAll("**", ""));
+    const marks = [...html.matchAll(/<mark ([^>]*)>([\s\S]*?)<\/mark>/g)];
+    expect(marks.map(([, , body]) => body.startsWith("<span") ? "math" : body)).toEqual([
+      "一句话：在 ", "math", " 处展开。", "逐段读这个式子：", "math",
+      "math", "：展开点", "math", "：目标点", "直观类比", "：积木。",
+    ]);
+    for (const [, attrs] of marks) {
+      expect(attrs).toContain('data-revision-id="rev_1" data-revision-patch="0"');
+    }
+    expect(marks[4][2]).toContain('class="katex-display"');
+    expect(marks[4][2]).toContain('encoding="application/x-tex"');
+    expect(marks.at(-1)?.[1]).toContain('data-revision-end="true"');
+    expect(html.match(/data-revision-end/g)).toHaveLength(1);
+    // 去掉修订外壳后，公式、列表、相邻原文应与无修订时完全一致。
+    expect(html.replace(/<\/?mark\b[^>]*>/g, "")).toBe(
+      renderToStaticMarkup(React.createElement(MarkdownContent, { content }))
+    );
+  });
+
+  it.each(["$x^2$", "\\(x^2\\)", "$$x^2$$", "\\[x^2\\]"])(
+    "keeps %s as a single locatable KaTeX expression",
+    (formula) => {
+      const html = renderRevision("前文\n" + formula + "\n后文", formula);
+      expect(html).toMatch(/<mark [^>]*data-revision-end="true"[^>]*><span class="katex/);
+      expect(html.match(/<mark /g)).toHaveLength(1);
+      expect(html.match(/<annotation /g)).toHaveLength(1);
+    }
+  );
+
+  it("targets the right duplicate formula, preserves patch indices and removes marks on undo", () => {
+    const content = "保留 $x$。修订 $x$。结论：**收敛**。\n\n```tex\n$x$\n```";
+    const patch = sampleRevision.patches[0];
+    const rev = {
+      ...sampleRevision,
+      patches: [
+        { ...patch, revisedMarkdown: "$x$", revisedText: "$x$", prefixContext: "修订", suffixContext: "。结论" },
+        { ...patch, revisedMarkdown: "**收敛**", revisedText: "收敛", prefixContext: "结论：", suffixContext: "。" },
+      ],
+    };
+    const render = (revisions: MessageRevisionRecord[]) =>
+      renderToStaticMarkup(React.createElement(MarkdownContent, { content, revisions }));
+    const html = render([rev]);
+    expect(html).toMatch(/保留 <span class="katex"/);
+    expect(html).toMatch(/修订 <mark [^>]*data-revision-patch="0"[^>]*><span class="katex"/);
+    expect(html).toMatch(/<strong><mark [^>]*data-revision-patch="1"[^>]*>收敛<\/mark><\/strong>/);
+    expect(html.match(/<mark /g)).toHaveLength(2);
+    expect(render([{ ...rev, status: "reverted" }])).toBe(render([]));
+  });
+
+  it("keeps neighboring text out of a partial edit next to escaped Markdown", () => {
+    const html = renderRevision("前文 &amp; **说明**：A &amp; 新值，后文", "新值");
+    expect(html).toMatch(/A &amp; <mark [^>]*>新值<\/mark>，后文/);
+  });
+
+  it("marks text on both sides of soft breaks without marking generated separators", () => {
+    const replacement = "第一行\n第二行 $x$\n第三行\n末行";
+    const html = renderToStaticMarkup(
+      React.createElement(MarkdownContent, {
+        content: replacement,
+        preserveLineBreaks: true,
+        revisions: [{
+          ...sampleRevision,
+          patches: [{ ...sampleRevision.patches[0], revisedMarkdown: replacement, revisedText: replacement }],
+        }],
+      })
+    );
+    expect(html.match(/<br\/>/g)).toHaveLength(3);
+    expect(html.match(/<mark /g)).toHaveLength(5);
+    expect(html).toMatch(/<mark [^>]*>第一行<\/mark>/);
+    expect(html).toMatch(/<mark [^>]*data-revision-end="true"[^>]*>末行<\/mark>/);
+  });
+
   it("does not highlight reverted revisions", () => {
     const html = renderToStaticMarkup(
       React.createElement(MarkdownContent, {
