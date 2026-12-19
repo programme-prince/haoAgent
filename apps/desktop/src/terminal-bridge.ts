@@ -1,6 +1,8 @@
 import { execFile, fork, type ChildProcess } from "node:child_process";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent } from "electron";
@@ -73,6 +75,36 @@ export function validTerminalAction(action: TerminalAction) {
   return !!action && (action.type === "stop" || action.type === "ack" ||
     (action.type === "input" && typeof action.data === "string" && action.data.length <= 65536) ||
     (action.type === "resize" && validSize(action)));
+}
+
+/** Upper bound for a pasted screenshot, well above any real capture yet small enough to reject abuse. */
+const CLIPBOARD_IMAGE_MAX_CHARS = 40 * 1024 * 1024;
+
+/**
+ * Validates a `data:image/...;base64,...` payload from the renderer.
+ * Returns null unless the whole payload is well-formed base64 of a supported image type.
+ */
+export function parseClipboardImage(dataUrl: unknown): { ext: string; bytes: Buffer } | null {
+  if (typeof dataUrl !== "string" || !dataUrl || dataUrl.length > CLIPBOARD_IMAGE_MAX_CHARS) return null;
+  const match = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!match || match[2].length % 4 !== 0) return null;
+  const bytes = Buffer.from(match[2], "base64");
+  if (!bytes.length) return null;
+  return { ext: match[1] === "jpeg" ? "jpg" : match[1], bytes };
+}
+
+/**
+ * A clipboard image has no path, so it is written to a private temp file the CLI can read.
+ * The extension comes from the declared MIME type, never from renderer-supplied text.
+ */
+export async function saveClipboardImage(dataUrl: unknown): Promise<string> {
+  const parsed = parseClipboardImage(dataUrl);
+  if (!parsed) throw new Error("剪贴板图片格式无效或过大");
+  const dir = join(tmpdir(), "haoagent-clipboard");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, `pasted-${randomUUID()}.${parsed.ext}`);
+  await writeFile(file, parsed.bytes, { mode: 0o600 });
+  return file;
 }
 
 export interface TerminalBridgePersistenceOptions {
@@ -202,6 +234,10 @@ export function registerTerminalBridge(
     await daemonClient.clearHistory(id).catch(() => {});
   });
   contents.ipc.handle("haoagent:terminal-home", event => trusted(event) ? homedir() : "");
+  contents.ipc.handle("haoagent:terminal-save-clipboard-image", async (event, dataUrl: unknown) => {
+    if (!trusted(event)) throw new Error("无法在此页面保存剪贴板图片");
+    return saveClipboardImage(dataUrl);
+  });
   contents.ipc.handle("haoagent:terminal-shortcut", async (event, key: string) => {
     if (!trusted(event) || typeof key !== "string" || !/^[A-Z]$/.test(key)) return false;
     if (process.platform !== "win32") return true;

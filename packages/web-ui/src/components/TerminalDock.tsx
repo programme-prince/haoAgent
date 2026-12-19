@@ -1,6 +1,6 @@
 import { ownsSession } from "../session-window.js";
 import { alertDialog } from "../app-dialog.js";
-import { fileDrag, fileLinks, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
+import { clipboardImageFile, fileDrag, fileLinks, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
@@ -495,6 +495,40 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     term.onData(send);
     term.onSelectionChange(() => setSelected(term.hasSelection()));
     term.onResize(({ cols, rows }) => { if (started && !exited) api.send(id, { type: "resize", cols, rows }); });
+    // xterm's own paste listener only forwards text/plain and stops propagation, so a
+    // clipboard holding an image would reach the CLI as nothing at all. Capture it first,
+    // persist the image, and type its path instead. Text-only pastes are left to xterm.
+    // OpenCode is excluded: it reads the system clipboard itself when it receives the empty
+    // bracketed paste xterm sends for an image-only clipboard, and intercepting would break it.
+    const onPaste = (e: ClipboardEvent) => {
+      if (tab.agent?.agent === "opencode") return;
+      const data = e.clipboardData;
+      if (!data || data.getData("text/plain")) return;
+      const image = clipboardImageFile(data);
+      if (!image) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!started || exited || disposed || controlOwnerRef.current === "agent") return;
+      const reader = new FileReader();
+      reader.onerror = () => void alertDialog("无法读取剪贴板图片，请重试", { title: "粘贴图片失败" });
+      reader.onload = () => {
+        if (disposed || exited) return;
+        void api.saveClipboardImage(String(reader.result)).then(path => {
+          if (disposed || exited || controlOwnerRef.current === "agent") return;
+          const quoted = quotedPath(path, shell);
+          if (!quoted) {
+            void alertDialog("无法安全插入此路径，请使用其他 Shell 或检查文件名", { title: "无法插入路径" });
+            return;
+          }
+          term.focus();
+          term.paste(quoted);
+        }).catch(error => {
+          if (!disposed) void alertDialog(String(error).replace(/^.*Error: /, ""), { title: "粘贴图片失败" });
+        });
+      };
+      reader.readAsDataURL(image);
+    };
+    node.addEventListener("paste", onPaste, true);
     term.attachCustomKeyEventHandler(e => {
       if (e.type !== "keydown" || !e.ctrlKey) return true;
       if (e.code === "KeyC" && term.hasSelection()) {
@@ -695,6 +729,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       disposed = true;
       reflow.cancel();
       window.removeEventListener("beforeunload", onBeforeUnload);
+      node.removeEventListener("paste", onPaste, true);
       clearQuietTimer();
       observer.disconnect();
       unsubscribe();

@@ -4482,6 +4482,9 @@ body,
 .composer-stat-cache.is-good {
   color: var(--color-success);
 }
+.composer-stat-pending {
+  color: var(--muted);
+}
 @media (max-width: 640px) {
   .composer-stat-unit { display: none; }
 }

@@ -1,4 +1,4 @@
-import { claudeUsage, count } from "../usage.js";
+import { claudeStreamUsage, claudeUsage, count, type ClaudeLiveUsageState } from "../usage.js";
 import { probeClaudeAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -133,6 +133,7 @@ class ClaudeCodeSession implements RuntimeSession {
     let nativeStopReason: string | undefined;
     let nativeTurns: number | undefined;
     const thoughtState = { hasEmitted: false, needSeparator: false };
+    const liveUsageState: ClaudeLiveUsageState = { seq: 0 };
     const toolCalls = new Map<string, ToolCallSnapshot>();
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
       new Promise<PermissionResult>((resolve) => {
@@ -244,6 +245,7 @@ class ClaudeCodeSession implements RuntimeSession {
           queue,
           toolCalls,
           thoughtState,
+          liveUsageState,
           (text) => { finalText += text; },
           // The placeholder is not an answer; never surface it as the turn's text.
           (text) => { if (text && text.trim() !== NO_RESPONSE_TEXT) finalFallback = text; }
@@ -312,6 +314,7 @@ class ClaudeCodeSession implements RuntimeSession {
     queue: AsyncEventQueue<RuntimeEvent>,
     toolCallsById: Map<string, ToolCallSnapshot>,
     thoughtState: { hasEmitted: boolean; needSeparator: boolean },
+    liveUsageState: ClaudeLiveUsageState,
     appendText: (delta: string) => void,
     setFinalFallback: (full: string) => void
   ): void {
@@ -333,6 +336,10 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "stream_event") {
       const ev = (msg.event as Record<string, unknown>) ?? {};
+      // Subagent frames stream concurrently and carry no message id on their deltas, so
+      // only the main agent loop is tracked live; its turn-end roll-up covers the rest.
+      const liveUsage = msg.parent_tool_use_id == null ? claudeStreamUsage(ev, liveUsageState) : undefined;
+      if (liveUsage) queue.push(liveUsage);
       if (ev.type === "message_start") {
         queue.push({ type: "runtime_activity", phase: "thinking" });
         return;
@@ -345,6 +352,7 @@ class ClaudeCodeSession implements RuntimeSession {
         }
         return;
       }
+      if (ev.type === "message_delta") return;
       const delta = (ev.delta as Record<string, unknown>) ?? {};
       if (ev.type === "content_block_delta" && delta.type === "text_delta" && typeof delta.text === "string") {
         appendText(delta.text);

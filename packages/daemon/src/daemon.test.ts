@@ -122,6 +122,56 @@ describe("haoAgent Daemon end-to-end", () => {
     await expect(daemon.collabEngine.dispatchSubsession(ctx, { ...task, sessionId: String(session_id), workspaceRoot: tmpDir })).rejects.toThrow("新建分会话");
   });
 
+  it("shows streamed usage while a dispatched session runs and keeps only the authoritative roll-up", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "live", name: "Live", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: true, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const ctx = { botId: bot.id, channelId: `ch_dm_${bot.id}`, traceId: "live", hopDepth: 0 };
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let liveReported!: () => void;
+    const sawLive = new Promise<void>(resolve => { liveReported = resolve; });
+    const statsOf = async (channelId: string) =>
+      (await (await fetch(`${daemon.baseUrl}/api/v1/channels/${channelId}/stats`)).json()).stats;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "live-session",
+      async *sendTurn() {
+        yield { type: "usage", key: "msg_a", live: true, usage: { input: 900, cached: 800, output: 5, model: "model" } };
+        yield { type: "text_delta", text: "working" };
+        liveReported();
+        await released;
+        // The turn-end roll-up is the real total for the whole turn.
+        yield { type: "usage", key: "model", usage: { input: 1200, cached: 1000, output: 20, model: "model" } };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "done" };
+      }, async resolveApproval() {}, async close() {}, async cancelTurn() {} });
+
+    const task = { title: "live", task: "stream usage", waitResult: false, notifyOnComplete: false, timeoutSec: 10 };
+    const { session_id } = await daemon.collabEngine.dispatchSubsession(ctx, task);
+    try {
+      await sawLive;
+      // Mid-turn the session already reports usage, so a fresh subsession is not blank.
+      await vi.waitFor(async () => expect(await statsOf(String(session_id))).toMatchObject({
+        totalInputTokens: 900, totalOutputTokens: 5, totalCachedTokens: 800, usageRecords: 1,
+      }));
+    } finally { release(); }
+    await vi.waitFor(async () => expect(await statsOf(String(session_id))).toMatchObject({
+      totalInputTokens: 1200, totalOutputTokens: 20, totalCachedTokens: 1000, usageRecords: 1,
+    }));
+  });
+
+  it("discards streamed usage when a turn ends without its authoritative roll-up", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "live-fail", name: "Live fail", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channel = daemon.collabEngine.getChannel(`ch_dm_${bot.id}`)!;
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "live-fail-session",
+      async *sendTurn() {
+        yield { type: "usage", key: "msg_a", live: true, usage: { input: 900, cached: 800, output: 5, model: "model" } };
+        yield { type: "error", code: "UPSTREAM", message: "上游中断" };
+        yield { type: "turn_complete", stopReason: "error", finalText: "" };
+      }, async resolveApproval() {}, async close() {}, async cancelTurn() {} });
+    await daemon.collabEngine.runBotTurn({ botId: bot.id, channel, traceId: "live-fail", prompt: "go", parentMessageId: null, hopDepth: 0 });
+    const stats = (await (await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/stats`)).json()).stats;
+    expect(stats).toMatchObject({ totalInputTokens: 0, totalOutputTokens: 0, usageRecords: 0 });
+  });
+
   it("edits the bound DM workspace tree while keeping unbound sessions preview-only", async () => {
     const root = path.join(tmpDir, "bound workspace");
     fs.mkdirSync(root);

@@ -205,6 +205,8 @@ export interface DesktopTerminal {
   attach(id: string, cols: number, rows: number, channelId?: string): Promise<TerminalAttachResult>;
   clearHistory(id?: string): Promise<void>;
   filePath(file: unknown): string;
+  /** Persists a pasted clipboard image (as a data URL) and returns its absolute path. */
+  saveClipboardImage(dataUrl: string): Promise<string>;
   home(): Promise<string>;
   shortcutFree(key: string): Promise<boolean>;
   start(options: TerminalStart): Promise<void>;

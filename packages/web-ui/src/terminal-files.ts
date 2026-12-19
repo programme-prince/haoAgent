@@ -3,6 +3,28 @@ import type { Terminal, ILink } from "@xterm/xterm";
 import { resolveChatFile } from "./chat-files.js";
 
 export const fileDrag = "application/x-haoagent-file";
+
+/** Image types the desktop bridge can persist for a pasted clipboard image. */
+export const CLIPBOARD_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/** A clipboard image has no path, so it must be written to disk before a CLI can read it. */
+export function clipboardImageFile(
+  data: { files?: ArrayLike<File>; items?: ArrayLike<DataTransferItem> } | null | undefined
+): File | null {
+  if (!data) return null;
+  const isImage = (file: File | null | undefined): file is File => !!file && CLIPBOARD_IMAGE_TYPES.includes(file.type);
+  for (let i = 0; i < (data.files?.length ?? 0); i++) {
+    const file = data.files![i];
+    if (isImage(file)) return file;
+  }
+  for (let i = 0; i < (data.items?.length ?? 0); i++) {
+    const item = data.items![i];
+    if (item.kind !== "file" || !CLIPBOARD_IMAGE_TYPES.includes(item.type)) continue;
+    const file = item.getAsFile();
+    if (isImage(file)) return file;
+  }
+  return null;
+}
 export function quotedPath(path: string, shell: TerminalShell) {
   if (!path || /[\x00-\x1f\x7f]/.test(path)) return "";
   if (shell === "cmd") return /["%!]/.test(path) ? "" : `"${path}"`;

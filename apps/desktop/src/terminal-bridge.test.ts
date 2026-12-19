@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { readFileSync, rmSync } from "node:fs";
 import type { BrowserWindow } from "electron";
-import { registerTerminalBridge, validTerminalAction, validTerminalStart } from "./terminal-bridge.js";
+import { parseClipboardImage, registerTerminalBridge, saveClipboardImage, validTerminalAction, validTerminalStart } from "./terminal-bridge.js";
 import { TerminalDaemonClient } from "./terminal-daemon-client.js";
 import type { TerminalStart } from "@haoagent/shared";
 
@@ -17,6 +18,37 @@ describe("desktop terminal", () => {
     expect(validTerminalAction({ type: "input", data: "\u0003" })).toBe(true);
     expect(validTerminalAction({ type: "input", data: "x".repeat(65537) })).toBe(false);
     expect(validTerminalAction({ type: "resize", cols: Infinity, rows: 21 })).toBe(false);
+  });
+
+  it("accepts only well-formed base64 image payloads for a pasted clipboard image", () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+    expect(parseClipboardImage(`data:image/png;base64,${png}`)).toEqual({ ext: "png", bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
+    expect(parseClipboardImage(`data:image/jpeg;base64,${png}`)?.ext).toBe("jpg");
+    for (const invalid of [
+      undefined, null, 42, "",
+      `data:image/svg+xml;base64,${png}`,
+      `data:text/html;base64,${png}`,
+      `data:image/png;base64,${png}*`,
+      `data:image/png;base64,not base64!`,
+      `data:image/png,${png}`,
+      // A payload whose MIME type and real content disagree must still not smuggle in a path.
+      `data:image/png;base64,${png};.txt`,
+      `data:image/png;base64,${"A".repeat(40 * 1024 * 1024 + 4)}`,
+    ]) {
+      expect(parseClipboardImage(invalid)).toBeNull();
+    }
+  });
+
+  it("writes a pasted clipboard image to a private temp file the CLI can read", async () => {
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+    const file = await saveClipboardImage(`data:image/png;base64,${bytes.toString("base64")}`);
+    try {
+      expect(file).toMatch(/pasted-[0-9a-f-]{36}\.png$/);
+      expect(readFileSync(file)).toEqual(bytes);
+    } finally {
+      rmSync(file, { force: true });
+    }
+    await expect(saveClipboardImage("data:image/png;base64,****")).rejects.toThrow("剪贴板图片格式无效或过大");
   });
 
   it("validates optional agentLaunch payloads strictly", () => {

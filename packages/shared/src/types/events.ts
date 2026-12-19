@@ -68,7 +68,16 @@ export interface ToolOutputSnapshot {
 
 export type RuntimeEvent =
   | import("./channel.js").CompactionBlock
-  | { type: "usage"; usage: import("./channel.js").TokenUsage; key?: string }
+  | {
+      type: "usage";
+      usage: import("./channel.js").TokenUsage;
+      key?: string;
+      /**
+       * Provisional per-request usage streamed mid-turn. The host shows it while the turn
+       * runs and replaces it with the authoritative roll-up reported at turn end.
+       */
+      live?: boolean;
+    }
   | { type: "runtime_notice"; message: string; meta?: RuntimeNoticeMeta }
   | { type: "runtime_activity"; phase?: RuntimeActivityPhase; message?: string }
   | { type: "session_ready"; externalSessionId: string }

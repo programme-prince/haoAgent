@@ -15,6 +15,7 @@ export function ComposerWorkspace({
   onOpenGit,
   actions,
   stats,
+  busy = false,
   currency = "CNY",
   onToggleCurrency,
 }: {
@@ -25,13 +26,18 @@ export function ComposerWorkspace({
   onCopy: (path: string) => void;
   onOpenGit?: () => void;
   stats?: ChannelSessionStats | null;
+  /** The channel is running a turn, so usage may still be arriving. */
+  busy?: boolean;
   currency?: CostCurrency;
   onToggleCurrency?: () => void;
 }) {
   const hasStats = Boolean(
     stats && (stats.usageRecords > 0 || stats.totalInputTokens > 0 || stats.totalOutputTokens > 0)
   );
-  if (!directory && !hasStats) return null;
+  // A brand-new session (e.g. a dispatched subsession) has no usage until its first
+  // request reports; show that the meter is waiting instead of hiding it entirely.
+  const pendingStats = !hasStats && busy;
+  if (!directory && !hasStats && !pendingStats) return null;
   const folder = directory ? directory.split(/[\\/]/).filter(Boolean).pop() || directory : "";
   const tree = git?.mainWorktree === undefined ? "" : git.mainWorktree ? "主工作树" : "关联工作树";
   const branch = git?.branch === "(detached)" ? "HEAD 已分离" : git?.branch;
@@ -100,6 +106,11 @@ export function ComposerWorkspace({
               {cacheRateText}
             </span>
           )}
+        </div>
+      )}
+      {pendingStats && (
+        <div className="composer-session-stats" aria-label="当前会话用量与费用">
+          <span className="composer-stat-pending" title="本会话尚未收到用量上报，执行中会自动更新">统计中…</span>
         </div>
       )}
       {actions}
