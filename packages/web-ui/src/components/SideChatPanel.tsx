@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { SideChat, SideChatTurn } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconChat, IconClose } from "../icons.js";
+import { MarkdownContent } from "./MarkdownContent.js";
+import { serializeRangeWithMath } from "./revision-highlight.js";
 import "./side-chat.css";
 
 export type SideSource = { parent: string; selectedId?: string; messageId?: string; selection?: string };
@@ -11,9 +13,17 @@ function Answer({ turn, onReturn }: { turn: SideChatTurn; onReturn: (value: stri
   const [selection, setSelection] = useState("");
   const [returned, setReturned] = useState("");
   const capture = () => {
-    const range = window.getSelection();
-    setSelection(range && body.current?.contains(range.anchorNode) && body.current.contains(range.focusNode)
-      ? range.toString().trim() : "");
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelection("");
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!body.current?.contains(range.startContainer) || !body.current.contains(range.endContainer)) {
+      setSelection("");
+      return;
+    }
+    setSelection(serializeRangeWithMath(range, body.current));
   };
   const text = selection || turn.answer || "";
   return <article>
@@ -22,7 +32,9 @@ function Answer({ turn, onReturn }: { turn: SideChatTurn; onReturn: (value: stri
     {turn.status === "cancelled" && <p>已停止，问题已恢复到旁聊草稿。</p>}
     {turn.error && <p className="side-error" role="alert">{turn.error}</p>}
     {turn.answer && <>
-      <div className="side-answer" ref={body} onMouseUp={capture} onKeyUp={capture}>{turn.answer}</div>
+      <div className="side-answer" ref={body} onMouseUp={capture} onKeyUp={capture}>
+        <MarkdownContent content={turn.answer} className="side-answer-md" />
+      </div>
       <button type="button" className="btn xs" disabled={returned === text}
         onClick={() => { onReturn(text); setReturned(text); }}>
         {returned === text ? "已加入主线草稿" : selection ? "带回选中段落" : "带回主线"}
@@ -110,7 +122,9 @@ function Conversation({ initial, onReturn, onLocate }: {
         分支点 · {new Date(chat.sourceTime).toLocaleString()}
       </button>
       <div title={chat.workspaceRoot}>{chat.worktreeBranch || chat.workspaceRoot}</div>
-      <blockquote>{chat.quote}</blockquote>
+      <blockquote>
+        <MarkdownContent content={chat.quote} preserveLineBreaks className="side-quote-md" />
+      </blockquote>
       {chat.quote.length === 12000 && <small>仅引用前 12000 字符</small>}
     </div>
     <div className="side-history" ref={scroll}>
