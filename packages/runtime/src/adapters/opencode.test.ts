@@ -806,6 +806,158 @@ describe("OpenCode model discovery & variant helpers", () => {
     }
   });
 
+  type SendSse = (type: string, data?: Record<string, unknown>) => void;
+
+  async function runToolStream(
+    onPrompt: (send: SendSse) => void,
+    onOutput?: (cursor: number) => { output: string; cursor: number; size: number },
+    onDelta?: (send: SendSse, delta: string) => void
+  ) {
+    let stream: http.ServerResponse | undefined;
+    const send: SendSse = (type, data) => {
+      const payload = { type, data: { sessionID: "ses_cmd", ...data } };
+      stream?.write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+    const server = http.createServer((req, res) => {
+      req.resume();
+      if (req.url === "/api/event") {
+        stream = res;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        send("server.connected");
+      } else if (req.url === "/api/session") {
+        res.end(JSON.stringify({ data: { id: "ses_cmd" } }));
+      } else if (req.url === "/api/session/ses_cmd/prompt") {
+        res.end("{}");
+        onPrompt(send);
+      } else if (req.url?.startsWith("/api/shell/sh_1/output?cursor=") && onOutput) {
+        res.end(JSON.stringify({ data: onOutput(Number(req.url.split("=")[1])) }));
+      } else {
+        res.writeHead(204).end();
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const session = new OpenCodeServerSession(
+      {
+        botId: "haohao", botName: "haohao", channelId: "ch_cmd", cwd: tmpHome,
+        systemPrompt: "", mcpServers: [], runtimeConfig: {}, approvalPolicy: "full-auto",
+      },
+      { baseUrl: `http://127.0.0.1:${port}`, authHeader: "Basic test", close: () => {} }
+    );
+    try {
+      await session.init();
+      const events: RuntimeEvent[] = [];
+      for await (const ev of session.sendTurn("run")) {
+        events.push(ev);
+        if (ev.type === "tool_output") onDelta?.(send, ev.delta);
+      }
+      return events;
+    } finally {
+      await session.close();
+      stream?.end();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+
+  it("streams only new command text across both event formats and fills the missing success suffix", async () => {
+    const first = "  " + "x".repeat(70_000) + "\r\n";
+    const text = (value: string) => ({ type: "text", text: value });
+    const events = await runToolStream(send => {
+      send("session.tool.input.started", { id: "a", name: "shell" });
+      send("session.tool.called", { id: "a", input: { command: "echo test" } });
+      send("session.next.tool.called", { callID: "b", tool: "PowerShell", input: {} });
+      send("session.tool.progress", { id: "a", content: [text(first), { type: "file", uri: "file:///x" }, text(" ")] });
+      send("session.next.tool.progress", { callID: "b", content: [text("hello")] });
+      send("session.next.tool.progress", { callID: "a", content: [text(first + " ")] });
+      send("session.tool.progress", { id: "a", content: [text(first + " more")] });
+      send("session.tool.progress", { id: "b", content: [text(" world\n")] });
+      send("session.tool.success", { id: "a", content: [text(first + " more")] });
+      send("session.next.tool.success", { callID: "b", content: [text("hello world\nend\n")] });
+      send("session.next.execution.succeeded");
+    });
+    expect(events.filter(e => e.type === "tool_output")).toEqual([
+      { type: "tool_output", callId: "a", delta: first + " ", stream: "combined" },
+      { type: "tool_output", callId: "b", delta: "hello", stream: "combined" },
+      { type: "tool_output", callId: "a", delta: "more", stream: "combined" },
+      { type: "tool_output", callId: "b", delta: " world\n", stream: "combined" },
+      { type: "tool_output", callId: "b", delta: "end\n", stream: "combined" },
+    ]);
+    const calls = events.filter(e => e.type === "tool_call").map(e => e.toolCall);
+    expect(calls.filter(c => c.status === "running").map(c => c.supportsLiveOutput)).toEqual([true, true, true]);
+    expect(calls.at(-1)).toMatchObject({ callId: "b", status: "completed", resultPreview: "hello world\nend" });
+  });
+
+  it("keeps non-command progress as activity and discards failed command state", async () => {
+    const events = await runToolStream(send => {
+      const content = [{ type: "text", text: "test" }];
+      send("session.tool.called", { id: "r", name: "read" });
+      send("session.next.tool.progress", { callID: "r", content });
+      send("session.tool.success", { id: "r", content });
+      send("session.next.tool.input.started", { callID: "x", name: "bash" });
+      send("session.tool.progress", { id: "x", content });
+      send("session.next.tool.failed", { callID: "x", error: { message: "failed" } });
+      send("session.tool.progress", { id: "x", content: [{ type: "text", text: "late" }] });
+      send("session.tool.called", { id: "x", name: "command" });
+      send("session.tool.progress", { id: "x", content });
+      send("session.tool.success", { id: "x", content });
+      send("session.tool.called", { id: "y", name: "run_command" });
+      send("session.tool.success", { id: "y", content });
+      send("session.execution.succeeded");
+    });
+    expect(events.filter(e => e.type === "tool_output").map(e => [e.callId, e.delta])).toEqual([
+      ["x", "test"], ["x", "test"],
+    ]);
+    const read = events.findIndex(e => e.type === "tool_call" && e.toolCall.callId === "r");
+    expect(events[read + 1]).toEqual({ type: "runtime_activity" });
+    expect(events[read]).not.toHaveProperty("toolCall.supportsLiveOutput");
+    expect(events).toContainEqual(expect.objectContaining({
+      toolCall: expect.objectContaining({ callId: "y", resultPreview: "test" }),
+    }));
+  });
+
+  it("reads shellID output before success and drains truncated results by byte cursor", async () => {
+    const cursors: number[] = [];
+    const events = await runToolStream(send => {
+      send("session.tool.called", { id: "cmd", name: "shell" });
+      const data = { id: "cmd", metadata: { shellID: "sh_1" } };
+      send("session.tool.progress", data);
+      send("session.tool.progress", data);
+    }, cursor => {
+      cursors.push(cursor);
+      if (cursors.length === 1) return { output: "", cursor: 0, size: 0 };
+      if (cursor === 0) return { output: "你", cursor: 3, size: 3 };
+      return { output: "好\n", cursor: 7, size: 7 };
+    }, (send, delta) => {
+      if (delta !== "你") return;
+      send("session.tool.success", {
+        id: "cmd", metadata: { truncated: true }, content: [{ type: "text", text: "...好" }],
+      });
+      send("session.execution.succeeded");
+    });
+    expect(cursors).toEqual([0, 0, 3]);
+    expect(events.filter(e => e.type === "tool_output").map(e => e.delta)).toEqual(["你", "好\n"]);
+    expect(events.at(-2)).toMatchObject({ type: "tool_call", toolCall: { status: "completed" } });
+  });
+
+  it("preserves fast foreground output but keeps background notices in the preview", async () => {
+    const events = await runToolStream(send => {
+      for (const status of ["completed", "running"]) {
+        send("session.tool.called", { id: status, name: "shell" });
+        send("session.tool.progress", { id: status, metadata: { shellID: "sh_1" } });
+        send("session.tool.success", {
+          id: status,
+          metadata: { status, truncated: false },
+          content: [{ type: "text", text: status === "completed" ? "  fast\n" : "background job" }],
+        });
+      }
+      send("session.execution.succeeded");
+    });
+    expect(events.filter(e => e.type === "tool_output")).toEqual([
+      { type: "tool_output", callId: "completed", delta: "  fast\n", stream: "combined" },
+    ]);
+    expect(events.at(-2)).toMatchObject({ type: "tool_call", toolCall: { resultPreview: "background job" } });
+  });
+
   it("forwards local model.json default model and saved variant when runtimeConfig.model is omitted", async () => {
     const xdgState = path.join(tmpHome, "xdg-state");
     const xdgCache = path.join(tmpHome, "xdg-cache");
