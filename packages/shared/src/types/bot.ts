@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { ReasoningEffortSchema, type ReasoningEffort } from "../reasoning-effort.js";
+
+export { ReasoningEffortSchema, type ReasoningEffort };
 
 export const RuntimeTypeSchema = z.enum([
   "acp",
@@ -38,9 +41,6 @@ export const McpServerConfigSchema = z.object({
   env: z.record(z.string(), z.string()).optional(),
 });
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
-
-export const ReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
-export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 
 export const RuntimeConfigSchema = z.object({
   binary: z.string().optional(),

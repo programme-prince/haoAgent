@@ -59,8 +59,7 @@ function readAntigravityModels(): RuntimeModelOption[] {
           label: defaultModel,
           description: "来自 ~/.gemini/antigravity-cli/settings.json 默认配置",
           isDefault: true,
-          reasoningEfforts: ["low", "medium", "high"],
-          defaultReasoningEffort: "high",
+          reasoningEfforts: [],
         });
       }
     }

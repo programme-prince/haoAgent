@@ -1,5 +1,6 @@
-import type {
-  ApprovalPolicy,
+import {
+  normalizeReasoningEffort,
+  type ApprovalPolicy,
   AutomationRecord,
   BotConfig,
   ChannelRecord,
@@ -334,8 +335,8 @@ export const HUB_MCP_TOOLS = [
         },
         reasoning_effort: {
           type: "string",
-          enum: ["low", "medium", "high", "xhigh", "max"],
-          description: "按任务难度匹配思考强度（轻量/机械=low，常规实现=medium，规划/代码审查=high，极难排障=xhigh/max；受用户上限与模型支持范围约束）",
+          description:
+            "按任务难度匹配目标模型原生支持的思考模式（从 list_available_models 返回的该模型 efforts 中选择，如 none / minimal / low / medium / high / xhigh / max / persistent 等；若模型不支持调节则不要传，受用户上限约束）",
         },
         selection_reason: {
           type: "string",
@@ -939,8 +940,8 @@ export const HUB_MCP_TOOLS = [
         model: { type: "string", description: "可选模型 ID 覆盖（不填则使用运行时默认模型）" },
         reasoning_effort: {
           type: "string",
-          enum: ["low", "medium", "high", "xhigh", "max"],
-          description: "可选思考强度（low/medium/high/xhigh/max）",
+          description:
+            "可选思考模式（需匹配目标模型原生支持的档位，如 none / low / medium / high / xhigh / max / persistent 等）",
         },
         session_strategy: {
           type: "string",
@@ -976,7 +977,7 @@ export const HUB_MCP_TOOLS = [
         model: { type: "string" },
         reasoning_effort: {
           type: "string",
-          enum: ["low", "medium", "high", "xhigh", "max"],
+          description: "可选思考模式（匹配目标模型原生支持的档位；传空字符串清除）",
         },
         session_strategy: { type: "string", enum: ["new_session", "reuse_channel"] },
         workspace_root: { type: "string" },
@@ -1436,11 +1437,9 @@ export class HubMcpHandler {
             ? rtRaw
             : undefined;
         const model = typeof args.model === "string" ? args.model.trim() || undefined : undefined;
-        const effRaw = typeof args.reasoning_effort === "string" ? args.reasoning_effort.trim() : "";
-        const reasoningEffort =
-          effRaw === "low" || effRaw === "medium" || effRaw === "high" || effRaw === "xhigh" || effRaw === "max"
-            ? (effRaw as ReasoningEffort)
-            : undefined;
+        const reasoningEffort = normalizeReasoningEffort(args.reasoning_effort, {
+          canonicalizeAliases: true,
+        });
         const polRaw = typeof args.approval_policy === "string" ? args.approval_policy.trim() : "";
         const approvalPolicy =
           polRaw === "ask-all" || polRaw === "auto-safe" || polRaw === "full-auto"
@@ -1813,10 +1812,9 @@ export class HubMcpHandler {
               ? (args.runtime_type.trim() as CreateAutomationInput["runtimeType"])
               : undefined,
           model: typeof args.model === "string" && args.model.trim() ? args.model.trim() : undefined,
-          reasoningEffort:
-            typeof args.reasoning_effort === "string" && args.reasoning_effort.trim()
-              ? (args.reasoning_effort.trim() as CreateAutomationInput["reasoningEffort"])
-              : undefined,
+          reasoningEffort: normalizeReasoningEffort(args.reasoning_effort, {
+            canonicalizeAliases: true,
+          }),
           sessionStrategy:
             args.session_strategy === "reuse_channel" ? "reuse_channel" : "new_session",
           workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root : "",
@@ -1844,7 +1842,9 @@ export class HubMcpHandler {
           model: typeof args.model === "string" ? args.model.trim() || null : undefined,
           reasoningEffort:
             typeof args.reasoning_effort === "string"
-              ? (args.reasoning_effort.trim() as UpdateAutomationInput["reasoningEffort"]) || null
+              ? args.reasoning_effort.trim()
+                ? normalizeReasoningEffort(args.reasoning_effort, { canonicalizeAliases: true })
+                : null
               : undefined,
           sessionStrategy:
             args.session_strategy === "reuse_channel" || args.session_strategy === "new_session"

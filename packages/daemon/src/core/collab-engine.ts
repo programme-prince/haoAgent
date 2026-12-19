@@ -27,6 +27,7 @@ import {
   getGroupDir,
   getGroupWorkspaceDir,
   normalizeMcpServerPayload,
+  resolveReasoningEffortForModel,
   SHARED_SYSTEM_PROMPT_BASE,
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -1324,11 +1325,13 @@ export class CollabEngine implements HubBackendBridge {
       const baseRuntimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
       const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];
       const sessionModel = channel.session?.model;
-      const sessionEffort = channel.session?.reasoningEffort;
+      const effectiveModel = sessionModel || baseRuntimeConfig.model;
+      const rawEffort = channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
+      const effectiveEffort = this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
       const effectiveRuntimeConfig = {
         ...baseRuntimeConfig,
         ...(sessionModel ? { model: sessionModel } : {}),
-        ...(sessionEffort ? { reasoningEffort: sessionEffort } : {}),
+        reasoningEffort: effectiveEffort,
         binary: baseRuntimeConfig.binary || binaryOverride,
       };
 
@@ -2565,14 +2568,16 @@ export class CollabEngine implements HubBackendBridge {
     const baseRuntimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
     const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];
     const sessionModel = params.channel.session?.model;
-    const sessionEffort = params.channel.session?.reasoningEffort;
+    const effectiveModel = sessionModel || baseRuntimeConfig.model;
+    const rawEffort = params.channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
+    const effectiveEffort = this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
     if (dispatchToken) this.dispatchTokens.set(dispatchToken, { botId: bot.id, channelId: params.channel.id, traceId: params.traceId, hopDepth: params.hopDepth, issuedAt: Date.now() });
     const effectiveRuntimeConfig = {
       ...baseRuntimeConfig,
       ...(dispatchToken && { env: { ...baseRuntimeConfig.env, HAOAGENT_DISPATCH_AUTH: dispatchToken } }),
       ...(sessionModel ? { model: sessionModel } : {}),
-      ...(sessionEffort ? { reasoningEffort: sessionEffort } : {}),
+      reasoningEffort: effectiveEffort,
       binary: baseRuntimeConfig.binary || binaryOverride,
     };
 
@@ -5379,6 +5384,25 @@ export class CollabEngine implements HubBackendBridge {
     return fallback ? [fallback] : [];
   }
 
+  private resolveRuntimeEffortForModel(
+    runtimeType: RuntimeType,
+    modelId: string | undefined,
+    requestedEffort: ReasoningEffort | undefined
+  ): ReasoningEffort | undefined {
+    if (!requestedEffort) return undefined;
+    const runtime = this.runtimeManager.getCachedHealth().find((r) => r.type === runtimeType);
+    const models = runtime?.models ?? [];
+    if (models.length === 0) return requestedEffort;
+    const modelOpt = modelId
+      ? models.find((m) => m.id === modelId)
+      : models.find((m) => m.isDefault);
+    if (!modelOpt) return requestedEffort;
+    if (modelOpt.reasoningEffortOptions === undefined && modelOpt.reasoningEfforts === undefined) {
+      return requestedEffort;
+    }
+    return resolveReasoningEffortForModel(modelOpt, runtimeType, requestedEffort);
+  }
+
   private async assembleSystemPrompt(
     bot: BotConfig,
     channel: ChannelRecord,
@@ -5500,8 +5524,8 @@ export class CollabEngine implements HubBackendBridge {
         `## 主会话编排能力（分会话动态派活）\n` +
           `你当前处于本 Bot 的**主会话（协调者）**。当任务适合并行拆分、跨 Agent 分工或隔离上下文时，请按以下**动态三步法**派发分会话：\n` +
           `1. **先查实时引擎与模型池**：派发前先调用 \`list_available_models\`（不传参数看本机所有在线 Agent 及上游供应商总览；传 \`runtime_type\` 看该 Agent 的完整分页清单，支持 \`provider\`/\`query\`/\`latest_only\`/\`page\` 过滤，切勿凭记忆瞎猜模型，因为各 Agent 下可能挂载了中转站/DeepSeek/Kimi/GLM/新版本等动态模型）。\n` +
-          `2. **先选 Agent，再选模型，最后定思考强度**：\n` +
-          `   - 根据任务复杂度与性价比动态匹配：轻量/探索/文档/小改动优先跨 Agent 挑便宜、快速或免费模型 + \`low\`/\`medium\`；常规开发选均衡主力模型 + \`medium\`；架构规划与代码审查选强模型 + \`high\`（极复杂/高风险才用 \`xhigh\`/\`max\`），代码审查可优先考虑异构 Agent/模型交叉验收；\n` +
+          `2. **先选 Agent，再选模型，最后按该模型原生档位定思考模式**：\n` +
+          `   - 根据任务复杂度与性价比动态匹配：轻量/探索/文档/小改动优先跨 Agent 挑便宜、快速或免费模型并选用低档思考；常规开发选均衡主力模型；架构规划、代码审查或长程复杂任务选用对应高阶档位（如 \`high\` / \`xhigh\` / \`max\` / \`persistent\` 等，**必须从 \`list_available_models\` 显示的该模型原生支持档位中选择，标注不支持调节思考时不要传**），代码审查可优先考虑异构 Agent/模型交叉验收；\n` +
           `   - **同系列模型优先选最新版本号**（清单中标注「同系最新」或「已有更新」时，除非用户明确指定，不要选已有新版的旧型号）。\n` +
           `3. **显式派发并附选型理由**：调用 \`dispatch_subsession\` 时显式传入 \`runtime_type\`、\`model\`、\`reasoning_effort\` 与简短 \`selection_reason\`（说明为何选此 Agent、模型与强度），审查或修改项目时传入 \`workspace_root\`（目标项目根目录绝对路径；不同项目请新建分会话）。\n` +
           `默认异步派发。同轮任务全部结束后，后台一次唤醒你并附上结果。派发后完成其他独立工作就结束本轮；开启自动回报时无需等待、列会话、读取子频道或执行命令检查进度。\n` +

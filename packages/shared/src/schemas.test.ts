@@ -8,6 +8,9 @@ import {
   CreateBotInputSchema,
   CreateGlobalMcpInputSchema,
   CreateOfferInputSchema,
+  getModelReasoningEffortOptions,
+  getModelReasoningEfforts,
+  getReasoningEffortMeta,
   mergeNotificationPreferences,
   mergeSubsessionRouting,
   modelGovernanceKey,
@@ -15,6 +18,8 @@ import {
   normalizeNotificationPreferences,
   normalizeSubsessionRouting,
   parseMcpServerInput,
+  ReasoningEffortSchema,
+  resolveReasoningEffortForModel,
   slugifyBotId,
   UpdateAppSettingsInputSchema,
   UpdateBotInputSchema,
@@ -165,9 +170,69 @@ describe("shared Zod v4 schemas", () => {
 
     expect(normalizeSubsessionRouting({ maxReasoningEffort: "invalid" }).maxReasoningEffort).toBeNull();
     expect(clampReasoningEffort("xhigh", "high")).toBe("high");
+    expect(clampReasoningEffort("persistent", "high")).toBe("high");
+    expect(clampReasoningEffort("none", "high")).toBe("none");
     expect(clampReasoningEffort("medium", "high")).toBe("medium");
     expect(alignReasoningEffort("max", ["low", "medium", "high", "xhigh"])).toBe("xhigh");
     expect(alignReasoningEffort("low", ["medium", "high"])).toBe("medium");
+    expect(alignReasoningEffort("persistent", ["low", "medium", "high", "xhigh", "max"])).toBe("max");
+  });
+
+  it("supports open-ended per-model reasoning efforts including none, minimal, ultra, persistent, and future modes", () => {
+    for (const valid of ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "adaptive_deep"]) {
+      expect(ReasoningEffortSchema.parse(valid)).toBe(valid);
+    }
+    expect(ReasoningEffortSchema.safeParse("").success).toBe(false);
+    expect(ReasoningEffortSchema.safeParse("has spaces").success).toBe(false);
+
+    const astra = {
+      id: "gpt-6.3-astra",
+      label: "gpt-6.3-astra",
+      reasoningEffortOptions: [
+        { id: "low", description: "Fast responses" },
+        { id: "medium" },
+        { id: "high" },
+        { id: "xhigh" },
+        { id: "max" },
+        { id: "persistent", description: "Keep working on long-running tasks" },
+      ],
+      defaultReasoningEffort: "low",
+    };
+    expect(getModelReasoningEfforts(astra, "codex-app")).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "persistent",
+    ]);
+    expect(resolveReasoningEffortForModel(astra, "codex-app", "persistent")).toBe("persistent");
+    // `none` is NOT supported on gpt-6.3-astra -> snaps to closest supported mode (`low`)
+    expect(resolveReasoningEffortForModel(astra, "codex-app", "none")).toBe("low");
+
+    const glmWithNone = {
+      id: "zcode/GLM-5.2",
+      label: "GLM-5.2",
+      reasoningEfforts: ["none", "high", "max"],
+      defaultReasoningEffort: "high",
+    };
+    expect(getModelReasoningEfforts(glmWithNone, "codex-app")).toEqual(["none", "high", "max"]);
+    expect(resolveReasoningEffortForModel(glmWithNone, "codex-app", "none")).toBe("none");
+
+    const noThinking = {
+      id: "baobao321/codex-auto-review",
+      label: "codex-auto-review",
+      reasoningEfforts: [],
+    };
+    expect(getModelReasoningEffortOptions(noThinking, "codex-app")).toEqual([]);
+    expect(resolveReasoningEffortForModel(noThinking, "codex-app", "high")).toBeUndefined();
+
+    const customMeta = getReasoningEffortMeta("deep_research", {
+      id: "deep_research",
+      description: "Multi-step verification",
+    });
+    expect(customMeta.label).toBe("Deep Research");
+    expect(customMeta.desc).toBe("Multi-step verification");
   });
 });
 

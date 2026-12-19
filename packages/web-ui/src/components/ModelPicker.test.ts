@@ -56,7 +56,7 @@ describe("ModelPicker effort slider & helpers", () => {
     expect(resolveEffortForModel(dsModel, "opencode", "max")).toBe("max");
     // `medium` is not in ["low", "high", "max"] -> falls back to model default `high`
     expect(resolveEffortForModel(dsModel, "opencode", "medium")).toBe("high");
-    expect(getEffortsForModel(undefined, "claude-sdk")).toEqual(["low", "medium", "high", "max"]);
+    expect(getEffortsForModel(undefined, "claude-sdk")).toEqual(["low", "medium", "high", "xhigh", "max"]);
 
     // Preserves active `high` effort when switching to another model whose own default is `low`
     const solModel = {
@@ -258,5 +258,86 @@ describe("ModelPicker effort slider & helpers", () => {
       })
     );
     expect(html).not.toContain("ag-model-group-head");
+  });
+
+  it("renders native per-model modes like persistent and none, and hides slider when model has no effort modes", () => {
+    const codexRuntime: RuntimeHealthInfo = {
+      type: "codex-app",
+      available: true,
+      models: [
+        {
+          id: "gpt-6.3-astra",
+          label: "gpt-6.3-astra",
+          isDefault: true,
+          reasoningEfforts: ["low", "medium", "high", "xhigh", "max", "persistent"],
+          reasoningEffortOptions: [
+            { id: "low", description: "Fast responses" },
+            { id: "medium" },
+            { id: "high" },
+            { id: "xhigh" },
+            { id: "max" },
+            { id: "persistent", description: "Keep working on long-running tasks" },
+          ],
+          defaultReasoningEffort: "low",
+        },
+        {
+          id: "zcode/GLM-5.2",
+          label: "GLM-5.2",
+          reasoningEfforts: ["none", "high", "max"],
+          defaultReasoningEffort: "high",
+        },
+        {
+          id: "baobao321/codex-auto-review",
+          label: "codex-auto-review",
+          reasoningEfforts: [],
+        },
+      ],
+    };
+
+    const persistentHtml = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "codex-app",
+        selectedModel: "gpt-6.3-astra",
+        selectedEffort: "persistent",
+        runtime: codexRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(persistentHtml).toContain("Persistent");
+    expect(persistentHtml).toContain("持续深度推理");
+    expect(persistentHtml).toContain('aria-valuemax="5"');
+    expect(persistentHtml).not.toContain("关闭思考");
+
+    const noneHtml = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "codex-app",
+        selectedModel: "zcode/GLM-5.2",
+        selectedEffort: "none",
+        runtime: codexRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(noneHtml).toContain("None");
+    expect(noneHtml).toContain("关闭思考");
+    expect(noneHtml).toContain('aria-valuemax="2"');
+
+    const unsupportedHtml = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: MOCK_BOT,
+        runtimeType: "codex-app",
+        selectedModel: "baobao321/codex-auto-review",
+        selectedEffort: "high",
+        runtime: codexRuntime,
+        defaultOpen: true,
+        onSelect: async () => {},
+      })
+    );
+    expect(unsupportedHtml).not.toContain('role="slider"');
+    expect(unsupportedHtml).not.toContain("ag-trigger-effort");
+    expect(unsupportedHtml).toContain("当前模型不支持调节思考模式");
   });
 });

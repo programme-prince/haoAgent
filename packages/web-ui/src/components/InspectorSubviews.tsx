@@ -1,17 +1,19 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type {
-  ApprovalPolicy,
-  AutomationMode,
-  AutomationRecord,
-  AutomationRunRecord,
-  AutomationTriggerType,
-  BotConfig,
-  ChannelRecord,
-  ReasoningEffort,
-  RuntimeHealthInfo,
-  RuntimeType,
-  SystemInfoResponse,
-  WorkItemRecord,
+import {
+  getModelReasoningEffortOptions,
+  getReasoningEffortMeta,
+  type ApprovalPolicy,
+  type AutomationMode,
+  type AutomationRecord,
+  type AutomationRunRecord,
+  type AutomationTriggerType,
+  type BotConfig,
+  type ChannelRecord,
+  type ReasoningEffort,
+  type RuntimeHealthInfo,
+  type RuntimeType,
+  type SystemInfoResponse,
+  type WorkItemRecord,
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { MemoryPanel } from "./MemoryPanel.js";
@@ -555,14 +557,6 @@ const AUTO_INTERACTIVE_RUNTIMES: RuntimeType[] = [
   "pi",
 ];
 
-const AUTO_EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string; sublabel: string }> = [
-  { value: "low", label: "Low", sublabel: "快速响应" },
-  { value: "medium", label: "Medium", sublabel: "均衡推理" },
-  { value: "high", label: "High", sublabel: "深度思考" },
-  { value: "xhigh", label: "Extra High", sublabel: "极深推理" },
-  { value: "max", label: "Max", sublabel: "满血推理" },
-];
-
 export function InspectorAutomationsSubview(props: {
   automations: AutomationRecord[];
   activeChannel: ChannelRecord | null;
@@ -613,11 +607,12 @@ export function InspectorAutomationsSubview(props: {
     const modelOpt =
       availableModels.find((m) => m.id === selectedModel) ??
       availableModels.find((m) => m.isDefault);
-    if (modelOpt?.reasoningEfforts && modelOpt.reasoningEfforts.length > 0) {
-      return AUTO_EFFORT_OPTIONS.filter((o) => modelOpt.reasoningEfforts!.includes(o.value));
-    }
-    return AUTO_EFFORT_OPTIONS;
-  }, [availableModels, selectedModel]);
+    const opts = getModelReasoningEffortOptions(modelOpt, effectiveRuntime);
+    return opts.map((opt, idx) => {
+      const meta = getReasoningEffortMeta(opt.id, opt, { index: idx, total: opts.length });
+      return { value: opt.id, label: meta.label, sublabel: meta.desc };
+    });
+  }, [availableModels, selectedModel, effectiveRuntime]);
 
   const describeSchedule = (a: AutomationRecord) => {
     if (a.triggerType === "once") {
@@ -826,13 +821,17 @@ export function InspectorAutomationsSubview(props: {
               }}
             />
             <InspectorCompactSelect
-              value={selectedEffort}
+              value={availableEfforts.length === 0 ? "" : selectedEffort}
               popoverTitle="思考强度"
-              options={[
-                { value: "", label: "默认强度", sublabel: "跟随模型默认" },
-                ...availableEfforts,
-              ]}
-              onChange={setSelectedEffort}
+              options={
+                availableEfforts.length === 0
+                  ? [{ value: "", label: "不支持调节", sublabel: "当前模型无可选思考模式" }]
+                  : [
+                      { value: "", label: "默认强度", sublabel: "跟随模型默认" },
+                      ...availableEfforts,
+                    ]
+              }
+              onChange={(v) => setSelectedEffort(availableEfforts.length === 0 ? "" : v)}
             />
           </div>
           <div className="ins-inline-row-2">

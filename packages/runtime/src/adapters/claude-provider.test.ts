@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { parseClaudeProvider } from "./claude-sdk.js";
+import { extractClaudeEffortOptions, parseClaudeProvider } from "./claude-sdk.js";
 import { stripProviderSuffix } from "../routing-gateway.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: vi.fn() }));
@@ -83,4 +83,41 @@ it("keeps labels whose suffix names a different provider or no provider", () => 
 it("supports the pipe separator and keeps a multi-segment label intact", () => {
   expect(stripProviderSuffix("Trae | Trae CN", parseClaudeProvider("trae-cn/trae[1m]"))).toBe("Trae");
   expect(stripProviderSuffix("A · B · DeepSeek", parseClaudeProvider("deepseek/deepseek-flash[1m]"))).toBe("A · B");
+});
+
+it("extracts per-model Claude effort options respecting supportsEffort and supportsThinkingOff", () => {
+  expect(
+    extractClaudeEffortOptions({
+      value: "sonnet",
+      supportsEffort: true,
+      supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+      supportsThinkingOff: true,
+    })
+  ).toEqual([
+    { id: "none", description: "Disable extended thinking" },
+    { id: "low" },
+    { id: "medium" },
+    { id: "high" },
+    { id: "xhigh" },
+    { id: "max" },
+  ]);
+
+  // Models with supportsThinkingOff === false (e.g. fable) must NOT expose `none`
+  expect(
+    extractClaudeEffortOptions({
+      value: "fable",
+      supportsEffort: true,
+      supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+      supportsThinkingOff: false,
+    })
+  ).toEqual([{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }, { id: "max" }]);
+
+  // Models with supportsEffort === false expose no effort options
+  expect(
+    extractClaudeEffortOptions({
+      value: "legacy-haiku",
+      supportsEffort: false,
+      supportedEffortLevels: [],
+    })
+  ).toEqual([]);
 });

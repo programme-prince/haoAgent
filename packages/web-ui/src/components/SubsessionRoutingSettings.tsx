@@ -3,7 +3,10 @@ import {
   SUBSESSION_PRESET_KEYS,
   SUBSESSION_PROFILE_DEFAULT_EFFORTS,
   cloneDefaultSubsessionRouting,
+  getModelReasoningEffortOptions,
+  getReasoningEffortMeta,
   modelGovernanceKey,
+  sortReasoningEfforts,
   type InteractiveRuntimeType,
   type ModelGovernanceEntry,
   type ReasoningEffort,
@@ -32,12 +35,16 @@ const RUNTIME_LABELS: Record<InteractiveRuntimeType, string> = {
   pi: "Pi",
 };
 
-const EFFORT_OPTIONS: Array<{ value: ReasoningEffort; label: string }> = [
-  { value: "low", label: "low（快速）" },
-  { value: "medium", label: "medium（均衡）" },
-  { value: "high", label: "high（深度）" },
-  { value: "xhigh", label: "xhigh（极深）" },
-  { value: "max", label: "max（最高）" },
+const CEILING_EFFORT_OPTIONS: ReasoningEffort[] = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
 ];
 
 const GUIDANCE_TEMPLATES: Array<{ label: string; text: string }> = [
@@ -387,11 +394,14 @@ export function SubsessionRoutingSettings(props: {
             }}
           >
             <option value="">不限制</option>
-            {EFFORT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
+            {CEILING_EFFORT_OPTIONS.map((effort) => {
+              const meta = getReasoningEffortMeta(effort);
+              return (
+                <option key={effort} value={effort}>
+                  {effort}（{meta.desc}）
+                </option>
+              );
+            })}
           </select>
         </div>
 
@@ -567,10 +577,16 @@ export function SubsessionRoutingSettings(props: {
                       )}
                       {isHidden && <span className="routing-mini-badge hidden">已隐藏</span>}
                     </div>
-                    {m.reasoningEfforts && m.reasoningEfforts.length > 0 && (
+                    {(m.reasoningEfforts !== undefined || m.contextWindow) && (
                       <div className="routing-model-efforts">
-                        支持强度：{m.reasoningEfforts.join(" / ")}
-                        {m.contextWindow ? ` · 上下文 ${Math.round(m.contextWindow / 1000)}k` : ""}
+                        {m.reasoningEfforts === undefined
+                          ? ""
+                          : m.reasoningEfforts.length > 0
+                            ? `支持模式：${m.reasoningEfforts.join(" / ")}`
+                            : "不支持调节思考模式"}
+                        {m.contextWindow
+                          ? `${m.reasoningEfforts !== undefined ? " · " : ""}上下文 ${Math.round(m.contextWindow / 1000)}k`
+                          : ""}
                       </div>
                     )}
                   </div>
@@ -653,6 +669,34 @@ export function SubsessionRoutingSettings(props: {
                     .filter((m) => !routing.modelGovernance[modelGovernanceKey(r.type, m.id)]?.hidden)
                     .map((m) => ({ ...m, _rt: r.type }))
                 );
+            const selectedModelObj = current.model
+              ? runtimeModels.find((m) => m.id === current.model)
+              : undefined;
+            const selectedModelRuntime =
+              selectedRuntime ??
+              (selectedModelObj && "_rt" in selectedModelObj
+                ? (selectedModelObj._rt as InteractiveRuntimeType)
+                : undefined);
+            const presetEffortOptions = selectedModelObj
+              ? getModelReasoningEffortOptions(selectedModelObj, selectedModelRuntime)
+              : (() => {
+                  const pool = new Set<ReasoningEffort>();
+                  for (const m of runtimeModels) {
+                    const rt = selectedRuntime ?? ("_rt" in m ? (m._rt as InteractiveRuntimeType) : undefined);
+                    for (const opt of getModelReasoningEffortOptions(m, rt)) {
+                      pool.add(opt.id);
+                    }
+                  }
+                  const list =
+                    pool.size > 0
+                      ? sortReasoningEfforts([...pool])
+                      : (["low", "medium", "high", "xhigh", "max"] as ReasoningEffort[]);
+                  return list.map((id) => ({ id }));
+                })();
+            const effortDisabled = Boolean(selectedModelObj) && presetEffortOptions.length === 0;
+            const hasCustomEffort =
+              Boolean(current.reasoningEffort) &&
+              !presetEffortOptions.some((opt) => opt.id === current.reasoningEffort);
             const hasCustomModel =
               Boolean(current.model) && !runtimeModels.some((m) => m.id === current.model);
             const hasAny = Boolean(current.runtimeType || current.model || current.reasoningEffort);
@@ -741,8 +785,8 @@ export function SubsessionRoutingSettings(props: {
                   <select
                     className="routing-select effort"
                     aria-label={`${meta.title} 思考强度`}
-                    disabled={saving}
-                    value={current.reasoningEffort ?? ""}
+                    disabled={saving || effortDisabled}
+                    value={effortDisabled ? "" : current.reasoningEffort ?? ""}
                     onChange={(e) => {
                       const nextEff = (e.target.value || undefined) as ReasoningEffort | undefined;
                       void updatePreset(
@@ -753,13 +797,26 @@ export function SubsessionRoutingSettings(props: {
                     }}
                   >
                     <option value="">
-                      默认 ({SUBSESSION_PROFILE_DEFAULT_EFFORTS[key]})
+                      {effortDisabled
+                        ? "当前模型不支持调节思考"
+                        : `默认 (${SUBSESSION_PROFILE_DEFAULT_EFFORTS[key]})`}
                     </option>
-                    {EFFORT_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
+                    {hasCustomEffort && current.reasoningEffort && (
+                      <option value={current.reasoningEffort}>
+                        {current.reasoningEffort}（当前已存）
                       </option>
-                    ))}
+                    )}
+                    {presetEffortOptions.map((opt, idx) => {
+                      const effMeta = getReasoningEffortMeta(opt.id, opt, {
+                        index: idx,
+                        total: presetEffortOptions.length,
+                      });
+                      return (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.id}（{effMeta.desc}）
+                        </option>
+                      );
+                    })}
                   </select>
 
                   {hasAny && (

@@ -4,6 +4,7 @@ import {
   CodexAppServerAdapter,
   computeMissingCommandOutput,
   createStreamedCommandOutputState,
+  extractCodexEffortOptions,
   parseCodexProviderBaseUrl,
   recordStreamedCommandDelta,
   sanitizeCodexToolArgs,
@@ -288,4 +289,78 @@ it("streams live item/commandExecution/outputDelta for concurrent commands witho
   const completedCmd2 = events.find((e) => e.type === "tool_call" && e.toolCall.callId === "cmd_2" && e.toolCall.status === "error");
   expect(completedCmd2?.type === "tool_call" && completedCmd2.toolCall.exitCode).toBe(1);
   expect(events.some((e) => e.type === "runtime_activity")).toBe(true);
+});
+
+it("extracts native per-model Codex reasoning efforts including persistent, ultra, none, and empty lists", () => {
+  expect(
+    extractCodexEffortOptions({
+      model: "gpt-6.3-astra",
+      supportedReasoningEfforts: [
+        { reasoningEffort: "low", description: "Fast responses" },
+        { reasoningEffort: "medium" },
+        { reasoningEffort: "high" },
+        { reasoningEffort: "xhigh" },
+        { reasoningEffort: "max" },
+        { reasoningEffort: "persistent", description: "Keep working on long-running tasks" },
+      ],
+    })
+  ).toEqual([
+    { id: "low", description: "Fast responses" },
+    { id: "medium" },
+    { id: "high" },
+    { id: "xhigh" },
+    { id: "max" },
+    { id: "persistent", description: "Keep working on long-running tasks" },
+  ]);
+
+  expect(
+    extractCodexEffortOptions({
+      slug: "baobao321/gpt-6-sol",
+      supported_reasoning_levels: [{ effort: "none" }, { effort: "low" }, { effort: "ultra" }],
+    })
+  ).toEqual([{ id: "none" }, { id: "low" }, { id: "ultra" }]);
+
+  // Explicit empty array means the model does NOT support reasoning effort adjustment
+  expect(extractCodexEffortOptions({ slug: "baobao321/codex-auto-review", supported_reasoning_levels: [] })).toEqual([]);
+  // Missing field means capability unknown
+  expect(extractCodexEffortOptions({ slug: "legacy-model" })).toBeUndefined();
+});
+
+it.each(["none", "max", "persistent"])("forwards native Codex effort '%s' to turn/start verbatim without downgrading", async (effort) => {
+  let notifyHandler: ((method: string, params: Record<string, unknown>) => void) | undefined;
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation((cb) => {
+    notifyHandler = cb;
+  });
+  const request = vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method) => {
+    if (method === "initialize") return {};
+    if (method === "thread/start") {
+      return { thread: { id: "thr_eff" }, approvalPolicy: "on-request", sandbox: { type: "workspaceWrite" } };
+    }
+    if (method === "turn/start") {
+      queueMicrotask(() => notifyHandler?.("turn/completed", { threadId: "thr_eff", turnId: "t1", turn: { id: "t1", status: "completed" } }));
+      return { turn: { id: "t1" } };
+    }
+    return {};
+  });
+
+  const session = await new CodexAppServerAdapter().createSession({
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "",
+    runtimeConfig: { model: "gpt-6.3-astra", reasoningEffort: effort },
+    approvalPolicy: "ask-all",
+    mcpServers: [],
+  });
+  for await (const _ev of session.sendTurn("hello")) {
+    // drain
+  }
+  await session.close();
+  expect(request).toHaveBeenCalledWith(
+    "turn/start",
+    expect.objectContaining({ model: "gpt-6.3-astra", effort })
+  );
 });

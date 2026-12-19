@@ -546,14 +546,19 @@ export function resolveSubsessionDispatchConfig(
     }
   }
 
-  if (candidateEffort && modelObj?.reasoningEfforts?.length) {
-    const aligned = alignReasoningEffort(candidateEffort, modelObj.reasoningEfforts);
-    if (clampReasoningEffort(aligned, routing.maxReasoningEffort) !== aligned) {
-      throw new Error(`模型 "${modelObj.id}" 没有符合思考强度上限 ${routing.maxReasoningEffort} 的档位，请改用其他模型。`);
-    }
-    if (aligned !== candidateEffort) {
-      notes.push(`按模型支持档位 ${candidateEffort}→${aligned}`);
-      candidateEffort = aligned;
+  if (candidateEffort && modelObj?.reasoningEfforts !== undefined) {
+    if (modelObj.reasoningEfforts.length === 0) {
+      notes.push(`模型 "${modelObj.id}" 不支持调节思考模式，已忽略 ${candidateEffort}`);
+      candidateEffort = undefined;
+    } else {
+      const aligned = alignReasoningEffort(candidateEffort, modelObj.reasoningEfforts);
+      if (clampReasoningEffort(aligned, routing.maxReasoningEffort) !== aligned) {
+        throw new Error(`模型 "${modelObj.id}" 没有符合思考强度上限 ${routing.maxReasoningEffort} 的档位，请改用其他模型。`);
+      }
+      if (aligned !== candidateEffort) {
+        notes.push(`按模型支持档位 ${candidateEffort}→${aligned}`);
+        candidateEffort = aligned;
+      }
     }
   }
 
@@ -606,9 +611,11 @@ function formatCompactModelLine(item: EnrichedRuntimeModel): string {
       : "";
   const tagPart = tags.length > 0 ? ` [${tags.join(" | ")}]` : "";
   const effPart =
-    m.reasoningEfforts && m.reasoningEfforts.length > 0
-      ? ` efforts:${m.reasoningEfforts.join("/")}`
-      : "";
+    m.reasoningEfforts === undefined
+      ? ""
+      : m.reasoningEfforts.length > 0
+        ? ` efforts:${m.reasoningEfforts.join("/")}`
+        : " efforts:不支持调节";
   const rawNote = item.note || (m.description && m.description !== m.id && m.description !== m.label ? m.description : "");
   const cleanNote = rawNote.replace(/\s+/g, " ").trim();
   const notePart = cleanNote
