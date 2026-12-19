@@ -2,8 +2,11 @@ import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   cloneDefaultNotificationPreferences,
+  cloneDefaultSubsessionRouting,
   mergeNotificationPreferences,
+  mergeSubsessionRouting,
   normalizeNotificationPreferences,
+  normalizeSubsessionRouting,
   type AppSettings,
   type ApprovalPolicy,
   type CreateGlobalMcpInput,
@@ -42,6 +45,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultApprovalPolicy: "ask-all",
   runtimeBinaryOverrides: {},
   notifications: cloneDefaultNotificationPreferences(),
+  subsessionRouting: cloneDefaultSubsessionRouting(),
 };
 
 export class SettingsStore {
@@ -56,6 +60,7 @@ export class SettingsStore {
         ...DEFAULT_SETTINGS,
         runtimeBinaryOverrides: {},
         notifications: cloneDefaultNotificationPreferences(),
+        subsessionRouting: cloneDefaultSubsessionRouting(),
       };
     }
     try {
@@ -69,12 +74,14 @@ export class SettingsStore {
             ? { ...parsed.runtimeBinaryOverrides }
             : {},
         notifications: normalizeNotificationPreferences(parsed.notifications),
+        subsessionRouting: normalizeSubsessionRouting(parsed.subsessionRouting),
       };
     } catch {
       return {
         ...DEFAULT_SETTINGS,
         runtimeBinaryOverrides: {},
         notifications: cloneDefaultNotificationPreferences(),
+        subsessionRouting: cloneDefaultSubsessionRouting(),
       };
     }
   }
@@ -103,6 +110,9 @@ export class SettingsStore {
       notifications: patch.notifications
         ? mergeNotificationPreferences(current.notifications, patch.notifications)
         : current.notifications,
+      subsessionRouting: patch.subsessionRouting
+        ? mergeSubsessionRouting(current.subsessionRouting, patch.subsessionRouting)
+        : current.subsessionRouting,
     };
     const now = new Date().toISOString();
     this.db

@@ -170,6 +170,17 @@ export function SubsessionCard(props: {
   }, [props.revealFullText]);
 
   const runtimeType = block.runtimeType ?? targetChannel?.session?.runtimeType;
+  const effectiveModel = block.model ?? targetChannel?.session?.model;
+  const effectiveEffort = block.reasoningEffort ?? targetChannel?.session?.reasoningEffort;
+  const profileLabel =
+    block.profile && block.profile !== "inherit" ? block.profile : undefined;
+  const selectionReason = block.selectionReason;
+  const routingNote = block.routingNote;
+  const modelDisplay = effectiveModel
+    ? effectiveModel.includes("/")
+      ? effectiveModel.split("/").pop() || effectiveModel
+      : effectiveModel
+    : undefined;
   const displayTitle = block.title || targetChannel?.name;
   const canJump = Boolean(block.sessionId && targetChannel && onJumpToSession);
   const hasExpandableBody = Boolean(fullText && fullText.trim());
@@ -259,8 +270,38 @@ export function SubsessionCard(props: {
 
         <span className="subsession-card-title">{displayTitle}</span>
 
-        {block.summary && (
-          <span className="subsession-card-summary">{block.summary}</span>
+        {(modelDisplay || effectiveEffort || profileLabel) && (
+          <span
+            className="subsession-model-pill"
+            title={[
+              profileLabel ? `档位: ${profileLabel}` : "",
+              effectiveModel ? `模型: ${effectiveModel}` : "",
+              effectiveEffort ? `思考强度: ${effectiveEffort}` : "",
+              selectionReason ? `选型理由: ${selectionReason}` : "",
+              routingNote ? `策略调整: ${routingNote}` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          >
+            {profileLabel && <span className="subsession-profile-tag">{profileLabel}</span>}
+            {modelDisplay && <span className="subsession-model-name">{modelDisplay}</span>}
+            {effectiveEffort && <span className="subsession-effort-tag">{effectiveEffort}</span>}
+          </span>
+        )}
+
+        {routingNote && (
+          <span className="subsession-routing-note" title={routingNote}>
+            策略已调整
+          </span>
+        )}
+
+        {(selectionReason || block.summary) && (
+          <span
+            className="subsession-card-summary"
+            title={selectionReason ? `选型理由：${selectionReason}` : block.summary}
+          >
+            {isDispatch && selectionReason ? `选型：${selectionReason}` : block.summary}
+          </span>
         )}
 
         <span className="subsession-card-right">

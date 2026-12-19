@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  alignReasoningEffort,
+  clampReasoningEffort,
   cloneDefaultNotificationPreferences,
+  cloneDefaultSubsessionRouting,
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateGlobalMcpInputSchema,
   CreateOfferInputSchema,
   mergeNotificationPreferences,
+  mergeSubsessionRouting,
+  modelGovernanceKey,
   normalizeMcpServerPayload,
   normalizeNotificationPreferences,
+  normalizeSubsessionRouting,
   parseMcpServerInput,
   slugifyBotId,
   UpdateAppSettingsInputSchema,
@@ -112,6 +118,56 @@ describe("shared Zod v4 schemas", () => {
     expect(normalized.mutedChannelIds).toEqual(["ch_a"]);
     expect(normalized.kinds.automation_completed).toEqual({ inApp: true, system: true });
     expect(normalized.kinds.turn_failed).toEqual({ inApp: true, system: true });
+  });
+
+  it("validates, merges, and normalizes subsession routing preferences", () => {
+    const key62 = modelGovernanceKey("codex-app", "gpt-6.2-astra");
+    const key63 = modelGovernanceKey("codex-app", "gpt-6.3-astra");
+    const patch = UpdateAppSettingsInputSchema.parse({
+      subsessionRouting: {
+        routingGuidance: "  小任务用 OpenCode 便宜模型，审查用 Codex 最新版  ",
+        inheritPrimaryModel: false,
+        restrictToAllowedModels: true,
+        maxReasoningEffort: "high",
+        presets: {
+          deep: { runtimeType: "codex-app", model: "gpt-6.3-astra", reasoningEffort: "high" },
+        },
+        modelGovernance: {
+          [key62]: { hidden: true, recommended: true },
+          [key63]: { recommended: true, note: "  性价比主力  " },
+        },
+      },
+    });
+
+    const base = cloneDefaultSubsessionRouting();
+    expect(base.inheritPrimaryModel).toBe(false);
+    expect(base.routingGuidance).toBe("");
+    const merged = mergeSubsessionRouting(base, patch.subsessionRouting!);
+    expect(merged.routingGuidance).toBe("小任务用 OpenCode 便宜模型，审查用 Codex 最新版");
+    expect(merged.restrictToAllowedModels).toBe(true);
+    expect(merged.maxReasoningEffort).toBe("high");
+    expect(merged.presets.deep).toEqual({
+      runtimeType: "codex-app",
+      model: "gpt-6.3-astra",
+      reasoningEffort: "high",
+    });
+    // hidden supersedes recommended
+    expect(merged.modelGovernance[key62]).toEqual({ hidden: true });
+    expect(merged.modelGovernance[key63]).toEqual({ recommended: true, note: "性价比主力" });
+
+    // clearing preset / governance entries removes them cleanly
+    const cleared = mergeSubsessionRouting(merged, {
+      presets: { deep: null },
+      modelGovernance: { [key62]: null },
+    });
+    expect(cleared.presets.deep).toBeUndefined();
+    expect(cleared.modelGovernance[key62]).toBeUndefined();
+
+    expect(normalizeSubsessionRouting({ maxReasoningEffort: "invalid" }).maxReasoningEffort).toBeNull();
+    expect(clampReasoningEffort("xhigh", "high")).toBe("high");
+    expect(clampReasoningEffort("medium", "high")).toBe("medium");
+    expect(alignReasoningEffort("max", ["low", "medium", "high", "xhigh"])).toBe("xhigh");
+    expect(alignReasoningEffort("low", ["medium", "high"])).toBe("medium");
   });
 });
 

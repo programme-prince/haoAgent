@@ -194,6 +194,37 @@ export function detectSensitiveMemory(text: string): SensitiveDetectionResult {
   return { sensitive: false, label: "" };
 }
 
+export interface SensitiveRedactionResult {
+  text: string;
+  redacted: boolean;
+  matchedLabels: string[];
+}
+
+/**
+ * Redacts sensitive personal/secret patterns (phone, ID card, email, bank card,
+ * API keys/passwords, home address, WeChat ID) in free-form conversation text so
+ * cross-session search or external embedding calls cannot bypass the privacy vault.
+ */
+export function redactSensitiveText(text: string): SensitiveRedactionResult {
+  if (!text) return { text: "", redacted: false, matchedLabels: [] };
+  let out = text;
+  const labels = new Set<string>();
+  for (const rule of SENSITIVE_PATTERNS) {
+    const flags = rule.regex.flags.includes("g") ? rule.regex.flags : `${rule.regex.flags}g`;
+    const globalRegex = new RegExp(rule.regex.source, flags);
+    if (globalRegex.test(out)) {
+      labels.add(rule.label);
+      globalRegex.lastIndex = 0;
+      out = out.replace(globalRegex, `[已脱敏:${rule.label}]`);
+    }
+  }
+  return {
+    text: out,
+    redacted: labels.size > 0,
+    matchedLabels: Array.from(labels),
+  };
+}
+
 export function inferPrivacyLabel(text: string, fallback = "隐私信息"): string {
   const detected = detectSensitiveMemory(text);
   if (detected.sensitive && detected.label) {

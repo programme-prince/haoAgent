@@ -2,6 +2,13 @@ import { SideChats } from "./side-chat.js";
 import { readClaudeContext } from "./claude-context.js";
 import { readCodexContext } from "./codex-context.js";
 import { readOpenCodeContext } from "./opencode-context.js";
+import {
+  buildAvailableRuntimesSummaryForListSubsessions,
+  buildLeanSubsessionPromptContext,
+  formatAvailableModelsToolOutput,
+  resolveSubsessionDispatchConfig,
+  type ListAvailableModelsParams,
+} from "./subsession-routing.js";
 import crypto from "node:crypto";
 import { taskProject } from "./project-root.js";
 import fs from "node:fs";
@@ -44,6 +51,8 @@ import {
   type BotDispatchTimelineBlock,
   type ChannelRecord,
   type CloseWorkItemInput,
+  type ConversationSearchInput,
+  type ConversationSearchResult,
   type CreateAutomationInput,
   type CreateChannelInput,
   type CreateOfferInput,
@@ -68,6 +77,7 @@ import {
   type RuntimeEvent,
   type RuntimeType,
   type SendMessageInput,
+  type SubsessionProfile,
   type SubsessionProgress,
   type SubsessionTimelineBlock,
   type ToolCallSnapshot,
@@ -87,7 +97,8 @@ import type {
   HubCallerContext,
   HubTokenRegistry,
 } from "@haoagent/hub-mcp";
-import { detectSensitiveMemory, inferPrivacyLabel, type BotMemoryStore } from "@haoagent/memory";
+import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type BotMemoryStore } from "@haoagent/memory";
+import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
 import type { RuntimeManager, RuntimeSession } from "@haoagent/runtime";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
@@ -429,6 +440,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly toolOutputStore: ToolOutputStore;
   readonly checkpoints: Checkpoints;
   readonly projectRuns: ProjectRuns;
+  readonly conversationSearch: ConversationSearchIndex;
   private readonly terminalAuthStore: TerminalAuthStore;
 
   readonly sideChats: SideChats;
@@ -446,8 +458,10 @@ export class CollabEngine implements HubBackendBridge {
     private readonly dataDir?: string,
     private readonly workItemStore?: WorkItemStore,
     private readonly offerHub?: OfferHub,
-    private readonly automationEngine?: AutomationEngine
+    private readonly automationEngine?: AutomationEngine,
+    conversationSearchOptions?: ConversationSearchOptions
   ) {
+    this.conversationSearch = new ConversationSearchIndex(this.db, conversationSearchOptions);
     this.toolOutputStore = new ToolOutputStore({
       onFlush: (snapshot, delta) => {
         this.eventBus.emit(snapshot.channelId, snapshot.traceId, {
@@ -1086,6 +1100,7 @@ export class CollabEngine implements HubBackendBridge {
     const children = this.db.prepare("SELECT id FROM channels WHERE parent_session_id = ?").all(channelId) as { id: string }[];
     const deleted = this.db.prepare("DELETE FROM channels WHERE id = ? RETURNING parent_session_id").get(channelId);
     if (!deleted) return false;
+    this.conversationSearch.removeChannel(channelId);
     if (typeof deleted.parent_session_id === "string") {
       this.publishTaskChannels(deleted.parent_session_id);
       this.scheduleTaskDelivery(deleted.parent_session_id);
@@ -1204,12 +1219,13 @@ export class CollabEngine implements HubBackendBridge {
     return readClaudeContext(row.cwd, row.external_session_id, configDir || undefined);
   }
 
-  messageContext(channelId: string, messageId: string): MessageRecord[] {
+  messageContext(channelId: string, messageId: string, windowSize = 8): MessageRecord[] {
+    const bound = Math.max(1, Math.min(20, Math.floor(windowSize)));
     const rows = this.db.prepare(`SELECT * FROM (
-        SELECT * FROM messages WHERE channel_id = ? AND id <= ? ORDER BY id DESC LIMIT 9
+        SELECT * FROM messages WHERE channel_id = ? AND id <= ? ORDER BY id DESC LIMIT ?
       ) UNION ALL SELECT * FROM (
-        SELECT * FROM messages WHERE channel_id = ? AND id > ? ORDER BY id ASC LIMIT 8
-      ) ORDER BY id ASC`).all(channelId, messageId, channelId, messageId) as unknown as MessageRow[];
+        SELECT * FROM messages WHERE channel_id = ? AND id > ? ORDER BY id ASC LIMIT ?
+      ) ORDER BY id ASC`).all(channelId, messageId, bound + 1, channelId, messageId, bound) as unknown as MessageRow[];
     return rows.some(row => row.id === messageId) ? rows.map(row => this.rowToMessage(row)) : [];
   }
 
@@ -1442,6 +1458,13 @@ export class CollabEngine implements HubBackendBridge {
           if (channel.type === "group") {
             this.syncGroupChatLog(channel.id);
           }
+          this.conversationSearch.indexMessage({
+            id: messageId,
+            channelId: channel.id,
+            senderType: currentMsg.senderType,
+            content: applied.content,
+            status: currentMsg.status,
+          });
 
           const updatedRow = this.db
             .prepare("SELECT * FROM messages WHERE id = ?")
@@ -1536,6 +1559,13 @@ export class CollabEngine implements HubBackendBridge {
       .prepare("SELECT * FROM messages WHERE id = ?")
       .get(messageId) as unknown as MessageRow;
     const updatedMessage = this.rowToMessage(updatedRow);
+    this.conversationSearch.indexMessage({
+      id: updatedMessage.id,
+      channelId: updatedMessage.channelId,
+      senderType: updatedMessage.senderType,
+      content: updatedMessage.content,
+      status: updatedMessage.status,
+    });
     const updatedRevision = updatedMessage.revisions?.find((r) => r.id === revisionId) ?? {
       ...revisionRecord,
       status: "reverted",
@@ -3255,10 +3285,25 @@ export class CollabEngine implements HubBackendBridge {
     return this.listMessages(ctx.channelId, limit);
   }
 
+  private canSearchAllBots(bot: BotConfig | null): boolean {
+    return Boolean(bot?.isMaster || bot?.allowCrossBotSearch);
+  }
+
+  private getAccessibleChannelIds(ctx: HubCallerContext, includeArchived: boolean): string[] | null {
+    const bot = this.botRegistry.getBot(ctx.botId);
+    if (this.canSearchAllBots(bot)) {
+      return null;
+    }
+    const all = this.listChannels(includeArchived);
+    return all
+      .filter((ch) => ch.memberBotIds.includes(ctx.botId) || ch.id === ctx.channelId)
+      .map((ch) => ch.id);
+  }
+
   async listAccessibleChannels(ctx: HubCallerContext): Promise<ChannelSummaryItem[]> {
     const bot = this.botRegistry.getBot(ctx.botId);
     const all = this.listChannels();
-    const visible = bot?.isMaster
+    const visible = this.canSearchAllBots(bot)
       ? all
       : all.filter((ch) => ch.memberBotIds.includes(ctx.botId) || ch.id === ctx.channelId);
 
@@ -3266,13 +3311,14 @@ export class CollabEngine implements HubBackendBridge {
       const lastMsg = this.db
         .prepare("SELECT content FROM messages WHERE channel_id = ? ORDER BY id DESC LIMIT 1")
         .get(ch.id) as { content: string } | undefined;
+      const preview = redactSensitiveText((lastMsg?.content ?? "").replace(/\s+/g, " ").slice(0, 140)).text;
       return {
         id: ch.id,
         type: ch.type,
         name: ch.name,
         memberBotIds: ch.memberBotIds,
         updatedAt: ch.updatedAt,
-        lastMessagePreview: (lastMsg?.content ?? "").replace(/\s+/g, " ").slice(0, 140),
+        lastMessagePreview: preview,
       };
     });
   }
@@ -3280,15 +3326,50 @@ export class CollabEngine implements HubBackendBridge {
   async readChannelMessages(
     ctx: HubCallerContext,
     channelId: string,
-    limit: number
+    limit: number,
+    options?: { aroundMessageId?: string; window?: number }
   ): Promise<MessageRecord[]> {
     const target = this.getChannel(channelId);
     if (!target) throw new Error(`频道不存在: ${channelId}`);
     const bot = this.botRegistry.getBot(ctx.botId);
-    if (!bot?.isMaster && !target.memberBotIds.includes(ctx.botId) && target.id !== ctx.channelId) {
+    if (!this.canSearchAllBots(bot) && !target.memberBotIds.includes(ctx.botId) && target.id !== ctx.channelId) {
       throw new Error(`无权读取未参与的频道: ${channelId}`);
     }
-    return this.listMessages(channelId, limit);
+    const rawMessages = options?.aroundMessageId
+      ? this.messageContext(channelId, options.aroundMessageId, options.window ?? 4)
+      : this.listMessages(channelId, limit);
+
+    // Cross-channel reads redact sensitive patterns so the privacy vault cannot be bypassed
+    if (channelId !== ctx.channelId) {
+      return rawMessages.map((msg) => {
+        const redacted = redactSensitiveText(msg.content);
+        return redacted.redacted ? { ...msg, content: redacted.text } : msg;
+      });
+    }
+    return rawMessages;
+  }
+
+  async searchConversations(
+    ctx: HubCallerContext,
+    input: ConversationSearchInput
+  ): Promise<ConversationSearchResult> {
+    const bot = this.botRegistry.getBot(ctx.botId);
+    const allowAll = this.canSearchAllBots(bot);
+    const includeArchived = input.includeArchived !== false;
+    const accessibleChannelIds = this.getAccessibleChannelIds(ctx, includeArchived);
+    if (input.channelId && accessibleChannelIds !== null && !accessibleChannelIds.includes(input.channelId)) {
+      return {
+        queries: input.queries,
+        scope: "own_channels",
+        totalFound: 0,
+        hits: [],
+      };
+    }
+    return this.conversationSearch.searchForBot({
+      accessibleChannelIds,
+      scope: allowAll ? "all_bots" : "own_channels",
+      input,
+    });
   }
 
   async resetSession(ctx: HubCallerContext, reason?: string): Promise<Record<string, unknown>> {
@@ -3671,13 +3752,16 @@ export class CollabEngine implements HubBackendBridge {
     const startMs = task.created_at ? Date.parse(task.created_at) : NaN;
     const endMs = Date.parse(task.updated_at);
     const durationMs = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? endMs - startMs : undefined;
+    const childChannel = this.getChannel(task.child_id);
     const block: SubsessionTimelineBlock = {
       type: "subsession",
       kind: "report",
       sessionId: task.child_id,
       taskId: task.id,
       title: task.title,
-      runtimeType: this.getChannel(task.child_id)?.session?.runtimeType,
+      runtimeType: childChannel?.session?.runtimeType,
+      model: childChannel?.session?.model,
+      reasoningEffort: childChannel?.session?.reasoningEffort,
       state: task.state,
       summary: summarizeSubsessionText(task.result),
       durationMs,
@@ -3732,6 +3816,8 @@ export class CollabEngine implements HubBackendBridge {
       taskId: ctx.traceId,
       title: String(task.title),
       runtimeType: childChannel?.session?.runtimeType,
+      model: childChannel?.session?.model,
+      reasoningEffort: childChannel?.session?.reasoningEffort,
       state: "blocker",
       summary: summarizeSubsessionText(trimmedSummary),
     };
@@ -3812,6 +3898,7 @@ export class CollabEngine implements HubBackendBridge {
       await this.waitForChannelIdle(channelId, 5000);
     }));
     // Force-settle any turns that missed the shutdown deadline so SQLite never retains stale streaming rows.
+    this.conversationSearch.stop();
     this.toolOutputStore.dispose();
     this.liveStreamingMessages.clear();
     this.recoverInterruptedMessages();
@@ -3894,9 +3981,11 @@ export class CollabEngine implements HubBackendBridge {
     params: {
       title: string;
       task: string;
+      profile?: SubsessionProfile;
       runtimeType?: InteractiveRuntimeType;
       model?: string;
       reasoningEffort?: ReasoningEffort;
+      selectionReason?: string;
       approvalPolicy?: ApprovalPolicy;
       sessionId?: string;
       workspaceRoot?: string;
@@ -3921,8 +4010,25 @@ export class CollabEngine implements HubBackendBridge {
     const fallbackRuntime: InteractiveRuntimeType = isInteractiveRuntime(callerChannel.session.runtimeType)
       ? callerChannel.session.runtimeType
       : "codex-app";
+    const appSettings = this.settingsStore?.getSettings();
+    const cachedRuntimes = this.runtimeManager
+      .getCachedHealth()
+      .filter((r) => r.available && isInteractiveRuntime(r.type));
+    const primaryBaseline = {
+      runtimeType: fallbackRuntime,
+      model: callerChannel.session.model,
+      reasoningEffort: callerChannel.session.reasoningEffort,
+    };
+    const botBaseline = {
+      runtimeType: bot.runtimeType,
+      model: bot.runtimeConfig.model,
+      reasoningEffort: bot.runtimeConfig.reasoningEffort,
+    };
     let targetChannel: ChannelRecord;
     let effectiveRuntime: InteractiveRuntimeType;
+    let resolvedProfile: SubsessionProfile | undefined;
+    let resolvedSelectionReason: string | undefined;
+    let routingNote: string | undefined;
     const requestedPolicy = clampApprovalPolicy(
       params.approvalPolicy,
       callerChannel.session.approvalPolicy
@@ -3965,16 +4071,39 @@ export class CollabEngine implements HubBackendBridge {
         throw new Error(`该分会话绑定 ${existing.workspaceRoot}，请为 ${project} 新建分会话`);
       }
       const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
-      if (
-        params.runtimeType !== undefined ||
-        params.model !== undefined ||
-        params.reasoningEffort !== undefined ||
-        reusePolicy !== existing.session.approvalPolicy
-      ) {
+      const resolved = resolveSubsessionDispatchConfig({
+        profile: params.profile,
+        runtimeType: params.runtimeType,
+        model: params.model,
+        reasoningEffort: params.reasoningEffort,
+        selectionReason: params.selectionReason,
+        isReuse: true,
+        existing: {
+          runtimeType: isInteractiveRuntime(existing.session.runtimeType)
+            ? existing.session.runtimeType
+            : undefined,
+          model: existing.session.model,
+          reasoningEffort: existing.session.reasoningEffort,
+        },
+        primary: primaryBaseline,
+        bot: botBaseline,
+        routing: appSettings?.subsessionRouting,
+        availableRuntimes: cachedRuntimes,
+      });
+      resolvedProfile = resolved.profile;
+      resolvedSelectionReason = resolved.selectionReason;
+      routingNote = resolved.routingNote;
+      if (routingNote) {
+        console.warn(`[dispatch_subsession] 路由策略调整：${routingNote}`);
+      }
+      const runtimeChanged = resolved.runtimeType !== existing.session.runtimeType;
+      const modelChanged = resolved.model !== existing.session.model;
+      const effortChanged = resolved.reasoningEffort !== existing.session.reasoningEffort;
+      if (runtimeChanged || modelChanged || effortChanged || reusePolicy !== existing.session.approvalPolicy) {
         targetChannel = await this.updateSessionConfig(existing.id, {
-          runtimeType: params.runtimeType,
-          model: params.model,
-          reasoningEffort: params.reasoningEffort,
+          runtimeType: resolved.runtimeType,
+          model: resolved.model ?? null,
+          reasoningEffort: resolved.reasoningEffort ?? null,
           approvalPolicy: reusePolicy,
         });
       } else {
@@ -3984,8 +4113,25 @@ export class CollabEngine implements HubBackendBridge {
         ? targetChannel.session!.runtimeType as InteractiveRuntimeType
         : "codex-app";
     } else {
-      effectiveRuntime = params.runtimeType ?? fallbackRuntime;
-      const appSettings = this.settingsStore?.getSettings();
+      const resolved = resolveSubsessionDispatchConfig({
+        profile: params.profile,
+        runtimeType: params.runtimeType,
+        model: params.model,
+        reasoningEffort: params.reasoningEffort,
+        selectionReason: params.selectionReason,
+        isReuse: false,
+        primary: primaryBaseline,
+        bot: botBaseline,
+        routing: appSettings?.subsessionRouting,
+        availableRuntimes: cachedRuntimes,
+      });
+      effectiveRuntime = resolved.runtimeType;
+      resolvedProfile = resolved.profile;
+      resolvedSelectionReason = resolved.selectionReason;
+      routingNote = resolved.routingNote;
+      if (routingNote) {
+        console.warn(`[dispatch_subsession] 路由策略调整：${routingNote}`);
+      }
       const primaryWorkspace =
         project ||
         callerChannel.workspaceRoot ||
@@ -3998,8 +4144,8 @@ export class CollabEngine implements HubBackendBridge {
           runtimeType: effectiveRuntime,
           parentSessionId: callerChannel.id,
           name: params.title.slice(0, 80),
-          model: params.model,
-          reasoningEffort: params.reasoningEffort,
+          model: resolved.model,
+          reasoningEffort: resolved.reasoningEffort,
           approvalPolicy: requestedPolicy ?? callerChannel.session.approvalPolicy,
         },
         {
@@ -4026,6 +4172,11 @@ export class CollabEngine implements HubBackendBridge {
         taskId: subTraceId,
         title: params.title,
         runtimeType: effectiveRuntime,
+        model: targetChannel.session?.model,
+        reasoningEffort: targetChannel.session?.reasoningEffort,
+        ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+        ...(resolvedSelectionReason ? { selectionReason: resolvedSelectionReason } : {}),
+        ...(routingNote ? { routingNote } : {}),
         summary: summarizeSubsessionText(params.task),
       };
       if (this.appendStoredBlock(messageId, block)) this.publishStoredBlock(messageId, block);
@@ -4091,6 +4242,9 @@ export class CollabEngine implements HubBackendBridge {
         runtime_type: effectiveRuntime,
         model: targetChannel.session?.model ?? null,
         reasoning_effort: targetChannel.session?.reasoningEffort ?? null,
+        ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+        ...(resolvedSelectionReason ? { selection_reason: resolvedSelectionReason } : {}),
+        ...(routingNote ? { routing_note: routingNote } : {}),
         approval_policy: targetChannel.session?.approvalPolicy ?? null,
         will_notify: params.notifyOnComplete,
         ...(params.notifyOnComplete && { next_step: "同轮开启自动回报的分会话全部结束后会汇总回传。完成其他独立工作后请结束本轮，无需调用等待、列表或读频道工具。" }),
@@ -4110,6 +4264,9 @@ export class CollabEngine implements HubBackendBridge {
       runtime_type: effectiveRuntime,
       model: targetChannel.session?.model ?? null,
       reasoning_effort: targetChannel.session?.reasoningEffort ?? null,
+      ...(resolvedProfile ? { profile: resolvedProfile } : {}),
+      ...(resolvedSelectionReason ? { selection_reason: resolvedSelectionReason } : {}),
+      ...(routingNote ? { routing_note: routingNote } : {}),
       approval_policy: targetChannel.session?.approvalPolicy ?? null,
       message_id: result.message.id,
       reply_text: result.finalText,
@@ -4239,25 +4396,78 @@ export class CollabEngine implements HubBackendBridge {
       };
     });
 
-    const availableRuntimes = this.runtimeManager
+    const cachedRuntimes = this.runtimeManager
       .getCachedHealth()
-      .filter((r) => r.available && isInteractiveRuntime(r.type))
-      .map((r) => ({
-        runtime_type: r.type,
-        models: (r.models ?? []).slice(0, 20).map((m) => ({
-          id: m.id,
-          label: m.label,
-          is_default: Boolean(m.isDefault),
-          reasoning_efforts: m.reasoningEfforts ?? [],
-        })),
-      }));
+      .filter((r) => r.available && isInteractiveRuntime(r.type));
+    const routing = this.settingsStore?.getSettings().subsessionRouting;
+    const availableRuntimes = routing
+      ? buildAvailableRuntimesSummaryForListSubsessions({ cachedRuntimes, routing })
+      : cachedRuntimes.map((r) => ({
+          runtime_type: r.type,
+          model_count: (r.models ?? []).length,
+          default_model: (r.models ?? []).find((m) => m.isDefault)?.id ?? null,
+          hint: "调用 list_available_models 查看完整分页模型列表",
+        }));
 
     return {
       bot_id: ctx.botId,
       is_primary_session: Boolean(caller?.session?.primary),
       subsessions: sessions,
       available_runtimes: availableRuntimes,
+      ...(routing
+        ? {
+            routing_policy: {
+              routing_guidance: routing.routingGuidance || null,
+              inherit_primary_model: routing.inheritPrimaryModel,
+              restrict_to_allowed_models: routing.restrictToAllowedModels,
+              max_reasoning_effort: routing.maxReasoningEffort,
+            },
+          }
+        : {}),
     };
+  }
+
+  async listAvailableModels(
+    ctx: HubCallerContext,
+    params: ListAvailableModelsParams & { refresh?: boolean }
+  ): Promise<string> {
+    const appSettings = this.settingsStore?.getSettings();
+    if (params.refresh && params.runtimeType) {
+      const override = appSettings?.runtimeBinaryOverrides?.[params.runtimeType];
+      try {
+        await this.runtimeManager.checkHealth(params.runtimeType, override);
+      } catch {
+        // fallback to cached health
+      }
+    }
+    const cachedRuntimes = this.runtimeManager
+      .getCachedHealth()
+      .filter((r) => r.available && isInteractiveRuntime(r.type));
+    const caller = this.getChannel(ctx.channelId);
+    const rootId = caller?.session?.primary ? caller.id : caller?.session?.parentSessionId;
+    const primaryChannel = caller?.session?.primary ? caller : rootId ? this.getChannel(rootId) : undefined;
+    const primaryRuntime = isInteractiveRuntime(primaryChannel?.session?.runtimeType)
+      ? primaryChannel!.session!.runtimeType
+      : undefined;
+    return formatAvailableModelsToolOutput({
+      cachedRuntimes,
+      routing: appSettings?.subsessionRouting ?? {
+        routingGuidance: "",
+        inheritPrimaryModel: false,
+        restrictToAllowedModels: false,
+        maxReasoningEffort: null,
+        presets: {},
+        modelGovernance: {},
+      },
+      primary: primaryRuntime
+        ? {
+            runtimeType: primaryRuntime,
+            model: primaryChannel?.session?.model,
+            reasoningEffort: primaryChannel?.session?.reasoningEffort,
+          }
+        : undefined,
+      query: params,
+    });
   }
 
   async postToChannel(
@@ -5271,31 +5481,32 @@ export class CollabEngine implements HubBackendBridge {
       const cachedRuntimes = this.runtimeManager
         .getCachedHealth()
         .filter((r) => r.available && isInteractiveRuntime(r.type));
-      const modelCatalogLines = cachedRuntimes.map((r) => {
-        const modelsStr = (r.models ?? [])
-          .slice(0, 10)
-          .map((m) => {
-            const effs = m.reasoningEfforts?.length ? ` [${m.reasoningEfforts.join("/")}]` : "";
-            return `\`${m.id}\`${m.isDefault ? "(默认)" : ""}${effs}`;
+      const routing = this.settingsStore?.getSettings().subsessionRouting;
+      const primaryRuntime: InteractiveRuntimeType = isInteractiveRuntime(channel.session.runtimeType)
+        ? channel.session.runtimeType
+        : "codex-app";
+      const leanContext = routing
+        ? buildLeanSubsessionPromptContext({
+            cachedRuntimes,
+            routing,
+            primary: {
+              runtimeType: primaryRuntime,
+              model: channel.session.model,
+              reasoningEffort: channel.session.reasoningEffort,
+            },
           })
-          .join(", ");
-        return `- \`${r.type}\`: ${modelsStr || "使用 CLI 默认模型"}`;
-      });
-      const catalogSection =
-        modelCatalogLines.length > 0
-          ? `\n本机当前探测到的可用引擎与模型：\n${modelCatalogLines.join("\n")}\n`
-          : "";
+        : "";
       parts.push(
-        `## 主会话编排能力（分会话派活）\n` +
-          `你当前处于本 Bot 的**主会话（协调者）**。当用户交给你的任务适合分级协作（例如：强模型高推理先做架构/Plan → 经济或快速模型实现代码 → 强模型高推理做审查验收），或需要不同引擎（\`codex-app\` / \`claude-sdk\` / \`opencode\`）并行分工时，你可以主动调用 Hub MCP 分会话工具：\n` +
-          `- \`dispatch_subsession\`：在当前主会话下新建（或通过 \`session_id\` 复用）分会话并派发子任务，支持自由指定：\n` +
-          `  - \`runtime_type\`（\`"codex-app"\` / \`"claude-sdk"\` / \`"opencode"\`）\n` +
-          `  - \`workspace_root\`：审查或修改项目时传入目标项目根目录的绝对路径（HTTP 参数为 workspaceRoot），不要用 Bot 目录代替。不同项目请新建分会话。\n` +
-          `  - \`model\`（指定具体模型 ID）与 \`reasoning_effort\`（\`low\` / \`medium\` / \`high\` / \`xhigh\` / \`max\`）\n` +
-          `  - \`approval_policy\`（\`ask-all\` / \`auto-safe\` / \`full-auto\`，不传则继承主会话权限）\n` +
+        `## 主会话编排能力（分会话动态派活）\n` +
+          `你当前处于本 Bot 的**主会话（协调者）**。当任务适合并行拆分、跨 Agent 分工或隔离上下文时，请按以下**动态三步法**派发分会话：\n` +
+          `1. **先查实时引擎与模型池**：派发前先调用 \`list_available_models\`（不传参数看本机所有在线 Agent 及上游供应商总览；传 \`runtime_type\` 看该 Agent 的完整分页清单，支持 \`provider\`/\`query\`/\`latest_only\`/\`page\` 过滤，切勿凭记忆瞎猜模型，因为各 Agent 下可能挂载了中转站/DeepSeek/Kimi/GLM/新版本等动态模型）。\n` +
+          `2. **先选 Agent，再选模型，最后定思考强度**：\n` +
+          `   - 根据任务复杂度与性价比动态匹配：轻量/探索/文档/小改动优先跨 Agent 挑便宜、快速或免费模型 + \`low\`/\`medium\`；常规开发选均衡主力模型 + \`medium\`；架构规划与代码审查选强模型 + \`high\`（极复杂/高风险才用 \`xhigh\`/\`max\`），代码审查可优先考虑异构 Agent/模型交叉验收；\n` +
+          `   - **同系列模型优先选最新版本号**（清单中标注「同系最新」或「已有更新」时，除非用户明确指定，不要选已有新版的旧型号）。\n` +
+          `3. **显式派发并附选型理由**：调用 \`dispatch_subsession\` 时显式传入 \`runtime_type\`、\`model\`、\`reasoning_effort\` 与简短 \`selection_reason\`（说明为何选此 Agent、模型与强度），审查或修改项目时传入 \`workspace_root\`（目标项目根目录绝对路径；不同项目请新建分会话）。\n` +
           `默认异步派发。同轮任务全部结束后，后台一次唤醒你并附上结果。派发后完成其他独立工作就结束本轮；开启自动回报时无需等待、列会话、读取子频道或执行命令检查进度。\n` +
-          `工具不可用时，向 ${this.getHubMcpUrl().replace(/\/mcp$/, "")}/api/v1/channels/${channel.id}/dispatch-subsession POST JSON {"title":"任务标题","task":"任务要求","runtimeType":"claude-sdk"}。Authorization 使用 Bearer 加环境变量 HAOAGENT_DISPATCH_AUTH，只放在请求头。此入口同样登记回报。\n` +
-          catalogSection +
+          `工具不可用时，向 ${this.getHubMcpUrl().replace(/\/mcp$/, "")}/api/v1/channels/${channel.id}/dispatch-subsession POST JSON {"title":"任务标题","task":"任务要求","runtimeType":"codex-app"}。Authorization 使用 Bearer 加环境变量 HAOAGENT_DISPATCH_AUTH，只放在请求头。此入口同样登记回报。\n` +
+          leanContext +
           `拿到分会话返回的结果后，由你负责审查、整合、验证并继续推进后续工作。`
       );
     } else if (channel.type === "dm" && !channel.session?.primary) {
@@ -5353,6 +5564,13 @@ export class CollabEngine implements HubBackendBridge {
       .run(now, params.channelId);
 
     const record: MessageRecord = { ...params, id, createdAt: options?.originalStart ?? now, updatedAt: now };
+    this.conversationSearch.indexMessage({
+      id: record.id,
+      channelId: record.channelId,
+      senderType: record.senderType,
+      content: record.content,
+      status: record.status,
+    });
     if (options?.publish !== false) this.publishMessage(record);
     return record;
   }
@@ -5400,7 +5618,15 @@ export class CollabEngine implements HubBackendBridge {
     const row = this.db
       .prepare("SELECT * FROM messages WHERE id = ?")
       .get(messageId) as unknown as MessageRow;
-    return this.rowToMessage(row);
+    const updated = this.rowToMessage(row);
+    this.conversationSearch.indexMessage({
+      id: updated.id,
+      channelId: updated.channelId,
+      senderType: updated.senderType,
+      content: updated.content,
+      status: updated.status,
+    });
+    return updated;
   }
 
   private saveRuntimeSession(

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  BotConfig,
-  ReasoningEffort,
-  RuntimeHealthInfo,
-  RuntimeModelOption,
-  RuntimeType,
+import {
+  modelGovernanceKey,
+  type BotConfig,
+  type ModelGovernanceEntry,
+  type ReasoningEffort,
+  type RuntimeHealthInfo,
+  type RuntimeModelOption,
+  type RuntimeType,
 } from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconSearch } from "../icons.js";
 import { ModelBrandIcon } from "./ModelBrandIcon.js";
@@ -159,12 +161,14 @@ export function ModelPicker(props: {
   selectedModel?: string;
   selectedEffort?: ReasoningEffort;
   runtime?: RuntimeHealthInfo;
+  modelGovernance?: Record<string, ModelGovernanceEntry>;
   align?: "left" | "right";
   defaultOpen?: boolean;
   onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort }) => Promise<void>;
 }) {
   const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const [search, setSearch] = useState("");
+  const [showHiddenModels, setShowHiddenModels] = useState(false);
   const [previewModel, setPreviewModel] = useState<{ model: string | undefined } | null>(null);
   const [previewEffort, setPreviewEffort] = useState<ReasoningEffort | null>(null);
   const [isDraggingEffort, setIsDraggingEffort] = useState(false);
@@ -253,16 +257,41 @@ export function ModelPicker(props: {
     }
   }, [configuredEffort, isDraggingEffort, previewEffort]);
 
+  const governanceFor = useCallback(
+    (modelId: string): ModelGovernanceEntry | undefined =>
+      props.modelGovernance?.[modelGovernanceKey(effectiveRuntimeType, modelId)],
+    [props.modelGovernance, effectiveRuntimeType]
+  );
+
+  const hiddenModelsCount = useMemo(
+    () =>
+      allModels.filter(
+        (m) => Boolean(governanceFor(m.id)?.hidden) && m.id !== activeModelId
+      ).length,
+    [allModels, governanceFor, activeModelId]
+  );
+
   const q = search.trim().toLowerCase();
   const filteredModels = useMemo(() => {
-    if (!q) return allModels;
-    return allModels.filter(
-      (m) =>
+    const visible = allModels.filter((m) => {
+      const gov = governanceFor(m.id);
+      if (gov?.hidden && !showHiddenModels && m.id !== activeModelId && !q) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         m.id.toLowerCase().includes(q) ||
         m.label.toLowerCase().includes(q) ||
+        (gov?.note || "").toLowerCase().includes(q) ||
         (m.description || "").toLowerCase().includes(q)
-    );
-  }, [allModels, q]);
+      );
+    });
+    return [...visible].sort((a, b) => {
+      const aRec = governanceFor(a.id)?.recommended ? 1 : 0;
+      const bRec = governanceFor(b.id)?.recommended ? 1 : 0;
+      return bRec - aRec;
+    });
+  }, [allModels, governanceFor, showHiddenModels, activeModelId, q]);
 
   useEffect(() => {
     if (!open) {
@@ -431,20 +460,29 @@ export function ModelPicker(props: {
 
   const renderModelRow = (m: RuntimeModelOption) => {
     const isSelected = activeModelId === m.id;
+    const gov = governanceFor(m.id);
+    const isRecommended = Boolean(gov?.recommended);
+    const isHidden = Boolean(gov?.hidden);
+    const customNote = gov?.note?.trim() || "";
     const targetEffort = resolveEffortForModel(m, effectiveRuntimeType, activeEffort);
     const cleanDesc =
-      m.description &&
+      customNote ||
+      (m.description &&
       m.description.trim().toLowerCase() !== m.id.trim().toLowerCase() &&
       m.description.trim().toLowerCase() !== m.label.trim().toLowerCase()
         ? m.description.trim()
-        : "";
+        : "");
 
     return (
       <div key={m.id} className={`ag-model-row ${isSelected ? "selected" : ""}`}>
         <button
           type="button"
           className="ag-model-row-btn"
-          title={m.providerLabel ? `${m.providerLabel} · ${m.id}` : m.id}
+          title={
+            [m.providerLabel ? `${m.providerLabel} · ${m.id}` : m.id, customNote]
+              .filter(Boolean)
+              .join(" — ")
+          }
           onClick={() => {
             if (!isSelected) {
               handleChooseModelAndEffort(m.id, targetEffort);
@@ -459,12 +497,25 @@ export function ModelPicker(props: {
             size={14}
           />
           <span className="ag-model-row-name">{m.label}</span>
+          {isRecommended && (
+            <span
+              className="ag-model-row-badge recommended"
+              title={customNote || "已设为推荐模型"}
+            >
+              推荐
+            </span>
+          )}
+          {isHidden && (
+            <span className="ag-model-row-badge" title="已在模型治理中隐藏">
+              已隐藏
+            </span>
+          )}
           {(m.isDefault || cleanDesc) && (
             <span
               className="ag-model-row-badge"
               title={cleanDesc || "本机 CLI 默认配置模型"}
             >
-              {m.isDefault ? "默认" : "详情"}
+              {m.isDefault ? "默认" : customNote ? customNote.slice(0, 12) : "详情"}
               {cleanDesc && <span className="ag-info-dot">i</span>}
             </span>
           )}
@@ -620,6 +671,16 @@ export function ModelPicker(props: {
 
           {/* 底部极简分割动作区 */}
           <div className="ag-model-footer">
+            {hiddenModelsCount > 0 && (
+              <button
+                type="button"
+                className="ag-model-foot-row"
+                onClick={() => setShowHiddenModels((v) => !v)}
+              >
+                <span>{showHiddenModels ? "收起已隐藏旧模型" : `显示已隐藏旧模型 (${hiddenModelsCount})`}</span>
+                <span className="ag-model-foot-hint">{showHiddenModels ? "隐藏" : "展开"}</span>
+              </button>
+            )}
             {effectiveConfiguredModel && (
               <button
                 type="button"

@@ -51,6 +51,9 @@ interface CodexModelListItem {
   description?: string;
   hidden?: boolean;
   isDefault?: boolean;
+  upgrade?: string;
+  upgradeInfo?: { model?: string; target?: string };
+  upgrade_model?: string;
   defaultReasoningEffort?: string;
   default_reasoning_level?: string;
   supportedReasoningEfforts?: Array<string | { reasoningEffort?: string; effort?: string }>;
@@ -289,12 +292,20 @@ async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> 
       "medium";
     const label = (item.displayName || item.display_name || id).trim();
     const provider = await providerFor(id);
+    const upgradeTarget = (
+      item.upgrade ||
+      item.upgradeInfo?.model ||
+      item.upgradeInfo?.target ||
+      item.upgrade_model ||
+      ""
+    ).trim();
     models.push({
       id,
       label: provider ? stripProviderSuffix(label, provider) : label,
       description: item.description?.trim(),
       isDefault: defaultModel ? id === defaultModel : Boolean(item.isDefault),
       ...(provider ?? {}),
+      ...(upgradeTarget && upgradeTarget !== id ? { upgradeTarget } : {}),
       reasoningEfforts: efforts,
       defaultReasoningEffort: efforts.includes(modelDefEffort) ? modelDefEffort : efforts[0],
     });

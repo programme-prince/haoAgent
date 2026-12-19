@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS bots (
     persona_path        TEXT NOT NULL,
     memory_path         TEXT NOT NULL,
     is_master           INTEGER NOT NULL DEFAULT 0,
+    allow_cross_bot_search INTEGER NOT NULL DEFAULT 0,
     runtime_type        TEXT NOT NULL,
     runtime_config_json TEXT NOT NULL DEFAULT '{}',
     workspace_root      TEXT DEFAULT '',
@@ -118,6 +119,28 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_channel_time ON messages(channel_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_trace ON messages(trace_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    message_id UNINDEXED,
+    channel_id UNINDEXED,
+    sender_type UNINDEXED,
+    tokenized_content,
+    tokenize = 'unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS conversation_turn_embeddings (
+    message_id          TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    channel_id          TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    sender_type         TEXT NOT NULL,
+    turn_text           TEXT NOT NULL,
+    content_hash        TEXT NOT NULL,
+    model               TEXT NOT NULL,
+    dims                INTEGER NOT NULL,
+    vector_blob         BLOB NOT NULL,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_conv_turn_emb_channel ON conversation_turn_embeddings(channel_id, message_id);
 
 CREATE TABLE IF NOT EXISTS turn_checkpoints (
     id TEXT PRIMARY KEY,
@@ -438,6 +461,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   if (!botCols.includes("session_approval_policy")) {
     db.exec("ALTER TABLE bots ADD COLUMN session_approval_policy TEXT DEFAULT NULL");
   }
+  if (!botCols.includes("allow_cross_bot_search")) {
+    db.exec("ALTER TABLE bots ADD COLUMN allow_cross_bot_search INTEGER NOT NULL DEFAULT 0");
+  }
   const messageCols = (
     db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>
   ).map((c) => c.name);
@@ -509,6 +535,16 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     BEGIN
       DELETE FROM subsession_tasks WHERE child_id = OLD.id
         AND (state = 'running' OR delivery NOT IN ('pending', 'sending'));
+    END;`);
+  db.exec(`DROP TRIGGER IF EXISTS prune_deleted_message_fts;
+    CREATE TRIGGER IF NOT EXISTS prune_deleted_message_fts_v2 AFTER DELETE ON messages
+    BEGIN
+      DELETE FROM messages_fts WHERE rowid = OLD.rowid;
+    END;
+    CREATE TRIGGER IF NOT EXISTS invalidate_revised_turn_embedding AFTER UPDATE OF content, status ON messages
+    WHEN OLD.status = 'done' AND (OLD.content IS NOT NEW.content OR OLD.status IS NOT NEW.status)
+    BEGIN
+      DELETE FROM conversation_turn_embeddings WHERE message_id = OLD.id;
     END;`);
   const dispatchCols = db.prepare("PRAGMA table_info(bot_dispatches)").all();
   if (!dispatchCols.some(({ name }) => name === "callback_attempts") ||

@@ -77,6 +77,7 @@ import { AutomationEngine } from "./core/automation-engine.js";
 import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { pruneOrphanUploads } from "./upload-gc.js";
 import { CollabEngine } from "./core/collab-engine.js";
+import type { TurnEmbedder } from "./core/conversation-search.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { getTokenMilestones, markTokenMilestoneCelebrated } from "./core/usage-milestones.js";
@@ -114,6 +115,7 @@ import type { WindowProbeProvider } from "./core/recovery-windows.js";
 
 export interface DaemonServerOptions {
   windowOccupancy?: WindowProbeProvider;
+  conversationEmbedder?: TurnEmbedder;
   host?: string;
   port?: number;
   dataDir?: string;
@@ -456,6 +458,7 @@ const botJsonPatchSchema = UpdateBotInputSchema.pick({
   approvalPolicy: true,
   sessionApprovalPolicy: true,
   isMaster: true,
+  allowCrossBotSearch: true,
   enabled: true,
 }).strict();
 
@@ -583,8 +586,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     dataDir,
     workItemStore,
     offerHub,
-    automationEngine
+    automationEngine,
+    {
+      embeddingConfig: envEmbeddingConfig,
+      embedder: options.conversationEmbedder,
+    }
   );
+  collabEngine.conversationSearch.startBackgroundBackfill();
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
   const { projectRuns, checkpoints } = collabEngine;
@@ -1021,20 +1029,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, { deleted: Boolean(removed.changes) });
       }
       if (pathname === "/api/v1/messages/search" && req.method === "POST") {
-        const { query, projectId, channelId, before } = MessageSearchSchema.parse(await readJsonBody(req));
-        const filters = ["c.archived = 0", "m.sender_type IN ('user', 'bot')"];
-        const values: string[] = [];
-        if (projectId) { filters.push("c.project_id = ?"); values.push(projectId); }
-        if (channelId) { filters.push("m.channel_id = ?"); values.push(channelId); }
-        if (before) { filters.push("m.id < ?"); values.push(before); }
-        // Literal substring matching also supports Chinese and SQL wildcard characters.
-        const hits = db.prepare(`SELECT m.id, m.channel_id AS channelId, m.created_at AS createdAt,
-          m.sender_type AS senderType, m.sender_bot_id AS senderBotId,
-          substr(m.content, max(1, instr(lower(m.content), lower(?)) - 32), 200) AS snippet
-          FROM messages m JOIN channels c ON c.id = m.channel_id
-          WHERE ${filters.join(" AND ")} AND instr(lower(m.content), lower(?)) > 0
-          ORDER BY m.id DESC LIMIT 31`).all(query, ...values, query);
-        return sendJson(res, 200, { hits: hits.slice(0, 30), more: hits.length > 30 });
+        const parsed = MessageSearchSchema.parse(await readJsonBody(req));
+        return sendJson(res, 200, collabEngine.conversationSearch.searchForUser(parsed));
       }
       const removeWorktreeMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/git\/worktrees\/remove$/);
       if (removeWorktreeMatch && req.method === "POST") {

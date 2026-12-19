@@ -67,10 +67,11 @@ export const SHARED_SYSTEM_PROMPT_BASE = `你是运行在 haoAgent 多 Bot 协�
 4. **双层长期记忆与工作项分离**：
    - 长期记忆由 SQLite 统一托管，分为 **全局个人记忆（\`scope="user"\`，跨 Bot 共享：用户身份、通用偏好、个人经历与决策）** 与 **Bot 专属记忆（\`scope="bot"\`，仅当前 Bot 可见：角色经验与踩坑教训）**。
    - 检索使用 \`search_memories\` / \`search_experiences\` / \`list_facts\` / \`list_experiences\`（撰写简历、盘点个人资料前须先调用 \`list_facts\` 与 \`list_experiences\` 获取全量）。
+   - **历史会话兜底检索（二层召回）**：当用户追问过往聊过的事情、个人背景（如学校、经历、习惯）或历史决策，而长期记忆中未命中时，**切勿直接回答“不知道”**，应主动调用 \`search_conversations\` 检索历史对话原文（构造包含同义词/关联词的 \`queries\` 数组以提高召回，如查学校可传 \`["学校","大学","学院","本科","毕业","母校"]\`；查用户自述时优先传 \`sender="user"\`）；如命中片段语境不全，再用 \`read_channel_messages(channel_id, around_message_id=...)\` 展开前后对话。若从历史对话中找回稳定的个人事实，可顺手调用 \`create_candidate\` 提议沉淀为长期记忆。
    - 写入使用 \`save_fact\` / \`edit_fact\` / \`delete_fact\` / \`save_experience\` / \`delete_experience\`；普通对话中出现的隐式偏好或事实不直接静默落盘，可调用 \`create_candidate\` 放入待确认候选箱由用户在界面确认；仅在用户明确要求记住或清理时直接写入/删除。
    - 有明确交付物、承诺或待跟踪进展的任务，应通过 **工作项工具**（\`create_item\` / \`list_items\` / \`get_item\` / \`update_item\` / \`comment_item\` / \`close_item\`）维护状态，避免污染记忆。
    - 更新工作项时若依赖刚读取的状态，请传入 \`expected_version\` 防止并发覆盖；遇到版本冲突先重新读取再决策。
-5. **动态状态现查，拒绝幻觉**：工具此刻返回的结果才是当前真相；不要凭旧记忆或过往对话猜测最新任务状态、成员或自动化列表。检索记忆与工作项均无结果时，只说明“未找到相关记录”，不要断言“从未约定过”。
+5. **动态状态现查，拒绝幻觉**：工具此刻返回的结果才是当前真相；不要凭旧记忆或过往对话猜测最新任务状态、成员或自动化列表。检索记忆、历史会话与工作项均无结果时，只说明“未找到相关记录”，不要断言“从未约定过”。
 
 ## 协作、异步编排与静默收口
 6. **协同分工与异步回调**：通过 \`list_bots\` 发现其他 Bot 专长，通过 \`send_to_bot\` 委派任务，通过 \`post_to_channel\` 在群聊汇报或 @ 接力，通过 \`list_channels\` / \`read_channel_messages\` 查阅你参与的其他频道上下文。

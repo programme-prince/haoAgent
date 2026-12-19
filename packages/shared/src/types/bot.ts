@@ -60,6 +60,8 @@ export interface BotConfig {
   personaPath: string;
   memoryPath: string;
   isMaster: boolean;
+  /** Whether this non-master Bot is allowed to search conversations belonging to other Bots. Master Bots always can. */
+  allowCrossBotSearch?: boolean;
   runtimeType: RuntimeType;
   runtimeConfig: RuntimeConfig;
   workspaceRoot: string;
@@ -83,6 +85,7 @@ export const CreateBotInputSchema = z.object({
   role: z.string().min(1).max(200),
   persona: z.string().min(1),
   isMaster: z.boolean().optional().default(false),
+  allowCrossBotSearch: z.boolean().optional(),
   runtimeType: RuntimeTypeSchema.default("claude-sdk"),
   runtimeConfig: RuntimeConfigSchema.optional().default({}),
   workspaceRoot: z.string().optional().default(""),
@@ -98,6 +101,7 @@ export const UpdateBotInputSchema = z.object({
   role: z.string().min(1).max(200).optional(),
   persona: z.string().min(1).optional(),
   isMaster: z.boolean().optional(),
+  allowCrossBotSearch: z.boolean().optional(),
   runtimeType: RuntimeTypeSchema.optional(),
   runtimeConfig: RuntimeConfigSchema.optional(),
   workspaceRoot: z.string().optional(),

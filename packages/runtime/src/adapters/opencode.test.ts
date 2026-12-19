@@ -238,7 +238,7 @@ describe("OpenCode model discovery & variant helpers", () => {
       providerNames: { opencode: "OpenCode", deepseek: "DeepSeek" },
       catalogModels: {
         "opencode/deepseek-v4.1-flash-free": { name: "DeepSeek V4.1 Flash Free" },
-        "deepseek/deepseek-flash": { name: "DeepSeek V4.1 Flash 1017" },
+        "deepseek/deepseek-flash": { name: "DeepSeek V4.1 Flash 1017", isFree: true, costLabel: "free" },
       },
       customModelIds: [],
     };
@@ -256,6 +256,7 @@ describe("OpenCode model discovery & variant helpers", () => {
           id: "deepseek/deepseek-flash",
           providerId: "deepseek",
           name: "DeepSeek V4.1 Flash 1214",
+          costLabel: "$0.2/$0.6",
         },
       },
     };
@@ -279,7 +280,9 @@ describe("OpenCode model discovery & variant helpers", () => {
       label: "DeepSeek V4.1 Flash 1214",
       providerId: "deepseek",
       providerLabel: "DeepSeek",
+      costLabel: "$0.2/$0.6",
     });
+    expect(models[1].isFree).not.toBe(true);
   });
 
   it("parses live `/api/model` + `/api/provider` payloads defensively", () => {

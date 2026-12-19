@@ -23,6 +23,7 @@ interface BotRow {
   persona_path: string;
   memory_path: string;
   is_master: number;
+  allow_cross_bot_search?: number;
   runtime_type: BotConfig["runtimeType"];
   runtime_config_json: string;
   workspace_root: string;
@@ -202,6 +203,7 @@ export class BotRegistry {
       approvalPolicy: bot.approvalPolicy,
       sessionApprovalPolicy: bot.sessionApprovalPolicy ?? null,
       isMaster: bot.isMaster,
+      allowCrossBotSearch: Boolean(bot.allowCrossBotSearch),
       enabled: bot.enabled,
       personaPath: bot.personaPath,
       memoryPath: bot.memoryPath,
@@ -302,8 +304,8 @@ export class BotRegistry {
     this.db
       .prepare(
         `INSERT INTO bots
-         (id, name, avatar, role, persona_path, memory_path, is_master, runtime_type, runtime_config_json, workspace_root, approval_policy, session_approval_policy, extra_mcp_json, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+         (id, name, avatar, role, persona_path, memory_path, is_master, allow_cross_bot_search, runtime_type, runtime_config_json, workspace_root, approval_policy, session_approval_policy, extra_mcp_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
       )
       .run(
         id,
@@ -313,6 +315,7 @@ export class BotRegistry {
         personaPath,
         memoryPath,
         input.isMaster ? 1 : 0,
+        input.allowCrossBotSearch ? 1 : 0,
         input.runtimeType ?? "claude-sdk",
         JSON.stringify(input.runtimeConfig ?? {}),
         input.workspaceRoot ?? "",
@@ -377,6 +380,7 @@ export class BotRegistry {
           avatar = ?,
           role = ?,
           is_master = ?,
+          allow_cross_bot_search = ?,
           runtime_type = ?,
           runtime_config_json = ?,
           workspace_root = ?,
@@ -392,6 +396,7 @@ export class BotRegistry {
         patch.avatar ?? existing.avatar,
         patch.role ?? existing.role,
         (patch.isMaster ?? existing.isMaster) ? 1 : 0,
+        (patch.allowCrossBotSearch ?? Boolean(existing.allowCrossBotSearch)) ? 1 : 0,
         nextRuntimeType,
         JSON.stringify(nextRuntimeConfig),
         patch.workspaceRoot ?? existing.workspaceRoot,
@@ -519,6 +524,7 @@ export class BotRegistry {
       personaPath: row.persona_path,
       memoryPath: row.memory_path,
       isMaster: row.is_master === 1,
+      allowCrossBotSearch: row.allow_cross_bot_search === 1,
       runtimeType: row.runtime_type,
       runtimeConfig,
       workspaceRoot: row.workspace_root,
