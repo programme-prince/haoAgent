@@ -12,6 +12,7 @@ import {
   detectSensitiveMemory,
   inferPrivacyLabel,
   isEncryptedPayload,
+  redactSensitiveText,
 } from "./privacy.js";
 import { BotMemoryStore } from "./store.js";
 
@@ -247,5 +248,24 @@ describe("MemoryPrivacyVault & BotMemoryStore privacy isolation", () => {
 
     const audit = store.listPrivacyAudit(10);
     expect(audit.some((e) => e.decision === "revoked")).toBe(true);
+  });
+
+  it("redacts sensitive patterns cleanly in free-form conversation text", () => {
+    const raw =
+      "我本科在复旦，手机号是 13812345678，邮箱 alice@example.com，API Key 是 sk-abcdefghijklmnopqrstuvwxyz123456";
+    const result = redactSensitiveText(raw);
+    expect(result.redacted).toBe(true);
+    expect(result.matchedLabels).toEqual(expect.arrayContaining(["手机号", "个人邮箱", "密钥/密码"]));
+    expect(result.text).toContain("复旦");
+    expect(result.text).toContain("[已脱敏:手机号]");
+    expect(result.text).toContain("[已脱敏:个人邮箱]");
+    expect(result.text).toContain("[已脱敏:密钥/密码]");
+    expect(result.text).not.toContain("13812345678");
+    expect(result.text).not.toContain("alice@example.com");
+    expect(result.text).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123456");
+
+    const clean = redactSensitiveText("我本科在复旦大学计算机系毕业");
+    expect(clean.redacted).toBe(false);
+    expect(clean.text).toBe("我本科在复旦大学计算机系毕业");
   });
 });

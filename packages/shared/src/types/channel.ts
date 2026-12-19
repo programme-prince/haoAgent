@@ -8,6 +8,10 @@ import {
   type ReasoningEffort,
   type RuntimeType,
 } from "./bot.js";
+import {
+  SubsessionProfileSchema,
+  type SubsessionProfile,
+} from "./subsession-routing.js";
 
 export const CreateBotSessionInputSchema = z.object({
   projectId: z.string().min(1).optional(),
@@ -29,6 +33,8 @@ export const DispatchTaskSchema = CreateBotSessionInputSchema.pick({ model: true
   title: z.string().trim().min(1).max(200), task: z.string().trim().min(1),
   runtimeType: CreateBotSessionInputSchema.shape.runtimeType.optional(), sessionId: z.string().min(1).optional(),
   workspaceRoot: z.string().optional(),
+  profile: SubsessionProfileSchema.optional(),
+  selectionReason: z.string().trim().max(300).optional(),
 }).strict();
 export interface SubsessionProgress { taskId?: string; activity: string; createdAt?: string; updatedAt: string; state: string }
 export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });
@@ -105,6 +111,41 @@ export interface MessageHit {
   senderBotId: string | null;
   createdAt: string;
   snippet: string;
+}
+
+export interface ConversationSearchInput {
+  queries: string[];
+  sender?: "all" | "user" | "bot";
+  includeArchived?: boolean;
+  channelId?: string;
+  projectId?: string;
+  since?: string;
+  until?: string;
+  limit?: number;
+}
+
+export interface ConversationSearchHit {
+  messageId: string;
+  channelId: string;
+  channelName: string;
+  channelType: ChannelType;
+  archived: boolean;
+  projectId?: string;
+  senderType: "user" | "bot";
+  senderBotId: string | null;
+  senderName: string;
+  createdAt: string;
+  snippet: string;
+  score: number;
+  matchedBy: Array<"fts" | "vector">;
+  redacted: boolean;
+}
+
+export interface ConversationSearchResult {
+  queries: string[];
+  scope: "all_bots" | "own_channels";
+  totalFound: number;
+  hits: ConversationSearchHit[];
 }
 
 export interface GitChange {
@@ -257,6 +298,11 @@ export interface SubsessionTimelineBlock {
   taskId?: string;
   title: string;
   runtimeType?: RuntimeType;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+  profile?: SubsessionProfile;
+  selectionReason?: string;
+  routingNote?: string;
   state?: string;
   summary?: string;
   durationMs?: number;

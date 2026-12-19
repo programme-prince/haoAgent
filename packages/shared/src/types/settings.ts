@@ -4,6 +4,10 @@ import {
   NotificationPreferencesPatchSchema,
   type NotificationPreferences,
 } from "./notification.js";
+import {
+  SubsessionRoutingPreferencesPatchSchema,
+  type SubsessionRoutingPreferences,
+} from "./subsession-routing.js";
 
 export interface GlobalMcpServerRecord {
   id: string;
@@ -56,6 +60,7 @@ export interface AppSettings {
   defaultApprovalPolicy: ApprovalPolicy;
   runtimeBinaryOverrides: Record<string, string>;
   notifications: NotificationPreferences;
+  subsessionRouting: SubsessionRoutingPreferences;
 }
 
 export const UpdateAppSettingsInputSchema = z.object({
@@ -64,6 +69,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   defaultApprovalPolicy: ApprovalPolicySchema.optional(),
   runtimeBinaryOverrides: z.record(z.string(), z.string()).optional(),
   notifications: NotificationPreferencesPatchSchema.optional(),
+  subsessionRouting: SubsessionRoutingPreferencesPatchSchema.optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;
 

@@ -48,7 +48,7 @@ export function SubsessionLogoStrip(props: {
           <button
             key={session.id}
             type="button"
-            className={`subsession-logo-btn ${isActive ? "active" : ""}`}
+            className={`subsession-logo-btn ${isActive ? "active" : ""} ${busy ? "is-busy" : ""}`}
             title={title}
             aria-label={`打开分会话 ${session.name}${status ? `（${status}）` : ""}`}
             aria-current={isActive ? "true" : undefined}
@@ -56,9 +56,7 @@ export function SubsessionLogoStrip(props: {
             onContextMenu={onMenu ? (e) => onMenu(e, session) : undefined}
           >
             <RuntimeBrandIcon type={session.session?.runtimeType} size={11} />
-            {busy ? (
-              <span className="subsession-logo-status activity-spinner" title="运行中" />
-            ) : needsAttention ? (
+            {!busy && needsAttention ? (
               <span className="subsession-logo-status session-unread-dot" title="等待处理" />
             ) : null}
           </button>

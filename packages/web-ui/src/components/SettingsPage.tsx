@@ -1,5 +1,6 @@
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 import { UsagePanel } from "./UsagePanel.js";
+import { SubsessionRoutingSettings } from "./SubsessionRoutingSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultNotificationPreferences,
@@ -45,12 +46,14 @@ import {
   IconPlus,
   IconPulse,
   IconRefresh,
+  IconSearch,
   IconSettings,
   IconShieldAsk,
   IconShieldSafe,
   IconShieldZap,
   IconSmile,
   IconSparkles,
+  IconSubSession,
   IconTerminal,
   IconTrash,
   IconWrench,
@@ -104,6 +107,7 @@ import {
 export type SettingsTab =
   | "usage"
   | "runtimes"
+  | "routing"
   | "mcp"
   | "bots"
   | "notifications"
@@ -114,6 +118,7 @@ export type SettingsTab =
 export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
   usage: "用量",
   runtimes: "智能体 CLI",
+  routing: "分会话与模型",
   mcp: "MCP 服务器",
   bots: "Bots 设置",
   notifications: "通知",
@@ -1424,6 +1429,13 @@ export function SettingsPage(props: {
             </span>
           </button>
           <button
+            className={`settings-nav-item ${props.activeTab === "routing" ? "active" : ""}`}
+            onClick={() => props.onTabChange("routing")}
+          >
+            <IconSubSession size={15} />
+            <span>分会话与模型</span>
+          </button>
+          <button
             className={`settings-nav-item ${props.activeTab === "mcp" ? "active" : ""}`}
             onClick={() => props.onTabChange("mcp")}
           >
@@ -1560,6 +1572,16 @@ export function SettingsPage(props: {
                 </div>
               </div>
             </div>
+          )}
+
+          {/* ── Tab 1.5: 分会话路由与模型治理 ── */}
+          {props.activeTab === "routing" && (
+            <SubsessionRoutingSettings
+              routing={props.systemInfo?.settings.subsessionRouting}
+              runtimes={props.runtimes}
+              onRefresh={props.onRefresh}
+              onToast={props.onToast}
+            />
           )}
 
           {/* ── Tab 2: MCP 服务器 ── */}
@@ -2235,6 +2257,42 @@ export function SettingsPage(props: {
                       >
                         <span className="switch-knob" />
                       </button>
+                    </div>
+
+                    <div className="bot-ios-row static multiline">
+                      <span className="bot-ios-row-icon">
+                        <IconSearch size={15} />
+                      </span>
+                      <div className="bot-ios-row-text">
+                        <span className="bot-ios-row-label">跨 Bot 会话内容查找</span>
+                        <span className="bot-ios-row-desc">
+                          {selectedBot.isMaster
+                            ? "主 Bot 默认可检索全部 Bot 的历史会话内容"
+                            : "允许在长期记忆未命中时，检索其他 Bot 的历史对话内容"}
+                        </span>
+                      </div>
+                      {selectedBot.isMaster ? (
+                        <span className="pill-tag">主 Bot 默认开启</span>
+                      ) : (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={Boolean(selectedBot.allowCrossBotSearch)}
+                          aria-label="允许跨 Bot 会话内容查找"
+                          disabled={botSaving}
+                          className={`switch-btn ${selectedBot.allowCrossBotSearch ? "on" : ""}`}
+                          onClick={() =>
+                            void patchSelectedBot(
+                              { allowCrossBotSearch: !selectedBot.allowCrossBotSearch },
+                              !selectedBot.allowCrossBotSearch
+                                ? "已允许此 Bot 检索其他 Bot 的会话内容"
+                                : "已限制此 Bot 仅检索自身参与的会话"
+                            )
+                          }
+                        >
+                          <span className="switch-knob" />
+                        </button>
+                      )}
                     </div>
 
                     <div className="bot-ios-row static">

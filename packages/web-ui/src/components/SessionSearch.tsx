@@ -8,9 +8,162 @@ import { InspectorCompactSelect } from "./InspectorSelect.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 
 function Highlight({ text, query }: { text: string; query: string }) {
-  const index = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
-  if (index < 0) return <>{text}</>;
-  return <>{text.slice(0, index)}<mark>{text.slice(index, index + query.length)}</mark>{text.slice(index + query.length)}</>;
+  const clean = query.trim();
+  if (!clean) return <>{text}</>;
+  const terms = Array.from(new Set(clean.split(/\s+/).filter(Boolean))).sort((a, b) => b.length - a.length);
+  if (terms.length === 0) return <>{text}</>;
+  const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const re = new RegExp(`(${escaped.join("|")})`, "gi");
+  const parts = text.split(re);
+  if (parts.length <= 1) return <>{text}</>;
+  return (
+    <>
+      {parts.map((part, idx) =>
+        idx % 2 === 1 ? <mark key={idx}>{part}</mark> : <React.Fragment key={idx}>{part}</React.Fragment>
+      )}
+    </>
+  );
+}
+
+const SIDEBAR_INLINE_HIT_LIMIT = 6;
+
+export function SidebarMessageSearch({
+  query,
+  channels,
+  projects,
+  bots,
+  onOpenHit,
+  onOpenAll,
+}: {
+  query: string;
+  channels: ReadonlyMap<string, ChannelRecord>;
+  projects: ProjectRecord[];
+  bots: ReadonlyMap<string, BotConfig>;
+  onOpenHit: (channelId: string, messageId: string) => void;
+  onOpenAll: () => void;
+}) {
+  const [hits, setHits] = useState<MessageHit[]>([]);
+  const [more, setMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const trimmed = query.trim();
+
+  useEffect(() => {
+    if (!trimmed) {
+      setHits([]);
+      setMore(false);
+      setLoading(false);
+      setError("");
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    const timer = window.setTimeout(async () => {
+      try {
+        const page = await api.searchMessages({ query: trimmed }, controller.signal);
+        if (controller.signal.aborted) return;
+        setHits(page.hits);
+        setMore(page.more);
+      } catch (e) {
+        if (!controller.signal.aborted) {
+          setError(e instanceof Error ? e.message : "搜索失败");
+          setHits([]);
+          setMore(false);
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, 160);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmed]);
+
+  if (!trimmed) return null;
+
+  const projectMap = new Map(projects.map((p) => [p.id, p]));
+  const visibleHits = hits.filter((hit) => channels.has(hit.channelId));
+  const previewHits = visibleHits.slice(0, SIDEBAR_INLINE_HIT_LIMIT);
+  const hasMore = visibleHits.length > SIDEBAR_INLINE_HIT_LIMIT || more;
+
+  return (
+    <section className="sidebar-msg-search" aria-label="匹配的消息内容">
+      <div className="sidebar-msg-head">
+        <span className="sidebar-msg-label">
+          消息内容
+          {!loading && visibleHits.length > 0 && (
+            <span className="sidebar-msg-count">
+              {more ? `${visibleHits.length}+` : visibleHits.length}
+            </span>
+          )}
+        </span>
+        {loading ? (
+          <span className="activity-spinner" aria-label="正在搜索消息" />
+        ) : visibleHits.length > 0 ? (
+          <button
+            type="button"
+            className="sidebar-msg-all-link"
+            onClick={onOpenAll}
+            title="在筛选弹窗中查看全部匹配消息（Enter）"
+          >
+            筛选全部
+          </button>
+        ) : null}
+      </div>
+
+      {error ? (
+        <div className="sidebar-quiet">{error}</div>
+      ) : previewHits.length > 0 ? (
+        <div className="sidebar-msg-list">
+          {previewHits.map((hit) => {
+            const channel = channels.get(hit.channelId)!;
+            const project = channel.projectId ? projectMap.get(channel.projectId) : undefined;
+            const sender =
+              hit.senderType === "user" ? "我" : bots.get(hit.senderBotId ?? "")?.name ?? "Bot";
+            const dateLabel = new Date(hit.createdAt).toLocaleDateString();
+            return (
+              <button
+                key={hit.id}
+                type="button"
+                className="sidebar-msg-hit"
+                onClick={() => onOpenHit(hit.channelId, hit.id)}
+                title={`${channel.name} · ${sender}`}
+              >
+                <span className="sidebar-msg-icon" aria-hidden="true">
+                  {project ? (
+                    <ProjectMark project={project} />
+                  ) : channel.type === "group" ? (
+                    <IconChat size={14} />
+                  ) : (
+                    <BotAvatar value={bots.get(channel.memberBotIds[0])?.avatar} size="xs" />
+                  )}
+                </span>
+                <span className="sidebar-msg-copy">
+                  <span className="sidebar-msg-top">
+                    <span className="sidebar-msg-title">{channel.name}</span>
+                    <time className="sidebar-msg-time">{dateLabel}</time>
+                  </span>
+                  <span className="sidebar-msg-snippet">
+                    <span className="sidebar-msg-sender">{sender}：</span>
+                    <Highlight text={hit.snippet} query={trimmed} />
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+          {hasMore && (
+            <button type="button" className="sidebar-msg-more" onClick={onOpenAll}>
+              查看全部消息结果
+            </button>
+          )}
+        </div>
+      ) : !loading ? (
+        <div className="sidebar-quiet">无匹配消息内容</div>
+      ) : null}
+    </section>
+  );
 }
 
 export function SessionSearch({ initialQuery = "", channels, projects, bots, active, initialScope, onOpen, onClose }: {

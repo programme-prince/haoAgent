@@ -78,6 +78,7 @@ export function CreateBotModal(props: {
   const [workspaceRoot, setWorkspaceRoot] = useState("");
   const [avatar, setAvatar] = useState("cat");
   const [isMaster, setIsMaster] = useState(!props.hasExistingBots);
+  const [allowCrossBotSearch, setAllowCrossBotSearch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -123,6 +124,7 @@ export function CreateBotModal(props: {
         approvalPolicy: props.defaultApprovalPolicy ?? "ask-all",
         sessionApprovalPolicy: null,
         isMaster,
+        allowCrossBotSearch: isMaster ? false : allowCrossBotSearch,
         extraMcpServers: [],
       });
       props.onClose();
@@ -269,9 +271,21 @@ export function CreateBotModal(props: {
                 checked={isMaster}
                 onChange={(e) => setIsMaster(e.target.checked)}
               />
-              <span>设为默认主 Bot（群聊未 @ 时优先响应）</span>
+              <span>设为默认主 Bot（群聊未 @ 时优先响应，默认可查全部会话）</span>
             </label>
           </div>
+          {!isMaster && (
+            <div className="form-row-2" style={{ alignItems: "center" }}>
+              <label className="checkbox-row" style={{ marginTop: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={allowCrossBotSearch}
+                  onChange={(e) => setAllowCrossBotSearch(e.target.checked)}
+                />
+                <span>允许跨 Bot 会话内容查找（记忆未命中时可检索其他 Bot 对话）</span>
+              </label>
+            </div>
+          )}
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={props.onClose}>

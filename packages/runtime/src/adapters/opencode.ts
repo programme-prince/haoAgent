@@ -41,6 +41,8 @@ export interface OpenCodeCatalogModelEntry {
   reasoning?: boolean;
   reasoningEfforts?: ReasoningEffort[];
   contextLimit?: number;
+  isFree?: boolean;
+  costLabel?: string;
 }
 
 export interface OpenCodeLocalMetadata {
@@ -68,6 +70,32 @@ export interface OpenCodeLiveModelEntry {
   name?: string;
   contextLimit?: number;
   reasoningEfforts?: ReasoningEffort[];
+  isFree?: boolean;
+  costLabel?: string;
+}
+
+function parseOpenCodeCostMeta(
+  rawCost: unknown,
+  idHint: string,
+  nameHint?: string
+): { isFree?: boolean; costLabel?: string } {
+  const cost = rawCost && typeof rawCost === "object" ? (rawCost as { input?: unknown; output?: unknown }) : undefined;
+  const input = typeof cost?.input === "number" && Number.isFinite(cost.input) && cost.input >= 0 ? cost.input : undefined;
+  const output = typeof cost?.output === "number" && Number.isFinite(cost.output) && cost.output >= 0 ? cost.output : undefined;
+  const fmt = (n: number) => (Number.isInteger(n) ? String(n) : Number(n.toFixed(2)).toString());
+  if (input === 0 && (output === undefined || output === 0)) {
+    return { isFree: true, costLabel: "free" };
+  }
+  if (input !== undefined && output !== undefined) {
+    return { costLabel: `$${fmt(input)}/$${fmt(output)}` };
+  }
+  if (input !== undefined) {
+    return { costLabel: `$${fmt(input)}/1M` };
+  }
+  if (/:free$/i.test(idHint) || /\bfree\b/i.test(nameHint ?? "")) {
+    return { isFree: true, costLabel: "free" };
+  }
+  return {};
 }
 
 export interface OpenCodeLiveCatalog {
@@ -305,12 +333,14 @@ export function parseOpenCodeLiveModels(payload: unknown): Record<string, OpenCo
         ? limit.context
         : undefined;
     const reasoningEfforts = extractEffortsFromLiveVariants(row.variants);
+    const costMeta = parseOpenCodeCostMeta(row.cost, `${providerId}/${modelId}`, name);
     models[`${providerId}/${modelId}`] = {
       id: `${providerId}/${modelId}`,
       providerId,
       ...(name ? { name } : {}),
       ...(contextLimit ? { contextLimit } : {}),
       ...(reasoningEfforts ? { reasoningEfforts } : {}),
+      ...costMeta,
     };
   }
   return models;
@@ -413,6 +443,7 @@ function readCachedModelsCatalog(cacheDir: string): {
             reasoning?: unknown;
             reasoning_options?: unknown;
             limit?: { context?: unknown };
+            cost?: { input?: unknown; output?: unknown };
           }
         >;
       }
@@ -433,8 +464,10 @@ function readCachedModelsCatalog(cacheDir: string): {
           model.limit.context > 0
             ? model.limit.context
             : undefined;
+        const modelName = typeof model.name === "string" && model.name.trim() ? model.name.trim() : undefined;
+        const costMeta = parseOpenCodeCostMeta(model.cost, `${providerId}/${modelId}`, modelName);
         catalogModels[`${providerId}/${modelId}`] = {
-          name: typeof model.name === "string" && model.name.trim() ? model.name.trim() : undefined,
+          name: modelName,
           description:
             typeof model.description === "string" && model.description.trim()
               ? model.description.trim()
@@ -442,6 +475,7 @@ function readCachedModelsCatalog(cacheDir: string): {
           reasoning: typeof model.reasoning === "boolean" ? model.reasoning : undefined,
           reasoningEfforts: extractEffortsFromReasoningOptions(model.reasoning_options),
           ...(ctxLimit ? { contextLimit: ctxLimit } : {}),
+          ...costMeta,
         };
       }
     }
@@ -681,6 +715,9 @@ export function buildOpenCodeModelOptions(
               : efforts[0]
           : savedVariant ?? "medium";
 
+    const contextWindow = liveEntry?.contextLimit ?? catalog?.contextLimit;
+    const pricing = liveEntry?.costLabel || liveEntry?.isFree !== undefined ? liveEntry : catalog;
+    const { isFree, costLabel } = pricing ?? {};
     return {
       id,
       label,
@@ -690,6 +727,9 @@ export function buildOpenCodeModelOptions(
       isDefault: Boolean(meta.defaultModel && id === meta.defaultModel),
       ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
       defaultReasoningEffort,
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(isFree ? { isFree: true } : {}),
+      ...(costLabel ? { costLabel } : {}),
     };
   });
 

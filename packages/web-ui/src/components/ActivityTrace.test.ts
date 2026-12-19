@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { MessageTimeline } from "./ActivityTrace.js";
+import { MessageTimeline, parseConversationSearchHits, parseConversationSearchResult } from "./ActivityTrace.js";
 
 function renderTimeline(overrides: Partial<React.ComponentProps<typeof MessageTimeline>> = {}) {
   return renderToStaticMarkup(React.createElement(MessageTimeline, {
@@ -349,5 +349,183 @@ describe("MessageTimeline completed collapse & streaming expansion", () => {
     expect(html).toContain('class="trace-output-btn live" data-call-id="cmd-live"');
     expect(html).toContain("查看实时输出");
     expect(html).not.toContain(">终端视图<");
+  });
+
+  it("parses search_conversations results and renders clickable source jump buttons", () => {
+    const payload = JSON.stringify({
+      scope: "all_bots",
+      queries: ["学校", "大学", "本科"],
+      total_found: 1,
+      hits: [
+        {
+          message_id: "msg_school_1",
+          channel_id: "ch_dm_other",
+          channel_name: "和前端助手聊学历",
+          archived: true,
+          sender_name: "用户",
+          created_at: "2026-03-10T08:00:00.000Z",
+          snippet: "我本科在复旦大学读计算机",
+          matched_by: ["fts", "vector"],
+        },
+      ],
+    });
+    const tc = {
+      callId: "conv-search-1",
+      toolName: "mcp__haoagent-hub__search_conversations",
+      args: { queries: ["学校", "大学", "本科"], sender: "user" },
+      status: "completed" as const,
+      resultPreview: payload,
+    };
+    const parsed = parseConversationSearchHits(tc);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      messageId: "msg_school_1",
+      channelId: "ch_dm_other",
+      channelName: "和前端助手聊学历",
+      archived: true,
+    });
+
+    const html = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      blocks: [{ type: "tool", callId: "conv-search-1" }],
+      toolCalls: [tc],
+      onJumpToMessage: () => {},
+    });
+    expect(html).toContain("检索历史会话");
+    expect(html).toContain("trace-conv-hits");
+    expect(html).toContain("和前端助手聊学历");
+    expect(html).toContain("已归档");
+    expect(html).toContain("语义");
+    expect(html).toContain("我本科在复旦大学读计算机");
+  });
+
+  it("salvages truncated search_conversations previews and keeps hits parseable", () => {
+    const payload = JSON.stringify({
+      scope: "all_bots",
+      queries: ["学校"],
+      total_found: 3,
+      hits: [
+        {
+          message_id: "msg_trunc_1",
+          channel_id: "ch_dm_a",
+          channel_name: "频道甲",
+          archived: false,
+          sender_name: "用户",
+          created_at: "2026-03-10T08:00:00.000Z",
+          snippet: "第一条命中内容，长度较长一些以便构造截断场景",
+          matched_by: ["fts"],
+        },
+        {
+          message_id: "msg_trunc_2",
+          channel_id: "ch_dm_b",
+          channel_name: "频道乙",
+          archived: false,
+          sender_name: "haohao",
+          created_at: "2026-03-11T08:00:00.000Z",
+          snippet: "第二条命中内容，同样比较长，后面会被预览预算截断",
+          matched_by: ["fts"],
+        },
+        {
+          message_id: "msg_trunc_3",
+          channel_id: "ch_dm_c",
+          channel_name: "频道丙",
+          archived: true,
+          sender_name: "用户",
+          created_at: "2026-03-12T08:00:00.000Z",
+          snippet: "第三条命中内容，位于被截断的尾部，解析时应被丢弃",
+          matched_by: ["vector"],
+        },
+      ],
+    });
+    // Simulate the runtime adapter's resultPreview truncation: the tail
+    // (including the closing braces) is cut mid-object.
+    const truncated = payload.slice(0, payload.length - 60);
+    expect(truncated.length).toBeLessThan(payload.length);
+    const tc = {
+      callId: "conv-search-trunc",
+      toolName: "mcp__haoagent-hub__search_conversations",
+      args: { queries: ["学校"] },
+      status: "completed" as const,
+      resultPreview: truncated,
+    };
+    const { hits, totalFound } = parseConversationSearchResult(tc);
+    expect(hits.length).toBeGreaterThanOrEqual(1);
+    expect(hits.length).toBeLessThan(3);
+    expect(totalFound).toBe(3);
+    for (const hit of hits) {
+      expect(hit.messageId).toMatch(/^msg_trunc_[12]$/);
+      expect(hit.snippet).not.toContain("}");
+    }
+  });
+
+  it("reports the backend total_found count even when the card list is capped", () => {
+    const payload = JSON.stringify({
+      scope: "all_bots",
+      queries: ["GitHub"],
+      total_found: 8,
+      hits: Array.from({ length: 8 }, (_, i) => ({
+        message_id: `msg_cap_${i}`,
+        channel_id: `ch_dm_${i}`,
+        channel_name: `频道 ${i}`,
+        archived: false,
+        sender_name: "用户",
+        created_at: "2026-03-10T08:00:00.000Z",
+        snippet: `第 ${i} 条命中，内容较短`,
+        matched_by: ["fts"],
+      })),
+    });
+    const tc = {
+      callId: "conv-search-cap",
+      toolName: "mcp__haoagent-hub__search_conversations",
+      args: { queries: ["GitHub"] },
+      status: "completed" as const,
+      resultPreview: payload,
+    };
+    const { hits, totalFound } = parseConversationSearchResult(tc);
+    expect(hits).toHaveLength(6);
+    expect(totalFound).toBe(8);
+
+    const html = renderTimeline({
+      status: "streaming",
+      content: "",
+      thought: "",
+      blocks: [{ type: "tool", callId: "conv-search-cap" }],
+      toolCalls: [tc],
+      onJumpToMessage: () => {},
+    });
+    expect(html).toContain("命中 8 条");
+    expect(html).not.toContain("命中 6 条");
+  });
+
+  it("parses search_conversations hits wrapped in MCP text content blocks", () => {
+    const inner = JSON.stringify({
+      queries: ["学校"],
+      total_found: 1,
+      hits: [
+        {
+          message_id: "msg_mcp_wrap",
+          channel_id: "ch_dm_wrap",
+          channel_name: "包装频道",
+          archived: false,
+          sender_name: "用户",
+          created_at: "2026-03-10T08:00:00.000Z",
+          snippet: "MCP 包装层的命中",
+          matched_by: ["fts"],
+        },
+      ],
+    });
+    const wrapped = JSON.stringify({ content: [{ type: "text", text: inner }] });
+    const tc = {
+      callId: "conv-search-wrap",
+      toolName: "mcp__haoagent-hub__search_conversations",
+      args: { queries: ["学校"] },
+      status: "completed" as const,
+      resultPreview: wrapped,
+    };
+    const parsed = parseConversationSearchHits(tc);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({ messageId: "msg_mcp_wrap", channelId: "ch_dm_wrap" });
   });
 });

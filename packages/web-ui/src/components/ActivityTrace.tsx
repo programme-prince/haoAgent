@@ -83,15 +83,37 @@ function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineB
   let title = pickStr(tc.args ?? {}, ["title"]);
   let runtimeType: RuntimeType | undefined;
   let taskId: string | undefined;
+  let model: string | undefined;
+  let reasoningEffort: SubsessionTimelineBlock["reasoningEffort"];
+  let profile: SubsessionTimelineBlock["profile"];
+  let selectionReason: string | undefined;
+  let routingNote: string | undefined;
+  const isInteractiveRt = (v: unknown): v is RuntimeType =>
+    v === "codex-app" ||
+    v === "claude-sdk" ||
+    v === "antigravity" ||
+    v === "opencode" ||
+    v === "pi";
+  const isValidEffort = (v: unknown): v is NonNullable<SubsessionTimelineBlock["reasoningEffort"]> =>
+    v === "low" || v === "medium" || v === "high" || v === "xhigh" || v === "max";
+  const isValidProfile = (v: unknown): v is NonNullable<SubsessionTimelineBlock["profile"]> =>
+    v === "inherit" || v === "fast" || v === "coding" || v === "deep";
 
   try {
     const parsed = JSON.parse(preview) as Record<string, unknown>;
     if (typeof parsed.session_id === "string") sessionId = parsed.session_id;
     if (typeof parsed.title === "string" && parsed.title.trim()) title = parsed.title.trim();
-    if (parsed.runtime_type === "codex-app" || parsed.runtime_type === "claude-sdk") {
-      runtimeType = parsed.runtime_type;
-    }
+    if (isInteractiveRt(parsed.runtime_type)) runtimeType = parsed.runtime_type;
     if (typeof parsed.task_id === "string") taskId = parsed.task_id;
+    if (typeof parsed.model === "string" && parsed.model.trim()) model = parsed.model.trim();
+    if (isValidEffort(parsed.reasoning_effort)) reasoningEffort = parsed.reasoning_effort;
+    if (isValidProfile(parsed.profile)) profile = parsed.profile;
+    if (typeof parsed.selection_reason === "string" && parsed.selection_reason.trim()) {
+      selectionReason = parsed.selection_reason.trim();
+    }
+    if (typeof parsed.routing_note === "string" && parsed.routing_note.trim()) {
+      routingNote = parsed.routing_note.trim();
+    }
   } catch {
     const idMatch = preview.match(/\b(ch_dm_[A-Za-z0-9_]+)\b/);
     if (idMatch) sessionId = idMatch[1];
@@ -99,9 +121,17 @@ function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineB
 
   if (!sessionId) return null;
   const rawRt = pickStr(tc.args ?? {}, ["runtime_type", "runtimeType"]);
-  if (!runtimeType && (rawRt === "codex-app" || rawRt === "claude-sdk")) {
+  if (!runtimeType && isInteractiveRt(rawRt)) {
     runtimeType = rawRt;
   }
+  const rawModel = pickStr(tc.args ?? {}, ["model"]);
+  if (!model && rawModel) model = rawModel;
+  const rawEffort = pickStr(tc.args ?? {}, ["reasoning_effort", "reasoningEffort"]);
+  if (!reasoningEffort && isValidEffort(rawEffort)) reasoningEffort = rawEffort;
+  const rawProfile = pickStr(tc.args ?? {}, ["profile"]);
+  if (!profile && isValidProfile(rawProfile)) profile = rawProfile;
+  const rawReason = pickStr(tc.args ?? {}, ["selection_reason", "selectionReason"]);
+  if (!selectionReason && rawReason) selectionReason = rawReason;
   const taskSnippet = pickStr(tc.args ?? {}, ["task"]).replace(/\s+/g, " ");
   return {
     type: "subsession",
@@ -110,6 +140,11 @@ function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineB
     taskId,
     title: title || "分会话任务",
     runtimeType,
+    model,
+    reasoningEffort,
+    profile,
+    selectionReason,
+    routingNote,
     summary: taskSnippet.length > 120 ? `${taskSnippet.slice(0, 120)}…` : taskSnippet || undefined,
   };
 }
@@ -181,6 +216,115 @@ function formatThoughtPreview(text: string): string {
   const compact = text.replace(/\s+/g, " ").trim();
   if (!compact) return "";
   return compact.length > 180 ? `${compact.slice(0, 180)}…` : compact;
+}
+
+interface ParsedConvSearchHit {
+  messageId: string;
+  channelId: string;
+  channelName: string;
+  archived: boolean;
+  senderName: string;
+  createdAt: string;
+  snippet: string;
+  matchedBy: string[];
+}
+
+export interface ParsedConvSearchSummary {
+  hits: ParsedConvSearchHit[];
+  totalFound: number | null;
+}
+
+/** Close any brackets left open by a truncated JSON prefix; null if it ends mid-string. */
+function autoCloseBrackets(prefix: string): string | null {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (const ch of prefix) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") stack.push(ch === "{" ? "}" : "]");
+    else if (ch === "}" || ch === "]") stack.pop();
+  }
+  if (inString) return null;
+  return prefix + stack.reverse().join("");
+}
+
+/** Truncated JSON salvage: cut back to the last complete structural boundary and retry. */
+function salvageTruncatedJson(raw: string): unknown {
+  for (let end = raw.length - 1; end > 0; end--) {
+    const ch = raw[end];
+    if (ch !== "}" && ch !== "]") continue;
+    const candidate = autoCloseBrackets(raw.slice(0, end + 1));
+    if (!candidate) continue;
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // keep scanning back
+    }
+  }
+  return null;
+}
+
+function parseHitsPayload(parsed: unknown): ParsedConvSearchHit[] {
+  if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { hits?: unknown[] }).hits)) {
+    return [];
+  }
+  const out: ParsedConvSearchHit[] = [];
+  for (const item of (parsed as { hits: Array<Record<string, unknown>> }).hits) {
+    const messageId = typeof item.message_id === "string" ? item.message_id : "";
+    const channelId = typeof item.channel_id === "string" ? item.channel_id : "";
+    const snippet = typeof item.snippet === "string" ? item.snippet : "";
+    if (!messageId || !channelId || !snippet) continue;
+    out.push({
+      messageId,
+      channelId,
+      channelName: typeof item.channel_name === "string" && item.channel_name ? item.channel_name : channelId,
+      archived: item.archived === true,
+      senderName: typeof item.sender_name === "string" && item.sender_name ? item.sender_name : "用户",
+      createdAt: typeof item.created_at === "string" ? item.created_at : "",
+      snippet,
+      matchedBy: Array.isArray(item.matched_by) ? item.matched_by.map(String) : [],
+    });
+  }
+  return out.slice(0, 6);
+}
+
+export function parseConversationSearchHits(tc: ToolCallSnapshot): ParsedConvSearchHit[] {
+  return parseConversationSearchResult(tc).hits;
+}
+
+export function parseConversationSearchResult(tc: ToolCallSnapshot): ParsedConvSearchSummary {
+  const shortName = (tc.toolName || "").replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "").toLowerCase();
+  if (shortName !== "search_conversations" || !tc.resultPreview) return { hits: [], totalFound: null };
+  const tryParse = (raw: string): unknown => {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      // resultPreview is truncated to a char budget by the runtime adapter, so the
+      // tail of the JSON is often missing — salvage the complete prefix instead.
+      return salvageTruncatedJson(raw);
+    }
+  };
+  let parsed = tryParse(tc.resultPreview);
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    Array.isArray((parsed as { content?: unknown[] }).content)
+  ) {
+    const firstText = (parsed as { content: Array<{ type?: string; text?: string }> }).content.find(
+      (c) => c?.type === "text" && typeof c.text === "string"
+    );
+    if (firstText?.text) parsed = tryParse(firstText.text);
+  }
+  const hits = parseHitsPayload(parsed);
+  const totalRaw = parsed && typeof parsed === "object" ? (parsed as { total_found?: unknown }).total_found : undefined;
+  const totalFound = typeof totalRaw === "number" && Number.isFinite(totalRaw) ? totalRaw : null;
+  return { hits, totalFound };
 }
 
 function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
@@ -267,13 +411,15 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     memory_history: { verb: "查看记忆历史", keys: ["scope"], cat: "memory" },
     list_bots: { verb: "查看协作 Bot", keys: [], cat: "collab" },
     send_to_bot: { verb: "委派给", keys: ["target_bot_id", "message"], cat: "collab" },
-    dispatch_subsession: { verb: "派发分会话", keys: ["title", "runtime_type"], cat: "collab" },
+    list_available_models: { verb: "查询可用模型", keys: ["runtime_type", "provider", "query"], cat: "read" },
+    dispatch_subsession: { verb: "派发分会话", keys: ["title", "runtime_type", "model", "reasoning_effort"], cat: "collab" },
     wait_subsessions: { verb: "等待分会话结果", keys: [], cat: "collab" },
     list_subsessions: { verb: "查看分会话列表", keys: [], cat: "read" },
     post_to_channel: { verb: "发布频道消息", keys: ["content"], cat: "collab" },
     get_channel_context: { verb: "读取频道上下文", keys: [], cat: "read" },
     list_channels: { verb: "查看活跃频道", keys: [], cat: "read" },
-    read_channel_messages: { verb: "读取其他频道", keys: ["channel_id"], cat: "read" },
+    read_channel_messages: { verb: "读取其他频道", keys: ["channel_id", "around_message_id"], cat: "read" },
+    search_conversations: { verb: "检索历史会话", keys: ["query"], cat: "search" },
     create_item: { verb: "创建工作项", keys: ["title"], cat: "collab" },
     update_item: { verb: "更新工作项", keys: ["status", "item_id"], cat: "collab" },
     get_item: { verb: "查看工作项", keys: ["item_id"], cat: "read" },
@@ -286,7 +432,19 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   };
   const hub = hubMap[lower];
   if (hub) {
-    const val = pickStr(args, hub.keys);
+    let val = pickStr(args, hub.keys);
+    if (lower === "search_conversations") {
+      const queriesArr = Array.isArray(args.queries)
+        ? args.queries.map((q) => String(q || "").trim()).filter(Boolean)
+        : [];
+      const combined = queriesArr.length > 0 ? queriesArr.join(" / ") : val;
+      const { hits, totalFound } = tc.status === "completed" ? parseConversationSearchResult(tc) : { hits: [], totalFound: null };
+      // total_found is the backend count; the card list itself is capped at 6,
+      // so report the backend total when present instead of hits.length.
+      const hitCount = totalFound ?? (hits.length > 0 ? hits.length : null);
+      const hitLabel = hitCount !== null ? ` · 命中 ${hitCount} 条` : "";
+      val = combined ? `${combined}${hitLabel}` : hitLabel ? `命中 ${hitCount} 条` : "历史会话";
+    }
     return {
       verb: hub.verb,
       target: val ? (val.length > 96 ? `${val.slice(0, 96)}…` : val) : "",
@@ -605,6 +763,7 @@ export function MessageTimeline(props: {
   mentionTokens: string[];
   channelMap?: Map<string, ChannelRecord>;
   onJumpToSession?: (sessionId: string) => void;
+  onJumpToMessage?: (channelId: string, messageId: string) => void;
   connectionState?: WsConnectionState;
   runtimeNotice?: string;
   runtimeNoticeMeta?: RuntimeNoticeMeta;
@@ -1001,6 +1160,8 @@ export function MessageTimeline(props: {
       : "在终端面板中查看命令输出";
     const exitCode = outputEntry?.exitCode ?? tc.exitCode;
 
+    const convSearchHits = effectiveStatus === "completed" ? parseConversationSearchHits(tc) : [];
+
     return (
       <div
         key={key}
@@ -1036,6 +1197,47 @@ export function MessageTimeline(props: {
             </button>
           )}
         </div>
+
+        {convSearchHits.length > 0 && (
+          <div className="trace-conv-hits" aria-label="历史会话命中来源">
+            {convSearchHits.map((hit) => {
+              const dateLabel = hit.createdAt
+                ? (() => {
+                    const ms = Date.parse(hit.createdAt);
+                    return Number.isFinite(ms) ? new Date(ms).toLocaleDateString() : "";
+                  })()
+                : "";
+              const canJump = Boolean(props.onJumpToMessage || props.onJumpToSession);
+              return (
+                <button
+                  key={`${hit.channelId}:${hit.messageId}`}
+                  type="button"
+                  className="trace-conv-hit"
+                  disabled={!canJump}
+                  title={`跳转到「${hit.channelName}」中的此条消息`}
+                  onClick={() => {
+                    if (props.onJumpToMessage) {
+                      props.onJumpToMessage(hit.channelId, hit.messageId);
+                    } else {
+                      props.onJumpToSession?.(hit.channelId);
+                    }
+                  }}
+                >
+                  <span className="trace-conv-hit-head">
+                    <span className="trace-conv-hit-title">{hit.channelName}</span>
+                    {hit.archived && <span className="trace-conv-hit-badge">已归档</span>}
+                    {hit.matchedBy.includes("vector") && <span className="trace-conv-hit-badge accent">语义</span>}
+                    <span className="trace-conv-hit-meta">
+                      {hit.senderName}
+                      {dateLabel ? ` · ${dateLabel}` : ""}
+                    </span>
+                  </span>
+                  <span className="trace-conv-hit-snippet">{hit.snippet}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {isStepOpen && hasDetails && (
           isCommand ? (

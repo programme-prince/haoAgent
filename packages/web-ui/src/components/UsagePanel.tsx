@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type {
   BotConfig,
   ChannelRecord,
@@ -29,8 +29,8 @@ function ranking(rows: UsageRow[], by: Dimension) {
 const modelColors = ["var(--color-usage-leaf)", "var(--color-usage-orange)", "var(--color-usage-jade)",
   "var(--color-usage-iris)", "var(--color-usage-heat)", "var(--color-timeline-spine)"];
 
-function ModelBreakdown({ rows, ranks, sum, last, span }: {
-  rows: UsageRow[]; ranks: [string, number][]; sum: number; last: Date; span: number;
+function ModelBreakdown({ rows, ranks, sum, last, span, animKey }: {
+  rows: UsageRow[]; ranks: [string, number][]; sum: number; last: Date; span: number; animKey: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const series = ranks.map(([name, value], i) => ({ name, value, output: 0, color: modelColors[i % modelColors.length] }));
@@ -50,14 +50,20 @@ function ModelBreakdown({ rows, ranks, sum, last, span }: {
   const unit = 10 ** Math.floor(Math.log10(peak / 4)) / 2;
   const max = Math.ceil(peak / (4 * unit)) * 4 * unit;
   const labels = new Set(Array.from({ length: 5 }, (_, i) => Math.round(i * (bars.length - 1) / 4)));
+  const stagger = bars.length > 1 ? 200 / (bars.length - 1) : 0;
   return <>
     <div className="usage-trend" aria-label={`最近 ${bars.length} 天各模型每日 Token 用量`}>
       <div className="usage-scale">{[4,3,2,1,0].map(i => <small key={i}>{format(max * i / 4)}</small>)}</div>
-      <div className="usage-columns">{bars.map(({ date, sum, values }, i) =>
+      <div className="usage-columns" key={animKey}>{bars.map(({ date, sum, values }, i) =>
         <div key={day(date)} title={[`${day(date)} · ${sum.toLocaleString()} Token`,
           ...[...values].map(([name, n]) => `${name}：${n.toLocaleString()}`)].join("\n")}>
-          {series.map(({ name, color }) => values.get(name) ? <i key={name}
-            style={{ height: `${100 * values.get(name)! / max}%`, background: color }} /> : null)}
+          <span
+            className="usage-bar-stack"
+            style={{ "--usage-delay": `${Math.round(i * stagger)}ms` } as CSSProperties}
+          >
+            {series.map(({ name, color }) => values.get(name) ? <i key={name}
+              style={{ height: `${100 * values.get(name)! / max}%`, background: color }} /> : null)}
+          </span>
           {labels.has(i) && <small>{date.getMonth()+1}月{date.getDate()}日</small>}
         </div>)}
       </div>
@@ -216,6 +222,9 @@ export function UsagePanel({
   }
   const max = Math.max(1,...bars.map(b => b.sum));
   const heatDays = period === "全部" ? 182 : span;
+  const heatRows = heatDays === 7 ? 1 : heatDays === 30 ? 2 : 7;
+  const heatCols = Math.max(1, Math.ceil(heatDays / heatRows));
+  const chartStagger = bars.length > 1 ? 220 / (bars.length - 1) : 0;
   const heat = compact ? Array.from({ length: heatDays }, (_,i) => {
     const key = day(shift(now, i + 1 - heatDays));
     return { key, n: days.get(key) ?? 0 };
@@ -237,21 +246,35 @@ export function UsagePanel({
     {custom && <div className="usage-dates"><input type="date" aria-label="开始日期" value={start} onChange={e => { setStart(e.target.value); setPage(0); }} /> 至 <input type="date" aria-label="结束日期" value={end} onChange={e => { setEnd(e.target.value); setPage(0); }} /></div>}
     {result && error && <p className="usage-error" role="alert">{error}</p>}
     {!result ? <p role="status">{error || "正在读取用量…"}</p> : !count ? <p>此时段暂无 Token 用量记录</p> : compact && models ?
-      <ModelBreakdown rows={rows} ranks={ranks.model} sum={sum} span={span} last={last} /> : <>
+      <ModelBreakdown rows={rows} ranks={ranks.model} sum={sum} span={span} last={last} animKey={`${period}-${refresh}`} /> : <>
       <div className="usage-metrics">{metrics.map(([k,v]) => <div key={k} title={k === "Token 总量" ? sum.toLocaleString() : String(v)}><small>{k}</small><b>{v}</b></div>)}</div>
-      {compact ? <div className="usage-heat" data-days={heatDays} aria-label={`最近 ${heatDays} 天每日 Token 用量`}>
-        {heat.map(({ key, n }) => <i key={key} title={`${key} · ${n.toLocaleString()} Token`} style={n ? {
-          background: `color-mix(in srgb, var(--color-usage-heat) ${20+80*Math.sqrt(n/dailyMax)}%, var(--usage-cell))`,
-        } : undefined} />)}
+      {compact ? <div className="usage-heat" key={`${period}-${refresh}-${heatDays}`} data-days={heatDays} aria-label={`最近 ${heatDays} 天每日 Token 用量`}>
+        {heat.map(({ key, n }, i) => {
+          const col = Math.floor(i / heatRows);
+          const row = i % heatRows;
+          const delayMs = heatCols > 1 ? Math.round((col / (heatCols - 1)) * 260 + row * 8) : 0;
+          const cellStyle = {
+            "--usage-delay": `${delayMs}ms`,
+            ...(n ? {
+              background: `color-mix(in srgb, var(--color-usage-heat) ${20+80*Math.sqrt(n/dailyMax)}%, var(--usage-cell))`,
+            } : null),
+          } as CSSProperties;
+          return <i key={key} title={`${key} · ${n.toLocaleString()} Token`} style={cellStyle} />;
+        })}
       </div> : <>
         <div className="usage-line"><strong>Token 趋势 · 按{hourly ? "小时" : yearly ? "年" : monthly ? "月" : "天"}</strong>
           <div className="usage-switch"><button aria-pressed={by === "botId"} onClick={() => setBy("botId")}>按 Bot</button><button aria-pressed={by === "model"} onClick={() => setBy("model")}>按模型</button></div>
         </div>
-        <div className="usage-chart">{bars.map(({date, values, sum: n},i) => {
+        <div className="usage-chart" key={`${period}-${by}-${refresh}`}>{bars.map(({date, values, sum: n},i) => {
           const axis = hourly ? `${date.getHours()}时` : yearly ? `${date.getFullYear()}年` : monthly ? `${date.getMonth()+1}月` : `${date.getMonth()+1}/${date.getDate()}`;
           const tooltip = values.map((value,j) => value ? `${j === 4 ? "其他" : label(by,top[j])}：${value.toLocaleString()}` : "").filter(Boolean);
           return <div key={i} title={[`${hourly ? date.toLocaleString() : bucket(date)} · ${n.toLocaleString()} Token`,...tooltip].join("\n")}>
-            {values.map((v,j) => <i key={j} style={{ height: `${100*v/max}%`, background: palette[j] }} />)}
+            <span
+              className="usage-bar-stack"
+              style={{ "--usage-delay": `${Math.round(i * chartStagger)}ms` } as CSSProperties}
+            >
+              {values.map((v,j) => <i key={j} style={{ height: `${100*v/max}%`, background: palette[j] }} />)}
+            </span>
             {i % Math.ceil(bars.length/7) === 0 && <small>{axis}</small>}
           </div>;
         })}</div>

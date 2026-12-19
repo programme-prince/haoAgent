@@ -86,7 +86,11 @@ export function ProjectSidebar(props: {
           <BotAvatar value={bot?.avatar} size="xs" />
         </span>
       ) : (
-        rt ? <RuntimeBrandIcon type={rt} size={13} /> : <IconGitFork size={13} />
+        rt ? (
+          <span className="project-session-rt" aria-hidden="true">
+            <RuntimeBrandIcon type={rt} size={13} />
+          </span>
+        ) : <IconGitFork size={13} />
       );
       if (isRenaming) {
         return <div key={c.id}
@@ -102,7 +106,7 @@ export function ProjectSidebar(props: {
         </div>;
       }
       return <button type="button" key={c.id}
-        className={`project-session ${grouped ? "in-group" : ""} ${isChild ? "child" : ""} ${active?.id === c.id ? "active" : ""}`}
+        className={`project-session ${grouped ? "in-group" : ""} ${isChild ? "child" : ""} ${active?.id === c.id ? "active" : ""} ${c.session?.busy ? "is-busy" : ""}`}
         title={`${tooltipParts.join(" · ")}\n${c.workspaceRoot}`}
         onClick={() => props.onOpen(c.id)} onContextMenu={e => props.onMenu(e, c)}>
         {iconEl}
@@ -112,7 +116,9 @@ export function ProjectSidebar(props: {
             <RuntimeBrandIcon type={rt} size={12} />
           </span>
         )}
-        {c.session?.busy ? <span className="activity-spinner" /> : props.attention.has(c.id) && <span className="session-unread-dot" />}
+        {c.session?.busy
+          ? (!rt && <span className="activity-spinner" title="运行中" aria-label="运行中" />)
+          : props.attention.has(c.id) && <span className="session-unread-dot" />}
       </button>;
     };
     const renderVisibleRoot = (

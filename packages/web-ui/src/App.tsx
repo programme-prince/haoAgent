@@ -71,7 +71,7 @@ import { ProjectSettings } from "./components/ProjectSettings.js";
 import { BotActions } from "./components/SidebarActions.js";
 import { SessionGroups, SessionGroupDialog, useSessionGroups } from "./components/SessionGroups.js";
 import { CommandPalette, useCommandPalette } from "./components/CommandPalette.js";
-import { SessionSearch } from "./components/SessionSearch.js";
+import { SessionSearch, SidebarMessageSearch } from "./components/SessionSearch.js";
 import { extractFinalReplyText, MessageTimeline } from "./components/ActivityTrace.js";
 import { parseSystemSubsessionNotice, SubsessionCard } from "./components/SubsessionCard.js";
 import { SubsessionLogoStrip } from "./components/SubsessionLogoStrip.js";
@@ -1147,6 +1147,34 @@ export function App() {
       setCollapsedRoots((prev) => (prev[parentId] ? { ...prev, [parentId]: false } : prev));
     }
     openChannelTab(channelId);
+  };
+
+  const jumpToMessage = async (channelId: string, messageId: string) => {
+    const activeTarget = channelMap.get(channelId);
+    if (activeTarget) {
+      setHistoryContext([]);
+      jumpToSession(channelId);
+      setSearchTarget({ channelId, id: messageId });
+      return;
+    }
+    const archivedTarget = archivedChannels.find((ch) => ch.id === channelId);
+    if (archivedTarget) {
+      try {
+        await api.restoreChannel(channelId);
+        await refreshCore();
+        if (!archivedTarget.projectId && archivedTarget.memberBotIds[0]) {
+          expandBot(archivedTarget.memberBotIds[0]);
+        }
+        setHistoryContext([]);
+        openChannelTab(channelId);
+        setSearchTarget({ channelId, id: messageId });
+        showToastMsg(`已恢复归档会话「${archivedTarget.name}」并定位消息`);
+      } catch (err) {
+        showToastMsg(err instanceof Error ? err.message : "无法打开已归档会话");
+      }
+      return;
+    }
+    showToastMsg("该历史会话已不存在");
   };
 
   const openFileInCenter = (bot: BotConfig, relPath: string, pin = false, line?: number) => {
@@ -4247,9 +4275,9 @@ export function App() {
               <IconSearch size={15} />
               <input
                 ref={sidebarSearchRef}
-                aria-label="搜索会话、Bot，或在开头输入 > 打开命令面板"
-                placeholder="搜索会话或 Bot，或 > 执行命令"
-                title="输入即过滤侧栏；Enter 全文搜索消息 (Ctrl+Shift+F)；以 > 开头打开命令面板"
+                aria-label="搜索会话、Bot、消息内容，或在开头输入 > 打开命令面板"
+                placeholder="搜索会话、消息或 > 命令"
+                title="输入即实时搜索会话与消息内容；Enter 打开筛选弹窗 (Ctrl+Shift+F)；以 > 开头打开命令面板"
                 maxLength={128}
                 value={searchQuery}
                 onChange={e => {
@@ -4279,6 +4307,19 @@ export function App() {
                 : <kbd className="sidebar-search-kbd" title={`命令面板 (Ctrl+Shift+${palette.shortcut})`} aria-hidden="true">Ctrl ⇧ {palette.shortcut}</kbd>}
             </div>
             <div className="sidebar-scroll" ref={bindSidebarScroll} onScroll={() => setSidebarContextMenu(null)}>
+              {q && (
+                <SidebarMessageSearch
+                  query={searchQuery}
+                  channels={channelMap}
+                  projects={projects}
+                  bots={botMap}
+                  onOpenHit={(channelId, messageId) => void jumpToMessage(channelId, messageId)}
+                  onOpenAll={() => {
+                    setSearchText(searchQuery.trim());
+                    setSearchScope("");
+                  }}
+                />
+              )}
               <SessionGroups {...groupProps} activeId={activeChannelId} onOpen={jumpToSession} query={q} />
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
@@ -4480,12 +4521,16 @@ export function App() {
 
                         const isRenamingSession =
                           inlineRename?.kind === "channel" && inlineRename.id === channel.id;
+                        const hasRuntimeLogo = Boolean(
+                          channel.session?.runtimeType && channel.session.runtimeType !== "mock",
+                        );
+                        const isBusySession = Boolean(channel.session?.busy);
                         return (
                           <div
                             key={channel.id}
                             role={isRenamingSession ? undefined : "button"}
                             tabIndex={isRenamingSession ? undefined : 0}
-                            className={`bot-session-row ${isPrimary ? "is-primary" : "is-sub"} ${opts?.nested ? "is-nested" : ""} ${channel.id === activeChannelId ? "active" : ""} ${opts?.hasActiveDescendant && opts?.isRootCollapsed ? "has-active-child" : ""} ${sessionContextOpen ? "context-open" : ""} ${deletingChannelIds[channel.id] ? "is-deleting" : ""} ${isRenamingSession ? "is-renaming" : ""}`}
+                            className={`bot-session-row ${isPrimary ? "is-primary" : "is-sub"} ${opts?.nested ? "is-nested" : ""} ${channel.id === activeChannelId ? "active" : ""} ${channel.session?.busy ? "is-busy" : ""} ${opts?.hasActiveDescendant && opts?.isRootCollapsed ? "has-active-child" : ""} ${sessionContextOpen ? "context-open" : ""} ${deletingChannelIds[channel.id] ? "is-deleting" : ""} ${isRenamingSession ? "is-renaming" : ""}`}
                             aria-pressed={isRenamingSession ? undefined : channel.id === activeChannelId}
                             title={isRenamingSession ? undefined : sessionTooltip}
                             onClick={isRenamingSession ? undefined : () => openChannelTab(channel.id)}
@@ -4582,15 +4627,16 @@ export function App() {
                               ) : null}
                               {attentionChannelSet.has(channel.id) ? (
                                 <span className="session-attention-dot" title="等待审批或确认" />
-                              ) : channel.session?.busy ? (
-                                <span className="activity-spinner" title="运行中" aria-label="运行中" />
+                              ) : isBusySession ? (
+                                !hasRuntimeLogo ? (
+                                  <span className="activity-spinner" title="运行中" aria-label="运行中" />
+                                ) : null
                               ) : finishedChannels.has(channel.id) ? (
                                 <span className="session-unread-dot" title="有新的任务结果" />
                               ) : (channelUnreadMap[channel.id] ?? 0) > 0 ? (
                                 <span className="session-unread-dot" title="有未读通知" />
                               ) : null}
-                              {channel.session?.runtimeType &&
-                                channel.session.runtimeType !== "mock" && (
+                              {hasRuntimeLogo && channel.session?.runtimeType && (
                                   <span
                                     className={`session-rt-logo ${
                                       channel.session.runtimeType === "claude-sdk"
@@ -4599,8 +4645,8 @@ export function App() {
                                           ? "codex"
                                           : ""
                                     }`}
-                                    title={RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}
-                                    aria-label={RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}
+                                    title={`${RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}${isBusySession ? " · 运行中" : ""}`}
+                                    aria-label={`${RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}${isBusySession ? " · 运行中" : ""}`}
                                   >
                                     <RuntimeBrandIcon type={channel.session.runtimeType} size={13} />
                                   </span>
@@ -5773,6 +5819,7 @@ export function App() {
                                 mentionTokens={mentionTokens}
                                 channelMap={channelMap}
                                 onJumpToSession={jumpToSession}
+                                onJumpToMessage={(channelId, messageId) => void jumpToMessage(channelId, messageId)}
                                 connectionState={wsState}
                                 runtimeNotice={m.runtimeNotice}
                                 runtimeNoticeMeta={m.runtimeNoticeMeta}
@@ -6413,6 +6460,7 @@ export function App() {
                           selectedEffort={activeChannel.session.reasoningEffort}
                           align="right"
                           runtime={runtimes.find((r) => r.type === activeChannel.session?.runtimeType)}
+                          modelGovernance={systemInfo?.settings.subsessionRouting?.modelGovernance}
                           onSelect={async (patch) => {
                             const { channel } = await api.updateSessionConfig(activeChannel.id, {
                               model: patch.model ?? null,

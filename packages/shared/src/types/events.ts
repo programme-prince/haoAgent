@@ -106,6 +106,14 @@ export interface RuntimeModelOption {
   providerLabel?: string;
   reasoningEfforts?: ReasoningEffort[];
   defaultReasoningEffort?: ReasoningEffort;
+  /** Context window in tokens when reported by the runtime/catalog. */
+  contextWindow?: number;
+  /** True when the runtime/catalog marks this model as free to call. */
+  isFree?: boolean;
+  /** Compact price summary from runtime metadata (e.g. `$0.5/$1.5` per 1M tokens). */
+  costLabel?: string;
+  /** Upstream-declared successor model ID when an adapter reports an upgrade path. */
+  upgradeTarget?: string;
 }
 
 export type RuntimeAuthStatus =
