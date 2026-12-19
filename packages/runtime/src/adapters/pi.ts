@@ -43,7 +43,7 @@ class PiSession implements RuntimeSession {
   private cancelled = false;
 
   constructor(private readonly options: StartSessionOptions) {
-    this.externalSessionId = piSessionId(options.resumeExternalSessionId) ?? options.resumeExternalSessionId;
+    this.externalSessionId = options.reviewOnly ? undefined : piSessionId(options.resumeExternalSessionId) ?? options.resumeExternalSessionId;
   }
 
   sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
@@ -60,7 +60,11 @@ class PiSession implements RuntimeSession {
       "--mode",
       "json",
     ];
-    if (this.options.systemPrompt) {
+    const isolated = this.options.reviewOnly;
+    if (isolated) {
+      args.push("--no-tools", "--no-mcp", "--no-session", "--no-extensions", "--no-skills",
+        "--no-prompt-templates", "--no-context-files", "--system-prompt", "AnswerOnly");
+    } else if (this.options.systemPrompt) {
       args.push("--append-system-prompt", this.options.systemPrompt);
     }
     if (this.options.runtimeConfig.model) {
@@ -72,7 +76,8 @@ class PiSession implements RuntimeSession {
     if (this.externalSessionId) {
       args.push("--session", this.externalSessionId);
     }
-    args.push("-p", prompt);
+    args.push("-p");
+    if (!isolated) args.push(prompt);
 
     const useShell = process.platform === "win32" && !binary.toLowerCase().endsWith(".exe");
     let finalText = "";
@@ -86,9 +91,13 @@ class PiSession implements RuntimeSession {
         env: { ...process.env, ...this.options.runtimeConfig.env },
         shell: useShell,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [isolated ? "pipe" : "ignore", "pipe", "pipe"],
       });
       this.activeChild = child;
+      if (isolated && child.stdin) {
+        child.stdin.on("error", () => {}); // Early CLI exit is reported via close/error.
+        child.stdin.end(`${this.options.systemPrompt}\n\n${prompt}`);
+      }
 
       const handleLine = (rawLine: string) => {
         const line = rawLine.trim();

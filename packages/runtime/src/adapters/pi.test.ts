@@ -1,6 +1,28 @@
 import { expect, it } from "vitest";
 import { PiAdapter } from "./pi.js";
 
+it("sends a private Pi question through stdin with tools, extensions and persistence disabled", async () => {
+  const session = await new PiAdapter().createSession({
+    botId: "test", botName: "test", channelId: "side", cwd: process.cwd(),
+    systemPrompt: "readonly", mcpServers: [], approvalPolicy: "ask-all", reviewOnly: true,
+    resumeExternalSessionId: "main", runtimeConfig: {
+      binary: process.execPath,
+      args: ["-e", `const input = require("node:fs").readFileSync(0, "utf8");
+        const delta = JSON.stringify({args: process.argv, input});
+        console.log(JSON.stringify({type: "message_update", assistantMessageEvent: {type:"text_delta",delta}}));`, "--"],
+    },
+  });
+  const events = [];
+  for await (const event of session.sendTurn("a & b")) events.push(event);
+  const last = events.at(-1);
+  if (last?.type !== "turn_complete") throw new Error("missing result");
+  const { input, args } = JSON.parse(last.finalText);
+  expect(input).toBe("readonly\n\na & b");
+  expect(args).toEqual(expect.arrayContaining(["--no-tools", "--no-session", "--no-extensions", "--no-mcp", "--no-context-files"]));
+  expect(args).not.toContain("--session");
+  expect(args).not.toContain("a & b");
+});
+
 const id = "019c1234-5678-7abc-def0-1234567890ab";
 const sessionFile = `D:\\Pi Sessions\\2026-12-15T10-23-30-000Z_${id}.jsonl`;
 

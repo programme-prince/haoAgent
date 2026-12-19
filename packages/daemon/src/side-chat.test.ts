@@ -76,18 +76,60 @@ describe("read-only side chats", () => {
       }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
     } as RuntimeSession));
     const input = { action: "ask", id: chat.id, revision: chat.revision, question: "write",
-      approvalPolicy: "full-auto", runtimeType: "codex-app", cwd: dir, mcpServers: [{ name: "hub" }] };
+      approvalPolicy: "full-auto", runtimeType: "claude-sdk", cwd: dir, mcpServers: [{ name: "hub" }] };
     expect((await post(parent, input)).status).toBe(202);
     const result = await engine.sideChats.wait(parent, chat.id);
     expect(result.turns[0].status).toBe("error");
     expect(result.draft).toBe("write");
-    expect(create.mock.calls[0][0]).toBe("claude-sdk");
+    expect(create.mock.calls[0][0]).toBe("codex-app");
     expect(create.mock.calls[0][1]).toMatchObject({ reviewOnly: true, approvalPolicy: "ask-all", mcpServers: [] });
     expect(create.mock.calls[0][1].cwd).not.toBe(dir);
     expect(create.mock.calls[0][1].resumeExternalSessionId).toBeUndefined();
     expect(engine.listMessages(parent)).toHaveLength(1);
     expect((await post(parent, input)).status).toBe(409);
     expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-resolves the parent engine and model on every turn without resuming the main thread", async () => {
+    const create = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async type => ({
+      id: "isolated", async *sendTurn() { yield { type: "turn_complete", finalText: type, stopReason: "end_turn" }; },
+      async close() {}, async cancelTurn() {}, async resolveApproval() {},
+    } as RuntimeSession));
+    for (const runtimeType of ["codex-app", "claude-sdk", "opencode", "pi"] as const) {
+      const model = `test-${runtimeType}`;
+      await daemon.collabEngine.updateSessionConfig(parent, { runtimeType, model });
+      const response = await post(parent, { action: "ask", id: chat.id, revision: chat.revision, question: "explain" });
+      expect(response.status).toBe(202);
+      chat = await daemon.collabEngine.sideChats.wait(parent, chat.id);
+      expect(chat.turns.at(-1)).toMatchObject({ status: "done", runtimeType, answer: runtimeType });
+      const [engine, options] = create.mock.calls.at(-1)!;
+      expect(engine).toBe(runtimeType);
+      expect(options).toMatchObject({ runtimeConfig: { model }, reviewOnly: true, mcpServers: [] });
+      expect(options.resumeExternalSessionId).toBeUndefined();
+      expect(fs.existsSync(options.cwd)).toBe(false);
+    }
+  });
+
+  it("keeps unsupported parents on the isolated fallback without forwarding their model", async () => {
+    await daemon.collabEngine.updateSessionConfig(parent, { runtimeType: "antigravity", model: "other-model" });
+    const route = daemon.collabEngine.sideChatRuntime(daemon.collabEngine.getChannel(parent)!, chat.sourceMessageId);
+    expect(route.runtimeType).toBe("claude-sdk");
+    expect(route.config.model).toBeUndefined();
+    expect(route.config.env).toBeUndefined();
+  });
+
+  it("restores the question when OpenCode returns a quota notice as plain text", async () => {
+    await daemon.collabEngine.updateSessionConfig(parent, { runtimeType: "opencode" });
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "quota", async *sendTurn() {
+        yield { type: "turn_complete", stopReason: "end_turn",
+          finalText: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models." };
+      }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
+    });
+    await post(parent, { action: "ask", id: chat.id, revision: chat.revision, question: "why" });
+    const result = await daemon.collabEngine.sideChats.wait(parent, chat.id);
+    expect(result.draft).toBe("why");
+    expect(result.turns[0]).toMatchObject({ status: "error", error: expect.stringContaining("额度") });
   });
 
   it("persists parent, branch point, workspace, draft and answers across daemon restart", async () => {

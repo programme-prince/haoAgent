@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "katex/dist/katex.min.css";
 import { App } from "./App.js";
+import { migrateAskSessions } from "./components/ask-session.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { WORKSPACE_TABS_STORAGE_KEY } from "./tab-utils.js";
 import "./tokens.css";
@@ -29,6 +30,7 @@ function clearPersistedFileTabsAndReload(): void {
   window.location.reload();
 }
 
+migrateAskSessions();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ErrorBoundary variant="app" onResetWorkspace={clearPersistedFileTabsAndReload}>

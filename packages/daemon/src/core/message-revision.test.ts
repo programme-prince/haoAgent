@@ -13,6 +13,38 @@ import {
 } from "./message-revision.js";
 
 describe("message-revision pure helpers", () => {
+  it("returns just the explanation when the model emits unescaped LaTeX in its answer", () => {
+    const reply = String.raw`这行式子的意思是：把函数 $f(x)$ 在点 $a$ 附近近似成多项式。
+$\sum_{k=0}^n \frac{f^{(k)}(a)}{k!}(x-a)^k$ 表示从 0 阶加到 $n$ 阶。`;
+    const raw = `{"mode":"answer","reply":"${reply}","patches":[]}`;
+    for (const input of [raw, "下面是解释：\n" + raw, raw + "\n以上是解释。", "```json\n" + raw + "\n```", JSON.stringify(raw)]) {
+      expect(parseRevisionResponse(input)).toEqual({ mode: "answer", reply, patches: [] });
+    }
+  });
+
+  it("distinguishes math commands from JSON escapes and keeps properly escaped values intact", () => {
+    const reply = String.raw`$\frac{1}{2} + \theta \times \beta \rightarrow \nabla$`;
+    const expected = { mode: "answer", reply, patches: [] };
+    expect(parseRevisionResponse(`{"mode":"answer","reply":"${reply}","patches":[]}`)).toEqual(expected);
+    expect(parseRevisionResponse(JSON.stringify(expected))).toEqual(expected);
+    const mixed = String.raw`{"mode":"answer","reply":"第一行\n\"第二行\" $\\sum_{i=0}^n \frac{x}{2}$","patches":[]}`;
+    expect(parseRevisionResponse(mixed).reply).toBe('第一行\n"第二行" $\\sum_{i=0}^n \\frac{x}{2}$');
+  });
+
+  it("never exposes broken envelopes or applies patches recovered from malformed JSON", () => {
+    for (const raw of [
+      '{"mode":"answer","reply":"","patches":[]}',
+      '{"mode":"answer","reply":"截断的回答',
+      String.raw`{"mode":"revise","reply":"已修改","patches":[{"find":"x","replace":"$\sum_i$"}]}`,
+    ]) {
+      const parsed = parseRevisionResponse(raw);
+      expect(parsed.mode).toBe("answer");
+      expect(parsed.patches).toEqual([]);
+      expect(parsed.reply).toContain("重试");
+      expect(parsed.reply).not.toMatch(/mode|reply|patches/);
+    }
+  });
+
   it("parses fenced JSON, raw JSON, and safely falls back to answer mode on plain text", () => {
     const fenced = parseRevisionResponse(
       '```json\n{"mode":"revise","reply":"已修改","patches":[{"find":"**会话 → 活动记录**","replace":"**会话 → hook记录**"}]}\n```'

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SideChat, SideChatTurn } from "@haoagent/shared";
+import { sideChatEngine, type RuntimeType, type SideChat, type SideChatTurn } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconChat, IconClose } from "../icons.js";
 import { MarkdownContent } from "./MarkdownContent.js";
@@ -43,7 +43,12 @@ function Answer({ turn, onReturn }: { turn: SideChatTurn; onReturn: (value: stri
   </article>;
 }
 
-function Conversation({ initial, onReturn, onLocate }: {
+interface RuntimeInfo {
+  runtime?: RuntimeType;
+  runtimeLabels: Record<string, string>;
+}
+
+function Conversation({ initial, onReturn, onLocate, runtime, runtimeLabels }: RuntimeInfo & {
   initial: SideChat; onReturn: (value: string) => void; onLocate: (id: string) => void;
 }) {
   const [chat, setChat] = useState(initial);
@@ -57,6 +62,7 @@ function Conversation({ initial, onReturn, onLocate }: {
   const id = initial.id;
   const last = chat.turns.at(-1);
   const running = last?.status === "running";
+  const engine = running && last.runtimeType ? last.runtimeType : runtime && sideChatEngine(runtime);
 
   function accept(next: SideChat) {
     if (next.revision <= latest.current.revision) return;
@@ -143,7 +149,9 @@ function Conversation({ initial, onReturn, onLocate }: {
           }
         }} />
       <footer>
-        <span title="发送引用、最近 4 次旁聊问答和本次问题。单轮预算 0.25 美元。">Claude SDK · 无工具</span>
+        <span title={`仅发送引用、最近 4 次旁聊问答和本次问题。${engine === "claude-sdk" ? "单轮预算 0.25 美元。" : ""}`}>
+          {engine ? runtimeLabels[engine] || engine : "跟随来源 Bot"}{runtime && runtime !== engine ? "（备用）" : ""} · 无工具
+        </span>
         {running ? <button type="button" className="btn sm danger" onClick={() => {
           void api.sideChat(parent, { action: "stop", id, turnId: last.id })
             .then(({ chat }) => accept(chat)).catch(err => setError(String(err)));
@@ -154,7 +162,7 @@ function Conversation({ initial, onReturn, onLocate }: {
   </>;
 }
 
-export function SideChatPanel({ source, name, onClose, onReturn, onLocate }: {
+export function SideChatPanel({ source, name, onClose, onReturn, onLocate, ...runtimeInfo }: RuntimeInfo & {
   source: SideSource; name: string; onClose: () => void; onReturn: (text: string) => void; onLocate: (id: string) => void;
 }) {
   const [chats, setChats] = useState<SideChat[]>([]);
@@ -189,7 +197,7 @@ export function SideChatPanel({ source, name, onClose, onReturn, onLocate }: {
     {chats.length > 1 && <select aria-label="切换旁聊" value={current?.id} onChange={event => void load(event.target.value)}>
       {chats.map(chat => <option key={chat.id} value={chat.id}>{chat.quote.slice(0, 48)}</option>)}
     </select>}
-    {current ? <Conversation key={current.id} initial={current} onReturn={onReturn} onLocate={onLocate} /> :
+    {current ? <Conversation key={current.id} initial={current} onReturn={onReturn} onLocate={onLocate} {...runtimeInfo} /> :
       <div className="side-history">{status}</div>}
   </aside>;
 }

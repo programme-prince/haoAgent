@@ -1,20 +1,36 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { RuntimeManager, RuntimeSession } from "@haoagent/runtime";
-import type { RuntimeConfig } from "@haoagent/shared";
+import type { RuntimeConfig, RuntimeType } from "@haoagent/shared";
 
 export class ToolFreeViolation extends Error {}
 
+async function createScratchDir(signal: AbortSignal) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await mkdtemp(join(tmpdir(), "hao-review-"));
+    } catch (error) {
+      if (attempt >= 3 || !["EBUSY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      await delay(100 * (attempt + 1), undefined, { signal });
+    }
+  }
+}
+
 export async function runToolFree(manager: Pick<RuntimeManager, "createSession">, channelId: string,
-  config: RuntimeConfig, systemPrompt: string, prompt: string, signal: AbortSignal) {
-  const cwd = await mkdtemp(join(tmpdir(), "hao-review-"));
+  config: RuntimeConfig, systemPrompt: string, prompt: string, signal: AbortSignal, runtimeType: RuntimeType = "claude-sdk") {
+  if (!["claude-sdk", "codex-app", "opencode", "pi"].includes(runtimeType)) {
+    throw new Error(`${runtimeType} 暂不支持无工具旁聊，请切换会话引擎`);
+  }
+  const cwd = await createScratchDir(signal);
   let session: RuntimeSession | undefined;
   const cancel = () => { void session?.cancelTurn().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
   try {
     signal.throwIfAborted();
-    session = await manager.createSession("claude-sdk", {
+    session = await manager.createSession(runtimeType, {
       botId: "readonly", botName: "只读问答", channelId, cwd,
       runtimeConfig: config, systemPrompt, approvalPolicy: "ask-all", mcpServers: [], reviewOnly: true,
     });
@@ -31,6 +47,9 @@ export async function runToolFree(manager: Pick<RuntimeManager, "createSession">
   } finally {
     signal.removeEventListener("abort", cancel);
     await session?.close().catch(() => {});
-    await rm(cwd, { recursive: true, force: true });
+    // Windows may keep a child process's working directory locked after close.
+    // Cleanup must never replace the answer or hide the actual model error.
+    await rm(cwd, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 })
+      .catch(error => console.warn("[tool-free] 清理临时目录失败", error));
   }
 }

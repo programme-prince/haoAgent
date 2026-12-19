@@ -1561,7 +1561,7 @@ export class OpenCodeServerSession implements RuntimeSession {
     private readonly options: StartSessionOptions,
     private readonly customConnection?: OpenCodeServerConnection
   ) {
-    this.externalSessionId = options.resumeExternalSessionId;
+    this.externalSessionId = options.reviewOnly ? undefined : options.resumeExternalSessionId;
   }
 
   private async requestJson<T = unknown>(
@@ -1619,7 +1619,7 @@ export class OpenCodeServerSession implements RuntimeSession {
       }));
 
     // 1. Inject per-session MCP servers (haoagent-hub + global + bot extra MCPs) without mutating global config
-    const mcpConfigs = buildOpenCodeMcpConfigs(this.options.mcpServers);
+    const mcpConfigs = buildOpenCodeMcpConfigs(this.options.reviewOnly ? [] : this.options.mcpServers);
     if (mcpConfigs.length > 0) {
       await Promise.allSettled(
         mcpConfigs.map(({ name, config }) =>
@@ -1632,7 +1632,9 @@ export class OpenCodeServerSession implements RuntimeSession {
     await this.connectEventStream();
 
     // 3. Resume existing session or create new session with permissions & model
-    const permissions = buildOpenCodeSessionPermissions(this.options.approvalPolicy);
+    const permissions: OpenCodePermissionRule[] = this.options.reviewOnly
+      ? [{ action: "*", resource: "*", effect: "deny" }]
+      : buildOpenCodeSessionPermissions(this.options.approvalPolicy);
     let sessionOk = false;
     if (this.externalSessionId) {
       const existing = await this.requestJson<{ data?: { id?: string } }>(
@@ -1657,7 +1659,7 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
 
     if (!sessionOk) {
-      const created = await this.requestJson<{ data?: { id?: string } }>("POST", "/api/session", {
+      const created = await this.requestJson<{ data?: { id?: string; permissions?: OpenCodePermissionRule[] } }>("POST", "/api/session", {
         location: { directory: this.options.cwd || process.cwd() },
         title: this.options.botName || "haoAgent",
         ...(this.modelRef ? { model: this.modelRef } : {}),
@@ -1670,10 +1672,15 @@ export class OpenCodeServerSession implements RuntimeSession {
         );
       }
       this.externalSessionId = sid;
+      const rules = created.data?.data?.permissions;
+      if (this.options.reviewOnly && (!Array.isArray(rules) || rules.length !== 1 ||
+          rules[0]?.action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny")) {
+        throw new Error("OpenCode 未确认禁用工具，请更新 OpenCode 后重试");
+      }
     }
 
     // 4. Inject system prompt natively into OpenCode session instructions
-    if (this.options.systemPrompt?.trim() && this.externalSessionId) {
+    if (!this.options.reviewOnly && this.options.systemPrompt?.trim() && this.externalSessionId) {
       await this.requestJson(
         "PUT",
         `/api/experimental/session/${encodeURIComponent(this.externalSessionId)}/instructions/entries/haoagent-system`,
@@ -2195,7 +2202,7 @@ export class OpenCodeServerSession implements RuntimeSession {
           "POST",
           `/api/session/${encodeURIComponent(this.externalSessionId)}/prompt`,
           {
-            text: prompt,
+            text: this.options.reviewOnly ? buildOpenCodeStdinPrompt(prompt, this.options.systemPrompt) : prompt,
             ...(files.length > 0 ? { files } : {}),
           }
         );
@@ -2310,6 +2317,10 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
     this.sseAbort = null;
     this.finishTurn("cancelled");
+    if (this.options.reviewOnly && this.externalSessionId) {
+      await this.requestJson("DELETE", `/api/session/${encodeURIComponent(this.externalSessionId)}`,
+        undefined, AbortSignal.timeout(2000)).catch(() => {});
+    }
     this.conn?.close();
     this.conn = null;
   }

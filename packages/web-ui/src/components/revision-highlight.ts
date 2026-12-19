@@ -1,8 +1,14 @@
 import type { MessageRevisionRecord } from "@haoagent/shared";
 
+interface SourcePosition {
+  start: { offset: number };
+  end: { offset: number };
+}
+
 interface HastTextNode {
   type: "text";
   value: string;
+  position?: SourcePosition;
 }
 
 interface HastElementNode {
@@ -10,6 +16,7 @@ interface HastElementNode {
   tagName: string;
   properties?: Record<string, unknown>;
   children: HastNode[];
+  position?: SourcePosition;
 }
 
 interface HastRootNode {
@@ -17,14 +24,7 @@ interface HastRootNode {
   children: HastNode[];
 }
 
-type HastNode = HastTextNode | HastElementNode | HastRootNode | { type: string; children?: HastNode[] };
-
-interface TextNodeEntry {
-  parent: HastElementNode | HastRootNode;
-  node: HastTextNode;
-  start: number;
-  end: number;
-}
+type HastNode = HastTextNode | HastElementNode | HastRootNode | { type: "raw" | "comment" | "doctype" };
 
 interface HighlightSpan {
   start: number;
@@ -33,60 +33,88 @@ interface HighlightSpan {
   patchIndex: number;
 }
 
-function getClassList(node: HastElementNode): string[] {
-  const cls = node.properties?.className;
-  if (Array.isArray(cls)) return cls.map(String);
-  if (typeof cls === "string") return cls.split(/\s+/).filter(Boolean);
-  return [];
+interface Entry {
+  node: HastTextNode | HastElementNode;
+  parent: HastRootNode | HastElementNode;
+  value: string;
+  start: number;
+  end: number;
+  position?: SourcePosition;
 }
 
-function shouldSkipElement(node: HastElementNode): boolean {
-  const tag = node.tagName.toLowerCase();
-  if (tag === "pre" || tag === "script" || tag === "style" || tag === "mark") return true;
-  const classes = getClassList(node);
-  if (classes.includes("katex") || classes.includes("md-code-shell") || classes.includes("md-code-bar")) {
-    return true;
-  }
-  return false;
+// remark-math 生成行内 code 或块级 pre > code。整颗公式作为一个单元，
+// 保留 pre 和 code 的父子关系，否则 rehype-katex 会把块公式当成行内公式。
+function isMath(node: HastElementNode): boolean {
+  const code = node.tagName === "pre" ? node.children[0] : node;
+  if (code?.type !== "element" || code.tagName !== "code") return false;
+  const classes = code.properties?.className;
+  return Array.isArray(classes) && classes.includes("language-math");
 }
 
-function collectTextEntries(
-  node: HastNode,
-  entries: TextNodeEntry[],
-  cursor: { offset: number }
-): void {
-  if (node.type === "element") {
-    const el = node as HastElementNode;
-    if (shouldSkipElement(el)) return;
-    for (const child of el.children) {
-      if (child.type === "text") {
-        const textNode = child as HastTextNode;
-        if (textNode.value.length > 0) {
-          const start = cursor.offset;
-          cursor.offset += textNode.value.length;
-          entries.push({ parent: el, node: textNode, start, end: cursor.offset });
+function collectEntries(tree: HastRootNode, source: string): Entry[] {
+  const entries: Entry[] = [];
+  let offset = 0;
+  let cursor = 0;
+  function visit(parent: HastRootNode | HastElementNode, bounds?: SourcePosition) {
+    if (bounds) cursor = Math.max(cursor, bounds.start.offset);
+    for (const node of parent.children) {
+      if (node.type !== "text" && node.type !== "element") continue;
+      let position = node.position;
+      // 软换行与文件链接插件拆出的文本没有 position，只在父节点范围内顺序补齐。
+      if (!position && bounds && node.type === "text" && node.value.trim()) {
+        const start = source.indexOf(node.value, cursor);
+        const end = start + node.value.length;
+        if (start >= 0 && end <= bounds.end.offset) {
+          position = { start: { offset: start }, end: { offset: end } };
         }
-      } else {
-        collectTextEntries(child, entries, cursor);
       }
-    }
-    return;
-  }
-  if (node.type === "root") {
-    const root = node as HastRootNode;
-    for (const child of root.children) {
-      if (child.type === "text") {
-        const textNode = child as HastTextNode;
-        if (textNode.value.length > 0) {
-          const start = cursor.offset;
-          cursor.offset += textNode.value.length;
-          entries.push({ parent: root, node: textNode, start, end: cursor.offset });
+      if (node.type === "element" && !isMath(node)) {
+        if (!["pre", "script", "style", "mark"].includes(node.tagName)) {
+          visit(node, position ?? bounds);
         }
-      } else {
-        collectTextEntries(child, entries, cursor);
+        cursor = position?.end.offset ?? cursor;
+        continue;
       }
+      cursor = position?.end.offset ?? cursor;
+      const value = node.type === "text"
+        ? node.value
+        : position ? source.slice(position.start.offset, position.end.offset) : "";
+      if (!value) continue;
+      entries.push({ node, parent, value, position, start: offset, end: offset + value.length });
+      offset += value.length;
     }
   }
+  visit(tree);
+  return entries;
+}
+
+// 将 Markdown 区间投影到可见节点。列表符号、加粗定界符和段间空行
+// 不占可见文字，公式只允许整块标注。
+function projectRange(entries: Entry[], source: string, start: number, end: number, first: number) {
+  let from: number | undefined;
+  let to = 0;
+  for (let i = first; i < entries.length; i++) {
+    const entry = entries[i];
+    const pos = entry.position;
+    if (!pos || pos.end.offset <= start) continue;
+    if (pos.start.offset >= end) break;
+    if (entry.node.type === "element" || (start <= pos.start.offset && end >= pos.end.offset)) {
+      from ??= entry.start;
+      to = entry.end;
+      continue;
+    }
+    const raw = source.slice(pos.start.offset, pos.end.offset);
+    const offset = raw.indexOf(entry.value);
+    // 实体、反斜杠转义等会改变字符数，部分命中时不能把源码下标当成显示下标。
+    if (offset < 0) return null;
+    const base = pos.start.offset + offset;
+    const left = Math.max(start - base, 0);
+    const right = Math.min(end - base, entry.value.length);
+    if (left >= right) continue;
+    from ??= entry.start + left;
+    to = entry.start + right;
+  }
+  return from === undefined ? null : { start: from, end: to };
 }
 
 function normalizeForScore(text: string): string {
@@ -145,115 +173,102 @@ function overlapsExisting(spans: HighlightSpan[], start: number, end: number): b
   return spans.some((s) => start < s.end && end > s.start);
 }
 
-/**
- * 轻量 rehype 插件：基于已生效的修订记录，在渲染树中无侵入包裹高亮 <mark>，
- * 不污染原始 Markdown 表格/加粗/代码与复制文本。
- */
-export function rehypeRevisionHighlights(revisions: MessageRevisionRecord[]) {
-  const applied = revisions.filter((r) => r.status === "applied" && r.patches.length > 0);
-  return (tree: HastRootNode) => {
-    if (applied.length === 0) return;
+function makeMark(span: HighlightSpan, child: HastNode, isEnd: boolean): HastElementNode {
+  return {
+    type: "element",
+    tagName: "mark",
+    properties: {
+      className: ["msg-revision-mark"],
+      dataRevisionId: span.revisionId,
+      dataRevisionPatch: String(span.patchIndex),
+      ...(isEnd ? { dataRevisionEnd: "true" } : {}),
+      tabIndex: 0,
+      role: "button",
+      ariaLabel: "已修订，点击查看对比或撤销",
+    },
+    children: [child],
+  };
+}
 
-    const entries: TextNodeEntry[] = [];
-    collectTextEntries(tree, entries, { offset: 0 });
-    if (entries.length === 0) return;
-
-    const fullText = entries.map((e) => e.node.value).join("");
+/** 使用与正文相同的公式定界符归一化，匹配后仅修改渲染树。 */
+export function rehypeRevisionHighlights(
+  revisions: MessageRevisionRecord[],
+  normalize: (markdown: string) => string
+) {
+  const applied = revisions.filter((r) => r.status === "applied" && r.patches.length > 0).reverse();
+  return (tree: HastRootNode, file: { value: string }) => {
+    if (!applied.length) return;
+    const source = file.value;
+    const entries = collectEntries(tree, source);
+    const fullText = entries.map((e) => e.value).join("");
     const spans: HighlightSpan[] = [];
 
-    // 从最新修订向前匹配，优先保留最新一次修订的高亮归属
-    for (let rIdx = applied.length - 1; rIdx >= 0; rIdx--) {
-      const rev = applied[rIdx];
+    // 优先保留最新修订的归属，同文多处时依照可见上下文选取。
+    for (const rev of applied) {
       rev.patches.forEach((patch, patchIndex) => {
-        const needle = patch.revisedText.trim();
-        if (!needle) return;
-        const positions = findAllIndices(fullText, needle);
-        if (positions.length === 0) return;
-
-        let bestPos = -1;
+        const needle = normalize(patch.revisedMarkdown).trim();
+        const ranges = [];
+        let first = 0;
+        for (const pos of findAllIndices(source, needle)) {
+          // 候选按源码顺序排列，重复词也只需向前移动。
+          while (first < entries.length && (entries[first].position?.end.offset ?? 0) <= pos) first++;
+          const range = projectRange(entries, source, pos, pos + needle.length, first);
+          if (range) ranges.push(range);
+        }
+        let best: HighlightSpan | undefined;
         let bestScore = -1;
-        for (const pos of positions) {
-          const end = pos + needle.length;
-          if (overlapsExisting(spans, pos, end)) continue;
-          const score = scoreMatch(fullText, pos, needle.length, patch.prefixContext, patch.suffixContext);
-          if (bestPos === -1 || score > bestScore) {
-            bestPos = pos;
+        for (const { start, end } of ranges) {
+          if (overlapsExisting(spans, start, end)) continue;
+          const score = scoreMatch(fullText, start, end - start, patch.prefixContext, patch.suffixContext);
+          if (score > bestScore) {
+            best = { start, end, revisionId: rev.id, patchIndex };
             bestScore = score;
           }
         }
-        if (bestPos !== -1) {
-          spans.push({
-            start: bestPos,
-            end: bestPos + needle.length,
-            revisionId: rev.id,
-            patchIndex,
-          });
+        // 转义文本或缺少源码位置的插件节点保留原有纯文本匹配；
+        // 投影出的候选全部与已有标注重叠时，纯文本匹配仍可能找到空闲位置。
+        if (!best) {
+          const plain = patch.revisedText.trim();
+          for (const start of findAllIndices(fullText, plain)) {
+            if (overlapsExisting(spans, start, start + plain.length)) continue;
+            best = { start, end: start + plain.length, revisionId: rev.id, patchIndex };
+            break;
+          }
         }
+        if (best) spans.push(best);
       });
     }
 
-    if (spans.length === 0) return;
+    if (!spans.length) return;
     spans.sort((a, b) => a.start - b.start);
-
-    // 按节点分组拆分并替换为 [text?, mark, text?, ...]
-    const replacements = new Map<HastTextNode, HastNode[]>();
+    const replacements = new Map<HastNode, HastNode[]>();
+    const parents = new Set<HastElementNode | HastRootNode>();
     for (const entry of entries) {
       const overlapping = spans.filter((s) => s.start < entry.end && s.end > entry.start);
-      if (overlapping.length === 0) continue;
+      if (!overlapping.length || !entry.value.trim()) continue;
+      parents.add(entry.parent);
+      if (entry.node.type === "element") {
+        const span = overlapping[0];
+        replacements.set(entry.node, [makeMark(span, entry.node, span.end <= entry.end)]);
+        continue;
+      }
 
       const pieces: HastNode[] = [];
-      let localCursor = 0;
-      const val = entry.node.value;
-
+      let cursor = 0;
       for (const span of overlapping) {
-        const relStart = Math.max(0, span.start - entry.start);
-        const relEnd = Math.min(val.length, span.end - entry.start);
-        if (relStart > localCursor) {
-          pieces.push({ type: "text", value: val.slice(localCursor, relStart) });
-        }
-        if (relEnd > relStart) {
-          const isEndSegment = span.end <= entry.end;
-          pieces.push({
-            type: "element",
-            tagName: "mark",
-            properties: {
-              className: ["msg-revision-mark"],
-              dataRevisionId: span.revisionId,
-              dataRevisionPatch: String(span.patchIndex),
-              ...(isEndSegment ? { dataRevisionEnd: "true" } : {}),
-              tabIndex: 0,
-              role: "button",
-              ariaLabel: "已修订，点击查看对比或撤销",
-            },
-            children: [{ type: "text", value: val.slice(relStart, relEnd) }],
-          });
-        }
-        localCursor = Math.max(localCursor, relEnd);
+        const start = Math.max(0, span.start - entry.start);
+        const end = Math.min(entry.value.length, span.end - entry.start);
+        if (start > cursor) pieces.push({ type: "text", value: entry.value.slice(cursor, start) });
+        const child: HastTextNode = { type: "text", value: entry.value.slice(start, end) };
+        pieces.push(makeMark(span, child, span.end <= entry.end));
+        cursor = end;
       }
-
-      if (localCursor < val.length) {
-        pieces.push({ type: "text", value: val.slice(localCursor) });
-      }
+      if (cursor < entry.value.length) pieces.push({ type: "text", value: entry.value.slice(cursor) });
       replacements.set(entry.node, pieces);
     }
 
-    const touchedParents = new Set<HastElementNode | HastRootNode>();
-    for (const entry of entries) {
-      if (replacements.has(entry.node)) {
-        touchedParents.add(entry.parent);
-      }
-    }
-
-    for (const parent of touchedParents) {
-      const nextChildren: HastNode[] = [];
-      for (const child of parent.children) {
-        if (child.type === "text" && replacements.has(child as HastTextNode)) {
-          nextChildren.push(...replacements.get(child as HastTextNode)!);
-        } else {
-          nextChildren.push(child);
-        }
-      }
-      parent.children = nextChildren;
+    for (const parent of parents) {
+      parent.children = parent.children.flatMap((child) => replacements.get(child) ?? [child]);
     }
   };
 }

@@ -1,5 +1,20 @@
+import type { RuntimeType } from "./bot.js";
+
+/** Engines without an enforceable tool-free mode keep the original isolated Claude Q&A route. */
+export function sideChatEngine(runtime: RuntimeType) {
+  switch (runtime) {
+    case "codex-app":
+    case "opencode":
+    case "pi":
+      return runtime;
+    default:
+      return "claude-sdk";
+  }
+}
+
 export interface SideChatTurn {
   id: string;
+  runtimeType?: RuntimeType;
   question: string;
   status: "running" | "done" | "cancelled" | "error";
   answer?: string;

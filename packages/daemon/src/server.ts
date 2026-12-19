@@ -648,7 +648,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     watcher.start();
   }
 
-  function toolFreeConfig(channel: ChannelRecord) {
+  function reviewGuideConfig(channel: ChannelRecord) {
     const bot = channel.type === "dm" && botRegistry.getBot(channel.memberBotIds[0]);
     const config = bot && bot.runtimeType === "claude-sdk" ? bot.runtimeConfig : {};
     const binary = config.binary || settingsStore.getSettings().runtimeBinaryOverrides?.["claude-sdk"];
@@ -732,7 +732,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             }
             if (action === "ask" && typeof question === "string" && typeof revision === "number") {
               if (req.headers["x-haoagent-review"] !== "confirm") return sendJson(res, 403, { error: "请确认发送旁聊问题" });
-              return sendJson(res, 202, { chat: chats.ask(id, child, question, revision, toolFreeConfig(channel)) });
+              return sendJson(res, 202, { chat: chats.ask(id, child, question, revision,
+                sourceId => collabEngine.sideChatRuntime(channel, sourceId)) });
             }
           }
           return sendJson(res, 400, { error: "旁聊操作无效" });
@@ -785,7 +786,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         res.once("close", () => controller.abort());
         reviewing.add(id);
         try {
-          const steps = await generateReview(runtimeManager, id, toolFreeConfig(channel), files, controller.signal);
+          const steps = await generateReview(runtimeManager, id, reviewGuideConfig(channel), files, controller.signal);
           if (!res.destroyed) sendJson(res, 200, { steps });
         } catch {
           if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "导览生成超时" :
