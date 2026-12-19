@@ -1,6 +1,13 @@
 import { tokenUsage } from "../usage.js";
 import { probeOpenCodeAuthStatus } from "../auth-status.js";
 import { truncateToolPreview } from "../preview.js";
+import {
+  computeMissingCommandOutput,
+  createStreamedCommandOutputState,
+  recordStreamedCommandDelta,
+  type StreamedCommandOutputState,
+} from "./codex-app.js";
+import { setTimeout as waitForOutput } from "node:timers/promises";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -1295,6 +1302,33 @@ function classifyPermissionAction(action: string): ApprovalActionType {
   return "other";
 }
 
+type CommandOutput = StreamedCommandOutputState & {
+  shell?: { id: string; cursor: number; controller: AbortController };
+};
+
+function isCommandTool(name: string, args?: Record<string, unknown>): boolean {
+  const shortName = name.trim().replace(/^mcp__.*__/, "");
+  return (
+    /^(shell|bash|powershell|command|run_command|commandexecution)$/i.test(shortName) ||
+    (typeof args?.type === "string" && args.type.toLowerCase() === "commandexecution")
+  );
+}
+
+function commandText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("");
+}
+
+function progressDelta(state: CommandOutput, text: string): string {
+  // Progress may be a cumulative snapshot or an independent chunk. Once the
+  // full prefix is evicted, check the retained tail at its original offset.
+  const prefix = state.fullText ?? state.tail;
+  return text.startsWith(prefix, state.emittedChars - prefix.length)
+    ? text.slice(state.emittedChars)
+    : text;
+}
+
 function extractToolContentPreview(content: unknown, fallback?: string): string | undefined {
   if (Array.isArray(content)) {
     const texts: string[] = [];
@@ -1518,6 +1552,7 @@ export class OpenCodeServerSession implements RuntimeSession {
   private stepCount = 0;
   private toolCalls = new Map<string, ToolCallSnapshot>();
   private toolNames = new Map<string, string>();
+  private commandOutputs = new Map<string, CommandOutput>();
   private diffSnapshotByFile = new Map<string, string>();
   private pendingApprovals = new Map<string, PendingApprovalEntry>();
   private modelRef?: OpenCodeModelRef;
@@ -1532,7 +1567,8 @@ export class OpenCodeServerSession implements RuntimeSession {
   private async requestJson<T = unknown>(
     method: string,
     apiPath: string,
-    body?: unknown
+    body?: unknown,
+    signal?: AbortSignal
   ): Promise<{ status: number; data: T | null; rawText: string }> {
     if (!this.conn) throw new Error("OpenCode Server 未连接");
     const headers: Record<string, string> = {
@@ -1543,6 +1579,7 @@ export class OpenCodeServerSession implements RuntimeSession {
     const res = await fetch(`${this.conn.baseUrl}${apiPath}`, {
       method,
       headers,
+      signal,
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     const rawText = await res.text();
@@ -1673,7 +1710,7 @@ export class OpenCodeServerSession implements RuntimeSession {
           if (done) break;
           const frames = parser.feed(decoder.decode(value, { stream: true }));
           for (const frame of frames) {
-            this.handleSseFrame(frame.event, frame.data);
+            await this.handleSseFrame(frame.event, frame.data);
           }
         }
       } catch (err) {
@@ -1696,6 +1733,7 @@ export class OpenCodeServerSession implements RuntimeSession {
   private finishTurn(stopReason: "end_turn" | "cancelled" | "error"): void {
     if (this.turnFinished || !this.activeQueue) return;
     this.turnFinished = true;
+    this.clearCommandOutputs();
     const queue = this.activeQueue;
     this.activeQueue = null;
     queue.push({
@@ -1760,7 +1798,47 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
   }
 
-  private handleSseFrame(eventName: string, rawData: string): void {
+  private clearCommandOutputs(): void {
+    for (const state of this.commandOutputs.values()) state.shell?.controller.abort();
+    this.commandOutputs.clear();
+  }
+
+  private emitCommandOutput(callId: string, state: CommandOutput, delta: string): void {
+    if (!delta) return;
+    recordStreamedCommandDelta(state, delta);
+    this.activeQueue?.push({ type: "tool_output", callId, delta, stream: "combined" });
+  }
+
+  // OpenCode 2.6.4 sends only metadata.shellID on progress. Its shell.output
+  // API returns combined output and an absolute byte cursor, including while running.
+  private async readShellOutput(callId: string, state: CommandOutput, follow: boolean): Promise<void> {
+    const shell = state.shell;
+    if (!shell) return;
+    const signal = follow
+      ? shell.controller.signal
+      : AbortSignal.any([shell.controller.signal, AbortSignal.timeout(1500)]);
+    try {
+      while (!signal.aborted) {
+        const res = await this.requestJson<{ data?: { output: string; cursor: number; size: number } }>(
+          "GET", `/api/shell/${encodeURIComponent(shell.id)}/output?cursor=${shell.cursor}`, undefined, signal
+        );
+        const page = res.data?.data;
+        if (signal.aborted || res.status !== 200 || !page || typeof page.output !== "string") return;
+        if (!Number.isSafeInteger(page.cursor) || page.cursor < shell.cursor) return;
+        if (page.cursor > shell.cursor) {
+          shell.cursor = page.cursor;
+          this.emitCommandOutput(callId, state, page.output);
+          if (shell.cursor < page.size) continue;
+        }
+        if (!follow) return;
+        await waitForOutput(300, undefined, { signal });
+      }
+    } catch {
+      // Cancellation or unavailable shell endpoint: success still carries a preview.
+    }
+  }
+
+  private async handleSseFrame(eventName: string, rawData: string): Promise<void> {
     const queue = this.activeQueue;
     if (!queue || this.turnFinished) return;
 
@@ -1771,7 +1849,7 @@ export class OpenCodeServerSession implements RuntimeSession {
       return;
     }
 
-    const evType = String(payload.type || eventName || "");
+    const evType = String(payload.type || eventName || "").replace(/^session\.next\./, "session.");
     const data = (payload.data as Record<string, unknown>) ?? payload;
 
     // Filter events strictly to this session
@@ -1823,15 +1901,17 @@ export class OpenCodeServerSession implements RuntimeSession {
       return;
     }
 
+    const toolCallId = String(data.callID || data.id || "");
     if (evType === "session.tool.input.started") {
-      const callId = String(data.id || crypto.randomBytes(4).toString("hex"));
-      const toolName = String(data.name || "tool");
+      const callId = toolCallId || crypto.randomBytes(4).toString("hex");
+      const toolName = String(data.name || data.tool || "tool");
       this.toolNames.set(callId, toolName);
       const snap: ToolCallSnapshot = {
         callId,
         toolName,
         args: {},
         status: "running",
+        ...(isCommandTool(toolName) ? { supportsLiveOutput: true } : {}),
       };
       this.toolCalls.set(callId, snap);
       queue.push({ type: "tool_call", toolCall: snap });
@@ -1840,15 +1920,17 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
 
     if (evType === "session.tool.called") {
-      const callId = String(data.id || crypto.randomBytes(4).toString("hex"));
+      const callId = toolCallId || crypto.randomBytes(4).toString("hex");
       const prev = this.toolCalls.get(callId);
-      const toolName = this.toolNames.get(callId) || prev?.toolName || String(data.name || "tool");
+      const toolName = String(data.name || data.tool || prev?.toolName || "tool");
+      this.toolNames.set(callId, toolName);
       const args = (data.input as Record<string, unknown>) ?? prev?.args ?? {};
       const snap: ToolCallSnapshot = {
         callId,
         toolName,
         args,
         status: "running",
+        ...(isCommandTool(toolName, args) ? { supportsLiveOutput: true } : {}),
       };
       this.toolCalls.set(callId, snap);
       queue.push({ type: "tool_call", toolCall: snap });
@@ -1859,16 +1941,44 @@ export class OpenCodeServerSession implements RuntimeSession {
 
     if (evType === "session.tool.progress") {
       queue.push({ type: "runtime_activity" });
+      const call = this.toolCalls.get(toolCallId);
+      if (call?.status !== "running" || !call.supportsLiveOutput || this.cancelled) return;
+      const state: CommandOutput = this.commandOutputs.get(toolCallId) ?? createStreamedCommandOutputState();
+      this.commandOutputs.set(toolCallId, state);
+      const text = commandText(data.content);
+      const shellId = (data.metadata as { shellID?: unknown } | undefined)?.shellID;
+      if (text) {
+        state.shell?.controller.abort();
+        state.shell = undefined;
+        this.emitCommandOutput(toolCallId, state, progressDelta(state, text));
+      } else if (typeof shellId === "string" && shellId && !state.shell && !state.receivedDelta) {
+        state.shell = { id: shellId, cursor: 0, controller: new AbortController() };
+        void this.readShellOutput(toolCallId, state, true);
+      }
       return;
     }
 
     if (evType === "session.tool.success") {
-      const callId = String(data.id || "");
+      const callId = toolCallId;
       if (!callId) return;
       const prev = this.toolCalls.get(callId);
       const toolName = this.toolNames.get(callId) || prev?.toolName || "tool";
       const args = prev?.args ?? {};
       const metadata = (data.metadata as Record<string, unknown>) ?? undefined;
+      const state = this.commandOutputs.get(callId);
+      if (state) {
+        state.shell?.controller.abort();
+        if (state.shell && metadata?.truncated === true) {
+          // A truncated success payload cannot supply the final bytes by prefix.
+          state.shell.controller = new AbortController();
+          await this.readShellOutput(callId, state, false);
+          if (this.activeQueue !== queue) return;
+        } else if (state.receivedDelta || (state.shell && metadata?.status === "completed")) {
+          // A short foreground command can finish before the first nonempty page.
+          this.emitCommandOutput(callId, state, computeMissingCommandOutput(state, commandText(data.content)));
+        }
+        this.commandOutputs.delete(callId);
+      }
       const preview = extractToolContentPreview(data.content);
       const filePatch = extractMetadataFilePatch(toolName, args, metadata);
       const snap: ToolCallSnapshot = {
@@ -1890,8 +2000,10 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
 
     if (evType === "session.tool.failed") {
-      const callId = String(data.id || "");
+      const callId = toolCallId;
       if (!callId) return;
+      this.commandOutputs.get(callId)?.shell?.controller.abort();
+      this.commandOutputs.delete(callId);
       const prev = this.toolCalls.get(callId);
       const toolName = this.toolNames.get(callId) || prev?.toolName || "tool";
       const errObj = (data.error as { message?: string } | undefined) ?? undefined;
@@ -2061,6 +2173,7 @@ export class OpenCodeServerSession implements RuntimeSession {
     this.stepCount = 0;
     this.toolCalls.clear();
     this.toolNames.clear();
+    this.clearCommandOutputs();
 
     if (this.externalSessionId) {
       queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });
@@ -2159,6 +2272,7 @@ export class OpenCodeServerSession implements RuntimeSession {
 
   async cancelTurn(): Promise<void> {
     this.cancelled = true;
+    this.clearCommandOutputs();
     const sid = this.externalSessionId;
     if (sid && this.conn) {
       // Reject/cancel any outstanding approvals/forms so the turn unblocks cleanly
