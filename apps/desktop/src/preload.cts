@@ -99,6 +99,7 @@ if (process.isMainFrame && location.protocol === "file:") {
     attach: (id, cols, rows, channelId) => ipcRenderer.invoke("haoagent:terminal-attach", id, cols, rows, channelId),
     clearHistory: id => ipcRenderer.invoke("haoagent:terminal-clear-history", id),
     filePath: file => webUtils.getPathForFile(file as File),
+    saveClipboardImage: dataUrl => ipcRenderer.invoke("haoagent:terminal-save-clipboard-image", dataUrl),
     home: () => ipcRenderer.invoke("haoagent:terminal-home"),
     shortcutFree: key => ipcRenderer.invoke("haoagent:terminal-shortcut", key),
     start: options => ipcRenderer.invoke("haoagent:terminal-start", options),

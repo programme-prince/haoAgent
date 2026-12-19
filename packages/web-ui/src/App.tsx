@@ -6575,6 +6575,7 @@ export function App() {
                   directory={git.git?.directory || chatWorkspace}
                   git={git.git}
                   stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
+                  busy={isStreaming}
                   currency={costCurrency}
                   onToggleCurrency={toggleCostCurrency}
                   onCopy={copyPathToClipboard}

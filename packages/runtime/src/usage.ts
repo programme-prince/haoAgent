@@ -50,6 +50,40 @@ function isClaudeFamilyModel(model: unknown): boolean {
   return bare.startsWith("claude-");
 }
 
+export interface ClaudeLiveUsageState {
+  /** Anthropic message id of the request currently streaming; keys its usage updates. */
+  messageId?: string;
+  /** Model reported by the last `message_start`, reused by its `message_delta`. */
+  model?: string;
+  /** Fallback counter for frames that arrive without a message id. */
+  seq: number;
+}
+
+/**
+ * Reads provisional per-request usage from a streaming `message_start` / `message_delta` frame.
+ * `message_delta` repeats the request's cumulative counters, so every frame for one request
+ * shares a key and the host can upsert it. The turn-end roll-up stays authoritative.
+ */
+export function claudeStreamUsage(
+  event: Record<string, unknown> | undefined,
+  state: ClaudeLiveUsageState
+): RuntimeEvent | undefined {
+  if (!event) return;
+  if (event.type === "message_start") {
+    const message = event.message as { id?: unknown; model?: unknown; usage?: unknown } | undefined;
+    if (typeof message?.id === "string" && message.id) state.messageId = message.id;
+    else state.messageId = `seq:${state.seq++}`;
+    state.model = typeof message?.model === "string" ? message.model : undefined;
+    const usage = tokenUsage("claude", message?.usage, state.model);
+    return usage ? { type: "usage", usage, key: state.messageId, live: true } : undefined;
+  }
+  if (event.type === "message_delta") {
+    if (!state.messageId) return;
+    const usage = tokenUsage("claude", event.usage, state.model);
+    return usage ? { type: "usage", usage, key: state.messageId, live: true } : undefined;
+  }
+}
+
 export function claudeUsage(result: Record<string, unknown>): RuntimeEvent[] {
   const models = Object.entries(result.modelUsage ?? {});
   const records: RuntimeEvent[] = [];

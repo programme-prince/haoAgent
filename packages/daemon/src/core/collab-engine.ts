@@ -2620,6 +2620,7 @@ export class CollabEngine implements HubBackendBridge {
     const toolCallsMap = new Map<string, ToolCallSnapshot>();
     const blocks: MessageTimelineBlock[] = [];
     let usageSequence = 0;
+    let liveUsageRows = false;
     let emptyReply = false;
     let finalStatus: MessageRecord["status"] = "done";
     let lastPersistedAt = 0;
@@ -3028,7 +3029,8 @@ export class CollabEngine implements HubBackendBridge {
               event.type === "pty_data"
             ) unsafe = true;
             if (event.type === "usage") {
-              usage.set(event.key ?? usage.size, event.usage);
+              // Provisional streamed usage is display-only; only the turn-end roll-up is counted.
+              if (!event.live) usage.set(event.key ?? usage.size, event.usage);
               if (attempt > 1 && event.key != null) { yield { ...event, key: `retry:${event.key}` }; continue; }
             }
             yield event;
@@ -3128,14 +3130,25 @@ export class CollabEngine implements HubBackendBridge {
         } else if (ev.type === "usage") {
           const { input, output, cached, cacheWrite, costUsd, model } = ev.usage;
           const eventKey = ev.key == null ? `seq:${usageSequence++}` : `id:${ev.key}`;
-          turnOutputByKey.set(eventKey, output);
           const recordedModel = model || effectiveRuntimeConfig.model || "未上报模型";
           const nowIso = new Date().toISOString();
+          // Streamed provisional usage is stored under a `live:` key so the authoritative
+          // roll-up can replace it, and never feeds the turn's own output metrics.
+          const keyPrefix = ev.live ? "live:" : "";
           try {
             const insertStmt = this.db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,cache_write,reported_cost_usd,at)
               VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
               input=excluded.input, output=excluded.output, cached=excluded.cached,
               cache_write=excluded.cache_write, reported_cost_usd=excluded.reported_cost_usd, model=excluded.model`);
+            if (ev.live) {
+              liveUsageRows = true;
+            } else {
+              turnOutputByKey.set(eventKey, output);
+              if (liveUsageRows) {
+                this.db.prepare("DELETE FROM token_usage WHERE message_id = ? AND event_key LIKE 'live:%'").run(botMessage.id);
+                liveUsageRows = false;
+              }
+            }
             const resolvedSegments =
               isRoutingGroupModel(recordedModel) && currentExternalSessionId
                 ? this.magpieUsage.resolveGroupUsage({
@@ -3151,7 +3164,7 @@ export class CollabEngine implements HubBackendBridge {
               for (const seg of resolvedSegments) {
                 insertStmt.run(
                   botMessage.id,
-                  `magpie:${seg.routeId}`,
+                  `${keyPrefix}magpie:${seg.routeId}`,
                   params.channel.id,
                   bot.id,
                   runtimeType,
@@ -3167,7 +3180,7 @@ export class CollabEngine implements HubBackendBridge {
             } else {
               insertStmt.run(
                 botMessage.id,
-                eventKey,
+                `${keyPrefix}${eventKey}`,
                 params.channel.id,
                 bot.id,
                 runtimeType,
@@ -3369,6 +3382,15 @@ export class CollabEngine implements HubBackendBridge {
       }
     } finally {
       flushGenSegment(Date.now());
+      // A turn that ends without its authoritative roll-up (error, cancel, empty reply)
+      // must not leave provisional rows behind as if they were real usage.
+      if (liveUsageRows) {
+        try {
+          this.db.prepare("DELETE FROM token_usage WHERE message_id = ? AND event_key LIKE 'live:%'").run(botMessage.id);
+          liveUsageRows = false;
+          this.emitChannelStats(params.channel.id, params.traceId);
+        } catch (error) { console.warn("无法清理临时用量记录", error); }
+      }
       if (turnTimer) {
         const now = Date.now();
         const approvalWaitMs = currentPausedMs(now);
