@@ -105,7 +105,7 @@
   background: var(--color-surface-elevated); border: 1px solid var(--border);
   border-radius: var(--radius-lg); box-shadow: var(--shadow-modal); max-height: calc(100vh - 16px); overflow: auto;
 }
-.side-actions-menu button, .session-search-trigger, .finder-result {
+.side-actions-menu button, .finder-result {
   display: flex; align-items: center; gap: var(--space-md); min-width: 0;
   border: none; background: transparent; font: inherit; font-size: 13px; color: var(--text); cursor: pointer;
   padding: var(--space-md) var(--space-lg); border-radius: var(--radius-md); text-align: left;
@@ -117,11 +117,6 @@
 .side-actions-menu .danger { margin-top: var(--space-sm); color: var(--red); }
 .side-actions-menu .danger svg { color: inherit; }
 .side-actions-menu .danger:hover { background: var(--red-soft); }
-.session-search-trigger {
-  flex: none; margin: var(--space-lg) var(--space-lg) 0; height: 32px; color: var(--text-2);
-  background: color-mix(in srgb, var(--text) 5%, transparent);
-}
-.session-search-trigger:hover { background: var(--bg-active); }
 .modal.project-dialog, .modal.session-finder { background: var(--color-surface-elevated); outline: none; }
 .modal.project-dialog { max-width: 488px; }
 .modal.project-settings { max-width: 528px; }
@@ -221,7 +216,9 @@
 .with-git .ins-tab-strip { width: 100%; justify-content: space-between; }
 @container (max-width: 355px) {
   .with-git .ins-pill-tab span { display: none; }
-  .with-git .ins-pill-tab { justify-content: center; width: 30px; height: 28px; }
+  .with-git .ins-pill-tab { justify-content: center; width: 28px; height: 28px; padding-inline: 0; }
+  .with-git .ins-pill-tab.active { width: auto; padding-inline: var(--space-md); }
+  .with-git .ins-pill-tab.active span { display: inline; }
   .with-git .ins-tab-strip { justify-content: flex-start; gap: clamp(2px, 2cqw, 8px); }
 }
 .git-line { justify-content: space-between; font-size: 12px; flex-wrap: wrap; }

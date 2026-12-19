@@ -57,6 +57,14 @@ import {
   IconZap,
   RuntimeBrandIcon,
 } from "../icons.js";
+import { Collapsible } from "./Collapsible.js";
+import {
+  buildDiagnosticsText,
+  checkWorkspacePath,
+  joinPath,
+  resolveWorkspaceOutcome,
+  type WorkspaceStepKey,
+} from "../settings-storage.js";
 import {
   InspectorCompactSelect,
   InspectorSelectRow,
@@ -306,7 +314,7 @@ export function SettingsPage(props: {
   bots: BotConfig[];
   channels?: ChannelRecord[];
   milestones?: import("@haoagent/shared").TokenMilestonesResponse | null;
-  onRefresh: (forceRuntimeRefresh?: boolean) => Promise<void>;
+  onRefresh: (forceRuntimeRefresh?: boolean) => Promise<boolean | void>;
   onOpenCreateBot: () => void;
   onOpenSkills?: () => void;
   onOpenAutomations?: () => void;
@@ -525,11 +533,33 @@ export function SettingsPage(props: {
 
   // ── Storage / General settings state ──
   const [defaultWsDraft, setDefaultWsDraft] = useState("");
+  const [defaultWsSaving, setDefaultWsSaving] = useState(false);
+  const [defaultWsError, setDefaultWsError] = useState("");
+  const [showDataTree, setShowDataTree] = useState(false);
+  const [storageBotId, setStorageBotId] = useState("");
+  const [daemonStatus, setDaemonStatus] = useState<"checking" | "ok" | "down">("checking");
 
   useEffect(() => {
     setBinaryDrafts(props.systemInfo?.settings.runtimeBinaryOverrides ?? {});
     setDefaultWsDraft(props.systemInfo?.settings.defaultWorkspaceRoot ?? "");
   }, [props.systemInfo]);
+
+  // Daemon 健康检查只在进入「存储与路径」时发一次，避免无谓的轮询。
+  useEffect(() => {
+    if (props.activeTab !== "storage" || !props.systemInfo) return;
+    let alive = true;
+    setDaemonStatus("checking");
+    fetch(`${props.systemInfo.daemonUrl}/api/v1/health`, { signal: AbortSignal.timeout(1500) })
+      .then((res) => {
+        if (alive) setDaemonStatus(res.ok ? "ok" : "down");
+      })
+      .catch(() => {
+        if (alive) setDaemonStatus("down");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [props.activeTab, props.systemInfo?.daemonUrl]);
 
   useEffect(() => {
     if (props.initialBotId) {
@@ -3466,94 +3496,327 @@ export function SettingsPage(props: {
           )}
 
           {/* ── Tab 6: 存储与路径 ── */}
-          {props.activeTab === "storage" && (
+          {props.activeTab === "storage" && (() => {
+            const platform = props.systemInfo?.platform;
+            const savedDefault = props.systemInfo?.settings.defaultWorkspaceRoot ?? "";
+            const draftCheck = checkWorkspacePath(defaultWsDraft, platform);
+            const dirty = draftCheck.ok && draftCheck.value !== savedDefault.trim();
+            const exampleBot =
+              props.bots.find((b) => b.id === storageBotId) ??
+              props.bots.find((b) => b.isMaster) ??
+              props.bots[0] ??
+              null;
+            const outcome = resolveWorkspaceOutcome({
+              savedDefault,
+              exampleBot,
+              botsDir: props.systemInfo?.botsDir,
+            });
+            const draftOutcome = draftCheck.ok
+              ? resolveWorkspaceOutcome({ savedDefault: draftCheck.value, exampleBot, botsDir: props.systemInfo?.botsDir })
+              : null;
+            const steps: { key: WorkspaceStepKey; label: string; hint: string; dim?: boolean }[] = [
+              { key: "session", label: "会话 / 项目", hint: "会话或项目单独指定", dim: true },
+              { key: "bot", label: "Bot 工作区", hint: "Bot 设置里指定" },
+              { key: "global", label: "全局默认", hint: savedDefault ? "本页设置" : "未设置" },
+              { key: "fallback", label: "Bot 独立目录", hint: "bots/<botId>/workspace" },
+            ];
+            const dataTree = [
+              {
+                key: "bots",
+                name: "bots/",
+                desc: "每个 Bot 的人设、记忆、技能与独立工作区",
+                path: props.systemInfo?.botsDir || "",
+              },
+              {
+                key: "groups",
+                name: "groups/",
+                desc: "群聊的共享工作区",
+                path: props.systemInfo?.groupsDir || "",
+              },
+              {
+                key: "worktrees",
+                name: "worktrees/",
+                desc: "Bot 会话的 Git Worktree；项目内位于 <项目>/.haoagent/worktrees",
+                path: props.systemInfo?.dataDir ? joinPath(props.systemInfo.dataDir, "worktrees") : "",
+              },
+              {
+                key: "db",
+                name: "haoagent.db",
+                desc: "配置、会话与记忆索引数据库",
+                path: props.systemInfo?.dbPath || "",
+              },
+            ];
+            const diagnostics = buildDiagnosticsText({
+              version: props.systemInfo?.version,
+              platform,
+              nodeVersion: props.systemInfo?.nodeVersion,
+              daemonUrl: props.systemInfo?.daemonUrl,
+              daemonStatus,
+              hubMcpUrl: props.systemInfo?.hubMcpUrl,
+              dataDir: props.systemInfo?.dataDir,
+              dbPath: props.systemInfo?.dbPath,
+              defaultWorkspaceRoot: savedDefault,
+            });
+            const saveDefaultWorkspace = async () => {
+              if (!draftCheck.ok) {
+                setDefaultWsError(draftCheck.reason);
+                return;
+              }
+              setDefaultWsSaving(true);
+              setDefaultWsError("");
+              try {
+                await api.updateSettings({ defaultWorkspaceRoot: draftCheck.value });
+                if ((await props.onRefresh()) === false) {
+                  setDefaultWsError("已保存到 Daemon，但刷新界面失败，请稍后重试");
+                  return;
+                }
+                props.onToast(
+                  draftCheck.value
+                    ? `全局默认工作区已保存，之后新建的会话将使用 ${draftCheck.value}`
+                    : "已清除全局默认工作区，之后新建的会话恢复使用每个 Bot 的独立目录"
+                );
+              } catch (err) {
+                setDefaultWsError(err instanceof Error ? err.message : "保存失败");
+              } finally {
+                setDefaultWsSaving(false);
+              }
+            };
+            const openDataDir = async () => {
+              try {
+                await api.openMemoryFolder();
+              } catch (err) {
+                props.onToast(err instanceof Error ? err.message : "无法打开数据目录");
+              }
+            };
+            return (
             <div className="settings-section">
               <div className="settings-section-head">
                 <div>
                   <h3>存储与本地路径</h3>
                   <p>
-                    所有配置、独立记忆与工作区均保存在你的本机磁盘（可通过环境变量 <code>HAOAGENT_DATA_DIR</code> 修改根目录）。
+                    所有配置、独立记忆与工作区均保存在你的本机磁盘。根目录由环境变量{" "}
+                    <code>HAOAGENT_DATA_DIR</code> 决定，当前为{" "}
+                    <code>{props.systemInfo?.dataDir || "~/.haoagent"}</code>。
                   </p>
                 </div>
               </div>
 
-              <div className="settings-card">
-                <div className="settings-card-title" style={{ marginBottom: 10 }}>
-                  全局默认工作区
-                </div>
-                <p className="settings-card-desc" style={{ marginBottom: 10 }}>
-                  当群聊和单个 Bot 均未指定工作区时，优先使用此处配置的目录；若此处也留空，则自动使用每个 Bot 的独立目录{" "}
-                  <code>{props.systemInfo?.botsDir || "~/.haoagent/bots"}\&lt;botId&gt;\workspace</code>。
-                </p>
-                <div className="override-row">
-                  <input
-                    value={defaultWsDraft}
-                    onChange={(e) => setDefaultWsDraft(e.target.value)}
-                    placeholder="例如：D:\Desktop\MyProjects（留空则为每个 Bot 自动隔离独立工作区）"
-                  />
-                  <button
-                    className="btn primary sm"
-                    onClick={async () => {
-                      await api.updateSettings({ defaultWorkspaceRoot: defaultWsDraft.trim() });
-                      await props.onRefresh();
-                      props.onToast("全局默认工作区已保存");
-                    }}
-                  >
-                    保存
-                  </button>
-                </div>
-              </div>
-
-              <div className="settings-card" style={{ marginTop: 14 }}>
-                <div className="settings-card-title" style={{ marginBottom: 10 }}>
-                  本地文件与服务位置
-                </div>
-                <div className="bot-paths-box" style={{ marginTop: 0 }}>
-                  {[
-                    { label: "数据根目录", val: props.systemInfo?.dataDir || "~/.haoagent" },
-                    {
-                      label: "配置与索引数据库",
-                      val: props.systemInfo?.dbPath || "~/.haoagent/haoagent.db",
-                    },
-                    {
-                      label: "Bots 人设与记忆目录",
-                      val: props.systemInfo?.botsDir || "~/.haoagent/bots",
-                    },
-                    {
-                      label: "群聊共享工作区目录",
-                      val: props.systemInfo?.groupsDir || "~/.haoagent/groups",
-                    },
-                    {
-                      label: "Daemon API",
-                      val: props.systemInfo?.daemonUrl || "http://127.0.0.1:18790",
-                    },
-                    {
-                      label: "Hub MCP 端点",
-                      val: props.systemInfo?.hubMcpUrl || "http://127.0.0.1:18790/mcp",
-                    },
-                  ].map((item) => (
-                    <div key={item.label} className="path-row">
-                      <span className="path-label">{item.label}</span>
-                      <code className="path-val">{item.val}</code>
-                      <button
-                        className="btn-link"
-                        onClick={() => void copyText(item.val, `已复制${item.label}`)}
-                      >
-                        复制
-                      </button>
+              {/* 1. 工作区解析：全页唯一的设置项，视觉最重 */}
+              <div className="settings-card storage-card">
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">全局默认工作区</span>
+                      <span className={`storage-pill ${savedDefault ? "on" : ""}`}>
+                        {savedDefault ? "已设置" : "未设置"}
+                      </span>
                     </div>
+                    <p className="settings-card-desc">
+                      Bot 和会话都没有单独指定工作区时使用。修改只影响之后新建的会话，已启动的会话保持原工作目录。群聊不使用此项，始终使用自己的共享工作区。
+                    </p>
+                  </div>
+                </div>
+
+                <div className="storage-chain" role="list" aria-label="工作区解析顺序">
+                  {steps.map((step, index) => (
+                    <React.Fragment key={step.key}>
+                      {index > 0 && <IconChevronRight size={13} className="storage-chain-arrow" />}
+                      <div
+                        role="listitem"
+                        className={`storage-step ${step.dim ? "is-dim" : ""} ${
+                          !step.dim && outcome.activeStep === step.key ? "is-active" : ""
+                        }`}
+                      >
+                        <span className="storage-step-label">{step.label}</span>
+                        <span className="storage-step-hint">{step.hint}</span>
+                      </div>
+                    </React.Fragment>
                   ))}
                 </div>
+
+                <div className="storage-example">
+                  <span className="storage-example-text">以</span>
+                  {props.bots.length > 1 ? (
+                    <div className="storage-example-select">
+                      <InspectorCompactSelect
+                        ariaLabel="选择用于预览的 Bot"
+                        popoverTitle="预览 Bot"
+                        value={exampleBot?.id ?? ""}
+                        options={props.bots.map((b) => ({
+                          value: b.id,
+                          label: b.name,
+                          sublabel: b.workspaceRoot ? "已单独指定工作区" : "未指定工作区",
+                        }))}
+                        onChange={setStorageBotId}
+                      />
+                    </div>
+                  ) : (
+                    <span className="storage-example-bot">{exampleBot?.name || "Bot"}</span>
+                  )}
+                  <span className="storage-example-text">的新主会话为例，当前解析到</span>
+                  <code className="storage-example-path">
+                    {outcome.examplePath || "未确定（数据目录尚未就绪）"}
+                  </code>
+                </div>
+
+                <div className="storage-input-row">
+                  <input
+                    value={defaultWsDraft}
+                    aria-label="全局默认工作区目录"
+                    aria-invalid={!draftCheck.ok}
+                    onChange={(e) => {
+                      setDefaultWsDraft(e.target.value);
+                      if (defaultWsError) setDefaultWsError("");
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Enter" && dirty && !defaultWsSaving) void saveDefaultWorkspace();
+                    }}
+                    placeholder="留空：每个 Bot 使用各自独立的 workspace 目录"
+                  />
+                  {window.__HAOAGENT_CHOOSE_PROJECT__ && (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={async () => {
+                        try {
+                          const dir = await window.__HAOAGENT_CHOOSE_PROJECT__?.();
+                          if (dir) {
+                            setDefaultWsDraft(dir);
+                            setDefaultWsError("");
+                          }
+                        } catch (err) {
+                          setDefaultWsError(err instanceof Error ? err.message : "无法打开目录选择器");
+                        }
+                      }}
+                    >
+                      <IconFolder size={13} /> 浏览
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    disabled={!dirty || defaultWsSaving}
+                    onClick={() => void saveDefaultWorkspace()}
+                  >
+                    {defaultWsSaving ? "保存中…" : "保存"}
+                  </button>
+                </div>
+
+                {!draftCheck.ok ? (
+                  <p className="storage-hint is-error">{draftCheck.reason}</p>
+                ) : defaultWsError ? (
+                  <p className="storage-hint is-error">{defaultWsError}</p>
+                ) : dirty && draftOutcome ? (
+                  <p className="storage-hint">
+                    {draftOutcome.activeStep === "global"
+                      ? `保存后：${exampleBot?.name || "该 Bot"} 的新会话将使用 ${draftOutcome.examplePath}`
+                      : draftOutcome.activeStep === "bot"
+                        ? `不会生效：${exampleBot?.name || "该 Bot"} 已单独指定工作区 ${draftOutcome.examplePath}`
+                        : "保存后：恢复为每个 Bot 各自的独立目录"}
+                  </p>
+                ) : (
+                  <p className="storage-hint">只校验路径格式，不会检查目录是否存在，请确认路径正确。</p>
+                )}
+              </div>
+
+              {/* 2. 数据目录结构：只读，默认折叠 */}
+              <div className="settings-card" style={{ marginTop: 14 }}>
+                <button
+                  type="button"
+                  className="storage-disclosure"
+                  aria-expanded={showDataTree}
+                  onClick={() => setShowDataTree((v) => !v)}
+                >
+                  <IconFolder size={15} />
+                  <span className="settings-card-title">数据目录结构</span>
+                  <code className="storage-disclosure-path">{props.systemInfo?.dataDir || "~/.haoagent"}</code>
+                  <IconChevronRight
+                    size={14}
+                    className={`disclosure-chevron ${showDataTree ? "open" : ""}`}
+                  />
+                </button>
+                <Collapsible open={showDataTree}>
+                  <div className="storage-tree">
+                    {dataTree.map((item) => (
+                      <div key={item.key} className="storage-tree-row">
+                        <span className="storage-tree-name">{item.name}</span>
+                        <span className="storage-tree-desc">{item.desc}</span>
+                        <code className="storage-tree-path">{item.path || "—"}</code>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={`复制 ${item.name} 路径`}
+                          aria-label={`复制 ${item.name} 路径`}
+                          disabled={!item.path}
+                          onClick={() => void copyText(item.path, `已复制 ${item.name} 路径`)}
+                        >
+                          <IconCopy size={13} />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="storage-tree-foot">
+                      <button type="button" className="btn sm" onClick={() => void openDataDir()}>
+                        <IconExternalLink size={13} /> 在资源管理器中打开数据目录
+                      </button>
+                      <span className="storage-tree-foot-note">
+                        空间占用统计与子目录打开待后续版本提供。
+                      </span>
+                    </div>
+                  </div>
+                </Collapsible>
+              </div>
+
+              {/* 3. 服务与诊断：端点、版本与一键复制 */}
+              <div className="settings-card" style={{ marginTop: 14 }}>
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title">服务与诊断</div>
+                    <p className="settings-card-desc">
+                      反馈问题时附上诊断信息，可以省去手动抄录环境与路径。
+                    </p>
+                  </div>
+                  <div className="settings-card-actions">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => void copyText(diagnostics, "已复制诊断信息")}
+                    >
+                      <IconCopy size={13} /> 复制诊断信息
+                    </button>
+                  </div>
+                </div>
+                <div className="storage-endpoints">
+                  <div className="storage-endpoint">
+                    <span className={`storage-dot ${daemonStatus}`} aria-hidden="true" />
+                    <span className="storage-endpoint-label">Daemon API</span>
+                    <code className="storage-endpoint-val">
+                      {props.systemInfo?.daemonUrl || "http://127.0.0.1:18790"}
+                    </code>
+                    <span className="storage-endpoint-state">
+                      {daemonStatus === "ok" ? "运行中" : daemonStatus === "down" ? "不可达" : "检测中"}
+                    </span>
+                  </div>
+                  <div className="storage-endpoint">
+                    <span className="storage-dot idle" aria-hidden="true" />
+                    <span className="storage-endpoint-label">Hub MCP 端点</span>
+                    <code className="storage-endpoint-val">
+                      {props.systemInfo?.hubMcpUrl || "http://127.0.0.1:18790/mcp"}
+                    </code>
+                    <span className="storage-endpoint-state">供 Bot 连接</span>
+                  </div>
+                </div>
                 {props.systemInfo && (
-                  <div className="settings-env-foot">
-                    <span>版本：v{props.systemInfo.version}</span>
-                    <span>平台：{props.systemInfo.platform}</span>
-                    <span>Node：{props.systemInfo.nodeVersion}</span>
+                  <div className="storage-chips">
+                    <span className="storage-chip">haoAgent v{props.systemInfo.version}</span>
+                    <span className="storage-chip">{props.systemInfo.platform}</span>
+                    <span className="storage-chip">Node {props.systemInfo.nodeVersion}</span>
                   </div>
                 )}
               </div>
             </div>
-          )}
+            );
+          })()}
         </section>
       </div>
 

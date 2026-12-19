@@ -1,7 +1,3 @@
-.cp-launchers { display: flex; min-width: 0; gap: var(--space-sm); margin: var(--space-lg) var(--space-lg) 0; }
-.cp-launchers .session-search-trigger { margin: 0; padding-inline: var(--space-md); }
-.cp-launchers .session-search-trigger:first-child { flex: 1; }
-.cp-launchers button:last-child { color: var(--blue); }
 .command-palette .finder-result { align-items: center; }
 .command-palette .finder-result[aria-selected=true] { background: var(--blue-soft); color: var(--blue); }
 .command-palette .finder-result > svg, .command-palette .pill-tag { flex: none; }

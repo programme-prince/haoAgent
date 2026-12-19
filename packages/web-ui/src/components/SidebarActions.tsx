@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { IconBot, IconCheck, IconFilter, IconGroup, IconListTree, IconPause, IconPlus, IconSearch } from "../icons.js";
+import { IconBot, IconCheck, IconFilter, IconGroup, IconListTree, IconPause, IconPlus } from "../icons.js";
 
 type Entry = { label: string; icon: React.ReactNode; checked?: boolean; danger?: boolean; run: () => void };
 
@@ -59,7 +59,7 @@ export function SidebarMenu({ title, icon, entries, className = "" }: {
 
 export function BotActions(props: {
   hidePaused: boolean; togglePaused: () => void; sorted: boolean; toggleSort: () => void;
-  collapsed: boolean; toggleAll: () => void; search: () => void; addBot: () => void; addGroup: () => void;
+  collapsed: boolean; toggleAll: () => void; addBot: () => void; addGroup: () => void;
 }) {
   return <div className="sec-actions">
     <SidebarMenu className="sec-hover-action" title="Bot 选项" icon={<IconFilter size={15} />} entries={[
@@ -67,7 +67,6 @@ export function BotActions(props: {
       { label: "隐藏已暂停的 Bot", icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
       { label: props.collapsed ? "展开所有会话" : "折叠所有会话", icon: <IconBot />, run: props.toggleAll },
     ]} />
-    <button className="sec-add-btn sec-hover-action" title="筛选侧栏" aria-label="筛选侧栏" onClick={props.search}><IconSearch /></button>
     <SidebarMenu title="新建 Bot 或群聊" icon={<IconPlus />} entries={[
       { label: "创建 Bot", icon: <IconBot />, run: props.addBot },
       { label: "新建协作群聊", icon: <IconGroup />, run: props.addGroup },

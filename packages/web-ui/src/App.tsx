@@ -464,7 +464,8 @@ export function App() {
   const chatStageRef = useRef<HTMLDivElement>(null);
   const [settingsBotId, setSettingsBotId] = useState("");
   const [botsOpen, setBotsOpen] = useState(true);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const sidebarSearchRef = useRef<HTMLInputElement>(null);
   const palette = useCommandPalette();
   const [searchText, setSearchText] = useState("");
   const [itemTarget, setItemTarget] = useState<{ id: string; closed: boolean }>();
@@ -974,6 +975,10 @@ export function App() {
     window.addEventListener("keydown", onGlobalKeyDown);
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, []);
+
+  useEffect(() => {
+    if (!palette.open) setPaletteQuery("");
+  }, [palette.open]);
 
   useEffect(() => {
     if (!showUserMenu) return;
@@ -1606,10 +1611,12 @@ export function App() {
       if (reconciled.activeFileTabId !== activeFileTabIdRef.current) {
         setActiveFileTabId(reconciled.activeFileTabId);
       }
+      return true;
     } catch (err) {
       setDaemonError(
         `无法连接 haoAgent Daemon (${err instanceof Error ? err.message : String(err)})`
       );
+      return false;
     }
   };
 
@@ -4236,11 +4243,40 @@ export function App() {
         {!child && showSidebar && (
           <aside className="sidebar">
             <PanelResizeHandle side="left" onResize={setLeftPanelWidth} />
-            <div className="cp-launchers">
-              <button className="session-search-trigger" title="搜索会话内容 (Ctrl+Shift+F)" onClick={() => setSearchScope("")}>
-                <IconSearch size={15} /><span className="project-text">搜索会话内容</span>
-              </button>
-              <button className="session-search-trigger" aria-label="命令面板" title={`命令面板 (Ctrl+Shift+${palette.shortcut})`} onClick={palette.show}>命令</button>
+            <div className="sidebar-search-bar" role="search">
+              <IconSearch size={15} />
+              <input
+                ref={sidebarSearchRef}
+                aria-label="搜索会话、Bot，或在开头输入 > 打开命令面板"
+                placeholder="搜索会话或 Bot，或 > 执行命令"
+                title="输入即过滤侧栏；Enter 全文搜索消息 (Ctrl+Shift+F)；以 > 开头打开命令面板"
+                maxLength={128}
+                value={searchQuery}
+                onChange={e => {
+                  const value = e.target.value;
+                  if (value.startsWith(">")) {
+                    if (document.querySelector('[aria-modal="true"]')) return;
+                    setSearchQuery("");
+                    setPaletteQuery(value.slice(1).trimStart());
+                    palette.show();
+                    return;
+                  }
+                  setSearchQuery(value);
+                }}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape") { setSearchQuery(""); e.currentTarget.blur(); return; }
+                  if (e.key === "Enter" && searchQuery.trim()) {
+                    e.preventDefault();
+                    setSearchText(searchQuery.trim());
+                    setSearchScope("");
+                  }
+                }}
+              />
+              {searchQuery
+                ? <button type="button" className="sidebar-search-clear" aria-label="清空搜索"
+                    onClick={() => { setSearchQuery(""); sidebarSearchRef.current?.focus(); }}><IconClose size={12} /></button>
+                : <kbd className="sidebar-search-kbd" title={`命令面板 (Ctrl+Shift+${palette.shortcut})`} aria-hidden="true">Ctrl ⇧ {palette.shortcut}</kbd>}
             </div>
             <div className="sidebar-scroll" ref={bindSidebarScroll} onScroll={() => setSidebarContextMenu(null)}>
               <SessionGroups {...groupProps} activeId={activeChannelId} onOpen={jumpToSession} query={q} />
@@ -4251,18 +4287,8 @@ export function App() {
                 </button>
                 <BotActions hidePaused={hidePaused} togglePaused={() => setHidePaused(!hidePaused)} sorted={sortBots} toggleSort={() => setSortBots(!sortBots)}
                   collapsed={botsCollapsed} toggleAll={() => setCollapsedBotIds(prev => ({ ...prev, ...Object.fromEntries(filteredBots.map(b => [b.id, !botsCollapsed])) }))}
-                  search={() => { setSearchOpen(v => !v); setSearchQuery(""); }} addBot={() => setShowCreateBot(true)} addGroup={() => setShowCreateGroup(true)} />
+                  addBot={() => setShowCreateBot(true)} addGroup={() => setShowCreateGroup(true)} />
               </div>
-              {searchOpen && <div className="sidebar-search-wrap">
-                <div className="sidebar-search">
-                  <IconSearch size={14} />
-                  <input autoFocus aria-label="搜索侧栏" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
-                    onKeyDown={e => { if (e.key === "Escape") { setSearchQuery(""); setSearchOpen(false); } }}
-                    placeholder="搜索 Bot、群聊、项目或会话" />
-                  <button className="sidebar-search-clear" aria-label="关闭搜索"
-                    onClick={() => { setSearchQuery(""); setSearchOpen(false); }}><IconClose size={12} /></button>
-                </div>
-              </div>}
               <Collapsible open={botsOpen || !!q} className="sec-collapsible">
                 <div className="sec-list">
                   {filteredGroups.map((ch) => {
@@ -6512,7 +6538,7 @@ export function App() {
                 onBuffer={trackBuffer}
                 workspaceLabel={tab.scope === "workspace" && tab.channelId ? channelMap.get(tab.channelId)?.worktreeBranch ||
                   projects.find(p => p.id === channelMap.get(tab.channelId!)?.projectId)?.name : undefined}
-                onSaved={tab.scope === "workspace" ? async () => refreshProject() : refreshCore}
+                onSaved={tab.scope === "workspace" ? async () => refreshProject() : async () => { await refreshCore(); }}
                 recordingChannelId={activeChannelId}
                 onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
                 onToast={showToastMsg}
@@ -6564,7 +6590,7 @@ export function App() {
             activeFilePath={activeFileTab?.relPath}
             itemsRefreshSignal={itemsRefreshSignal}
             automationsRefreshSignal={automationsRefreshSignal}
-            onRefresh={refreshCore}
+            onRefresh={async () => { await refreshCore(); }}
             onOpenSettings={(tab, botId) => {
               openSettings(tab, botId || "");
             }}
@@ -6657,7 +6683,7 @@ export function App() {
       </footer>
 
       {/* Modals */}
-      {!child && palette.open && <CommandPalette palette={palette} channels={channelMap} bots={botMap} projects={projects}
+      {!child && palette.open && <CommandPalette palette={palette} initialQuery={paletteQuery} channels={channelMap} bots={botMap} projects={projects}
         groups={sessionGroups.groups} onOpen={jumpToSession} toast={showToastMsg}
         onSettings={openSettings} onNew={project => setWorkspaceTarget({ kind: "project", project })}
         onItem={item => {
@@ -6785,7 +6811,7 @@ export function App() {
         onClose={() => setShowNotifications(false)}
         onOpenNotification={openNotification}
         onOpenSettings={() => openSettings("notifications")}
-        onRefresh={() => refreshCore()}
+        onRefresh={async () => { await refreshCore(); }}
         showToast={showToastMsg}
       />
 
