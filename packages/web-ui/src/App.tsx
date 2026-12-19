@@ -11,6 +11,7 @@ import {
   type AttachmentRecord,
   type BotConfig,
   type ChannelRecord,
+  type ChannelSessionStats,
   type CreateBotSessionInput,
   type CreateGlobalMcpInput,
   type ProjectRecord,
@@ -63,6 +64,7 @@ import { TerminalStatusBar, type BackgroundTaskStatusItem } from "./components/T
 import { shortCommandTitle } from "./tool-outputs.js";
 import { summarizeActivities } from "./terminal-status.js";
 import { useTerminals, type ShellTab } from "./use-terminals.js";
+import { useCostCurrency } from "./session-stats.js";
 import { useToolOutputs } from "./use-tool-outputs.js";
 import { ApplicationMenu } from "./components/ApplicationMenu.js";
 import { ProjectSidebar, WorkspaceDialog, type WorkspaceTarget } from "./components/Projects.js";
@@ -565,6 +567,8 @@ export function App() {
   } | null>(null);
   const [toast, setToast] = useState("");
   const [tokenMilestones, setTokenMilestones] = useState<TokenMilestonesResponse | null>(null);
+  const [channelStats, setChannelStats] = useState<ChannelSessionStats | null>(null);
+  const [costCurrency, toggleCostCurrency] = useCostCurrency();
   const [activeBadgeId, setActiveBadgeId] = useState<TokenMilestoneId | null>(null);
   const celebratedRef = useRef<TokenMilestoneId | null>(null);
   const milestoneCheckTimerRef = useRef<number | null>(null);
@@ -1849,6 +1853,11 @@ export function App() {
 
       if (env.channelId !== activeChannelRef.current) return;
 
+      if (ev.type === "channel.stats_updated") {
+        setChannelStats(ev.stats);
+        return;
+      }
+
       if (ev.type === "message.delta") {
         enqueueStreamChunk({
           channelId: env.channelId,
@@ -1983,17 +1992,41 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!activeChannelId) {
+      setChannelStats(null);
+      return;
+    }
+    let cancelled = false;
+    setChannelStats(null);
+    void api
+      .getChannelStats(activeChannelId)
+      .then((res) => {
+        if (!cancelled && activeChannelRef.current === activeChannelId) {
+          setChannelStats(res.stats);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChannelId]);
+
   const syncChannelState = async (
     channelId: string,
     options?: { markLoaded?: boolean; notifyOnError?: boolean }
   ) => {
     try {
-      const [msgRes, queueRes] = await Promise.all([
+      const [msgRes, queueRes, statsRes] = await Promise.all([
         api.listMessages(channelId),
         api.listChannelQueue(channelId).catch(() => null),
+        api.getChannelStats(channelId).catch(() => null),
         toolOutputsRef.current?.syncChannel(channelId),
       ]);
       if (activeChannelRef.current !== channelId) return;
+      if (statsRes?.stats) {
+        setChannelStats(statsRes.stats);
+      }
       setMessages((previous) => {
         const snapshot = new Map(msgRes.messages.map((message) => [message.id, message]));
         for (const localMsg of previous.filter((item) => item.channelId === channelId)) {
@@ -6511,6 +6544,9 @@ export function App() {
                         messages={messages}
                         modelId={activeChannel.session?.model || activeDmBot?.runtimeConfig.model}
                         runtimeType={activeRuntime || activeDmBot?.runtimeType}
+                        stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
+                        currency={costCurrency}
+                        onToggleCurrency={toggleCostCurrency}
                         systemPromptText={
                           activeDmBot
                             ? `${activeDmBot.role}\n${activeDmBot.persona}`
@@ -6538,6 +6574,9 @@ export function App() {
                   bot={activeDmBot?.name}
                   directory={git.git?.directory || chatWorkspace}
                   git={git.git}
+                  stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
+                  currency={costCurrency}
+                  onToggleCurrency={toggleCostCurrency}
                   onCopy={copyPathToClipboard}
                   onOpenGit={dmId ? () => { setShowInspector(true); setInspectorTab("git"); } : undefined}
                 />

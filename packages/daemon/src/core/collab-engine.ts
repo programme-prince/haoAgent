@@ -120,6 +120,9 @@ import {
   parseRevisionResponse,
   revertRevisionPatches,
 } from "./message-revision.js";
+import { isRoutingGroupModel, ModelPricingService } from "./model-pricing.js";
+import { MagpieUsageResolver } from "./magpie-usage.js";
+import { computeChannelSessionStats, type ActiveTurnTimerState } from "./session-stats.js";
 
 const GROUP_REPLY_CONCURRENCY = 3;
 // Reports can already be visible in chat while the coordinator is waiting for the rest of the batch.
@@ -443,6 +446,9 @@ export class CollabEngine implements HubBackendBridge {
   readonly projectRuns: ProjectRuns;
   readonly conversationSearch: ConversationSearchIndex;
   private readonly terminalAuthStore: TerminalAuthStore;
+  private readonly pricingService: ModelPricingService;
+  private readonly magpieUsage: MagpieUsageResolver;
+  private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
 
   readonly sideChats: SideChats;
 
@@ -460,8 +466,13 @@ export class CollabEngine implements HubBackendBridge {
     private readonly workItemStore?: WorkItemStore,
     private readonly offerHub?: OfferHub,
     private readonly automationEngine?: AutomationEngine,
-    conversationSearchOptions?: ConversationSearchOptions
+    conversationSearchOptions?: ConversationSearchOptions,
+    pricingService?: ModelPricingService,
+    magpieUsage?: MagpieUsageResolver
   ) {
+    this.pricingService =
+      pricingService ?? new ModelPricingService({ dataDir, disableNetworkSync: !dataDir });
+    this.magpieUsage = magpieUsage ?? new MagpieUsageResolver(dataDir ? undefined : "");
     this.conversationSearch = new ConversationSearchIndex(this.db, conversationSearchOptions);
     this.toolOutputStore = new ToolOutputStore({
       onFlush: (snapshot, delta) => {
@@ -1192,6 +1203,28 @@ export class CollabEngine implements HubBackendBridge {
       pending.push(...children.map((child) => child.id));
     }
     return ids;
+  }
+
+  getChannelStats(channelId: string) {
+    const activeTimers = this.activeTurnTimers.get(channelId);
+    return computeChannelSessionStats(
+      this.db,
+      this.pricingService,
+      channelId,
+      activeTimers && activeTimers.size > 0 ? [...activeTimers] : undefined,
+      this.magpieUsage
+    );
+  }
+
+  private emitChannelStats(channelId: string, traceId: string): void {
+    try {
+      this.eventBus.emit(channelId, traceId, {
+        type: "channel.stats_updated",
+        stats: this.getChannelStats(channelId),
+      });
+    } catch (error) {
+      console.warn("无法推送会话统计", error);
+    }
   }
 
   async getClaudeContext(channelId: string) {
@@ -2600,6 +2633,83 @@ export class CollabEngine implements HubBackendBridge {
     let lastActivityAtMs = Date.now();
     const STALL_NOTICE_THRESHOLD_MS = 90_000;
 
+    let turnTimer: ActiveTurnTimerState | null = null;
+    let currentExternalSessionId: string | undefined = existingSession?.external_session_id;
+    let stepStartMs = 0;
+    let stepPausedBeforeStart = 0;
+    let awaitingFirstToken = true;
+    let ttftSumMs = 0;
+    let ttftCount = 0;
+    let genSegStartMs: number | null = null;
+    let genLastDeltaMs = 0;
+    let genDeltaCount = 0;
+    let genMs = 0;
+    const turnOutputByKey = new Map<string, number>();
+    let finalizedTurnMetrics: {
+      durationMs: number;
+      approvalWaitMs: number;
+      ttftSumMs: number;
+      ttftCount: number;
+      genMs: number;
+      genOutputTokens: number;
+    } | null = null;
+
+    const currentPausedMs = (now: number) =>
+      turnTimer
+        ? turnTimer.pausedTotalMs +
+          (turnTimer.pausedAtMs !== null ? Math.max(0, now - turnTimer.pausedAtMs) : 0)
+        : 0;
+
+    const finishGenSegment = (end: number) => {
+      if (genSegStartMs === null) return;
+      const span = end - genSegStartMs;
+      // A single non-streaming delta carries no timing signal; require a real stream span so TPS is not wildly inflated.
+      if (genDeltaCount >= 2 && span >= 100) {
+        genMs += span;
+      }
+      genSegStartMs = null;
+      genDeltaCount = 0;
+    };
+
+    const flushGenSegment = (endNow?: number) => {
+      if (genSegStartMs === null) return;
+      const end = endNow !== undefined && endNow - genLastDeltaMs <= 1000 ? endNow : genLastDeltaMs;
+      finishGenSegment(end);
+    };
+
+    const recordStreamDelta = () => {
+      if (!turnTimer) return;
+      const now = Date.now();
+      if (awaitingFirstToken) {
+        const pausedDuringWait = Math.max(0, currentPausedMs(now) - stepPausedBeforeStart);
+        const ttft = Math.max(0, now - stepStartMs - pausedDuringWait);
+        ttftSumMs += ttft;
+        ttftCount += 1;
+        awaitingFirstToken = false;
+      }
+      if (genSegStartMs === null) {
+        genSegStartMs = now;
+        genLastDeltaMs = now;
+        genDeltaCount = 1;
+      } else if (now - genLastDeltaMs > 3000) {
+        finishGenSegment(genLastDeltaMs);
+        genSegStartMs = now;
+        genLastDeltaMs = now;
+        genDeltaCount = 1;
+      } else {
+        genLastDeltaMs = now;
+        genDeltaCount += 1;
+      }
+    };
+
+    const markNextStepStart = () => {
+      if (!turnTimer) return;
+      const now = Date.now();
+      stepStartMs = now;
+      stepPausedBeforeStart = currentPausedMs(now);
+      awaitingFirstToken = true;
+    };
+
     const clearStallTimer = () => {
       if (stallTimer) {
         clearTimeout(stallTimer);
@@ -2885,6 +2995,22 @@ export class CollabEngine implements HubBackendBridge {
       const runtimeSession = session;
       const wake = params.traceId.startsWith("wake_task_");
       const db = this.db;
+      turnTimer = {
+        startedAtMs: Date.now(),
+        pausedAtMs: null,
+        pausedTotalMs: 0,
+      };
+      stepStartMs = turnTimer.startedAtMs;
+      stepPausedBeforeStart = 0;
+      awaitingFirstToken = true;
+      let activeTimers = this.activeTurnTimers.get(params.channel.id);
+      if (!activeTimers) {
+        activeTimers = new Set();
+        this.activeTurnTimers.set(params.channel.id, activeTimers);
+      }
+      activeTimers.add(turnTimer);
+
+      this.emitChannelStats(params.channel.id, params.traceId);
       // Keep the turn lock and original batch. Only repeat a clean, empty completion, never a tool run.
       async function* guardedEvents(): AsyncGenerator<RuntimeEvent> {
         let unsafe = false;
@@ -2997,17 +3123,67 @@ export class CollabEngine implements HubBackendBridge {
           setRuntimeNotice();
         }
         if (ev.type === "session_ready" && ev.externalSessionId) {
+          currentExternalSessionId = ev.externalSessionId;
           this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);
         } else if (ev.type === "usage") {
-          const { input, output, cached, model } = ev.usage;
+          const { input, output, cached, cacheWrite, costUsd, model } = ev.usage;
+          const eventKey = ev.key == null ? `seq:${usageSequence++}` : `id:${ev.key}`;
+          turnOutputByKey.set(eventKey, output);
+          const recordedModel = model || effectiveRuntimeConfig.model || "未上报模型";
+          const nowIso = new Date().toISOString();
           try {
-            this.db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,at)
-              VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
-              input=excluded.input, output=excluded.output, cached=excluded.cached, model=excluded.model`)
-              .run(botMessage.id, ev.key == null ? `seq:${usageSequence++}` : `id:${ev.key}`, params.channel.id, bot.id,
-                runtimeType, model || effectiveRuntimeConfig.model || "未上报模型", input, output, cached, new Date().toISOString());
+            const insertStmt = this.db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,cache_write,reported_cost_usd,at)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
+              input=excluded.input, output=excluded.output, cached=excluded.cached,
+              cache_write=excluded.cache_write, reported_cost_usd=excluded.reported_cost_usd, model=excluded.model`);
+            const resolvedSegments =
+              isRoutingGroupModel(recordedModel) && currentExternalSessionId
+                ? this.magpieUsage.resolveGroupUsage({
+                    sessionIds: [currentExternalSessionId],
+                    reqModel: recordedModel,
+                    atMs: Date.now(),
+                    input,
+                    output,
+                    turnStartMs: turnTimer?.startedAtMs,
+                  })
+                : null;
+            if (resolvedSegments && resolvedSegments.length > 0) {
+              for (const seg of resolvedSegments) {
+                insertStmt.run(
+                  botMessage.id,
+                  `magpie:${seg.routeId}`,
+                  params.channel.id,
+                  bot.id,
+                  runtimeType,
+                  seg.actualModel,
+                  seg.input,
+                  seg.output,
+                  seg.cached,
+                  seg.cacheWrite,
+                  null,
+                  nowIso
+                );
+              }
+            } else {
+              insertStmt.run(
+                botMessage.id,
+                eventKey,
+                params.channel.id,
+                bot.id,
+                runtimeType,
+                recordedModel,
+                input,
+                output,
+                cached,
+                cacheWrite ?? null,
+                costUsd ?? null,
+                nowIso
+              );
+            }
+            this.emitChannelStats(params.channel.id, params.traceId);
           } catch (error) { console.warn("无法记录 Token 用量", error); }
         } else if (ev.type === "compaction") {
+          flushGenSegment();
           blocks.push(ev);
           syncLiveSnapshot("force");
           this.eventBus.emit(params.channel.id, params.traceId, {
@@ -3016,6 +3192,7 @@ export class CollabEngine implements HubBackendBridge {
           setLiveActivityPhase("thinking", "等待继续响应");
           scheduleStallWatchdog();
         } else if (ev.type === "text_delta") {
+          recordStreamDelta();
           if (!params.reservedReply && !content && ev.text.trim() && hasNewerChannelMessage(botMessage.id)) {
             repositionBotMessageToTail("streaming");
           }
@@ -3037,6 +3214,7 @@ export class CollabEngine implements HubBackendBridge {
           });
           scheduleStallWatchdog();
         } else if (ev.type === "thought_delta") {
+          recordStreamDelta();
           thought += ev.text;
           appendTimelineBlock(blocks, "thought", ev.text);
           syncLiveSnapshot();
@@ -3108,14 +3286,23 @@ export class CollabEngine implements HubBackendBridge {
             botId: bot.id,
             toolCall: merged,
           });
+          if (merged.status === "running" || merged.status === "pending") {
+            flushGenSegment(Date.now());
+          }
           if ((merged.status === "completed" || merged.status === "error") && waitingApprovals === 0 && !getRunningToolLabel()) {
             setLiveActivityPhase("thinking", "等待下一步响应");
+            markNextStepStart();
           }
           scheduleStallWatchdog();
         } else if (ev.type === "approval_request") {
           const approvalSignal = ev.signal ? AbortSignal.any([turnApprovalSignal, ev.signal]) : turnApprovalSignal;
           if (approvalSignal.aborted) continue;
+          flushGenSegment();
           waitingApprovals++;
+          if (waitingApprovals === 1 && turnTimer && turnTimer.pausedAtMs === null) {
+            turnTimer.pausedAtMs = Date.now();
+            this.emitChannelStats(params.channel.id, params.traceId);
+          }
           clearStallTimer();
           const { promise } = this.approvalHub.requestApproval({
             id: ev.approvalId,
@@ -3139,10 +3326,16 @@ export class CollabEngine implements HubBackendBridge {
               // The runtime may have dropped the request as it expired.
             } finally {
               waitingApprovals--;
+              if (waitingApprovals === 0 && turnTimer && turnTimer.pausedAtMs !== null) {
+                turnTimer.pausedTotalMs += Math.max(0, Date.now() - turnTimer.pausedAtMs);
+                turnTimer.pausedAtMs = null;
+                this.emitChannelStats(params.channel.id, params.traceId);
+              }
               scheduleStallWatchdog();
             }
           });
         } else if (ev.type === "error") {
+          flushGenSegment();
           approvalLifetime.abort();
           clearStallTimer();
           setRuntimeNotice(ev.message);
@@ -3152,6 +3345,7 @@ export class CollabEngine implements HubBackendBridge {
           const lastBlock = blocks[blocks.length - 1];
           appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
         } else if (ev.type === "turn_complete") {
+          flushGenSegment(Date.now());
           approvalLifetime.abort();
           clearStallTimer();
           if (ev.finalText && !content.trim()) {
@@ -3174,6 +3368,27 @@ export class CollabEngine implements HubBackendBridge {
         appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
       }
     } finally {
+      flushGenSegment(Date.now());
+      if (turnTimer) {
+        const now = Date.now();
+        const approvalWaitMs = currentPausedMs(now);
+        const durationMs = Math.max(0, now - turnTimer.startedAtMs - approvalWaitMs);
+        let turnOutputTokens = 0;
+        for (const out of turnOutputByKey.values()) turnOutputTokens += out;
+        finalizedTurnMetrics = {
+          durationMs,
+          approvalWaitMs,
+          ttftSumMs,
+          ttftCount,
+          genMs: genMs > 0 && turnOutputTokens > 0 ? genMs : 0,
+          genOutputTokens: genMs > 0 && turnOutputTokens > 0 ? turnOutputTokens : 0,
+        };
+        const channelTimers = this.activeTurnTimers.get(params.channel.id);
+        channelTimers?.delete(turnTimer);
+        if (channelTimers && channelTimers.size === 0) {
+          this.activeTurnTimers.delete(params.channel.id);
+        }
+      }
       approvalLifetime.abort();
       clearStallTimer();
       this.tokenRegistry.revoke(hubToken);
@@ -3230,6 +3445,7 @@ export class CollabEngine implements HubBackendBridge {
         return { message, finalText: params.reservedReply ? "" : NO_REPLY_TOKEN, suppressed: true };
       }
       this.db.prepare("DELETE FROM messages WHERE id = ?").run(botMessage.id);
+      this.emitChannelStats(params.channel.id, params.traceId);
       this.eventBus.emit(params.channel.id, params.traceId, {
         type: "message.suppressed",
         messageId: botMessage.id,
@@ -3258,6 +3474,43 @@ export class CollabEngine implements HubBackendBridge {
         });
     this.liveStreamingMessages.delete(botMessage.id);
     this.liveStreamingMessages.delete(updated.id);
+
+    if (finalizedTurnMetrics) {
+      try {
+        this.db
+          .prepare(
+            `INSERT INTO turn_metrics (
+               message_id, channel_id, bot_id, runtime,
+               duration_ms, approval_wait_ms, ttft_sum_ms, ttft_count,
+               gen_ms, gen_output_tokens, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(message_id) DO UPDATE SET
+               duration_ms = excluded.duration_ms,
+               approval_wait_ms = excluded.approval_wait_ms,
+               ttft_sum_ms = excluded.ttft_sum_ms,
+               ttft_count = excluded.ttft_count,
+               gen_ms = excluded.gen_ms,
+               gen_output_tokens = excluded.gen_output_tokens`
+          )
+          .run(
+            updated.id,
+            params.channel.id,
+            bot.id,
+            runtimeType,
+            finalizedTurnMetrics.durationMs,
+            finalizedTurnMetrics.approvalWaitMs,
+            finalizedTurnMetrics.ttftSumMs,
+            finalizedTurnMetrics.ttftCount,
+            finalizedTurnMetrics.genMs,
+            finalizedTurnMetrics.genOutputTokens,
+            new Date().toISOString()
+          );
+      } catch (error) {
+        console.warn("无法记录轮次性能指标", error);
+      }
+    }
+
+    this.emitChannelStats(params.channel.id, params.traceId);
 
     this.eventBus.emit(params.channel.id, params.traceId, {
       type: "message.done",

@@ -334,8 +334,15 @@ export interface TokenUsage {
   input: number;
   output: number;
   cached: number | null;
+  /** Cache creation / write tokens when reported separately by the runtime. */
+  cacheWrite?: number | null;
+  /** Upstream-reported official cost in USD when provided by the runtime. */
+  costUsd?: number | null;
   model?: string;
 }
+
+export type CostCurrency = "CNY" | "USD";
+export type CostSource = "reported" | "catalog" | "builtin" | "unknown";
 
 export interface UsageRow extends TokenUsage {
   botId: string;
@@ -344,6 +351,54 @@ export interface UsageRow extends TokenUsage {
   model: string;
   at: string;
   records: number;
+  /** Computed official cost in USD (null when official pricing is unavailable). */
+  costUsd?: number | null;
+  costSource?: CostSource;
+}
+
+export interface ModelCostBreakdown {
+  model: string;
+  runtime: string;
+  input: number;
+  output: number;
+  cached: number | null;
+  cacheWrite: number | null;
+  costUsd: number | null;
+  costSource: CostSource;
+}
+
+export interface ChannelSessionStats {
+  channelId: string;
+  /** Accumulated active turn execution duration in ms (excluding approval waits). */
+  totalDurationMs: number;
+  /** Effective start epoch ms for an in-flight turn (shifted forward by completed pause time), or null if idle. */
+  activeTurnStartedAtMs: number | null;
+  /** True when the in-flight turn is currently paused waiting on user approval. */
+  activeTurnPaused: boolean;
+  /** Average Time-To-First-Token in ms across recorded turns/steps. */
+  avgTtftMs: number | null;
+  /** Weighted output generation speed in tokens per second. */
+  outputTps: number | null;
+  /** Total accumulated input tokens across the session. */
+  totalInputTokens: number;
+  /** Total accumulated output tokens across the session. */
+  totalOutputTokens: number;
+  /** Total cache-read tokens across records that reported cache, or null. */
+  totalCachedTokens: number | null;
+  /** Cache hit ratio (0..1) computed over records that reported cache. */
+  cacheHitRate: number | null;
+  /** Total official cost in USD (null if no records could be priced). */
+  totalCostUsd: number | null;
+  /** True when at least one usage record could not be matched to official pricing. */
+  hasUnpricedModels: boolean;
+  /** Distinct model names in this session with unknown official pricing. */
+  unpricedModels: string[];
+  /** Current USD -> CNY conversion rate. */
+  usdToCnyRate: number;
+  /** Per-model usage & official cost breakdown. */
+  byModel: ModelCostBreakdown[];
+  /** Number of usage records stored for this channel. */
+  usageRecords: number;
 }
 
 export type MessageTimelineBlock =

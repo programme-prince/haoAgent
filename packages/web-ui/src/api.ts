@@ -244,7 +244,9 @@ export const api = {
     request<{ text: string }>("/api/v1/thought-translation", {
       method: "POST", body: JSON.stringify({ provider, target, text }), signal,
     }),
-  usage: (params: URLSearchParams) => request<{ rows: import("@haoagent/shared").UsageRow[]; details: import("@haoagent/shared").UsageRow[] }>(`/api/v1/usage?${params}`),
+  usage: (params: URLSearchParams) => request<{ rows: import("@haoagent/shared").UsageRow[]; details: import("@haoagent/shared").UsageRow[]; usdToCnyRate?: number }>(`/api/v1/usage?${params}`),
+  getChannelStats: (channelId: string) =>
+    request<{ stats: import("@haoagent/shared").ChannelSessionStats }>(`/api/v1/channels/${encodeURIComponent(channelId)}/stats`),
   usageMilestones: () => request<import("@haoagent/shared").TokenMilestonesResponse>("/api/v1/usage/milestones"),
   celebrateTokenMilestone: (milestoneId: import("@haoagent/shared").TokenMilestoneId) =>
     request<{ celebratedId: import("@haoagent/shared").TokenMilestoneId }>("/api/v1/usage/milestones/celebrate", {

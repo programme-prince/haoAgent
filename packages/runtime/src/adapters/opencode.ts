@@ -2022,7 +2022,7 @@ export class OpenCodeServerSession implements RuntimeSession {
 
     if (evType === "session.step.ended") {
       const modelId = this.currentStepModel || this.fallbackUsageModel;
-      const usage = tokenUsage("opencode", data.tokens, modelId);
+      const usage = tokenUsage("opencode", data.tokens, modelId, data.cost);
       if (usage) {
         const key =
           typeof data.assistantMessageID === "string" ? data.assistantMessageID : undefined;
@@ -2033,7 +2033,7 @@ export class OpenCodeServerSession implements RuntimeSession {
 
     if (evType === "session.step.failed") {
       const modelId = this.currentStepModel || this.fallbackUsageModel;
-      const usage = tokenUsage("opencode", data.tokens, modelId);
+      const usage = tokenUsage("opencode", data.tokens, modelId, data.cost);
       if (usage) {
         const key =
           typeof data.assistantMessageID === "string" ? data.assistantMessageID : undefined;
@@ -2081,7 +2081,7 @@ export class OpenCodeServerSession implements RuntimeSession {
       const compactModel = formatOpenCodeModelRef(
         data.model as { providerID?: unknown; id?: unknown } | undefined
       );
-      const usage = tokenUsage("opencode", data.tokens, compactModel || this.currentStepModel || this.fallbackUsageModel);
+      const usage = tokenUsage("opencode", data.tokens, compactModel || this.currentStepModel || this.fallbackUsageModel, data.cost);
       if (usage) queue.push({ type: "usage", usage });
       queue.push({ type: "compaction" });
       return;

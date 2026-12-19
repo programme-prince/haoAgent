@@ -189,6 +189,7 @@ export type WsServerEvent =
   | { type: "session.busy"; busy: boolean }
   | { type: "channel.created"; channel: ChannelRecord }
   | { type: "channel.updated"; channel: ChannelRecord }
+  | { type: "channel.stats_updated"; stats: import("./channel.js").ChannelSessionStats }
   | { type: "queue.updated"; queue: QueuedMessageRecord[] }
   | { type: "approval.requested"; approval: ApprovalRecord }
   | { type: "approval.resolved"; approvalId: string; status: ApprovalStatus; decidedBy: string; decisionNote?: string }

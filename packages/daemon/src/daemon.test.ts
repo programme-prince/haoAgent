@@ -100,14 +100,23 @@ describe("haoAgent Daemon end-to-end", () => {
     const get = async (suffix: string) => (await fetch(`${daemon.baseUrl}/api/v1/${suffix}`)).json();
     expect(await get(`channels/${session_id}/files`)).toMatchObject({ dir: root });
     expect(await get(`channels/${session_id}/file?scope=workspace&path=package.json`)).toMatchObject({ content: "{}", readonly: true });
-    expect(await get("usage?page=0")).toMatchObject({ rows: [{ channelId: session_id, botId: bot.id, model: "model", input: 90, cached: 50, output: 10, records: 1 }], details: [{ records: 1 }] });
-    expect(await get("usage?from=9998")).toEqual({ rows: [], details: [] });
+    expect(await get("usage?page=0")).toMatchObject({ rows: [{ channelId: session_id, botId: bot.id, model: "model", input: 90, cached: 50, output: 10, records: 1 }], details: [{ records: 1 }], usdToCnyRate: expect.any(Number) });
+    expect(await get("usage?from=9998")).toMatchObject({ rows: [], details: [], usdToCnyRate: expect.any(Number) });
+    expect(await get(`channels/${session_id}/stats`)).toMatchObject({
+      stats: {
+        channelId: session_id,
+        totalInputTokens: 90,
+        totalOutputTokens: 10,
+        totalCachedTokens: 50,
+        usageRecords: 1,
+      },
+    });
     const detail = (await get("usage?page=0")).details[0] as { at: string };
     const second = detail.at.replace(/\.\d{3}Z$/, "Z");
     // Second-precision bounds must match the stored millisecond timestamps at the boundary.
     expect(await get(`usage?from=${encodeURIComponent(second)}`))
       .toMatchObject({ rows: [{ channelId: session_id, input: 90 }] });
-    expect(await get(`usage?to=${encodeURIComponent(second)}`)).toEqual({ rows: [], details: [] });
+    expect(await get(`usage?to=${encodeURIComponent(second)}`)).toMatchObject({ rows: [], details: [] });
     expect(await get("usage?from=not-a-date")).toMatchObject({ error: "时间范围无效" });
     expect(daemon.collabEngine.listMessages(String(session_id)).at(-1)?.blocks).toContainEqual({ type: "compaction", before: 90, after: 20 });
     await expect(daemon.collabEngine.dispatchSubsession(ctx, { ...task, sessionId: String(session_id), workspaceRoot: tmpDir })).rejects.toThrow("新建分会话");
@@ -645,7 +654,7 @@ describe("haoAgent Daemon end-to-end", () => {
       fs.writeFileSync(path.join(claude,`${a}.jsonl`),[reply,reply,{...reply,sessionId:b}, {...reply,timestamp:"2026-12-02T00:00:00Z",requestRef:"live"}].map(x=>JSON.stringify(x)).join("\n"));
       const ticks = [1,1,3].map(n => ({timestamp,type:"event_msg",payload:{type:"token_count", info:{total_token_usage:{input_tokens:n*90,cached_input_tokens:n*50,output_tokens:n*10}}}}));
       fs.writeFileSync(path.join(codex,`rollout-${b}.jsonl`),[{type:"session_meta",payload:{id:b}},{type:"turn_context",payload:{model:"test"}},...ticks].map(x=>JSON.stringify(x)).join("\n"));
-      db.prepare(`INSERT INTO token_usage VALUES ('live','1',?,?,'claude-sdk','test',5,2,null,'2026-12-01T12:00:00Z')`).run(parent, bot.id);
+      db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,at) VALUES ('live','1',?,?,'claude-sdk','test',5,2,null,'2026-12-01T12:00:00Z')`).run(parent, bot.id);
       const dry = await backfillUsage(db,dirs);
       expect(dry.stats).toMatchObject({"claude-sdk":{records:1,tokens:35},"codex-app":{records:2,tokens:300}});
       expect((await backfillUsage(db,dirs,true)).stats).toEqual(dry.stats);

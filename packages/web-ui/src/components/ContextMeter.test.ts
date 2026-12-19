@@ -130,4 +130,52 @@ describe("ContextMeter", () => {
     expect(exact.limit).toBe(285_000);
     expect(exact.percent).toBe(72);
   });
+
+  it("renders session duration, TTFT, TPS, official cost, and cache hit rate inside the tooltip", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ContextMeter, {
+        channelId: "ch1",
+        busy: false,
+        messages: [makeMsg("hello")],
+        runtimeType: "claude-sdk",
+        modelId: "claude-sonnet-4-6",
+        currency: "CNY",
+        stats: {
+          channelId: "ch1",
+          totalDurationMs: (113 * 60 + 6) * 1000,
+          activeTurnStartedAtMs: null,
+          activeTurnPaused: false,
+          avgTtftMs: 3800,
+          outputTps: 192,
+          totalInputTokens: 94_300_000,
+          totalOutputTokens: 601_400,
+          totalCachedTokens: 90_528_000,
+          cacheHitRate: 0.96,
+          totalCostUsd: 1.9214,
+          hasUnpricedModels: false,
+          unpricedModels: [],
+          usdToCnyRate: 7.25,
+          byModel: [
+            {
+              model: "claude-sonnet-4-6",
+              runtime: "claude-sdk",
+              input: 94_300_000,
+              output: 601_400,
+              cached: 90_528_000,
+              cacheWrite: 0,
+              costUsd: 1.9214,
+              costSource: "reported",
+            },
+          ],
+          usageRecords: 12,
+        },
+      })
+    );
+    expect(html).toContain("总用时");
+    expect(html).toContain("113分6秒");
+    expect(html).toContain("3.8秒");
+    expect(html).toContain("192 tok/s");
+    expect(html).toContain("¥13.93");
+    expect(html).toContain("96%");
+  });
 });

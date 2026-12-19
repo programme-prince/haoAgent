@@ -28,9 +28,48 @@
 .usage-all { display: inline-flex; align-items: center; padding: 0; color: var(--text-2); }
 .usage-all:hover { text-decoration: underline; }
 .usage-metrics { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); border-block: 1px solid var(--border); }
+.usage-metrics.has-cost { grid-template-columns: repeat(5, minmax(0,1fr)); }
 .usage-metrics > div { padding: 18px 14px; display: grid; gap: 6px; min-width: 0; }
 .usage-metrics > div + div { border-left: 1px solid var(--border); }
 .usage-metrics b { font-size: 22px; font-weight: 600; }
+.usage-metric-cost-btn {
+  display: inline-flex;
+  align-items: baseline;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--radius-xs);
+  transition: color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+.usage-metric-cost-btn:hover { color: var(--color-accent); }
+.usage-actions { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.usage-currency-btn {
+  height: 26px;
+  padding: 0 var(--space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    border-color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+.usage-currency-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.usage-rank-val { display: inline-flex; align-items: baseline; gap: var(--space-sm); font-variant-numeric: tabular-nums; }
+.usage-rank-cost { font-style: normal; font-weight: 500; color: var(--text-2); font-size: 11px; }
 .usage-metrics b, .usage-rank span, .usage-table td, .usage-table small, .usage-legend span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .usage-compact .usage-metrics { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; border: 0; }
 .usage-compact .usage-switch { background: transparent; padding: 0; }

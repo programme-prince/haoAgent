@@ -1,6 +1,19 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
-import type { ClaudeContextUsage, MessageRecord } from "@haoagent/shared";
+import type {
+  ChannelSessionStats,
+  ClaudeContextUsage,
+  CostCurrency,
+  MessageRecord,
+} from "@haoagent/shared";
+import {
+  buildCostBreakdownTooltip,
+  formatCacheHitRate,
+  formatCostAmount,
+  formatSessionDuration,
+  formatTps,
+  formatTtft,
+} from "../session-stats.js";
 
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
@@ -186,6 +199,9 @@ interface MeterProps {
   busy: boolean;
   systemPromptText?: string;
   mcpServerCount?: number;
+  stats?: ChannelSessionStats | null;
+  currency?: CostCurrency;
+  onToggleCurrency?: () => void;
 }
 
 export function ContextMeter(props: MeterProps) {
@@ -194,10 +210,20 @@ export function ContextMeter(props: MeterProps) {
     props.runtimeType === "opencode" ||
     props.runtimeType === "codex-app";
   const [usage, setUsage] = useState<ClaudeContextUsage | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const lastNotice = props.messages.reduce(
     (id, m) => (m.senderType === "system" ? m.id : id),
     ""
   );
+
+  const activeStart = props.stats?.activeTurnStartedAtMs ?? null;
+  const activePaused = Boolean(props.stats?.activeTurnPaused);
+  useEffect(() => {
+    if (activeStart === null || activePaused) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [activeStart, activePaused]);
 
   useEffect(() => {
     if (!hasNativeContext) {
@@ -268,6 +294,31 @@ export function ContextMeter(props: MeterProps) {
     ? `${breakdown.isExactTotal ? "" : "~"}${formatTokenCount(breakdown.total)} / ${formatTokenCount(breakdown.limit)}`
     : `预置 ~${formatTokenCount(breakdown.baselineTotal)} / ${formatTokenCount(breakdown.limit)}`;
 
+  const stats = props.stats ?? null;
+  const currency: CostCurrency = props.currency ?? "CNY";
+  const liveDurationMs = stats
+    ? stats.totalDurationMs +
+      (stats.activeTurnStartedAtMs !== null && !stats.activeTurnPaused
+        ? Math.max(0, nowMs - stats.activeTurnStartedAtMs)
+        : 0)
+    : 0;
+  const hasSessionStats = Boolean(
+    stats &&
+      (liveDurationMs > 0 ||
+        stats.activeTurnStartedAtMs !== null ||
+        stats.usageRecords > 0 ||
+        stats.totalInputTokens > 0 ||
+        stats.totalOutputTokens > 0)
+  );
+  const costText = stats
+    ? `${stats.hasUnpricedModels && stats.totalCostUsd !== null ? "~" : ""}${formatCostAmount(
+        stats.totalCostUsd,
+        currency,
+        stats.usdToCnyRate
+      )}`
+    : "--";
+  const costTitle = stats ? buildCostBreakdownTooltip(stats, currency) : undefined;
+
   return (
     <div
       className={`ctx-meter tone-${tone} ${breakdown.hasActiveUsage ? "" : "ring-only"}`.trim()}
@@ -327,6 +378,61 @@ export function ContextMeter(props: MeterProps) {
             </div>
           ))}
         </div>
+
+        {hasSessionStats && stats && (
+          <div className="ctx-tip-metrics">
+            <div className="ctx-tip-metric">
+              <span className="ctx-tip-metric-label">总用时</span>
+              <span className="ctx-tip-metric-val">
+                {formatSessionDuration(liveDurationMs)}
+              </span>
+            </div>
+            <div className="ctx-tip-metric">
+              <span className="ctx-tip-metric-label" title="首 token 平均响应时间 (TTFT)">
+                首 token 平均 (TTFT)
+              </span>
+              <span className="ctx-tip-metric-val">{formatTtft(stats.avgTtftMs)}</span>
+            </div>
+            <div className="ctx-tip-metric">
+              <span className="ctx-tip-metric-label">输出速度 (TPS)</span>
+              <span className="ctx-tip-metric-val">{formatTps(stats.outputTps)}</span>
+            </div>
+            <div className="ctx-tip-metric">
+              <span className="ctx-tip-metric-label">费用</span>
+              {props.onToggleCurrency ? (
+                <button
+                  type="button"
+                  className="ctx-tip-metric-val ctx-tip-cost-btn"
+                  title={costTitle}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    props.onToggleCurrency?.();
+                  }}
+                >
+                  {costText}
+                </button>
+              ) : (
+                <span className="ctx-tip-metric-val" title={costTitle}>
+                  {costText}
+                </span>
+              )}
+            </div>
+            <div className="ctx-tip-metric">
+              <span className="ctx-tip-metric-label">缓存命中</span>
+              <span className="ctx-tip-metric-val">
+                {formatCacheHitRate(stats.cacheHitRate)}
+              </span>
+            </div>
+            {stats.byModel.length > 1 && (
+              <div className="ctx-tip-metric">
+                <span className="ctx-tip-metric-label">涉及模型</span>
+                <span className="ctx-tip-metric-val" title={costTitle}>
+                  {stats.byModel.length} 个
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {usage?.lastCompaction && (
           <div className="ctx-tip-foot">

@@ -143,8 +143,8 @@ export async function backfillUsage(db: DatabaseSync, dirs: Sources, apply = fal
   const stats: Record<string, { sessions: number; records: number; tokens: number }> = {};
   const seen = new Set<string>();
   const exists = db.prepare(`SELECT 1 FROM token_usage WHERE message_id=? AND event_key=?`);
-  const insert = apply && db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,at)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`);
+  const insert = apply && db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,cache_write,reported_cost_usd,at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
   if (apply) db.exec("BEGIN IMMEDIATE");
   try {
     for (const e of entries) {
@@ -156,7 +156,7 @@ export async function backfillUsage(db: DatabaseSync, dirs: Sources, apply = fal
       seen.add(key);
       group.records++;
       group.tokens += e.input + e.output;
-      if (insert) insert.run(key,e.key,s.channel_id,s.bot_id,s.runtime_type,e.model || "未上报模型",e.input,e.output,e.cached,e.at);
+      if (insert) insert.run(key,e.key,s.channel_id,s.bot_id,s.runtime_type,e.model || "未上报模型",e.input,e.output,e.cached,e.cacheWrite ?? null,e.costUsd ?? null,e.at);
     }
     if (apply) db.exec("COMMIT");
   } catch (error) {

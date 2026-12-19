@@ -187,10 +187,28 @@ CREATE INDEX IF NOT EXISTS idx_message_revisions_channel_sync ON message_revisio
 CREATE TABLE IF NOT EXISTS token_usage (
     message_id TEXT NOT NULL, event_key TEXT NOT NULL,
     channel_id TEXT NOT NULL, bot_id TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL,
-    input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER, at TEXT NOT NULL,
+    input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER,
+    cache_write INTEGER, reported_cost_usd REAL,
+    at TEXT NOT NULL,
     PRIMARY KEY (message_id, event_key)
 );
 CREATE INDEX IF NOT EXISTS idx_usage_at ON token_usage(at);
+CREATE INDEX IF NOT EXISTS idx_usage_channel ON token_usage(channel_id, at);
+
+CREATE TABLE IF NOT EXISTS turn_metrics (
+    message_id        TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    channel_id        TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    bot_id            TEXT NOT NULL,
+    runtime           TEXT NOT NULL,
+    duration_ms       INTEGER NOT NULL,
+    approval_wait_ms  INTEGER NOT NULL DEFAULT 0,
+    ttft_sum_ms       INTEGER NOT NULL DEFAULT 0,
+    ttft_count        INTEGER NOT NULL DEFAULT 0,
+    gen_ms            INTEGER NOT NULL DEFAULT 0,
+    gen_output_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turn_metrics_channel ON turn_metrics(channel_id);
 
 CREATE TABLE IF NOT EXISTS empty_turns (
     message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -564,5 +582,15 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       throw error;
     }
   }
+  const usageCols = (
+    db.prepare("PRAGMA table_info(token_usage)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!usageCols.includes("cache_write")) {
+    db.exec("ALTER TABLE token_usage ADD COLUMN cache_write INTEGER");
+  }
+  if (!usageCols.includes("reported_cost_usd")) {
+    db.exec("ALTER TABLE token_usage ADD COLUMN reported_cost_usd REAL");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_usage_channel ON token_usage(channel_id, at)");
   return db;
 }

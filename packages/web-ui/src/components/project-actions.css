@@ -1,5 +1,6 @@
 .action-editor > .btn { margin-top: var(--space-md); }
 .composer-foot .project-action-trigger { margin-left: auto; color: var(--blue); }
+.composer-foot .composer-session-stats + .project-action-trigger { margin-left: 0; }
 .project-actions.modal.project-dialog { max-width: 600px; }
 .project-actions .modal-body { overflow-wrap: anywhere; font-size: var(--font-body-sm-size); }
 .project-actions .action-row { display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
