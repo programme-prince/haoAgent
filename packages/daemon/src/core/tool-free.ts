@@ -24,7 +24,7 @@ export async function runToolFree(manager: Pick<RuntimeManager, "createSession">
       if (event.type === "approval_request" || event.type === "tool_call" || event.type === "tool_output") {
         throw new ToolFreeViolation();
       }
-      if (event.type === "error") throw new Error("restricted runtime unavailable");
+      if (event.type === "error") throw new Error(event.message?.trim() || "restricted runtime unavailable");
       if (event.type === "turn_complete" && event.stopReason === "end_turn") return event.finalText;
     }
     throw new Error("no result");

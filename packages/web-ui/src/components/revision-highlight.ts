@@ -266,6 +266,116 @@ export interface SelectionAnchorInfo {
   rect: DOMRect;
 }
 
+const KATEX_TEX_ANNOTATION_SELECTOR = 'annotation[encoding="application/x-tex"]';
+
+const SELECTION_BLOCK_TAGS = new Set([
+  "P",
+  "DIV",
+  "SECTION",
+  "ARTICLE",
+  "LI",
+  "UL",
+  "OL",
+  "TR",
+  "TABLE",
+  "BLOCKQUOTE",
+  "PRE",
+  "FIGURE",
+  "FIGCAPTION",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HR",
+]);
+
+function getKatexSourceText(el: Element): string {
+  const annotation = el.querySelector(KATEX_TEX_ANNOTATION_SELECTOR);
+  const tex = annotation?.textContent?.trim();
+  if (tex) return tex;
+  const html = el.querySelector(".katex-html");
+  return (html?.textContent || el.textContent || "").trim();
+}
+
+function serializeSelectionNode(node: Node): string {
+  if (node.nodeType === 3) return node.nodeValue ?? "";
+  if (node.nodeType !== 1) return "";
+  const el = node as Element;
+  const tag = el.tagName.toUpperCase();
+  if (tag === "BR") return "\n";
+  if (el.classList.contains("katex-display")) {
+    return `\n$$\n${getKatexSourceText(el)}\n$$\n`;
+  }
+  if (el.classList.contains("katex")) {
+    return `$${getKatexSourceText(el)}$`;
+  }
+  if (
+    el.classList.contains("katex-mathml") ||
+    el.classList.contains("katex-html") ||
+    el.classList.contains("md-code-bar") ||
+    el.classList.contains("md-code-copy-btn")
+  ) {
+    return "";
+  }
+  let inner = "";
+  for (const child of Array.from(el.childNodes)) {
+    inner += serializeSelectionNode(child);
+  }
+  if (tag === "TD" || tag === "TH") return `${inner} `;
+  if (SELECTION_BLOCK_TAGS.has(tag)) return `\n${inner}\n`;
+  return inner;
+}
+
+/**
+ * 将 Range 内容序列化为干净文本：KaTeX 公式替换为 LaTeX 源码，避免选区包含隐藏的
+ * MathML 与 HTML 双份渲染文本而变成乱码。
+ */
+export function serializeSelectionRange(range: Range): string {
+  const fragment = range.cloneContents();
+  let text = "";
+  for (const child of Array.from(fragment.childNodes)) {
+    text += serializeSelectionNode(child);
+  }
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function expandRangeOutOfKatex(range: Range, body: HTMLElement): Range {
+  const adjusted = range.cloneRange();
+  const toElement = (node: Node): Element | null =>
+    node.nodeType === 1 ? (node as Element) : node.parentElement;
+
+  const startEl = toElement(adjusted.startContainer);
+  const startKatex = startEl?.closest(".katex");
+  if (startKatex && body.contains(startKatex)) {
+    const startDisplay = startKatex.closest(".katex-display");
+    if (startDisplay && body.contains(startDisplay)) adjusted.setStartBefore(startDisplay);
+    else adjusted.setStartBefore(startKatex);
+  }
+
+  const endEl = toElement(adjusted.endContainer);
+  const endKatex = endEl?.closest(".katex");
+  if (endKatex && body.contains(endKatex)) {
+    const endDisplay = endKatex.closest(".katex-display");
+    if (endDisplay && body.contains(endDisplay)) adjusted.setEndAfter(endDisplay);
+    else adjusted.setEndAfter(endKatex);
+  }
+  return adjusted;
+}
+
+/**
+ * 将用户选区（可能起止于 KaTeX 公式内部）扩展为完整公式并序列化为干净的 Markdown/LaTeX 文本。
+ */
+export function serializeRangeWithMath(range: Range, body: HTMLElement): string {
+  return serializeSelectionRange(expandRangeOutOfKatex(range, body)) || range.toString().trim();
+}
+
 /**
  * 从当前浏览器选区中提取合法的可修订 Bot 回复锚点。
  */
@@ -276,18 +386,18 @@ export function extractSelectionAnchor(
   if (!selection || !container || selection.isCollapsed || selection.rangeCount === 0) {
     return null;
   }
-  const selectedText = selection.toString().trim();
-  if (!selectedText) return null;
+  const rawSelectedText = selection.toString().trim();
+  if (!rawSelectedText) return null;
 
-  const range = selection.getRangeAt(0);
+  const rawRange = selection.getRangeAt(0);
   const startEl =
-    range.startContainer.nodeType === Node.ELEMENT_NODE
-      ? (range.startContainer as HTMLElement)
-      : range.startContainer.parentElement;
+    rawRange.startContainer.nodeType === Node.ELEMENT_NODE
+      ? (rawRange.startContainer as HTMLElement)
+      : rawRange.startContainer.parentElement;
   const endEl =
-    range.endContainer.nodeType === Node.ELEMENT_NODE
-      ? (range.endContainer as HTMLElement)
-      : range.endContainer.parentElement;
+    rawRange.endContainer.nodeType === Node.ELEMENT_NODE
+      ? (rawRange.endContainer as HTMLElement)
+      : rawRange.endContainer.parentElement;
   if (!startEl || !endEl) return null;
   if (!container.contains(startEl) || !container.contains(endEl)) return null;
 
@@ -304,6 +414,9 @@ export function extractSelectionAnchor(
   const messageId = msgRow?.dataset.msgId;
   if (!messageId) return null;
 
+  const range = expandRangeOutOfKatex(rawRange, startBody);
+  const selectedText = serializeSelectionRange(range) || rawSelectedText;
+
   const rect = range.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return null;
 
@@ -313,12 +426,12 @@ export function extractSelectionAnchor(
     const beforeRange = document.createRange();
     beforeRange.setStart(startBody, 0);
     beforeRange.setEnd(range.startContainer, range.startOffset);
-    prefixContext = beforeRange.toString().replace(/\s+/g, " ").trim().slice(-40);
+    prefixContext = serializeSelectionRange(beforeRange).replace(/\s+/g, " ").trim().slice(-40);
 
     const afterRange = document.createRange();
     afterRange.setStart(range.endContainer, range.endOffset);
     afterRange.setEnd(startBody, startBody.childNodes.length);
-    suffixContext = afterRange.toString().replace(/\s+/g, " ").trim().slice(0, 40);
+    suffixContext = serializeSelectionRange(afterRange).replace(/\s+/g, " ").trim().slice(0, 40);
   } catch {
     // 忽略跨边界 Range 异常，保留基本选区
   }

@@ -123,8 +123,12 @@ export class SideChats {
       turn.status = "done";
     }).catch(error => {
       turn.status = controller.signal.aborted && controller.signal.reason === "stop" ? "cancelled" : "error";
+      const detail = error instanceof Error ? error.message.trim() : "";
       if (turn.status === "error") turn.error = error instanceof ToolFreeViolation
-        ? "旁聊仅支持问答，已拒绝工具调用。" : unavailable;
+        ? "旁聊仅支持问答，已拒绝工具调用。"
+        : detail && detail !== "restricted runtime unavailable"
+          ? `${unavailable}（${detail.slice(0, 200)}）`
+          : unavailable;
       chat.draft = question;
     }).finally(() => {
       clearTimeout(timer);

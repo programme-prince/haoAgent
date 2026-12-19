@@ -44,7 +44,11 @@
   padding: 8px;
   background: var(--color-surface-chrome);
   border-left: 2px solid var(--color-accent);
-  white-space: pre-wrap;
+  white-space: normal;
+}
+.side-source blockquote .md-body {
+  font-size: var(--font-body-md-size);
+  line-height: 1.55;
 }
 .side-history { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; line-height: 1.6; }
 .side-history > p, .side-chat footer { color: var(--color-secondary); font-size: var(--font-body-sm-size); }
@@ -56,7 +60,25 @@
   white-space: pre-wrap;
   margin: 0 0 12px;
 }
-.side-answer { white-space: pre-wrap; margin-bottom: 8px; }
+.side-answer { margin-bottom: 8px; }
+.side-answer-md.md-body {
+  font-size: var(--font-body-md-size);
+  line-height: 1.65;
+  color: var(--color-primary);
+}
+.side-answer-md.md-body p { margin: 0.45em 0; }
+.side-answer-md.md-body h1,
+.side-answer-md.md-body h2,
+.side-answer-md.md-body h3,
+.side-answer-md.md-body h4 {
+  margin: 0.8em 0 0.4em;
+  font-size: 1.05em;
+  color: var(--color-primary);
+}
+.side-answer-md.md-body .katex-display {
+  margin: 0.6em 0;
+  padding: 4px 0;
+}
 .side-error { color: var(--color-error); }
 .side-compose { border-top: 1px solid var(--color-border); }
 .side-compose textarea { display: block; width: 100%; resize: vertical; max-height: 22vh; }

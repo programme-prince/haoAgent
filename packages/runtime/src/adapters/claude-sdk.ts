@@ -172,14 +172,19 @@ class ClaudeCodeSession implements RuntimeSession {
         canonicalizeAliases: true,
       });
       const thinkingOff = configuredEffort === "none" || configuredEffort === "off";
+      const reviewSettings = this.options.reviewOnly ? readClaudeReviewSettings() : undefined;
+      const configuredModel =
+        this.options.runtimeConfig.model?.trim() || reviewSettings?.model || undefined;
       const options: Options = {
         cwd: this.options.cwd,
-        env: { ...process.env, ...this.options.runtimeConfig.env },
+        env: reviewSettings
+          ? { ...process.env, ...reviewSettings.env, ...this.options.runtimeConfig.env }
+          : { ...process.env, ...this.options.runtimeConfig.env },
         pathToClaudeCodeExecutable: this.binary,
         abortController: this.controller,
         ...(this.externalSessionId ? { resume: this.externalSessionId } : {}),
         systemPrompt: { type: "preset", preset: "claude_code", append: this.options.systemPrompt },
-        model: this.options.runtimeConfig.model,
+        model: configuredModel,
         ...(thinkingOff
           ? { thinking: { type: "disabled" as const } }
           : configuredEffort
@@ -201,7 +206,7 @@ class ClaudeCodeSession implements RuntimeSession {
           persistSession: false,
           maxTurns: 1,
           maxBudgetUsd: 0.25,
-          canUseTool: async () => ({ behavior: "deny" as const, message: "审查导览不允许调用工具" }),
+          canUseTool: async () => ({ behavior: "deny" as const, message: "只读问答不允许调用工具" }),
         }),
       };
       this.activeQuery = query({ prompt, options });
@@ -730,6 +735,36 @@ async function readClaudeLocalModels(executable?: string): Promise<RuntimeModelO
   }
 
   return models;
+}
+
+/**
+ * reviewOnly 会话通过 `settingSources: []` 隔离了 ~/.claude/settings.json 中的插件、
+ * hooks 与 CLAUDE.md，但认证/中转环境变量（ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN 等）
+ * 与默认模型仍必须从该文件显式注入，否则 Claude CLI 会以“未登录 / 默认官方模型”失败。
+ */
+export function readClaudeReviewSettings(settingsPath?: string): {
+  env: Record<string, string>;
+  model?: string;
+} {
+  try {
+    const filePath =
+      settingsPath ??
+      path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "settings.json");
+    const cfg = JSON.parse(fs.readFileSync(filePath, "utf8")) as {
+      model?: unknown;
+      env?: unknown;
+    };
+    const env: Record<string, string> = {};
+    if (cfg?.env && typeof cfg.env === "object" && !Array.isArray(cfg.env)) {
+      for (const [key, value] of Object.entries(cfg.env as Record<string, unknown>)) {
+        if (typeof value === "string" && value.trim()) env[key] = value.trim();
+      }
+    }
+    const model = typeof cfg?.model === "string" && cfg.model.trim() ? cfg.model.trim() : undefined;
+    return { env, ...(model ? { model } : {}) };
+  } catch {
+    return { env: {} };
+  }
 }
 
 export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
