@@ -137,8 +137,12 @@ describe("OpenCode model discovery & variant helpers", () => {
               name: "DeepSeek V4 Pro",
               reasoning: true,
               reasoning_options: [
-                { type: "effort", values: ["minimal", "low", "medium", "high", "xhigh", "max"] },
+                { type: "effort", values: ["none", "minimal", "low", "medium", "high", "xhigh", "max"] },
               ],
+            },
+            "plain-chat": {
+              name: "Plain Chat",
+              reasoning: false,
             },
           },
         },
@@ -151,6 +155,7 @@ describe("OpenCode model discovery & variant helpers", () => {
       [
         "qingyangwanxi/gpt-6.2-sol",
         "deepseek/deepseek-v4-pro",
+        "deepseek/plain-chat",
         "opencode/deepseek-v4.1-flash-free",
       ],
       meta
@@ -161,6 +166,7 @@ describe("OpenCode model discovery & variant helpers", () => {
       "opencode/deepseek-v4.1-flash-free",
       "deepseek/deepseek-v4-pro",
       "qingyangwanxi/gpt-6.2-sol",
+      "deepseek/plain-chat",
     ]);
 
     expect(models[0]).toMatchObject({
@@ -175,7 +181,7 @@ describe("OpenCode model discovery & variant helpers", () => {
     expect(models[1]).toMatchObject({
       id: "deepseek/deepseek-v4-pro",
       label: "DeepSeek V4 Pro",
-      reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      reasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
       defaultReasoningEffort: "medium",
     });
 
@@ -184,6 +190,14 @@ describe("OpenCode model discovery & variant helpers", () => {
       label: "GPT-6.2 Sol",
       description: "Qingyang · qingyangwanxi/gpt-6.2-sol",
     });
+
+    // Models with reasoning: false explicitly advertise empty reasoningEfforts and no fake default
+    expect(models[3]).toMatchObject({
+      id: "deepseek/plain-chat",
+      label: "Plain Chat",
+      reasoningEfforts: [],
+    });
+    expect(models[3].defaultReasoningEffort).toBeUndefined();
   });
 
   it("detects a local router from the provider baseURL instead of its user-chosen name", async () => {

@@ -95,6 +95,15 @@ export type RuntimeEvent =
     }
   | { type: "error"; code: string; message: string };
 
+export interface RuntimeReasoningEffortOption {
+  /** Native effort/mode value sent to the runtime (e.g. `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`). */
+  id: ReasoningEffort;
+  /** Optional upstream display label when reported by the runtime. */
+  label?: string;
+  /** Optional upstream description (e.g. Codex `Keep working on long-running tasks`). */
+  description?: string;
+}
+
 export interface RuntimeModelOption {
   id: string;
   label: string;
@@ -104,7 +113,14 @@ export interface RuntimeModelOption {
   providerId?: string;
   /** Human-readable provider name used to disambiguate same-named models across providers. */
   providerLabel?: string;
+  /**
+   * Native reasoning modes supported by this model in display order.
+   * `[]` means the model explicitly does not support configurable reasoning effort;
+   * `undefined` means the runtime did not report per-model reasoning capability.
+   */
   reasoningEfforts?: ReasoningEffort[];
+  /** Optional rich per-effort metadata (labels/descriptions) corresponding to `reasoningEfforts`. */
+  reasoningEffortOptions?: RuntimeReasoningEffortOption[];
   defaultReasoningEffort?: ReasoningEffort;
   /** Context window in tokens when reported by the runtime/catalog. */
   contextWindow?: number;

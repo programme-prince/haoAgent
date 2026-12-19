@@ -1,14 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type {
-  AutomationMode,
-  AutomationRecord,
-  AutomationRunRecord,
-  AutomationTriggerType,
-  BotConfig,
-  ChannelRecord,
-  ReasoningEffort,
-  RuntimeHealthInfo,
-  RuntimeType,
+import {
+  getModelReasoningEffortOptions,
+  getReasoningEffortMeta,
+  type AutomationMode,
+  type AutomationRecord,
+  type AutomationRunRecord,
+  type AutomationTriggerType,
+  type BotConfig,
+  type ChannelRecord,
+  type ReasoningEffort,
+  type RuntimeHealthInfo,
+  type RuntimeType,
 } from "@haoagent/shared";
 import { api } from "../api.js";
 
@@ -29,16 +31,6 @@ const INTERACTIVE_RUNTIMES: RuntimeType[] = [
   "opencode",
   "pi",
 ];
-
-const EFFORT_LABELS: Record<ReasoningEffort, string> = {
-  low: "Low · 快速",
-  medium: "Medium · 均衡",
-  high: "High · 深度",
-  xhigh: "Extra High · 极深",
-  max: "Max · 满血",
-};
-
-const DEFAULT_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 function getRuntimeLabel(rt?: string): string {
   return (rt && RUNTIME_LABELS[rt]) || rt || "默认";
@@ -103,15 +95,12 @@ export function AutomationsPanel(props: {
     return rtInfo?.models ?? [];
   }, [props.runtimes, effectiveRuntime]);
 
-  const availableEfforts = useMemo<ReasoningEffort[]>(() => {
+  const availableEffortOptions = useMemo(() => {
     const modelOpt =
       availableModels.find((m) => m.id === selectedModel) ??
       availableModels.find((m) => m.isDefault);
-    if (modelOpt?.reasoningEfforts && modelOpt.reasoningEfforts.length > 0) {
-      return modelOpt.reasoningEfforts;
-    }
-    return DEFAULT_EFFORTS;
-  }, [availableModels, selectedModel]);
+    return getModelReasoningEffortOptions(modelOpt, effectiveRuntime);
+  }, [availableModels, selectedModel, effectiveRuntime]);
 
   const load = async () => {
     try {
@@ -363,15 +352,24 @@ export function AutomationsPanel(props: {
               className="mini-select"
               style={{ flex: 1, minWidth: 0 }}
               aria-label="选择思考强度"
-              value={selectedEffort}
+              disabled={availableEffortOptions.length === 0}
+              value={availableEffortOptions.length === 0 ? "" : selectedEffort}
               onChange={(e) => setSelectedEffort(e.target.value)}
             >
-              <option value="">思考强度：默认</option>
-              {availableEfforts.map((ef) => (
-                <option key={ef} value={ef}>
-                  {EFFORT_LABELS[ef]}
-                </option>
-              ))}
+              <option value="">
+                {availableEffortOptions.length === 0 ? "当前模型不支持调节思考" : "思考强度：默认"}
+              </option>
+              {availableEffortOptions.map((opt, idx) => {
+                const meta = getReasoningEffortMeta(opt.id, opt, {
+                  index: idx,
+                  total: availableEffortOptions.length,
+                });
+                return (
+                  <option key={opt.id} value={opt.id}>
+                    {meta.desc ? `${meta.label} · ${meta.desc}` : meta.label}
+                  </option>
+                );
+              })}
             </select>
           </div>
 

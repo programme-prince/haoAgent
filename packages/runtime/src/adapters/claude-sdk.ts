@@ -7,7 +7,11 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { query, type Options, type PermissionResult, type Query } from "@anthropic-ai/claude-agent-sdk";
 import { promisify } from "node:util";
-import { hasQuestionAnswers, readUserQuestions } from "@haoagent/shared";
+import {
+  hasQuestionAnswers,
+  normalizeReasoningEffort,
+  readUserQuestions,
+} from "@haoagent/shared";
 import { truncateToolPreview } from "../preview.js";
 import {
   DEFAULT_ROUTING_GROUP_LABEL,
@@ -20,6 +24,7 @@ import type {
   RuntimeEvent,
   RuntimeHealthInfo,
   RuntimeModelOption,
+  RuntimeReasoningEffortOption,
   ToolCallSnapshot,
 } from "@haoagent/shared";
 import {
@@ -162,6 +167,10 @@ class ClaudeCodeSession implements RuntimeSession {
         });
       });
     try {
+      const configuredEffort = normalizeReasoningEffort(this.options.runtimeConfig.reasoningEffort, {
+        canonicalizeAliases: true,
+      });
+      const thinkingOff = configuredEffort === "none" || configuredEffort === "off";
       const options: Options = {
         cwd: this.options.cwd,
         env: { ...process.env, ...this.options.runtimeConfig.env },
@@ -170,7 +179,11 @@ class ClaudeCodeSession implements RuntimeSession {
         ...(this.externalSessionId ? { resume: this.externalSessionId } : {}),
         systemPrompt: { type: "preset", preset: "claude_code", append: this.options.systemPrompt },
         model: this.options.runtimeConfig.model,
-        effort: this.options.runtimeConfig.reasoningEffort,
+        ...(thinkingOff
+          ? { thinking: { type: "disabled" as const } }
+          : configuredEffort
+            ? { effort: configuredEffort as Options["effort"] }
+            : {}),
         permissionMode: mode,
         allowDangerouslySkipPermissions: mode === "bypassPermissions",
         permissionPrompts: "host",
@@ -468,12 +481,131 @@ export function parseClaudeProvider(
   };
 }
 
-async function readClaudeLocalModels(): Promise<RuntimeModelOption[]> {
+export interface ClaudeSdkModelInfo {
+  value: string;
+  resolvedModel?: string;
+  displayName?: string;
+  description?: string;
+  supportsEffort?: boolean;
+  supportedEffortLevels?: string[];
+  supportsThinkingOff?: boolean;
+}
+
+/**
+ * Converts a Claude Agent SDK `ModelInfo` entry into exact per-model reasoning effort options.
+ * - `supportsEffort === false` -> `[]` (no effort selector)
+ * - `supportsThinkingOff === true` -> prepends `none` (mapped to `thinking: { type: "disabled" }` at runtime)
+ * - `supportsThinkingOff === false` -> omits `none` (model cannot disable thinking)
+ */
+export function extractClaudeEffortOptions(
+  info: ClaudeSdkModelInfo
+): RuntimeReasoningEffortOption[] | undefined {
+  if (info.supportsEffort === false) return [];
+  if (!Array.isArray(info.supportedEffortLevels)) return undefined;
+  const out: RuntimeReasoningEffortOption[] = [];
+  const seen = new Set<string>();
+  if (info.supportsThinkingOff === true) {
+    seen.add("none");
+    out.push({ id: "none", description: "Disable extended thinking" });
+  }
+  for (const raw of info.supportedEffortLevels) {
+    const id = normalizeReasoningEffort(raw, { canonicalizeAliases: true });
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id });
+  }
+  return out;
+}
+
+async function probeClaudeLiveModels(executable?: string): Promise<ClaudeSdkModelInfo[] | null> {
+  if (!executable) return null;
+  const controller = new AbortController();
+  let active: Query | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    active = query({
+      prompt: "",
+      options: {
+        pathToClaudeCodeExecutable: executable,
+        abortController: controller,
+        persistSession: false,
+        settingSources: ["user"],
+        permissionMode: "default",
+      },
+    });
+    if (!active || typeof active.supportedModels !== "function") return null;
+    const models = await Promise.race([
+      active.supportedModels() as Promise<ClaudeSdkModelInfo[]>,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 4000);
+        timer.unref?.();
+      }),
+    ]);
+    return Array.isArray(models) && models.length > 0 ? models : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+    controller.abort();
+    try {
+      active?.close?.();
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+async function readClaudeLocalModels(executable?: string): Promise<RuntimeModelOption[]> {
   const models: RuntimeModelOption[] = [];
   const seen = new Set<string>();
   let defaultModel = "";
-  let defaultEffort: ReasoningEffort = "medium";
-  const claudeEfforts: ReasoningEffort[] = ["low", "medium", "high", "max"];
+  let defaultEffort: ReasoningEffort | undefined;
+  let gatewayBaseUrl = process.env.ANTHROPIC_BASE_URL;
+
+  const liveModels = await probeClaudeLiveModels(executable);
+  const liveById = new Map<string, ClaudeSdkModelInfo>();
+  let liveDefaultModel = "";
+  if (liveModels) {
+    for (const item of liveModels) {
+      const value = item.value?.trim();
+      const resolved = item.resolvedModel?.trim();
+      if (value === "default" && resolved) {
+        liveDefaultModel = resolved;
+        continue;
+      }
+      if (value && !liveById.has(value)) liveById.set(value, item);
+      if (resolved && !liveById.has(resolved)) liveById.set(resolved, item);
+    }
+  }
+
+  let routingGroupLabel: Promise<string> | undefined;
+  const providerFor = async (id: string) => {
+    if (!/^group\//i.test(id.trim())) return parseClaudeProvider(id);
+    routingGroupLabel ??= detectGatewayLabel(gatewayBaseUrl);
+    return parseClaudeProvider(id, await routingGroupLabel);
+  };
+
+  const buildEffortFields = (live?: ClaudeSdkModelInfo) => {
+    const effortOptions = live ? extractClaudeEffortOptions(live) : undefined;
+    const efforts = effortOptions?.map((o) => o.id);
+    const resolvedDefault =
+      efforts && efforts.length > 0
+        ? defaultEffort && efforts.includes(defaultEffort)
+          ? defaultEffort
+          : efforts.includes("medium")
+            ? "medium"
+            : efforts.includes("high")
+              ? "high"
+              : efforts[0]
+        : effortOptions === undefined
+          ? defaultEffort
+          : undefined;
+    return {
+      ...(efforts !== undefined ? { reasoningEfforts: efforts } : {}),
+      ...(effortOptions && effortOptions.length > 0 ? { reasoningEffortOptions: effortOptions } : {}),
+      ...(resolvedDefault ? { defaultReasoningEffort: resolvedDefault } : {}),
+    };
+  };
 
   try {
     const cfgPath = path.join(os.homedir(), ".claude", "settings.json");
@@ -486,36 +618,26 @@ async function readClaudeLocalModels(): Promise<RuntimeModelOption[]> {
       };
 
       defaultModel = typeof cfg.model === "string" ? cfg.model.trim() : "";
-      const rawEff = typeof cfg.effortLevel === "string" ? cfg.effortLevel.trim().toLowerCase() : "";
-      if (rawEff === "low" || rawEff === "medium" || rawEff === "high" || rawEff === "max") {
-        defaultEffort = rawEff;
-      }
+      defaultEffort = normalizeReasoningEffort(cfg.effortLevel, { canonicalizeAliases: true });
+      gatewayBaseUrl = cfg.env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL;
 
-      // Only a `group/*` model needs the router's own name; probing on every
-      // settings.json would add a network round-trip to each health check.
-      const gatewayBaseUrl = cfg.env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL;
-      let routingGroupLabel: Promise<string> | undefined;
-      const providerFor = async (id: string) => {
-        if (!/^group\//i.test(id.trim())) return parseClaudeProvider(id);
-        routingGroupLabel ??= detectGatewayLabel(gatewayBaseUrl);
-        return parseClaudeProvider(id, await routingGroupLabel);
-      };
+      const effectiveDefault = defaultModel || liveDefaultModel;
 
-      // 1. 优先读取本机 ~/.claude/settings.json 的 modelPicker.options
+      // 1. 优先读取本机 ~/.claude/settings.json 的 modelPicker.options，并用实时 SDK 能力补全每模型思考模式
       if (Array.isArray(cfg.modelPicker?.options)) {
         for (const opt of cfg.modelPicker.options) {
           const id = opt.model?.trim();
           if (!id || seen.has(id)) continue;
           seen.add(id);
           const provider = await providerFor(id);
+          const live = liveById.get(id);
           models.push({
             id,
-            label: stripProviderSuffix(opt.label?.trim() || id, provider),
-            description: opt.description?.trim(),
-            isDefault: Boolean(defaultModel && id === defaultModel),
+            label: stripProviderSuffix(opt.label?.trim() || live?.displayName?.trim() || id, provider),
+            description: opt.description?.trim() || live?.description?.trim(),
+            isDefault: Boolean(effectiveDefault && id === effectiveDefault),
             ...provider,
-            reasoningEfforts: claudeEfforts,
-            defaultReasoningEffort: defaultEffort,
+            ...buildEffortFields(live),
           });
         }
       }
@@ -532,14 +654,14 @@ async function readClaudeLocalModels(): Promise<RuntimeModelOption[]> {
         if (!c.id || seen.has(c.id)) continue;
         seen.add(c.id);
         const provider = await providerFor(c.id);
+        const live = liveById.get(c.id);
         models.push({
           id: c.id,
-          label: c.id,
+          label: stripProviderSuffix(live?.displayName?.trim() || c.id, provider),
           description: c.desc,
-          isDefault: Boolean(defaultModel && c.id === defaultModel),
+          isDefault: Boolean(effectiveDefault && c.id === effectiveDefault),
           ...provider,
-          reasoningEfforts: claudeEfforts,
-          defaultReasoningEffort: defaultEffort,
+          ...buildEffortFields(live),
         });
       }
     }
@@ -547,7 +669,29 @@ async function readClaudeLocalModels(): Promise<RuntimeModelOption[]> {
     // ignore invalid settings.json
   }
 
-  // 3. 若本机未配置自定义 modelPicker / env，提供 Claude CLI 原生别名
+  // 3. 补充 SDK 实时上报但尚未出现在列表中的模型（跳过 default 元行与已映射重复别名）
+  if (liveModels) {
+    const effectiveDefault = defaultModel || liveDefaultModel;
+    for (const live of liveModels) {
+      const id = live.value?.trim();
+      const resolved = live.resolvedModel?.trim();
+      if (!id || id === "default" || seen.has(id)) continue;
+      // When custom modelPicker already contains the resolved model, skip redundant sonnet/opus/haiku alias rows.
+      if (models.length > 0 && resolved && resolved !== id && seen.has(resolved)) continue;
+      seen.add(id);
+      const provider = await providerFor(id);
+      models.push({
+        id,
+        label: stripProviderSuffix(live.displayName?.trim() || id, provider),
+        description: live.description?.trim(),
+        isDefault: Boolean(effectiveDefault && (id === effectiveDefault || resolved === effectiveDefault)),
+        ...provider,
+        ...buildEffortFields(live),
+      });
+    }
+  }
+
+  // 4. 若本机既无自定义配置也未探测到 SDK 模型列表，提供 Claude CLI 原生别名
   if (models.length === 0) {
     models.push(
       {
@@ -556,24 +700,21 @@ async function readClaudeLocalModels(): Promise<RuntimeModelOption[]> {
         description: "Claude Code 默认 Sonnet 别名",
         isDefault: true,
         ...parseClaudeProvider("sonnet"),
-        reasoningEfforts: claudeEfforts,
-        defaultReasoningEffort: defaultEffort,
+        ...buildEffortFields(undefined),
       },
       {
         id: "opus",
         label: "Claude Opus",
         description: "Claude Code Opus 别名",
         ...parseClaudeProvider("opus"),
-        reasoningEfforts: claudeEfforts,
-        defaultReasoningEffort: defaultEffort,
+        ...buildEffortFields(undefined),
       },
       {
         id: "haiku",
         label: "Claude Haiku",
         description: "Claude Code Haiku 别名",
         ...parseClaudeProvider("haiku"),
-        reasoningEfforts: claudeEfforts,
-        defaultReasoningEffort: defaultEffort,
+        ...buildEffortFields(undefined),
       }
     );
   } else {
@@ -601,16 +742,17 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
     try {
       const executable = await resolveClaudeExecutable(bin);
       const { stdout } = await execFileAsync(executable, ["--version"], { timeout: 5000 });
-      const [automaticApproval, auth] = await Promise.all([
+      const [automaticApproval, auth, models] = await Promise.all([
         probeClaudeAutomatic(executable),
         probeClaudeAuthStatus(executable),
+        readClaudeLocalModels(executable),
       ]);
       return {
         ...meta,
         available: true,
         version: stdout.trim(),
         binaryPath: executable,
-        models: await readClaudeLocalModels(),
+        models,
         automaticApproval,
         ...auth,
       };

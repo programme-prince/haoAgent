@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  getReasoningEffortRank,
+  KNOWN_REASONING_EFFORT_RANK,
+  sortReasoningEfforts,
+} from "../reasoning-effort.js";
+import {
   InteractiveRuntimeTypeSchema,
   ReasoningEffortSchema,
   type InteractiveRuntimeType,
@@ -20,13 +25,13 @@ export const SUBSESSION_PROFILE_DEFAULT_EFFORTS: Record<SubsessionPresetKey, Rea
   deep: "high",
 };
 
-export const EFFORT_RANK: Record<ReasoningEffort, number> = {
-  low: 0,
-  medium: 1,
-  high: 2,
-  xhigh: 3,
-  max: 4,
-};
+export const EFFORT_RANK: Readonly<Record<string, number>> = KNOWN_REASONING_EFFORT_RANK;
+
+/** Ceiling schema only accepts rankable reasoning efforts so clamping is well-defined. */
+export const MaxReasoningEffortSchema = ReasoningEffortSchema.refine(
+  (v) => getReasoningEffortRank(v) !== undefined,
+  "无效的思考强度上限"
+);
 
 export const SubsessionRouteTargetSchema = z.object({
   runtimeType: InteractiveRuntimeTypeSchema.optional(),
@@ -68,7 +73,7 @@ export const SubsessionRoutingPreferencesPatchSchema = z.object({
   routingGuidance: z.string().max(2000).optional(),
   inheritPrimaryModel: z.boolean().optional(),
   restrictToAllowedModels: z.boolean().optional(),
-  maxReasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  maxReasoningEffort: MaxReasoningEffortSchema.nullable().optional(),
   presets: z
     .object({
       fast: SubsessionRouteTargetSchema.nullable().optional(),
@@ -89,7 +94,10 @@ export function clampReasoningEffort(
   ceiling: ReasoningEffort | null | undefined
 ): ReasoningEffort {
   if (!ceiling) return effort;
-  return EFFORT_RANK[effort] > EFFORT_RANK[ceiling] ? ceiling : effort;
+  const effortRank = getReasoningEffortRank(effort);
+  const ceilingRank = getReasoningEffortRank(ceiling);
+  if (effortRank === undefined || ceilingRank === undefined) return effort;
+  return effortRank > ceilingRank ? ceiling : effort;
 }
 
 export function alignReasoningEffort(
@@ -98,12 +106,14 @@ export function alignReasoningEffort(
 ): ReasoningEffort {
   if (!supportedEfforts || supportedEfforts.length === 0) return effort;
   if (supportedEfforts.includes(effort)) return effort;
-  const targetRank = EFFORT_RANK[effort];
-  const sorted = [...supportedEfforts].sort((a, b) => EFFORT_RANK[a] - EFFORT_RANK[b]);
+  const targetRank = getReasoningEffortRank(effort);
+  const sorted = sortReasoningEfforts(supportedEfforts);
+  if (targetRank === undefined) return sorted[0];
   // Prefer the closest lower supported effort; if none is lower, pick the lowest available.
   let lowerMatch: ReasoningEffort | undefined;
   for (const candidate of sorted) {
-    if (EFFORT_RANK[candidate] <= targetRank) lowerMatch = candidate;
+    const rank = getReasoningEffortRank(candidate);
+    if (rank !== undefined && rank <= targetRank) lowerMatch = candidate;
   }
   return lowerMatch ?? sorted[0];
 }
@@ -161,7 +171,7 @@ export function normalizeSubsessionRouting(raw: unknown): SubsessionRoutingPrefe
   const maxEffParsed =
     obj.maxReasoningEffort === null || obj.maxReasoningEffort === undefined
       ? null
-      : ReasoningEffortSchema.safeParse(obj.maxReasoningEffort).success
+      : MaxReasoningEffortSchema.safeParse(obj.maxReasoningEffort).success
         ? (obj.maxReasoningEffort as ReasoningEffort)
         : null;
 

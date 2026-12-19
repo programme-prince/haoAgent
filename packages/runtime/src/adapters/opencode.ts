@@ -11,6 +11,8 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import {
   hasQuestionAnswers,
+  normalizeReasoningEffort,
+  sortReasoningEfforts,
   type ApprovalActionType,
   type ApprovalPolicy,
   type AttachmentRecord,
@@ -31,9 +33,6 @@ import {
 import { DEFAULT_ROUTING_GROUP_LABEL, detectGatewayLabel } from "../routing-gateway.js";
 
 const execFileAsync = promisify(execFile);
-
-const EFFORT_ORDER: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
-const VALID_EFFORTS = new Set<string>(EFFORT_ORDER);
 
 export interface OpenCodeCatalogModelEntry {
   name?: string;
@@ -165,9 +164,7 @@ interface CatalogCacheEntry {
 let catalogCache: CatalogCacheEntry | null = null;
 
 function normalizeEffort(value: unknown): ReasoningEffort | undefined {
-  if (typeof value !== "string") return undefined;
-  const lower = value.trim().toLowerCase();
-  return VALID_EFFORTS.has(lower) ? (lower as ReasoningEffort) : undefined;
+  return normalizeReasoningEffort(value, { canonicalizeAliases: true });
 }
 
 function stripAnsi(text: string): string {
@@ -269,33 +266,31 @@ export function parseOpenCodeModelsOutput(stdout: string): string[] {
 
 function extractEffortsFromReasoningOptions(rawOptions: unknown): ReasoningEffort[] | undefined {
   if (!Array.isArray(rawOptions)) return undefined;
-  const found = new Set<ReasoningEffort>();
+  const out: ReasoningEffort[] = [];
   for (const opt of rawOptions) {
     if (!opt || typeof opt !== "object") continue;
     const entry = opt as { type?: unknown; values?: unknown };
     if (entry.type === "effort" && Array.isArray(entry.values)) {
       for (const val of entry.values) {
         const eff = normalizeEffort(val);
-        if (eff) found.add(eff);
+        if (eff && !out.includes(eff)) out.push(eff);
       }
     }
   }
-  if (found.size === 0) return undefined;
-  return EFFORT_ORDER.filter((eff) => found.has(eff));
+  return out.length > 0 ? out : undefined;
 }
 
 /** `GET /api/model` variants expose reasoning tiers as `{ id: "high", settings: { reasoningEffort: "high" } }`. */
 function extractEffortsFromLiveVariants(rawVariants: unknown): ReasoningEffort[] | undefined {
   if (!Array.isArray(rawVariants)) return undefined;
-  const found = new Set<ReasoningEffort>();
+  const out: ReasoningEffort[] = [];
   for (const variant of rawVariants) {
     if (!variant || typeof variant !== "object") continue;
     const entry = variant as { id?: unknown; settings?: { reasoningEffort?: unknown } };
-    const eff = normalizeEffort(entry.settings?.reasoningEffort) ?? normalizeEffort(entry.id);
-    if (eff) found.add(eff);
+    const eff = normalizeEffort(entry.id) ?? normalizeEffort(entry.settings?.reasoningEffort);
+    if (eff && !out.includes(eff)) out.push(eff);
   }
-  if (found.size === 0) return undefined;
-  return EFFORT_ORDER.filter((eff) => found.has(eff));
+  return out;
 }
 
 function readApiDataList(payload: unknown): Record<string, unknown>[] {
@@ -339,7 +334,7 @@ export function parseOpenCodeLiveModels(payload: unknown): Record<string, OpenCo
       providerId,
       ...(name ? { name } : {}),
       ...(contextLimit ? { contextLimit } : {}),
-      ...(reasoningEfforts ? { reasoningEfforts } : {}),
+      ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
       ...costMeta,
     };
   }
@@ -466,14 +461,17 @@ function readCachedModelsCatalog(cacheDir: string): {
             : undefined;
         const modelName = typeof model.name === "string" && model.name.trim() ? model.name.trim() : undefined;
         const costMeta = parseOpenCodeCostMeta(model.cost, `${providerId}/${modelId}`, modelName);
+        const parsedEfforts = extractEffortsFromReasoningOptions(model.reasoning_options);
+        const reasoningFlag = typeof model.reasoning === "boolean" ? model.reasoning : undefined;
         catalogModels[`${providerId}/${modelId}`] = {
           name: modelName,
           description:
             typeof model.description === "string" && model.description.trim()
               ? model.description.trim()
               : undefined,
-          reasoning: typeof model.reasoning === "boolean" ? model.reasoning : undefined,
-          reasoningEfforts: extractEffortsFromReasoningOptions(model.reasoning_options),
+          reasoning: reasoningFlag,
+          reasoningEfforts:
+            parsedEfforts ?? (reasoningFlag === false ? [] : undefined),
           ...(ctxLimit ? { contextLimit: ctxLimit } : {}),
           ...costMeta,
         };
@@ -559,8 +557,10 @@ export function readOpenCodeLocalMetadata(homeDir = os.homedir()): OpenCodeLocal
             if (!customModelIds.includes(fullId)) customModelIds.push(fullId);
             const variantEfforts =
               model?.variants && typeof model.variants === "object"
-                ? EFFORT_ORDER.filter((eff) =>
-                    Object.keys(model.variants!).some((k) => k.trim().toLowerCase() === eff)
+                ? sortReasoningEfforts(
+                    Object.keys(model.variants)
+                      .map((k) => normalizeEffort(k))
+                      .filter((eff): eff is ReasoningEffort => Boolean(eff))
                   )
                 : [];
             const ctxLimit =
@@ -700,20 +700,24 @@ export function buildOpenCodeModelOptions(
       catalog?.description ||
       (providerLabel ? `${providerLabel} · ${id}` : id);
     const efforts =
-      liveEntry?.reasoningEfforts && liveEntry.reasoningEfforts.length > 0
+      liveEntry?.reasoningEfforts !== undefined
         ? liveEntry.reasoningEfforts
-        : catalog?.reasoningEfforts;
+        : catalog?.reasoningEfforts !== undefined
+          ? catalog.reasoningEfforts
+          : catalog?.reasoning === false
+            ? []
+            : undefined;
     const savedVariant = meta.variants[id];
     const defaultReasoningEffort =
-      savedVariant && (!efforts || efforts.includes(savedVariant))
-        ? savedVariant
-        : efforts && efforts.length > 0
-          ? efforts.includes("medium")
+      efforts && efforts.length > 0
+        ? savedVariant && efforts.includes(savedVariant)
+          ? savedVariant
+          : efforts.includes("medium")
             ? "medium"
             : efforts.includes("high")
               ? "high"
               : efforts[0]
-          : savedVariant ?? "medium";
+        : undefined;
 
     const contextWindow = liveEntry?.contextLimit ?? catalog?.contextLimit;
     const pricing = liveEntry?.costLabel || liveEntry?.isFree !== undefined ? liveEntry : catalog;
@@ -725,8 +729,8 @@ export function buildOpenCodeModelOptions(
       ...(providerId ? { providerId } : {}),
       ...(providerLabel && providerLabel !== providerId ? { providerLabel } : {}),
       isDefault: Boolean(meta.defaultModel && id === meta.defaultModel),
-      ...(efforts && efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
-      defaultReasoningEffort,
+      ...(efforts !== undefined ? { reasoningEfforts: efforts } : {}),
+      ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
       ...(contextWindow ? { contextWindow } : {}),
       ...(isFree ? { isFree: true } : {}),
       ...(costLabel ? { costLabel } : {}),

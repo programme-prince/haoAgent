@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  getModelReasoningEffortOptions,
+  getModelReasoningEfforts,
+  getReasoningEffortMeta,
   modelGovernanceKey,
+  resolveReasoningEffortForModel,
   type BotConfig,
   type ModelGovernanceEntry,
   type ReasoningEffort,
@@ -10,14 +14,6 @@ import {
 } from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconSearch } from "../icons.js";
 import { ModelBrandIcon } from "./ModelBrandIcon.js";
-
-const EFFORT_META: Record<ReasoningEffort, { label: string; desc: string; power: number }> = {
-  low: { label: "Low", desc: "快速响应", power: 0.78 },
-  medium: { label: "Medium", desc: "均衡推理", power: 0.92 },
-  high: { label: "High", desc: "深度思考", power: 1.08 },
-  xhigh: { label: "Extra High", desc: "极深推理", power: 1.2 },
-  max: { label: "Max", desc: "满血推理", power: 1.28 },
-};
 
 const EFFORT_SPARKS = [
   { sx: -22, sy: -16, delay: 0, size: 4 },
@@ -94,52 +90,15 @@ export function getEffortsForModel(
   model: RuntimeModelOption | undefined,
   runtimeType: string
 ): ReasoningEffort[] {
-  if (model?.reasoningEfforts && model.reasoningEfforts.length > 0) {
-    return model.reasoningEfforts;
-  }
-  if (runtimeType === "claude-sdk") return ["low", "medium", "high", "max"];
-  if (runtimeType === "codex-app") return ["low", "medium", "high", "xhigh"];
-  return ["low", "medium", "high"];
+  return getModelReasoningEfforts(model, runtimeType);
 }
-
-const EFFORT_ORDER: readonly ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 export function resolveEffortForModel(
   model: RuntimeModelOption | undefined,
   runtimeType: string,
   preferred?: ReasoningEffort
-): ReasoningEffort {
-  const efforts = getEffortsForModel(model, runtimeType);
-  if (preferred && efforts.includes(preferred)) return preferred;
-  if (preferred) {
-    const preferredRank = EFFORT_ORDER.indexOf(preferred);
-    if (preferredRank >= 0) {
-      const modelDefault = model?.defaultReasoningEffort;
-      let best: ReasoningEffort | undefined;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (const candidate of efforts) {
-        const rank = EFFORT_ORDER.indexOf(candidate);
-        if (rank < 0) continue;
-        const dist = Math.abs(rank - preferredRank);
-        const bestRank = best ? EFFORT_ORDER.indexOf(best) : -1;
-        if (
-          dist < bestDist ||
-          (dist === bestDist &&
-            (candidate === modelDefault || (best !== modelDefault && rank > bestRank)))
-        ) {
-          best = candidate;
-          bestDist = dist;
-        }
-      }
-      if (best) return best;
-    }
-  }
-  if (model?.defaultReasoningEffort && efforts.includes(model.defaultReasoningEffort)) {
-    return model.defaultReasoningEffort;
-  }
-  if (efforts.includes("medium")) return "medium";
-  if (efforts.includes("high")) return "high";
-  return efforts[0] ?? "medium";
+): ReasoningEffort | undefined {
+  return resolveReasoningEffortForModel(model, runtimeType, preferred);
 }
 
 export function computeEffortIndexFromClientX(
@@ -202,12 +161,14 @@ export function ModelPicker(props: {
   );
   const isCustomModel = Boolean(activeModelId) && allModels.length > 0 && !activeModelObj;
 
-  const efforts = useMemo(
-    () => getEffortsForModel(activeModelObj, effectiveRuntimeType),
+  const effortOptions = useMemo(
+    () => getModelReasoningEffortOptions(activeModelObj, effectiveRuntimeType),
     [activeModelObj, effectiveRuntimeType]
   );
+  const efforts = useMemo(() => effortOptions.map((o) => o.id), [effortOptions]);
+  const supportsEffort = efforts.length > 0;
 
-  const committedEffort: ReasoningEffort = useMemo(
+  const committedEffort: ReasoningEffort | undefined = useMemo(
     () =>
       resolveEffortForModel(
         activeModelObj,
@@ -217,14 +178,24 @@ export function ModelPicker(props: {
     [activeModelObj, effectiveRuntimeType, configuredEffort, previewModel]
   );
 
-  const activeEffort: ReasoningEffort =
-    previewEffort && efforts.includes(previewEffort) ? previewEffort : committedEffort;
+  const activeEffort: ReasoningEffort | undefined = supportsEffort
+    ? previewEffort && efforts.includes(previewEffort)
+      ? previewEffort
+      : committedEffort
+    : undefined;
 
-  const activeEffortIndex = Math.max(0, efforts.indexOf(activeEffort));
+  const activeEffortIndex = activeEffort ? Math.max(0, efforts.indexOf(activeEffort)) : 0;
   const effortRatio = efforts.length <= 1 ? 1 : activeEffortIndex / (efforts.length - 1);
+  const activeEffortOption = activeEffort ? effortOptions[activeEffortIndex] : undefined;
+  const activeEffortMeta = activeEffort
+    ? getReasoningEffortMeta(activeEffort, activeEffortOption, {
+        index: activeEffortIndex,
+        total: efforts.length,
+      })
+    : undefined;
   const isHighTier =
-    activeEffort === "high" || activeEffort === "xhigh" || activeEffort === "max";
-  const isMaxTier = activeEffort === "xhigh" || activeEffort === "max";
+    activeEffortMeta?.tier === "high" || activeEffortMeta?.tier === "max";
+  const isMaxTier = activeEffortMeta?.tier === "max";
 
   const triggerEffortBurst = useCallback(() => {
     setBurstKey((k) => k + 1);
@@ -355,7 +326,7 @@ export function ModelPicker(props: {
   );
 
   const pickEffortFromClientX = useCallback(
-    (clientX: number): ReasoningEffort => {
+    (clientX: number): ReasoningEffort | undefined => {
       const rect = trackRef.current?.getBoundingClientRect();
       if (!rect || efforts.length <= 1) return activeEffort;
       const idx = computeEffortIndexFromClientX(clientX, rect.left, rect.width, efforts.length);
@@ -369,6 +340,7 @@ export function ModelPicker(props: {
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     const next = pickEffortFromClientX(e.clientX);
+    if (!next) return;
     setIsDraggingEffort(true);
     if (next !== activeEffort) {
       setPreviewEffort(next);
@@ -380,7 +352,7 @@ export function ModelPicker(props: {
   const handleEffortPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDraggingEffort || efforts.length <= 1) return;
     const next = pickEffortFromClientX(e.clientX);
-    if (next !== dragEffortRef.current) {
+    if (next && next !== dragEffortRef.current) {
       dragEffortRef.current = next;
       setPreviewEffort(next);
       triggerEffortBurst();
@@ -395,7 +367,7 @@ export function ModelPicker(props: {
     setIsDraggingEffort(false);
     const finalEffort = dragEffortRef.current ?? pickEffortFromClientX(e.clientX);
     dragEffortRef.current = null;
-    commitEffortLevel(finalEffort);
+    if (finalEffort) commitEffortLevel(finalEffort);
   };
 
   const handleEffortKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -440,15 +412,10 @@ export function ModelPicker(props: {
     (labelProviders.get((activeModelObj?.label ?? "").trim())?.size ?? 0) > 1
       ? activeProviderLabel
       : "";
-  const activeEffortMeta = EFFORT_META[activeEffort] ?? {
-    label: activeEffort,
-    desc: "",
-    power: 1,
-  };
-  const displayEffortLabel = activeEffortMeta.label;
+  const displayEffortLabel = activeEffortMeta?.label ?? "";
   const sliderStyle = {
     "--effort-ratio": String(effortRatio),
-    "--burst-power": String(activeEffortMeta.power),
+    "--burst-power": String(activeEffortMeta?.power ?? 1),
   } as React.CSSProperties;
 
   const modelGroups = useMemo(
@@ -570,104 +537,126 @@ export function ModelPicker(props: {
             )}
           </div>
 
-          {/* Claude 风格内联思考强度滑块 + 切换紫色粒子/光波特效 */}
-          <div
-            className={[
-              "ag-effort-section",
-              isHighTier ? "tier-high" : "",
-              isMaxTier ? "tier-max" : "",
-              isDraggingEffort ? "dragging" : "",
-              burstActive ? "bursting" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            style={sliderStyle}
-          >
-            {burstKey > 0 && (
-              <span className="ag-effort-aurora-clip" aria-hidden="true">
-                <span key={`aurora-${burstKey}`} className="ag-effort-aurora" />
-              </span>
-            )}
-
-            <div className="ag-effort-meta">
-              <span
-                key={burstKey > 0 ? `lbl-${burstKey}` : "lbl-idle"}
-                className={`ag-effort-label ${burstActive ? "shimmer" : ""}`}
-              >
-                {displayEffortLabel}
-              </span>
-              {activeEffortMeta.desc && (
-                <span className="ag-effort-desc">{activeEffortMeta.desc}</span>
-              )}
-            </div>
-
+          {/* 内联思考强度滑块：严格按当前模型原生支持的模式渲染；不支持调节时给出明确提示 */}
+          {supportsEffort && activeEffort && activeEffortMeta ? (
             <div
-              ref={trackRef}
-              className={`ag-effort-slider ${efforts.length <= 1 ? "single" : ""}`}
-              role="slider"
-              tabIndex={0}
-              aria-label="思考强度"
-              aria-valuemin={0}
-              aria-valuemax={Math.max(0, efforts.length - 1)}
-              aria-valuenow={activeEffortIndex}
-              aria-valuetext={`${displayEffortLabel} ${activeEffortMeta.desc}`.trim()}
-              onPointerDown={handleEffortPointerDown}
-              onPointerMove={handleEffortPointerMove}
-              onPointerUp={handleEffortPointerUp}
-              onPointerCancel={handleEffortPointerUp}
-              onKeyDown={handleEffortKeyDown}
+              className={[
+                "ag-effort-section",
+                isHighTier ? "tier-high" : "",
+                isMaxTier ? "tier-max" : "",
+                isDraggingEffort ? "dragging" : "",
+                burstActive ? "bursting" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              style={sliderStyle}
             >
-              <div className="ag-effort-track">
-                <div className="ag-effort-track-fill">
-                  {burstKey > 0 && (
-                    <span
-                      key={`shimmer-${burstKey}`}
-                      className="ag-effort-track-shimmer"
-                      aria-hidden="true"
-                    />
-                  )}
-                </div>
-                {efforts.map((level, idx) => {
-                  const dotRatio = efforts.length <= 1 ? 1 : idx / (efforts.length - 1);
-                  const isFilled = idx < activeEffortIndex;
-                  const isCurrent = idx === activeEffortIndex;
-                  return (
-                    <span
-                      key={level}
-                      className={`ag-effort-dot ${isFilled ? "filled" : ""} ${isCurrent ? "current" : ""}`}
-                      style={{ "--dot-ratio": String(dotRatio) } as React.CSSProperties}
-                      title={`${EFFORT_META[level]?.label ?? level} · ${EFFORT_META[level]?.desc ?? ""}`}
-                      aria-hidden="true"
-                    />
-                  );
-                })}
+              {burstKey > 0 && (
+                <span className="ag-effort-aurora-clip" aria-hidden="true">
+                  <span key={`aurora-${burstKey}`} className="ag-effort-aurora" />
+                </span>
+              )}
+
+              <div
+                className="ag-effort-meta"
+                title={
+                  activeEffortMeta.nativeDescription &&
+                  activeEffortMeta.nativeDescription !== activeEffortMeta.desc
+                    ? `${activeEffortMeta.label} · ${activeEffortMeta.desc} (${activeEffortMeta.nativeDescription})`
+                    : `${activeEffortMeta.label}${activeEffortMeta.desc ? ` · ${activeEffortMeta.desc}` : ""}`
+                }
+              >
+                <span
+                  key={burstKey > 0 ? `lbl-${burstKey}` : "lbl-idle"}
+                  className={`ag-effort-label ${burstActive ? "shimmer" : ""}`}
+                >
+                  {displayEffortLabel}
+                </span>
+                {activeEffortMeta.desc && (
+                  <span className="ag-effort-desc">{activeEffortMeta.desc}</span>
+                )}
               </div>
 
-              <div className="ag-effort-thumb-anchor" aria-hidden="true">
-                {burstKey > 0 && (
-                  <span key={`fx-${burstKey}`} className="ag-effort-fx-layer">
-                    <span className="ag-effort-ripple ag-effort-ripple-1" />
-                    <span className="ag-effort-ripple ag-effort-ripple-2" />
-                    {EFFORT_SPARKS.map((sp, i) => (
+              <div
+                ref={trackRef}
+                className={`ag-effort-slider ${efforts.length <= 1 ? "single" : ""}`}
+                role="slider"
+                tabIndex={0}
+                aria-label="思考强度"
+                aria-valuemin={0}
+                aria-valuemax={Math.max(0, efforts.length - 1)}
+                aria-valuenow={activeEffortIndex}
+                aria-valuetext={`${displayEffortLabel} ${activeEffortMeta.desc}`.trim()}
+                onPointerDown={handleEffortPointerDown}
+                onPointerMove={handleEffortPointerMove}
+                onPointerUp={handleEffortPointerUp}
+                onPointerCancel={handleEffortPointerUp}
+                onKeyDown={handleEffortKeyDown}
+              >
+                <div className="ag-effort-track">
+                  <div className="ag-effort-track-fill">
+                    {burstKey > 0 && (
                       <span
-                        key={i}
-                        className="ag-effort-spark"
-                        style={
-                          {
-                            "--sx": `${sp.sx}px`,
-                            "--sy": `${sp.sy}px`,
-                            "--spark-delay": `${sp.delay}ms`,
-                            "--spark-size": `${sp.size}px`,
-                          } as React.CSSProperties
-                        }
+                        key={`shimmer-${burstKey}`}
+                        className="ag-effort-track-shimmer"
+                        aria-hidden="true"
                       />
-                    ))}
-                  </span>
-                )}
-                <span className="ag-effort-thumb" />
+                    )}
+                  </div>
+                  {effortOptions.map((opt, idx) => {
+                    const dotRatio = efforts.length <= 1 ? 1 : idx / (efforts.length - 1);
+                    const isFilled = idx < activeEffortIndex;
+                    const isCurrent = idx === activeEffortIndex;
+                    const optMeta = getReasoningEffortMeta(opt.id, opt, {
+                      index: idx,
+                      total: effortOptions.length,
+                    });
+                    const dotTitle =
+                      optMeta.nativeDescription && optMeta.nativeDescription !== optMeta.desc
+                        ? `${optMeta.label} · ${optMeta.desc} (${optMeta.nativeDescription})`
+                        : `${optMeta.label}${optMeta.desc ? ` · ${optMeta.desc}` : ""}`;
+                    return (
+                      <span
+                        key={opt.id}
+                        className={`ag-effort-dot ${isFilled ? "filled" : ""} ${isCurrent ? "current" : ""}`}
+                        style={{ "--dot-ratio": String(dotRatio) } as React.CSSProperties}
+                        title={dotTitle}
+                        aria-hidden="true"
+                      />
+                    );
+                  })}
+                </div>
+
+                <div className="ag-effort-thumb-anchor" aria-hidden="true">
+                  {burstKey > 0 && (
+                    <span key={`fx-${burstKey}`} className="ag-effort-fx-layer">
+                      <span className="ag-effort-ripple ag-effort-ripple-1" />
+                      <span className="ag-effort-ripple ag-effort-ripple-2" />
+                      {EFFORT_SPARKS.map((sp, i) => (
+                        <span
+                          key={i}
+                          className="ag-effort-spark"
+                          style={
+                            {
+                              "--sx": `${sp.sx}px`,
+                              "--sy": `${sp.sy}px`,
+                              "--spark-delay": `${sp.delay}ms`,
+                              "--spark-size": `${sp.size}px`,
+                            } as React.CSSProperties
+                          }
+                        />
+                      ))}
+                    </span>
+                  )}
+                  <span className="ag-effort-thumb" />
+                </div>
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="ag-effort-section unsupported">
+              <span className="ag-effort-unsupported-text">当前模型不支持调节思考模式</span>
+            </div>
+          )}
 
           {/* 底部极简分割动作区 */}
           <div className="ag-model-footer">
@@ -712,9 +701,11 @@ export function ModelPicker(props: {
         />
         {triggerProviderLabel && <span className="ag-trigger-provider">{triggerProviderLabel}</span>}
         <span className={`ag-trigger-name ${isCustomModel ? "custom" : ""}`}>{displayLabel}</span>
-        <span className={`ag-trigger-effort ${isHighTier ? "tier-high" : ""}`}>
-          {displayEffortLabel}
-        </span>
+        {displayEffortLabel && (
+          <span className={`ag-trigger-effort ${isHighTier ? "tier-high" : ""}`}>
+            {displayEffortLabel}
+          </span>
+        )}
         <IconChevronDown size={12} className={`ag-trigger-chevron ${open ? "open" : ""}`} />
       </button>
     </div>
