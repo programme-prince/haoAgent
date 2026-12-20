@@ -2670,7 +2670,7 @@ export class CollabEngine implements HubBackendBridge {
     let awaitingFirstToken = true;
     let ttftSumMs = 0;
     let ttftCount = 0;
-    const generation = new TurnGenerationMetrics();
+    const generation = new TurnGenerationMetrics(runtimeType);
     let finalizedTurnMetrics: {
       durationMs: number;
       approvalWaitMs: number;

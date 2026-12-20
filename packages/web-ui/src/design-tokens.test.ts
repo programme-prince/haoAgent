@@ -49,6 +49,8 @@ describe("DESIGN.md token sync & guardrails", () => {
     expect(tokensCss).toContain("--radius-md:");
     expect(stylesCss).toContain("--bg-chrome: var(--color-surface-chrome);");
     expect(stylesCss).toContain("--text: var(--color-primary);");
+    expect(stylesCss).toContain(".modal.glass-modal");
+    expect(stylesCss).toContain("@supports not (backdrop-filter: blur(1px))");
   });
 
   it("enforces contrast, glass alpha floor, typography scale, and @-ref existence in validateDesignMd", () => {

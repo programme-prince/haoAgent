@@ -1,4 +1,4 @@
-import type { RuntimeEvent } from "@haoagent/shared";
+import { supportsRuntimePerRequestTps, type RuntimeEvent, type RuntimeType } from "@haoagent/shared";
 import type { MagpieUsageEntry } from "./magpie-usage.js";
 
 type UsageEvent = Extract<RuntimeEvent, { type: "usage" }>;
@@ -8,9 +8,14 @@ type Sample = { ms: number; output: number };
 // request. Router timings and streamed timings are alternative measurements.
 export class TurnGenerationMetrics {
   private bills = new Map<string, Map<string, Sample>>();
+  private readonly tpsEnabled: boolean;
+
+  constructor(runtime?: RuntimeType) {
+    this.tpsEnabled = runtime === undefined ? true : supportsRuntimePerRequestTps(runtime);
+  }
 
   record(key: string, event: UsageEvent, routes: MagpieUsageEntry[] = []) {
-    if (event.live) return;
+    if (event.live || !this.tpsEnabled) return;
     const previous = this.bills.get(key);
     const samples = new Map<string, Sample>();
     this.bills.set(key, samples);

@@ -29,7 +29,7 @@ const fixtures = {
 
 it.each(RuntimeTypeSchema.options)("uses only paired requests for %s", runtime => {
   expect(new RuntimeManager().getAdapter(runtime).type).toBe(runtime);
-  const metrics = new TurnGenerationMetrics();
+  const metrics = new TurnGenerationMetrics(runtime);
   const events: Bill[] = fixtures[runtime];
   events.forEach((e, i) => metrics.record(e.key ?? String(i), e));
   const totals = metrics.totals();
@@ -37,6 +37,20 @@ it.each(RuntimeTypeSchema.options)("uses only paired requests for %s", runtime =
     expect(totals.genOutputTokens / (totals.genMs / 1000)).toBe(200);
   } else {
     expect(totals).toEqual({ genMs: 0, genOutputTokens: 0 });
+  }
+});
+
+it.each(RuntimeTypeSchema.options)("enforces supportsPerRequestTps contract in TurnGenerationMetrics for %s", runtime => {
+  const metrics = new TurnGenerationMetrics(runtime);
+  metrics.record(
+    "synthetic",
+    { type: "usage", usage: usage(200), requests: [sample("req-1", 200, 1000)] },
+    [{ routeId: "r1", responseId: "req-1", req: "group/test", actualModel: "m", tMs: 1000, genMs: 500, inputFull: 40, output: 200, cached: 10, cacheWrite: null }]
+  );
+  if (supportsRuntimePerRequestTps(runtime)) {
+    expect(metrics.totals()).toEqual({ genMs: 500, genOutputTokens: 200 });
+  } else {
+    expect(metrics.totals()).toEqual({ genMs: 0, genOutputTokens: 0 });
   }
 });
 
