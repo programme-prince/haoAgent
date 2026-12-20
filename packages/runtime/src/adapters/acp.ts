@@ -173,7 +173,8 @@ class AcpSession implements RuntimeSession {
       })
       .then((res) => {
         const usage = tokenUsage("acp", res.usage);
-        if (usage) queue.push({ type: "usage", usage });
+        // session/prompt reports the turn total, without per-request timings.
+        if (usage) queue.push({ type: "usage", usage, key: "prompt" });
         const stopReason =
           res.stopReason === "cancelled" || res.stopReason === "max_tokens"
             ? res.stopReason

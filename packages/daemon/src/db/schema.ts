@@ -206,6 +206,7 @@ CREATE TABLE IF NOT EXISTS turn_metrics (
     ttft_count        INTEGER NOT NULL DEFAULT 0,
     gen_ms            INTEGER NOT NULL DEFAULT 0,
     gen_output_tokens INTEGER NOT NULL DEFAULT 0,
+    request_timed     INTEGER NOT NULL DEFAULT 0,
     created_at        TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_turn_metrics_channel ON turn_metrics(channel_id);
@@ -434,6 +435,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   const db = new DatabaseSync(dbPath);
   db.exec(DAEMON_SCHEMA_SQL);
+  if (!db.prepare("PRAGMA table_info(turn_metrics)").all().some(column => column.name === "request_timed")) {
+    db.exec("ALTER TABLE turn_metrics ADD COLUMN request_timed INTEGER NOT NULL DEFAULT 0");
+  }
   if (!db.prepare("PRAGMA table_info(work_items)").all().some(column => column.name === "github_issue_url")) {
     db.exec("ALTER TABLE work_items ADD COLUMN github_issue_url TEXT");
   }

@@ -3,8 +3,33 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { MagpieUsageResolver } from "./magpie-usage.js";
+import { TurnGenerationMetrics } from "./generation-metrics.js";
 
 describe("MagpieUsageResolver", () => {
+  it("uses the successful retry once, within the current turn and with its own generation time", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hao-tps-"));
+    try {
+      const file = path.join(tmp, "usage.jsonl");
+      const row = { route_id: 1, session: "a", req: "group/r", served: "m", t: new Date(2000).toISOString(),
+        response_id: "msg", in: 20, out: 898, ms: 32173, ttft_ms: 28941, status: 200 };
+      fs.writeFileSync(file, [{ ...row, out: 0, status: 502 }, row, row,
+        { ...row, route_id: 2, response_id: "b", ttft_ms: undefined },
+        { ...row, route_id: 3, t: new Date(1999).toISOString() }].map(r => JSON.stringify(r)).join("\n") + "\n");
+      const resolver = new MagpieUsageResolver(file);
+      expect(resolver.turnRequests("a", 2000, 3000)).toMatchObject([
+        { responseId: "msg", output: 898, genMs: 3232 }, { responseId: "b", genMs: undefined },
+      ]);
+      expect(resolver.turnRequests("other", 2000, 3000)).toEqual([]);
+      const usage = { input: 20, output: 898, cached: null };
+      const measured = new TurnGenerationMetrics();
+      measured.record("model", { type: "usage", usage: { ...usage, output: 1796 },
+        requests: [{ id: "msg", usage, genMs: 125 }, { id: "b", usage, genMs: 4000 }] },
+        resolver.turnRequests("a", 2000, 3000, "group/r[1m]"));
+      expect(measured.totals()).toEqual({ genMs: 7232, genOutputTokens: 1796 });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
   it("resolves single-step and multi-step group/* turns to actual served models by session ID", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-magpie-"));
     const usageFile = path.join(tmp, "usage.jsonl");

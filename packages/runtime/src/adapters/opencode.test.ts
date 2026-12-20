@@ -22,6 +22,7 @@ import {
   parseOpenCodeModelsOutput,
   parseUnifiedDiffLines,
   readOpenCodeLocalMetadata,
+  readOpenCodeTimings,
   resolveOpenCodeUsageModel,
   SseEventParser,
   stripJsonComments,
@@ -894,6 +895,39 @@ describe("OpenCode model discovery & variant helpers", () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   }
+
+  it("pairs OpenCode streamed time with the matching step and keeps compaction separate", async () => {
+    const events = await runToolStream(send => {
+      const tokens = { input: 100, output: 414, reasoning: 485 };
+      send("session.step.started", { assistantMessageID: "msg_a" });
+      send("session.tool.called", { id: "tool", name: "test" });
+      const end = { assistantMessageID: "msg_a", tokens, time: { firstToken: 1000, streamed: 3569, completed: 4454 } };
+      send("session.step.ended", end);
+      send("session.next.step.ended", end);
+      send("session.compaction.started", {});
+      send("session.compaction.ended", { tokens });
+      send("session.step.started", { assistantMessageID: "msg_b" });
+      send("session.step.failed", { tokens });
+      send("session.execution.succeeded", {});
+    });
+    const bills = events.filter(e => e.type === "usage");
+    expect(bills.map(e => [e.key, e.requests?.[0]?.genMs])).toEqual([
+      ["msg_a", 2569], ["msg_a", 2569], ["compaction:1", undefined], ["msg_b", undefined],
+    ]);
+  });
+
+  it("checks native session, message and output before accepting OpenCode timing", () => {
+    const file = path.join(tmpHome, "timings.db");
+    const db = new DatabaseSync(file);
+    db.exec("CREATE TABLE session_message(id TEXT,session_id TEXT,type TEXT,data TEXT)");
+    db.prepare("INSERT INTO session_message VALUES ('msg_a','s','assistant',?)").run(JSON.stringify({
+      time: { firstToken: 1000, streamed: 3569, completed: 4454 }, tokens: { output: 414, reasoning: 485 },
+    }));
+    db.close();
+    const req = { messageId: "msg_a", sessionId: "s", output: 899 };
+    expect(readOpenCodeTimings([req], file).get("msg_a")).toBe(2569);
+    expect(readOpenCodeTimings([{...req, sessionId:"other"}, {...req, output:414}], file).size).toBe(0);
+  });
 
   it("streams only new command text across both event formats and fills the missing success suffix", async () => {
     const first = "  " + "x".repeat(70_000) + "\r\n";

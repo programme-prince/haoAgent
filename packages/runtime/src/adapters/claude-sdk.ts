@@ -1,4 +1,5 @@
-import { claudeStreamUsage, claudeUsage, count, type ClaudeLiveUsageState } from "../usage.js";
+import { count } from "../usage.js";
+import { ClaudeTurnUsage, readClaudeBaseline } from "../claude-turn-usage.js";
 import { probeClaudeAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -133,7 +134,8 @@ class ClaudeCodeSession implements RuntimeSession {
     let nativeStopReason: string | undefined;
     let nativeTurns: number | undefined;
     const thoughtState = { hasEmitted: false, needSeparator: false };
-    const liveUsageState: ClaudeLiveUsageState = { seq: 0 };
+    const turnUsage = new ClaudeTurnUsage();
+    const resumed = !!this.externalSessionId;
     const toolCalls = new Map<string, ToolCallSnapshot>();
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
       new Promise<PermissionResult>((resolve) => {
@@ -209,6 +211,9 @@ class ClaudeCodeSession implements RuntimeSession {
           canUseTool: async () => ({ behavior: "deny" as const, message: "只读问答不允许调用工具" }),
         }),
       };
+      const baseline = this.externalSessionId
+        ? await readClaudeBaseline(this.externalSessionId, this.options.cwd, options.env?.CLAUDE_CONFIG_DIR)
+        : undefined;
       this.activeQuery = query({ prompt, options });
       const iterator = this.activeQuery[Symbol.asyncIterator]();
       let noopResults = 0;
@@ -245,12 +250,14 @@ class ClaudeCodeSession implements RuntimeSession {
             queue.push({ type: "runtime_activity", phase: "compacting" });
           }
         }
+        const raw = message as unknown as Record<string, unknown>;
+        const live = turnUsage.observe(raw);
+        if (live) queue.push(live);
         this.handleStreamJson(
-          message as unknown as Record<string, unknown>,
+          raw,
           queue,
           toolCalls,
           thoughtState,
-          liveUsageState,
           (text) => { finalText += text; },
           // The placeholder is not an answer; never surface it as the turn's text.
           (text) => { if (text && text.trim() !== NO_RESPONSE_TEXT) finalFallback = text; }
@@ -264,6 +271,7 @@ class ClaudeCodeSession implements RuntimeSession {
             awaitingAfterNoop = true;
             continue;
           }
+          for (const event of turnUsage.finish(raw, resumed, baseline)) queue.push(event);
           resultSeen = true;
           nativeStopReason = message.stop_reason ?? message.subtype;
           nativeTurns = message.num_turns;
@@ -277,6 +285,9 @@ class ClaudeCodeSession implements RuntimeSession {
       }
       // Only queued system items answered themselves. Report a clean empty turn
       // so the host can retry, instead of a hard "no result" failure.
+      if (!resultSeen && this.controller.signal.aborted) {
+        for (const event of turnUsage.finish({}, resumed)) queue.push(event);
+      }
       if (!resultSeen && !this.controller.signal.aborted) {
         if (!noopResults) throw new Error("Claude Code 未返回执行结果");
         queue.push({ type: "turn_complete", stopReason: "end_turn", nativeStopReason: "success",
@@ -286,6 +297,9 @@ class ClaudeCodeSession implements RuntimeSession {
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "end_turn",
         finalText: finalText.trim() ? finalText : finalFallback, nativeStopReason, nativeTurns });
     } catch (error) {
+      if (!resultSeen) {
+        for (const event of turnUsage.finish({}, resumed)) queue.push(event);
+      }
       if (!this.controller.signal.aborted) queue.push({ type: "error", code: "CLAUDE_TURN_ERROR",
         message: error instanceof Error ? error.message : String(error) });
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "error",
@@ -319,14 +333,10 @@ class ClaudeCodeSession implements RuntimeSession {
     queue: AsyncEventQueue<RuntimeEvent>,
     toolCallsById: Map<string, ToolCallSnapshot>,
     thoughtState: { hasEmitted: boolean; needSeparator: boolean },
-    liveUsageState: ClaudeLiveUsageState,
     appendText: (delta: string) => void,
     setFinalFallback: (full: string) => void
   ): void {
     const type = String(msg.type || "");
-    if (type === "result") {
-      for (const event of claudeUsage(msg)) queue.push(event);
-    }
     if (type === "system" && msg.subtype === "compact_boundary") {
       const meta = msg.compact_metadata as Record<string, unknown> | undefined;
       queue.push({ type: "compaction", before: count(meta?.pre_tokens), after: count(meta?.post_tokens) });
@@ -341,10 +351,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "stream_event") {
       const ev = (msg.event as Record<string, unknown>) ?? {};
-      // Subagent frames stream concurrently and carry no message id on their deltas, so
-      // only the main agent loop is tracked live; its turn-end roll-up covers the rest.
-      const liveUsage = msg.parent_tool_use_id == null ? claudeStreamUsage(ev, liveUsageState) : undefined;
-      if (liveUsage) queue.push(liveUsage);
+      if (msg.parent_tool_use_id != null) return;
       if (ev.type === "message_start") {
         queue.push({ type: "runtime_activity", phase: "thinking" });
         return;
@@ -390,7 +397,7 @@ class ClaudeCodeSession implements RuntimeSession {
           };
           toolCallsById.set(callId, toolCall);
           queue.push({ type: "tool_call", toolCall });
-        } else if (block.type === "text" && typeof block.text === "string") {
+        } else if (msg.parent_tool_use_id == null && block.type === "text" && typeof block.text === "string") {
           setFinalFallback(block.text);
         }
       }

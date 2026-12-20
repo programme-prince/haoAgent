@@ -6,6 +6,7 @@ import type {
 } from "@haoagent/shared";
 import { isRoutingGroupModel, type ModelPricingService } from "./model-pricing.js";
 import type { MagpieUsageResolver } from "./magpie-usage.js";
+import { historicalGeneration } from "./generation-history.js";
 
 export interface ActiveTurnTimerState {
   startedAtMs: number;
@@ -26,6 +27,7 @@ interface TokenUsageDbRow {
 }
 
 interface TurnMetricsAggRow {
+  legacyCount: number;
   totalDurationMs: number;
   ttftSumMs: number;
   ttftCount: number;
@@ -83,8 +85,9 @@ export function computeChannelSessionStats(
       `SELECT COALESCE(SUM(duration_ms), 0) AS totalDurationMs,
               COALESCE(SUM(ttft_sum_ms), 0) AS ttftSumMs,
               COALESCE(SUM(ttft_count), 0) AS ttftCount,
-              COALESCE(SUM(gen_ms), 0) AS genMs,
-              COALESCE(SUM(gen_output_tokens), 0) AS genOutputTokens
+              count(*) FILTER (WHERE request_timed=0) AS legacyCount,
+              COALESCE(SUM(gen_ms) FILTER (WHERE request_timed=1), 0) AS genMs,
+              COALESCE(SUM(gen_output_tokens) FILTER (WHERE request_timed=1), 0) AS genOutputTokens
        FROM turn_metrics
        WHERE channel_id = ?`
     )
@@ -263,8 +266,10 @@ export function computeChannelSessionStats(
   const ttftCount = Math.max(0, Number(metricsRow?.ttftCount) || 0);
   const avgTtftMs = ttftCount > 0 ? Math.round(ttftSumMs / ttftCount) : null;
 
-  const genMs = Math.max(0, Number(metricsRow?.genMs) || 0);
-  const genOutputTokens = Math.max(0, Number(metricsRow?.genOutputTokens) || 0);
+  const history = metricsRow?.legacyCount && magpieUsage
+    ? historicalGeneration(db, channelId, magpieUsage) : null;
+  const genMs = Math.max(0, Number(metricsRow?.genMs) || 0) + (history?.genMs ?? 0);
+  const genOutputTokens = Math.max(0, Number(metricsRow?.genOutputTokens) || 0) + (history?.genOutputTokens ?? 0);
   const outputTps =
     genMs >= 100 && genOutputTokens > 0
       ? Math.round((genOutputTokens / (genMs / 1000)) * 10) / 10

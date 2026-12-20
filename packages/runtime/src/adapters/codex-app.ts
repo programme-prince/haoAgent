@@ -1,4 +1,5 @@
 import { tokenUsage } from "../usage.js";
+import { RequestClock, requestUsage } from "../request-timing.js";
 import { probeCodexAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
@@ -375,7 +376,12 @@ class CodexAppSession implements RuntimeSession {
   private accumulatedText = "";
   private turnError = "";
   private model?: string;
-  private lastUsageKey?: string;
+  private readonly usageKeys = new Set<string>();
+  private readonly requestClock = new RequestClock();
+  private sawReasoningStream = false;
+  private hasUnmeasuredTool = false;
+  private requestIndex = 0;
+  private awaitingRequest = true;
   private readonly commandOutputs = new Map<string, StreamedCommandOutputState>();
   private readonly pendingApprovals = new Map<
     string,
@@ -407,16 +413,30 @@ class CodexAppSession implements RuntimeSession {
       if (!queue || (params.threadId && params.threadId !== this.externalSessionId) ||
         (this.activeTurnId && params.turnId && params.turnId !== this.activeTurnId)) return;
       if (method === "turn/started") this.activeTurnId = (params.turn as { id?: string })?.id ?? null;
+      if (this.awaitingRequest && (method === "item/started" ||
+        (params.delta && (method === "item/agentMessage/delta" || method === "item/reasoning/textDelta")))) {
+        this.requestIndex++;
+        this.awaitingRequest = false;
+      }
 
       if (method === "thread/tokenUsage/updated") {
-        const counts = params.tokenUsage as { last?: unknown; total?: { totalTokens?: number } } | undefined;
+        const counts = params.tokenUsage as { last?: { reasoningOutputTokens?: number }; total?: { totalTokens?: number } } | undefined;
         const usage = tokenUsage("codex", counts?.last, this.model);
-        const key = counts?.total?.totalTokens?.toString();
-        if (usage && (!key || key !== this.lastUsageKey)) {
-          this.lastUsageKey = key;
-          queue.push({ type: "usage", usage, key });
+        // The thread total identifies a notification. Only last is a request bill.
+        const key = counts?.total?.totalTokens?.toString() ?? `request:${this.requestIndex}`;
+        if (this.usageKeys.has(key)) return;
+        if (usage) {
+          this.usageKeys.add(key);
+          const hidden = (counts?.last?.reasoningOutputTokens ?? 0) > 0 && !this.sawReasoningStream;
+          const ms = hidden || this.hasUnmeasuredTool ? undefined : this.requestClock.duration();
+          queue.push(requestUsage(key, usage, ms));
         }
+        this.requestClock.reset();
+        this.awaitingRequest = true;
+        this.hasUnmeasuredTool = this.sawReasoningStream = false;
       } else if (method === "error") {
+        this.requestClock.reset();
+        this.sawReasoningStream = false;
         const error = params.error as { message?: string; additionalDetails?: string } | undefined;
         const detail = [error?.message, error?.additionalDetails].filter(Boolean).join(" · ");
         if (params.willRetry !== true) this.turnError = detail || "Codex 请求失败";
@@ -429,6 +449,7 @@ class CodexAppSession implements RuntimeSession {
       } else if (method === "item/agentMessage/delta") {
         const delta = String(params.delta || "");
         if (delta) {
+          this.requestClock.delta();
           this.accumulatedText += delta;
           queue.push({ type: "text_delta", text: delta });
         }
@@ -436,6 +457,10 @@ class CodexAppSession implements RuntimeSession {
         const delta = String(params.delta || "");
         if (delta) queue.push({ type: "thought_delta", text: delta });
       } else if (method === "item/reasoning/textDelta") {
+        if (params.delta) {
+          this.sawReasoningStream = true;
+          this.requestClock.delta();
+        }
         queue.push({ type: "runtime_activity", phase: "thinking" });
       } else if (method === "item/commandExecution/outputDelta") {
         const callId = String(params.itemId || "");
@@ -456,6 +481,10 @@ class CodexAppSession implements RuntimeSession {
       } else if (method === "item/started" || method === "item/completed") {
         const item = (params.item as Record<string, unknown>) ?? {};
         const itemType = String(item.type || "");
+        if (method === "item/started") {
+          if (["commandExecution", "mcpToolCall", "fileChange", "webSearch", "collabAgentToolCall",
+            "dynamicToolCall", "contextCompaction"].includes(itemType)) this.hasUnmeasuredTool = true;
+        }
         if (itemType === "contextCompaction") {
           if (method === "item/started") {
             queue.push({ type: "runtime_activity", phase: "compacting" });
@@ -610,6 +639,11 @@ class CodexAppSession implements RuntimeSession {
     const queue = new AsyncEventQueue<RuntimeEvent>();
     this.activeQueue = queue;
     this.accumulatedText = "";
+    this.requestClock.reset();
+    this.usageKeys.clear();
+    this.requestIndex = 0;
+    this.awaitingRequest = true;
+    this.hasUnmeasuredTool = this.sawReasoningStream = false;
     this.turnError = "";
     this.commandOutputs.clear();
 

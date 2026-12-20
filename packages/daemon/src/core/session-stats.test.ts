@@ -32,12 +32,12 @@ describe("session-stats", () => {
       ).run(now);
 
       db.prepare(
-        `INSERT INTO turn_metrics (message_id, channel_id, bot_id, runtime, duration_ms, approval_wait_ms, ttft_sum_ms, ttft_count, gen_ms, gen_output_tokens, created_at)
-         VALUES ('m1', 'ch1', 'bot1', 'claude-sdk', 12000, 5000, 3000, 1, 5000, 1000, ?)`
+        `INSERT INTO turn_metrics (message_id, channel_id, bot_id, runtime, duration_ms, approval_wait_ms, ttft_sum_ms, ttft_count, gen_ms, gen_output_tokens, created_at, request_timed)
+         VALUES ('m1', 'ch1', 'bot1', 'claude-sdk', 12000, 5000, 3000, 1, 5000, 1000, ?, 1)`
       ).run(now);
       db.prepare(
-        `INSERT INTO turn_metrics (message_id, channel_id, bot_id, runtime, duration_ms, approval_wait_ms, ttft_sum_ms, ttft_count, gen_ms, gen_output_tokens, created_at)
-         VALUES ('m2', 'ch1', 'bot1', 'codex-app', 28000, 0, 9000, 2, 10000, 2000, ?)`
+        `INSERT INTO turn_metrics (message_id, channel_id, bot_id, runtime, duration_ms, approval_wait_ms, ttft_sum_ms, ttft_count, gen_ms, gen_output_tokens, created_at, request_timed)
+         VALUES ('m2', 'ch1', 'bot1', 'codex-app', 28000, 0, 9000, 2, 10000, 2000, ?, 1)`
       ).run(now);
 
       const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "", fallbackUsdToCny: 7.2 });
@@ -55,6 +55,13 @@ describe("session-stats", () => {
       expect(stats.hasUnpricedModels).toBe(false);
       expect(stats.usdToCnyRate).toBe(7.2);
       expect(stats.byModel).toHaveLength(2);
+      // Legacy whole-turn ratios must never dilute paired samples. Keep cost and wall time.
+      db.exec("UPDATE turn_metrics SET request_timed=0,gen_ms=100 WHERE message_id='m2'");
+      expect(computeChannelSessionStats(db, pricing, "ch1")).toMatchObject({
+        totalDurationMs: 40000, totalOutputTokens: 3000, outputTps: 200,
+      });
+      db.exec("UPDATE turn_metrics SET request_timed=0");
+      expect(computeChannelSessionStats(db, pricing, "ch1").outputTps).toBeNull();
     } finally {
       db.close();
     }
