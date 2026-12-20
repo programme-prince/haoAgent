@@ -5,6 +5,9 @@ import {
   cloneDefaultSubsessionRouting,
   mergeNotificationPreferences,
   mergeSubsessionRouting,
+  cloneDefaultComposerAssist,
+  mergeComposerAssist,
+  normalizeComposerAssist,
   normalizeNotificationPreferences,
   normalizeSubsessionRouting,
   type AppSettings,
@@ -46,7 +49,19 @@ const DEFAULT_SETTINGS: AppSettings = {
   runtimeBinaryOverrides: {},
   notifications: cloneDefaultNotificationPreferences(),
   subsessionRouting: cloneDefaultSubsessionRouting(),
+  composerAssist: cloneDefaultComposerAssist(),
 };
+
+/** Fresh clones of every nested default, so callers can never mutate the shared constants. */
+function defaultSettings(): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    runtimeBinaryOverrides: {},
+    notifications: cloneDefaultNotificationPreferences(),
+    subsessionRouting: cloneDefaultSubsessionRouting(),
+    composerAssist: cloneDefaultComposerAssist(),
+  };
+}
 
 export class SettingsStore {
   constructor(private readonly db: DatabaseSync) {}
@@ -55,14 +70,7 @@ export class SettingsStore {
     const row = this.db
       .prepare("SELECT value_json FROM app_settings WHERE key = 'app'")
       .get() as { value_json: string } | undefined;
-    if (!row) {
-      return {
-        ...DEFAULT_SETTINGS,
-        runtimeBinaryOverrides: {},
-        notifications: cloneDefaultNotificationPreferences(),
-        subsessionRouting: cloneDefaultSubsessionRouting(),
-      };
-    }
+    if (!row) return defaultSettings();
     try {
       const parsed = JSON.parse(row.value_json) as Partial<AppSettings>;
       return {
@@ -75,14 +83,10 @@ export class SettingsStore {
             : {},
         notifications: normalizeNotificationPreferences(parsed.notifications),
         subsessionRouting: normalizeSubsessionRouting(parsed.subsessionRouting),
+        composerAssist: normalizeComposerAssist(parsed.composerAssist),
       };
     } catch {
-      return {
-        ...DEFAULT_SETTINGS,
-        runtimeBinaryOverrides: {},
-        notifications: cloneDefaultNotificationPreferences(),
-        subsessionRouting: cloneDefaultSubsessionRouting(),
-      };
+      return defaultSettings();
     }
   }
 
@@ -113,6 +117,9 @@ export class SettingsStore {
       subsessionRouting: patch.subsessionRouting
         ? mergeSubsessionRouting(current.subsessionRouting, patch.subsessionRouting)
         : current.subsessionRouting,
+      composerAssist: patch.composerAssist
+        ? mergeComposerAssist(current.composerAssist, patch.composerAssist)
+        : current.composerAssist,
     };
     const now = new Date().toISOString();
     this.db

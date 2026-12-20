@@ -8,6 +8,10 @@ import {
   SubsessionRoutingPreferencesPatchSchema,
   type SubsessionRoutingPreferences,
 } from "./subsession-routing.js";
+import {
+  ComposerAssistPreferencesPatchSchema,
+  type ComposerAssistPreferences,
+} from "./composer-assist.js";
 
 export interface GlobalMcpServerRecord {
   id: string;
@@ -61,6 +65,7 @@ export interface AppSettings {
   runtimeBinaryOverrides: Record<string, string>;
   notifications: NotificationPreferences;
   subsessionRouting: SubsessionRoutingPreferences;
+  composerAssist: ComposerAssistPreferences;
 }
 
 export const UpdateAppSettingsInputSchema = z.object({
@@ -70,6 +75,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   runtimeBinaryOverrides: z.record(z.string(), z.string()).optional(),
   notifications: NotificationPreferencesPatchSchema.optional(),
   subsessionRouting: SubsessionRoutingPreferencesPatchSchema.optional(),
+  composerAssist: ComposerAssistPreferencesPatchSchema.optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;
 

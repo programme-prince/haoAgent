@@ -9,6 +9,7 @@ import type {
   BotFileNode,
   ChannelRecord,
   CheckpointSummary,
+  ComposerSuggestion,
   CheckpointPreview,
   RecoveryRecord,
   ClaudeContextUsage,
@@ -239,6 +240,16 @@ export const api = {
     request<{ steps: { file: number; row: number; question: string }[] }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/review-guide`, {
         method: "POST", signal, headers: { "X-Haoagent-Review": "confirm" }, body: JSON.stringify({ files }),
+      }),
+  composerSuggestions: (channelId: string, signal: AbortSignal) =>
+    request<{ suggestions: ComposerSuggestion[] }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/composer-suggestions`, {
+        method: "POST", signal, body: JSON.stringify({}),
+      }),
+  composerEnhance: (channelId: string, draft: string, signal: AbortSignal) =>
+    request<{ text: string }>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/composer-enhance`, {
+        method: "POST", signal, body: JSON.stringify({ draft }),
       }),
   translateThought: (provider: "bing" | "google", target: string, text: string, signal: AbortSignal) =>
     request<{ text: string }>("/api/v1/thought-translation", {

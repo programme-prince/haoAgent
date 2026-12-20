@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   cloneDefaultNotificationPreferences,
   CODEX_THREAD_BUSY_NOTICE,
+  DEFAULT_COMPOSER_ASSIST_PREFERENCES,
   EMPTY_REPLY_NOTICE,
   getTokenMilestoneIndex,
   normalizeMcpServerPayload,
@@ -179,6 +180,9 @@ import {
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
 import { collectComposerHistory } from "./composer-history.js";
+import { useComposerAssist } from "./use-composer-assist.js";
+import { ComposerSuggestions } from "./components/ComposerSuggestions.js";
+import { EnhancePreview } from "./components/EnhancePreview.js";
 import {
   archiveTimestamp,
   buildArchivedMeta,
@@ -603,7 +607,8 @@ export function App() {
   const [atDraftEnd, setAtDraftEnd] = useState(false);
   const [composing, setComposing] = useState(false);
   const [hideSuggestion, setHideSuggestion] = useState(false);
-  const completion = atDraftEnd && !composing && !hideSuggestion && !showMentionMenu
+  const composerAssistPrefs = systemInfo?.settings.composerAssist ?? DEFAULT_COMPOSER_ASSIST_PREFERENCES;
+  const completion = atDraftEnd && !composing && !hideSuggestion && !showMentionMenu && composerAssistPrefs.ghostCompletion
     ? suggestContinuation(draft, messages) : "";
   const composerHistory = useMemo(() => collectComposerHistory(messages), [messages]);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -3509,6 +3514,17 @@ export function App() {
     () => openSettings("appearance", undefined, "thought-translation")
   );
   const isStreaming = activeChannel?.session?.busy ?? messages.some((m) => m.status === "streaming" || m.status === "queued");
+  const composerAssist = useComposerAssist({
+    channelId: activeChannelId,
+    messages,
+    draft,
+    isStreaming,
+    historyLoaded: loadedChannelId === activeChannelId,
+    prefs: composerAssistPrefs,
+    setDraft: (value) => setDraft(value),
+    focusComposer: () => requestAnimationFrame(() => composerRef.current?.focus()),
+    onToast: showToastMsg,
+  });
   const lastReply = messages.slice().reverse().find(m => m.senderType !== "system");
   const effectiveMessageStatus = (message: MessageRecord): MessageRecord["status"] => {
     if (
@@ -6705,6 +6721,15 @@ export function App() {
                   </div>
                 )}
 
+                {composerAssistPrefs.suggestions && (composerAssist.suggestionsLoading || composerAssist.suggestions.length > 0) && (
+                  <ComposerSuggestions
+                    suggestions={composerAssist.suggestions}
+                    loading={composerAssist.suggestionsLoading}
+                    onPick={composerAssist.pickSuggestion}
+                    onDismiss={composerAssist.dismissSuggestions}
+                    onRefresh={composerAssist.refreshSuggestions}
+                  />
+                )}
                 <div
                   className={`composer-card ${composerDragOver ? "drag-over" : ""}`}
                   onDragEnter={handleComposerDragEnter}
@@ -6856,6 +6881,16 @@ export function App() {
                       })}
                     </div>
                   )}
+                  {composerAssist.enhance && (
+                    <EnhancePreview
+                      original={composerAssist.enhance.original}
+                      enhanced={composerAssist.enhance.enhanced}
+                      busy={composerAssist.enhance.busy}
+                      error={composerAssist.enhance.error}
+                      onAccept={composerAssist.acceptEnhance}
+                      onDiscard={composerAssist.discardEnhance}
+                    />
+                  )}
                   <RichComposer
                     key={activeChannel.id}
                     ref={composerRef}
@@ -6880,6 +6915,8 @@ export function App() {
                     completion={completion}
                     onAcceptCompletion={() => setHideSuggestion(true)}
                     onDismissCompletion={() => setHideSuggestion(false)}
+                    onEnhance={() => void composerAssist.requestEnhance()}
+                    enhanceEnabled={composerAssistPrefs.enhance}
                     onAtEndChange={setAtDraftEnd}
                     onComposingChange={setComposing}
                     onMentionQueryChange={(query) => {
@@ -6969,6 +7006,19 @@ export function App() {
                             );
                           }}
                         />
+                      )}
+                      {composerAssistPrefs.enhance && (
+                        <button
+                          type="button"
+                          className={`icon-btn ${composerAssist.enhance ? "active" : ""}`}
+                          title="提示词增强（Ctrl+J）：结合上下文把草稿改写得更清晰，先预览再决定是否替换"
+                          aria-label="提示词增强"
+                          disabled={!draft.trim() || composerAssist.enhance?.busy}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void composerAssist.requestEnhance()}
+                        >
+                          <IconSparkles size={15} />
+                        </button>
                       )}
                       {activeChannel.type === "group" && (
                         <button

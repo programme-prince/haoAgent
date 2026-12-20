@@ -40,6 +40,9 @@ import {
   DecideOfferInputSchema,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
+  getModelReasoningEfforts,
+  sideChatEngine,
+  sortReasoningEfforts,
   getBotDir,
   getBotWorkspaceDir,
   getDataDir,
@@ -107,6 +110,12 @@ import {
   resolveWorktree,
 } from "./core/git-workspace.js";
 import { generateReview, reviewInput } from "./core/review-guide.js";
+import {
+  buildComposerContext,
+  generateEnhanced,
+  generateSuggestions,
+  isEnhanceDraft,
+} from "./core/composer-assist.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
 import { parseGitHub, readGitHub, type GitHubReader } from "./core/github-read.js";
@@ -171,7 +180,7 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review",
   });
   res.end(body);
 }
@@ -572,6 +581,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   const botRegistry = new BotRegistry(db, dataDir, memoryStore);
   const runtimeManager = new RuntimeManager();
   const reviewing = new Set<string>();
+  /** 建议与增强分开计数，避免自动生成的建议挡住用户手动触发的 Ctrl+J。 */
+  const assistingSuggestions = new Set<string>();
+  const assistingEnhance = new Set<string>();
   const approvalHub = new ApprovalHub(db, eventBus);
   const workItemStore = new WorkItemStore(db, eventBus);
   const offerHub = new OfferHub(db, eventBus);
@@ -661,6 +673,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     return { binary, model, env: config.env };
   }
 
+  /**
+   * 输入框辅助（下一步建议 / 提示词增强）用的无工具旁路运行时。
+   * 跟随会话所在引擎与模型，但强制最低思考档位——这类任务不需要推理，省钱也更快。
+   * 只有当模型明确上报了支持的档位时才传 effort；否则不传，沿用模型默认，
+   * 避免把一个模型并不认识的档位塞给它导致整次调用失败。
+   */
+  function composerAssistRuntime(channel: ChannelRecord) {
+    const botId = channel.type === "dm" ? channel.memberBotIds[0] : channel.masterBotId || channel.memberBotIds[0];
+    const bot = botId ? botRegistry.getBot(botId) : undefined;
+    if (!bot || !bot.enabled) return null;
+    const parentType = channel.session?.runtimeType ?? bot.runtimeType;
+    const runtimeType = sideChatEngine(parentType);
+    const base = runtimeType === bot.runtimeType ? bot.runtimeConfig : {};
+    const session = parentType === runtimeType ? channel.session : undefined;
+    const model = session?.model || base.model;
+    const modelOption = runtimeManager.getCachedHealth().find((r) => r.type === runtimeType)?.models
+      ?.find((m) => m.id === model);
+    // 运行时上报的档位顺序不保证由弱到强（各 adapter 保留上游顺序），必须按强度排名后再取最弱档。
+    const efforts = modelOption
+      ? sortReasoningEfforts(getModelReasoningEfforts(modelOption, runtimeType))
+      : [];
+    const binary = base.binary || settingsStore.getSettings().runtimeBinaryOverrides?.[runtimeType];
+    return {
+      runtimeType,
+      config: { binary, model, ...(efforts.length > 0 ? { reasoningEffort: efforts[0] } : {}), env: base.env },
+    };
+  }
+
   function previewRoot(channel: ChannelRecord) {
     if (channel.type === "group") return channel.workspaceRoot || getGroupWorkspaceDir(channel.id, dataDir);
     const id = channel.memberBotIds[0];
@@ -701,7 +741,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        // 必须包含前端实际会发送的自定义头，否则浏览器预检失败、请求直接被拦掉。
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review",
       });
       res.end();
       return;
@@ -799,6 +840,52 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         } finally {
           clearTimeout(timer);
           reviewing.delete(id);
+        }
+        return;
+      }
+      const assist = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/composer-(suggestions|enhance)$/);
+      if (assist && req.method === "POST") {
+        // 这两个接口会把最近对话与文件路径发给模型，必须只允许本机工作台调用。
+        const origin = req.headers.origin;
+        if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
+          return sendJson(res, 403, { error: "仅允许本机工作台使用输入框辅助" });
+        }
+        const id = decodeURIComponent(assist[1]);
+        const channel = collabEngine.getChannel(id);
+        if (!channel) return sendJson(res, 404, { error: "会话已不存在" });
+        const runtime = composerAssistRuntime(channel);
+        if (!runtime) return sendJson(res, 409, { error: "对应的 Bot 当前不可用" });
+        const enhance = assist[2] === "enhance";
+        // 同一会话同一时间只跑一次同类请求：建议会在每轮结束后自动触发，并发只会白花钱。
+        // 建议与增强分开计数，否则自动生成的建议会挡住用户手动按的 Ctrl+J。
+        const inflight = enhance ? assistingEnhance : assistingSuggestions;
+        if (inflight.has(id)) {
+          return sendJson(res, 409, { error: enhance ? "上一次提示词增强仍在生成，请稍后重试" :
+            "上一条辅助请求仍在生成，请稍后重试" });
+        }
+        const body = await readJsonBody(req);
+        const context = buildComposerContext(collabEngine.listMessages(id, 12));
+        if (enhance && !isEnhanceDraft(body)) return sendJson(res, 400, { error: "草稿为空或超过 4000 字" });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), enhance ? 60000 : 45000);
+        res.once("close", () => controller.abort());
+        inflight.add(id);
+        try {
+          if (enhance) {
+            const text = await generateEnhanced(runtimeManager, id, runtime.config, runtime.runtimeType,
+              context, (body as { draft: string }).draft, controller.signal);
+            if (!res.destroyed) sendJson(res, 200, { text });
+          } else {
+            const suggestions = await generateSuggestions(runtimeManager, id, runtime.config, runtime.runtimeType,
+              context, controller.signal);
+            if (!res.destroyed) sendJson(res, 200, { suggestions });
+          }
+        } catch {
+          if (!res.destroyed) sendJson(res, 502, { error: controller.signal.aborted ? "生成超时" :
+            "模型不可用或返回格式不完整，请检查登录和模型设置后重试" });
+        } finally {
+          clearTimeout(timer);
+          inflight.delete(id);
         }
         return;
       }
