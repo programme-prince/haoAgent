@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-export function usePanelWidth(side: "left" | "right") {
+export function usePanelWidth(side: "left" | "right" | "side-chat") {
   const key = `haoagent:panel-width:${side}`;
   const [width, setWidth] = useState<number | null>(() => {
     try {

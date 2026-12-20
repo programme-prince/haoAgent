@@ -459,3 +459,193 @@ export function extractSelectionAnchor(
     rect,
   };
 }
+
+const PREVIEW_TEX_SYMBOLS: Record<string, string> = {
+  sum: "∑",
+  prod: "∏",
+  int: "∫",
+  infty: "∞",
+  partial: "∂",
+  nabla: "∇",
+  cdot: "·",
+  times: "×",
+  div: "÷",
+  pm: "±",
+  mp: "∓",
+  le: "≤",
+  leq: "≤",
+  ge: "≥",
+  geq: "≥",
+  ne: "≠",
+  neq: "≠",
+  approx: "≈",
+  equiv: "≡",
+  to: "→",
+  rightarrow: "→",
+  leftarrow: "←",
+  Rightarrow: "⇒",
+  Leftarrow: "⇐",
+  leftrightarrow: "↔",
+  alpha: "α",
+  beta: "β",
+  gamma: "γ",
+  delta: "δ",
+  epsilon: "ε",
+  varepsilon: "ε",
+  zeta: "ζ",
+  eta: "η",
+  theta: "θ",
+  lambda: "λ",
+  mu: "μ",
+  nu: "ν",
+  xi: "ξ",
+  pi: "π",
+  rho: "ρ",
+  sigma: "σ",
+  tau: "τ",
+  phi: "φ",
+  varphi: "φ",
+  chi: "χ",
+  psi: "ψ",
+  omega: "ω",
+  Gamma: "Γ",
+  Delta: "Δ",
+  Theta: "Θ",
+  Lambda: "Λ",
+  Xi: "Ξ",
+  Pi: "Π",
+  Sigma: "Σ",
+  Phi: "Φ",
+  Psi: "Ψ",
+  Omega: "Ω",
+};
+
+function readBalancedGroup(input: string, start: number): { content: string; end: number } | null {
+  let i = start;
+  while (i < input.length && /\s/.test(input[i])) i++;
+  if (input[i] !== "{") return null;
+  let depth = 0;
+  const contentStart = i + 1;
+  for (; i < input.length; i++) {
+    if (input[i] === "\\" && i + 1 < input.length) {
+      i++;
+      continue;
+    }
+    if (input[i] === "{") depth++;
+    else if (input[i] === "}") {
+      depth--;
+      if (depth === 0) {
+        return { content: input.slice(contentStart, i), end: i + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+function simplifyTexFractions(input: string): string {
+  const macro = /\\(?:d|t)?frac\b/g;
+  let result = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = macro.exec(input)) !== null) {
+    const num = readBalancedGroup(input, match.index + match[0].length);
+    const den = num ? readBalancedGroup(input, num.end) : null;
+    if (!num || !den) continue;
+    result += input.slice(cursor, match.index);
+    result += `${simplifyTexFractions(num.content)}/${simplifyTexFractions(den.content)}`;
+    cursor = den.end;
+    macro.lastIndex = den.end;
+  }
+  return result + input.slice(cursor);
+}
+
+/**
+ * 将可能包含 Markdown / LaTeX 的引用文本转换为单行可读摘要，
+ * 供原生 title 提示、aria-label 或单行收起胶囊等无法渲染富文本的场景使用。
+ */
+export function formatQuotePreviewLine(text: string, maxLength = 80): string {
+  let out = simplifyTexFractions(
+    text
+      .replace(/\r\n/g, "\n")
+      .replace(/\$\$([\s\S]*?)\$\$/g, " $1 ")
+      .replace(/\$([^$\n]+?)\$/g, "$1")
+  )
+    .replace(/\\(?:mathbf|mathrm|mathit|mathcal|mathbb|text|operatorname)\s*\{([^{}]*)\}/g, "$1")
+    .replace(/\\(?:left|right|big|Big|bigg|Bigg)\b/g, "")
+    .replace(/\\([A-Za-z]+)/g, (_, cmd: string) => PREVIEW_TEX_SYMBOLS[cmd] ?? cmd)
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*>[ \t]?/gm, "")
+    .replace(/[*`~]/g, "")
+    .replace(/[{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (out.length > maxLength) {
+    out = `${out.slice(0, maxLength).trimEnd()}…`;
+  }
+  return out;
+}
+
+/**
+ * 构建用于输入框引用条和发送消息的预览文本：
+ * 尽量避免在 `$...$` 或 `$$...$$` 公式中间拦腰截断导致语法损坏。
+ */
+export function buildQuotePreview(rawText: string, maxLength: number): string {
+  const normalized = rawText.replace(/\r\n/g, "\n").replace(/\s+/g, " ").trim();
+  if (!normalized || normalized.length <= maxLength) return normalized;
+
+  const mathRanges: Array<{ start: number; end: number }> = [];
+  const mathRe = /\$\$[\s\S]*?\$\$|\$[^$\n]+?\$/g;
+  let match: RegExpExecArray | null;
+  while ((match = mathRe.exec(normalized)) !== null) {
+    mathRanges.push({ start: match.index, end: match.index + match[0].length });
+  }
+
+  const crossing = mathRanges.find((r) => r.start < maxLength && r.end > maxLength);
+  if (crossing) {
+    // 若跨边界公式本身不算极端冗长，优先完整保留该公式避免破坏闭合定界符。
+    if (crossing.end <= maxLength * 2) {
+      const tail = normalized.slice(crossing.end).trim();
+      return tail ? `${normalized.slice(0, crossing.end).trimEnd()}…` : normalized.slice(0, crossing.end);
+    }
+    const before = normalized.slice(0, crossing.start).trimEnd();
+    if (before.length >= 16) {
+      return `${before}…`;
+    }
+    return formatQuotePreviewLine(normalized, maxLength);
+  }
+
+  return `${normalized.slice(0, maxLength).trimEnd()}…`;
+}
+
+/**
+ * 将引用目标格式化为发送消息头部的 Markdown blockquote。
+ * 当引用内容包含块级公式 `$$...$$` 或多行内容时自动拆行，防止块级公式和行首文字混在同一行而失效。
+ */
+export function formatQuotedReplyMarkdown(senderName: string, preview: string): string {
+  const trimmed = preview.trim();
+  if (!trimmed) return `> 引用 ${senderName}`;
+
+  const hasBlockMath = /\$\$[\s\S]+?\$\$/.test(trimmed);
+  const hasNewline = trimmed.includes("\n");
+  if (!hasBlockMath && !hasNewline) {
+    return `> 引用 ${senderName}：${trimmed}`;
+  }
+
+  // 把 `$$ ... $$` 拆成独立的 blockquote 块级公式行，其余文本保持在引用块内。
+  const parts = trimmed.split(/(\$\$[\s\S]+?\$\$)/g);
+  const lines: string[] = [`> 引用 ${senderName}：`];
+  for (const part of parts) {
+    const seg = part.trim();
+    if (!seg) continue;
+    const blockMatch = seg.match(/^\$\$([\s\S]+?)\$\$$/);
+    if (blockMatch) {
+      lines.push(">", "> $$", `> ${blockMatch[1].trim()}`, "> $$");
+    } else {
+      for (const line of seg.split("\n")) {
+        const clean = line.trim();
+        if (clean) lines.push(`> ${clean}`);
+      }
+    }
+  }
+  return lines.join("\n");
+}

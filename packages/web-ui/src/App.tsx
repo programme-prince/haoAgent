@@ -117,6 +117,11 @@ import {
   MessageRevisionOverlay,
   type InspectedRevisionState,
 } from "./components/MessageRevisionOverlay.js";
+import {
+  buildQuotePreview,
+  formatQuotedReplyMarkdown,
+  formatQuotePreviewLine,
+} from "./components/revision-highlight.js";
 import { RichComposer, type RichComposerHandle } from "./components/RichComposer.js";
 import { BotAvatar, GroupAvatar } from "./components/BotAvatar.js";
 import { PanelResizeHandle, usePanelWidth } from "./components/PanelResizeHandle.js";
@@ -376,6 +381,8 @@ function isAppForeground(): boolean {
 export function App() {
   const [leftPanelWidth, setLeftPanelWidth] = usePanelWidth("left");
   const [rightPanelWidth, setRightPanelWidth] = usePanelWidth("right");
+  const [sideChatWidth, setSideChatWidth] = usePanelWidth("side-chat");
+  const [sideChatWide, setSideChatWide] = useState(false);
   const pendingSends = useRef(new Map<string, number>());
   const [wsState, setWsState] = useState<WsConnectionState>({
     phase: "connecting",
@@ -2696,7 +2703,7 @@ export function App() {
       [text, references].filter(Boolean).join("\n\n") ||
       `请查看我上传的 ${attached.length} 个文件：${attached.map((a) => a.name || a.path).join("、")}`;
     const finalContent = replyTarget
-      ? `> 引用 ${replyTarget.senderName}：${replyTarget.preview}\n\n${baseContent}`
+      ? `${formatQuotedReplyMarkdown(replyTarget.senderName, replyTarget.preview)}\n\n${baseContent}`
       : baseContent;
     const groupReply = draftReplyOrder.length > 1 ? {
       mode: draftReplyMode,
@@ -2810,8 +2817,7 @@ export function App() {
 
   const handleQuoteMessage = (message: MessageRecord, senderName: string) => {
     if (!activeChannelId) return;
-    const normalized = (message.content || "").replace(/\s+/g, " ").trim();
-    const preview = normalized.length > 160 ? `${normalized.slice(0, 160)}…` : normalized || "(附件消息)";
+    const preview = buildQuotePreview(message.content || "", 160) || "(附件消息)";
     setReplyTargets((prev) => ({
       ...prev,
       [activeChannelId]: {
@@ -2830,9 +2836,8 @@ export function App() {
       (message.senderBotId ? botMap.get(message.senderBotId)?.name : null) ||
       message.senderBotId ||
       "助手";
-    const normalized = selectedText.replace(/\s+/g, " ").trim();
-    if (!normalized) return;
-    const preview = normalized.length > 260 ? `${normalized.slice(0, 260)}…` : normalized;
+    const preview = buildQuotePreview(selectedText, 260);
+    if (!preview) return;
     setReplyTargets((prev) => ({
       ...prev,
       [activeChannelId]: {
@@ -3769,7 +3774,7 @@ export function App() {
   const openSideChat = (msg: MessageRecord, selection?: string) =>
     setSideSource({ parent: msg.channelId, messageId: msg.id, selection });
   const sideAction = (msg: MessageRecord) => msg.content.trim() && (
-    <button type="button" className="msg-action-btn" title="从此消息开启只读旁聊" aria-label="从此消息开启只读旁聊"
+    <button type="button" className="msg-action-btn" title="从此消息开启旁聊" aria-label="从此消息开启旁聊"
       onClick={() => openSideChat(msg)}><IconChat size={14} /></button>
   );
   const inspectorVisible = !away && showInspector && !showSettings && workspaceView === "chat";
@@ -3787,6 +3792,7 @@ export function App() {
       style={{
         "--sidebar-user-width": leftPanelWidth === null ? undefined : `${leftPanelWidth}px`,
         "--inspector-user-width": rightPanelWidth === null ? undefined : `${rightPanelWidth}px`,
+        "--side-chat-user-width": sideChatWidth === null ? undefined : `${sideChatWidth}px`,
         ...chatAppearanceStyle(chatAppearance),
       } as React.CSSProperties}>
       <header className="topbar">
@@ -4095,7 +4101,7 @@ export function App() {
               toolOutputs.select(toolOutputs.localTabs[toolOutputs.localTabs.length - 1].key);
             }
           }}><IconTerminal size={17} />{terminalTopbarTone && <span className={`term-topbar-badge term-status-dot ${terminalTopbarTone}`} aria-hidden="true" />}</button>}
-        {visibleChatId && <button type="button" className="chrome-button" aria-label="只读旁聊" title="只读旁聊"
+        {visibleChatId && <button type="button" className="chrome-button" aria-label="旁聊" title="旁聊"
           aria-expanded={sideVisible} onClick={() => setSideSource(sideVisible ? undefined : { parent: visibleChatId })}>
           <IconChat size={16} />
         </button>}
@@ -6237,9 +6243,16 @@ export function App() {
                       <span className="composer-reply-sender">
                         引用 {activeReplyTarget.senderName}：
                       </span>
-                      <span className="composer-reply-preview" title={activeReplyTarget.preview}>
-                        {activeReplyTarget.preview}
-                      </span>
+                      <div
+                        className="composer-reply-preview"
+                        title={formatQuotePreviewLine(activeReplyTarget.preview, 200)}
+                      >
+                        <MarkdownContent
+                          content={activeReplyTarget.preview}
+                          preserveLineBreaks
+                          className="composer-reply-md"
+                        />
+                      </div>
                       <button
                         type="button"
                         className="composer-reply-close"
@@ -6647,6 +6660,17 @@ export function App() {
           <SideChatPanel key={sideSource.parent} source={sideSource} name={activeChannel.name}
             runtime={activeRuntime || activeDmBot?.runtimeType}
             runtimeLabels={RUNTIME_SHORT_LABELS}
+            wide={sideChatWide}
+            onToggleWide={() => setSideChatWide(v => !v)}
+            resizeHandle={
+              <PanelResizeHandle
+                side="right"
+                onResize={width => {
+                  setSideChatWide(false);
+                  setSideChatWidth(width);
+                }}
+              />
+            }
             onClose={() => setSideSource(undefined)} onLocate={jumpToMessageById}
             onReturn={text => {
               if (activeChannelRef.current !== sideSource.parent) return;
