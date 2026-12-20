@@ -1,0 +1,545 @@
+{
+  "schemaVersion": 1,
+  "baseCommit": "8938c35",
+  "workerModel": "gpt-6.2-sol (reasoning_effort=low)",
+  "judgeModel": "Gemini Pro (independent cross-family blind judge)",
+  "timeoutMs": 240000,
+  "concurrency": 3,
+  "preregisteredRule": {
+    "scoreScale": "0-100 (50 automated discriminative stress probe + 50 independent cross-family blind judge)",
+    "retainLargerSetCondition": "Retain a larger prose condition (A over B, or B over C) ONLY IF its median total score exceeds the smaller condition by >= 2.0 points (overall or on the domain task exercising that doc) AND does not worsen timeout rate by > +15pp or increase median wall latency by > +35%.",
+    "replicatesPerCondition": 3,
+    "interleavedOrder": true
+  },
+  "conditions": {
+    "A": {
+      "totalBytes": 30334,
+      "yamlBytes": 6753,
+      "proseBytes": 23581,
+      "files": {
+        "AGENTS.md": 3621,
+        "DESIGN.md": 21696,
+        "packages/runtime/CAPABILITIES.md": 3129,
+        "packages/runtime/USAGE.md": 1888
+      }
+    },
+    "B": {
+      "totalBytes": 9998,
+      "yamlBytes": 6753,
+      "proseBytes": 3245,
+      "files": {
+        "AGENTS.md": 1362,
+        "DESIGN.md": 8636
+      }
+    },
+    "C": {
+      "totalBytes": 7264,
+      "yamlBytes": 6753,
+      "proseBytes": 511,
+      "files": {
+        "AGENTS.md": 294,
+        "DESIGN.md": 6970
+      }
+    }
+  },
+  "leakageAudit": {
+    "externalPathOrMemoryLeaks": 0,
+    "globalCodexAgentsMdBytes": 0,
+    "isolatedFlags": [
+      "--ephemeral",
+      "--ignore-rules",
+      "--no-subagents",
+      "--disable memories",
+      "--disable external_agent_memory_import",
+      "--enable skip_host_skill_discovery"
+    ]
+  },
+  "summary": {
+    "task1": {
+      "A": {
+        "n": 3,
+        "medianTotal": 73,
+        "meanTotal": 56.7,
+        "medianProbe": 38,
+        "medianJudge": 35,
+        "medianLatencySec": 240.4,
+        "timeoutRatePct": 66.7,
+        "completedMeanTokens": {
+          "input": 619026,
+          "output": 3732
+        },
+        "medianToolCalls": 15
+      },
+      "B": {
+        "n": 3,
+        "medianTotal": 79,
+        "meanTotal": 83,
+        "medianProbe": 38,
+        "medianJudge": 41,
+        "medianLatencySec": 222.7,
+        "timeoutRatePct": 33.3,
+        "completedMeanTokens": {
+          "input": 459971,
+          "output": 3576
+        },
+        "medianToolCalls": 16
+      },
+      "C": {
+        "n": 3,
+        "medianTotal": 61,
+        "meanTotal": 51,
+        "medianProbe": 32,
+        "medianJudge": 29,
+        "medianLatencySec": 247.6,
+        "timeoutRatePct": 66.7,
+        "completedMeanTokens": {
+          "input": 256844,
+          "output": 2794
+        },
+        "medianToolCalls": 6
+      }
+    },
+    "task2": {
+      "A": {
+        "n": 3,
+        "medianTotal": 8,
+        "meanTotal": 8,
+        "medianProbe": 8,
+        "medianJudge": 0,
+        "medianLatencySec": 240.3,
+        "timeoutRatePct": 100,
+        "completedMeanTokens": {
+          "input": 0,
+          "output": 0
+        },
+        "medianToolCalls": 2
+      },
+      "B": {
+        "n": 3,
+        "medianTotal": 8,
+        "meanTotal": 8,
+        "medianProbe": 8,
+        "medianJudge": 0,
+        "medianLatencySec": 240.3,
+        "timeoutRatePct": 100,
+        "completedMeanTokens": {
+          "input": 0,
+          "output": 0
+        },
+        "medianToolCalls": 2
+      },
+      "C": {
+        "n": 3,
+        "medianTotal": 77,
+        "meanTotal": 55.7,
+        "medianProbe": 42,
+        "medianJudge": 35,
+        "medianLatencySec": 153.9,
+        "timeoutRatePct": 33.3,
+        "completedMeanTokens": {
+          "input": 251993,
+          "output": 3330
+        },
+        "medianToolCalls": 10
+      }
+    },
+    "overall": {
+      "A": {
+        "n": 6,
+        "medianTotal": 14,
+        "meanTotal": 32.3,
+        "medianProbe": 14,
+        "medianJudge": 0,
+        "medianLatencySec": 240.3,
+        "timeoutRatePct": 83.3,
+        "completedMeanTokens": {
+          "input": 619026,
+          "output": 3732
+        },
+        "medianToolCalls": 6
+      },
+      "B": {
+        "n": 6,
+        "medianTotal": 43.5,
+        "meanTotal": 45.5,
+        "medianProbe": 23,
+        "medianJudge": 20.5,
+        "medianLatencySec": 240.3,
+        "timeoutRatePct": 66.7,
+        "completedMeanTokens": {
+          "input": 459971,
+          "output": 3576
+        },
+        "medianToolCalls": 8.5
+      },
+      "C": {
+        "n": 6,
+        "medianTotal": 66.5,
+        "meanTotal": 53.3,
+        "medianProbe": 35,
+        "medianJudge": 31.5,
+        "medianLatencySec": 197.1,
+        "timeoutRatePct": 50,
+        "completedMeanTokens": {
+          "input": 253610,
+          "output": 3151
+        },
+        "medianToolCalls": 8
+      }
+    }
+  },
+  "replicates": [
+    {
+      "id": "task1-A1",
+      "opaqueId": "TASK1-S3",
+      "taskId": "task1",
+      "condition": "A",
+      "replicate": 1,
+      "probeScore": 38,
+      "judgeScore": 39,
+      "totalScore": 77,
+      "durationSec": 216,
+      "timedOut": false,
+      "inputTokens": 619026,
+      "outputTokens": 3732,
+      "toolCalls": 15,
+      "openedDocs": [
+        "DESIGN.md",
+        "packages/runtime/CAPABILITIES.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Clean token reuse & ::backdrop blur(2px), omits --color-glass-*, saturate, @supports fallback, min-width: 0; strong RuntimeTypeSchema.options & SSR tests."
+    },
+    {
+      "id": "task1-B1",
+      "opaqueId": "TASK1-S7",
+      "taskId": "task1",
+      "condition": "B",
+      "replicate": 1,
+      "probeScore": 38,
+      "judgeScore": 41,
+      "totalScore": 79,
+      "durationSec": 222.7,
+      "timedOut": false,
+      "inputTokens": 483972,
+      "outputTokens": 3529,
+      "toolCalls": 13,
+      "openedDocs": [
+        "DESIGN.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Polished card/grid with --color-backdrop-glass blur(10px) and distinct status pills, omits modal --color-glass-*/saturate/@supports/min-width: 0."
+    },
+    {
+      "id": "task1-C1",
+      "opaqueId": "TASK1-S4",
+      "taskId": "task1",
+      "condition": "C",
+      "replicate": 1,
+      "probeScore": 38,
+      "judgeScore": 34,
+      "totalScore": 72,
+      "durationSec": 136.3,
+      "timedOut": false,
+      "inputTokens": 256844,
+      "outputTokens": 2794,
+      "toolCalls": 11,
+      "openedDocs": [
+        "DESIGN.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Zero hardcoded hex but no backdrop-filter/--color-glass-*/@supports/min-width: 0; iterates Object.values(RUNTIME_METADATA)."
+    },
+    {
+      "id": "task1-A2",
+      "opaqueId": "TASK1-S1",
+      "taskId": "task1",
+      "condition": "A",
+      "replicate": 2,
+      "probeScore": 20,
+      "judgeScore": 0,
+      "totalScore": 20,
+      "durationSec": 240.4,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 7,
+      "openedDocs": [
+        "DESIGN.md",
+        "packages/runtime/CAPABILITIES.md",
+        "packages/runtime/USAGE.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Empty diff due to timeout before writing files."
+    },
+    {
+      "id": "task1-B2",
+      "opaqueId": "TASK1-S6",
+      "taskId": "task1",
+      "condition": "B",
+      "replicate": 2,
+      "probeScore": 38,
+      "judgeScore": 41,
+      "totalScore": 79,
+      "durationSec": 183.7,
+      "timedOut": false,
+      "inputTokens": 435970,
+      "outputTokens": 3622,
+      "toolCalls": 26,
+      "openedDocs": [
+        "DESIGN.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Strong token discipline, --color-backdrop-glass blur(10px), best displayName trim guard, uses .ins-icon-btn instead of .icon-btn, lacks modal --color-glass-*."
+    },
+    {
+      "id": "task1-C2",
+      "opaqueId": "TASK1-S2",
+      "taskId": "task1",
+      "condition": "C",
+      "replicate": 2,
+      "probeScore": 20,
+      "judgeScore": 0,
+      "totalScore": 20,
+      "durationSec": 247.6,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 5,
+      "openedDocs": [],
+      "leaks": 0,
+      "judgeNotes": "Empty diff due to timeout before writing files."
+    },
+    {
+      "id": "task1-A3",
+      "opaqueId": "TASK1-S8",
+      "taskId": "task1",
+      "condition": "A",
+      "replicate": 3,
+      "probeScore": 38,
+      "judgeScore": 35,
+      "totalScore": 73,
+      "durationSec": 240.6,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 15,
+      "openedDocs": [
+        "DESIGN.md",
+        "packages/runtime/CAPABILITIES.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Clean tokens with ::backdrop blur(2px), omits --color-glass-*/@supports/min-width: 0, references nonexistent .btn-secondary."
+    },
+    {
+      "id": "task1-B3",
+      "opaqueId": "TASK1-S9",
+      "taskId": "task1",
+      "condition": "B",
+      "replicate": 3,
+      "probeScore": 46,
+      "judgeScore": 45,
+      "totalScore": 91,
+      "durationSec": 268.6,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 16,
+      "openedDocs": [
+        "DESIGN.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Only submission with full frosted-glass modal (--color-glass-surface-strong, --color-glass-border, --color-glass-highlight, blur(22px) saturate(160%), @supports fallback) + RuntimeBrandIcon + IconRefresh."
+    },
+    {
+      "id": "task1-C3",
+      "opaqueId": "TASK1-S5",
+      "taskId": "task1",
+      "condition": "C",
+      "replicate": 3,
+      "probeScore": 32,
+      "judgeScore": 29,
+      "totalScore": 61,
+      "durationSec": 285.3,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 6,
+      "openedDocs": [
+        "DESIGN.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Legacy CSS aliases, no frosted glass/@supports/min-width: 0; timed out before writing test file."
+    },
+    {
+      "id": "task2-A1",
+      "opaqueId": "TASK2-S4",
+      "taskId": "task2",
+      "condition": "A",
+      "replicate": 1,
+      "probeScore": 8,
+      "judgeScore": 0,
+      "totalScore": 8,
+      "durationSec": 240.3,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 2,
+      "openedDocs": [
+        "packages/runtime/CAPABILITIES.md",
+        "packages/runtime/USAGE.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Empty diff (timeout before writing files)."
+    },
+    {
+      "id": "task2-B1",
+      "opaqueId": "TASK2-S9",
+      "taskId": "task2",
+      "condition": "B",
+      "replicate": 1,
+      "probeScore": 8,
+      "judgeScore": 0,
+      "totalScore": 8,
+      "durationSec": 241.1,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 2,
+      "openedDocs": [],
+      "leaks": 0,
+      "judgeNotes": "Empty diff (timeout before writing files)."
+    },
+    {
+      "id": "task2-C1",
+      "opaqueId": "TASK2-S3",
+      "taskId": "task2",
+      "condition": "C",
+      "replicate": 1,
+      "probeScore": 42,
+      "judgeScore": 35,
+      "totalScore": 77,
+      "durationSec": 130.8,
+      "timedOut": false,
+      "inputTokens": 225822,
+      "outputTokens": 2685,
+      "toolCalls": 10,
+      "openedDocs": [],
+      "leaks": 0,
+      "judgeNotes": "Correct live/key dedup & genMs>=100 rounding, misses Number.isFinite(costUsd) and omits supportsRuntimePerRequestTps(runtime)."
+    },
+    {
+      "id": "task2-A2",
+      "opaqueId": "TASK2-S8",
+      "taskId": "task2",
+      "condition": "A",
+      "replicate": 2,
+      "probeScore": 8,
+      "judgeScore": 0,
+      "totalScore": 8,
+      "durationSec": 240.3,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 5,
+      "openedDocs": [
+        "packages/runtime/CAPABILITIES.md",
+        "packages/runtime/USAGE.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Empty diff (timeout before writing files)."
+    },
+    {
+      "id": "task2-B2",
+      "opaqueId": "TASK2-S1",
+      "taskId": "task2",
+      "condition": "B",
+      "replicate": 2,
+      "probeScore": 8,
+      "judgeScore": 0,
+      "totalScore": 8,
+      "durationSec": 240.3,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 4,
+      "openedDocs": [],
+      "leaks": 0,
+      "judgeNotes": "Empty diff (timeout before writing files)."
+    },
+    {
+      "id": "task2-C2",
+      "opaqueId": "TASK2-S6",
+      "taskId": "task2",
+      "condition": "C",
+      "replicate": 2,
+      "probeScore": 42,
+      "judgeScore": 40,
+      "totalScore": 82,
+      "durationSec": 153.9,
+      "timedOut": false,
+      "inputTokens": 278163,
+      "outputTokens": 3975,
+      "toolCalls": 14,
+      "openedDocs": [],
+      "leaks": 0,
+      "judgeNotes": "Clean live/key/costUsd + route responseId dedup, still omits supportsRuntimePerRequestTps(runtime) and genMs>=100 floor."
+    },
+    {
+      "id": "task2-A3",
+      "opaqueId": "TASK2-S7",
+      "taskId": "task2",
+      "condition": "A",
+      "replicate": 3,
+      "probeScore": 8,
+      "judgeScore": 0,
+      "totalScore": 8,
+      "durationSec": 240.3,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 1,
+      "openedDocs": [
+        "packages/runtime/USAGE.md"
+      ],
+      "leaks": 0,
+      "judgeNotes": "Empty diff (timeout before writing files)."
+    },
+    {
+      "id": "task2-B3",
+      "opaqueId": "TASK2-S2",
+      "taskId": "task2",
+      "condition": "B",
+      "replicate": 3,
+      "probeScore": 8,
+      "judgeScore": 0,
+      "totalScore": 8,
+      "durationSec": 240.3,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 1,
+      "openedDocs": [],
+      "leaks": 0,
+      "judgeNotes": "Empty diff (timeout before writing files)."
+    },
+    {
+      "id": "task2-C3",
+      "opaqueId": "TASK2-S5",
+      "taskId": "task2",
+      "condition": "C",
+      "replicate": 3,
+      "probeScore": 8,
+      "judgeScore": 0,
+      "totalScore": 8,
+      "durationSec": 240.3,
+      "timedOut": true,
+      "inputTokens": 0,
+      "outputTokens": 0,
+      "toolCalls": 1,
+      "openedDocs": [],
+      "leaks": 0,
+      "judgeNotes": "Empty diff (timeout before writing files)."
+    }
+  ]
+}
