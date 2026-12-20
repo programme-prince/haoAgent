@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { RuntimeTypeSchema, type RuntimeEvent, type RuntimeType } from "@haoagent/shared";
+import {
+  RuntimeTypeSchema,
+  supportsRuntimePerRequestTps,
+  type RuntimeEvent,
+  type RuntimeType,
+} from "@haoagent/shared";
 import { RuntimeManager } from "@haoagent/runtime";
 import { TurnGenerationMetrics } from "./generation-metrics.js";
 
@@ -28,7 +33,7 @@ it.each(RuntimeTypeSchema.options)("uses only paired requests for %s", runtime =
   const events: Bill[] = fixtures[runtime];
   events.forEach((e, i) => metrics.record(e.key ?? String(i), e));
   const totals = metrics.totals();
-  if (["claude-sdk", "codex-app", "opencode", "pi"].includes(runtime)) {
+  if (supportsRuntimePerRequestTps(runtime)) {
     expect(totals.genOutputTokens / (totals.genMs / 1000)).toBe(200);
   } else {
     expect(totals).toEqual({ genMs: 0, genOutputTokens: 0 });

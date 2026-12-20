@@ -30,6 +30,11 @@ export interface RuntimeCapabilities {
    * model requests (so >200K long-context pricing tiers must not be applied per-row blindly).
    */
   turnAggregatedUsage: boolean;
+  /**
+   * True when this runtime emits verifiable per-request generation timing samples
+   * eligible for TPS calculation in `TurnGenerationMetrics`.
+   */
+  supportsPerRequestTps: boolean;
 }
 
 export interface RuntimeMetadata {
@@ -56,6 +61,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: true,
       supportsLiveToolOutput: false,
       turnAggregatedUsage: true,
+      supportsPerRequestTps: true,
     },
     fallbackReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
@@ -74,6 +80,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: true,
       supportsLiveToolOutput: true,
       turnAggregatedUsage: false,
+      supportsPerRequestTps: true,
     },
     fallbackReasoningEfforts: ["low", "medium", "high", "xhigh"],
   },
@@ -92,6 +99,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: true,
       supportsLiveToolOutput: true,
       turnAggregatedUsage: false,
+      supportsPerRequestTps: true,
     },
     fallbackReasoningEfforts: [],
   },
@@ -112,6 +120,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: false,
       supportsLiveToolOutput: false,
       turnAggregatedUsage: false,
+      supportsPerRequestTps: true,
     },
     fallbackReasoningEfforts: ["off", "minimal", "low", "medium", "high", "xhigh"],
   },
@@ -130,6 +139,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: false,
       supportsLiveToolOutput: false,
       turnAggregatedUsage: true,
+      supportsPerRequestTps: false,
     },
     fallbackReasoningEfforts: [],
   },
@@ -151,6 +161,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: true,
       supportsLiveToolOutput: false,
       turnAggregatedUsage: true,
+      supportsPerRequestTps: false,
     },
     fallbackReasoningEfforts: [],
   },
@@ -169,6 +180,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: false,
       supportsLiveToolOutput: false,
       turnAggregatedUsage: false,
+      supportsPerRequestTps: false,
     },
     fallbackReasoningEfforts: [],
   },
@@ -187,6 +199,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportsHostApproval: false,
       supportsLiveToolOutput: false,
       turnAggregatedUsage: false,
+      supportsPerRequestTps: false,
     },
     fallbackReasoningEfforts: [],
   },
@@ -260,4 +273,11 @@ export function isTurnAggregatedUsageRuntime(
   capabilities?: RuntimeCapabilities
 ): boolean {
   return Boolean((capabilities ?? getRuntimeCapabilities(type))?.turnAggregatedUsage);
+}
+
+export function supportsRuntimePerRequestTps(
+  type?: string,
+  capabilities?: RuntimeCapabilities
+): boolean {
+  return Boolean((capabilities ?? getRuntimeCapabilities(type))?.supportsPerRequestTps);
 }

@@ -23,7 +23,7 @@
 要点：
 
 - `pnpm dev:desktop` 只编译 `apps/desktop` 自己，**不会**构建 `web-ui`、`daemon` 或 `shared`。只改 `web-ui` 时不要只重启，否则加载的仍是旧 bundle。
-- 桌面端在 `packages/web-ui/dist/index.html` 存在时直接加载该文件（`apps/desktop/src/desktop-app.ts:350`）；该文件不存在时才回退到 Vite 5173。所以要靠 Vite 热更新，需设置 `HAOAGENT_WEB_URL=http://127.0.0.1:5173` 并同时运行 `pnpm dev:web`。
+- 桌面端在 `packages/web-ui/dist/index.html` 存在时直接加载该文件（`apps/desktop/src/desktop-app.ts`）；该文件不存在时才回退到 Vite 5173。所以要靠 Vite 热更新，需设置 `HAOAGENT_WEB_URL=http://127.0.0.1:5173` 并同时运行 `pnpm dev:web`。
 - daemon 端口 `18790` 已被健康实例占用时会被直接复用（`ensureDaemonRunning`）。如果 daemon 是外部启动的（例如另开了 `pnpm dev:daemon`），重启桌面端不会替换它，改完 daemon 代码要单独结束该进程。
 - 交付前用 `pnpm --filter @haoagent/web-ui build` 确认构建通过；`dist/` 不入库，不要提交。
 

@@ -15,6 +15,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "..");
 export const DESIGN_MD_PATH = path.join(REPO_ROOT, "DESIGN.md");
 export const TOKENS_CSS_PATH = path.join(REPO_ROOT, "packages", "web-ui", "src", "tokens.css");
+export const WEB_UI_SRC_DIR = path.join(REPO_ROOT, "packages", "web-ui", "src");
+
+export const LEGACY_STYLES_RATCHET = Object.freeze({
+  halfPixelFontSize: 126,
+  nonScaleBorderRadius: 89,
+  forbiddenHexColor: 50,
+});
+
+const ALLOWED_FONT_WEIGHTS = new Set([400, 500, 600]);
+const INTEGER_PX_RE = /^\d+px$/;
+const FORBIDDEN_HEX_RE = /#(2563eb|3b82f6|1d4ed8|60a5fa|f3f4f6|e5e7eb|d1d5db|9ca3af|6b7280|4b5563|374151|1f2937|111827)\b/gi;
+const HALF_PIXEL_FONT_SIZE_RE = /font-size\s*:\s*(\d+\.\d+)px\b/gi;
+const NON_SCALE_RADIUS_DECL_RE = /border(?:-(?:top|bottom)-(?:left|right))?-radius\s*:([^;{}]+)/gi;
+const NON_SCALE_RADIUS_VALUE_RE = /(?<![A-Za-z0-9_.-])((?:3|5|7|9|10|11|13|14|15)(?:\.\d+)?|\d+\.\d+)px\b/gi;
 
 const CANONICAL_SECTIONS = [
   ["Overview", "Brand & Style"],
@@ -155,6 +169,24 @@ export function contrastRatio(hexA, hexB) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+export function parseCssAlpha(color) {
+  const s = String(color ?? "").trim();
+  const rgbaMatch = s.match(/^rgba?\(\s*[^,/)"]+\s*,\s*[^,/)"]+\s*,\s*[^,/)"]+\s*,\s*([0-9.]+%?)\s*\)$/i);
+  if (rgbaMatch) {
+    const raw = rgbaMatch[1];
+    return raw.endsWith("%") ? parseFloat(raw) / 100 : parseFloat(raw);
+  }
+  const slashMatch = s.match(/^rgba?\(\s*[^/)]+\/\s*([0-9.]+%?)\s*\)$/i);
+  if (slashMatch) {
+    const raw = slashMatch[1];
+    return raw.endsWith("%") ? parseFloat(raw) / 100 : parseFloat(raw);
+  }
+  const hex8 = s.match(/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})$/);
+  if (hex8) return parseInt(hex8[1], 16) / 255;
+  if (/^#[0-9a-fA-F]{6}$/.test(s) || /^#[0-9a-fA-F]{3}$/.test(s)) return 1;
+  return null;
+}
+
 export function parseDesignMd(markdown) {
   const errors = [];
   const warnings = [];
@@ -277,8 +309,16 @@ export function validateDesignMd(markdown, repoRoot = REPO_ROOT) {
   if (tokens.typography) {
     for (const [name, entry] of Object.entries(tokens.typography)) {
       if (!entry || typeof entry !== "object") continue;
-      if (entry.fontSize && !DIMENSION_RE.test(String(entry.fontSize))) {
-        errors.push(`Invalid fontSize at "typography.${name}": "${entry.fontSize}"`);
+      if (entry.fontSize) {
+        const sizeStr = String(entry.fontSize);
+        if (!DIMENSION_RE.test(sizeStr)) {
+          errors.push(`Invalid fontSize at "typography.${name}": "${entry.fontSize}"`);
+        } else if (sizeStr.endsWith("px") && !INTEGER_PX_RE.test(sizeStr)) {
+          errors.push(`Half-pixel fontSize forbidden at "typography.${name}": "${entry.fontSize}"`);
+        }
+      }
+      if (entry.fontWeight !== undefined && !ALLOWED_FONT_WEIGHTS.has(Number(entry.fontWeight))) {
+        errors.push(`Disallowed fontWeight at "typography.${name}": "${entry.fontWeight}" (allowed: 400, 500, 600)`);
       }
       if (entry.letterSpacing && !DIMENSION_RE.test(String(entry.letterSpacing))) {
         errors.push(`Invalid letterSpacing at "typography.${name}": "${entry.letterSpacing}"`);
@@ -322,7 +362,7 @@ export function validateDesignMd(markdown, repoRoot = REPO_ROOT) {
       continue;
     }
     if (!fs.existsSync(target)) {
-      warnings.push(`Missing external reference target: "@${ref}"`);
+      errors.push(`Missing external reference target: "@${ref}"`);
     }
   }
 
@@ -333,7 +373,11 @@ export function validateDesignMd(markdown, repoRoot = REPO_ROOT) {
       ["colors.primary", tokens.colors.primary, "colors.surface", bg],
       ["colors.secondary", tokens.colors.secondary, "colors.surface", bg],
       ["colors.accent", tokens.colors.accent, "colors.surface", bg],
+      ["colors.accent-hover", tokens.colors["accent-hover"], "colors.surface", bg],
+      ["colors.success", tokens.colors.success, "colors.surface", bg],
+      ["colors.warning", tokens.colors.warning, "colors.surface", bg],
       ["colors.error", tokens.colors.error, "colors.surface", bg],
+      ["colors.unread", tokens.colors.unread, "colors.surface", bg],
       ["colors.on-primary", tokens.colors["on-primary"], "colors.primary", tokens.colors.primary],
     ];
     for (const [fgName, fgVal, bgName, bgVal] of pairs) {
@@ -345,7 +389,205 @@ export function validateDesignMd(markdown, repoRoot = REPO_ROOT) {
     }
   }
 
+  // 9. Frosted glass opacity floor (alpha >= 0.65)
+  if (tokens.colors && typeof tokens.colors === "object") {
+    for (const [name, val] of Object.entries(tokens.colors)) {
+      if (!name.startsWith("glass-surface")) continue;
+      const alpha = parseCssAlpha(val);
+      if (alpha !== null && alpha < 0.65) {
+        errors.push(`Glass surface alpha too low (${alpha} < 0.65) at "colors.${name}": "${val}"`);
+      }
+    }
+  }
+
   return { tokens, errors, warnings };
+}
+
+function walkFilesByExt(dir, ext, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkFilesByExt(full, ext, out);
+    else if (entry.name.endsWith(ext)) out.push(full);
+  }
+  return out;
+}
+
+function stripCssCommentsPreservingLines(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "));
+}
+
+function hasGuardIgnoreComment(lines, lineIndex) {
+  const cur = lines[lineIndex] ?? "";
+  const prev = lineIndex > 0 ? lines[lineIndex - 1] : "";
+  return cur.includes("design-guard-ignore") || prev.includes("design-guard-ignore");
+}
+
+export function scanCssSource(cssText) {
+  const rawLines = cssText.split(/\r?\n/);
+  const stripped = stripCssCommentsPreservingLines(cssText);
+  const strippedLines = stripped.split(/\r?\n/);
+
+  const findings = {
+    halfPixelFontSize: [],
+    nonScaleBorderRadius: [],
+    forbiddenHexColor: [],
+  };
+
+  for (let i = 0; i < strippedLines.length; i++) {
+    if (hasGuardIgnoreComment(rawLines, i)) continue;
+    const line = strippedLines[i];
+    const lineNo = i + 1;
+
+    for (const m of line.matchAll(HALF_PIXEL_FONT_SIZE_RE)) {
+      findings.halfPixelFontSize.push({ line: lineNo, value: `${m[1]}px` });
+    }
+
+    for (const decl of line.matchAll(NON_SCALE_RADIUS_DECL_RE)) {
+      const valueWithoutCalc = decl[1].replace(/calc\([^)]*\)/gi, "");
+      let matched = false;
+      for (const m of valueWithoutCalc.matchAll(NON_SCALE_RADIUS_VALUE_RE)) {
+        findings.nonScaleBorderRadius.push({ line: lineNo, value: `${m[1]}px` });
+        matched = true;
+        break;
+      }
+      if (matched) continue;
+    }
+
+    const withoutUrl = line.replace(/url\([^)]*\)/gi, "");
+    for (const m of withoutUrl.matchAll(FORBIDDEN_HEX_RE)) {
+      findings.forbiddenHexColor.push({ line: lineNo, value: `#${m[1].toLowerCase()}` });
+    }
+  }
+
+  return findings;
+}
+
+export function validateCssDesign(
+  webUiSrcDir = WEB_UI_SRC_DIR,
+  { legacyRatchet = LEGACY_STYLES_RATCHET, checkTopbarNoDrag = true } = {}
+) {
+  const errors = [];
+  const cssFiles = walkFilesByExt(webUiSrcDir, ".css").sort();
+
+  for (const filePath of cssFiles) {
+    const rel = path.relative(webUiSrcDir, filePath).replace(/\\/g, "/");
+    if (rel === "tokens.css") continue;
+    const content = fs.readFileSync(filePath, "utf8");
+    const findings = scanCssSource(content);
+
+    if (rel === "styles.css") {
+      for (const [rule, cap] of Object.entries(legacyRatchet)) {
+        const count = findings[rule].length;
+        if (count > cap) {
+          errors.push(
+            `Legacy styles.css ratchet exceeded for "${rule}": ${count} > ${cap}. Do not add new violations.`
+          );
+        }
+      }
+      if (checkTopbarNoDrag) {
+        const stripped = stripCssCommentsPreservingLines(content);
+        if (!/\.topbar\s+:is\([^{]*\bbutton\b[^{]*\)\s*\{[^}]*-webkit-app-region\s*:\s*no-drag/i.test(stripped)) {
+          errors.push('Missing default ".topbar :is(button, ...) { -webkit-app-region: no-drag; }" rule in styles.css');
+        }
+      }
+      continue;
+    }
+
+    for (const [rule, items] of Object.entries(findings)) {
+      for (const item of items) {
+        errors.push(`CSS design violation (${rule}) in ${rel}:${item.line} (${item.value})`);
+      }
+    }
+  }
+
+  return { errors };
+}
+
+function scanJsxButtonOpeningTags(source) {
+  const tags = [];
+  let i = 0;
+  const len = source.length;
+  while (i < len) {
+    const start = source.indexOf("<button", i);
+    if (start === -1) break;
+    const after = source[start + 7];
+    if (after && !/[\s/>]/.test(after)) {
+      i = start + 7;
+      continue;
+    }
+    let pos = start + 7;
+    let braceDepth = 0;
+    let quote = null;
+    while (pos < len) {
+      const ch = source[pos];
+      if (quote) {
+        if (ch === "\\" && quote !== "`") {
+          pos += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        pos++;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+        pos++;
+        continue;
+      }
+      if (ch === "{") {
+        braceDepth++;
+        pos++;
+        continue;
+      }
+      if (ch === "}") {
+        if (braceDepth > 0) braceDepth--;
+        pos++;
+        continue;
+      }
+      if (ch === ">" && braceDepth === 0) {
+        tags.push({ start, attrs: source.slice(start + 7, pos) });
+        pos++;
+        break;
+      }
+      pos++;
+    }
+    i = pos;
+  }
+  return tags;
+}
+
+export function scanIconButtonSource(tsxText, relPath = "component.tsx") {
+  const errors = [];
+  const rawLines = tsxText.split(/\r?\n/);
+  for (const { start, attrs } of scanJsxButtonOpeningTags(tsxText)) {
+    const hasIconBtnClass =
+      /\bclassName\s*=\s*(?:"[^"]*\bicon-btn\b[^"]*"|'[^']*\bicon-btn\b[^']*'|\{[^}]*\bicon-btn\b[^}]*\})/s.test(
+        attrs
+      );
+    if (!hasIconBtnClass) continue;
+    const lineIndex = tsxText.slice(0, start).split(/\r?\n/).length - 1;
+    if (hasGuardIgnoreComment(rawLines, lineIndex) || attrs.includes("design-guard-ignore")) continue;
+    const hasAccessibleName =
+      /\b(?:title|aria-label|aria-labelledby)\s*=/.test(attrs) || /\{\s*\.\.\./.test(attrs);
+    if (!hasAccessibleName) {
+      errors.push(`Unlabeled icon-btn in ${relPath}:${lineIndex + 1} (add title or aria-label)`);
+    }
+  }
+  return errors;
+}
+
+export function validateIconButtonLabels(webUiSrcDir = WEB_UI_SRC_DIR) {
+  const errors = [];
+  const tsxFiles = walkFilesByExt(webUiSrcDir, ".tsx")
+    .filter((f) => !f.endsWith(".test.tsx"))
+    .sort();
+  for (const filePath of tsxFiles) {
+    const rel = path.relative(webUiSrcDir, filePath).replace(/\\/g, "/");
+    const content = fs.readFileSync(filePath, "utf8");
+    errors.push(...scanIconButtonSource(content, rel));
+  }
+  return { errors };
 }
 
 export function renderTokensCss(tokens) {
@@ -438,7 +680,14 @@ function main() {
       console.error(`[design-tokens] ERROR: ${path.relative(REPO_ROOT, TOKENS_CSS_PATH)} is out of sync with DESIGN.md. Run \`pnpm design:sync\`.`);
       process.exit(1);
     }
-    console.log(`[design-tokens] OK: DESIGN.md valid (${warnings.length} warnings) and tokens.css in sync`);
+    const cssCheck = validateCssDesign(WEB_UI_SRC_DIR);
+    const a11yCheck = validateIconButtonLabels(WEB_UI_SRC_DIR);
+    const guardErrors = [...cssCheck.errors, ...a11yCheck.errors];
+    if (guardErrors.length > 0) {
+      for (const e of guardErrors) console.error(`[design-tokens] ERROR: ${e}`);
+      process.exit(1);
+    }
+    console.log(`[design-tokens] OK: DESIGN.md valid (${warnings.length} warnings), tokens.css in sync, CSS & a11y guards passed`);
     return;
   }
 

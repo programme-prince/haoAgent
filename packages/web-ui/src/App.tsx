@@ -7593,6 +7593,8 @@ export function App() {
               <button
                 type="button"
                 className="icon-btn"
+                title="关闭"
+                aria-label="关闭"
                 disabled={deleteBusy}
                 onClick={() => setDeleteDialog(null)}
               >

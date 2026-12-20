@@ -11,6 +11,7 @@ import {
   sideChatEngine,
   supportsRuntimeApprovalPolicy,
   supportsRuntimeNativeContext,
+  supportsRuntimePerRequestTps,
   supportsRuntimeReviewOnly,
   type RuntimeEvent,
 } from "@haoagent/shared";
@@ -22,6 +23,7 @@ import * as auth from "./auth-status.js";
 import * as processTools from "./shared/process.js";
 import { StdioJsonRpcClient } from "./jsonrpc/stdio-client.js";
 import { RuntimeManager } from "./manager.js";
+import { RequestClock, requestUsage } from "./request-timing.js";
 import { classifyApprovalActionType } from "./shared/approval.js";
 import { TodoPlanTracker, extractTodoPlanSteps } from "./shared/plan-extract.js";
 
@@ -45,6 +47,7 @@ describe("Cross-engine runtime capability contracts", () => {
       expect(supportsRuntimeNativeContext(type)).toBe(meta.capabilities.supportsNativeContextUsage);
       expect(supportsRuntimeReviewOnly(type)).toBe(meta.capabilities.supportsReviewOnly);
       expect(isTurnAggregatedUsageRuntime(type)).toBe(meta.capabilities.turnAggregatedUsage);
+      expect(supportsRuntimePerRequestTps(type)).toBe(meta.capabilities.supportsPerRequestTps);
     }
 
     // Interactive runtime list must match InteractiveRuntimeTypeSchema exactly.
@@ -101,6 +104,38 @@ describe("Cross-engine runtime capability contracts", () => {
     expect(isTurnAggregatedUsageRuntime("codex-app")).toBe(false);
     expect(isTurnAggregatedUsageRuntime("opencode")).toBe(false);
     expect(isTurnAggregatedUsageRuntime("pi")).toBe(false);
+
+    // Per-request TPS eligibility must stay typed on RUNTIME_METADATA rather than hardcoded.
+    expect(supportsRuntimePerRequestTps("claude-sdk")).toBe(true);
+    expect(supportsRuntimePerRequestTps("codex-app")).toBe(true);
+    expect(supportsRuntimePerRequestTps("opencode")).toBe(true);
+    expect(supportsRuntimePerRequestTps("pi")).toBe(true);
+    expect(supportsRuntimePerRequestTps("antigravity")).toBe(false);
+    expect(supportsRuntimePerRequestTps("acp")).toBe(false);
+    expect(supportsRuntimePerRequestTps("pty")).toBe(false);
+    expect(supportsRuntimePerRequestTps("mock")).toBe(false);
+  });
+
+  it("enforces RequestClock monotonicity, 100ms noise floor, reset, and requestUsage pairing", () => {
+    const clock = new RequestClock();
+    expect(clock.duration()).toBeUndefined();
+    clock.delta(1000);
+    expect(clock.duration()).toBeUndefined();
+    clock.delta(1099);
+    expect(clock.duration()).toBeUndefined(); // < 100ms noise floor
+    clock.delta(1250);
+    expect(clock.duration()).toBe(250);
+    expect(clock.duration(1500)).toBe(500);
+    expect(clock.duration(1200)).toBeUndefined(); // end < last rejected
+    clock.reset();
+    expect(clock.duration()).toBeUndefined();
+
+    expect(requestUsage("req-1", { input: 10, output: 20, cached: null }, 250)).toEqual({
+      type: "usage",
+      key: "req-1",
+      usage: { input: 10, output: 20, cached: null },
+      requests: [{ id: "req-1", usage: { input: 10, output: 20, cached: null }, genMs: 250 }],
+    });
   });
 });
 

@@ -119,6 +119,10 @@ body,
   -webkit-app-region: drag;
 }
 
+.topbar :is(button, a, input, select, textarea, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])) {
+  -webkit-app-region: no-drag;
+}
+
 .topbar-main {
   display: flex;
   align-items: stretch;

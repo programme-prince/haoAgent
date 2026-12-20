@@ -23,13 +23,13 @@ description: Original warm-porcelain and mineral-teal desktop design system craf
 色彩体系定义于下方 YAML，经 `pnpm design:sync` 导出为 `--color-*` CSS 变量，并在 `@packages/web-ui/src/styles.css` 顶层映射为组件语义变量；后续扩展暗黑模式可在 `colors` 下增加 `light` / `dark` 分组。
 
 - **品牌墨色与文字层级**：
-  - `primary` (`#14262b` / 深墨青)：核心文字、标题与主按钮背景，在 `surface` 上对比度 `15.1:1`（WCAG AAA）。
+  - `primary` (`#14262b` / 深墨青)：核心文字、标题与主按钮背景，在 `surface` 上对比度 `15.52:1`（WCAG AAA）。
   - `primary-hover` (`#1f3940`)：主按钮悬停态。
-  - `on-primary` (`#fcfcfa`)：深墨背景上的柔白文字。
-  - `secondary` (`#4a595e` / 烟青灰)：次级正文、表单标签与默认图标，对比度 `7.1:1`（WCAG AAA）。
+  - `on-primary` (`#ffffff`)：深墨背景上的柔白文字。
+  - `secondary` (`#4a595e` / 烟青灰)：次级正文、表单标签与默认图标，对比度 `7.23:1`（WCAG AAA）。
   - `muted` (`#7c878b` / 浅矿灰)：时间戳、占位符与弱辅助说明（仅用于非核心正文）。
 - **品牌交互色（Hao Mineral Teal）**：
-  - `accent` (`#0f766e` / 矿石青)：输入框聚焦、选中卡片描边、`@Bot` 提及高亮、左侧导航激活指示与主链接，对比度 `5.4:1`（WCAG AA）。
+  - `accent` (`#0f766e` / 矿石青)：输入框聚焦、选中卡片描边、`@Bot` 提及高亮、左侧导航激活指示与主链接，对比度 `5.43:1`（WCAG AA）。
   - `accent-hover` (`#115e59`)：深青悬停态。
   - `accent-soft` (`rgba(15, 118, 110, 0.065)`)：极浅青透明底色，用于选中选项、激活标签与高亮胶囊。
   - `accent-ring` (`rgba(15, 118, 110, 0.16)`)：轻柔焦点光环。
