@@ -1,7 +1,4 @@
 import { SideChats } from "./side-chat.js";
-import { readClaudeContext } from "./claude-context.js";
-import { readCodexContext } from "./codex-context.js";
-import { readOpenCodeContext } from "./opencode-context.js";
 import {
   buildAvailableRuntimesSummaryForListSubsessions,
   buildLeanSubsessionPromptContext,
@@ -26,9 +23,15 @@ import {
   getBotWorkspaceDir,
   getGroupDir,
   getGroupWorkspaceDir,
+  isInteractiveRuntimeType,
+  isTurnAggregatedUsageRuntime,
   normalizeMcpServerPayload,
+  normalizeRuntimeApprovalPolicy,
   resolveReasoningEffortForModel,
+  RUNTIME_SHORT_LABELS,
   sideChatEngine,
+  supportsRuntimeApprovalPolicy,
+  supportsRuntimeNativeContext,
   SHARED_SYSTEM_PROMPT_BASE,
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -250,26 +253,10 @@ interface BotTurnParams {
 
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
 
-const INTERACTIVE_RUNTIME_SET = new Set<InteractiveRuntimeType>([
-  "codex-app",
-  "claude-sdk",
-  "antigravity",
-  "opencode",
-  "pi",
-]);
-
-const RUNTIME_DISPLAY_LABELS: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
-  acp: "ACP",
-  mock: "Mock",
-};
+const RUNTIME_DISPLAY_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
 function isInteractiveRuntime(rt: string | undefined): rt is InteractiveRuntimeType {
-  return Boolean(rt && INTERACTIVE_RUNTIME_SET.has(rt as InteractiveRuntimeType));
+  return isInteractiveRuntimeType(rt);
 }
 
 interface SubsessionRunRecord {
@@ -302,22 +289,7 @@ function normalizeSessionApprovalPolicy(
   policy: ApprovalPolicy,
   runtimeType?: BotConfig["runtimeType"]
 ): ApprovalPolicy {
-  if (!runtimeType) return policy;
-  if (
-    policy === "auto-safe" &&
-    runtimeType !== "codex-app" &&
-    runtimeType !== "claude-sdk" &&
-    runtimeType !== "mock"
-  ) {
-    return "ask-all";
-  }
-  if (
-    policy === "full-auto" &&
-    !["codex-app", "claude-sdk", "antigravity", "opencode", "pi", "mock"].includes(runtimeType)
-  ) {
-    return "ask-all";
-  }
-  return policy;
+  return normalizeRuntimeApprovalPolicy(policy, runtimeType);
 }
 
 function isDefaultSubsessionName(name: string): boolean {
@@ -809,7 +781,14 @@ export class CollabEngine implements HubBackendBridge {
         throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
       }
     }
-    if (policy === "full-auto" && !["codex-app", "claude-sdk", "antigravity", "opencode", "pi"].includes(channel.session.runtimeType)) {
+    if (
+      policy === "full-auto" &&
+      !supportsRuntimeApprovalPolicy(
+        channel.session.runtimeType,
+        "full-auto",
+        this.runtimeManager.getCapabilities(channel.session.runtimeType)
+      )
+    ) {
       throw new Error("此代理不支持完全权限");
     }
     this.db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, ?)
@@ -823,37 +802,42 @@ export class CollabEngine implements HubBackendBridge {
     channelId: string,
     patch: UpdateSessionConfigInput
   ): Promise<ChannelRecord> {
-    const channel = this.getChannel(channelId);
+    let channel = this.getChannel(channelId);
     if (!channel?.session) throw new Error("只能为 Bot 私聊设置会话配置");
-    if (patch.runtimeType && patch.runtimeType !== channel.session.runtimeType) {
-      if (channel.session.busy) {
-        throw new Error("当前会话正在运行，请等待或停止后再切换智能体引擎");
-      }
-      this.db
-        .prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'")
-        .run(channelId);
-    }
-
     const nextRuntime = patch.runtimeType ?? channel.session.runtimeType;
-    const nextPolicy = patch.approvalPolicy ?? channel.session.approvalPolicy;
-
-    if (patch.approvalPolicy) {
-      if (nextPolicy === "auto-safe") {
-        const bot = this.botRegistry.getBot(channel.memberBotIds[0]);
-        const override =
-          (bot?.runtimeType === nextRuntime ? bot.runtimeConfig.binary : undefined) ||
-          this.settingsStore?.getSettings().runtimeBinaryOverrides?.[nextRuntime];
-        const supported = await this.runtimeManager.checkHealth(nextRuntime, override);
-        if (!supported.automaticApproval?.available) {
-          throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
-        }
-      }
-      if (nextPolicy === "full-auto" && !["codex-app", "claude-sdk", "antigravity", "opencode", "pi"].includes(nextRuntime)) {
-        throw new Error("此代理不支持完全权限");
-      }
+    if (nextRuntime !== channel.session.runtimeType && channel.session.busy) {
+      throw new Error("当前会话正在运行，请等待或停止后再切换智能体引擎");
     }
 
-    const runtimeChanged = Boolean(patch.runtimeType && patch.runtimeType !== channel.session.runtimeType);
+    if (patch.approvalPolicy === "auto-safe") {
+      const bot = this.botRegistry.getBot(channel.memberBotIds[0]);
+      const override =
+        (bot?.runtimeType === nextRuntime ? bot.runtimeConfig.binary : undefined) ||
+        this.settingsStore?.getSettings().runtimeBinaryOverrides?.[nextRuntime];
+      const supported = await this.runtimeManager.checkHealth(nextRuntime, override);
+      if (!supported.automaticApproval?.available) {
+        throw new Error(supported.automaticApproval?.reason ?? "此代理不支持原生自动审查");
+      }
+      channel = this.getChannel(channelId);
+      if (!channel?.session) throw new Error("只能为 Bot 私聊设置会话配置");
+      if (!patch.runtimeType && channel.session.runtimeType !== nextRuntime) {
+        throw new Error("审批校验期间会话引擎已变更，请重试");
+      }
+    } else if (
+      patch.approvalPolicy === "full-auto" &&
+      !supportsRuntimeApprovalPolicy(
+        nextRuntime,
+        "full-auto",
+        this.runtimeManager.getCapabilities(nextRuntime)
+      )
+    ) {
+      throw new Error("此代理不支持完全权限");
+    }
+
+    const runtimeChanged = nextRuntime !== channel.session.runtimeType;
+    if (runtimeChanged && channel.session.busy) {
+      throw new Error("当前会话正在运行，请等待或停止后再切换智能体引擎");
+    }
     const existingRow = this.db
       .prepare("SELECT runtime_type, approval_policy, model, reasoning_effort FROM dm_session_settings WHERE channel_id = ?")
       .get(channelId) as
@@ -866,7 +850,10 @@ export class CollabEngine implements HubBackendBridge {
       | undefined;
 
     const storedRuntime = patch.runtimeType ?? existingRow?.runtime_type ?? null;
-    const storedPolicy = patch.approvalPolicy ?? existingRow?.approval_policy ?? channel.session.approvalPolicy;
+    const inheritedPolicy = runtimeChanged
+      ? normalizeRuntimeApprovalPolicy(channel.session.approvalPolicy, nextRuntime)
+      : existingRow?.approval_policy ?? channel.session.approvalPolicy;
+    const storedPolicy = patch.approvalPolicy ?? inheritedPolicy;
     const storedModel =
       patch.model !== undefined
         ? patch.model?.trim() || null
@@ -880,8 +867,14 @@ export class CollabEngine implements HubBackendBridge {
           ? null
           : existingRow?.reasoning_effort ?? null;
 
-    this.db
-      .prepare(
+    this.db.exec("BEGIN");
+    try {
+      if (runtimeChanged) {
+        this.db
+          .prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'")
+          .run(channelId);
+      }
+      this.db.prepare(
         `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(channel_id) DO UPDATE SET
@@ -889,8 +882,12 @@ export class CollabEngine implements HubBackendBridge {
            approval_policy = excluded.approval_policy,
            model = excluded.model,
            reasoning_effort = excluded.reasoning_effort`
-      )
-      .run(channelId, storedRuntime, storedPolicy, storedModel, storedEffort);
+      ).run(channelId, storedRuntime, storedPolicy, storedModel, storedEffort);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
 
     const updated = this.getChannel(channelId)!;
     this.eventBus.emit(channelId, "channel-update", { type: "channel.updated", channel: updated });
@@ -1253,10 +1250,12 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
-  async getClaudeContext(channelId: string) {
+  async getChannelContextUsage(channelId: string) {
     const channel = this.getChannel(channelId);
     const rt = channel?.session?.runtimeType;
-    if (!channel || (rt !== "claude-sdk" && rt !== "opencode" && rt !== "codex-app")) return null;
+    if (!channel || !rt || !supportsRuntimeNativeContext(rt, this.runtimeManager.getCapabilities(rt))) {
+      return null;
+    }
     const botId = channel.memberBotIds[0];
     const row = this.db.prepare(`SELECT external_session_id, cwd, created_at, last_active_at FROM runtime_sessions
       WHERE channel_id = ? AND bot_id = ? AND runtime_type = ? AND status = 'active'`)
@@ -1267,16 +1266,20 @@ export class CollabEngine implements HubBackendBridge {
         last_active_at: string;
       } | undefined;
     if (!row) return null;
-    if (rt === "opencode") {
-      return readOpenCodeContext(row.external_session_id);
-    }
     const bot = this.botRegistry.getBot(botId);
-    if (rt === "codex-app") {
-      const codexHome = bot?.runtimeConfig.env?.CODEX_HOME || undefined;
-      return readCodexContext(row.external_session_id, row.created_at, codexHome, row.last_active_at);
-    }
-    const configDir = bot?.runtimeType === "claude-sdk" ? bot.runtimeConfig.env?.CLAUDE_CONFIG_DIR : undefined;
-    return readClaudeContext(row.cwd, row.external_session_id, configDir || undefined);
+    const env = bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined;
+    return this.runtimeManager.readContextUsage(rt, {
+      externalSessionId: row.external_session_id,
+      cwd: row.cwd,
+      createdAt: row.created_at,
+      lastActiveAt: row.last_active_at,
+      env,
+    });
+  }
+
+  /** @deprecated Use `getChannelContextUsage` instead. */
+  async getClaudeContext(channelId: string) {
+    return this.getChannelContextUsage(channelId);
   }
 
   messageContext(channelId: string, messageId: string, windowSize = 8): MessageRecord[] {
@@ -2853,9 +2856,11 @@ export class CollabEngine implements HubBackendBridge {
         mcpServers,
         resumeExternalSessionId: existingSession?.external_session_id,
         runtimeConfig: effectiveRuntimeConfig,
-        approvalPolicy:
+        approvalPolicy: normalizeRuntimeApprovalPolicy(
           params.channel.session?.approvalPolicy ??
-          this.resolveDefaultApprovalPolicy(bot, runtimeType),
+            this.resolveDefaultApprovalPolicy(bot, runtimeType),
+          runtimeType
+        ),
       });
 
       signal.throwIfAborted();
@@ -3128,10 +3133,10 @@ export class CollabEngine implements HubBackendBridge {
           // roll-up can replace it, and never feeds the turn's own output metrics.
           const keyPrefix = ev.live ? "live:" : "";
           try {
-            const insertStmt = this.db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,cache_write,reported_cost_usd,at)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
+            const insertStmt = this.db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,cache_write,reported_cost_usd,aggregated,at)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
               input=excluded.input, output=excluded.output, cached=excluded.cached,
-              cache_write=excluded.cache_write, reported_cost_usd=excluded.reported_cost_usd, model=excluded.model`);
+              cache_write=excluded.cache_write, reported_cost_usd=excluded.reported_cost_usd, aggregated=excluded.aggregated, model=excluded.model`);
             // Keep provisional keys stable even when the router finishes logging
             // between message_start and message_delta.
             if (ev.live) {
@@ -3173,10 +3178,15 @@ export class CollabEngine implements HubBackendBridge {
                   seg.cached,
                   seg.cacheWrite,
                   null,
+                  0,
                   nowIso
                 );
               }
             } else {
+              const aggregatedFlag =
+                ev.aggregated !== undefined
+                  ? ev.aggregated ? 1 : 0
+                  : isTurnAggregatedUsageRuntime(runtimeType) ? 1 : 0;
               insertStmt.run(
                 botMessage.id,
                 `${keyPrefix}${eventKey}`,
@@ -3189,6 +3199,7 @@ export class CollabEngine implements HubBackendBridge {
                 cached,
                 cacheWrite ?? null,
                 costUsd ?? null,
+                aggregatedFlag,
                 nowIso
               );
             }
@@ -6029,12 +6040,14 @@ export class CollabEngine implements HubBackendBridge {
       ...(row.type === "group" && { busy: this.isSessionBusy(row.id) }),
       ...(settings && effectiveRuntime && { session: {
         runtimeType: effectiveRuntime,
-        approvalPolicy:
+        approvalPolicy: normalizeRuntimeApprovalPolicy(
           settings.approval_policy ??
-          this.resolveDefaultApprovalPolicy(
-            { sessionApprovalPolicy: settings.bot_session_approval_policy },
-            effectiveRuntime
-          ),
+            this.resolveDefaultApprovalPolicy(
+              { sessionApprovalPolicy: settings.bot_session_approval_policy },
+              effectiveRuntime
+            ),
+          effectiveRuntime
+        ),
         model: settings.model || fallbackBotModel,
         reasoningEffort: settings.reasoning_effort || fallbackBotEffort,
         primary: !row.parent_session_id,

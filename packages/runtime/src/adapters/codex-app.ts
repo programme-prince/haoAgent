@@ -11,6 +11,7 @@ import { truncateToolPreview } from "../preview.js";
 import {
   CODEX_THREAD_BUSY_NOTICE,
   normalizeReasoningEffort,
+  RUNTIME_METADATA,
 } from "@haoagent/shared";
 import type {
   McpServerConfig,
@@ -20,9 +21,18 @@ import type {
   RuntimeModelOption,
   RuntimeReasoningEffortOption,
 } from "@haoagent/shared";
+import { readCodexContext } from "../context/codex-context.js";
+import {
+  computeMissingCommandOutput,
+  createStreamedCommandOutputState,
+  recordStreamedCommandDelta,
+  type StreamedCommandOutputState,
+} from "../shared/command-output.js";
+import { probeCliBinary } from "../shared/process.js";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
+  type ReadContextUsageOptions,
   type RuntimeSession,
   type StartSessionOptions,
 } from "../interface.js";
@@ -155,67 +165,53 @@ export function sanitizeCodexToolArgs(item: Record<string, unknown>): Record<str
   return rest;
 }
 
-const STREAMED_DEDUP_FULL_LIMIT = 64 * 1024;
-const STREAMED_DEDUP_TAIL_LIMIT = 4 * 1024;
-
-export interface StreamedCommandOutputState {
-  receivedDelta: boolean;
-  emittedChars: number;
-  fullText: string | null;
-  tail: string;
-}
-
-export function createStreamedCommandOutputState(): StreamedCommandOutputState {
-  return { receivedDelta: false, emittedChars: 0, fullText: "", tail: "" };
-}
-
-export function recordStreamedCommandDelta(state: StreamedCommandOutputState, delta: string): void {
-  if (!delta) return;
-  state.receivedDelta = true;
-  state.emittedChars += delta.length;
-  if (state.fullText !== null) {
-    if (state.fullText.length + delta.length <= STREAMED_DEDUP_FULL_LIMIT) {
-      state.fullText += delta;
-    } else {
-      state.fullText = null;
-    }
-  }
-  const combined = state.tail + delta;
-  state.tail =
-    combined.length > STREAMED_DEDUP_TAIL_LIMIT
-      ? combined.slice(-STREAMED_DEDUP_TAIL_LIMIT)
-      : combined;
-}
-
 /**
- * Computes only the portion of `aggregatedOutput` not already delivered via live `outputDelta`.
- * Prevents duplicating streamed chunks when Codex emits `item/completed`.
+ * Extracts a normalized single-file `filePatch` from a Codex `fileChange` item.
+ * Multi-file or delete changes are left on `args.changes` so the UI renders every file.
  */
-export function computeMissingCommandOutput(
-  state: StreamedCommandOutputState | undefined,
-  aggregatedOutput: string
-): string {
-  if (!aggregatedOutput) return "";
-  if (!state || !state.receivedDelta) return aggregatedOutput;
-  if (state.fullText !== null) {
-    if (aggregatedOutput === state.fullText) return "";
-    if (aggregatedOutput.startsWith(state.fullText)) {
-      return aggregatedOutput.slice(state.fullText.length);
-    }
-    if (state.fullText.includes(aggregatedOutput)) return "";
-    const normAgg = aggregatedOutput.replace(/\r\n/g, "\n");
-    const normFull = state.fullText.replace(/\r\n/g, "\n");
-    if (normAgg === normFull || normFull.includes(normAgg)) return "";
-    if (normAgg.startsWith(normFull)) return normAgg.slice(normFull.length);
-    return "";
+export function extractCodexFilePatch(
+  item: Record<string, unknown>
+): import("@haoagent/shared").ToolCallSnapshot["filePatch"] | undefined {
+  if (item.type !== "fileChange" || !Array.isArray(item.changes) || item.changes.length !== 1) {
+    return undefined;
   }
-  if (aggregatedOutput.length <= state.emittedChars) return "";
-  if (state.tail.length >= 32) {
-    const idx = aggregatedOutput.lastIndexOf(state.tail);
-    if (idx >= 0) return aggregatedOutput.slice(idx + state.tail.length);
+  const change = item.changes[0] as {
+    path?: unknown;
+    diff?: unknown;
+    kind?: string | { type?: unknown; move_path?: unknown; movePath?: unknown };
+  };
+  if (!change || typeof change.path !== "string" || typeof change.diff !== "string") {
+    return undefined;
   }
-  return "";
+  const kindObj = typeof change.kind === "object" && change.kind ? change.kind : undefined;
+  const kindType = typeof change.kind === "string" ? change.kind : String(kindObj?.type ?? "");
+  if (kindType === "delete") return undefined;
+  const rawLines = change.diff ? change.diff.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+  if (rawLines.length === 0) return undefined;
+  const hunkStart = rawLines.findIndex((line) => /^@@ -\d+(?:,\d+)? \+\d+/.test(line));
+  const hasHeader =
+    hunkStart === 0 || (hunkStart > 0 && rawLines.slice(0, hunkStart).some((l) => l.startsWith("--- ")));
+  let lines = hasHeader ? rawLines.slice(hunkStart) : rawLines;
+  if (!hasHeader && kindType === "add") {
+    lines = lines.map((line) => "+" + line);
+  }
+  const resolvedPath =
+    (typeof kindObj?.move_path === "string" && kindObj.move_path) ||
+    (typeof kindObj?.movePath === "string" && kindObj.movePath) ||
+    change.path;
+  return {
+    path: resolvedPath,
+    kind: kindType === "add" ? "create" : "update",
+    lines,
+  };
 }
+
+export {
+  computeMissingCommandOutput,
+  createStreamedCommandOutputState,
+  recordStreamedCommandDelta,
+  type StreamedCommandOutputState,
+} from "../shared/command-output.js";
 
 function buildCodexMcpConfig(mcpServers: McpServerConfig[]) {
   const configured: Record<string, Record<string, unknown>> = Object.create(null);
@@ -517,6 +513,10 @@ class CodexAppSession implements RuntimeSession {
             }
             this.commandOutputs.delete(callId);
           }
+          const filePatch =
+            itemType === "fileChange" && method === "item/completed" && item.status !== "failed" && item.status !== "declined"
+              ? extractCodexFilePatch(item)
+              : undefined;
           queue.push({
             type: "tool_call",
             toolCall: {
@@ -532,6 +532,7 @@ class CodexAppSession implements RuntimeSession {
                 aggregatedOutput !== undefined
                   ? truncateToolPreview(aggregatedOutput)
                   : undefined,
+              ...(filePatch ? { filePatch } : {}),
               ...(itemType === "commandExecution"
                 ? {
                     supportsLiveOutput: true,
@@ -721,6 +722,7 @@ class CodexAppSession implements RuntimeSession {
 
 export class CodexAppServerAdapter implements AgentRuntimeAdapter {
   readonly type = "codex-app" as const;
+  readonly capabilities = RUNTIME_METADATA["codex-app"].capabilities;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "codex";
@@ -735,22 +737,10 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
       isDebug: false,
     };
     try {
-      const { stdout } = await execFileAsync(bin, ["--version"], {
-        shell: process.platform === "win32",
-        timeout: 5000,
+      const { version, binaryPath: resolvedPath, rawStdout: stdout } = await probeCliBinary(bin, {
+        versionTimeoutMs: 5000,
+        firstLineOnly: false,
       });
-      let resolvedPath = bin;
-      try {
-        const locateCmd = process.platform === "win32" ? "where" : "which";
-        const loc = await execFileAsync(locateCmd, [bin], {
-          shell: process.platform === "win32",
-          timeout: 3000,
-        });
-        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) resolvedPath = firstLine.trim();
-      } catch {
-        // fallback to bin
-      }
       const [models, auth] = await Promise.all([
         fetchCodexLiveModels(bin),
         probeCodexAuthStatus(bin),
@@ -760,7 +750,7 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
       return {
         ...meta,
         available: true,
-        version: stdout.trim(),
+        version,
         binaryPath: resolvedPath,
         models,
         ...auth,
@@ -790,5 +780,14 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
       await session.close();
       throw error;
     }
+  }
+
+  async readContextUsage(options: ReadContextUsageOptions) {
+    return readCodexContext(
+      options.externalSessionId,
+      options.createdAt,
+      options.env?.CODEX_HOME || undefined,
+      options.lastActiveAt
+    );
   }
 }

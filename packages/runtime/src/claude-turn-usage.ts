@@ -160,7 +160,7 @@ export class ClaudeTurnUsage {
       const { usage } = request;
       const key = usage.model ?? "";
       const group: UsageEvent = groups.get(key) ?? {
-        type: "usage", key, usage: { model: usage.model, input: 0, output: 0, cached: 0, cacheWrite: 0 }, requests: [],
+        type: "usage", key, aggregated: true, usage: { model: usage.model, input: 0, output: 0, cached: 0, cacheWrite: 0 }, requests: [],
       };
       group.requests!.push(request);
       group.usage.input += usage.input;
@@ -175,6 +175,6 @@ export class ClaudeTurnUsage {
     // Nothing was observed per request. `result.usage` is the SDK's main-loop
     // usage for this turn only (not a session total), so it is the last resort.
     const usage = tokenUsage("claude", result.usage, result.model);
-    return usage ? [{ type: "usage", usage }] : [];
+    return usage ? [{ type: "usage", usage, aggregated: true }] : [];
   }
 }

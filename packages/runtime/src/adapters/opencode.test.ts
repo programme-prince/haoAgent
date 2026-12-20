@@ -546,7 +546,7 @@ describe("OpenCode model discovery & variant helpers", () => {
     await writeFile(sampleFile, "hello attachment", "utf8");
 
     const receivedRequests: Array<{ method: string; url: string; body: unknown }> = [];
-    let sseRes: http.ServerResponse | null = null;
+    let sseRes: http.ServerResponse | undefined;
     const sendSse = (type: string, data: Record<string, unknown>) => {
       sseRes?.write(`event: ${type}\ndata: ${JSON.stringify({ id: "ev_1", created: Date.now(), type, data })}\n\n`);
     };
@@ -896,6 +896,20 @@ describe("OpenCode model discovery & variant helpers", () => {
     }
   }
 
+  it("clears an OpenCode plan only after an empty TodoWrite succeeds", async () => {
+    const events = await runToolStream(send => {
+      send("session.tool.called", { id: "failed", name: "todowrite", input: { todos: [] } });
+      send("session.tool.failed", { id: "failed", error: { message: "denied" } });
+      send("session.tool.called", { id: "ok", name: "todowrite", input: { todos: [] } });
+      send("session.tool.success", { id: "ok", content: [] });
+      send("session.execution.succeeded");
+    });
+    expect(events.filter(e => e.type === "plan_update")).toEqual([{ type: "plan_update", steps: [] }]);
+    expect(events[events.findIndex(e => e.type === "plan_update") - 1]).toMatchObject({
+      type: "tool_call", toolCall: { callId: "ok", status: "completed" },
+    });
+  });
+
   it("pairs OpenCode streamed time with the matching step and keeps compaction separate", async () => {
     const events = await runToolStream(send => {
       const tokens = { input: 100, output: 414, reasoning: 485 };
@@ -1061,8 +1075,8 @@ describe("OpenCode model discovery & variant helpers", () => {
       "utf8"
     );
 
-    let createdBody: Record<string, unknown> | null = null;
-    let sseRes: http.ServerResponse | null = null;
+    let createdBody: Record<string, unknown> | undefined;
+    let sseRes: http.ServerResponse | undefined;
     const server = http.createServer((req, res) => {
       if (req.method === "GET" && req.url === "/api/event") {
         res.writeHead(200, { "Content-Type": "text/event-stream" });

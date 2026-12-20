@@ -1,9 +1,10 @@
 import crypto from "node:crypto";
-import type {
-  AttachmentRecord,
-  RuntimeEvent,
-  RuntimeHealthInfo,
-  TerminalControlOwner,
+import {
+  RUNTIME_METADATA,
+  type AttachmentRecord,
+  type RuntimeEvent,
+  type RuntimeHealthInfo,
+  type TerminalControlOwner,
 } from "@haoagent/shared";
 import {
   AsyncEventQueue,
@@ -214,6 +215,7 @@ export class PtyFallbackSession implements RuntimeSession {
 
 export class PtyFallbackAdapter implements AgentRuntimeAdapter {
   readonly type = "pty" as const;
+  readonly capabilities = RUNTIME_METADATA.pty.capabilities;
 
   constructor(private readonly transportFactory?: PtyTransportFactory) {}
 

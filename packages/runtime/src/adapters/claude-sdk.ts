@@ -12,6 +12,7 @@ import {
   hasQuestionAnswers,
   normalizeReasoningEffort,
   readUserQuestions,
+  RUNTIME_METADATA,
 } from "@haoagent/shared";
 import { truncateToolPreview } from "../preview.js";
 import {
@@ -28,9 +29,12 @@ import type {
   RuntimeReasoningEffortOption,
   ToolCallSnapshot,
 } from "@haoagent/shared";
+import { readClaudeContext } from "../context/claude-context.js";
+import { TodoPlanTracker } from "../shared/plan-extract.js";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
+  type ReadContextUsageOptions,
   type RuntimeSession,
   type StartSessionOptions,
 } from "../interface.js";
@@ -137,6 +141,7 @@ class ClaudeCodeSession implements RuntimeSession {
     const turnUsage = new ClaudeTurnUsage();
     const resumed = !!this.externalSessionId;
     const toolCalls = new Map<string, ToolCallSnapshot>();
+    const planTracker = new TodoPlanTracker();
     const pushApproval = (toolName: string, input: Record<string, unknown>, context: { signal: AbortSignal; decisionReason?: string }) =>
       new Promise<PermissionResult>((resolve) => {
         const isQuestion = toolName === "AskUserQuestion";
@@ -257,6 +262,7 @@ class ClaudeCodeSession implements RuntimeSession {
           raw,
           queue,
           toolCalls,
+          planTracker,
           thoughtState,
           (text) => { finalText += text; },
           // The placeholder is not an answer; never surface it as the turn's text.
@@ -332,6 +338,7 @@ class ClaudeCodeSession implements RuntimeSession {
     msg: Record<string, unknown>,
     queue: AsyncEventQueue<RuntimeEvent>,
     toolCallsById: Map<string, ToolCallSnapshot>,
+    planTracker: TodoPlanTracker,
     thoughtState: { hasEmitted: boolean; needSeparator: boolean },
     appendText: (delta: string) => void,
     setFinalFallback: (full: string) => void
@@ -397,6 +404,9 @@ class ClaudeCodeSession implements RuntimeSession {
           };
           toolCallsById.set(callId, toolCall);
           queue.push({ type: "tool_call", toolCall });
+          if (msg.parent_tool_use_id == null) {
+            planTracker.onToolUse(callId, toolCall.toolName, toolCall.args);
+          }
         } else if (msg.parent_tool_use_id == null && block.type === "text" && typeof block.text === "string") {
           setFinalFallback(block.text);
         }
@@ -406,6 +416,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
     if (type === "user") {
       const message = (msg.message as { content?: Array<Record<string, unknown>> }) ?? {};
+      const singleResult = message.content?.filter(part => part.type === "tool_result").length === 1;
       for (const block of message.content ?? []) {
         if (block.type === "tool_result") {
           const callId = String(block.tool_use_id || "");
@@ -413,8 +424,7 @@ class ClaudeCodeSession implements RuntimeSession {
           const prev = toolCallsById.get(callId);
           const isErr = Boolean(block.is_error);
           const preview = extractToolResultPreview(block.content);
-          const filePatch = !isErr && (prev?.toolName === "Write" || prev?.toolName === "Edit") &&
-            message.content?.filter(part => part.type === "tool_result").length === 1
+          const filePatch = !isErr && (prev?.toolName === "Write" || prev?.toolName === "Edit") && singleResult
             ? readClaudeFilePatch(msg.tool_use_result) : undefined;
           const updated: ToolCallSnapshot = {
             callId,
@@ -426,6 +436,11 @@ class ClaudeCodeSession implements RuntimeSession {
           };
           toolCallsById.set(callId, updated);
           queue.push({ type: "tool_call", toolCall: updated });
+          if (msg.parent_tool_use_id == null) {
+            const result = singleResult ? msg.tool_use_result ?? block.content : block.content;
+            const steps = planTracker.onToolResult(callId, result, isErr);
+            if (steps) queue.push({ type: "plan_update", steps });
+          }
         }
       }
       return;
@@ -776,6 +791,7 @@ export function readClaudeReviewSettings(settingsPath?: string): {
 
 export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
   readonly type = "claude-sdk" as const;
+  readonly capabilities = RUNTIME_METADATA["claude-sdk"].capabilities;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "claude";
@@ -823,5 +839,13 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
       if (!support.available) throw new Error(support.reason);
     }
     return new ClaudeCodeSession(options, binary);
+  }
+
+  async readContextUsage(options: ReadContextUsageOptions) {
+    return readClaudeContext(
+      options.cwd,
+      options.externalSessionId,
+      options.env?.CLAUDE_CONFIG_DIR || undefined
+    );
   }
 }

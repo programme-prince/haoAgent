@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getRuntimeMetadata } from "./runtime-capabilities.js";
 import type { RuntimeModelOption, RuntimeReasoningEffortOption } from "./types/events.js";
 
 /**
@@ -164,11 +165,7 @@ export function sortReasoningEfforts(efforts: readonly ReasoningEffort[]): Reaso
  * Models that explicitly report `reasoningEfforts: []` (or runtimes with no effort flag) return `[]`.
  */
 export function getRuntimeFallbackEfforts(runtimeType?: string): ReasoningEffort[] {
-  if (runtimeType === "claude-sdk") return ["low", "medium", "high", "xhigh", "max"];
-  if (runtimeType === "codex-app") return ["low", "medium", "high", "xhigh"];
-  if (runtimeType === "pi") return ["off", "minimal", "low", "medium", "high", "xhigh"];
-  if (runtimeType === "antigravity" || runtimeType === "opencode") return [];
-  return [];
+  return [...(getRuntimeMetadata(runtimeType)?.fallbackReasoningEfforts ?? [])];
 }
 
 /**

@@ -118,12 +118,16 @@ describe("read-only side chats", () => {
     expect(route.config.env).toBeUndefined();
   });
 
-  it("restores the question when OpenCode returns a quota notice as plain text", async () => {
+  it("restores the question when a runtime reports a quota error", async () => {
     await daemon.collabEngine.updateSessionConfig(parent, { runtimeType: "opencode" });
     vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
       id: "quota", async *sendTurn() {
-        yield { type: "turn_complete", stopReason: "end_turn",
-          finalText: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models." };
+        yield {
+          type: "error",
+          code: "OPENCODE_QUOTA_ERROR",
+          message: "当前免费模型额度已用尽，请在主会话切换可用模型后重试。",
+        };
+        yield { type: "turn_complete", stopReason: "error", finalText: "" };
       }, async close() {}, async cancelTurn() {}, async resolveApproval() {},
     });
     await post(parent, { action: "ask", id: chat.id, revision: chat.revision, question: "why" });

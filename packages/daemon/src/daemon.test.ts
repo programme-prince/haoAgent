@@ -8,6 +8,7 @@ import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof DatabaseSyncType };
 import { parseMcpServerInput } from "@haoagent/shared";
 import { discoverLocalMcpServers } from "./core/mcp-discovery.js";
+import { ModelPricingService } from "./core/model-pricing.js";
 import { backfillUsage } from "./core/usage-history.js";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
 import { DAEMON_SCHEMA_SQL, openDaemonDatabase } from "./db/schema.js";
@@ -120,6 +121,43 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(await get("usage?from=not-a-date")).toMatchObject({ error: "时间范围无效" });
     expect(daemon.collabEngine.listMessages(String(session_id)).at(-1)?.blocks).toContainEqual({ type: "compaction", before: 90, after: 20 });
     await expect(daemon.collabEngine.dispatchSubsession(ctx, { ...task, sessionId: String(session_id), workspaceRoot: tmpDir })).rejects.toThrow("新建分会话");
+  });
+
+  it("prices explicit and legacy usage granularity consistently in details, hourly totals and session stats", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "pricing", name: "Pricing", role: "", persona: "", avatar: "",
+      runtimeType: "claude-sdk", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false,
+      extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channelId = `ch_dm_${bot.id}`;
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      const insert = db.prepare(`INSERT INTO token_usage
+        (message_id, event_key, channel_id, bot_id, runtime, model, input, output, aggregated, at)
+        VALUES (?, ?, ?, ?, ?, 'claude-sonnet-4-6', ?, 1000, ?, ?)`);
+      insert.run("claude-request", "id:request", channelId, bot.id, "claude-sdk", 300000, 0, "2025-01-01T00:01:00Z");
+      insert.run("legacy-request", "magpie:long", channelId, bot.id, "antigravity", 300000, null, "2025-01-01T01:01:00Z");
+      insert.run("legacy-request", "magpie:short", channelId, bot.id, "antigravity", 100000, null, "2025-01-01T01:02:00Z");
+      insert.run("roll-up", "id:turn", channelId, bot.id, "antigravity", 300000, 1, "2025-01-01T01:03:00Z");
+    } finally {
+      db.close();
+    }
+
+    const offlinePricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+    const resolveCost = offlinePricing.resolveUsageCost.bind(offlinePricing);
+    const pricing = vi.spyOn(ModelPricingService.prototype, "resolveUsageCost").mockImplementation(resolveCost);
+    try {
+      const response = await fetch(`${daemon.baseUrl}/api/v1/usage?page=0`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        rows: [
+          { runtime: "claude-sdk", records: 1, costUsd: expect.closeTo(1.8225, 6) },
+          { runtime: "antigravity", records: 3, costUsd: expect.closeTo(3.0525, 6) },
+        ],
+        details: [0.915, 0.315, 1.8225, 1.8225].map((costUsd) => ({ costUsd: expect.closeTo(costUsd, 6) })),
+      });
+      expect(daemon.collabEngine.getChannelStats(channelId).totalCostUsd).toBeCloseTo(4.875, 6);
+    } finally {
+      pricing.mockRestore();
+    }
   });
 
   it("shows streamed usage while a dispatched session runs and keeps only the authoritative roll-up", async () => {
@@ -892,6 +930,67 @@ describe("haoAgent Daemon end-to-end", () => {
     expect((await res.json()).channel.session).toMatchObject({ parentSessionId: parent.id, approvalPolicy: "ask-all" });
   });
 
+  it.each(["acp", "pi"] as const)("clamps legacy %s policies when reading a session and when starting a turn", async (runtimeType) => {
+    const bot = daemon.botRegistry.createBot({ id: "legacy-approval", name: "Legacy Approval", role: "", persona: "", avatar: "",
+      runtimeType, runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channelId = `ch_dm_${bot.id}`;
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      db.prepare(`INSERT INTO dm_session_settings (channel_id, approval_policy) VALUES (?, 'full-auto')
+        ON CONFLICT(channel_id) DO UPDATE SET approval_policy = excluded.approval_policy`).run(channelId);
+    } finally {
+      db.close();
+    }
+    const engine = daemon.collabEngine;
+    const channel = engine.getChannel(channelId)!;
+    expect(channel.session).toMatchObject({ runtimeType, approvalPolicy: "ask-all" });
+
+    const create = vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({
+      id: "legacy-approval",
+      async *sendTurn() { yield { type: "turn_complete", stopReason: "end_turn", finalText: "ok" }; },
+      async resolveApproval() {}, async close() {}, async cancelTurn() {},
+    });
+    // A caller can already hold a channel snapshot with an outdated policy.
+    await engine.runBotTurn({
+      botId: bot.id,
+      channel: { ...channel, session: { ...channel.session!, approvalPolicy: "full-auto" } },
+      prompt: "test", traceId: "legacy-approval", parentMessageId: null, hopDepth: 0,
+    });
+    expect(create).toHaveBeenCalledWith(runtimeType, expect.objectContaining({ approvalPolicy: "ask-all" }));
+  });
+
+  it("keeps native sessions on rejected engine switches and stores a supported inherited policy on success", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "switch-approval", name: "Switch Approval", role: "", persona: "", avatar: "",
+      runtimeType: "codex-app", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.createBotSession(bot.id, { runtimeType: "codex-app", approvalPolicy: "auto-safe" });
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    const checkHealth = vi.spyOn(daemon.runtimeManager, "checkHealth").mockResolvedValue({
+      type: "pi", available: true, automaticApproval: { available: false },
+    });
+    try {
+      db.prepare(`INSERT INTO runtime_sessions
+        (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at)
+        VALUES ('old-session', ?, ?, 'codex-app', 'old-native', ?, '', '')`).run(bot.id, channel.id, tmpDir);
+      for (const approvalPolicy of ["auto-safe", "full-auto"] as const) {
+        await expect(engine.updateSessionConfig(channel.id, { runtimeType: "pi", approvalPolicy })).rejects.toThrow("此代理不支持");
+        expect(engine.getChannel(channel.id)?.session).toMatchObject({
+          runtimeType: "codex-app", externalSessionId: "old-native", approvalPolicy: "auto-safe",
+        });
+        expect(db.prepare("SELECT status FROM runtime_sessions WHERE id = 'old-session'").get()).toMatchObject({ status: "active" });
+      }
+      const updated = await engine.updateSessionConfig(channel.id, { runtimeType: "pi" });
+      expect(updated.session).toMatchObject({ runtimeType: "pi", approvalPolicy: "ask-all" });
+      expect(updated.session?.externalSessionId).toBeUndefined();
+      expect(db.prepare("SELECT approval_policy FROM dm_session_settings WHERE channel_id = ?").get(channel.id))
+        .toMatchObject({ approval_policy: "ask-all" });
+      expect(db.prepare("SELECT status FROM runtime_sessions WHERE id = 'old-session'").get()).toMatchObject({ status: "archived" });
+    } finally {
+      checkHealth.mockRestore();
+      db.close();
+    }
+  });
+
   it("reads Claude context across compaction, subsequent requests and session resets", async () => {
     const cwd = path.join(tmpDir, "工作区");
     const bot = daemon.botRegistry.createBot({
@@ -931,6 +1030,26 @@ describe("haoAgent Daemon end-to-end", () => {
     expect(await read()).toMatchObject({ tokens: 87824, window: null });
     daemon.collabEngine.resetChannelSession(channelId);
     expect(await read()).toBeNull();
+  });
+
+  it("does not pass a different engine's environment to native context readers", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "context-env", name: "Context Env", role: "", persona: "", avatar: "",
+      runtimeType: "codex-app", runtimeConfig: { env: { CLAUDE_CONFIG_DIR: tmpDir } }, workspaceRoot: tmpDir,
+      isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const channel = engine.createBotSession(bot.id, { runtimeType: "claude-sdk" });
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    try {
+      db.prepare(`INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, last_active_at, created_at)
+        VALUES ('context-env', ?, ?, 'claude-sdk', 'claude-native', ?, '', '')`).run(bot.id, channel.id, tmpDir);
+    } finally {
+      db.close();
+    }
+    const readContext = vi.spyOn(daemon.runtimeManager, "readContextUsage").mockResolvedValue(null);
+    await engine.getChannelContextUsage(channel.id);
+    expect(readContext).toHaveBeenCalledWith("claude-sdk", expect.objectContaining({
+      externalSessionId: "claude-native", env: undefined,
+    }));
   });
 
   it("retains legacy primary chats and isolates provider state and active turns per direct conversation", async () => {

@@ -1,9 +1,9 @@
 import { tokenUsage } from "../usage.js";
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { classifyApprovalActionType } from "../shared/approval.js";
+import { probeCliBinary } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
-import type { RuntimeEvent, RuntimeHealthInfo } from "@haoagent/shared";
+import { RUNTIME_METADATA, type RuntimeEvent, type RuntimeHealthInfo } from "@haoagent/shared";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -12,7 +12,16 @@ import {
 } from "../interface.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 
-const execFileAsync = promisify(execFile);
+const INIT_TIMEOUT_MS = 15_000;
+
+function canReplaceSession(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === -32601) return true;
+  const message = error instanceof Error ? error.message.trim() : String(error);
+  // A missing file or provider is not evidence that the session is gone.
+  return /^(?:unknown session|session(?: id)? (?:not found|does not exist)|no such session)(?:[.:]|$)/i.test(message)
+    || /^(?:method not found|(?:session\/load|loadSession) (?:is )?(?:not supported|unsupported|not implemented))(?:[.:]|$)/i.test(message);
+}
 
 class AcpSession implements RuntimeSession {
   readonly id = `acp_${crypto.randomBytes(6).toString("hex")}`;
@@ -21,6 +30,7 @@ class AcpSession implements RuntimeSession {
   private readonly rpc: StdioJsonRpcClient;
   private activeQueue: AsyncEventQueue<RuntimeEvent> | null = null;
   private accumulatedText = "";
+  private resumeNotice?: string;
   private readonly pendingApprovals = new Map<
     string,
     (decision: { decision: "allow" | "deny"; reason?: string }) => void
@@ -33,6 +43,7 @@ class AcpSession implements RuntimeSession {
       cwd: options.cwd || process.cwd(),
       env: options.runtimeConfig.env,
     });
+    this.externalSessionId = options.reviewOnly ? undefined : options.resumeExternalSessionId;
   }
 
   async init(): Promise<void> {
@@ -105,11 +116,17 @@ class AcpSession implements RuntimeSession {
           return { outcome: { outcome: "selected", optionId: "allow_once" } };
         }
         const approvalId = `apr_${crypto.randomBytes(6).toString("hex")}`;
+        const toolCall = params.toolCall as { title?: unknown; kind?: unknown; name?: unknown } | undefined;
+        const summary = String(toolCall?.title || toolCall?.name || "请求执行操作");
+        const actionType = classifyApprovalActionType(
+          String(toolCall?.kind || ""),
+          String(toolCall?.name || toolCall?.title || "")
+        );
         this.activeQueue?.push({
           type: "approval_request",
           approvalId,
-          actionType: "other",
-          summary: String((params.toolCall as { title?: string })?.title || "请求执行操作"),
+          actionType,
+          summary,
           detail: params,
         });
 
@@ -126,11 +143,11 @@ class AcpSession implements RuntimeSession {
       return {};
     });
 
-    await this.rpc.request("initialize", {
+    const initRes = await this.rpc.request<{ agentCapabilities?: { loadSession?: boolean } }>("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
       clientInfo: { name: "haoAgent", version: "0.1.0" },
-    });
+    }, INIT_TIMEOUT_MS);
 
     const mcpServers = this.options.mcpServers.map((m) =>
       m.transport === "http"
@@ -148,10 +165,29 @@ class AcpSession implements RuntimeSession {
           }
     );
 
+    const cwd = this.options.cwd || process.cwd();
+    if (this.externalSessionId && initRes?.agentCapabilities?.loadSession !== false) {
+      try {
+        const loaded = await this.rpc.request<{ sessionId?: string }>("session/load", {
+          sessionId: this.externalSessionId,
+          cwd,
+          mcpServers,
+        }, INIT_TIMEOUT_MS);
+        if (loaded?.sessionId) this.externalSessionId = loaded.sessionId;
+        return;
+      } catch (error) {
+        if (!canReplaceSession(error)) throw error;
+      }
+    }
+
     const sessionRes = await this.rpc.request<{ sessionId?: string }>("session/new", {
-      cwd: this.options.cwd || process.cwd(),
+      cwd,
       mcpServers,
-    });
+    }, INIT_TIMEOUT_MS);
+    if (!sessionRes?.sessionId) throw new Error("ACP session/new 未返回会话 ID");
+    if (this.externalSessionId) {
+      this.resumeNotice = "ACP 智能体不支持续聊或原会话不存在，已新建会话。";
+    }
     this.externalSessionId = sessionRes.sessionId;
   }
 
@@ -162,6 +198,10 @@ class AcpSession implements RuntimeSession {
 
     if (this.externalSessionId) {
       queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });
+    }
+    if (this.resumeNotice) {
+      queue.push({ type: "runtime_notice", message: this.resumeNotice });
+      this.resumeNotice = undefined;
     }
 
     const fullPrompt = `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
@@ -174,7 +214,7 @@ class AcpSession implements RuntimeSession {
       .then((res) => {
         const usage = tokenUsage("acp", res.usage);
         // session/prompt reports the turn total, without per-request timings.
-        if (usage) queue.push({ type: "usage", usage, key: "prompt" });
+        if (usage) queue.push({ type: "usage", usage, key: "prompt", aggregated: true });
         const stopReason =
           res.stopReason === "cancelled" || res.stopReason === "max_tokens"
             ? res.stopReason
@@ -228,6 +268,7 @@ class AcpSession implements RuntimeSession {
 
 export class AcpAdapter implements AgentRuntimeAdapter {
   readonly type = "acp" as const;
+  readonly capabilities = RUNTIME_METADATA.acp.capabilities;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "claude-agent-acp";
@@ -242,23 +283,10 @@ export class AcpAdapter implements AgentRuntimeAdapter {
       models: [],
     };
     try {
-      const { stdout } = await execFileAsync(bin, ["--version"], {
-        shell: process.platform === "win32",
-        timeout: 4000,
+      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, {
+        firstLineOnly: false,
       });
-      let resolvedPath = bin;
-      try {
-        const locateCmd = process.platform === "win32" ? "where" : "which";
-        const loc = await execFileAsync(locateCmd, [bin], {
-          shell: process.platform === "win32",
-          timeout: 3000,
-        });
-        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) resolvedPath = firstLine.trim();
-      } catch {
-        // fallback to bin
-      }
-      return { ...meta, available: true, version: stdout.trim(), binaryPath: resolvedPath };
+      return { ...meta, available: true, version, binaryPath: resolvedPath };
     } catch {
       return {
         ...meta,
@@ -270,7 +298,12 @@ export class AcpAdapter implements AgentRuntimeAdapter {
 
   async createSession(options: StartSessionOptions): Promise<RuntimeSession> {
     const session = new AcpSession(options);
-    await session.init();
-    return session;
+    try {
+      await session.init();
+      return session;
+    } catch (error) {
+      await session.close();
+      throw error;
+    }
   }
 }

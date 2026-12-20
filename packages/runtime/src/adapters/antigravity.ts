@@ -1,17 +1,18 @@
 import { tokenUsage } from "../usage.js";
 import { probeAntigravityAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
+import { killProcessTree as killChild, probeCliBinary } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
-import type {
-  RuntimeEvent,
-  RuntimeHealthInfo,
-  RuntimeModelOption,
-  ToolCallSnapshot,
+import {
+  RUNTIME_METADATA,
+  type RuntimeEvent,
+  type RuntimeHealthInfo,
+  type RuntimeModelOption,
+  type ToolCallSnapshot,
 } from "@haoagent/shared";
 import {
   AsyncEventQueue,
@@ -19,25 +20,6 @@ import {
   type RuntimeSession,
   type StartSessionOptions,
 } from "../interface.js";
-
-const execFileAsync = promisify(execFile);
-
-function killChild(child: ChildProcess | null): void {
-  if (!child?.pid) return;
-  try {
-    if (process.platform === "win32") {
-      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.unref();
-    } else {
-      child.kill("SIGTERM");
-    }
-  } catch {
-    // ignore cleanup errors
-  }
-}
 
 function readAntigravityModels(): RuntimeModelOption[] {
   const models: RuntimeModelOption[] = [];
@@ -152,7 +134,7 @@ class AntigravitySession implements RuntimeSession {
         if (evType === "result" || evType === "usage") {
           // These are replaceable turn snapshots, with no request/stream pairing.
           const usage = tokenUsage("generic", parsed.usage ?? parsed, parsed.model);
-          if (usage) queue.push({ type: "usage", usage, key: "result" });
+          if (usage) queue.push({ type: "usage", usage, key: "result", aggregated: true });
         }
         if (evType === "thought" || evType === "thinking") {
           const text = String(parsed.text || parsed.delta || parsed.content || "");
@@ -278,6 +260,7 @@ class AntigravitySession implements RuntimeSession {
 
 export class AntigravityAdapter implements AgentRuntimeAdapter {
   readonly type = "antigravity" as const;
+  readonly capabilities = RUNTIME_METADATA.antigravity.capabilities;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "agy";
@@ -298,26 +281,8 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
     };
 
     try {
-      const { stdout, stderr } = await execFileAsync(bin, ["--version"], {
-        shell: process.platform === "win32",
-        timeout: 4000,
-        windowsHide: true,
-      });
-      let resolvedPath = bin;
-      try {
-        const locateCmd = process.platform === "win32" ? "where" : "which";
-        const loc = await execFileAsync(locateCmd, [bin], {
-          shell: process.platform === "win32",
-          timeout: 3000,
-          windowsHide: true,
-        });
-        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) resolvedPath = firstLine.trim();
-      } catch {
-        // fallback to bin
-      }
+      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
       const auth = await probeAntigravityAuthStatus(bin);
-      const version = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim() || "installed";
       return { ...meta, available: true, version, binaryPath: resolvedPath, ...auth };
     } catch {
       return {

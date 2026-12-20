@@ -33,7 +33,7 @@ it("counts only this query's API messages once on resume, including concurrent s
   ], "previous");
   const events = [];
   for await (const event of session.sendTurn("continue")) events.push(event);
-  const final = events.filter(e => e.type === "usage" && !e.live);
+  const final = events.filter(e => e.type === "usage").filter(e => !e.live);
   expect(final).toHaveLength(1);
   expect(final[0]).toMatchObject({ usage: { input: 240, output: 3859 }, requests: [{ id: "main" }, { id: "child" }] });
   expect(final[0].usage.costUsd).toBeUndefined();
@@ -83,4 +83,121 @@ it("never surfaces the no-response placeholder as the turn text", async () => {
   const events = [];
   for await (const event of session.sendTurn("你好")) events.push(event);
   expect(events.at(-1)).toMatchObject({ type: "turn_complete", finalText: "" });
+});
+
+it("emits plan_update for Claude TodoWrite and TaskCreate/TaskUpdate tool calls", async () => {
+  const session = await sessionWith([
+    {
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "tu_todo",
+            name: "TodoWrite",
+            input: {
+              todos: [
+                { content: "Audit runtime adapters", status: "completed", activeForm: "Auditing" },
+                { content: "Wire plan_update", status: "in_progress", activeForm: "Wiring" },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_todo", content: "ok" }] } },
+    {
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "tu_tc",
+            name: "TaskCreate",
+            input: { subject: "Run verification", description: "Run full test suite" },
+          },
+        ],
+      },
+    },
+    {
+      type: "user",
+      tool_use_result: { task: { id: "task-7" } },
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "tu_tc", content: "Task #task-7 created" }],
+      },
+    },
+    {
+      type: "assistant",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "tu_tu",
+            name: "TaskUpdate",
+            input: { taskId: "task-7", status: "completed" },
+          },
+        ],
+      },
+    },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu_tu", content: "ok" }] } },
+    { type: "result", subtype: "success", is_error: false, num_turns: 2, result: "done", stop_reason: "end_turn" },
+  ]);
+  const events = [];
+  for await (const event of session.sendTurn("plan")) events.push(event);
+  const plans = events.filter((e) => e.type === "plan_update");
+  expect(plans).toEqual([
+    {
+      type: "plan_update",
+      steps: [
+        { title: "Audit runtime adapters", status: "completed" },
+        { title: "Wire plan_update", status: "in_progress" },
+      ],
+    },
+    {
+      type: "plan_update",
+      steps: [{ title: "Run verification", status: "pending" }],
+    },
+    {
+      type: "plan_update",
+      steps: [{ title: "Run verification", status: "completed" }],
+    },
+  ]);
+});
+
+it("commits only successful main-agent plans and clears them on empty TodoWrite", async () => {
+  const use = (id: string, name: string, input: object, parent_tool_use_id?: string) => ({
+    type: "assistant", parent_tool_use_id, message: { content: [{ type: "tool_use", id, name, input }] },
+  });
+  const result = (id: string, is_error = false, parent_tool_use_id?: string) => ({
+    type: "user", parent_tool_use_id,
+    message: { content: [{ type: "tool_result", tool_use_id: id, is_error, content: "Task #2 created" }] },
+  });
+  const session = await sessionWith([
+    use("main", "TaskCreate", { subject: "main task" }), result("main"),
+    use("failed", "TaskCreate", { subject: "failed task" }), result("failed", true),
+    use("edit", "TaskUpdate", { taskId: "2", subject: "bad title" }), result("edit", true),
+    use("clear-failed", "TodoWrite", { todos: [] }), result("clear-failed", true),
+    use("child", "TodoWrite", { todos: [{ content: "child task" }] }, "agent"), result("child", false, "agent"),
+    use("child-use", "TodoWrite", { todos: [] }, "agent"), result("child-use"),
+    use("update", "TaskUpdate", { taskId: "2", status: "completed" }),
+    result("update", false, "agent"), result("update"),
+    use("clear", "TodoWrite", { todos: [] }), result("clear"),
+    use("late", "TaskUpdate", { taskId: "2", status: "pending" }), result("late"),
+    use("unfinished", "TaskCreate", { subject: "unfinished" }),
+    { type: "result", subtype: "success", num_turns: 2, result: "done" },
+  ]);
+  const events = [];
+  for await (const event of session.sendTurn("plan")) events.push(event);
+  const plans = events.filter(e => e.type === "plan_update");
+  expect(plans.map(p => p.steps)).toEqual([
+    [{ title: "main task", status: "pending" }],
+    [{ title: "main task", status: "completed" }],
+    [],
+  ]);
+  for (const plan of plans) {
+    expect(events[events.indexOf(plan) - 1]).toMatchObject({ type: "tool_call", toolCall: { status: "completed" } });
+  }
+  expect(events).toContainEqual(expect.objectContaining({
+    type: "tool_call", toolCall: expect.objectContaining({ callId: "child", status: "completed" }),
+  }));
 });

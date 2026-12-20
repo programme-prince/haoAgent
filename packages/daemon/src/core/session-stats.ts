@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import type {
-  ChannelSessionStats,
-  CostSource,
-  ModelCostBreakdown,
+import {
+  isTurnAggregatedUsageRuntime,
+  type ChannelSessionStats,
+  type CostSource,
+  type ModelCostBreakdown,
 } from "@haoagent/shared";
 import { isRoutingGroupModel, type ModelPricingService } from "./model-pricing.js";
 import type { MagpieUsageResolver } from "./magpie-usage.js";
@@ -23,6 +24,8 @@ interface TokenUsageDbRow {
   cached: number | null;
   cache_write: number | null;
   reported_cost_usd: number | null;
+  aggregated: number | null;
+  event_key: string;
   at: string;
 }
 
@@ -46,6 +49,15 @@ export function mergeCostSource(a: CostSource, b: CostSource): CostSource {
   return SOURCE_PRIORITY[b] > SOURCE_PRIORITY[a] ? b : a;
 }
 
+export function isUsageRecordAggregated(
+  runtime: string,
+  aggregated: number | null,
+  eventKey?: string
+): boolean {
+  if (eventKey?.startsWith("magpie:")) return false;
+  return aggregated === null ? isTurnAggregatedUsageRuntime(runtime) : Boolean(aggregated);
+}
+
 export function computeChannelSessionStats(
   db: DatabaseSync,
   pricing: ModelPricingService,
@@ -55,7 +67,7 @@ export function computeChannelSessionStats(
 ): ChannelSessionStats {
   const usageRows = db
     .prepare(
-      `SELECT bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, at
+      `SELECT bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, aggregated, event_key, at
        FROM token_usage
        WHERE channel_id = ?`
     )
@@ -163,11 +175,10 @@ export function computeChannelSessionStats(
           },
         ];
 
+    const aggregated =
+      !expandedSegments && isUsageRecordAggregated(row.runtime, row.aggregated, row.event_key);
     for (const seg of segments) {
       const { model, input, output, cached, cacheWrite, reported } = seg;
-      // Claude SDK modelUsage rolls up multiple API requests per turn; applying the
-      // >200K long-context tier to that aggregate would systematically overprice it.
-      const aggregated = !expandedSegments && row.runtime === "claude-sdk";
 
       totalInputTokens += input;
       totalOutputTokens += output;

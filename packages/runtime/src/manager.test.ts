@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RuntimeHealthInfo } from "@haoagent/shared";
+import { RUNTIME_METADATA, type RuntimeHealthInfo } from "@haoagent/shared";
 import { runInstallCommand } from "./installer.js";
 import { extractDeviceCode, extractLoginUrl, RuntimeManager, stripAnsi } from "./manager.js";
 
@@ -127,7 +127,7 @@ describe("RuntimeManager CLI install/update", () => {
     const { shim } = await fakeNpmInstall("@openai/codex", "codex");
     const manager = withHealth("codex-app",
       { available: true, binaryPath: shim, version: "1.0.0" },
-      { available: true, binaryPath: shim, version: "2.0.0" },
+      { available: true, binaryPath: shim, version: "2.0.0", capabilities: RUNTIME_METADATA.mock.capabilities },
     );
     const [result, duplicate] = await Promise.all([
       manager.installOrUpdate("codex-app"),
@@ -136,6 +136,7 @@ describe("RuntimeManager CLI install/update", () => {
     const args = ["install", "-g", "@openai/codex@latest", "--prefix", prefix];
     expect(await npmCalls()).toEqual([args, args]);
     expect(duplicate).toBe(result);
+    expect(result.runtime.capabilities).toBe(manager.getCapabilities("codex-app"));
     expect(result).toMatchObject({ ok: true, runtime: { binaryPath: shim, version: "2.0.0" } });
     expect(result.output).toMatch(/第 1\/2 次尝试 · exitCode=23 · signal=— · 耗时 \d+ ms/);
     expect(result.output).toContain("simulated npm failure");
@@ -232,8 +233,9 @@ describe("RuntimeManager CLI install/update", () => {
   it("does not create an npm copy when the detected binary belongs to another installer", async () => {
     const binaryPath = path.join(root, isWin ? "codex.exe" : "codex");
     await writeFile(binaryPath, "");
-    const manager = withHealth("codex-app", { available: true, binaryPath });
+    const manager = withHealth("codex-app", { available: true, binaryPath, capabilities: RUNTIME_METADATA.mock.capabilities });
     const result = await manager.installOrUpdate("codex-app");
+    expect(result.runtime.capabilities).toBe(manager.getCapabilities("codex-app"));
     expect(result.ok).toBe(false);
     expect(result.output).toContain("请使用原安装方式更新");
     await expect(readFile(npmLog)).rejects.toMatchObject({ code: "ENOENT" });

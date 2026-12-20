@@ -95,12 +95,12 @@ export function claudeUsage(result: Record<string, unknown>): RuntimeEvent[] {
         ? { ...(raw as Record<string, unknown>), costUSD: undefined, cost_usd: undefined, total_cost_usd: undefined, cost: undefined }
         : raw;
     const usage = tokenUsage("claude", safeRaw, model);
-    if (usage) records.push({ type: "usage", usage, key: model });
+    if (usage) records.push({ type: "usage", usage, key: model, aggregated: true });
   }
   if (!records.length) {
     const trustedCost = isClaudeFamilyModel(result.model) ? result.total_cost_usd : undefined;
     const usage = tokenUsage("claude", result.usage, result.model, trustedCost);
-    if (usage) records.push({ type: "usage", usage });
+    if (usage) records.push({ type: "usage", usage, aggregated: true });
   }
   return records;
 }

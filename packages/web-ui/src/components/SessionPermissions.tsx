@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { ApprovalPolicy, ChannelRecord, RuntimeHealthInfo } from "@haoagent/shared";
+import {
+  getRuntimeCapabilities,
+  supportsRuntimeApprovalPolicy,
+  type ApprovalPolicy,
+  type ChannelRecord,
+  type RuntimeHealthInfo,
+} from "@haoagent/shared";
 import {
   IconCheck,
   IconShieldAsk,
@@ -59,13 +65,13 @@ export function SessionPermissions({
   const [confirmFull, setConfirmFull] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const supportsFullAuto =
-    session.runtimeType === "codex-app" ||
-    session.runtimeType === "claude-sdk" ||
-    session.runtimeType === "antigravity" ||
-    session.runtimeType === "opencode" ||
-    session.runtimeType === "pi";
-  const native = session.runtimeType === "codex-app" || session.runtimeType === "claude-sdk";
+  const runtimeCaps = runtime?.capabilities ?? getRuntimeCapabilities(session.runtimeType);
+  const supportsFullAuto = supportsRuntimeApprovalPolicy(
+    session.runtimeType,
+    "full-auto",
+    runtimeCaps
+  );
+  const native = Boolean(runtimeCaps?.nativeAutoApproval);
   const autoReason = native
     ? runtime?.automaticApproval?.reason ||
       (runtime?.automaticApproval?.available ? undefined : "未检测到原生自动审查")

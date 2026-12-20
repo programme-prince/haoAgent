@@ -97,7 +97,7 @@ it("subtracts the pre-query cost state including cache and fees, without billing
     const current = { ...old, inputTokens: 1989937, cacheReadInputTokens: 54682925,
       cacheCreationInputTokens: 20, outputTokens: 1631220, costUSD: 41.5 };
     expect(turn.finish({ modelUsage: { ...modelUsage, [model]: current } }, true, baseline)).toEqual([
-      { type: "usage", key: model, requests: [], usage: { model, input: 1430679, output: 3859,
+      { type: "usage", key: model, aggregated: true, requests: [], usage: { model, input: 1430679, output: 3859,
         cached: 1041152, cacheWrite: 10, costUsd: 1.5 } },
     ]);
     expect(turn.finish({ modelUsage }, true, baseline)).toEqual([]);
@@ -110,11 +110,11 @@ it("does not double count cached input, reasoning or Claude's roll-up", () => {
   expect(tokenUsage("codex", { inputTokens: 90, cachedInputTokens: 50, outputTokens: 10, reasoningOutputTokens: 7 }))
     .toMatchObject({ input: 90, cached: 50, output: 10 });
   expect(claudeUsage({ modelUsage: { "claude-sonnet-4-6": { inputTokens: 30, cacheReadInputTokens: 50, cacheCreationInputTokens: 10, outputTokens: 10, costUSD: 0.012 } },
-    usage: { input_tokens: 90, output_tokens: 10 } })).toEqual([{ type: "usage", key: "claude-sonnet-4-6", usage: { model: "claude-sonnet-4-6", input: 90, cached: 50, cacheWrite: 10, costUsd: 0.012, output: 10 } }]);
+    usage: { input_tokens: 90, output_tokens: 10 } })).toEqual([{ type: "usage", key: "claude-sonnet-4-6", aggregated: true, usage: { model: "claude-sonnet-4-6", input: 90, cached: 50, cacheWrite: 10, costUsd: 0.012, output: 10 } }]);
   expect(claudeUsage({ modelUsage: { "deepseek/deepseek-flash[1m]": { inputTokens: 30, cacheReadInputTokens: 50, cacheCreationInputTokens: 10, outputTokens: 10, costUSD: 0.112 } } }))
-    .toEqual([{ type: "usage", key: "deepseek/deepseek-flash[1m]", usage: { model: "deepseek/deepseek-flash[1m]", input: 90, cached: 50, cacheWrite: 10, output: 10 } }]);
+    .toEqual([{ type: "usage", key: "deepseek/deepseek-flash[1m]", aggregated: true, usage: { model: "deepseek/deepseek-flash[1m]", input: 90, cached: 50, cacheWrite: 10, output: 10 } }]);
   expect(claudeUsage({ usage: { input_tokens: 100, output_tokens: 20 }, model: "claude-sonnet-4-6", total_cost_usd: 0.005 }))
-    .toEqual([{ type: "usage", usage: { model: "claude-sonnet-4-6", input: 100, cached: null, costUsd: 0.005, output: 20 } }]);
+    .toEqual([{ type: "usage", aggregated: true, usage: { model: "claude-sonnet-4-6", input: 100, cached: null, costUsd: 0.005, output: 20 } }]);
   expect(tokenUsage("opencode", { input: 30, cache: { read: 50, write: 10 }, output: 10 }, "deepseek/deepseek-chat", 0.001))
     .toMatchObject({ input: 90, cached: 50, cacheWrite: 10, costUsd: 0.001 });
   expect(tokenUsage("pi", { input: 10, cacheRead: 30, output: 10 })).toMatchObject({ input: 40, cached: 30 });

@@ -2,11 +2,12 @@ import { tokenUsage } from "../usage.js";
 import { RequestClock, requestUsage } from "../request-timing.js";
 import { probePiAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn, type ChildProcess } from "node:child_process";
+import { killProcessTree as killChild, probeCliBinary } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
 import {
   piSessionId,
+  RUNTIME_METADATA,
   type RuntimeEvent,
   type RuntimeHealthInfo,
   type ToolCallSnapshot,
@@ -17,25 +18,6 @@ import {
   type RuntimeSession,
   type StartSessionOptions,
 } from "../interface.js";
-
-const execFileAsync = promisify(execFile);
-
-function killChild(child: ChildProcess | null): void {
-  if (!child?.pid) return;
-  try {
-    if (process.platform === "win32") {
-      const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.unref();
-    } else {
-      child.kill("SIGTERM");
-    }
-  } catch {
-    // ignore cleanup errors
-  }
-}
 
 class PiSession implements RuntimeSession {
   readonly id = `pi_${crypto.randomBytes(6).toString("hex")}`;
@@ -255,6 +237,7 @@ class PiSession implements RuntimeSession {
 
 export class PiAdapter implements AgentRuntimeAdapter {
   readonly type = "pi" as const;
+  readonly capabilities = RUNTIME_METADATA.pi.capabilities;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "pi";
@@ -271,26 +254,8 @@ export class PiAdapter implements AgentRuntimeAdapter {
     };
 
     try {
-      const { stdout, stderr } = await execFileAsync(bin, ["--version"], {
-        shell: process.platform === "win32",
-        timeout: 4000,
-        windowsHide: true,
-      });
-      let resolvedPath = bin;
-      try {
-        const locateCmd = process.platform === "win32" ? "where" : "which";
-        const loc = await execFileAsync(locateCmd, [bin], {
-          shell: process.platform === "win32",
-          timeout: 3000,
-          windowsHide: true,
-        });
-        const firstLine = loc.stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) resolvedPath = firstLine.trim();
-      } catch {
-        // fallback to bin
-      }
+      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
       const auth = probePiAuthStatus();
-      const version = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim() || "installed";
       return { ...meta, available: true, version, binaryPath: resolvedPath, ...auth };
     } catch {
       return {

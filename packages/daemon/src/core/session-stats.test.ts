@@ -83,4 +83,52 @@ describe("session-stats", () => {
       db.close();
     }
   });
+
+  it("treats Antigravity and ACP turn-aggregated rows like Claude so >200K tiers are not misapplied", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const now = new Date().toISOString();
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      const insertChannel = (id: string) => {
+        db.prepare(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES (?, 'dm', ?, ?, ?)`).run(id, id, now, now);
+        db.prepare(`INSERT INTO messages (id, channel_id, trace_id, sender_type, content, status, created_at, updated_at)
+          VALUES (?, ?, 'tr', 'bot', 'ok', 'done', ?, ?)`).run(`m_${id}`, id, now, now);
+      };
+      insertChannel("ch_claude");
+      insertChannel("ch_agy");
+      insertChannel("ch_acp");
+      insertChannel("ch_codex");
+      // 300k input on claude-sonnet-4-6 would double if treated as a single >200K request,
+      // but turn-aggregated engines must be priced at base tier.
+      const insertUsage = (ch: string, runtime: string, aggregated: number | null, eventKey = "id:turn") => {
+        db.prepare(
+          `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, aggregated, at)
+           VALUES (?, ?, ?, 'bot1', ?, 'claude-sonnet-4-6', 300000, 1000, 0, 0, NULL, ?, ?)`
+        ).run(`m_${ch}`, eventKey, ch, runtime, aggregated, now);
+      };
+      insertUsage("ch_claude", "claude-sdk", 1);
+      insertUsage("ch_agy", "antigravity", null);
+      insertUsage("ch_acp", "acp", 1);
+      insertUsage("ch_codex", "codex-app", 1);
+
+      const claudeStats = computeChannelSessionStats(db, pricing, "ch_claude");
+      const agyStats = computeChannelSessionStats(db, pricing, "ch_agy");
+      const acpStats = computeChannelSessionStats(db, pricing, "ch_acp");
+
+      expect(claudeStats.totalCostUsd).toBeCloseTo(0.915, 6);
+      expect(agyStats.totalCostUsd).toBeCloseTo(0.915, 6);
+      expect(acpStats.totalCostUsd).toBeCloseTo(0.915, 6);
+      expect(computeChannelSessionStats(db, pricing, "ch_codex").totalCostUsd).toBeCloseTo(0.915, 6);
+
+      insertUsage("ch_agy", "antigravity", null, "magpie:legacy-request");
+      insertUsage("ch_acp", "acp", null, "magpie:legacy-request");
+      insertUsage("ch_claude", "claude-sdk", 0, "id:request");
+      for (const channel of ["ch_claude", "ch_agy", "ch_acp"]) {
+        expect(computeChannelSessionStats(db, pricing, channel).totalCostUsd)
+          .toBeCloseTo(0.915 + 1.8225, 6);
+      }
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import type { ChannelRecord, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, RuntimeNoticeMeta, ToolCallSnapshot } from "./channel.js";
 import type { ReasoningEffort, RuntimeType } from "./bot.js";
+import type { RuntimeCapabilities } from "../runtime-capabilities.js";
 import type { WorkItemComment, WorkItemRecord } from "./item.js";
 import type { OfferRecord } from "./offer.js";
 import type { AutomationRecord, AutomationRunRecord } from "./automation.js";
@@ -83,6 +84,11 @@ export type RuntimeEvent =
        * runs and replaces it with the authoritative roll-up reported at turn end.
        */
       live?: boolean;
+      /**
+       * True when this usage event is a turn-level aggregate across multiple model
+       * requests (so >200K long-context pricing tiers must not be applied per-row blindly).
+       */
+      aggregated?: boolean;
       /**
        * Completed requests from this turn only. The same id replaces a prior sample.
        * Only paired output and generation time may contribute to TPS. A missing
@@ -183,6 +189,7 @@ export interface RuntimeHealthInfo {
   loginCommand?: string;
   docsUrl?: string;
   isDebug?: boolean;
+  capabilities?: RuntimeCapabilities;
   models?: RuntimeModelOption[];
 }
 

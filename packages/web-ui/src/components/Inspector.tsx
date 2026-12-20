@@ -1,16 +1,17 @@
 import { fileDrag } from "../terminal-files.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type {
-  AutomationRecord,
-  BotConfig,
-  BotFileNode,
-  ChannelRecord,
-  GlobalMcpServerRecord,
-  LocalSkillInfo,
-  MessageRecord,
-  RuntimeHealthInfo,
-  SystemInfoResponse,
-  WorkItemRecord,
+import {
+  RUNTIME_SHORT_LABELS,
+  type AutomationRecord,
+  type BotConfig,
+  type BotFileNode,
+  type ChannelRecord,
+  type GlobalMcpServerRecord,
+  type LocalSkillInfo,
+  type MessageRecord,
+  type RuntimeHealthInfo,
+  type SystemInfoResponse,
+  type WorkItemRecord,
 } from "@haoagent/shared";
 import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
 import { mergeLazySubtree } from "../chat-files.js";
@@ -77,15 +78,7 @@ export function resolveInspectorTab(
 type InspectorSubview = null | "settings" | "memory" | "automations";
 type OpenPopover = null | "filter" | "more" | "fileScope" | "fileMore";
 
-const RUNTIME_SHORT: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
-  acp: "ACP",
-  mock: "Mock",
-};
+const RUNTIME_SHORT: Record<string, string> = RUNTIME_SHORT_LABELS;
 
 function filterFileTree(nodes: BotFileNode[], query: string): BotFileNode[] {
   const q = query.trim().toLowerCase();

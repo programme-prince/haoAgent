@@ -5,6 +5,7 @@ import {
   getReasoningEffortMeta,
   modelGovernanceKey,
   resolveReasoningEffortForModel,
+  RUNTIME_SHORT_LABELS,
   type BotConfig,
   type ModelGovernanceEntry,
   type ReasoningEffort,
@@ -28,15 +29,7 @@ const EFFORT_SPARKS = [
 
 const EFFORT_BURST_MS = 720;
 
-const RUNTIME_LABELS: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
-  acp: "ACP",
-  mock: "Mock",
-};
+const RUNTIME_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
 export interface ModelProviderGroup {
   key: string;

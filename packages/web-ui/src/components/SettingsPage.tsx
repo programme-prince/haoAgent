@@ -6,6 +6,7 @@ import {
   cloneDefaultComposerAssist,
   cloneDefaultNotificationPreferences,
   NOTIFICATION_KINDS,
+  RUNTIME_SHORT_LABELS,
   type ApprovalPolicy,
   type ComposerAssistPreferencesPatch,
   type AutomationRecord,
@@ -248,11 +249,7 @@ const NOTIFICATION_KIND_META: Record<
 };
 
 const RUNTIME_DISPLAY_NAMES: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
+  ...RUNTIME_SHORT_LABELS,
   acp: "ACP 智能体",
   mock: "Mock 模拟器",
 };

@@ -8,6 +8,7 @@ import {
   getTokenMilestoneIndex,
   normalizeMcpServerPayload,
   piSessionId,
+  RUNTIME_SHORT_LABELS,
   type ApprovalRecord,
   type AttachmentRecord,
   type BotConfig,
@@ -304,16 +305,6 @@ function formatMessageTimestamp(iso?: string): string {
 const TerminalDock = React.lazy(() => import("./components/TerminalDock.js"));
 
 const X_PROFILE_URL = "https://x.com/Haooah2003";
-
-const RUNTIME_SHORT_LABELS: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
-  acp: "ACP",
-  mock: "Mock",
-};
 
 declare global {
   interface Window {
@@ -7103,6 +7094,9 @@ export function App() {
                         messages={messages}
                         modelId={activeChannel.session?.model || activeDmBot?.runtimeConfig.model}
                         runtimeType={activeRuntime || activeDmBot?.runtimeType}
+                        runtime={runtimes.find(
+                          (item) => item.type === (activeRuntime || activeDmBot?.runtimeType)
+                        )}
                         stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
                         currency={costCurrency}
                         onToggleCurrency={toggleCostCurrency}
