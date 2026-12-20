@@ -232,18 +232,19 @@ export function BrowserDataImportModal(props: {
       const res = await bridge.importPasswordCsv();
       if (res.cancelled) return;
       if (res.ok) {
-        props.onToast(`已从 CSV 安全导入 ${res.imported} 条密码`);
+        const count = res.imported > 0 ? Math.floor(res.imported) >>> 0 : 0;
+        props.onToast(`已从 CSV 安全导入 ${count} 条密码`);
         recordImport({
           sourceLabel: "密码 CSV 文件",
           importedAt: Date.now(),
-          passwordsImported: res.imported,
+          autofillImported: count,
         });
         setReport({
           ok: true,
           browserName: "密码 CSV",
           profileName: "csv",
-          passwords: { imported: res.imported, skipped: res.skipped, failed: 0 },
-          messages: [`已从 CSV 安全导入 ${res.imported} 条密码（使用系统 safeStorage 加密保存）`],
+          passwords: { imported: count, skipped: res.skipped, failed: 0 },
+          messages: [`已从 CSV 安全导入 ${count} 条密码（使用系统 safeStorage 加密保存）`],
         });
       } else {
         props.onToast(res.error || "密码 CSV 导入失败");
@@ -286,14 +287,20 @@ export function BrowserDataImportModal(props: {
           (res.history?.imported ?? 0) +
           (res.passwords?.imported ?? 0);
         if (totalImported > 0 || (res.cookies?.v20SkippedCount ?? 0) > 0 || (res.passwords?.v20SkippedCount ?? 0) > 0) {
+          const autofillImported =
+            typeof res.passwords?.imported === "number" ? Math.max(0, Math.floor(res.passwords.imported)) >>> 0 : undefined;
+          const autofillV20Skipped =
+            typeof res.passwords?.v20SkippedCount === "number"
+              ? Math.max(0, Math.floor(res.passwords.v20SkippedCount)) >>> 0
+              : undefined;
           recordImport({
             sourceLabel: `${selectedProfile.browserName} ${selectedProfile.displayName}`,
             importedAt: Date.now(),
             cookiesImported: res.cookies?.imported,
             cookiesV20Skipped: res.cookies?.v20SkippedCount,
             historyImported: res.history?.imported,
-            passwordsImported: res.passwords?.imported,
-            passwordsV20Skipped: res.passwords?.v20SkippedCount,
+            autofillImported,
+            autofillV20Skipped,
           });
         }
       }
@@ -421,11 +428,11 @@ export function BrowserDataImportModal(props: {
                     {typeof lastImport.historyImported === "number" && (
                       <span>浏览记录 {lastImport.historyImported} 条</span>
                     )}
-                    {typeof lastImport.passwordsImported === "number" && (
-                      <span>密码 {lastImport.passwordsImported} 条</span>
+                    {typeof lastImport.autofillImported === "number" && (
+                      <span>密码 {lastImport.autofillImported} 条</span>
                     )}
-                    {(lastImport.passwordsV20Skipped ?? 0) > 0 && (
-                      <span className="is-warn">跳过 v20 密码 {lastImport.passwordsV20Skipped} 条</span>
+                    {(lastImport.autofillV20Skipped ?? 0) > 0 && (
+                      <span className="is-warn">跳过 v20 密码 {lastImport.autofillV20Skipped} 条</span>
                     )}
                   </div>
                 </div>

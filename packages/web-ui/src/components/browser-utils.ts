@@ -41,8 +41,13 @@ export interface LastBrowserImportRecord {
   cookiesImported?: number;
   cookiesV20Skipped?: number;
   historyImported?: number;
-  passwordsImported?: number;
-  passwordsV20Skipped?: number;
+  autofillImported?: number;
+  autofillV20Skipped?: number;
+}
+
+function toSafeCount(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return value > 0 ? Math.floor(value) >>> 0 : 0;
 }
 
 export function loadLastBrowserImport(partition: string): LastBrowserImportRecord | null {
@@ -61,7 +66,16 @@ export function loadLastBrowserImport(partition: string): LastBrowserImportRecor
 
 export function saveLastBrowserImport(partition: string, record: LastBrowserImportRecord): void {
   try {
-    localStorage.setItem(`${LAST_IMPORT_STORAGE_PREFIX}${partition}`, JSON.stringify(record));
+    const sanitized: LastBrowserImportRecord = {
+      sourceLabel: String(record.sourceLabel).slice(0, 120),
+      importedAt: Number.isFinite(record.importedAt) ? Math.floor(record.importedAt) : Date.now(),
+      cookiesImported: toSafeCount(record.cookiesImported),
+      cookiesV20Skipped: toSafeCount(record.cookiesV20Skipped),
+      historyImported: toSafeCount(record.historyImported),
+      autofillImported: toSafeCount(record.autofillImported),
+      autofillV20Skipped: toSafeCount(record.autofillV20Skipped),
+    };
+    localStorage.setItem(`${LAST_IMPORT_STORAGE_PREFIX}${partition}`, JSON.stringify(sanitized));
   } catch {
     // ignore storage quota errors
   }
