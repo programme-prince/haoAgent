@@ -51,6 +51,10 @@ export interface RichComposerProps {
   completion: string;
   onAcceptCompletion: () => void;
   onDismissCompletion: () => void;
+  /** Ctrl+J：显式触发提示词增强（结果先预览，不直接改写输入框）。 */
+  onEnhance: () => void;
+  /** 提示词增强总开关。关闭时 Ctrl+J 不应被拦截，留给浏览器自身快捷键。 */
+  enhanceEnabled: boolean;
   onAtEndChange: (atEnd: boolean) => void;
   onComposingChange: (composing: boolean) => void;
   onMentionQueryChange: (query: string | null) => void;
@@ -509,6 +513,17 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
                   }
                 }
               }
+            }
+
+            // Ctrl+J / Cmd+J 触发提示词增强。功能关闭时不拦截，保留浏览器自身的快捷键。
+            if (
+              currentProps.enhanceEnabled &&
+              (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
+              event.key.toLowerCase() === "j"
+            ) {
+              event.preventDefault();
+              currentProps.onEnhance();
+              return true;
             }
 
             // Tab 接受文末淡色补全

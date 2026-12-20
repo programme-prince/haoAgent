@@ -3,9 +3,11 @@ import { UsagePanel } from "./UsagePanel.js";
 import { SubsessionRoutingSettings } from "./SubsessionRoutingSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  cloneDefaultComposerAssist,
   cloneDefaultNotificationPreferences,
   NOTIFICATION_KINDS,
   type ApprovalPolicy,
+  type ComposerAssistPreferencesPatch,
   type AutomationRecord,
   type BotConfig,
   type ChannelRecord,
@@ -343,6 +345,10 @@ export function SettingsPage(props: {
     String(notifPrefs.completionMinDurationSec)
   );
   const [savingNotif, setSavingNotif] = useState(false);
+  const composerAssistPrefs = useMemo(
+    () => props.systemInfo?.settings.composerAssist ?? cloneDefaultComposerAssist(),
+    [props.systemInfo?.settings.composerAssist]
+  );
   const [browserPerm, setBrowserPerm] = useState<NotificationPermission | "unsupported">(() =>
     getBrowserNotificationPermission()
   );
@@ -350,6 +356,15 @@ export function SettingsPage(props: {
   useEffect(() => {
     setMinDurationDraft(String(notifPrefs.completionMinDurationSec));
   }, [notifPrefs.completionMinDurationSec]);
+
+  const updateComposerAssist = async (patch: ComposerAssistPreferencesPatch) => {
+    try {
+      await api.updateSettings({ composerAssist: patch });
+      await props.onRefresh();
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : "保存输入框辅助设置失败");
+    }
+  };
 
   const updateNotificationPrefs = async (
     patch: NotificationPreferencesPatch,
@@ -3548,6 +3563,83 @@ export function SettingsPage(props: {
                       />
                     </div>
                   </div>
+                </div>
+              </div>
+
+              <div
+                className="cli-group-header"
+                id="settings-composer-assist"
+                style={{ marginTop: 24 }}
+              >
+                <div className="cli-group-title-wrap">
+                  <h4>输入框辅助</h4>
+                  <span className="status-pill muted">模型调用 · 可随时关闭</span>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">下一步建议</span>
+                    </div>
+                    <p className="settings-card-desc">
+                      每轮 Bot 回复结束后，根据最近对话与刚改动的文件生成 1–4 条可点击的后续动作。点击只填入输入框，不会直接发送。最近对话与文件路径会发送给你当前会话使用的模型；同一会话同一时间只生成一次。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch-btn ${composerAssistPrefs.suggestions ? "on" : ""}`}
+                    onClick={() => void updateComposerAssist({ suggestions: !composerAssistPrefs.suggestions })}
+                    aria-label="切换下一步建议"
+                    aria-pressed={composerAssistPrefs.suggestions}
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-card" style={{ marginTop: 14 }}>
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">提示词增强</span>
+                    </div>
+                    <p className="settings-card-desc">
+                      在输入框按 Ctrl+J 或点 ✦ 按钮，把含糊草稿改写成更清晰的提示词，并结合上下文补全指代。结果先以「原草稿 / 增强后」对比展示，由你决定是否替换，绝不会自动改写输入框。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch-btn ${composerAssistPrefs.enhance ? "on" : ""}`}
+                    onClick={() => void updateComposerAssist({ enhance: !composerAssistPrefs.enhance })}
+                    aria-label="切换提示词增强"
+                    aria-pressed={composerAssistPrefs.enhance}
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-card" style={{ marginTop: 14 }}>
+                <div className="settings-card-head">
+                  <div>
+                    <div className="settings-card-title-row">
+                      <span className="settings-card-title">打字时文末补全</span>
+                    </div>
+                    <p className="settings-card-desc">
+                      输入途中在文末显示淡色续写，按 Tab 接受。完全基于规则匹配、不调用模型，命中率低且容易干扰输入，默认关闭。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch-btn ${composerAssistPrefs.ghostCompletion ? "on" : ""}`}
+                    onClick={() => void updateComposerAssist({ ghostCompletion: !composerAssistPrefs.ghostCompletion })}
+                    aria-label="切换打字时文末补全"
+                    aria-pressed={composerAssistPrefs.ghostCompletion}
+                  >
+                    <span className="switch-knob" />
+                  </button>
                 </div>
               </div>
             </div>
