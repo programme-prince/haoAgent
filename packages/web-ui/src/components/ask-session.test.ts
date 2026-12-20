@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearAskSession, loadAskSession, migrateAskSessions, saveAskSession } from "./ask-session.js";
+import {
+  clearAskSession,
+  loadAskHistory,
+  loadAskSession,
+  migrateAskSessions,
+  removeAskHistoryItem,
+  saveAskHistory,
+  saveAskSession,
+  upsertAskHistoryItem,
+} from "./ask-session.js";
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -60,4 +69,25 @@ it("ignores damaged data and retains a temporary draft if persistence fails", ()
   expect(saveAskSession("a", "first", ask)).toBe(false);
   migrateAskSessions();
   expect(loadAskSession("a", "first")).toEqual(ask);
+});
+
+it("persists multiple ask items per channel, upgrades legacy single entries, and supports deletion", () => {
+  saveAskSession("multi", "first", ask);
+  const upgraded = loadAskHistory("multi", "first");
+  expect(upgraded.items).toHaveLength(1);
+  expect(upgraded.compact).toBe(true);
+
+  const first = { ...ask, id: "ask_1", lastAskedInstruction: "第一个问题", answerReply: "第一个回答" };
+  const second = { ...ask, id: "ask_2", lastAskedInstruction: "第二个问题", answerReply: "第二个回答" };
+  let items = upsertAskHistoryItem([], first);
+  items = upsertAskHistoryItem(items, second);
+  expect(saveAskHistory("multi", "first", { items, compact: false })).toBe(true);
+
+  const restored = loadAskHistory("multi", "first");
+  expect(restored.items.map((item) => item.id)).toEqual(["ask_2", "ask_1"]);
+  expect(restored.items[1].answerReply).toBe("第一个回答");
+
+  const afterRemove = removeAskHistoryItem(restored.items, "ask_2");
+  saveAskHistory("multi", "first", { items: afterRemove, compact: false });
+  expect(loadAskHistory("multi", "first").items.map((item) => item.id)).toEqual(["ask_1"]);
 });

@@ -17,10 +17,20 @@ import {
 } from "../icons.js";
 import {
   extractSelectionAnchor,
+  formatQuotePreviewLine,
   type SelectionAnchorInfo,
 } from "./revision-highlight.js";
 import { MarkdownContent } from "./MarkdownContent.js";
-import { loadAskSession, saveAskSession, type AskDialogState, type PersistedAskSession } from "./ask-session.js";
+import {
+  createAskSessionId,
+  loadAskHistory,
+  removeAskHistoryItem,
+  saveAskHistory,
+  upsertAskHistoryItem,
+  type AskDialogState,
+  type PersistedAskHistory,
+  type PersistedAskSession,
+} from "./ask-session.js";
 
 function clampPopoverPosition(
   anchorRect: { top: number; bottom: number; left: number; width: number },
@@ -213,42 +223,67 @@ export function MessageRevisionOverlay(props: {
   const [errorText, setErrorText] = useState("");
   const [answerReply, setAnswerReply] = useState<string | null>(null);
   const [lastAskedInstruction, setLastAskedInstruction] = useState("");
-  // The overlay is keyed by channel. A saved question is independent of an
-  // open selection so a collapsed question never blocks the next selection.
-  const [savedAsk, setSavedAsk] = useState(() => loadAskSession(props.channelId, props.channelCreatedAt));
-  const compact = savedAsk?.compact;
+  // The overlay is keyed by channel. Saved questions are stored as a per-channel
+  // history list independent of an open selection so earlier questions stay accessible.
+  const [askHistory, setAskHistory] = useState<PersistedAskHistory>(() =>
+    loadAskHistory(props.channelId, props.channelCreatedAt)
+  );
+  const [activeAskId, setActiveAskId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const latestSavedAsk = askHistory.items[0] ?? null;
+  const compact = askHistory.compact;
   const [reopened, setReopened] = useState(false);
   const [reverting, setReverting] = useState(false);
+  const [quoteExpanded, setQuoteExpanded] = useState(false);
+  const [quoteOverflow, setQuoteOverflow] = useState(false);
 
   const toolbarRef = useRef<HTMLDivElement>(null);
   const askCardRef = useRef<HTMLDivElement>(null);
   const inspectCardRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const quoteBodyRef = useRef<HTMLDivElement>(null);
 
   const messageMap = useMemo(
     () => new Map(props.messages.map((m) => [m.id, m])),
     [props.messages]
   );
 
-  const rememberAsk = (session: PersistedAskSession | null) => {
-    setSavedAsk(session);
-    if (!saveAskSession(props.channelId, props.channelCreatedAt, session)) {
-      props.onNotify(session ? "无法保存到本机，重启后可能无法恢复这次提问" : "无法清除本机保存的提问");
+  // Keep the latest history in a ref so async callbacks never write stale snapshots.
+  const askHistoryRef = useRef(askHistory);
+  askHistoryRef.current = askHistory;
+
+  const persistHistory = (
+    next: PersistedAskHistory | ((prev: PersistedAskHistory) => PersistedAskHistory)
+  ) => {
+    const resolved = typeof next === "function" ? next(askHistoryRef.current) : next;
+    askHistoryRef.current = resolved;
+    setAskHistory(resolved);
+    if (!saveAskHistory(props.channelId, props.channelCreatedAt, resolved)) {
+      props.onNotify(
+        resolved.items.length > 0
+          ? "无法保存到本机，重启后可能无法恢复提问记录"
+          : "无法清除本机保存的提问记录"
+      );
     }
   };
 
-  const reopenAsk = () => {
-    if (!savedAsk) return;
+  const reopenAsk = (target?: PersistedAskSession | null) => {
+    if (submitting) return;
+    const item = target ?? latestSavedAsk;
+    if (!item) return;
     props.onCloseInspectedRevision();
     setSelectionAnchor(null);
     setHoveredRevision(null);
+    setHistoryOpen(false);
+    setQuoteExpanded(false);
     setReopened(true);
-    setAskDialog(savedAsk.dialog);
-    const retry = savedAsk.answerReply === INLINE_ANSWER_RETRY;
-    setAnswerReply(retry ? null : savedAsk.answerReply);
+    setActiveAskId(item.id || createAskSessionId());
+    setAskDialog(item.dialog);
+    const retry = item.answerReply === INLINE_ANSWER_RETRY;
+    setAnswerReply(retry ? null : item.answerReply);
     setErrorText(retry ? INLINE_ANSWER_RETRY : "");
-    setLastAskedInstruction(savedAsk.lastAskedInstruction);
-    setInstruction(savedAsk.instruction || (retry ? savedAsk.lastAskedInstruction : ""));
+    setLastAskedInstruction(item.lastAskedInstruction);
+    setInstruction(item.instruction || (retry ? item.lastAskedInstruction : ""));
   };
 
   // 监听已修订高亮片段的悬停预览（position: fixed，不受表格横向滚动容器裁剪）
@@ -365,6 +400,8 @@ export function MessageRevisionOverlay(props: {
 
   const closeAskDialog = () => {
     setAskDialog(null);
+    setActiveAskId(null);
+    setHistoryOpen(false);
     setErrorText("");
     setAnswerReply(null);
     setLastAskedInstruction("");
@@ -374,10 +411,23 @@ export function MessageRevisionOverlay(props: {
 
   const collapseAskDialog = () => {
     if (!askDialog) return;
+    const id = activeAskId || createAskSessionId();
     if (answerReply || lastAskedInstruction || instruction.trim()) {
-      rememberAsk({ dialog: askDialog, answerReply, lastAskedInstruction, instruction });
-    } else if (reopened) {
-      rememberAsk(null);
+      persistHistory((prev) => ({
+        items: upsertAskHistoryItem(prev.items, {
+          id,
+          dialog: askDialog,
+          answerReply,
+          lastAskedInstruction,
+          instruction,
+        }),
+        compact: false,
+      }));
+    } else if (reopened && activeAskId) {
+      persistHistory((prev) => ({
+        items: removeAskHistoryItem(prev.items, activeAskId),
+        compact: prev.compact,
+      }));
     }
     closeAskDialog();
   };
@@ -397,6 +447,8 @@ export function MessageRevisionOverlay(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     askDialog,
+    activeAskId,
+    askHistory,
     reopened,
     submitting,
     answerReply,
@@ -420,6 +472,9 @@ export function MessageRevisionOverlay(props: {
     if (!selectionAnchor) return;
     props.onCloseInspectedRevision();
     setReopened(false);
+    setHistoryOpen(false);
+    setQuoteExpanded(false);
+    setActiveAskId(createAskSessionId());
     setAskDialog({
       messageId: selectionAnchor.messageId,
       selectedText: selectionAnchor.selectedText,
@@ -459,7 +514,16 @@ export function MessageRevisionOverlay(props: {
       );
       props.onMessageUpdated(result.message);
       if (result.mode === "revise") {
-        if (savedAsk?.dialog.messageId === askDialog.messageId) rememberAsk(null);
+        if (activeAskId) {
+          persistHistory((prev) =>
+            prev.items.some((item) => item.id === activeAskId)
+              ? {
+                  items: removeAskHistoryItem(prev.items, activeAskId),
+                  compact: prev.compact,
+                }
+              : prev
+          );
+        }
         closeAskDialog();
         props.onNotify(result.reply || "已完成原位修订");
       } else {
@@ -468,15 +532,22 @@ export function MessageRevisionOverlay(props: {
           setErrorText(reply);
           return;
         }
+        const id = activeAskId || createAskSessionId();
+        setActiveAskId(id);
         setAnswerReply(reply);
         setLastAskedInstruction(text);
         setInstruction("");
-        rememberAsk({
-          dialog: askDialog,
-          answerReply: reply,
-          lastAskedInstruction: text,
-          instruction: "",
-        });
+        const submittedDialog = askDialog;
+        persistHistory((prev) => ({
+          items: upsertAskHistoryItem(prev.items, {
+            id,
+            dialog: submittedDialog,
+            answerReply: reply,
+            lastAskedInstruction: text,
+            instruction: "",
+          }),
+          compact: false,
+        }));
       }
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : String(err));
@@ -522,10 +593,46 @@ export function MessageRevisionOverlay(props: {
 
   const [askHeight, setAskHeight] = useState(210);
   useLayoutEffect(() => {
+    setQuoteExpanded(false);
+  }, [askDialog?.messageId, askDialog?.selectedText]);
+
+
+  useLayoutEffect(() => {
+    const el = quoteBodyRef.current;
+    if (!el || !askDialog) {
+      setQuoteOverflow(false);
+      return;
+    }
+    if (!quoteExpanded) {
+      setQuoteOverflow(el.scrollHeight > el.clientHeight + 2);
+    }
+  }, [askDialog, quoteExpanded]);
+
+  useLayoutEffect(() => {
     if (askCardRef.current) {
       setAskHeight(askCardRef.current.offsetHeight);
     }
-  }, [askDialog, answerReply, errorText]);
+  }, [askDialog, answerReply, errorText, quoteExpanded, historyOpen]);
+
+  const showHistoryToggle =
+    askHistory.items.length > 1 ||
+    (askHistory.items.length === 1 && askHistory.items[0].id !== activeAskId);
+
+  const deleteHistoryItem = (id: string) => {
+    if (submitting) return;
+    const nextItems = removeAskHistoryItem(askHistoryRef.current.items, id);
+    persistHistory((prev) => ({
+      items: removeAskHistoryItem(prev.items, id),
+      compact: prev.compact,
+    }));
+    if (activeAskId === id) {
+      if (nextItems.length > 0 && reopened) {
+        reopenAsk(nextItems[0]);
+      } else {
+        closeAskDialog();
+      }
+    }
+  };
 
   const askPos = askDialog && !reopened
     ? clampPopoverPosition(askDialog.rect, 400, askHeight, false)
@@ -572,7 +679,7 @@ export function MessageRevisionOverlay(props: {
             <IconReply size={13} />
             <span>引用</span>
           </button>
-          <button type="button" className="msg-selection-btn" title="在只读旁聊中追问" onClick={() => {
+          <button type="button" className="msg-selection-btn" title="在旁聊中追问" onClick={() => {
             if (selected) props.onSideChat(selected, selectionAnchor.selectedText);
             window.getSelection()?.removeAllRanges();
             setSelectionAnchor(null);
@@ -593,7 +700,7 @@ export function MessageRevisionOverlay(props: {
         </div>
       )}
 
-      {!askDialog && savedAsk && (
+      {!askDialog && latestSavedAsk && (
         <div
           className={`msg-ask-collapsed${compact ? " compact" : ""}`}
           role="group"
@@ -602,26 +709,50 @@ export function MessageRevisionOverlay(props: {
           <button
             type="button"
             className="msg-ask-collapsed-main"
-            title={savedAsk.answerReply ? "查看上次提问" : "继续上次提问"}
-            aria-label={savedAsk.answerReply ? "查看上次提问" : "继续上次提问"}
-            onClick={reopenAsk}
+            title={
+              askHistory.items.length > 1
+                ? `查看 ${askHistory.items.length} 条局部提问记录`
+                : latestSavedAsk.answerReply
+                  ? "查看上次提问"
+                  : "继续上次提问"
+            }
+            aria-label={
+              askHistory.items.length > 1
+                ? `查看 ${askHistory.items.length} 条局部提问记录`
+                : latestSavedAsk.answerReply
+                  ? "查看上次提问"
+                  : "继续上次提问"
+            }
+            onClick={() => reopenAsk(latestSavedAsk)}
           >
             <IconChat size={13} />
+            {compact && askHistory.items.length > 1 && (
+              <span className="msg-ask-collapsed-badge">{askHistory.items.length}</span>
+            )}
             {!compact && <>
               <span className="msg-ask-collapsed-title">
-                {savedAsk.answerReply ? "查看上次提问" : "继续上次提问"}
+                {askHistory.items.length > 1
+                  ? "提问记录"
+                  : latestSavedAsk.answerReply
+                    ? "查看上次提问"
+                    : "继续上次提问"}
               </span>
+              {askHistory.items.length > 1 && (
+                <span className="msg-ask-collapsed-count">{askHistory.items.length}</span>
+              )}
               <span className="msg-ask-collapsed-quote">
-                {savedAsk.lastAskedInstruction || savedAsk.instruction || savedAsk.dialog.selectedText}
+                {latestSavedAsk.lastAskedInstruction ||
+                  latestSavedAsk.instruction ||
+                  formatQuotePreviewLine(latestSavedAsk.dialog.selectedText, 48)}
               </span>
             </>}
           </button>
           {!compact && <button
             type="button"
             className="icon-btn"
-            title="收起为图标，保留提问"
-            aria-label="收起为图标，保留提问"
-            onClick={() => rememberAsk({ ...savedAsk, compact: true })}
+            title="收起为图标，保留提问记录"
+            aria-label="收起为图标，保留提问记录"
+            onClick={() => persistHistory({ items: askHistory.items, compact: true })}
           >
             <IconClose size={12} />
           </button>}
@@ -637,27 +768,137 @@ export function MessageRevisionOverlay(props: {
           aria-label="局部提问或原位修订"
         >
           <div className="msg-ask-head">
-            <div className="msg-ask-quote" title={askDialog.selectedText}>
-              <span className="msg-ask-quote-label">选中片段</span>
-              <span className="msg-ask-quote-text">{askDialog.selectedText}</span>
+            <div className="msg-ask-head-left">
+              <span className="msg-ask-head-title">
+                <IconChat size={13} />
+                <span>局部提问</span>
+              </span>
+              {showHistoryToggle && (
+                <button
+                  type="button"
+                  className={`msg-ask-history-btn${historyOpen ? " open" : ""}`}
+                  aria-expanded={historyOpen}
+                  disabled={submitting}
+                  title="切换本会话中保存的多条提问记录"
+                  onClick={() => setHistoryOpen((v) => !v)}
+                >
+                  <span>历史 ({askHistory.items.length})</span>
+                  {historyOpen ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
+                </button>
+              )}
             </div>
-            {(reopened || answerReply) && (
-              <button type="button" className="icon-btn" disabled={submitting}
-                title="删除本次提问" aria-label="删除本次提问"
-                onClick={() => { rememberAsk(null); closeAskDialog(); }}>
-                <IconTrash size={13} />
+            <div className="msg-ask-head-actions">
+              {(reopened || answerReply) && (
+                <button type="button" className="icon-btn" disabled={submitting}
+                  title="删除本次提问" aria-label="删除本次提问"
+                  onClick={() => {
+                    if (activeAskId) deleteHistoryItem(activeAskId);
+                    else closeAskDialog();
+                  }}>
+                  <IconTrash size={13} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                title="关闭（保留本次问答，可随时重新打开）"
+                aria-label="关闭弹窗"
+                disabled={submitting}
+                onClick={collapseAskDialog}
+              >
+                <IconClose size={13} />
               </button>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              title="关闭（保留本次问答，可随时重新打开）"
-              aria-label="关闭弹窗"
-              disabled={submitting}
-              onClick={collapseAskDialog}
+            </div>
+          </div>
+
+          {historyOpen && askHistory.items.length > 0 && (
+            <div className="msg-ask-history-panel" role="listbox" aria-label="本会话提问记录">
+              <div className="msg-ask-history-head">
+                <span>已保存 {askHistory.items.length} 条提问</span>
+                {askHistory.items.length > 1 && (
+                  <button
+                    type="button"
+                    className="msg-ask-history-clear"
+                    disabled={submitting}
+                    onClick={() => {
+                      if (submitting) return;
+                      persistHistory({ items: [], compact: false });
+                      closeAskDialog();
+                    }}
+                  >
+                    清空全部
+                  </button>
+                )}
+              </div>
+              <div className="msg-ask-history-list">
+                {askHistory.items.map((item, idx) => {
+                  const itemId = item.id || `item_${idx}`;
+                  const active = itemId === activeAskId;
+                  const title =
+                    item.lastAskedInstruction ||
+                    item.instruction ||
+                    formatQuotePreviewLine(item.dialog.selectedText, 42) ||
+                    "未命名提问";
+                  const quotePreview = formatQuotePreviewLine(item.dialog.selectedText, 64);
+                  return (
+                    <div
+                      key={itemId}
+                      className={`msg-ask-history-row${active ? " active" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        className="msg-ask-history-item"
+                        disabled={submitting}
+                        onClick={() => reopenAsk(item)}
+                      >
+                        <span className="msg-ask-history-q">{title}</span>
+                        {quotePreview && (
+                          <span className="msg-ask-history-quote">{quotePreview}</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="msg-ask-history-del"
+                        aria-label="删除此条提问"
+                        title="删除此条提问"
+                        disabled={submitting}
+                        onClick={() => deleteHistoryItem(itemId)}
+                      >
+                        <IconClose size={11} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className={`msg-ask-quote-card${quoteExpanded ? " expanded" : ""}`}>
+            <div className="msg-ask-quote-bar">
+              <span className="msg-ask-quote-label">选中片段</span>
+              {quoteOverflow && (
+                <button
+                  type="button"
+                  className="msg-ask-quote-toggle"
+                  onClick={() => setQuoteExpanded((v) => !v)}
+                >
+                  {quoteExpanded ? "收起" : "展开全部"}
+                  {quoteExpanded ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
+                </button>
+              )}
+            </div>
+            <div
+              ref={quoteBodyRef}
+              className={`msg-ask-quote-body${!quoteExpanded && quoteOverflow ? " clamped" : ""}`}
             >
-              <IconClose size={13} />
-            </button>
+              <MarkdownContent
+                content={askDialog.selectedText}
+                preserveLineBreaks
+                className="msg-ask-quote-md"
+              />
+            </div>
           </div>
 
           {answerReply && (
@@ -790,6 +1031,8 @@ export function MessageRevisionOverlay(props: {
                 const rect = props.inspectedRevision!.rect;
                 props.onCloseInspectedRevision();
                 setReopened(false);
+                setHistoryOpen(false);
+                setActiveAskId(createAskSessionId());
                 setLastAskedInstruction("");
                 setAskDialog({
                   messageId: inspectedData.message.id,

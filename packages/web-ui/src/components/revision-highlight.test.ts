@@ -4,6 +4,11 @@ import { describe, expect, it } from "vitest";
 import type { MessageRecord, MessageRevisionRecord } from "@haoagent/shared";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { MessageRevisionDrawer } from "./MessageRevisionOverlay.js";
+import {
+  buildQuotePreview,
+  formatQuotedReplyMarkdown,
+  formatQuotePreviewLine,
+} from "./revision-highlight.js";
 
 describe("revision highlight rendering", () => {
   const sampleRevision: MessageRevisionRecord = {
@@ -197,5 +202,31 @@ describe("revision highlight rendering", () => {
     expect(html).toContain("已修订 1 处");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("msg-revision-timeline");
+  });
+
+  it("formats nested LaTeX fractions and symbols into readable single-line previews", () => {
+    const cauchy = "$R_n(x)=\\dfrac{f^{(n+1)}(\\xi)}{n!}(x-\\xi)^n(x-a)$";
+    expect(formatQuotePreviewLine(cauchy)).toBe("R_n(x)=f^(n+1)(ξ)/n!(x-ξ)^n(x-a)");
+
+    const taylor = "$$ f(x)=\\sum_{k=0}^{n}\\frac{f^{(k)}(a)}{k!}(x-a)^k $$";
+    expect(formatQuotePreviewLine(taylor)).toBe("f(x)=∑_k=0^nf^(k)(a)/k!(x-a)^k");
+  });
+
+  it("avoids cutting inside a LaTeX formula when building quote previews", () => {
+    const longFormula = `前缀说明 $$ f(x) = \\sum_{k=0}^{n} \\frac{f^{(k)}(a)}{k!}(x-a)^k + R_n(x) $$ 后续文字`;
+    const preview = buildQuotePreview(longFormula, 40);
+    expect(preview).toContain("$$ f(x) = \\sum_{k=0}^{n} \\frac{f^{(k)}(a)}{k!}(x-a)^k + R_n(x) $$");
+    expect(preview.endsWith("…")).toBe(true);
+  });
+
+  it("formats block-math quoted replies so KaTeX renders display math inside blockquote", () => {
+    const md = formatQuotedReplyMarkdown(
+      "haohao",
+      "$$ f(x)=\\sum_{k=0}^{n}\\frac{f^{(k)}(a)}{k!}(x-a)^k + R_n(x) $$"
+    );
+    const html = renderToStaticMarkup(React.createElement(MarkdownContent, { content: md }));
+    expect(html).toContain("<blockquote>");
+    expect(html).toContain("引用 haohao：");
+    expect(html).toContain("katex-display");
   });
 });
