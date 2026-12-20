@@ -21,7 +21,7 @@
   justify-content: space-between;
   gap: var(--space-sm);
 }
-.gh-card .input { min-width: 0; flex: 1 1 130px; width: 100%; font-size: var(--font-body-sm-size); }
+.gh-card .input { flex: 1 1 130px; width: 100%; font-size: var(--font-body-sm-size); }
 .gh-card label { display: flex; min-width: 0; gap: var(--space-xs); align-items: center; }
 .gh-card input[type=checkbox] { accent-color: var(--color-accent); }
 .gh-states { justify-content: flex-start; }
