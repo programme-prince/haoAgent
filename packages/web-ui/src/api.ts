@@ -759,6 +759,21 @@ export const api = {
       `/api/v1/terminals/${encodeURIComponent(terminalId)}/ops/${encodeURIComponent(opId)}/result`,
       { method: "POST", body: JSON.stringify(result) }
     ),
+  syncBrowserTabs: (channelId: string, tabs: import("@haoagent/shared").BrowserTabDescriptor[]) =>
+    request<{ tabs: import("@haoagent/shared").BrowserTabDescriptor[] }>("/api/v1/browser/tabs/sync", {
+      method: "POST",
+      body: JSON.stringify({ channelId, tabs }),
+    }),
+  setBrowserControlOwner: (tabId: string, controlOwner: import("@haoagent/shared").BrowserControlOwner, updatedBy = "user") =>
+    request<{ tab: import("@haoagent/shared").BrowserTabDescriptor }>(
+      `/api/v1/browser/tabs/${encodeURIComponent(tabId)}/control`,
+      { method: "PUT", body: JSON.stringify({ controlOwner, updatedBy }) }
+    ),
+  submitBrowserOpResult: (opId: string, result: import("@haoagent/shared").BrowserAgentOpResult) =>
+    request<{ accepted: boolean }>(`/api/v1/browser/ops/${encodeURIComponent(opId)}/result`, {
+      method: "POST",
+      body: JSON.stringify(result),
+    }),
   removeQueuedMessage: (channelId: string, queueId: string) =>
     request<{ removed: boolean; queue: QueuedMessageRecord[] }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/queue/${encodeURIComponent(queueId)}`,

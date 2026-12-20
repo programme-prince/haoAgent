@@ -113,6 +113,7 @@ import { ToolOutputStore } from "./tool-output-store.js";
 import { Checkpoints } from "./checkpoints.js";
 import { ProjectRuns } from "./project-runs.js";
 import { TerminalAuthStore } from "./terminal-auth-store.js";
+import { BrowserControlStore } from "./browser-control-store.js";
 import { syncBotSkills } from "./skills-sync.js";
 import {
   applyRevisionPatches,
@@ -447,6 +448,7 @@ export class CollabEngine implements HubBackendBridge {
   readonly projectRuns: ProjectRuns;
   readonly conversationSearch: ConversationSearchIndex;
   private readonly terminalAuthStore: TerminalAuthStore;
+  private readonly browserControlStore: BrowserControlStore;
   private readonly pricingService: ModelPricingService;
   private readonly magpieUsage: MagpieUsageResolver;
   private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
@@ -490,6 +492,7 @@ export class CollabEngine implements HubBackendBridge {
       },
     });
     this.terminalAuthStore = new TerminalAuthStore(this.eventBus);
+    this.browserControlStore = new BrowserControlStore(this.eventBus);
     this.sideChats = new SideChats(db, runtimeManager);
     this.projectRuns = new ProjectRuns(this.db, this);
     this.checkpoints = new Checkpoints(db, this, () => [
@@ -508,6 +511,10 @@ export class CollabEngine implements HubBackendBridge {
 
   getTerminalAuthStore(): TerminalAuthStore {
     return this.terminalAuthStore;
+  }
+
+  getBrowserControlStore(): BrowserControlStore {
+    return this.browserControlStore;
   }
 
   listChannelToolOutputs(channelId: string, includeOutput = true): ToolOutputSnapshot[] {
@@ -5648,6 +5655,23 @@ export class CollabEngine implements HubBackendBridge {
       ...(opResult.output !== undefined ? { output: opResult.output } : {}),
       ...(opResult.error ? { error: opResult.error } : {}),
     };
+  }
+
+  async operateBrowser(
+    ctx: HubCallerContext,
+    params: {
+      tabId?: string;
+      payload: import("@haoagent/shared").BrowserAgentOpPayload;
+    }
+  ): Promise<Record<string, unknown>> {
+    const res = await this.browserControlStore.dispatchOperation({
+      channelId: ctx.channelId,
+      botId: ctx.botId,
+      traceId: ctx.traceId,
+      tabId: params.tabId,
+      payload: params.payload,
+    });
+    return { ...res } as Record<string, unknown>;
   }
 
   // ── 私有辅助 ────────────────────────────────────────────────────

@@ -1,5 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { IconCheck, IconChevronDown, IconChevronUp, IconClose, IconRefresh, IconSearch } from "../icons.js";
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import type {
+  BrowserAutofillMatch,
+  BrowserControlOwner,
+  BrowserCursorEvent,
+  BrowserHistoryEntry,
+  BrowserProfileId,
+  DesktopBrowserBridge,
+} from "@haoagent/shared";
+import { IconBot, IconCheck, IconChevronDown, IconChevronUp, IconClose, IconImport, IconKey, IconPause, IconPlay, IconRefresh, IconSearch } from "../icons.js";
 import {
   BROWSER_PROFILES,
   GRAB_CANCEL_TOKEN,
@@ -9,13 +17,20 @@ import {
   buildElementGrabberScript,
   formatDisplayUrl,
   formatGrabbedElementMarkdown,
+  formatTabTitleFromUrl,
+  getBrowserProfileById,
+  getBrowserSearchEngine,
   normalizeBrowserUrl,
   parseGrabConsoleMessage,
+  resolveBrowserAddressInput,
+  setBrowserSearchEngine,
   stepZoomFactor,
   type BrowserProfileOption,
+  type BrowserSearchEngine,
   type GrabbedElementInfo,
   type ViewportPreset,
 } from "./browser-utils.js";
+import { BrowserNewTabPage } from "./BrowserNewTabPage.js";
 import { PreviewRecorder } from "./PreviewRecorder.js";
 import { ScreenshotAnnotator } from "./ScreenshotAnnotator.js";
 
@@ -26,16 +41,24 @@ export interface BrowserChatCapturePayload {
   recording?: { file: File; channelId: string };
 }
 
-interface DesktopBrowserBridge {
-  supported: boolean;
-  openExternal: (url: string) => Promise<void>;
-  openDevTools: (guestId: number) => Promise<void>;
-  recordingFrame?: (guestId: number, url: string) => Promise<Uint8Array<ArrayBuffer>>;
-  capturePage: (
-    guestId: number,
-    rect?: { x: number; y: number; width: number; height: number }
-  ) => Promise<string>;
-  onShortcut?: (cb: (data: { guestId: number; action: string }) => void) => () => void;
+export interface BrowserPaneMeta {
+  url: string;
+  title: string;
+  favicon?: string;
+  guestId?: number;
+  loading: boolean;
+  profileId: BrowserProfileId;
+  profilePartition: string;
+}
+
+export interface BrowserPreviewPaneHandle {
+  navigate: (url: string) => void;
+  getGuestId: () => number | undefined;
+  waitForGuestReady: (timeoutMs?: number) => Promise<number | undefined>;
+  focusAddressBar: () => void;
+  getUrl: () => string;
+  getTitle: () => string;
+  isLoading: () => boolean;
 }
 
 interface ElectronWebviewElement extends HTMLElement {
@@ -71,18 +94,43 @@ function getDesktopBrowserBridge(): DesktopBrowserBridge | null {
   return bridge?.supported ? bridge : null;
 }
 
-export function BrowserPreviewPane(props: {
-  initialUrl: string;
-  localFileUrl?: string;
-  sourceRelPath?: string;
-  fileName: string;
-  reloadSignal?: number;
-  hidden?: boolean;
-  onOpenSource?: () => void;
-  recordingChannelId?: string;
-  onSendToChat?: (payload: BrowserChatCapturePayload) => void;
-  onToast: (msg: string) => void;
-}) {
+export const BrowserPreviewPane = forwardRef<
+  BrowserPreviewPaneHandle,
+  {
+    mode?: "preview" | "browser";
+    initialUrl: string;
+    initialProfileId?: BrowserProfileId;
+    localFileUrl?: string;
+    sourceRelPath?: string;
+    fileName: string;
+    reloadSignal?: number;
+    focusAddressSignal?: number;
+    hidden?: boolean;
+    layoutMode?: "full" | "split" | "pip";
+    onSetLayoutMode?: (mode: "full" | "split" | "pip") => void;
+    onPipHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
+    onCloseTab?: () => void;
+    agentControlled?: boolean;
+    controlOwner?: BrowserControlOwner;
+    agentCursor?: BrowserCursorEvent | null;
+    authNotice?: string | null;
+    autofillMatch?: BrowserAutofillMatch | null;
+    externalHistory?: BrowserHistoryEntry[];
+    onHistoryRecord?: (url: string, title?: string, favicon?: string) => void;
+    onMetaChange?: (meta: BrowserPaneMeta) => void;
+    onOpenImport?: (partition: string) => void;
+    onToggleTakeover?: () => void;
+    onDismissAuthNotice?: () => void;
+    onFillPassword?: (entryId: string) => void;
+    onDismissAutofill?: () => void;
+    onOpenSource?: () => void;
+    recordingChannelId?: string;
+    onSendToChat?: (payload: BrowserChatCapturePayload) => void;
+    onToast: (msg: string) => void;
+  }
+>(function BrowserPreviewPane(props, ref) {
+  const mode = props.mode ?? "preview";
+  const isBrowserMode = mode === "browser";
   const desktopBridge = getDesktopBrowserBridge();
   const isElectron = Boolean(desktopBridge);
 
@@ -90,32 +138,45 @@ export function BrowserPreviewPane(props: {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const readyWaitersRef = useRef<Array<(guestId: number | undefined) => void>>([]);
+  const pendingLoadUrlRef = useRef<string | null>(null);
+  const guestIdRef = useRef<number | undefined>(undefined);
 
   const [webviewReady, setWebviewReady] = useState(false);
-  const [profile, setProfile] = useState<BrowserProfileOption>(BROWSER_PROFILES[0]);
+  const [webviewSrc, setWebviewSrc] = useState(props.initialUrl);
+  const [profile, setProfile] = useState<BrowserProfileOption>(() =>
+    getBrowserProfileById(props.initialProfileId)
+  );
   const [currentUrl, setCurrentUrl] = useState(props.initialUrl);
-  const [pageTitle, setPageTitle] = useState(props.fileName);
+  const [pageTitle, setPageTitle] = useState(props.initialUrl ? props.fileName : "新标签");
+  const [pageFavicon, setPageFavicon] = useState<string | undefined>(undefined);
   const [addressInput, setAddressInput] = useState(() =>
-    formatDisplayUrl(props.initialUrl, {
-      localFileUrl: props.localFileUrl,
-      previewUrl: props.initialUrl,
-    })
+    props.initialUrl
+      ? formatDisplayUrl(props.initialUrl, {
+          localFileUrl: props.localFileUrl,
+          previewUrl: props.initialUrl,
+        })
+      : ""
   );
   const [editingAddress, setEditingAddress] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(Boolean(props.initialUrl));
   const [loadError, setLoadError] = useState("");
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [zoomFactor, setZoomFactor] = useState(1);
   const [viewportId, setViewportId] = useState<ViewportPreset["id"]>("fit");
   const [appearance, setAppearance] = useState<"porcelain" | "ink">("porcelain");
-  const [history, setHistory] = useState<HistoryItem[]>([
-    { url: props.initialUrl, title: props.fileName, visitedAt: Date.now() },
-  ]);
+  const [searchEngine, setSearchEngine] = useState<BrowserSearchEngine>(() => getBrowserSearchEngine());
+  const [history, setHistory] = useState<HistoryItem[]>(() =>
+    props.initialUrl
+      ? [{ url: props.initialUrl, title: props.fileName, visitedAt: Date.now() }]
+      : []
+  );
 
   // Menus & overlays
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuSubpanel, setMenuSubpanel] = useState<"none" | "profile" | "viewport" | "appearance" | "history">("none");
+  const [menuSubpanel, setMenuSubpanel] = useState<"none" | "profile" | "viewport" | "appearance" | "history" | "search">("none");
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findMatchInfo, setFindMatchInfo] = useState<{ active: number; total: number }>({ active: 0, total: 0 });
@@ -133,7 +194,7 @@ export function BrowserPreviewPane(props: {
   const syncDisplayAddress = useCallback(
     (nextUrl: string) => {
       setCurrentUrl(nextUrl);
-      if (!editingAddress) {
+      if (!editingAddressRef.current) {
         setAddressInput(
           formatDisplayUrl(nextUrl, {
             localFileUrl: props.localFileUrl,
@@ -142,7 +203,7 @@ export function BrowserPreviewPane(props: {
         );
       }
     },
-    [editingAddress, props.initialUrl, props.localFileUrl]
+    [props.initialUrl, props.localFileUrl]
   );
 
   const recordHistory = useCallback((url: string, title?: string) => {
@@ -158,8 +219,61 @@ export function BrowserPreviewPane(props: {
     });
   }, []);
 
-  // Reset when initialUrl changes (e.g. file tab switches or parent reloads)
+  const currentUrlRef = useRef(currentUrl);
+  currentUrlRef.current = currentUrl;
+  const pageTitleRef = useRef(pageTitle);
+  pageTitleRef.current = pageTitle;
+  const editingAddressRef = useRef(editingAddress);
+  editingAddressRef.current = editingAddress;
+  const onHistoryRecordRef = useRef(props.onHistoryRecord);
+  onHistoryRecordRef.current = props.onHistoryRecord;
+  const onMetaChangeRef = useRef(props.onMetaChange);
+  onMetaChangeRef.current = props.onMetaChange;
+
+  const isNewTab = isBrowserMode && !webviewSrc && !currentUrl;
+
+  const mergedHistory = useMemo<BrowserHistoryEntry[]>(() => {
+    const ext = props.externalHistory ?? [];
+    if (!isBrowserMode || ext.length === 0) return history;
+    return ext;
+  }, [history, isBrowserMode, props.externalHistory]);
+
+  const addressSuggestions = useMemo(() => {
+    if (!isBrowserMode || !editingAddress) return [];
+    const q = addressInput.trim().toLowerCase();
+    const list = mergedHistory.filter((item) => /^https?:\/\//i.test(item.url));
+    if (!q) return list.slice(0, 6);
+    return list
+      .filter(
+        (item) =>
+          item.url.toLowerCase().includes(q) || (item.title || "").toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [addressInput, editingAddress, isBrowserMode, mergedHistory]);
+
+  // Emit metadata to parent tab bar
   useEffect(() => {
+    if (!onMetaChangeRef.current) return;
+    onMetaChangeRef.current({
+      url: currentUrl,
+      title: isNewTab ? "新标签" : pageTitle || formatTabTitleFromUrl(currentUrl),
+      favicon: pageFavicon,
+      guestId: guestIdRef.current,
+      loading: isLoading,
+      profileId: profile.id,
+      profilePartition: profile.partition,
+    });
+  }, [currentUrl, pageTitle, pageFavicon, isLoading, isNewTab, profile.id, profile.partition, webviewReady]);
+
+  const resolveReadyWaiters = useCallback((id: number | undefined) => {
+    const waiters = readyWaitersRef.current.splice(0, readyWaitersRef.current.length);
+    for (const resolve of waiters) resolve(id);
+  }, []);
+
+  // Reset only in preview mode when initialUrl changes (in browser mode keep alive!)
+  useEffect(() => {
+    if (isBrowserMode) return;
+    setWebviewSrc(props.initialUrl);
     setCurrentUrl(props.initialUrl);
     setAddressInput(
       formatDisplayUrl(props.initialUrl, {
@@ -171,7 +285,18 @@ export function BrowserPreviewPane(props: {
     setGrabActive(false);
     setGrabbedElement(null);
     setGrabbedThumb(null);
-  }, [props.initialUrl, props.localFileUrl]);
+  }, [isBrowserMode, props.initialUrl, props.localFileUrl]);
+
+  // Focus address bar when parent bumps focusAddressSignal
+  const lastFocusSignalRef = useRef(props.focusAddressSignal ?? 0);
+  useEffect(() => {
+    if ((props.focusAddressSignal ?? 0) === lastFocusSignalRef.current) return;
+    lastFocusSignalRef.current = props.focusAddressSignal ?? 0;
+    setTimeout(() => {
+      addressInputRef.current?.focus();
+      addressInputRef.current?.select();
+    }, 0);
+  }, [props.focusAddressSignal]);
 
   // Reload when parent triggers reloadSignal
   const lastReloadRef = useRef(props.reloadSignal ?? 0);
@@ -213,9 +338,14 @@ export function BrowserPreviewPane(props: {
     [desktopBridge, isElectron]
   );
 
+  const handleElementGrabbedRef = useRef(handleElementGrabbed);
+  handleElementGrabbedRef.current = handleElementGrabbed;
+  const zoomFactorRef = useRef(zoomFactor);
+  zoomFactorRef.current = zoomFactor;
+
   // Wire Electron <webview> DOM events
   useEffect(() => {
-    if (!isElectron) return;
+    if (!isElectron || !webviewSrc) return;
     const wv = webviewRef.current;
     if (!wv) return;
     setWebviewReady(false);
@@ -230,15 +360,26 @@ export function BrowserPreviewPane(props: {
     };
 
     const onDomReady = () => {
+      try {
+        guestIdRef.current = wv.getWebContentsId();
+      } catch {
+        guestIdRef.current = undefined;
+      }
       setWebviewReady(true);
       setIsLoading(false);
       setLoadError("");
       try {
-        wv.setZoomFactor(zoomFactor);
+        wv.setZoomFactor(zoomFactorRef.current);
       } catch {
         // Ignore
       }
+      const nextPending = pendingLoadUrlRef.current;
+      if (nextPending) {
+        pendingLoadUrlRef.current = null;
+        void wv.loadURL(nextPending).catch(() => {});
+      }
       updateNavFlags();
+      resolveReadyWaiters(guestIdRef.current);
     };
 
     const onStartLoading = () => {
@@ -253,9 +394,10 @@ export function BrowserPreviewPane(props: {
 
     const onNavigate = (event: Event) => {
       const url = (event as Event & { url?: string }).url;
-      if (url) {
+      if (url && url !== "about:blank") {
         syncDisplayAddress(url);
-        recordHistory(url, pageTitle);
+        recordHistory(url, pageTitleRef.current);
+        onHistoryRecordRef.current?.(url, pageTitleRef.current);
       }
       setGrabActive(false);
       updateNavFlags();
@@ -265,7 +407,17 @@ export function BrowserPreviewPane(props: {
       const title = (event as Event & { title?: string }).title;
       if (title) {
         setPageTitle(title);
-        recordHistory(currentUrl, title);
+        if (currentUrlRef.current && currentUrlRef.current !== "about:blank") {
+          recordHistory(currentUrlRef.current, title);
+          onHistoryRecordRef.current?.(currentUrlRef.current, title);
+        }
+      }
+    };
+
+    const onFaviconUpdated = (event: Event) => {
+      const favicons = (event as Event & { favicons?: string[] }).favicons;
+      if (Array.isArray(favicons) && favicons[0]) {
+        setPageFavicon(favicons[0]);
       }
     };
 
@@ -294,7 +446,7 @@ export function BrowserPreviewPane(props: {
         setGrabActive(false);
         return;
       }
-      void handleElementGrabbed(parsed.element);
+      void handleElementGrabbedRef.current(parsed.element);
     };
 
     wv.addEventListener("dom-ready", onDomReady);
@@ -303,6 +455,7 @@ export function BrowserPreviewPane(props: {
     wv.addEventListener("did-navigate", onNavigate);
     wv.addEventListener("did-navigate-in-page", onNavigate);
     wv.addEventListener("page-title-updated", onTitleUpdated);
+    wv.addEventListener("page-favicon-updated", onFaviconUpdated);
     wv.addEventListener("did-fail-load", onFailLoad);
     wv.addEventListener("found-in-page", onFoundInPage);
     wv.addEventListener("console-message", onConsoleMessage);
@@ -314,11 +467,12 @@ export function BrowserPreviewPane(props: {
       wv.removeEventListener("did-navigate", onNavigate);
       wv.removeEventListener("did-navigate-in-page", onNavigate);
       wv.removeEventListener("page-title-updated", onTitleUpdated);
+      wv.removeEventListener("page-favicon-updated", onFaviconUpdated);
       wv.removeEventListener("did-fail-load", onFailLoad);
       wv.removeEventListener("found-in-page", onFoundInPage);
       wv.removeEventListener("console-message", onConsoleMessage);
     };
-  }, [isElectron, profile.partition, handleElementGrabbed, syncDisplayAddress, recordHistory]);
+  }, [isElectron, webviewSrc, profile.partition, syncDisplayAddress, recordHistory, resolveReadyWaiters]);
 
   // Listen for iframe postMessage grabber results (web fallback)
   useEffect(() => {
@@ -369,16 +523,25 @@ export function BrowserPreviewPane(props: {
     };
   }, [menuOpen]);
 
-  const navigateTo = (rawInput: string) => {
-    const normalized = normalizeBrowserUrl(rawInput);
-    if (!normalized) {
+  const navigateTo = useCallback((rawInput: string) => {
+    const resolved = isBrowserMode
+      ? resolveBrowserAddressInput(rawInput, searchEngine)
+      : (() => {
+          const url = normalizeBrowserUrl(rawInput);
+          return url ? { kind: "url" as const, url } : null;
+        })();
+    if (!resolved) {
       props.onToast("请输入有效的网页地址（http://、https://、localhost 或 file:///）");
       return;
     }
+    const normalized = resolved.url;
     setLoadError("");
     setEditingAddress(false);
     setGrabActive(false);
+    setPageFavicon(undefined);
     setCurrentUrl(normalized);
+    setPageTitle(formatTabTitleFromUrl(normalized));
+    setIsLoading(true);
     setAddressInput(
       formatDisplayUrl(normalized, {
         localFileUrl: props.localFileUrl,
@@ -386,15 +549,56 @@ export function BrowserPreviewPane(props: {
       })
     );
     recordHistory(normalized);
+    onHistoryRecordRef.current?.(normalized);
 
-    if (isElectron && webviewRef.current) {
-      void webviewRef.current.loadURL(normalized).catch(() => {});
-    } else if (iframeRef.current) {
-      iframeRef.current.src = normalized;
+    if (isElectron) {
+      if (!webviewSrc) {
+        setWebviewSrc(normalized);
+      } else if (webviewRef.current && webviewReady) {
+        void webviewRef.current.loadURL(normalized).catch(() => {});
+      } else {
+        pendingLoadUrlRef.current = normalized;
+      }
+    } else {
+      setWebviewSrc(normalized);
+      if (iframeRef.current) {
+        iframeRef.current.src = normalized;
+      }
     }
-  };
+  }, [isBrowserMode, searchEngine, props.localFileUrl, props.initialUrl, props.onToast, isElectron, webviewSrc, webviewReady, recordHistory]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      navigate: navigateTo,
+      getGuestId: () => guestIdRef.current,
+      waitForGuestReady: (timeoutMs = 10_000) => {
+        if (guestIdRef.current && webviewReady) return Promise.resolve(guestIdRef.current);
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            readyWaitersRef.current = readyWaitersRef.current.filter((w) => w !== waiter);
+            resolve(guestIdRef.current);
+          }, timeoutMs);
+          const waiter = (id: number | undefined) => {
+            clearTimeout(timer);
+            resolve(id);
+          };
+          readyWaitersRef.current.push(waiter);
+        });
+      },
+      focusAddressBar: () => {
+        addressInputRef.current?.focus();
+        addressInputRef.current?.select();
+      },
+      getUrl: () => currentUrlRef.current,
+      getTitle: () => pageTitleRef.current,
+      isLoading: () => isLoading,
+    }),
+    [navigateTo, webviewReady, isLoading]
+  );
 
   const handleReload = (hard = false) => {
+    if (isNewTab || !currentUrl) return;
     setLoadError("");
     setGrabActive(false);
     if (isElectron && webviewRef.current && webviewReady) {
@@ -513,6 +717,10 @@ export function BrowserPreviewPane(props: {
   const handleOpenExternal = async () => {
     setMenuOpen(false);
     setMenuSubpanel("none");
+    if (!currentUrl) {
+      props.onToast("当前新标签页尚未打开网页");
+      return;
+    }
     const targetUrl =
       props.localFileUrl && currentUrl === props.initialUrl ? props.localFileUrl : currentUrl;
     if (desktopBridge) {
@@ -527,6 +735,7 @@ export function BrowserPreviewPane(props: {
   };
 
   const handleCopyUrl = async () => {
+    if (!currentUrl) return;
     const text = formatDisplayUrl(currentUrl, {
       localFileUrl: props.localFileUrl,
       previewUrl: props.initialUrl,
@@ -654,14 +863,71 @@ export function BrowserPreviewPane(props: {
       ? { width: `${viewportPreset.width}px`, height: `${viewportPreset.height}px` }
       : { width: "100%", height: "100%" };
 
+  const layoutMode = isBrowserMode ? (props.layoutMode ?? "full") : "full";
+  const isPip = layoutMode === "pip";
+
   return (
     <div
-      className={`browser-pane ${appearance === "ink" ? "is-ink" : ""}`}
+      className={`browser-pane ${appearance === "ink" ? "is-ink" : ""}${props.agentControlled ? " is-agent-controlled" : ""}${props.hidden ? " is-hidden" : ""}${isPip ? " is-pip" : ""}`}
       tabIndex={-1}
       onKeyDown={handleKeyDown}
     >
+      {/* Compact PiP Header Bar */}
+      {isPip && (
+        <div
+          className="browser-pip-header"
+          onPointerDown={props.onPipHeaderPointerDown}
+          onDoubleClick={() => props.onSetLayoutMode?.("split")}
+          title="拖动调整位置，双击回到分屏视图"
+        >
+          <div className="browser-pip-title-wrap">
+            {props.agentControlled && <span className="browser-tab-agent-dot" aria-hidden="true" />}
+            <span className="browser-pip-title">{pageTitle || formatTabTitleFromUrl(currentUrl) || "浏览器"}</span>
+          </div>
+          <div className="browser-pip-actions">
+            <button
+              type="button"
+              className="browser-inline-btn"
+              title="回到分屏（左对话 · 右浏览器）"
+              aria-label="回到分屏"
+              onClick={() => props.onSetLayoutMode?.("split")}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <line x1="12" y1="4" x2="12" y2="20" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="browser-inline-btn"
+              title="展开全屏浏览"
+              aria-label="展开全屏"
+              onClick={() => props.onSetLayoutMode?.("full")}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            </button>
+            {props.onCloseTab && (
+              <button
+                type="button"
+                className="browser-inline-btn"
+                title="关闭浏览器标签"
+                aria-label="关闭浏览器标签"
+                onClick={props.onCloseTab}
+              >
+                <IconClose size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Top Browser Chrome */}
-      <div className="browser-toolbar">
+      {!isPip && <div className="browser-toolbar">
         <div className="browser-nav-group">
           <button
             type="button"
@@ -723,22 +989,28 @@ export function BrowserPreviewPane(props: {
             </svg>
           </span>
           <input
+            ref={addressInputRef}
             type="text"
             className="browser-address-input mono"
             aria-label="浏览器地址栏"
+            placeholder={isBrowserMode ? "输入网址或搜索关键词…" : undefined}
             value={addressInput}
             onFocus={(e) => {
               setEditingAddress(true);
               e.currentTarget.select();
             }}
             onBlur={() => {
-              setEditingAddress(false);
-              setAddressInput(
-                formatDisplayUrl(currentUrl, {
-                  localFileUrl: props.localFileUrl,
-                  previewUrl: props.initialUrl,
-                })
-              );
+              setTimeout(() => {
+                setEditingAddress(false);
+                setAddressInput(
+                  currentUrlRef.current
+                    ? formatDisplayUrl(currentUrlRef.current, {
+                        localFileUrl: props.localFileUrl,
+                        previewUrl: props.initialUrl,
+                      })
+                    : ""
+                );
+              }, 120);
             }}
             onChange={(e) => setAddressInput(e.target.value)}
             onKeyDown={(e) => {
@@ -747,6 +1019,24 @@ export function BrowserPreviewPane(props: {
               }
             }}
           />
+          {addressSuggestions.length > 0 && (
+            <div className="browser-address-suggest" role="listbox" aria-label="历史记录建议">
+              {addressSuggestions.map((item) => (
+                <button
+                  key={item.url}
+                  type="button"
+                  className="browser-address-suggest-item"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    navigateTo(item.url);
+                  }}
+                >
+                  <span className="browser-address-suggest-title">{item.title || item.url}</span>
+                  <span className="browser-address-suggest-url mono">{item.url}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <div className="browser-address-inline-actions">
             {props.onOpenSource && (
               <button
@@ -786,9 +1076,34 @@ export function BrowserPreviewPane(props: {
           </div>
         </form>
 
-        {/* Right Controls: Grab/Annotate + Browser Menu */}
+        {/* Right Controls: Agent Status + Grab/Annotate + Browser Menu */}
         <div className="browser-right-actions">
-          {!props.hidden && desktopBridge?.recordingFrame && (
+          {isBrowserMode && (props.agentControlled || props.controlOwner === "human_takeover") && (
+            <button
+              type="button"
+              className={`browser-agent-pill ${props.controlOwner === "human_takeover" ? "is-paused" : "is-active"}`}
+              title={
+                props.controlOwner === "human_takeover"
+                  ? "已人工接管：点击交还给 AI 继续操作"
+                  : "AI 正在操控此标签页：点击暂停并人工接管"
+              }
+              onClick={props.onToggleTakeover}
+            >
+              {props.controlOwner === "human_takeover" ? (
+                <>
+                  <IconPlay size={11} />
+                  <span>已接管 · 恢复</span>
+                </>
+              ) : (
+                <>
+                  <IconBot size={12} />
+                  <span>AI 操控中</span>
+                  <IconPause size={11} />
+                </>
+              )}
+            </button>
+          )}
+          {!props.hidden && !isNewTab && desktopBridge?.recordingFrame && (
             <PreviewRecorder
               key={JSON.stringify([props.recordingChannelId, props.initialUrl, profile.partition])}
               channelId={props.recordingChannelId}
@@ -815,6 +1130,44 @@ export function BrowserPreviewPane(props: {
               <path d="M10 10l7 2.5-3 1.2-1.2 3L10 10z" />
             </svg>
           </button>
+
+          {isBrowserMode && props.onSetLayoutMode && (
+            <div className="browser-layout-group" role="group" aria-label="浏览器布局模式">
+              <button
+                type="button"
+                className="icon-btn"
+                title={layoutMode === "split" ? "展开为全屏浏览器" : "切换为分屏（左对话 · 右浏览器）"}
+                aria-label={layoutMode === "split" ? "全屏浏览" : "分屏浏览"}
+                onClick={() => props.onSetLayoutMode?.(layoutMode === "split" ? "full" : "split")}
+              >
+                {layoutMode === "split" ? (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                ) : (
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="4" width="18" height="16" rx="2" />
+                    <line x1="12" y1="4" x2="12" y2="20" />
+                  </svg>
+                )}
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                title="收起为画中画小窗（不遮挡对话）"
+                aria-label="收起为画中画"
+                onClick={() => props.onSetLayoutMode?.("pip")}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <rect x="11" y="11" width="7" height="6" rx="1" fill="currentColor" fillOpacity="0.22" />
+                </svg>
+              </button>
+            </div>
+          )}
 
           <div className="browser-menu-anchor" ref={menuRef}>
             <button
@@ -1049,6 +1402,62 @@ export function BrowserPreviewPane(props: {
 
                 <div className="browser-menu-divider" />
 
+                {props.onOpenImport && (
+                  <>
+                    <button
+                      type="button"
+                      className="browser-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setMenuSubpanel("none");
+                        props.onOpenImport?.(profile.partition);
+                      }}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <IconImport size={13} />
+                        导入浏览器数据…
+                      </span>
+                    </button>
+                    <div className="browser-menu-divider" />
+                  </>
+                )}
+
+                {isBrowserMode && (
+                  <>
+                    <button
+                      type="button"
+                      className="browser-menu-item"
+                      role="menuitem"
+                      onClick={() => setMenuSubpanel((s) => (s === "search" ? "none" : "search"))}
+                    >
+                      <span>搜索引擎</span>
+                      <span className="browser-menu-meta">{searchEngine === "google" ? "Google" : "Bing"} ›</span>
+                    </button>
+                    {menuSubpanel === "search" && (
+                      <div className="browser-menu-sublist">
+                        {(["bing", "google"] as const).map((eng) => (
+                          <button
+                            key={eng}
+                            type="button"
+                            className={`browser-menu-subitem ${searchEngine === eng ? "active" : ""}`}
+                            onClick={() => {
+                              setSearchEngine(eng);
+                              setBrowserSearchEngine(eng);
+                              setMenuOpen(false);
+                              setMenuSubpanel("none");
+                            }}
+                          >
+                            <span>{eng === "google" ? "Google" : "Bing"}</span>
+                            {searchEngine === eng && <IconCheck size={12} />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="browser-menu-divider" />
+                  </>
+                )}
+
                 <button
                   type="button"
                   className="browser-menu-item"
@@ -1056,11 +1465,11 @@ export function BrowserPreviewPane(props: {
                   onClick={() => setMenuSubpanel((s) => (s === "history" ? "none" : "history"))}
                 >
                   <span>历史记录</span>
-                  <span className="browser-menu-meta">{history.length} ›</span>
+                  <span className="browser-menu-meta">{mergedHistory.length} ›</span>
                 </button>
                 {menuSubpanel === "history" && (
                   <div className="browser-menu-sublist browser-history-list">
-                    {history.map((item) => (
+                    {mergedHistory.slice(0, 40).map((item) => (
                       <button
                         key={item.url}
                         type="button"
@@ -1081,10 +1490,10 @@ export function BrowserPreviewPane(props: {
             )}
           </div>
         </div>
-      </div>
+      </div>}
 
       {/* Inline Find-in-Page Bar */}
-      {findOpen && (
+      {!isPip && findOpen && (
         <div className="browser-find-bar">
           <IconSearch size={13} />
           <input
@@ -1136,7 +1545,7 @@ export function BrowserPreviewPane(props: {
       )}
 
       {/* Active Element-Grab Banner */}
-      {grabActive && (
+      {!isPip && grabActive && (
         <div className="browser-grab-banner">
           <span>元素抓取模式：悬停网页高亮节点，点击任意元素即可抓取（按 Esc 取消）</span>
           <button type="button" className="btn" onClick={() => void cancelGrabMode()}>
@@ -1145,14 +1554,74 @@ export function BrowserPreviewPane(props: {
         </div>
       )}
 
+      {/* Auth Notice Login Assist Banner (Phase 4) */}
+      {!isPip && props.authNotice && (
+        <div className="browser-assist-banner">
+          <div className="browser-assist-text">
+            <IconKey size={13} />
+            <span>{props.authNotice}</span>
+          </div>
+          <div className="browser-assist-actions">
+            {props.onOpenImport && (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => props.onOpenImport?.(profile.partition)}
+              >
+                导入浏览器 Cookie
+              </button>
+            )}
+            {props.onDismissAuthNotice && (
+              <button type="button" className="icon-btn" title="关闭提示" onClick={props.onDismissAuthNotice}>
+                <IconClose size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Password Autofill Suggestion Bar (Phase 4) */}
+      {!isPip && props.autofillMatch && props.autofillMatch.entries.length > 0 && (
+        <div className="browser-autofill-bar">
+          <div className="browser-autofill-info">
+            <IconKey size={13} />
+            <span>使用已保存密码填充（{props.autofillMatch.origin}）</span>
+          </div>
+          <div className="browser-autofill-actions">
+            {props.autofillMatch.entries.slice(0, 3).map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                className="btn sm primary"
+                onClick={() => props.onFillPassword?.(entry.id)}
+              >
+                填充 {entry.username || "账号"}
+              </button>
+            ))}
+            <button type="button" className="icon-btn" title="忽略" onClick={props.onDismissAutofill}>
+              <IconClose size={12} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Viewport Host */}
-      <div className={`browser-viewport-area ${viewportPreset.width ? "is-framed" : ""}`}>
+      <div className={`browser-viewport-area ${viewportPreset.width && !isNewTab ? "is-framed" : ""}`}>
+        {isNewTab ? (
+          <BrowserNewTabPage
+            history={mergedHistory}
+            profileLabel={profile.label}
+            canImport={Boolean(props.onOpenImport)}
+            onNavigate={navigateTo}
+            onOpenImport={props.onOpenImport ? () => props.onOpenImport?.(profile.partition) : undefined}
+          />
+        ) : (
         <div className={`browser-frame-box ${viewportPreset.width ? "is-framed" : ""}`} style={viewportFrameStyle}>
           {isElectron ? (
             React.createElement("webview", {
               key: profile.partition,
               ref: webviewRef as unknown as React.Ref<HTMLElement>,
-              src: props.initialUrl,
+              src: webviewSrc,
               partition: profile.partition,
               className: "browser-webview",
             })
@@ -1160,7 +1629,7 @@ export function BrowserPreviewPane(props: {
             <iframe
               ref={iframeRef}
               title={props.fileName}
-              src={props.initialUrl}
+              src={webviewSrc}
               className="browser-iframe"
               style={
                 zoomFactor !== 1
@@ -1174,6 +1643,31 @@ export function BrowserPreviewPane(props: {
               }
               onLoad={() => setIsLoading(false)}
             />
+          )}
+
+          {/* Phase 4: Agent click ripple & action label overlay */}
+          {props.agentCursor && (
+            <div
+              key={props.agentCursor.at}
+              className="browser-agent-cursor-layer"
+              aria-hidden="true"
+            >
+              <div
+                className="browser-agent-ripple"
+                style={{ left: `${props.agentCursor.x}px`, top: `${props.agentCursor.y}px` }}
+              />
+              {props.agentCursor.label && (
+                <div
+                  className="browser-agent-cursor-label"
+                  style={{
+                    left: `${Math.max(8, props.agentCursor.x + 12)}px`,
+                    top: `${Math.max(8, props.agentCursor.y - 24)}px`,
+                  }}
+                >
+                  {props.agentCursor.label}
+                </div>
+              )}
+            </div>
           )}
 
           {loadError && (
@@ -1194,8 +1688,7 @@ export function BrowserPreviewPane(props: {
             </div>
           )}
         </div>
-
-        {/* Grabbed Element Inspector Popover */}
+        )}
         {grabbedElement && (
           <div className="browser-grab-result-card">
             <div className="browser-grab-result-head">
@@ -1290,4 +1783,4 @@ export function BrowserPreviewPane(props: {
       )}
     </div>
   );
-}
+});

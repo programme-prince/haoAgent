@@ -224,6 +224,13 @@ export interface HubBackendBridge {
       reason?: string;
     }
   ): Promise<Record<string, unknown>>;
+  operateBrowser?(
+    ctx: HubCallerContext,
+    params: {
+      tabId?: string;
+      payload: import("@haoagent/shared").BrowserAgentOpPayload;
+    }
+  ): Promise<Record<string, unknown>>;
 }
 
 export const HUB_MCP_TOOLS = [
@@ -1050,6 +1057,153 @@ export const HUB_MCP_TOOLS = [
         terminal_id: { type: "string", description: "目标桌面终端 ID" },
         command: { type: "string", description: "要执行的单行命令（不含换行）" },
         reason: { type: "string", description: "执行该命令的原因（用于审批说明与审计记录）" },
+      },
+    },
+  },
+  // ── Embedded Browser Control Tools (11 cohesive tools) ──
+  {
+    name: "browser_tabs",
+    description: "列出当前会话的内置浏览器标签页，或新建 / 切换 / 关闭标签页。",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["list", "open", "focus", "close"] },
+        url: { type: "string", description: "action=open 时可选的初始网址" },
+        profile: { type: "string", enum: ["default", "work", "isolated"] },
+        tab_id: { type: "string", description: "focus / close 时的目标标签 ID" },
+      },
+    },
+  },
+  {
+    name: "browser_navigate",
+    description: "导航指定内置浏览器标签到 URL，或后退/前进/刷新。无 tab_id 时自动打开或复用标签。",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        tab_id: { type: "string" },
+        action: { type: "string", enum: ["goto", "back", "forward", "reload"] },
+        url: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "browser_snapshot",
+    description: "获取页面无障碍树快照与 @eN 可交互元素引用（密码框自动脱敏）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tab_id: { type: "string" },
+        interactive_only: { type: "boolean", default: true },
+        selector: { type: "string" },
+        delta: { type: "boolean", default: false },
+        max_chars: { type: "integer", default: 12000 },
+      },
+    },
+  },
+  {
+    name: "browser_click",
+    description: "点击、双击或悬停页面元素（支持 @eN 引用或 CSS 选择器），自动返回操作后 effects。",
+    inputSchema: {
+      type: "object",
+      required: ["target"],
+      properties: {
+        tab_id: { type: "string" },
+        target: { type: "string", description: "元素引用（如 @e3）或 CSS 选择器" },
+        action: { type: "string", enum: ["click", "dblclick", "hover"], default: "click" },
+      },
+    },
+  },
+  {
+    name: "browser_type",
+    description: "在指定元素输入文本（支持中文/受控组件）或发送按键（如 Enter / Tab / Escape）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tab_id: { type: "string" },
+        target: { type: "string" },
+        text: { type: "string" },
+        clear: { type: "boolean", default: true },
+        press_key: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "browser_select",
+    description: "选择下拉框 <select> 选项或勾选/取消勾选复选框。",
+    inputSchema: {
+      type: "object",
+      required: ["target"],
+      properties: {
+        tab_id: { type: "string" },
+        target: { type: "string" },
+        value: { type: "string" },
+        checked: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "browser_scroll",
+    description: "滚动页面或将指定元素滚入视口。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tab_id: { type: "string" },
+        direction: { type: "string", enum: ["up", "down", "left", "right"], default: "down" },
+        amount: { type: "integer", default: 500 },
+        target: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "browser_wait",
+    description: "等待元素出现、文本出现、URL 匹配、页面加载完成或固定毫秒数（≤30s）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tab_id: { type: "string" },
+        selector: { type: "string" },
+        text: { type: "string" },
+        url_contains: { type: "string" },
+        ms: { type: "integer" },
+        timeout_ms: { type: "integer", default: 10000 },
+      },
+    },
+  },
+  {
+    name: "browser_screenshot",
+    description: "截取内置浏览器当前页面或指定元素截图并保存为本地 PNG 文件供模型查看。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tab_id: { type: "string" },
+        target: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "browser_eval",
+    description: "在页面执行 JS 表达式读取结构化数据（返回值截断至 32KB）。",
+    inputSchema: {
+      type: "object",
+      required: ["expression"],
+      properties: {
+        tab_id: { type: "string" },
+        expression: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "browser_dialog",
+    description: "响应阻塞中的 JS alert/confirm/prompt 弹窗。",
+    inputSchema: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        tab_id: { type: "string" },
+        action: { type: "string", enum: ["accept", "dismiss"] },
+        prompt_text: { type: "string" },
       },
     },
   },
@@ -1921,6 +2075,155 @@ export class HubMcpHandler {
           permission: "execute",
           data: command,
           reason,
+        });
+      }
+      case "browser_tabs": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        const sub = String(args.action || "list");
+        const tabId = typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined;
+        const action =
+          sub === "open"
+            ? "open_tab"
+            : sub === "focus"
+              ? "focus_tab"
+              : sub === "close"
+                ? "close_tab"
+                : "list_tabs";
+        return this.bridge.operateBrowser(ctx, {
+          tabId,
+          payload: {
+            action,
+            url: typeof args.url === "string" ? args.url.trim() : undefined,
+            profile:
+              args.profile === "work" || args.profile === "isolated" ? args.profile : "default",
+          },
+        });
+      }
+      case "browser_navigate": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        const navAction =
+          args.action === "back" || args.action === "forward" || args.action === "reload"
+            ? args.action
+            : "goto";
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "navigate",
+            navAction,
+            url: typeof args.url === "string" ? args.url.trim() : undefined,
+          },
+        });
+      }
+      case "browser_snapshot": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "snapshot",
+            interactiveOnly: args.interactive_only !== false,
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            delta: Boolean(args.delta),
+            maxChars: typeof args.max_chars === "number" ? args.max_chars : 12000,
+          },
+        });
+      }
+      case "browser_click": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        const target = String(args.target || "").trim();
+        if (!target) throw new Error("target is required");
+        const clickAction =
+          args.action === "dblclick" || args.action === "hover" ? args.action : "click";
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: { action: "click", target, clickAction },
+        });
+      }
+      case "browser_type": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "type",
+            target: typeof args.target === "string" ? args.target.trim() : undefined,
+            text: typeof args.text === "string" ? args.text : undefined,
+            clear: args.clear !== false,
+            pressKey: typeof args.press_key === "string" ? args.press_key : undefined,
+          },
+        });
+      }
+      case "browser_select": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        const target = String(args.target || "").trim();
+        if (!target) throw new Error("target is required");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "select",
+            target,
+            value: typeof args.value === "string" ? args.value : undefined,
+            checked: typeof args.checked === "boolean" ? args.checked : undefined,
+          },
+        });
+      }
+      case "browser_scroll": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        const direction =
+          args.direction === "up" || args.direction === "left" || args.direction === "right"
+            ? args.direction
+            : "down";
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "scroll",
+            direction,
+            amount: typeof args.amount === "number" ? args.amount : 500,
+            target: typeof args.target === "string" ? args.target.trim() : undefined,
+          },
+        });
+      }
+      case "browser_wait": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "wait",
+            selector: typeof args.selector === "string" ? args.selector : undefined,
+            text: typeof args.text === "string" ? args.text : undefined,
+            urlContains: typeof args.url_contains === "string" ? args.url_contains : undefined,
+            ms: typeof args.ms === "number" ? args.ms : undefined,
+            timeoutMs: typeof args.timeout_ms === "number" ? args.timeout_ms : 10000,
+          },
+        });
+      }
+      case "browser_screenshot": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "screenshot",
+            target: typeof args.target === "string" ? args.target.trim() : undefined,
+          },
+        });
+      }
+      case "browser_eval": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        const expression = String(args.expression || "").trim();
+        if (!expression) throw new Error("expression is required");
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: { action: "eval", expression },
+        });
+      }
+      case "browser_dialog": {
+        if (!this.bridge.operateBrowser) throw new Error("当前环境未启用内置浏览器控制服务");
+        const dialogAction = args.action === "accept" ? "accept" : "dismiss";
+        return this.bridge.operateBrowser(ctx, {
+          tabId: typeof args.tab_id === "string" && args.tab_id.trim() ? args.tab_id.trim() : undefined,
+          payload: {
+            action: "dialog",
+            dialogAction,
+            promptText: typeof args.prompt_text === "string" ? args.prompt_text : undefined,
+          },
         });
       }
       default:

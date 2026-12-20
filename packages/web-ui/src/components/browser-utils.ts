@@ -1,3 +1,5 @@
+import type { BrowserHistoryEntry, BrowserProfileId } from "@haoagent/shared";
+
 export interface ViewportPreset {
   id: "fit" | "desktop" | "tablet" | "mobile";
   label: string;
@@ -24,6 +26,259 @@ export const BROWSER_PROFILES: readonly BrowserProfileOption[] = [
   { id: "work", label: "工作", partition: "persist:haoagent-browser-work" },
   { id: "isolated", label: "临时无痕", partition: "haoagent-browser-isolated" },
 ];
+
+export type BrowserSearchEngine = "bing" | "google";
+
+const SEARCH_ENGINE_STORAGE_KEY = "haoagent.browser.searchEngine";
+const HISTORY_STORAGE_KEY = "haoagent.browser.history.v1";
+const IMPORT_HINT_DISMISSED_KEY = "haoagent.browser.importHintDismissed";
+const LAST_IMPORT_STORAGE_PREFIX = "haoagent.browser.lastImport.v1:";
+const MAX_LOCAL_HISTORY = 500;
+
+export interface LastBrowserImportRecord {
+  sourceLabel: string;
+  importedAt: number;
+  cookiesImported?: number;
+  cookiesV20Skipped?: number;
+  historyImported?: number;
+  passwordsImported?: number;
+  passwordsV20Skipped?: number;
+}
+
+export function loadLastBrowserImport(partition: string): LastBrowserImportRecord | null {
+  try {
+    const raw = localStorage.getItem(`${LAST_IMPORT_STORAGE_PREFIX}${partition}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LastBrowserImportRecord>;
+    if (!parsed || typeof parsed.sourceLabel !== "string" || typeof parsed.importedAt !== "number") {
+      return null;
+    }
+    return parsed as LastBrowserImportRecord;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastBrowserImport(partition: string, record: LastBrowserImportRecord): void {
+  try {
+    localStorage.setItem(`${LAST_IMPORT_STORAGE_PREFIX}${partition}`, JSON.stringify(record));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function formatImportTimestamp(ts: number): string {
+  try {
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch {
+    return "";
+  }
+}
+
+export function browserTabKey(tabId: string): string {
+  return `br:${tabId}`;
+}
+
+export function getBrowserProfileById(id?: BrowserProfileId): BrowserProfileOption {
+  return BROWSER_PROFILES.find((p) => p.id === id) ?? BROWSER_PROFILES[0];
+}
+
+export function getBrowserSearchEngine(): BrowserSearchEngine {
+  try {
+    const val = localStorage.getItem(SEARCH_ENGINE_STORAGE_KEY);
+    return val === "google" ? "google" : "bing";
+  } catch {
+    return "bing";
+  }
+}
+
+export function setBrowserSearchEngine(engine: BrowserSearchEngine): void {
+  try {
+    localStorage.setItem(SEARCH_ENGINE_STORAGE_KEY, engine);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isImportHintDismissed(): boolean {
+  try {
+    return localStorage.getItem(IMPORT_HINT_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setImportHintDismissed(dismissed: boolean): void {
+  try {
+    if (dismissed) localStorage.setItem(IMPORT_HINT_DISMISSED_KEY, "1");
+    else localStorage.removeItem(IMPORT_HINT_DISMISSED_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isSafeHttpOrFileUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "file:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve address-bar input into a navigable URL.
+ * Unlike normalizeBrowserUrl (strict URL-only for preview mode), browser mode
+ * falls back to searching with Bing or Google for non-URL text.
+ */
+export function resolveBrowserAddressInput(
+  rawInput: string,
+  searchEngine: BrowserSearchEngine = getBrowserSearchEngine()
+): { kind: "url" | "search"; url: string } | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (/^(?:javascript|vbscript|data):/i.test(trimmed)) return null;
+  const normalized = normalizeBrowserUrl(trimmed);
+  if (normalized) return { kind: "url", url: normalized };
+  const q = encodeURIComponent(trimmed);
+  const url =
+    searchEngine === "google"
+      ? `https://www.google.com/search?q=${q}`
+      : `https://www.bing.com/search?q=${q}`;
+  return { kind: "search", url };
+}
+
+export function loadBrowserHistory(): BrowserHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is BrowserHistoryEntry =>
+        Boolean(item) && typeof item.url === "string" && typeof item.visitedAt === "number"
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveBrowserHistory(entries: BrowserHistoryEntry[]): void {
+  try {
+    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_LOCAL_HISTORY)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function mergeBrowserHistory(
+  existing: BrowserHistoryEntry[],
+  incoming: BrowserHistoryEntry[],
+  maxItems = MAX_LOCAL_HISTORY
+): BrowserHistoryEntry[] {
+  const byUrl = new Map<string, BrowserHistoryEntry>();
+  for (const raw of [...existing, ...incoming]) {
+    if (!raw?.url || !/^https?:\/\//i.test(raw.url)) continue;
+    const url = raw.url.slice(0, 2048);
+    const prev = byUrl.get(url);
+    if (!prev) {
+      byUrl.set(url, {
+        url,
+        title: (raw.title || url).slice(0, 240),
+        visitedAt: Number.isFinite(raw.visitedAt) ? raw.visitedAt : Date.now(),
+        visitCount: typeof raw.visitCount === "number" && raw.visitCount > 0 ? raw.visitCount : 1,
+        source: raw.source ?? "local",
+        favicon: raw.favicon,
+      });
+    } else {
+      byUrl.set(url, {
+        ...prev,
+        title: raw.title && raw.title !== url ? raw.title.slice(0, 240) : prev.title,
+        visitedAt: Math.max(prev.visitedAt, raw.visitedAt || 0),
+        visitCount: Math.max(prev.visitCount ?? 1, raw.visitCount ?? 1),
+        favicon: raw.favicon || prev.favicon,
+      });
+    }
+  }
+  return Array.from(byUrl.values())
+    .sort((a, b) => b.visitedAt - a.visitedAt)
+    .slice(0, maxItems);
+}
+
+export function recordBrowserHistoryEntry(url: string, title?: string, favicon?: string): BrowserHistoryEntry[] {
+  if (!/^https?:\/\//i.test(url)) return loadBrowserHistory();
+  const current = loadBrowserHistory();
+  const existing = current.find((e) => e.url === url);
+  const nextEntry: BrowserHistoryEntry = {
+    url: url.slice(0, 2048),
+    title: (title && title.trim() ? title.trim() : existing?.title || url).slice(0, 240),
+    visitedAt: Date.now(),
+    visitCount: (existing?.visitCount ?? 0) + 1,
+    source: existing?.source ?? "local",
+    favicon: favicon || existing?.favicon,
+  };
+  const next = [nextEntry, ...current.filter((e) => e.url !== url)].slice(0, MAX_LOCAL_HISTORY);
+  saveBrowserHistory(next);
+  return next;
+}
+
+export function getTopSites(history: BrowserHistoryEntry[], limit = 8): Array<{
+  url: string;
+  title: string;
+  host: string;
+  visitCount: number;
+  favicon?: string;
+}> {
+  const byHost = new Map<string, { url: string; title: string; host: string; visitCount: number; visitedAt: number; favicon?: string }>();
+  for (const entry of history) {
+    if (!/^https?:\/\//i.test(entry.url)) continue;
+    let host = "";
+    try {
+      const parsed = new URL(entry.url);
+      host = parsed.host.replace(/^www\./i, "");
+    } catch {
+      continue;
+    }
+    if (!host) continue;
+    const prev = byHost.get(host);
+    const count = entry.visitCount ?? 1;
+    if (!prev) {
+      byHost.set(host, {
+        url: entry.url,
+        title: entry.title && entry.title !== entry.url ? entry.title : host,
+        host,
+        visitCount: count,
+        visitedAt: entry.visitedAt,
+        favicon: entry.favicon,
+      });
+    } else {
+      const useNew = entry.visitedAt > prev.visitedAt;
+      byHost.set(host, {
+        url: useNew ? entry.url : prev.url,
+        title: useNew && entry.title && entry.title !== entry.url ? entry.title : prev.title,
+        host,
+        visitCount: prev.visitCount + count,
+        visitedAt: Math.max(prev.visitedAt, entry.visitedAt),
+        favicon: entry.favicon || prev.favicon,
+      });
+    }
+  }
+  return Array.from(byHost.values())
+    .sort((a, b) => b.visitCount - a.visitCount || b.visitedAt - a.visitedAt)
+    .slice(0, limit);
+}
+
+export function formatTabTitleFromUrl(url: string): string {
+  if (!url) return "新标签";
+  try {
+    const parsed = new URL(url);
+    return parsed.host.replace(/^www\./i, "") || parsed.pathname.split("/").pop() || "网页";
+  } catch {
+    return url.slice(0, 32) || "网页";
+  }
+}
 
 export const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 

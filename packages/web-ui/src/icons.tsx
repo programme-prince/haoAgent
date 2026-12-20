@@ -813,3 +813,44 @@ export const IconBookmark = ({ size = 14, className }: IconProps) => (
     <path d="M6 4h12v17l-6-4-6 4z" />
   </svg>
 );
+
+export const IconGlobe = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="12" cy="12" r="9" />
+    <ellipse cx="12" cy="12" rx="4" ry="9" />
+    <line x1="3.5" y1="9" x2="20.5" y2="9" />
+    <line x1="3.5" y1="15" x2="20.5" y2="15" />
+  </svg>
+);
+
+export const IconKey = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="M10.8 12.2L20 3" />
+    <path d="M16 7l2 2" />
+    <path d="M18.5 4.5l2 2" />
+  </svg>
+);
+
+export const IconCookie = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M20 12a8 8 0 1 1-8-8 3 3 0 0 0 3 3 3 3 0 0 0 3 3 3 3 0 0 0 2 2z" />
+    <circle cx="9.5" cy="10.5" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="13.5" cy="14.5" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="9" cy="15" r="0.8" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconPuzzle = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M19 10h-2V7a1 1 0 0 0-1-1h-3V4.5a2 2 0 1 0-4 0V6H6a1 1 0 0 0-1 1v3h1.5a2 2 0 1 1 0 4H5v3a1 1 0 0 0 1 1h3v-1.5a2 2 0 1 1 4 0V18h3a1 1 0 0 0 1-1v-3h2a2 2 0 1 0 0-4z" />
+  </svg>
+);
+
+export const IconImport = ({ size = 14, className }: IconProps) => (
+  <svg {...base(size)} className={className}>
+    <path d="M12 3v12" />
+    <polyline points="7 10 12 15 17 10" />
+    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+  </svg>
+);

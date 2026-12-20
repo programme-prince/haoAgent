@@ -1,0 +1,784 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { WebContents } from "electron";
+import type { BrowserAgentOpPayload, BrowserAgentOpResult, BrowserEffects } from "@haoagent/shared";
+import { BrowserDialogOpenedError, getOrCreateCdpSession, type CdpGuestSession } from "./cdp-session.js";
+import {
+  DOM_CLICKABLE_FALLBACK_SCRIPT,
+  buildAxSnapshot,
+  detectAuthNotice,
+  type RawAxNode,
+} from "./snapshot-engine.js";
+
+const MAX_EVAL_RESULT_CHARS = 32_000;
+const MAX_WAIT_MS = 30_000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isSafeNavigateUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "file:";
+  } catch {
+    return false;
+  }
+}
+
+async function waitForLoadComplete(guest: WebContents, timeoutMs = 10_000): Promise<void> {
+  if (guest.isDestroyed() || !guest.isLoadingMainFrame()) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      guest.removeListener("did-stop-loading", finish);
+      guest.removeListener("did-fail-load", finish);
+      guest.removeListener("destroyed", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    guest.once("did-stop-loading", finish);
+    guest.once("did-fail-load", finish);
+    guest.once("destroyed", finish);
+  });
+}
+
+async function resolveNodeCenter(
+  session: CdpGuestSession,
+  target: string
+): Promise<{ x: number; y: number; backendDOMNodeId?: number; objectId?: string; label?: string }> {
+  const trimmed = target.trim();
+  if (!trimmed) throw new Error("必须指定 target（如 @e3 或 CSS 选择器）");
+
+  let backendDOMNodeId: number | undefined;
+  let objectId: string | undefined;
+  let label: string | undefined;
+
+  if (trimmed.startsWith("@e")) {
+    const ref = session.getRefs().get(trimmed);
+    if (!ref) {
+      throw new Error(`未找到元素引用 ${trimmed}，请先调用 browser_snapshot 获取最新页面快照`);
+    }
+    label = ref.name || ref.role;
+    if (ref.backendDOMNodeId) {
+      backendDOMNodeId = ref.backendDOMNodeId;
+      const resolved = await session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", {
+        backendNodeId: ref.backendDOMNodeId,
+      });
+      objectId = resolved.object?.objectId;
+    } else if (ref.selector) {
+      const doc = await session.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 1 });
+      const found = await session.send<{ nodeId: number }>("DOM.querySelector", {
+        nodeId: doc.root.nodeId,
+        selector: ref.selector,
+      });
+      if (!found.nodeId) throw new Error(`页面上未找到元素：${trimmed} (${ref.selector})`);
+      const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
+        nodeId: found.nodeId,
+      });
+      backendDOMNodeId = described.node.backendNodeId;
+      const resolved = await session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", {
+        backendNodeId: backendDOMNodeId,
+      });
+      objectId = resolved.object?.objectId;
+    } else {
+      throw new Error(`元素引用 ${trimmed} 缺少可定位节点，请重新 snapshot`);
+    }
+  } else {
+    const doc = await session.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 1 });
+    const found = await session.send<{ nodeId: number }>("DOM.querySelector", {
+      nodeId: doc.root.nodeId,
+      selector: trimmed,
+    });
+    if (!found.nodeId) {
+      throw new Error(`未找到匹配选择器 "${trimmed}" 的元素`);
+    }
+    const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
+      nodeId: found.nodeId,
+    });
+    backendDOMNodeId = described.node.backendNodeId;
+    const resolved = await session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", {
+      backendNodeId: backendDOMNodeId,
+    });
+    objectId = resolved.object?.objectId;
+    label = trimmed.slice(0, 32);
+  }
+
+  if (backendDOMNodeId) {
+    await session.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: backendDOMNodeId }).catch(() => {});
+  }
+
+  const quadsRes = await session
+    .send<{ quads?: number[][] }>("DOM.getContentQuads", { backendNodeId: backendDOMNodeId })
+    .catch(() => ({ quads: undefined }));
+
+  const quad = quadsRes.quads?.[0];
+  if (quad && quad.length >= 8) {
+    const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;
+    const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
+    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label };
+  }
+
+  const boxRes = await session
+    .send<{ model?: { content?: number[]; border?: number[] } }>("DOM.getBoxModel", {
+      backendNodeId: backendDOMNodeId,
+    })
+    .catch(() => ({ model: undefined }));
+
+  const box = boxRes.model?.border ?? boxRes.model?.content;
+  if (box && box.length >= 8) {
+    const x = (box[0] + box[2] + box[4] + box[6]) / 4;
+    const y = (box[1] + box[3] + box[5] + box[7]) / 4;
+    return { x: Math.round(x), y: Math.round(y), backendDOMNodeId, objectId, label };
+  }
+
+  throw new Error(`无法计算元素 "${trimmed}" 的可见坐标（可能被隐藏或尺寸为 0）`);
+}
+
+async function captureSnapshot(
+  session: CdpGuestSession,
+  opts: {
+    interactiveOnly?: boolean;
+    maxDepth?: number;
+    maxChars?: number;
+    delta?: boolean;
+    selector?: string;
+  }
+) {
+  let rootBackendDOMNodeId: number | undefined;
+  const trimmedSelector = opts.selector?.trim();
+  if (trimmedSelector) {
+    const doc = await session.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 1 });
+    const found = await session.send<{ nodeId: number }>("DOM.querySelector", {
+      nodeId: doc.root.nodeId,
+      selector: trimmedSelector,
+    });
+    if (!found.nodeId) {
+      throw new Error(`未找到匹配选择器 "${trimmedSelector}" 的元素`);
+    }
+    const described = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", {
+      nodeId: found.nodeId,
+    });
+    rootBackendDOMNodeId = described.node.backendNodeId;
+  }
+
+  const res = await session.send<{ nodes: RawAxNode[] }>("Accessibility.getFullAXTree");
+  const prevText = session.getLastSnapshotText();
+  const built = buildAxSnapshot(res.nodes ?? [], {
+    interactiveOnly: opts.interactiveOnly,
+    maxDepth: opts.maxDepth,
+    maxChars: opts.maxChars,
+    previousText: prevText,
+    delta: opts.delta,
+    rootBackendDOMNodeId,
+  });
+
+  let finalText = built.text;
+  if (!opts.delta && !trimmedSelector && built.text !== "unchanged") {
+    const fallbackRes = await session
+      .send<{ result?: { value?: Array<{ selector: string; text: string }> } }>("Runtime.evaluate", {
+        expression: DOM_CLICKABLE_FALLBACK_SCRIPT,
+        returnByValue: true,
+      })
+      .catch(() => ({ result: { value: undefined } }));
+    const extras = fallbackRes.result?.value;
+    if (Array.isArray(extras) && extras.length > 0 && !built.truncated) {
+      let extraCounter = built.refCount;
+      const extraLines: string[] = [];
+      for (const item of extras.slice(0, 15)) {
+        extraCounter += 1;
+        const refKey = `@e${extraCounter}`;
+        built.refs.set(refKey, { role: "clickable", name: item.text, selector: item.selector });
+        extraLines.push(`[${refKey}] clickable "${item.text}" (${item.selector})`);
+      }
+      if (extraLines.length > 0) {
+        finalText = `${finalText}\n\n# 额外可点击元素（DOM 兜底）\n${extraLines.join("\n")}`;
+      }
+    }
+  }
+
+  session.setRefs(built.refs);
+  if (!opts.delta) {
+    session.setLastSnapshotText(finalText);
+  } else if (built.deltaText !== "unchanged") {
+    session.setLastSnapshotText(
+      buildAxSnapshot(res.nodes ?? [], {
+        interactiveOnly: opts.interactiveOnly,
+        maxDepth: opts.maxDepth,
+        maxChars: opts.maxChars,
+      }).text
+    );
+  }
+
+  return {
+    text: finalText,
+    deltaText: built.deltaText,
+    refCount: built.refs.size,
+    truncated: built.truncated,
+    hasPasswordField: built.hasPasswordField,
+  };
+}
+
+async function settleAndCollectEffects(
+  session: CdpGuestSession,
+  prevUrl: string,
+  prevTitle: string
+): Promise<BrowserEffects> {
+  const guest = session.webContents;
+  await sleep(50);
+  if (session.getActiveDialog()) {
+    return {
+      url: guest.isDestroyed() ? prevUrl : guest.getURL(),
+      title: guest.isDestroyed() ? prevTitle : guest.getTitle(),
+      loading: false,
+      dialog: session.getActiveDialog(),
+    };
+  }
+  await waitForLoadComplete(guest, 5000);
+  await sleep(180);
+
+  if (guest.isDestroyed()) {
+    return { url: prevUrl, title: prevTitle, loading: false };
+  }
+
+  const url = guest.getURL();
+  const title = guest.getTitle();
+  let snapshotDelta = "unchanged";
+  let authNotice: string | null = null;
+  try {
+    const snap = await captureSnapshot(session, { interactiveOnly: true, maxChars: 8000, delta: true });
+    snapshotDelta = snap.deltaText;
+    authNotice = detectAuthNotice(url, title, snap.text, snap.hasPasswordField);
+  } catch {
+    // ignore transient snapshot error during navigation
+  }
+
+  return {
+    url,
+    title,
+    loading: guest.isLoadingMainFrame(),
+    urlChanged: url !== prevUrl,
+    titleChanged: title !== prevTitle,
+    httpStatus: session.getLastHttpStatus(),
+    dialog: session.getActiveDialog(),
+    authNotice,
+    snapshotDelta,
+  };
+}
+
+const KEY_CODE_MAP: Record<string, { key: string; code: string; windowsVirtualKeyCode: number }> = {
+  enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
+  tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
+  escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+  esc: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
+  backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+  delete: { key: "Delete", code: "Delete", windowsVirtualKeyCode: 46 },
+  arrowdown: { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 },
+  arrowup: { key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38 },
+  arrowleft: { key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 },
+  arrowright: { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 },
+  space: { key: " ", code: "Space", windowsVirtualKeyCode: 32 },
+  home: { key: "Home", code: "Home", windowsVirtualKeyCode: 36 },
+  end: { key: "End", code: "End", windowsVirtualKeyCode: 35 },
+};
+
+const GUEST_SET_TEXT_FN = `function(text, clear) {
+  const el = this || document.activeElement;
+  if (!el) return { ok: false, error: '未找到可输入元素' };
+  if (typeof el.focus === 'function') {
+    try { el.focus({ preventScroll: true }); } catch { el.focus(); }
+  }
+  const tag = (el.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+    const prev = el.value || '';
+    const next = clear ? String(text) : (prev + String(text));
+    if (descriptor && descriptor.set) {
+      descriptor.set.call(el, next);
+    } else {
+      el.value = next;
+    }
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: String(text) }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, valueLength: next.length };
+  }
+  if (el.isContentEditable) {
+    if (clear) {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    document.execCommand('insertText', false, String(text));
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return { ok: true, contentEditable: true };
+  }
+  return { ok: false, error: '目标元素不可输入' };
+}`;
+
+/**
+ * Dispatch keyboard events strictly inside the guest DOM so Enter/Tab/Escape
+ * can NEVER leak into the host haoAgent chat composer or steal focus/IME.
+ */
+async function dispatchPressKey(
+  session: CdpGuestSession,
+  rawKey: string,
+  targetObjectId?: string
+): Promise<void> {
+  const parts = rawKey.split("+").map((p) => p.trim()).filter(Boolean);
+  let altKey = false;
+  let ctrlKey = false;
+  let metaKey = false;
+  let shiftKey = false;
+  const mainPart = parts[parts.length - 1] ?? rawKey;
+  for (const mod of parts.slice(0, -1)) {
+    const lower = mod.toLowerCase();
+    if (lower === "alt") altKey = true;
+    else if (lower === "control" || lower === "ctrl") ctrlKey = true;
+    else if (lower === "meta" || lower === "cmd") metaKey = true;
+    else if (lower === "shift") shiftKey = true;
+  }
+  const mapped = KEY_CODE_MAP[mainPart.toLowerCase()] ?? {
+    key: mainPart,
+    code: mainPart.length === 1 ? `Key${mainPart.toUpperCase()}` : mainPart,
+    windowsVirtualKeyCode: mainPart.length === 1 ? mainPart.toUpperCase().charCodeAt(0) : 0,
+  };
+  const fnDecl = `function(init) {
+    const el = this || document.activeElement || document.body;
+    if (!el) return;
+    const opts = {
+      key: init.key,
+      code: init.code,
+      keyCode: init.keyCode,
+      which: init.keyCode,
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      altKey: init.altKey,
+      ctrlKey: init.ctrlKey,
+      metaKey: init.metaKey,
+      shiftKey: init.shiftKey,
+    };
+    const downNotCancelled = el.dispatchEvent(new KeyboardEvent('keydown', opts));
+    if (init.key === 'Enter' || init.key.length === 1) {
+      el.dispatchEvent(new KeyboardEvent('keypress', opts));
+    }
+    el.dispatchEvent(new KeyboardEvent('keyup', opts));
+    if (downNotCancelled && init.key === 'Enter' && !init.shiftKey && el.form && el.tagName === 'INPUT') {
+      if (typeof el.form.requestSubmit === 'function') el.form.requestSubmit();
+      else el.form.submit();
+    }
+  }`;
+  const initPayload = {
+    key: mapped.key,
+    code: mapped.code,
+    keyCode: mapped.windowsVirtualKeyCode,
+    altKey,
+    ctrlKey,
+    metaKey,
+    shiftKey,
+  };
+  if (targetObjectId) {
+    await session.send("Runtime.callFunctionOn", {
+      objectId: targetObjectId,
+      arguments: [{ value: initPayload }],
+      functionDeclaration: fnDecl,
+    });
+  } else {
+    await session.send("Runtime.evaluate", {
+      expression: `(${fnDecl}).call(document.activeElement || document.body, ${JSON.stringify(initPayload)})`,
+    });
+  }
+}
+
+export async function fillCredentialsViaCdp(
+  guest: WebContents,
+  username: string,
+  password: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (guest.isDestroyed()) return { ok: false, error: "浏览器视图已关闭" };
+  const session = getOrCreateCdpSession(guest);
+  try {
+    // Strictly guest-DOM-scoped injection so credentials can NEVER leak into the host window.
+    const res = await session.send<{ result?: { value?: { ok: boolean; error?: string } } }>(
+      "Runtime.evaluate",
+      {
+        expression: `(() => {
+          const setVal = ${GUEST_SET_TEXT_FN};
+          const pass = document.querySelector('input[type="password"]');
+          if (!pass) return { ok: false, error: '当前页面未检测到密码输入框' };
+          const form = pass.closest('form') || document;
+          const user = form.querySelector('input[type="email"], input[type="text"], input[name*="user" i], input[name*="mail" i], input[autocomplete="username"]');
+          if (user && ${JSON.stringify(username)}) {
+            setVal.call(user, ${JSON.stringify(username)}, true);
+          }
+          if (${JSON.stringify(password)}) {
+            setVal.call(pass, ${JSON.stringify(password)}, true);
+          }
+          return { ok: true };
+        })()`,
+        returnByValue: true,
+      }
+    );
+    return res.result?.value ?? { ok: false, error: "填充失败" };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function executeBrowserAgentOp(
+  guest: WebContents,
+  op: BrowserAgentOpPayload
+): Promise<BrowserAgentOpResult> {
+  if (guest.isDestroyed()) {
+    return { ok: false, code: "tab_closed", error: "浏览器视图已关闭" };
+  }
+  const session = getOrCreateCdpSession(guest);
+  const prevUrl = guest.getURL();
+  const prevTitle = guest.getTitle();
+
+  try {
+    switch (op.action) {
+      case "navigate": {
+        const navAction = op.navAction ?? "goto";
+        if (navAction === "goto") {
+          const rawUrl = (op.url ?? "").trim();
+          if (!rawUrl || !isSafeNavigateUrl(rawUrl)) {
+            return { ok: false, error: `无效或不允许的 URL：${rawUrl}` };
+          }
+          await guest.loadURL(rawUrl).catch(() => {});
+          await waitForLoadComplete(guest, 15_000);
+        } else if (navAction === "back") {
+          if (guest.navigationHistory.canGoBack()) guest.navigationHistory.goBack();
+        } else if (navAction === "forward") {
+          if (guest.navigationHistory.canGoForward()) guest.navigationHistory.goForward();
+        } else if (navAction === "reload") {
+          guest.reload();
+          await waitForLoadComplete(guest, 15_000);
+        }
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
+        return { ok: true, data: { url: effects.url, title: effects.title }, effects };
+      }
+
+      case "snapshot": {
+        const snap = await captureSnapshot(session, {
+          interactiveOnly: op.interactiveOnly ?? true,
+          maxDepth: op.maxDepth,
+          maxChars: op.maxChars,
+          delta: op.delta,
+          selector: op.selector,
+        });
+        const url = guest.getURL();
+        const title = guest.getTitle();
+        const authNotice = detectAuthNotice(url, title, snap.text, snap.hasPasswordField);
+        return {
+          ok: true,
+          data: {
+            url,
+            title,
+            snapshot: snap.text,
+            refCount: snap.refCount,
+            truncated: snap.truncated,
+            authNotice,
+          },
+          effects: {
+            url,
+            title,
+            loading: guest.isLoadingMainFrame(),
+            dialog: session.getActiveDialog(),
+            authNotice,
+          },
+        };
+      }
+
+      case "click": {
+        const pos = await resolveNodeCenter(session, op.target ?? "");
+        const clickAction = op.clickAction ?? "click";
+        await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pos.x, y: pos.y });
+        if (clickAction !== "hover") {
+          const clickCount = clickAction === "dblclick" ? 2 : 1;
+          for (let i = 1; i <= clickCount; i += 1) {
+            await session.send("Input.dispatchMouseEvent", {
+              type: "mousePressed", x: pos.x, y: pos.y, button: "left", clickCount: i,
+            });
+            await session.send("Input.dispatchMouseEvent", {
+              type: "mouseReleased", x: pos.x, y: pos.y, button: "left", clickCount: i,
+            });
+          }
+        }
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
+        const verb = clickAction === "hover" ? "悬停" : clickAction === "dblclick" ? "双击" : "点击";
+        return {
+          ok: true,
+          data: { clicked: op.target, x: pos.x, y: pos.y },
+          cursor: { x: pos.x, y: pos.y, kind: clickAction, label: `Bot 正在${verb}：${pos.label || op.target}` },
+          effects,
+        };
+      }
+
+      case "type": {
+        let cursorPos: { x: number; y: number; label?: string } | undefined;
+        let targetObjectId: string | undefined;
+        if (op.target) {
+          const pos = await resolveNodeCenter(session, op.target);
+          targetObjectId = pos.objectId;
+          cursorPos = { x: pos.x, y: pos.y, label: `Bot 正在输入：${pos.label || op.target}` };
+        }
+        // Strictly guest-DOM-scoped text injection (native prototype setter + InputEvent/change).
+        // NEVER uses CDP Input.insertText, which in Electron can leak into the host chat composer!
+        if (typeof op.text === "string" && (op.text.length > 0 || op.clear !== false)) {
+          const clearFlag = op.clear !== false;
+          if (targetObjectId) {
+            const setRes = await session.send<{ result?: { value?: { ok: boolean; error?: string } } }>(
+              "Runtime.callFunctionOn",
+              {
+                objectId: targetObjectId,
+                arguments: [{ value: op.text }, { value: clearFlag }],
+                functionDeclaration: GUEST_SET_TEXT_FN,
+                returnByValue: true,
+              }
+            );
+            if (setRes.result?.value && !setRes.result.value.ok) {
+              return { ok: false, error: setRes.result.value.error || "目标元素不可输入" };
+            }
+          } else {
+            const setRes = await session.send<{ result?: { value?: { ok: boolean; error?: string } } }>(
+              "Runtime.evaluate",
+              {
+                expression: `(${GUEST_SET_TEXT_FN}).call(document.activeElement, ${JSON.stringify(op.text)}, ${JSON.stringify(clearFlag)})`,
+                returnByValue: true,
+              }
+            );
+            if (setRes.result?.value && !setRes.result.value.ok) {
+              return { ok: false, error: setRes.result.value.error || "未找到当前聚焦的可输入元素" };
+            }
+          }
+          // Let controlled React/Vue inputs commit state before Enter/Tab submits.
+          if (op.pressKey) {
+            await sleep(80);
+          }
+        }
+        if (op.pressKey) {
+          await dispatchPressKey(session, op.pressKey, targetObjectId);
+        }
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
+        return {
+          ok: true,
+          data: { typed: Boolean(op.text), pressed: op.pressKey },
+          ...(cursorPos ? { cursor: { ...cursorPos, kind: "type" as const } } : {}),
+          effects,
+        };
+      }
+
+      case "select": {
+        const pos = await resolveNodeCenter(session, op.target ?? "");
+        if (!pos.objectId) return { ok: false, error: "无法定位目标控件" };
+        const selRes = await session.send<{
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        }>("Runtime.callFunctionOn", {
+          objectId: pos.objectId,
+          arguments: [{ value: op.value ?? null }, { value: op.checked ?? null }],
+          functionDeclaration: `function(val, checked) {
+            if (this.tagName === 'SELECT' && val !== null) {
+              const descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+              if (descriptor && descriptor.set) descriptor.set.call(this, String(val));
+              else this.value = String(val);
+              this.dispatchEvent(new Event('input', { bubbles: true }));
+              this.dispatchEvent(new Event('change', { bubbles: true }));
+              return { value: this.value };
+            }
+            if ((this.type === 'checkbox' || this.type === 'radio') && checked !== null) {
+              if (this.checked !== Boolean(checked)) this.click();
+              return { checked: this.checked };
+            }
+            throw new Error('目标元素不是 <select> 或复选框');
+          }`,
+          returnByValue: true,
+        });
+        if (selRes.exceptionDetails) {
+          return {
+            ok: false,
+            error:
+              selRes.exceptionDetails.exception?.description ||
+              selRes.exceptionDetails.text ||
+              "选择控件失败",
+          };
+        }
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
+        return { ok: true, data: { target: op.target }, effects };
+      }
+
+      case "scroll": {
+        const amount = Math.max(80, Math.min(2400, op.amount ?? 500));
+        if (op.target) {
+          const pos = await resolveNodeCenter(session, op.target);
+          return { ok: true, data: { scrolledTo: op.target, x: pos.x, y: pos.y } };
+        }
+        const dir = op.direction ?? "down";
+        const dx = dir === "left" ? -amount : dir === "right" ? amount : 0;
+        const dy = dir === "up" ? -amount : dir === "down" ? amount : 0;
+        await session.send("Runtime.evaluate", {
+          expression: `window.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'instant' })`,
+        });
+        await sleep(150);
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
+        return { ok: true, data: { dx, dy }, effects };
+      }
+
+      case "wait": {
+        const timeoutMs = Math.max(100, Math.min(MAX_WAIT_MS, op.timeoutMs ?? 10_000));
+        if (typeof op.ms === "number" && op.ms > 0) {
+          await sleep(Math.min(MAX_WAIT_MS, op.ms));
+          return { ok: true, data: { waitedMs: Math.min(MAX_WAIT_MS, op.ms) } };
+        }
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (guest.isDestroyed()) return { ok: false, error: "浏览器视图已关闭" };
+          if (op.urlContains && guest.getURL().includes(op.urlContains)) {
+            return { ok: true, data: { matched: "url", url: guest.getURL() } };
+          }
+          if (op.selector) {
+            const found = await session
+              .send<{ result?: { value?: boolean } }>("Runtime.evaluate", {
+                expression: `Boolean(document.querySelector(${JSON.stringify(op.selector)}))`,
+                returnByValue: true,
+              })
+              .catch(() => ({ result: { value: false } }));
+            if (found.result?.value) return { ok: true, data: { matched: "selector" } };
+          }
+          if (op.text) {
+            const found = await session
+              .send<{ result?: { value?: boolean } }>("Runtime.evaluate", {
+                expression: `document.body?.innerText?.includes(${JSON.stringify(op.text)}) ?? false`,
+                returnByValue: true,
+              })
+              .catch(() => ({ result: { value: false } }));
+            if (found.result?.value) return { ok: true, data: { matched: "text" } };
+          }
+          if (!op.selector && !op.text && !op.urlContains) {
+            await waitForLoadComplete(guest, Math.max(100, deadline - Date.now()));
+            return { ok: true, data: { matched: "load" } };
+          }
+          await sleep(200);
+        }
+        return { ok: false, code: "wait_timeout", error: `等待条件超时 (${timeoutMs}ms)` };
+      }
+
+      case "screenshot": {
+        let image: Electron.NativeImage;
+        if (op.target) {
+          const pos = await resolveNodeCenter(session, op.target);
+          const box = await session
+            .send<{ model?: { border?: number[] } }>("DOM.getBoxModel", {
+              backendNodeId: pos.backendDOMNodeId,
+            })
+            .catch(() => ({ model: undefined }));
+          const border = box.model?.border;
+          if (border && border.length >= 8) {
+            const minX = Math.max(0, Math.floor(Math.min(border[0], border[2], border[4], border[6])));
+            const minY = Math.max(0, Math.floor(Math.min(border[1], border[3], border[5], border[7])));
+            const maxX = Math.ceil(Math.max(border[0], border[2], border[4], border[6]));
+            const maxY = Math.ceil(Math.max(border[1], border[3], border[5], border[7]));
+            image = await guest.capturePage({
+              x: minX, y: minY,
+              width: Math.max(2, maxX - minX),
+              height: Math.max(2, maxY - minY),
+            });
+          } else {
+            image = await guest.capturePage();
+          }
+        } else {
+          image = await guest.capturePage();
+        }
+        const png = image.toPNG();
+        if (!png || png.length === 0) {
+          return { ok: false, error: "当前页面暂无可截取的画面" };
+        }
+        const outDir = path.join(os.tmpdir(), "haoagent-browser-screenshots");
+        fs.mkdirSync(outDir, { recursive: true });
+        const filePath = path.join(outDir, `browser-${Date.now()}-${crypto.randomBytes(3).toString("hex")}.png`);
+        fs.writeFileSync(filePath, png);
+        const size = image.getSize();
+        return {
+          ok: true,
+          screenshotPath: filePath,
+          data: {
+            path: filePath,
+            width: size.width,
+            height: size.height,
+            bytes: png.length,
+            url: guest.getURL(),
+            title: guest.getTitle(),
+          },
+        };
+      }
+
+      case "eval": {
+        const expr = (op.expression ?? "").trim();
+        if (!expr) return { ok: false, error: "expression 不能为空" };
+        const res = await session.send<{
+          result?: { value?: unknown };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        }>("Runtime.evaluate", {
+          expression: expr,
+          returnByValue: true,
+          awaitPromise: true,
+        });
+        if (res.exceptionDetails) {
+          return {
+            ok: false,
+            error: res.exceptionDetails.exception?.description || res.exceptionDetails.text || "JS 执行异常",
+          };
+        }
+        let serialized = JSON.stringify(res.result?.value ?? null);
+        const truncated = serialized.length > MAX_EVAL_RESULT_CHARS;
+        if (truncated) {
+          serialized = `${serialized.slice(0, MAX_EVAL_RESULT_CHARS)}... [truncated]`;
+        }
+        return {
+          ok: true,
+          data: {
+            value: truncated ? null : JSON.parse(serialized),
+            raw: truncated ? serialized : undefined,
+          },
+        };
+      }
+
+      case "dialog": {
+        const action = op.dialogAction ?? "dismiss";
+        await session.send("Page.handleJavaScriptDialog", {
+          accept: action === "accept",
+          ...(typeof op.promptText === "string" ? { promptText: op.promptText } : {}),
+        });
+        session.clearActiveDialog();
+        const effects = await settleAndCollectEffects(session, prevUrl, prevTitle);
+        return { ok: true, data: { handled: action }, effects };
+      }
+
+      default:
+        return { ok: false, error: `不支持的浏览器操作：${op.action}` };
+    }
+  } catch (err) {
+    if (err instanceof BrowserDialogOpenedError) {
+      return {
+        ok: false,
+        code: err.code,
+        error: err.message,
+        effects: {
+          url: guest.isDestroyed() ? prevUrl : guest.getURL(),
+          title: guest.isDestroyed() ? prevTitle : guest.getTitle(),
+          loading: false,
+          dialog: err.dialog,
+        },
+      };
+    }
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
