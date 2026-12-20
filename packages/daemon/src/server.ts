@@ -89,7 +89,7 @@ import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction } from "./core/file-tree-actions.js";
 import { getTokenMilestones, markTokenMilestoneCelebrated } from "./core/usage-milestones.js";
 import { isRoutingGroupModel, ModelPricingService } from "./core/model-pricing.js";
-import { mergeCostSource } from "./core/session-stats.js";
+import { isUsageRecordAggregated, mergeCostSource } from "./core/session-stats.js";
 import { MagpieUsageResolver } from "./core/magpie-usage.js";
 import { taskProject } from "./core/project-root.js";
 import {
@@ -910,6 +910,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!Number.isSafeInteger(page) || page < 0 || page > 1e8) return sendJson(res, 400, { error: "页码无效" });
         const dimensions = "bot_id AS botId, channel_id AS channelId, runtime, model";
         const range = "FROM token_usage WHERE at >= ? AND at < ?";
+        const routedUsage = "(LOWER(model) LIKE 'group/%' OR event_key GLOB 'magpie:*')";
+        const detailColumns = `${dimensions}, at, input, output, cached,
+          cache_write AS cacheWrite, reported_cost_usd AS reportedCostUsd,
+          aggregated, event_key AS eventKey, 1 AS records`;
         type RawUsageRow = {
           botId: string;
           channelId: string;
@@ -921,6 +925,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           cached: number | null;
           cacheWrite: number | null;
           reportedCostUsd: number | null;
+          aggregated: number | null;
+          eventKey?: string;
           records: number;
         };
 
@@ -959,7 +965,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             cacheWrite: r.cacheWrite,
             reportedCostUsd: r.reportedCostUsd,
             records,
-            aggregated: aggregated ?? (r.runtime === "claude-sdk" || records > 1),
+            aggregated: aggregated ??
+              (records > 1 || isUsageRecordAggregated(r.runtime, r.aggregated, r.eventKey)),
           });
           return {
             botId: r.botId,
@@ -977,23 +984,25 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           };
         };
 
-        // Non-group rows use fast SQLite hourly aggregation
+        // Price routed requests individually before combining them into hourly buckets.
         const rawNonGroupRows = db.prepare(`SELECT ${dimensions}, strftime('%Y-%m-%dT%H:00:00Z',at) AS at,
           SUM(input) AS input, SUM(output) AS output, SUM(cached) AS cached,
           SUM(cache_write) AS cacheWrite, SUM(reported_cost_usd) AS reportedCostUsd,
+          MAX(aggregated) AS aggregated,
           COUNT(*) AS records
-          ${range} AND LOWER(model) NOT LIKE 'group/%'
+          ${range} AND NOT ${routedUsage}
           GROUP BY 1,2,3,4,5, cached IS NULL, reported_cost_usd IS NULL ORDER BY 5`).all(from, to) as RawUsageRow[];
 
-        // Group rows are resolved per-request via Magpie usage.jsonl into actual served models, then bucketed hourly
-        const rawGroupRows = db.prepare(`SELECT ${dimensions}, at, input, output, cached,
-          cache_write AS cacheWrite, reported_cost_usd AS reportedCostUsd, 1 AS records
-          ${range} AND LOWER(model) LIKE 'group/%'`).all(from, to) as RawUsageRow[];
+        const rawRoutedRows = db.prepare(`SELECT ${detailColumns}
+          ${range} AND ${routedUsage}`).all(from, to) as RawUsageRow[];
 
-        const groupBuckets = new Map<string, ReturnType<typeof enrichRow>>();
-        for (const r of rawGroupRows) {
+        const hourlyBuckets = new Map<string, ReturnType<typeof enrichRow>>();
+        const bucketKey = (r: RawUsageRow) =>
+          `${r.botId}\0${r.channelId}\0${r.runtime}\0${r.model}\0${r.at}\0${r.cached === null}\0${r.reportedCostUsd === null}`;
+        for (const r of rawNonGroupRows) hourlyBuckets.set(bucketKey(r), enrichRow(r));
+        for (const r of rawRoutedRows) {
           const hourIso = `${r.at.slice(0, 13)}:00:00Z`;
-          const segs = magpieUsage.resolveGroupUsage({
+          const segs = isRoutingGroupModel(r.model) ? magpieUsage.resolveGroupUsage({
             sessionIds: getSessionIds(r.channelId, r.botId),
             reqModel: r.model,
             atMs: Date.parse(r.at),
@@ -1001,7 +1010,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             output: Number(r.output) || 0,
             cached: r.cached,
             cacheWrite: r.cacheWrite,
-          });
+          }) : null;
           const pieces = segs
             ? segs.map((s) => ({
                 model: s.actualModel,
@@ -1014,24 +1023,23 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
           for (let i = 0; i < pieces.length; i++) {
             const p = pieces[i];
-            const enriched = enrichRow({
-              botId: r.botId,
-              channelId: r.channelId,
-              runtime: r.runtime,
+            const row = {
+              ...r,
               model: p.model,
               at: hourIso,
               input: p.input,
               output: p.output,
               cached: p.cached,
               cacheWrite: p.cacheWrite,
-              reportedCostUsd: null,
+              reportedCostUsd: segs ? null : r.reportedCostUsd,
               // Keep record count aligned with original token_usage rows so pagination matches
               records: i === 0 ? 1 : 0,
-            }, segs ? false : undefined);
-            const bKey = `${r.botId}\0${r.channelId}\0${r.runtime}\0${p.model}\0${hourIso}\0${p.cached === null ? 1 : 0}`;
-            const existing = groupBuckets.get(bKey);
+            };
+            const enriched = enrichRow(row, segs ? false : undefined);
+            const key = bucketKey(row);
+            const existing = hourlyBuckets.get(key);
             if (!existing) {
-              groupBuckets.set(bKey, enriched);
+              hourlyBuckets.set(key, enriched);
             } else {
               existing.input += enriched.input;
               existing.output += enriched.output;
@@ -1046,13 +1054,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
         }
 
-        const rows = [...rawNonGroupRows.map((r) => enrichRow(r)), ...groupBuckets.values()].sort((a, b) =>
+        const rows = [...hourlyBuckets.values()].sort((a, b) =>
           a.at.localeCompare(b.at)
         );
 
         const rawDetails = url.searchParams.has("page")
-          ? (db.prepare(`SELECT ${dimensions}, at, input, output, cached,
-              cache_write AS cacheWrite, reported_cost_usd AS reportedCostUsd, 1 AS records
+          ? (db.prepare(`SELECT ${detailColumns}
               ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20) as RawUsageRow[])
           : [];
         const details = rawDetails.map((r) => {
@@ -2453,7 +2460,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 202, { accepted: true });
         }
         if (action === "context-usage" && req.method === "GET") {
-          return sendJson(res, 200, { usage: await collabEngine.getClaudeContext(channelId) });
+          return sendJson(res, 200, { usage: await collabEngine.getChannelContextUsage(channelId) });
         }
         if (action === "stats" && req.method === "GET") {
           return sendJson(res, 200, { stats: collabEngine.getChannelStats(channelId) });

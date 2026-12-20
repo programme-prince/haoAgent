@@ -2,11 +2,21 @@ import type {
   ApprovalPolicy,
   AttachmentRecord,
   McpServerConfig,
+  RuntimeCapabilities,
   RuntimeConfig,
+  RuntimeContextUsage,
   RuntimeEvent,
   RuntimeHealthInfo,
   RuntimeType,
 } from "@haoagent/shared";
+
+export interface ReadContextUsageOptions {
+  externalSessionId: string;
+  cwd: string;
+  createdAt?: string;
+  lastActiveAt?: string;
+  env?: Record<string, string>;
+}
 
 export interface StartSessionOptions {
   /** One-shot, isolated, tool-free question. Never resume a normal chat. */
@@ -42,8 +52,10 @@ export interface RuntimeSession {
 
 export interface AgentRuntimeAdapter {
   readonly type: RuntimeType;
+  readonly capabilities: RuntimeCapabilities;
   checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo>;
   createSession(options: StartSessionOptions): Promise<RuntimeSession>;
+  readContextUsage?(options: ReadContextUsageOptions): Promise<RuntimeContextUsage | null>;
 }
 
 /**

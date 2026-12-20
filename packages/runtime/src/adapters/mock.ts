@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { RuntimeEvent, RuntimeHealthInfo } from "@haoagent/shared";
+import { RUNTIME_METADATA, type RuntimeEvent, type RuntimeHealthInfo } from "@haoagent/shared";
 import type { AgentRuntimeAdapter, RuntimeSession, StartSessionOptions } from "../interface.js";
 
 /**
@@ -86,6 +86,7 @@ class MockSession implements RuntimeSession {
 
 export class MockRuntimeAdapter implements AgentRuntimeAdapter {
   readonly type = "mock" as const;
+  readonly capabilities = RUNTIME_METADATA.mock.capabilities;
 
   async checkHealth(): Promise<RuntimeHealthInfo> {
     return {

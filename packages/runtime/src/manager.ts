@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
-import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
+import type { RuntimeCapabilities, RuntimeContextUsage, RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
 import { AntigravityAdapter } from "./adapters/antigravity.js";
 import { ClaudeSdkAdapter } from "./adapters/claude-sdk.js";
@@ -10,7 +10,13 @@ import { MockRuntimeAdapter } from "./adapters/mock.js";
 import { OpenCodeAdapter } from "./adapters/opencode.js";
 import { PiAdapter } from "./adapters/pi.js";
 import { PtyFallbackAdapter } from "./adapters/pty.js";
-import type { AgentRuntimeAdapter, RuntimeSession, StartSessionOptions } from "./interface.js";
+import type {
+  AgentRuntimeAdapter,
+  ReadContextUsageOptions,
+  RuntimeSession,
+  StartSessionOptions,
+} from "./interface.js";
+import { killProcessTree } from "./shared/process.js";
 import {
   findInstalledBinary,
   findNpmPrefix,
@@ -161,24 +167,6 @@ export function extractDeviceCode(raw: string): string | undefined {
   return undefined;
 }
 
-function killProcessTree(child: ChildProcess): void {
-  const pid = child.pid;
-  if (!pid) return;
-  try {
-    if (process.platform === "win32") {
-      const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], {
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      killer.unref();
-    } else {
-      child.kill("SIGTERM");
-    }
-  } catch {
-    // ignore cleanup errors
-  }
-}
-
 function extractSemver(raw?: string): string | null {
   if (!raw) return null;
   const match = raw.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/);
@@ -239,12 +227,33 @@ export class RuntimeManager {
 
   register(adapter: AgentRuntimeAdapter): void {
     this.adapters.set(adapter.type, adapter);
+    this.lastHealthCache.delete(adapter.type);
+  }
+
+  private cacheHealth(adapter: AgentRuntimeAdapter, info: RuntimeHealthInfo): RuntimeHealthInfo {
+    const result = { ...info, capabilities: adapter.capabilities };
+    // A slow probe may finish after register() has replaced its adapter.
+    if (this.adapters.get(adapter.type) === adapter) this.lastHealthCache.set(adapter.type, result);
+    return result;
   }
 
   async checkHealth(type: RuntimeType, binaryOverride?: string): Promise<RuntimeHealthInfo> {
-    const info = await this.getAdapter(type).checkHealth(binaryOverride);
-    this.lastHealthCache.set(type, info);
-    return info;
+    const adapter = this.getAdapter(type);
+    const info = await adapter.checkHealth(binaryOverride);
+    return this.cacheHealth(adapter, info);
+  }
+
+  getCapabilities(type: RuntimeType): RuntimeCapabilities {
+    return this.getAdapter(type).capabilities;
+  }
+
+  async readContextUsage(
+    type: RuntimeType,
+    options: ReadContextUsageOptions
+  ): Promise<RuntimeContextUsage | null> {
+    const adapter = this.adapters.get(type);
+    if (!adapter?.readContextUsage) return null;
+    return adapter.readContextUsage(options);
   }
 
   getCachedHealth(): RuntimeHealthInfo[] {
@@ -346,13 +355,14 @@ export class RuntimeManager {
     binaryOverride?: string,
     options?: { checkUpdates?: boolean; forceRefresh?: boolean }
   ): Promise<RuntimeHealthInfo> {
-    const info = await this.getAdapter(type).checkHealth(binaryOverride);
+    const adapter = this.getAdapter(type);
+    const info = await adapter.checkHealth(binaryOverride);
     const pkgName = NPM_INSTALLERS[type]?.packageName;
     const canInstall = Boolean(pkgName || SCRIPT_INSTALLERS[type]);
     const latestVersion = options?.checkUpdates !== false && info.available && pkgName
       ? (await this.getLatestNpmInfo(pkgName, options?.forceRefresh)).version ?? undefined
       : undefined;
-    const result: RuntimeHealthInfo = {
+    return this.cacheHealth(adapter, {
       ...info,
       latestVersion,
       hasUpdate: isNewerSemver(info.version, latestVersion),
@@ -360,9 +370,7 @@ export class RuntimeManager {
       canUpdate: canInstall,
       canLogin: Boolean(LOGIN_SPECS[type]),
       loginPreferTerminal: Boolean(LOGIN_SPECS[type]?.preferTerminal),
-    };
-    this.lastHealthCache.set(type, result);
-    return result;
+    });
   }
 
   async checkAllHealth(
@@ -386,7 +394,7 @@ export class RuntimeManager {
     const npm = NPM_INSTALLERS[type];
     if (!script && !npm) throw new Error(`该智能体类型 (${type}) 不支持自动安装/更新`);
 
-    const before = await this.getAdapter(type).checkHealth(binaryOverride);
+    const before = await this.checkHealth(type, binaryOverride);
     const isWin = process.platform === "win32";
     const packageName = npm ? `${npm.packageName}@latest` : script!.packageLabel;
     const beforePath = npm

@@ -251,7 +251,3 @@ export function mergeSubsessionRouting(
     modelGovernance: nextGovernance,
   };
 }
-
-export function isInteractiveRuntimeType(value: unknown): value is InteractiveRuntimeType {
-  return InteractiveRuntimeTypeSchema.safeParse(value).success;
-}

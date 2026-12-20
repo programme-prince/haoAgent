@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS token_usage (
     message_id TEXT NOT NULL, event_key TEXT NOT NULL,
     channel_id TEXT NOT NULL, bot_id TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL,
     input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER,
-    cache_write INTEGER, reported_cost_usd REAL,
+    cache_write INTEGER, reported_cost_usd REAL, aggregated INTEGER,
     at TEXT NOT NULL,
     PRIMARY KEY (message_id, event_key)
 );
@@ -594,6 +594,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!usageCols.includes("reported_cost_usd")) {
     db.exec("ALTER TABLE token_usage ADD COLUMN reported_cost_usd REAL");
+  }
+  if (!usageCols.includes("aggregated")) {
+    db.exec("ALTER TABLE token_usage ADD COLUMN aggregated INTEGER");
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_usage_channel ON token_usage(channel_id, at)");
   return db;

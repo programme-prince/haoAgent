@@ -49,12 +49,15 @@ export type UpdateSessionConfigInput = z.infer<typeof UpdateSessionConfigInputSc
 export const ChannelTypeSchema = z.enum(["dm", "group"]);
 export type ChannelType = z.infer<typeof ChannelTypeSchema>;
 
-export interface ClaudeContextUsage {
+export interface RuntimeContextUsage {
   tokens: number | null;
   /** Window declared by the recorded model tag, if available. */
   window: number | null;
   lastCompaction: { automatic: boolean; tokens: number | null } | null;
 }
+
+/** @deprecated Use `RuntimeContextUsage` instead. Kept as alias for backwards compatibility. */
+export type ClaudeContextUsage = RuntimeContextUsage;
 
 export const ProjectActionSchema = z.object({
   id: z.string().uuid(),

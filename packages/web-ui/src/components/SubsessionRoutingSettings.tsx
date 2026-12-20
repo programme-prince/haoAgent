@@ -6,6 +6,7 @@ import {
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
   modelGovernanceKey,
+  RUNTIME_SHORT_LABELS,
   sortReasoningEfforts,
   type InteractiveRuntimeType,
   type ModelGovernanceEntry,
@@ -28,11 +29,11 @@ const INTERACTIVE_RUNTIMES: readonly InteractiveRuntimeType[] = [
 ];
 
 const RUNTIME_LABELS: Record<InteractiveRuntimeType, string> = {
-  "codex-app": "Codex",
-  "claude-sdk": "Claude Code",
+  "codex-app": RUNTIME_SHORT_LABELS["codex-app"],
+  "claude-sdk": RUNTIME_SHORT_LABELS["claude-sdk"],
   opencode: "OpenCode",
   antigravity: "Antigravity",
-  pi: "Pi",
+  pi: RUNTIME_SHORT_LABELS.pi,
 };
 
 const CEILING_EFFORT_OPTIONS: ReasoningEffort[] = [

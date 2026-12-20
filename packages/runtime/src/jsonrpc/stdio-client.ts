@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
+import { killProcessTree } from "../shared/process.js";
 
 export interface JsonRpcRequestMessage {
   jsonrpc?: "2.0";
@@ -105,22 +106,30 @@ export class StdioJsonRpcClient {
     this.serverRequestHandler = handler;
   }
 
-  request<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T> {
+  request<T = Record<string, unknown>>(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number
+  ): Promise<T> {
     if (!this.proc) this.start();
     const id = this.nextId++;
     const payload = JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} });
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, {
-        resolve: (v) => resolve(v as T),
-        reject,
-      });
-      this.proc!.stdin.write(`${payload}\n`, (err) => {
-        if (err) {
+      this.pending.set(id, { resolve: (v) => resolve(v as T), reject });
+      if (timeoutMs !== undefined) {
+        timer = setTimeout(() => {
           this.pending.delete(id);
-          reject(err);
-        }
+          reject(new Error(`JSON-RPC ${method} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }
+      this.proc!.stdin.write(`${payload}\n`, (err) => {
+        if (err) reject(err);
       });
+    }).finally(() => {
+      clearTimeout(timer);
+      this.pending.delete(id);
     });
   }
 
@@ -149,7 +158,7 @@ export class StdioJsonRpcClient {
     for (const request of this.pending.values()) request.reject(new Error("JSON-RPC client closed"));
     this.pending.clear();
     proc.stdin.end();
-    proc.kill();
+    killProcessTree(proc);
   }
 
   private handleIncoming(msg: Record<string, unknown>): void {
@@ -182,7 +191,8 @@ export class StdioJsonRpcClient {
       this.pending.delete(reqId);
       if (msg.error) {
         const errObj = msg.error as { message?: string; code?: number };
-        waiter.reject(new Error(errObj.message || `JSON-RPC error ${errObj.code ?? ""}`));
+        const error = new Error(errObj.message || `JSON-RPC error ${errObj.code ?? ""}`);
+        waiter.reject(Object.assign(error, { code: errObj.code }));
       } else {
         waiter.resolve(msg.result);
       }

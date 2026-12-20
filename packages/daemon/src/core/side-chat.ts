@@ -121,12 +121,6 @@ export class SideChats {
     const timer = setTimeout(() => controller.abort(), 90000);
     const done = runToolFree(this.manager, id, config, instructions, prompt, controller.signal, runtimeType).then(answer => {
       if (!answer.trim() || controller.signal.aborted) throw new Error("incomplete");
-      // 仅当回复几乎就是额度通知本身时才判定为额度耗尽，模型引用或解释该文案时不应误伤。
-      const trimmed = answer.trim();
-      if (runtimeType === "opencode" && trimmed.length < 200 &&
-        /^Free usage limit reached\. Connect a provider or subscribe to OpenCode Go/i.test(trimmed)) {
-        throw new Error("当前免费模型额度已用尽，请在主会话切换可用模型后重试。");
-      }
       turn.answer = answer;
       turn.status = "done";
     }).catch(error => {

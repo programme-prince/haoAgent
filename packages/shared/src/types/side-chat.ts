@@ -1,15 +1,9 @@
 import type { RuntimeType } from "./bot.js";
+import { supportsRuntimeReviewOnly } from "../runtime-capabilities.js";
 
 /** Engines without an enforceable tool-free mode keep the original isolated Claude Q&A route. */
-export function sideChatEngine(runtime: RuntimeType) {
-  switch (runtime) {
-    case "codex-app":
-    case "opencode":
-    case "pi":
-      return runtime;
-    default:
-      return "claude-sdk";
-  }
+export function sideChatEngine(runtime: RuntimeType): RuntimeType {
+  return supportsRuntimeReviewOnly(runtime) ? runtime : "claude-sdk";
 }
 
 export interface SideChatTurn {

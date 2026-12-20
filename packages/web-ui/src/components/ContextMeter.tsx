@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
-import type {
-  ChannelSessionStats,
-  ClaudeContextUsage,
-  CostCurrency,
-  MessageRecord,
+import {
+  supportsRuntimeNativeContext,
+  type ChannelSessionStats,
+  type CostCurrency,
+  type MessageRecord,
+  type RuntimeContextUsage,
+  type RuntimeHealthInfo,
 } from "@haoagent/shared";
 import {
   buildCostBreakdownTooltip,
@@ -195,6 +197,7 @@ interface MeterProps {
   messages: MessageRecord[];
   modelId?: string;
   runtimeType?: string;
+  runtime?: RuntimeHealthInfo;
   channelId: string;
   busy: boolean;
   systemPromptText?: string;
@@ -205,11 +208,20 @@ interface MeterProps {
 }
 
 export function ContextMeter(props: MeterProps) {
-  const hasNativeContext =
-    props.runtimeType === "claude-sdk" ||
-    props.runtimeType === "opencode" ||
-    props.runtimeType === "codex-app";
-  const [usage, setUsage] = useState<ClaudeContextUsage | null>(null);
+  const hasNativeContext = supportsRuntimeNativeContext(
+    props.runtimeType,
+    props.runtime?.capabilities
+  );
+  const { channelId, runtimeType } = props;
+  const [nativeReading, setNativeReading] = useState<{
+    channelId: string;
+    runtimeType: string | undefined;
+    usage: RuntimeContextUsage | null;
+  } | null>(null);
+  const usage =
+    hasNativeContext && nativeReading?.channelId === channelId && nativeReading.runtimeType === runtimeType
+      ? nativeReading.usage
+      : null;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const lastNotice = props.messages.reduce(
     (id, m) => (m.senderType === "system" ? m.id : id),
@@ -226,18 +238,19 @@ export function ContextMeter(props: MeterProps) {
   }, [activeStart, activePaused]);
 
   useEffect(() => {
-    if (!hasNativeContext) {
-      setUsage(null);
-      return;
-    }
+    setNativeReading(null);
+  }, [hasNativeContext, channelId, runtimeType]);
+
+  useEffect(() => {
+    if (!hasNativeContext) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
-        const result = await api.getClaudeContext(props.channelId);
-        if (current) setUsage(result.usage);
+        const result = await api.getClaudeContext(channelId);
+        if (current) setNativeReading({ channelId, runtimeType, usage: result.usage });
       } catch {
-        if (current) setUsage(null);
+        if (current) setNativeReading(null);
       } finally {
         if (current && props.busy) timer = setTimeout(refresh, 2500);
       }
@@ -247,7 +260,7 @@ export function ContextMeter(props: MeterProps) {
       current = false;
       clearTimeout(timer);
     };
-  }, [hasNativeContext, props.channelId, props.busy, props.messages.length, lastNotice]);
+  }, [hasNativeContext, channelId, runtimeType, props.busy, props.messages.length, lastNotice]);
 
   const breakdown = useMemo(
     () =>
@@ -257,8 +270,8 @@ export function ContextMeter(props: MeterProps) {
         runtimeType: props.runtimeType,
         systemPromptText: props.systemPromptText,
         mcpServerCount: props.mcpServerCount,
-        actualTokens: hasNativeContext ? usage?.tokens ?? null : null,
-        declaredWindow: hasNativeContext ? usage?.window ?? null : null,
+        actualTokens: usage?.tokens ?? null,
+        declaredWindow: usage?.window ?? null,
       }),
     [
       props.messages,
@@ -266,7 +279,6 @@ export function ContextMeter(props: MeterProps) {
       props.runtimeType,
       props.systemPromptText,
       props.mcpServerCount,
-      hasNativeContext,
       usage?.tokens,
       usage?.window,
     ]

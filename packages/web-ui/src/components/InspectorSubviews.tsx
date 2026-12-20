@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
+  INTERACTIVE_RUNTIME_TYPES,
+  RUNTIME_SHORT_LABELS,
   type ApprovalPolicy,
   type AutomationMode,
   type AutomationRecord,
@@ -54,11 +56,7 @@ import {
 } from "../icons.js";
 
 const RUNTIME_LABELS: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
+  ...RUNTIME_SHORT_LABELS,
   acp: "ACP 智能体",
   mock: "Mock 模拟器",
 };
@@ -539,23 +537,9 @@ export function InspectorMemorySubview(props: {
 
 /* ── 3. Automations Drill-Down Subview (← Name / 自动化) ─────────────── */
 
-const AUTO_RUNTIME_LABELS: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
-  acp: "ACP",
-  mock: "Mock",
-};
+const AUTO_RUNTIME_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
-const AUTO_INTERACTIVE_RUNTIMES: RuntimeType[] = [
-  "codex-app",
-  "claude-sdk",
-  "antigravity",
-  "opencode",
-  "pi",
-];
+const AUTO_INTERACTIVE_RUNTIMES: readonly RuntimeType[] = INTERACTIVE_RUNTIME_TYPES;
 
 export function InspectorAutomationsSubview(props: {
   automations: AutomationRecord[];

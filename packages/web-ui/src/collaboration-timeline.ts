@@ -1,12 +1,13 @@
-import type {
-  BotConfig,
-  BotDispatchTimelineBlock,
-  ChannelRecord,
-  MessageRecord,
-  RuntimeType,
-  SubsessionTimelineBlock,
-  ToolCallSnapshot,
-  WorkItemRecord,
+import {
+  getRuntimeDisplayLabel,
+  type BotConfig,
+  type BotDispatchTimelineBlock,
+  type ChannelRecord,
+  type MessageRecord,
+  type RuntimeType,
+  type SubsessionTimelineBlock,
+  type ToolCallSnapshot,
+  type WorkItemRecord,
 } from "@haoagent/shared";
 import { parseSystemSubsessionNotice, summarizeClientText } from "./components/SubsessionCard.js";
 
@@ -98,19 +99,9 @@ export interface CollaborationTimelineData {
   };
 }
 
-const RUNTIME_LABELS: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity",
-  opencode: "OpenCode",
-  pi: "Pi",
-  acp: "ACP",
-  mock: "Mock",
-};
-
 export function runtimeDisplayLabel(runtimeType?: RuntimeType): string {
   if (!runtimeType) return "分会话";
-  return RUNTIME_LABELS[runtimeType] ?? runtimeType;
+  return getRuntimeDisplayLabel(runtimeType);
 }
 
 export function formatTimelineClock(iso?: string): string {

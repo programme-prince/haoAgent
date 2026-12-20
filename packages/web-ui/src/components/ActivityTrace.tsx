@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  ChannelRecord,
-  CompactionBlock,
-  MessageRecord,
-  MessageRevisionRecord,
-  MessageStatus,
-  MessageTimelineBlock,
-  RuntimeNoticeMeta,
-  RuntimeType,
-  SubsessionTimelineBlock,
-  ToolCallSnapshot,
+import {
+  isInteractiveRuntimeType,
+  type ChannelRecord,
+  type CompactionBlock,
+  type MessageRecord,
+  type MessageRevisionRecord,
+  type MessageStatus,
+  type MessageTimelineBlock,
+  type RuntimeNoticeMeta,
+  type RuntimeType,
+  type SubsessionTimelineBlock,
+  type ToolCallSnapshot,
 } from "@haoagent/shared";
 import type { WsConnectionState } from "../api.js";
 import {
@@ -88,12 +89,7 @@ function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineB
   let profile: SubsessionTimelineBlock["profile"];
   let selectionReason: string | undefined;
   let routingNote: string | undefined;
-  const isInteractiveRt = (v: unknown): v is RuntimeType =>
-    v === "codex-app" ||
-    v === "claude-sdk" ||
-    v === "antigravity" ||
-    v === "opencode" ||
-    v === "pi";
+  const isInteractiveRt = (v: unknown): v is RuntimeType => isInteractiveRuntimeType(v);
   const isValidEffort = (v: unknown): v is NonNullable<SubsessionTimelineBlock["reasoningEffort"]> =>
     v === "low" || v === "medium" || v === "high" || v === "xhigh" || v === "max";
   const isValidProfile = (v: unknown): v is NonNullable<SubsessionTimelineBlock["profile"]> =>

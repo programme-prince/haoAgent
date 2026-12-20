@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { RuntimeManager, RuntimeSession } from "@haoagent/runtime";
-import type { RuntimeConfig, RuntimeType } from "@haoagent/shared";
+import { supportsRuntimeReviewOnly, type RuntimeConfig, type RuntimeType } from "@haoagent/shared";
 
 export class ToolFreeViolation extends Error {}
 
@@ -21,7 +21,7 @@ async function createScratchDir(signal: AbortSignal) {
 
 export async function runToolFree(manager: Pick<RuntimeManager, "createSession">, channelId: string,
   config: RuntimeConfig, systemPrompt: string, prompt: string, signal: AbortSignal, runtimeType: RuntimeType = "claude-sdk") {
-  if (!["claude-sdk", "codex-app", "opencode", "pi"].includes(runtimeType)) {
+  if (!supportsRuntimeReviewOnly(runtimeType)) {
     throw new Error(`${runtimeType} 暂不支持无工具旁聊，请切换会话引擎`);
   }
   const cwd = await createScratchDir(signal);

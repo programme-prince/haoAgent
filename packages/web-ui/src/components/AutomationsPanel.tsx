@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
+  INTERACTIVE_RUNTIME_TYPES,
+  RUNTIME_SHORT_LABELS,
   type AutomationMode,
   type AutomationRecord,
   type AutomationRunRecord,
@@ -15,23 +17,9 @@ import {
 import { api } from "../api.js";
 import "./automations.css";
 
-const RUNTIME_LABELS: Record<string, string> = {
-  "claude-sdk": "Claude Code",
-  "codex-app": "Codex",
-  antigravity: "Antigravity CLI",
-  opencode: "OpenCode CLI",
-  pi: "Pi",
-  acp: "ACP",
-  mock: "Mock",
-};
+const RUNTIME_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
-const INTERACTIVE_RUNTIMES: RuntimeType[] = [
-  "codex-app",
-  "claude-sdk",
-  "antigravity",
-  "opencode",
-  "pi",
-];
+const INTERACTIVE_RUNTIMES: readonly RuntimeType[] = INTERACTIVE_RUNTIME_TYPES;
 
 function getRuntimeLabel(rt?: string): string {
   return (rt && RUNTIME_LABELS[rt]) || rt || "默认";
