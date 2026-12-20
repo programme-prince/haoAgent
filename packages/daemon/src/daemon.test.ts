@@ -255,6 +255,30 @@ describe("haoAgent Daemon end-to-end", () => {
     expect((await action({ action: "delete", path: "../escape.txt", scope: "workspace" })).status).toBe(400);
     expect((await files()).tree).toEqual(expect.arrayContaining([expect.objectContaining({ name: "final.md" })]));
 
+    // Batch duplicate & batch delete with nested deduplication on writable workspace.
+    fs.mkdirSync(path.join(root, "batch-dir"), { recursive: true });
+    fs.writeFileSync(path.join(root, "batch-dir", "inner.txt"), "inner");
+    const dupBatchRes = await action({ action: "duplicate", paths: ["final.md", "batch-dir"], scope: "workspace" });
+    expect(dupBatchRes.status).toBe(200);
+    expect(await dupBatchRes.json()).toMatchObject({
+      succeeded: 1,
+      failed: 1,
+      results: [
+        { path: "final.md", destination: "final 副本.md", ok: true },
+        { path: "batch-dir", ok: false },
+      ],
+    });
+    expect(fs.existsSync(path.join(root, "final 副本.md"))).toBe(true);
+    const delBatchRes = await action({
+      action: "delete",
+      paths: ["batch-dir/inner.txt", "batch-dir", "final 副本.md"],
+      scope: "workspace",
+    });
+    expect(delBatchRes.status).toBe(200);
+    expect(await delBatchRes.json()).toMatchObject({ succeeded: 2, failed: 0 });
+    expect(fs.existsSync(path.join(root, "batch-dir"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "final 副本.md"))).toBe(false);
+
     // A dispatched session that only mentioned another repository must stay read-only.
     const other = path.join(tmpDir, "mentioned repo");
     fs.mkdirSync(other);
@@ -269,6 +293,7 @@ describe("haoAgent Daemon end-to-end", () => {
     const childFiles = await (await fetch(`${daemon.baseUrl}/api/v1/channels/${session_id}/files`)).json();
     expect(childFiles).toMatchObject({ dir: other, writable: false });
     expect((await action({ action: "create-file", path: "new.md", scope: "workspace" }, String(session_id))).status).toBe(403);
+    expect((await action({ action: "delete", paths: ["package.json"], scope: "workspace" }, String(session_id))).status).toBe(403);
   });
 
   it("keeps a Claude question pending until the desktop submits all answers and delivers them once", async () => {

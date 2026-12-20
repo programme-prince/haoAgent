@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { clipboardImageFile, quotedPath } from "./terminal-files.js";
+import { clipboardImageFile, fileDrag, fileListDrag, parseDraggedFilePaths, quotedPath } from "./terminal-files.js";
 
 it("quotes dragged paths as one argument per shell without submitting", () => {
   const path = "D:\\项目 repo\\it's $x.txt";
@@ -24,4 +24,15 @@ it("finds a pasted clipboard image in files or items and ignores non-images", ()
   expect(clipboardImageFile({ items: [{ kind: "file", type: "image/png", getAsFile: () => null } as unknown as DataTransferItem] })).toBeNull();
   expect(clipboardImageFile(null)).toBeNull();
   expect(clipboardImageFile({})).toBeNull();
+});
+
+it("parses multi-file drag payloads with fallback to single-file drag", () => {
+  const mk = (entries: Record<string, string>) => ({ getData: (type: string) => entries[type] ?? "" });
+  expect(parseDraggedFilePaths(mk({
+    [fileListDrag]: JSON.stringify(["D:\\a.ts", "D:\\b.ts"]),
+    [fileDrag]: "D:\\a.ts",
+  }))).toEqual(["D:\\a.ts", "D:\\b.ts"]);
+  expect(parseDraggedFilePaths(mk({ [fileDrag]: "D:\\single.ts" }))).toEqual(["D:\\single.ts"]);
+  expect(parseDraggedFilePaths(mk({ [fileListDrag]: "not-json", [fileDrag]: "D:\\fallback.ts" }))).toEqual(["D:\\fallback.ts"]);
+  expect(parseDraggedFilePaths(mk({}))).toEqual([]);
 });

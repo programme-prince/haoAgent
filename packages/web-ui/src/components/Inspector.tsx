@@ -1,4 +1,4 @@
-import { fileDrag } from "../terminal-files.js";
+import { fileDrag, fileListDrag } from "../terminal-files.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   RUNTIME_SHORT_LABELS,
@@ -13,9 +13,24 @@ import {
   type SystemInfoResponse,
   type WorkItemRecord,
 } from "@haoagent/shared";
-import { api, type FileTreeAction, type FileTreeScope } from "../api.js";
+import { api, type FileTreeAction, type FileTreeBatchAction, type FileTreeBatchResult, type FileTreeScope } from "../api.js";
 import { mergeLazySubtree } from "../chat-files.js";
 import { baseNameSelection, validateRename } from "../file-tree-rename.js";
+import {
+  EMPTY_FILE_TREE_SELECTION,
+  collectFilterAncestorPaths,
+  collectTreePaths,
+  dedupeNestedNodes,
+  flattenVisiblePaths,
+  orderSelectedNodes,
+  pruneSelection,
+  resolveContextSelection,
+  selectAllVisible,
+  selectPlain,
+  selectRange,
+  toggleSelect,
+  type FileTreeSelectionState,
+} from "../file-tree-selection.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { CollaborationTimeline } from "./CollaborationTimeline.js";
 import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
@@ -38,6 +53,7 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
+  IconClose,
   IconCopy,
   IconExternalLink,
   IconFile,
@@ -88,7 +104,8 @@ function filterFileTree(nodes: BotFileNode[], query: string): BotFileNode[] {
     if (node.type === "dir") {
       const filteredChildren = filterFileTree(node.children ?? [], q);
       if (node.name.toLowerCase().includes(q) || filteredChildren.length > 0) {
-        out.push({ ...node, children: filteredChildren });
+        const selfMatch = node.name.toLowerCase().includes(q);
+        out.push({ ...node, children: filteredChildren, ...(selfMatch ? {} : { filterAncestor: true as const }) });
       }
     } else if (
       node.name.toLowerCase().includes(q) ||
@@ -251,6 +268,7 @@ export function Inspector(props: {
   onOpenGitChanges?: (channel: ChannelRecord, opts: { scope: GitChangesScope; baseRef?: string; focusPath?: string }) => void;
   onTerminal?: (directory: string) => void;
   onFileTreeMutation?: (scope: FileTreeScope, action: FileTreeAction, path: string, destination?: string) => Promise<{ path: string }>;
+  onFileTreeBatchMutation?: (scope: FileTreeScope, action: FileTreeBatchAction, paths: string[]) => Promise<FileTreeBatchResult>;
   onChannelDeleted: (channelId: string) => void;
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
@@ -298,7 +316,8 @@ export function Inspector(props: {
   const [fileFilter, setFileFilter] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [fileMenu, setFileMenu] = useState<FileTreeMenuTarget | null>(null);
-  const [fileAction, setFileAction] = useState<{ action: FileTreeAction; node?: BotFileNode } | null>(null);
+  const [fileAction, setFileAction] = useState<{ action: FileTreeAction; node?: BotFileNode; nodes?: BotFileNode[] } | null>(null);
+  const [selection, setSelection] = useState<FileTreeSelectionState>(EMPTY_FILE_TREE_SELECTION);
   /** Path of the tree row currently edited in place, if any. */
   const [renaming, setRenaming] = useState<string | null>(null);
   const closeFileMenu = useCallback(() => setFileMenu(null), []);
@@ -324,6 +343,7 @@ export function Inspector(props: {
     setFileMenu(null);
     setFileAction(null);
     setRenaming(null);
+    setSelection(EMPTY_FILE_TREE_SELECTION);
   }, [props.activeTab, props.activeChannel?.id, fileScope, inspectedBotId]);
 
   // Close popovers on outside click / Escape
@@ -541,6 +561,40 @@ export function Inspector(props: {
     else if (groupFileChannel) props.onOpenChannelFile?.(groupFileChannel, relativePath, pin);
     else if (bot) props.onOpenFile?.(bot, relativePath, pin);
   };
+  const filteredTree = useMemo(
+    () => filterFileTree(fileTree, fileFilter),
+    [fileTree, fileFilter]
+  );
+
+  const visibleRows = useMemo(
+    () => flattenVisiblePaths(filteredTree, expandedDirs, Boolean(fileFilter.trim())),
+    [filteredTree, expandedDirs, fileFilter]
+  );
+
+  const validTreePaths = useMemo(() => collectTreePaths(filteredTree), [filteredTree]);
+
+  // Ancestor dirs kept by the filter purely to show matched children: never
+  // batch-select them (deleting one would recursively remove unmatched files).
+  const filterAncestorPaths = useMemo(() => collectFilterAncestorPaths(filteredTree), [filteredTree]);
+
+  useEffect(() => {
+    setSelection((prev) => pruneSelection(prev, validTreePaths));
+  }, [validTreePaths]);
+
+  const selectedNodes = useMemo(
+    () => orderSelectedNodes(filteredTree, selection.selected),
+    [filteredTree, selection.selected]
+  );
+
+  const filesReadOnly = projectView && props.project?.writable === false;
+  const isManagedNode = (node: BotFileNode) =>
+    !node.path.includes("/") && Boolean(currentFiles?.managed.includes(node.name.toLowerCase()));
+
+  const deletableSelectedNodes = useMemo(
+    () => dedupeNestedNodes(selectedNodes.filter((item) => !isManagedNode(item))),
+    [selectedNodes, currentFiles]
+  );
+
   const showFileMenu = (event: React.MouseEvent, node?: BotFileNode) => {
     event.preventDefault();
     event.stopPropagation();
@@ -548,7 +602,13 @@ export function Inspector(props: {
     setOpenPopover(null);
     event.currentTarget instanceof HTMLElement && event.currentTarget.focus({ preventScroll: true });
     const bounds = event.currentTarget.getBoundingClientRect();
-    setFileMenu({ node, x: event.clientX || bounds.left, y: event.clientY || bounds.bottom });
+    let nodes: BotFileNode[] = [];
+    if (node) {
+      const nextSelection = resolveContextSelection(selection, node.path);
+      if (nextSelection !== selection) setSelection(nextSelection);
+      nodes = orderSelectedNodes(filteredTree, nextSelection.selected);
+    }
+    setFileMenu({ node, nodes, x: event.clientX || bounds.left, y: event.clientY || bounds.bottom });
   };
   const fileMenuAbsolutePath = (relativePath = "") => {
     if (!relativePath) return fileDirPath;
@@ -589,9 +649,47 @@ export function Inspector(props: {
     else void loadFiles();
     return result;
   };
+  const runBatchFileTreeAction = async (action: FileTreeBatchAction, nodes: BotFileNode[]) => {
+    const targets = action === "delete" ? dedupeNestedNodes(nodes) : nodes;
+    const paths = targets.map(item => item.path);
+    if (paths.length === 0) return;
+    const operation = props.onFileTreeBatchMutation ?? api.applyFileTreeBatchAction;
+    const result = await operation(fileActionScope(), action, paths);
+    if (fileSourceRef.current !== fileSource) return;
+    if (action === "delete" && result.succeeded > 0) {
+      const removedRoots = result.results.filter(entry => entry.ok).map(entry => entry.path);
+      setSelection(prev => {
+        const next = new Set<string>();
+        for (const item of prev.selected) {
+          if (!removedRoots.some(root => item === root || item.startsWith(root + "/"))) next.add(item);
+        }
+        const nextAnchor = prev.anchor && !removedRoots.some(root => prev.anchor === root || prev.anchor!.startsWith(root + "/"))
+          ? prev.anchor
+          : null;
+        return next.size === 0 && !nextAnchor ? EMPTY_FILE_TREE_SELECTION : { selected: next, anchor: nextAnchor };
+      });
+    }
+    if (projectView) props.onRefreshProject?.();
+    else void loadFiles();
+    if (result.failed === 0) {
+      props.onToast(action === "delete" ? `已删除 ${result.succeeded} 项` : `已创建 ${result.succeeded} 个副本`);
+    } else {
+      const firstError = result.results.find(entry => !entry.ok)?.error || "部分操作失败";
+      if (result.succeeded > 0) {
+        props.onToast(`成功 ${result.succeeded} 项，失败 ${result.failed} 项：${firstError}`);
+      } else {
+        props.onToast(`${action === "delete" ? "删除" : "创建副本"}失败：${firstError}`);
+      }
+    }
+  };
   const submitFileAction = async (name: string) => {
     if (!fileAction) return;
-    const { action, node } = fileAction;
+    const { action, node, nodes } = fileAction;
+    if (action === "delete" && nodes && nodes.length > 1) {
+      await runBatchFileTreeAction("delete", nodes);
+      setFileAction(null);
+      return;
+    }
     const result = await runFileTreeAction(action, node, name);
     setFileAction(null);
     if (action === "create-file" || action === "duplicate") openTreeFile(result.path, true);
@@ -603,21 +701,32 @@ export function Inspector(props: {
     setRenaming(null);
     props.onToast(`已重命名为「${name}」`);
   };
-
-  const filteredTree = useMemo(
-    () => filterFileTree(fileTree, fileFilter),
-    [fileTree, fileFilter]
-  );
-
-  const filesReadOnly = projectView && props.project?.writable === false;
-  const isManagedNode = (node: BotFileNode) =>
-    !node.path.includes("/") && Boolean(currentFiles?.managed.includes(node.name.toLowerCase()));
+  const openDeleteForNodes = (nodes: BotFileNode[]) => {
+    if (filesReadOnly) return;
+    const deletable = dedupeNestedNodes(nodes.filter(item => !isManagedNode(item)));
+    if (deletable.length === 0) {
+      props.onToast("受管理文件不可删除");
+      return;
+    }
+    if (deletable.length === 1) setFileAction({ action: "delete", node: deletable[0] });
+    else setFileAction({ action: "delete", nodes: deletable });
+  };
+  const copySelectedPaths = (nodes: BotFileNode[], relative: boolean) => {
+    if (nodes.length <= 1) {
+      const targetPath = nodes[0]?.path;
+      void copyText(relative ? targetPath ?? "" : fileMenuAbsolutePath(targetPath));
+      return;
+    }
+    const text = nodes.map(item => (relative ? item.path : fileMenuAbsolutePath(item.path))).join("\n");
+    void copyText(text, `已复制 ${nodes.length} 个${relative ? "相对" : ""}路径`);
+  };
 
   const renderTreeNodes = (nodes: BotFileNode[], depth = 0): React.ReactNode => {
     return nodes.map((node) => {
       const isDir = node.type === "dir";
       const isExpanded = Boolean(fileFilter.trim()) || Boolean(expandedDirs[node.path]);
       const isActive = !isDir && props.activeFilePath === node.path;
+      const isSelected = selection.selected.has(node.path);
       const mark = projectView ? git.marks.get(node.path) : undefined;
       const editable = !filesReadOnly && !isManagedNode(node);
       const rowStyle = { paddingLeft: 6 + depth * 14 };
@@ -635,20 +744,61 @@ export function Inspector(props: {
           ) : (
             <button
               type="button"
-              className={`ins-file-row ${isActive ? "active" : ""}`}
+              role="treeitem"
+              aria-selected={isSelected}
+              aria-expanded={isDir ? isExpanded : undefined}
+              className={`ins-file-row${isSelected ? " selected" : ""}${isActive ? " active" : ""}`}
               style={rowStyle}
-              title={isDir ? node.name : `${node.path}（单击预览 · 双击固定）`}
-              onClick={() => isDir ? toggleDir(node.path) : openTreeFile(node.path, false)}
-              onDoubleClick={() => { if (!isDir) openTreeFile(node.path, true); }}
+              title={isDir ? node.name : `${node.path}（单击预览 · 双击固定 · Ctrl/Shift 多选）`}
+              onClick={event => {
+                const modKey = event.ctrlKey || event.metaKey;
+                if (event.shiftKey) {
+                  event.preventDefault();
+                  setSelection(prev => selectRange(prev, node.path, visibleRows, modKey, filterAncestorPaths));
+                  return;
+                }
+                if (modKey) {
+                  event.preventDefault();
+                  setSelection(prev => toggleSelect(prev, node.path));
+                  return;
+                }
+                setSelection(selectPlain(node.path));
+                if (isDir) toggleDir(node.path);
+                else openTreeFile(node.path, false);
+              }}
+              onDoubleClick={event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+                if (!isDir) openTreeFile(node.path, true);
+              }}
               draggable={!!props.onTerminal}
-              onDragStart={event => event.dataTransfer.setData(fileDrag, fileMenuAbsolutePath(node.path))}
+              onDragStart={event => {
+                if (isSelected && selectedNodes.length > 1) {
+                  const dragPaths = selectedNodes.map(item => fileMenuAbsolutePath(item.path));
+                  event.dataTransfer.setData(fileListDrag, JSON.stringify(dragPaths));
+                  event.dataTransfer.setData(fileDrag, dragPaths[0]);
+                } else {
+                  event.dataTransfer.setData(fileDrag, fileMenuAbsolutePath(node.path));
+                }
+              }}
               onContextMenu={event => showFileMenu(event, node)}
               onKeyDown={event => {
-                if (!editable) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setSelection(EMPTY_FILE_TREE_SELECTION);
+                  return;
+                }
                 if (event.key === "Delete") {
                   event.preventDefault();
-                  setFileAction({ action: "delete", node });
-                } else if (event.key === "F2") {
+                  // The selection set, not the focused row, owns Delete once
+                  // multi-select is active (focus may sit on a deselected row).
+                  if (selection.selected.size > 1) {
+                    openDeleteForNodes(selectedNodes);
+                  } else if (editable) {
+                    setFileAction({ action: "delete", node });
+                  }
+                  return;
+                }
+                if (event.key === "F2" && editable && selection.selected.size <= 1) {
                   event.preventDefault();
                   setRenaming(node.path);
                 }
@@ -1626,7 +1776,61 @@ export function Inspector(props: {
                   />
                 </div>
 
-                <div className="ins-file-tree" onContextMenu={event => showFileMenu(event)}>
+                {selectedNodes.length > 1 && (
+                  <div className="ins-file-selection-bar" role="status" aria-live="polite">
+                    <span className="ins-file-selection-count">已选 {selectedNodes.length} 项</span>
+                    <div className="ins-file-selection-actions">
+                      <button
+                        type="button"
+                        className="ins-icon-btn sm"
+                        title={`复制 ${selectedNodes.length} 个路径`}
+                        aria-label={`复制 ${selectedNodes.length} 个路径`}
+                        onClick={() => copySelectedPaths(selectedNodes, false)}
+                      >
+                        <IconCopy size={13} />
+                      </button>
+                      {!filesReadOnly && deletableSelectedNodes.length > 0 && (
+                        <button
+                          type="button"
+                          className="ins-icon-btn sm danger"
+                          title={`删除 ${deletableSelectedNodes.length} 项`}
+                          aria-label={`删除 ${deletableSelectedNodes.length} 项`}
+                          onClick={() => openDeleteForNodes(deletableSelectedNodes)}
+                        >
+                          <IconTrash size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="ins-icon-btn sm"
+                        title="取消选择 (Esc)"
+                        aria-label="取消选择"
+                        onClick={() => setSelection(EMPTY_FILE_TREE_SELECTION)}
+                      >
+                        <IconClose size={12} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  className="ins-file-tree"
+                  role="tree"
+                  aria-label="文件树"
+                  aria-multiselectable="true"
+                  tabIndex={0}
+                  onContextMenu={event => showFileMenu(event)}
+                  onKeyDown={event => {
+                    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+                    if (event.key === "Escape" && selection.selected.size > 0) {
+                      event.preventDefault();
+                      setSelection(EMPTY_FILE_TREE_SELECTION);
+                    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+                      event.preventDefault();
+                      setSelection(selectAllVisible(visibleRows, filterAncestorPaths));
+                    }
+                  }}
+                >
                   {filteredTree.length === 0 ? (
                     <div className="ins-quiet-note">暂无匹配文件</div>
                   ) : (
@@ -1641,19 +1845,33 @@ export function Inspector(props: {
 
       {fileMenu && (
         <FileTreeMenu
-          readOnly={projectView && props.project?.writable === false}
-          key={`${fileMenu.node?.path ?? ""}:${fileMenu.x}:${fileMenu.y}`}
+          readOnly={filesReadOnly}
+          key={`${fileMenu.node?.path ?? ""}:${fileMenu.nodes?.length ?? 0}:${fileMenu.x}:${fileMenu.y}`}
           target={fileMenu}
           onTerminal={props.onTerminal && fileMenu.node?.type !== "file" ? () => props.onTerminal?.(fileMenuAbsolutePath(fileMenu.node?.path)) : undefined}
           onClose={closeFileMenu}
-          managed={Boolean(fileMenu.node && !fileMenu.node.path.includes("/") &&
-            currentFiles?.managed.includes(fileMenu.node.name.toLowerCase()))}
+          managed={Boolean(fileMenu.node && isManagedNode(fileMenu.node))}
+          isManaged={isManagedNode}
           onAction={action => {
             // Rename edits the row in place; only create/duplicate/delete need a dialog.
             if (action === "rename" && fileMenu.node) setRenaming(fileMenu.node.path);
             else setFileAction({ action, node: fileMenu.node });
           }}
-          onCopy={relative => void copyText(relative ? fileMenu.node?.path ?? "" : fileMenuAbsolutePath(fileMenu.node?.path))}
+          onBatchAction={(action, nodes) => {
+            if (action === "delete") {
+              openDeleteForNodes(nodes);
+            } else {
+              void runBatchFileTreeAction("duplicate", nodes).catch(error =>
+                props.onToast(error instanceof Error ? error.message : "创建副本失败")
+              );
+            }
+          }}
+          onCopy={relative => {
+            const targets = fileMenu.nodes && fileMenu.nodes.length > 0
+              ? fileMenu.nodes
+              : fileMenu.node ? [fileMenu.node] : [];
+            copySelectedPaths(targets, relative);
+          }}
           onOpen={() => {
             const node = fileMenu.node;
             if (node?.type === "dir") toggleDir(node.path);
@@ -1665,7 +1883,13 @@ export function Inspector(props: {
         />
       )}
       {fileAction && (
-        <FileTreeActionDialog action={fileAction.action} node={fileAction.node} onClose={() => setFileAction(null)} onSubmit={submitFileAction} />
+        <FileTreeActionDialog
+          action={fileAction.action}
+          node={fileAction.node}
+          nodes={fileAction.nodes}
+          onClose={() => setFileAction(null)}
+          onSubmit={submitFileAction}
+        />
       )}
 
       {/* Group Members Management Modal */}

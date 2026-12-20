@@ -1,4 +1,5 @@
 import { SideChats } from "./side-chat.js";
+import { deliverArtifactFile } from "./artifact-delivery.js";
 import {
   buildAvailableRuntimesSummaryForListSubsessions,
   buildLeanSubsessionPromptContext,
@@ -2972,14 +2973,20 @@ export class CollabEngine implements HubBackendBridge {
           let resolvedAbs = att.path;
           if (!path.isAbsolute(att.path) && this.dataDir) {
             if (params.channel.type === "group") {
+              const groupDir = getGroupDir(params.channel.id, this.dataDir);
               const defaultGroupWs = getGroupWorkspaceDir(params.channel.id, this.dataDir);
               const useCustomDir =
                 Boolean(params.channel.workspaceRoot) &&
                 path.resolve(params.channel.workspaceRoot) !== path.resolve(defaultGroupWs);
-              const baseDir = useCustomDir
-                ? params.channel.workspaceRoot
-                : getGroupDir(params.channel.id, this.dataDir);
-              resolvedAbs = path.resolve(baseDir, att.path);
+              const normAttPath = att.path.replace(/\\/g, "/").toLowerCase();
+              const isGroupConfigFile = normAttPath === "group.json" || normAttPath === "transcript.jsonl";
+              const baseDir = useCustomDir ? params.channel.workspaceRoot : groupDir;
+              const primaryCandidate = path.resolve(baseDir, att.path);
+              // Delivered artifacts live under the group dir even when the
+              // group binds a custom project workspace; mirror the HTTP routes.
+              resolvedAbs = !isGroupConfigFile && !fs.existsSync(primaryCandidate)
+                ? path.resolve(groupDir, att.path)
+                : primaryCandidate;
             } else {
               resolvedAbs = path.resolve(getBotDir(bot.id, this.dataDir), att.path);
             }
@@ -5280,6 +5287,9 @@ export class CollabEngine implements HubBackendBridge {
     if (!bot) throw new Error(`Bot not found: ${ctx.botId}`);
 
     // 确定用于前端预览的相对根目录：群聊为 groupDir，单聊为 botDir
+    if (channel.type === "group") {
+      this.ensureGroupScaffold(channel.id);
+    }
     const baseRoot =
       channel.type === "group" && this.dataDir
         ? getGroupDir(channel.id, this.dataDir)
@@ -5293,40 +5303,36 @@ export class CollabEngine implements HubBackendBridge {
           ? getBotWorkspaceDir(bot.id, this.dataDir)
           : process.cwd();
 
-    let relPath = "";
-    let fileName = "";
+    const activeTurnCwd = this.activeTurns.get(JSON.stringify([channel.id, bot.id]))?.cwd;
+    const runtimeType = channel.session?.runtimeType ?? bot.runtimeType;
+    const existingSession = this.db
+      .prepare(
+        "SELECT cwd FROM runtime_sessions WHERE bot_id = ? AND channel_id = ? AND runtime_type = ? AND status = 'active'"
+      )
+      .get(bot.id, channel.id, runtimeType) as { cwd: string } | undefined;
+    const appSettings = this.settingsStore?.getSettings();
+    const sessionWorkspace =
+      channel.type === "group"
+        ? activeTurnCwd || existingSession?.cwd || channel.workspaceRoot || workspaceRoot
+        : activeTurnCwd ||
+          existingSession?.cwd ||
+          channel.workspaceRoot ||
+          (channel.session && !channel.session.primary && this.dataDir
+            ? baseRoot
+            : bot.workspaceRoot || appSettings?.defaultWorkspaceRoot || workspaceRoot);
 
-    if (params.filename && params.content !== undefined) {
-      const safeName = path.basename(params.filename).replace(/[<>:"|?*]/g, "_");
-      if (!safeName || safeName === "." || safeName === "..") {
-        throw new Error("无效的 Artifact 文件名");
-      }
-      const artifactsDir = path.join(workspaceRoot, "artifacts");
-      fs.mkdirSync(artifactsDir, { recursive: true });
-      const targetAbs = path.join(artifactsDir, safeName);
-      fs.writeFileSync(targetAbs, params.content, "utf-8");
-      relPath = path.relative(baseRoot, targetAbs).replace(/\\/g, "/");
-      fileName = safeName;
-    } else if (params.path) {
-      const cleaned = params.path.replace(/\\/g, "/").replace(/^\/+/, "");
-      if (!cleaned || cleaned.includes("..")) {
-        throw new Error("非法的 Artifact 相对路径");
-      }
-      const candidateInBase = path.resolve(baseRoot, cleaned);
-      const candidateInWs = path.resolve(workspaceRoot, cleaned);
-      let resolvedAbs = "";
-      if (candidateInBase.startsWith(path.resolve(baseRoot)) && fs.existsSync(candidateInBase)) {
-        resolvedAbs = candidateInBase;
-      } else if (candidateInWs.startsWith(path.resolve(workspaceRoot)) && fs.existsSync(candidateInWs)) {
-        resolvedAbs = candidateInWs;
-      } else {
-        throw new Error(`找不到指定文件: ${params.path}`);
-      }
-      relPath = path.relative(baseRoot, resolvedAbs).replace(/\\/g, "/");
-      fileName = path.basename(resolvedAbs);
-    } else {
-      throw new Error("请提供 path，或同时提供 filename 与 content");
-    }
+    const allowedRoots = [sessionWorkspace, channel.workspaceRoot, workspaceRoot, baseRoot];
+
+    const delivered = deliverArtifactFile({
+      baseRoot,
+      workspaceRoot,
+      allowedRoots,
+      path: params.path,
+      filename: params.filename,
+      content: params.content,
+    });
+    const relPath = delivered.relPath;
+    const fileName = delivered.fileName;
 
     const ext = path.extname(fileName).toLowerCase();
     const isImage = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"].includes(ext);
@@ -5336,6 +5342,7 @@ export class CollabEngine implements HubBackendBridge {
       ".md": "text/markdown",
       ".json": "application/json",
       ".csv": "text/csv",
+      ".pdf": "application/pdf",
       ".png": "image/png",
       ".jpg": "image/jpeg",
       ".jpeg": "image/jpeg",
@@ -5349,6 +5356,7 @@ export class CollabEngine implements HubBackendBridge {
       path: relPath,
       name: fileName,
       mimeType: mimeMap[ext] ?? "text/plain",
+      size: delivered.size,
     };
 
     const msg = this.insertMessage({

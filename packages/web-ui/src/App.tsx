@@ -50,6 +50,7 @@ import {
   getApiBase,
   getChannelFileRawUrl,
   type FileTreeAction,
+  type FileTreeBatchAction,
   type FileTreeScope,
   type DaemonWsHandle,
   type WsConnectionState,
@@ -3672,6 +3673,34 @@ export function App() {
     } catch {
       showToastMsg("复制失败，请手动复制");
     }
+  };
+
+  const handleFileTreeBatchMutation = async (scope: FileTreeScope, action: FileTreeBatchAction, paths: string[]) => {
+    if (action !== "delete") return api.applyFileTreeBatchAction(scope, action, paths);
+    const key = (value: string) => navigator.platform.startsWith("Win") ? value.toLowerCase() : value;
+    const matchesAny = (roots: string[]) => (tab: OpenFileTab) => {
+      const sameScope = scope.kind === "bots"
+        ? tab.botId === scope.id
+        : tab.channelId === scope.id && tab.scope === (scope.workspace ? "workspace" : "channel");
+      if (!sameScope) return false;
+      const filePath = key(tab.relPath);
+      return roots.some(root => filePath === root || filePath.startsWith(root + "/"));
+    };
+    const requestedRoots = paths.map(key);
+    if (openFileTabs.some(tab => matchesAny(requestedRoots)(tab) && tab.isDirty)) {
+      throw new Error("请先保存所选文件或文件夹中已打开的改动");
+    }
+    const result = await api.applyFileTreeBatchAction(scope, "delete", paths);
+    const deletedRoots = result.results.filter(entry => entry.ok).map(entry => key(entry.path));
+    if (deletedRoots.length > 0) {
+      const matchesDeleted = matchesAny(deletedRoots);
+      const removed = new Set(openFileTabs.filter(matchesDeleted).map(tab => tab.tabId));
+      setOpenFileTabs(previous => previous.filter(tab => !matchesDeleted(tab)));
+      setActiveFileTabId(current => removed.has(current) ? "" : current);
+      setPinnedTabKeys(previous => previous.filter(tabKey => !tabKey.startsWith("ft:") || !removed.has(tabKey.slice(3))));
+      setClosedTabHistory(previous => previous.filter(entry => !matchesDeleted(entry)));
+    }
+    return result;
   };
 
   const handleFileTreeMutation = async (scope: FileTreeScope, action: FileTreeAction, relative: string, destination?: string) => {
@@ -7323,6 +7352,7 @@ export function App() {
             onOpenGitChanges={openGitChangesInCenter}
             onTerminal={terminals.available ? path => terminals.create(undefined, path) : undefined}
             onFileTreeMutation={handleFileTreeMutation}
+            onFileTreeBatchMutation={handleFileTreeBatchMutation}
             onChannelDeleted={id => { clearAskSession(id); cleanupChannelTabs(id); }}
             onBotDeleted={cleanupDeletedBotTabs}
             onToast={showToastMsg}

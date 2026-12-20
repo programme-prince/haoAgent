@@ -809,7 +809,7 @@ export const HUB_MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "当前工作区内已有文件的相对路径" },
+        path: { type: "string", description: "当前会话工作目录（或 workspace/ 下）已有文件的相对路径，也支持位于工作区内的绝对路径" },
         filename: { type: "string", description: "配合 content 使用：保存到工作区 artifacts/ 下的文件名（如 report.html）" },
         content: { type: "string", description: "配合 filename 使用：要写入的文件内容" },
         caption: { type: "string", description: "附带在消息中的简短说明" },

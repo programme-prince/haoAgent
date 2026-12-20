@@ -89,6 +89,12 @@ export interface BotFileNode {
    * 通过 `?dir=` 子树接口按需加载；没有该标记的目录内容已内联。
    */
   lazy?: true;
+  /**
+   * 仅在搜索过滤后的树中出现：该目录自身不匹配查询，只是为了展示
+   * 匹配的子项而保留的祖先层级。批量多选（Ctrl+A/Shift 范围）应跳过
+   * 这类目录，避免把未匹配的整棵子树纳入递归删除。
+   */
+  filterAncestor?: true;
 }
 
 export interface LocalSkillInfo {

@@ -1,6 +1,6 @@
 import { ownsSession } from "../session-window.js";
 import { alertDialog } from "../app-dialog.js";
-import { clipboardImageFile, fileDrag, fileLinks, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
+import { clipboardImageFile, fileLinks, parseDraggedFilePaths, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Terminal } from "@xterm/xterm";
@@ -809,7 +809,8 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     onDrop={e => {
       e.preventDefault(); e.stopPropagation();
       if (tab.status !== "running" || tab.controlOwner === "agent") return;
-      const paths = e.dataTransfer.files.length ? Array.from(e.dataTransfer.files, f => window.__HAOAGENT_TERMINAL__!.filePath(f)) : [e.dataTransfer.getData(fileDrag)];
+      const paths = e.dataTransfer.files.length ? Array.from(e.dataTransfer.files, f => window.__HAOAGENT_TERMINAL__!.filePath(f)) : parseDraggedFilePaths(e.dataTransfer);
+      if (paths.length === 0) return;
       const quoted = paths.map(path => quotedPath(path, tab.shell));
       if (quoted.some(s => !s)) {
         void alertDialog("无法安全插入此路径，请使用其他 Shell 或检查文件名", { title: "无法插入路径" });

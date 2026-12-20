@@ -1,25 +1,29 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BotFileNode } from "@haoagent/shared";
-import type { FileTreeAction } from "../api.js";
+import type { FileTreeAction, FileTreeBatchAction } from "../api.js";
+import { dedupeNestedNodes } from "../file-tree-selection.js";
 import { IconTerminal, IconCopy, IconEdit, IconExternalLink, IconFile, IconFolder, IconTrash } from "../icons.js";
 
 export interface FileTreeMenuTarget {
   x: number;
   y: number;
   node?: BotFileNode;
+  nodes?: BotFileNode[];
 }
 
-export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReveal, onTerminal, managed, readOnly }: {
+export function FileTreeMenu({ target, onClose, onAction, onBatchAction, onOpen, onCopy, onReveal, onTerminal, managed, isManaged, readOnly }: {
   readOnly?: boolean;
   target: FileTreeMenuTarget;
   onClose: () => void;
   onAction: (action: FileTreeAction) => void;
+  onBatchAction?: (action: FileTreeBatchAction, nodes: BotFileNode[]) => void;
   onOpen: () => void;
   onCopy: (relative: boolean) => void;
   onTerminal?: () => void;
   onReveal?: () => void;
   managed: boolean;
+  isManaged?: (node: BotFileNode) => boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: target.x, top: target.y });
@@ -56,6 +60,15 @@ export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReve
   );
   const divider = <div role="separator" className="sidebar-context-divider" />;
   const { node } = target;
+  const selectedNodes = target.nodes && target.nodes.length > 0 ? target.nodes : node ? [node] : [];
+  const multi = selectedNodes.length > 1;
+  const checkManaged = (item: BotFileNode) => (isManaged ? isManaged(item) : managed);
+  const duplicatableFiles = multi
+    ? selectedNodes.filter(item => item.type === "file" && !checkManaged(item))
+    : [];
+  const deletableNodes = multi
+    ? dedupeNestedNodes(selectedNodes.filter(item => !checkManaged(item)))
+    : [];
   return createPortal(
     <div ref={ref} className="sidebar-context-menu file-tree-menu" role="menu" aria-label="文件操作" style={pos}
       onContextMenu={event => event.preventDefault()}
@@ -70,22 +83,39 @@ export function FileTreeMenu({ target, onClose, onAction, onOpen, onCopy, onReve
         const current = items.indexOf(document.activeElement as HTMLButtonElement);
         items[(current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
       }}>
-      {!readOnly && <>
-      {action("新建文件", <IconFile size={14} />, () => onAction("create-file"))}
-      {action("新建文件夹", <IconFolder size={14} />, () => onAction("create-folder"))}
-      {divider}
-      </>}
-      {node && action(node.type === "file" ? "打开并固定" : "展开或折叠", <IconFile size={14} />, onOpen)}
-      {action("复制路径", <IconCopy size={14} />, () => onCopy(false))}
-      {node && action("复制相对路径", <IconCopy size={14} />, () => onCopy(true))}
-      {node?.type === "file" && !managed && !readOnly && action("创建副本", <IconCopy size={14} />, () => onAction("duplicate"))}
-      {onTerminal && action("在此打开终端", <IconTerminal />, onTerminal)}
-      {onReveal && action("在文件资源管理器中显示", <IconExternalLink size={14} />, onReveal)}
-      {node && !managed && !readOnly && <>
-        {divider}
-        {action("重命名", <IconEdit size={14} />, () => onAction("rename"), false, "F2")}
-        {action("删除", <IconTrash size={14} />, () => onAction("delete"), true, "Delete")}
-      </>}
+      {multi ? (
+        <>
+          {action(`复制 ${selectedNodes.length} 个路径`, <IconCopy size={14} />, () => onCopy(false))}
+          {action(`复制 ${selectedNodes.length} 个相对路径`, <IconCopy size={14} />, () => onCopy(true))}
+          {!readOnly && duplicatableFiles.length > 0 && onBatchAction &&
+            action(`创建 ${duplicatableFiles.length} 个副本`, <IconCopy size={14} />, () => onBatchAction("duplicate", duplicatableFiles))}
+          {!readOnly && deletableNodes.length > 0 && onBatchAction && (
+            <>
+              {divider}
+              {action(`删除 ${deletableNodes.length} 项`, <IconTrash size={14} />, () => onBatchAction("delete", deletableNodes), true, "Delete")}
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          {!readOnly && <>
+          {action("新建文件", <IconFile size={14} />, () => onAction("create-file"))}
+          {action("新建文件夹", <IconFolder size={14} />, () => onAction("create-folder"))}
+          {divider}
+          </>}
+          {node && action(node.type === "file" ? "打开并固定" : "展开或折叠", <IconFile size={14} />, onOpen)}
+          {action("复制路径", <IconCopy size={14} />, () => onCopy(false))}
+          {node && action("复制相对路径", <IconCopy size={14} />, () => onCopy(true))}
+          {node?.type === "file" && !managed && !readOnly && action("创建副本", <IconCopy size={14} />, () => onAction("duplicate"))}
+          {onTerminal && action("在此打开终端", <IconTerminal />, onTerminal)}
+          {onReveal && action("在文件资源管理器中显示", <IconExternalLink size={14} />, onReveal)}
+          {node && !managed && !readOnly && <>
+            {divider}
+            {action("重命名", <IconEdit size={14} />, () => onAction("rename"), false, "F2")}
+            {action("删除", <IconTrash size={14} />, () => onAction("delete"), true, "Delete")}
+          </>}
+        </>
+      )}
     </div>,
     document.body
   );
@@ -95,9 +125,10 @@ const actionLabels: Record<FileTreeAction, string> = {
   "create-file": "新建文件", "create-folder": "新建文件夹", duplicate: "创建副本", rename: "重命名", delete: "删除",
 };
 
-export function FileTreeActionDialog({ action, node, onClose, onSubmit }: {
+export function FileTreeActionDialog({ action, node, nodes, onClose, onSubmit }: {
   action: FileTreeAction;
   node?: BotFileNode;
+  nodes?: BotFileNode[];
   onClose: () => void;
   onSubmit: (name: string) => Promise<void>;
 }) {
@@ -117,7 +148,10 @@ export function FileTreeActionDialog({ action, node, onClose, onSubmit }: {
     return () => dialog.close();
   }, []);
   const deleting = action === "delete";
-  const label = actionLabels[action];
+  const batchDelete = deleting && Boolean(nodes && nodes.length > 1);
+  const hasDir = Boolean(batchDelete && nodes?.some(item => item.type === "dir"));
+  const label = batchDelete ? `删除 ${nodes!.length} 项` : actionLabels[action];
+  const previewNodes = batchDelete ? nodes!.slice(0, 6) : [];
   return (
     <dialog ref={ref} className="modal file-tree-dialog" aria-label={label}
       onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
@@ -132,7 +166,19 @@ export function FileTreeActionDialog({ action, node, onClose, onSubmit }: {
         });
       }}>
         <h3>{label}</h3>
-        {deleting ? <p>永久删除「{node?.name}」{node?.type === "dir" ? "及其中的文件" : ""}？</p> :
+        {batchDelete ? (
+          <>
+            <p>永久删除所选 {nodes!.length} 项{hasDir ? "（含文件夹及其内容）" : ""}？</p>
+            <ul className="file-tree-delete-list">
+              {previewNodes.map(item => (
+                <li key={item.path}>{item.path}{item.type === "dir" ? "/" : ""}</li>
+              ))}
+              {nodes!.length > previewNodes.length && (
+                <li className="file-tree-delete-more">等共 {nodes!.length} 项</li>
+              )}
+            </ul>
+          </>
+        ) : deleting ? <p>永久删除「{node?.name}」{node?.type === "dir" ? "及其中的文件" : ""}？</p> :
           <label className="field"><span>名称</span><input value={name} onChange={event => setName(event.target.value)} required /></label>}
         {error && <p role="alert" className="file-tree-error">{error}</p>}
         <div className="file-tree-dialog-actions">

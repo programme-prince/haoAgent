@@ -3,6 +3,24 @@ import type { Terminal, ILink } from "@xterm/xterm";
 import { resolveChatFile } from "./chat-files.js";
 
 export const fileDrag = "application/x-haoagent-file";
+export const fileListDrag = "application/x-haoagent-files";
+
+export function parseDraggedFilePaths(data: Pick<DataTransfer, "getData">): string[] {
+  const listRaw = data.getData(fileListDrag);
+  if (listRaw) {
+    try {
+      const parsed = JSON.parse(listRaw);
+      if (Array.isArray(parsed)) {
+        const valid = parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+        if (valid.length > 0) return valid;
+      }
+    } catch {
+      // Fall back to single-file payload below.
+    }
+  }
+  const single = data.getData(fileDrag);
+  return single ? [single] : [];
+}
 
 /** Image types the desktop bridge can persist for a pasted clipboard image. */
 export const CLIPBOARD_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];

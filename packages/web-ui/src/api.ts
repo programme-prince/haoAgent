@@ -89,6 +89,18 @@ export function getApiBase(): string {
 export type DocumentFormat = "pdf" | "docx" | "pptx" | "xlsx" | "xls";
 export type FileTreeScope = { kind: "bots" | "channels"; id: string; workspace?: boolean };
 export type FileTreeAction = "create-file" | "create-folder" | "duplicate" | "rename" | "delete";
+export type FileTreeBatchAction = "duplicate" | "delete";
+export interface FileTreeBatchItemResult {
+  path: string;
+  destination?: string;
+  ok: boolean;
+  error?: string;
+}
+export interface FileTreeBatchResult {
+  results: FileTreeBatchItemResult[];
+  succeeded: number;
+  failed: number;
+}
 
 export function getChannelFileRawUrl(channelId: string, relPath: string): string {
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}`;
@@ -581,6 +593,11 @@ export const api = {
     request<{ path: string }>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
       method: "POST",
       body: JSON.stringify({ action, path, destination, ...(scope.workspace ? { scope: "workspace" } : {}) }),
+    }),
+  applyFileTreeBatchAction: (scope: FileTreeScope, action: FileTreeBatchAction, paths: string[]) =>
+    request<FileTreeBatchResult>(`/api/v1/${scope.kind}/${encodeURIComponent(scope.id)}/file-action`, {
+      method: "POST",
+      body: JSON.stringify({ action, paths, ...(scope.workspace ? { scope: "workspace" } : {}) }),
     }),
   readBotFile: (botId: string, relPath: string) =>
     request<{
