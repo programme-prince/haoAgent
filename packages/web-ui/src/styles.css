@@ -4950,6 +4950,43 @@ body,
   gap: 12px;
 }
 
+/* 通用输入框基础类（对应 DESIGN.md input-default），所有组件直接使用 className="input" */
+.input {
+  box-sizing: border-box;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: var(--font-body-md-size);
+  font-weight: 400;
+  line-height: 1.4;
+  transition: border-color var(--motion-state-change-duration) var(--motion-state-change-easing),
+    box-shadow var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+textarea.input {
+  height: auto;
+  padding: var(--space-md) 10px;
+}
+.input::placeholder {
+  color: var(--color-muted);
+}
+.input:hover:not(:disabled) {
+  border-color: var(--color-muted);
+}
+.input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+.input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .field {
   display: flex;
   flex-direction: column;

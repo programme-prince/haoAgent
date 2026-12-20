@@ -13,6 +13,7 @@ import {
   type RuntimeType,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import "./automations.css";
 
 const RUNTIME_LABELS: Record<string, string> = {
   "claude-sdk": "Claude Code",
@@ -248,17 +249,7 @@ export function AutomationsPanel(props: {
       </div>
 
       {showCreate && (
-        <div
-          style={{
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-lg)",
-            padding: 12,
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-            background: "var(--color-surface-elevated)",
-          }}
-        >
+        <div className="auto-create">
           <button
             type="button"
             className="btn xs"
@@ -287,10 +278,9 @@ export function AutomationsPanel(props: {
             onChange={(e) => setName(e.target.value)}
           />
 
-          <div style={{ display: "flex", gap: 6 }}>
+          <div className="auto-form-row">
             <select
-              className="mini-select"
-              style={{ flex: 1, minWidth: 0 }}
+                      className="input"
               aria-label="选择执行智能体"
               value={selectedBotId}
               onChange={(e) => {
@@ -308,8 +298,7 @@ export function AutomationsPanel(props: {
             </select>
 
             <select
-              className="mini-select"
-              style={{ flex: 1, minWidth: 0 }}
+                      className="input"
               aria-label="选择执行运行时"
               value={selectedRuntime}
               onChange={(e) => {
@@ -329,10 +318,9 @@ export function AutomationsPanel(props: {
             </select>
           </div>
 
-          <div style={{ display: "flex", gap: 6 }}>
+          <div className="auto-form-row">
             <select
-              className="mini-select"
-              style={{ flex: 1, minWidth: 0 }}
+                      className="input"
               aria-label="选择执行模型"
               value={selectedModel}
               onChange={(e) => {
@@ -349,8 +337,7 @@ export function AutomationsPanel(props: {
             </select>
 
             <select
-              className="mini-select"
-              style={{ flex: 1, minWidth: 0 }}
+                      className="input"
               aria-label="选择思考强度"
               disabled={availableEffortOptions.length === 0}
               value={availableEffortOptions.length === 0 ? "" : selectedEffort}
@@ -373,10 +360,9 @@ export function AutomationsPanel(props: {
             </select>
           </div>
 
-          <div style={{ display: "flex", gap: 6 }}>
+          <div className="auto-form-row">
             <select
-              className="mini-select"
-              style={{ flex: 1, minWidth: 0 }}
+                      className="input"
               value={triggerType}
               onChange={(e) => setTriggerType(e.target.value as AutomationTriggerType)}
             >
@@ -385,8 +371,7 @@ export function AutomationsPanel(props: {
               <option value="once">一次性提醒</option>
             </select>
             <select
-              className="mini-select"
-              style={{ flex: 1, minWidth: 0 }}
+                      className="input"
               value={mode}
               onChange={(e) => setMode(e.target.value as AutomationMode)}
             >
@@ -429,7 +414,7 @@ export function AutomationsPanel(props: {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
-          <div style={{ fontSize: 11, color: "var(--muted)" }}>
+          <div className="auto-hint">
             每次触发将自动新建独立会话执行；若回复 NO_REPLY 则静默收口并自动归档会话。
           </div>
           <button
@@ -447,46 +432,33 @@ export function AutomationsPanel(props: {
           暂无常驻自动化任务。你可以让 Bot 调用 create_automation，或点击「+ 新建」配置定时任务与只读巡检。
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div className="auto-list">
           {automations.map((a) => {
             const runsOpen = expandedRunsId === a.id;
             const runs = runsByAutoId[a.id] ?? [];
             return (
-              <div
-                key={a.id}
-                style={{
-                  border: "1px solid var(--border)",
-                  borderRadius: "var(--radius-lg)",
-                  padding: 12,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                  opacity: a.enabled ? 1 : 0.65,
-                  background: "var(--color-surface-elevated)",
-                }}
-              >
-                <div className="ins-row-between">
-                  <strong style={{ fontSize: 13 }}>{a.name}</strong>
-                  <span className="pill-tag">
-                    {a.mode === "look_around" ? "只读巡检" : "标准"}
-                  </span>
+              <div key={a.id} className={`auto-card${a.enabled ? "" : " is-paused"}`}>
+                <div className="auto-head">
+                  <div className="auto-title">
+                    <span className="auto-name">{a.name}</span>
+                    <span className="pill-tag">
+                      {a.mode === "look_around" ? "只读巡检" : "标准"}
+                    </span>
+                  </div>
                 </div>
-                <div style={{ fontSize: 12, color: "var(--color-secondary)" }}>
-                  {describeExecutionSpec(a)}
-                </div>
-                <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                <div className="auto-meta">{describeExecutionSpec(a)}</div>
+                <div className="auto-meta is-muted">
                   {describeSchedule(a)} · 已运行 {a.runCount} 次
                 </div>
                 {a.nextRunAt && a.enabled && (
-                  <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                  <div className="auto-meta is-muted">
                     下次：{new Date(a.nextRunAt).toLocaleString()}
                   </div>
                 )}
-                <div style={{ fontSize: 12, color: "var(--text)", whiteSpace: "pre-wrap" }}>
-                  {a.prompt.slice(0, 120)}
-                  {a.prompt.length > 120 ? "..." : ""}
-                </div>
-                <div style={{ display: "flex", gap: 6, marginTop: 2, flexWrap: "wrap" }}>
+                {a.prompt && (
+                  <div className="auto-prompt" title={a.prompt}>{a.prompt}</div>
+                )}
+                <div className="auto-actions">
                   <button
                     className="btn xs"
                     disabled={busyId === a.id}
@@ -509,7 +481,7 @@ export function AutomationsPanel(props: {
                     {a.enabled ? "暂停" : "启用"}
                   </button>
                   <button
-                    className="btn xs"
+                    className="btn xs danger"
                     disabled={busyId === a.id}
                     onClick={() => void handleDelete(a)}
                   >
@@ -518,52 +490,21 @@ export function AutomationsPanel(props: {
                 </div>
 
                 {runsOpen && (
-                  <div
-                    style={{
-                      marginTop: 4,
-                      paddingTop: 8,
-                      borderTop: "1px solid var(--border)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 6,
-                    }}
-                  >
+                  <div className="auto-runs">
                     {runs.length === 0 ? (
-                      <div style={{ fontSize: 11, color: "var(--muted)" }}>暂无运行记录</div>
+                      <div className="auto-runs-empty">暂无运行记录</div>
                     ) : (
                       runs.slice(0, 8).map((run) => (
-                        <div
-                          key={run.id}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 8,
-                            fontSize: 12,
-                            padding: "6px 8px",
-                            borderRadius: "var(--radius-sm)",
-                            background: "var(--color-surface-subtle)",
-                          }}
-                        >
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <div key={run.id} className="auto-run-row">
+                          <div className="auto-run-main">
+                            <div className="auto-run-head">
                               <span className="pill-tag">{getRunStatusLabel(run.status)}</span>
-                              <span style={{ fontSize: 11, color: "var(--muted)" }}>
+                              <span className="auto-run-time">
                                 {new Date(run.startedAt).toLocaleString()}
                               </span>
                             </div>
                             {run.summary && (
-                              <div
-                                style={{
-                                  fontSize: 11,
-                                  color: "var(--color-secondary)",
-                                  marginTop: 2,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                }}
-                                title={run.summary}
-                              >
+                              <div className="auto-run-summary" title={run.summary}>
                                 {run.summary}
                               </div>
                             )}

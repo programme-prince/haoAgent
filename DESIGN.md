@@ -264,7 +264,7 @@ motion:
 
 核心组件实现与结构参考以下现有文件（优先复用或扩展，避免重复造轮子）：
 
-- **基础按钮、胶囊与表单** → `@packages/web-ui/src/styles.css`（`.btn`、`.icon-btn`、`.pill-tag`、`.status-pill`、`.field`）
+- **基础按钮、胶囊与表单** → `@packages/web-ui/src/styles.css`（`.btn`、`.icon-btn`、`.pill-tag`、`.status-pill`、`.input`、`.field`）
 - **弹窗与表单对话框** → `@packages/web-ui/src/components/Modals.tsx`、`@packages/web-ui/src/components/FeedbackDialog.tsx`
 - **下拉选择器与模型切换器** → `@packages/web-ui/src/components/InspectorSelect.tsx`、`@packages/web-ui/src/components/ModelPicker.tsx`
 - **右键与下拉菜单** → `@packages/web-ui/src/components/SidebarContextMenu.tsx`、`@packages/web-ui/src/components/ApplicationMenu.tsx`
@@ -277,7 +277,7 @@ motion:
 - **次级按钮（`button-secondary`）**：釉白底（`surface-elevated`）+ 1px `border-strong`，悬停切 `surface-chrome`。
 - **危险按钮（`button-danger`）**：釉白底 + `error-border` 浅红边框 + `error` 绛红字，悬停切 `error-soft`。
 - **图标按钮（`button-icon`）**：`26px`（内容区）或 `28px`（顶栏）透明正方形，悬停切 `surface-hover`，必须提供 `title` 或 `aria-label`。
-- **输入框（`input-default`）**：釉白底 + `border-strong` + `8px` 圆角，聚焦切 `accent` 矿石青描边与柔光环。
+- **输入框（`input-default`）**：釉白底 + `border-strong` + `8px` 圆角，聚焦切 `accent` 矿石青描边与柔光环。统一使用 `styles.css` 中的全局基础类 `.input`（高度 `34px`、`body-md` 字号，支持 `input` / `select` / `textarea`），不要依赖浏览器原生样式或按面板重复声明。
 - **卡片与弹窗**：普通功能卡片使用 `surface-elevated` 釉白底 + 1px `border`（圆角 `12px` + `--shadow-card`）；重点弹窗、纪念/仪式感浮层与新建弹窗优先采用毛玻璃材质（`glass-modal-surface`，`glass-surface` / `glass-surface-strong` + `backdrop-filter: blur(22px) saturate(160%)` + 玻璃高光描边，圆角 `16px` + `--shadow-modal`）。
 
 ```yaml
