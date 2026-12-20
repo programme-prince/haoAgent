@@ -53,6 +53,44 @@ contextBridge.exposeInMainWorld("__HAOAGENT_BROWSER__", {
       ipcRenderer.removeListener("haoagent:browser-shortcut", handler);
     };
   },
+  onNewTabRequest: (cb: (data: { guestId: number; url: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, data: { guestId: number; url: string }) => {
+      cb(data);
+    };
+    ipcRenderer.on("haoagent:browser-new-tab", handler);
+    return () => {
+      ipcRenderer.removeListener("haoagent:browser-new-tab", handler);
+    };
+  },
+  execAgentOp: (guestId: number, op: import("@haoagent/shared").BrowserAgentOpPayload) =>
+    ipcRenderer.invoke("haoagent:browser-agent-op", { guestId, op }),
+  detectImportProfiles: () => ipcRenderer.invoke("haoagent:browser-import-detect"),
+  listImportCookieSites: (params: {
+    browserId: import("@haoagent/shared").BrowserImportSourceId;
+    profileDir: string;
+  }) => ipcRenderer.invoke("haoagent:browser-import-list-sites", params),
+  runBrowserImport: (req: import("@haoagent/shared").BrowserImportRunRequest) =>
+    ipcRenderer.invoke("haoagent:browser-import-run", req),
+  importCookieFile: (partition: string) =>
+    ipcRenderer.invoke("haoagent:browser-import-cookie-file", partition),
+  importPasswordCsv: () => ipcRenderer.invoke("haoagent:browser-import-password-csv"),
+  listBrowserHistory: () => ipcRenderer.invoke("haoagent:browser-history-list"),
+  saveBrowserHistory: (entries: import("@haoagent/shared").BrowserHistoryEntry[]) =>
+    ipcRenderer.invoke("haoagent:browser-history-save", entries),
+  listSavedPasswords: () => ipcRenderer.invoke("haoagent:browser-passwords-list"),
+  deleteSavedPassword: (id: string) => ipcRenderer.invoke("haoagent:browser-passwords-delete", id),
+  fillSavedPassword: (guestId: number, entryId: string) =>
+    ipcRenderer.invoke("haoagent:browser-passwords-fill", { guestId, entryId }),
+  onAutofillPrompt: (cb: (match: import("@haoagent/shared").BrowserAutofillMatch | null) => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      match: import("@haoagent/shared").BrowserAutofillMatch | null
+    ) => cb(match);
+    ipcRenderer.on("haoagent:browser-autofill-prompt", handler);
+    return () => {
+      ipcRenderer.removeListener("haoagent:browser-autofill-prompt", handler);
+    };
+  },
 });
 
 contextBridge.exposeInMainWorld(

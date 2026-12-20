@@ -1,0 +1,234 @@
+import type { AxNodeRef } from "./cdp-session.js";
+
+export const MASKED_PASSWORD_VALUE = "••••••••";
+export const DEFAULT_SNAPSHOT_MAX_CHARS = 12_000;
+
+export interface RawAxNode {
+  nodeId: string;
+  ignored?: boolean;
+  role?: { value?: string };
+  name?: { value?: string };
+  value?: { value?: unknown };
+  description?: { value?: string };
+  properties?: Array<{ name: string; value?: { value?: unknown } }>;
+  childIds?: string[];
+  backendDOMNodeId?: number;
+  frameId?: string;
+}
+
+export interface SnapshotOptions {
+  interactiveOnly?: boolean;
+  maxDepth?: number;
+  maxChars?: number;
+  previousText?: string;
+  delta?: boolean;
+  rootBackendDOMNodeId?: number;
+}
+
+export interface SnapshotBuildResult {
+  text: string;
+  deltaText: string;
+  refs: Map<string, AxNodeRef>;
+  refCount: number;
+  truncated: boolean;
+  hasPasswordField: boolean;
+}
+
+const INTERACTIVE_ROLES = new Set([
+  "button", "link", "textbox", "searchbox", "combobox", "listbox", "option",
+  "checkbox", "radio", "switch", "slider", "spinbutton", "tab",
+  "menuitem", "menuitemcheckbox", "menuitemradio", "treeitem",
+]);
+
+const STRUCTURAL_ROLES = new Set([
+  "heading", "navigation", "main", "banner", "contentinfo", "form",
+  "dialog", "alertdialog", "alert", "status", "table", "row", "cell",
+  "columnheader", "list", "listitem", "label", "img",
+]);
+
+function isPasswordAxNode(node: RawAxNode): boolean {
+  const role = String(node.role?.value ?? "").toLowerCase();
+  if (role !== "textbox" && role !== "searchbox") return false;
+  const props = node.properties ?? [];
+  for (const prop of props) {
+    if (prop.name === "inputType" && String(prop.value?.value ?? "").toLowerCase() === "password") {
+      return true;
+    }
+    if (prop.name === "protected" && prop.value?.value === true) {
+      return true;
+    }
+  }
+  const name = String(node.name?.value ?? "").toLowerCase();
+  if (/\bpassword\b|密码|口令/.test(name)) {
+    const val = String(node.value?.value ?? "");
+    if (val && /^[•●*]+$/.test(val)) return true;
+  }
+  return false;
+}
+
+function getPropBool(node: RawAxNode, propName: string): boolean | undefined {
+  const prop = node.properties?.find((p) => p.name === propName);
+  if (!prop) return undefined;
+  return typeof prop.value?.value === "boolean" ? prop.value.value : undefined;
+}
+
+function sanitizeLabel(raw: unknown, maxLen = 120): string {
+  if (raw === null || raw === undefined) return "";
+  return String(raw).replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+/**
+ * Pure function converting CDP Accessibility.getFullAXTree nodes into a compact
+ * text snapshot with @eN references. Password field values are always redacted
+ * to fixed 8 dots to prevent leaking password length.
+ */
+export function buildAxSnapshot(nodes: RawAxNode[], options: SnapshotOptions = {}): SnapshotBuildResult {
+  const interactiveOnly = options.interactiveOnly !== false;
+  const maxDepth = options.maxDepth ?? 16;
+  const maxChars = Math.max(500, options.maxChars ?? DEFAULT_SNAPSHOT_MAX_CHARS);
+
+  const byId = new Map<string, RawAxNode>();
+  const childSet = new Set<string>();
+  for (const n of nodes) {
+    byId.set(n.nodeId, n);
+    for (const cid of n.childIds ?? []) childSet.add(cid);
+  }
+
+  const roots =
+    typeof options.rootBackendDOMNodeId === "number"
+      ? nodes.filter((n) => n.backendDOMNodeId === options.rootBackendDOMNodeId)
+      : nodes.filter((n) => !childSet.has(n.nodeId));
+  const refs = new Map<string, AxNodeRef>();
+  const lines: string[] = [];
+  let refCounter = 0;
+  let hasPasswordField = false;
+
+  const visit = (node: RawAxNode, depth: number) => {
+    if (depth > maxDepth) return;
+    if (!node.ignored) {
+      const role = String(node.role?.value ?? "").toLowerCase();
+      const name = sanitizeLabel(node.name?.value);
+      const isPassword = isPasswordAxNode(node);
+      if (isPassword) hasPasswordField = true;
+
+      let valueStr = "";
+      if (isPassword) {
+        valueStr = node.value?.value ? MASKED_PASSWORD_VALUE : "";
+      } else if (node.value?.value !== undefined && node.value?.value !== null && node.value?.value !== "") {
+        const rawVal = sanitizeLabel(node.value.value, 80);
+        if (rawVal && rawVal !== name) valueStr = rawVal;
+      }
+
+      const isInteractive = INTERACTIVE_ROLES.has(role);
+      const isStructural = STRUCTURAL_ROLES.has(role) && Boolean(name || valueStr);
+      const isStaticText = !interactiveOnly && role === "statictext" && Boolean(name);
+
+      if (isInteractive || isStructural || isStaticText) {
+        let refPrefix = "";
+        if (isInteractive) {
+          refCounter += 1;
+          const refKey = `@e${refCounter}`;
+          refPrefix = `[${refKey}] `;
+          refs.set(refKey, {
+            backendDOMNodeId: node.backendDOMNodeId,
+            role,
+            name,
+            frameId: node.frameId,
+          });
+        }
+        const indent = interactiveOnly ? "" : "  ".repeat(Math.min(depth, 8));
+        const flags: string[] = [];
+        if (getPropBool(node, "checked") === true) flags.push("checked");
+        if (getPropBool(node, "expanded") === true) flags.push("expanded");
+        if (getPropBool(node, "disabled") === true) flags.push("disabled");
+        if (isPassword) flags.push("password");
+
+        const parts = [`${indent}${refPrefix}${role}`];
+        if (name) parts.push(`"${name}"`);
+        if (valueStr) parts.push(`value="${valueStr}"`);
+        if (flags.length > 0) parts.push(`(${flags.join(", ")})`);
+        lines.push(parts.join(" "));
+      }
+    }
+
+    for (const cid of node.childIds ?? []) {
+      const child = byId.get(cid);
+      if (child) visit(child, node.ignored ? depth : depth + 1);
+    }
+  };
+
+  for (const root of roots) visit(root, 0);
+
+  let text = lines.join("\n");
+  let truncated = false;
+  if (text.length > maxChars) {
+    text = `${text.slice(0, maxChars)}\n... [truncated, ${lines.length} total nodes]`;
+    truncated = true;
+  }
+
+  const deltaText = computeSnapshotDelta(options.previousText ?? "", text);
+  return {
+    text: options.delta && options.previousText ? deltaText : text,
+    deltaText,
+    refs,
+    refCount: refCounter,
+    truncated,
+    hasPasswordField,
+  };
+}
+
+export function computeSnapshotDelta(prevText: string, nextText: string, maxLines = 40): string {
+  if (!prevText) return nextText.slice(0, 1200);
+  if (prevText === nextText) return "unchanged";
+
+  const prevLines = new Set(prevText.split("\n"));
+  const nextArr = nextText.split("\n");
+  const nextSet = new Set(nextArr);
+  const added = nextArr.filter((l) => !prevLines.has(l));
+  const removed = prevText.split("\n").filter((l) => !nextSet.has(l));
+
+  const out: string[] = [];
+  for (const l of removed.slice(0, Math.floor(maxLines / 2))) out.push(`- ${l}`);
+  for (const l of added.slice(0, Math.floor(maxLines / 2))) out.push(`+ ${l}`);
+  if (removed.length + added.length > maxLines) {
+    out.push(`... (${added.length} added, ${removed.length} removed)`);
+  }
+  return out.length > 0 ? out.join("\n") : "unchanged";
+}
+
+export function detectAuthNotice(url: string, title: string, snapshotText: string, hasPasswordField: boolean): string | null {
+  const combined = `${url}\n${title}`.toLowerCase();
+  if (hasPasswordField && /login|signin|sign-in|auth|passport|account|登录|登入/.test(combined)) {
+    return "当前页面需要登录，请在内置浏览器标签中手动登录，或点击导入浏览器 Cookie。";
+  }
+  if (/accounts\.google\.com\/|login\.microsoftonline\.com\/|github\.com\/login/.test(combined)) {
+    return "当前页面已跳转至登录页，请在内置浏览器中完成登录后重试。";
+  }
+  if (/请先登录|sign in to continue|log in to continue/i.test(snapshotText.slice(0, 2000))) {
+    return "页面提示需要登录才能继续操作，请手动登录或导入浏览器 Cookie。";
+  }
+  return null;
+}
+
+export const DOM_CLICKABLE_FALLBACK_SCRIPT = `(() => {
+  const items = [];
+  const candidates = document.querySelectorAll('[onclick], [tabindex="0"], div, span');
+  for (const el of candidates) {
+    if (items.length >= 25) break;
+    const tag = el.tagName.toLowerCase();
+    if (el.getAttribute('role') === 'button') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 16 || rect.height < 16 || rect.width > 320 || rect.height > 120) continue;
+    if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || cs.pointerEvents === 'none') continue;
+    if (cs.cursor !== 'pointer' && !el.hasAttribute('onclick')) continue;
+    const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().slice(0, 48);
+    if (!text) continue;
+    let selector = tag;
+    if (el.id) selector = '#' + CSS.escape(el.id);
+    else if (el.classList.length > 0) selector += '.' + Array.from(el.classList).slice(0, 2).map(c => CSS.escape(c)).join('.');
+    items.push({ selector, text });
+  }
+  return items;
+})();`;

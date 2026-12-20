@@ -10,6 +10,12 @@ import type {
   TerminalControlOwner,
   TerminalGrantRecord,
 } from "./terminal.js";
+import type {
+  BrowserAgentOpRequest,
+  BrowserControlOwner,
+  BrowserCursorEvent,
+  BrowserTabDescriptor,
+} from "./browser.js";
 
 export type ApprovalActionType =
   | "command"
@@ -215,7 +221,11 @@ export type WsServerEvent =
   | { type: "notification.cleared" }
   | { type: "terminal.grants_updated"; terminalId: string; grants: TerminalGrantRecord[] }
   | { type: "terminal.op_requested"; op: TerminalBotOperationRequest }
-  | { type: "terminal.control_updated"; terminalId: string; controlOwner: TerminalControlOwner; updatedBy: string };
+  | { type: "terminal.control_updated"; terminalId: string; controlOwner: TerminalControlOwner; updatedBy: string }
+  | { type: "browser.op_requested"; op: BrowserAgentOpRequest }
+  | { type: "browser.tabs_updated"; channelId: string; tabs: BrowserTabDescriptor[] }
+  | { type: "browser.control_updated"; tabId: string; controlOwner: BrowserControlOwner; updatedBy: string }
+  | { type: "browser.cursor_event"; cursor: BrowserCursorEvent };
 
 export interface WsServerEnvelope {
   seq: number;

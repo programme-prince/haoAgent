@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildStandardBrowserUserAgent,
   isAllowedBrowserExternalUrl,
   isAllowedWebviewAttachUrl,
   matchWebviewShortcut,
@@ -59,5 +60,16 @@ describe("browser-bridge security helpers", () => {
     expect(matchWebviewShortcut({ type: "keyUp", key: "f", control: true })).toBeNull();
     expect(matchWebviewShortcut({ type: "keyDown", key: "c", control: true })).toBeNull();
     expect(matchWebviewShortcut({ type: "keyDown", key: "a" })).toBeNull();
+  });
+
+  it("strips app and Electron tokens from webview User-Agent while keeping Chromium version", () => {
+    const raw =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) haoAgent/0.1.0 Chrome/138.0.7204.0 Electron/42.11.18 Safari/537.36";
+    const clean = buildStandardBrowserUserAgent(raw);
+    expect(clean).toBe(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.7204.0 Safari/537.36"
+    );
+    expect(clean).not.toContain("Electron");
+    expect(clean).not.toContain("haoAgent");
   });
 });

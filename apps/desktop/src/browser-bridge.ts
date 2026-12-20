@@ -1,6 +1,15 @@
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, shell, webContents, type BrowserWindow, type Rectangle } from "electron";
+import { app, ipcMain, shell, webContents, type BrowserWindow, type Rectangle } from "electron";
+import type { BrowserAgentOpPayload } from "@haoagent/shared";
+import { executeBrowserAgentOp, fillCredentialsViaCdp } from "./browser/action-executor.js";
+import { disposeCdpSession } from "./browser/cdp-session.js";
+import { registerBrowserImportIpc } from "./browser-import/ipc.js";
+import { matchPasswordsForOrigin, unsealPasswordEntry } from "./browser-import/password-vault.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const GUEST_AUTOFILL_PRELOAD = path.join(__dirname, "browser", "guest-autofill-preload.cjs");
 
 const ALLOWED_PARTITION_RE = /^(?:persist:)?haoagent-browser-[a-z0-9_-]{1,32}$/;
 const DEFAULT_BROWSER_PARTITION = "persist:haoagent-browser-default";
@@ -112,7 +121,16 @@ export function resolveExternalTarget(raw: string):
   return { kind: "url", url: parsed.href };
 }
 
+export function buildStandardBrowserUserAgent(rawUa: string): string {
+  return rawUa
+    .replace(/\s+haoAgent\/\S+/gi, "")
+    .replace(/\s+Electron\/\S+/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 let webContentsGuardRegistered = false;
+const configuredUaSessions = new WeakSet<Electron.Session>();
 
 export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): void {
   const verifySender = (event: Electron.IpcMainInvokeEvent) => {
@@ -124,6 +142,10 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
   // Harden every <webview> attached inside the main window.
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     delete webPreferences.preload;
+    // Phase 4: attach strictly readonly autofill detector preload if compiled
+    if (fs.existsSync(GUEST_AUTOFILL_PRELOAD)) {
+      webPreferences.preload = GUEST_AUTOFILL_PRELOAD;
+    }
     webPreferences.nodeIntegration = false;
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
@@ -140,12 +162,39 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
 
   if (!webContentsGuardRegistered) {
     webContentsGuardRegistered = true;
+    // Phase 4: listen for guest login-field focus, strictly verifying mainFrame origin in main process.
+    ipcMain.on("haoagent:browser-autofill-focus", (event) => {
+      const sender = event.sender;
+      if (!sender || sender.isDestroyed() || sender.getType() !== "webview") return;
+      if (event.senderFrame !== sender.mainFrame) return;
+      const origin = event.senderFrame.origin || sender.getURL();
+      const entries = matchPasswordsForOrigin(origin);
+      if (entries.length === 0) return;
+      const host = sender.hostWebContents;
+      if (!host || host.isDestroyed()) return;
+      host.send("haoagent:browser-autofill-prompt", { guestId: sender.id, origin, entries });
+    });
+
     app.on("web-contents-created", (_event, contents) => {
       if (contents.getType() !== "webview") return;
+      // Strip Electron/app tokens so embedded browser tabs report the real Chromium version cleanly.
+      const guestSession = contents.session;
+      if (!configuredUaSessions.has(guestSession)) {
+        configuredUaSessions.add(guestSession);
+        const cleanUa = buildStandardBrowserUserAgent(guestSession.getUserAgent());
+        if (cleanUa) guestSession.setUserAgent(cleanUa);
+      }
+      const cleanWebContentsUa = buildStandardBrowserUserAgent(contents.getUserAgent());
+      if (cleanWebContentsUa) contents.setUserAgent(cleanWebContentsUa);
+      contents.once("destroyed", () => disposeCdpSession(contents.id));
       contents.setWindowOpenHandler(({ url }) => {
         if (isAllowedBrowserExternalUrl(url)) {
-          // Navigate inside the embedded browser instead of popping unmanaged windows.
-          void contents.loadURL(url).catch(() => {});
+          const host = contents.hostWebContents;
+          if (host && !host.isDestroyed()) {
+            host.send("haoagent:browser-new-tab", { guestId: contents.id, url });
+          } else {
+            void contents.loadURL(url).catch(() => {});
+          }
         }
         return { action: "deny" };
       });
@@ -228,4 +277,43 @@ export function registerBrowserBridge(win: BrowserWindow, entryUrl: string): voi
       return `data:image/png;base64,${png.toString("base64")}`;
     }
   );
+
+  // Phase 2: Agent CDP control operations
+  win.webContents.ipc.handle(
+    "haoagent:browser-agent-op",
+    async (event, payload: { guestId?: unknown; op?: BrowserAgentOpPayload } | undefined) => {
+      verifySender(event);
+      const guest = getOwnedGuestWebContents(win, payload?.guestId);
+      if (!payload?.op || typeof payload.op.action !== "string") {
+        return { ok: false, error: "无效的浏览器操作参数" };
+      }
+      return executeBrowserAgentOp(guest, payload.op);
+    }
+  );
+
+  // Phase 4: Unseal saved password strictly in main process and fill via CDP Input.insertText
+  win.webContents.ipc.handle(
+    "haoagent:browser-passwords-fill",
+    async (event, payload: { guestId?: unknown; entryId?: unknown } | undefined) => {
+      verifySender(event);
+      const guest = getOwnedGuestWebContents(win, payload?.guestId);
+      if (typeof payload?.entryId !== "string" || !payload.entryId) {
+        return { ok: false, error: "无效的凭据 ID" };
+      }
+      const entry = unsealPasswordEntry(payload.entryId);
+      if (!entry) return { ok: false, error: "无法解密或未找到该密码记录" };
+      try {
+        const guestOrigin = new URL(guest.getURL()).origin;
+        if (guestOrigin !== entry.origin) {
+          return { ok: false, error: "当前页面来源与保存的密码站点不匹配，已拒绝填充" };
+        }
+      } catch {
+        return { ok: false, error: "无法校验当前页面来源" };
+      }
+      return fillCredentialsViaCdp(guest, entry.username, entry.password);
+    }
+  );
+
+  // Phase 3: Local browser data import IPC handlers
+  registerBrowserImportIpc(win, verifySender);
 }

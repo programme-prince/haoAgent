@@ -64,6 +64,9 @@ import {
   type OfferStatus,
   type TerminalControlOwner,
   type TerminalDescriptor,
+  type BrowserAgentOpResult,
+  type BrowserControlOwner,
+  type BrowserTabDescriptor,
   type TerminalPermissionSet,
   type WorkItemStatus,
   type WsClientMessage,
@@ -73,6 +76,7 @@ import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
 import { RuntimeManager } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import type { TerminalAuthStore } from "./core/terminal-auth-store.js";
+import type { BrowserControlStore } from "./core/browser-control-store.js";
 import { AutomationEngine } from "./core/automation-engine.js";
 import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { pruneOrphanUploads } from "./upload-gc.js";
@@ -140,6 +144,7 @@ export interface DaemonInstance {
   readonly collabEngine: CollabEngine;
   readonly approvalHub: ApprovalHub;
   readonly terminalAuthStore: TerminalAuthStore;
+  readonly browserControlStore: BrowserControlStore;
   readonly workItemStore: WorkItemStore;
   readonly offerHub: OfferHub;
   readonly automationEngine: AutomationEngine;
@@ -2708,6 +2713,46 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, accepted ? 200 : 404, { accepted });
       }
 
+      // ── Embedded Browser Control API ──
+      if (pathname === "/api/v1/browser/tabs/sync" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as { channelId?: string; tabs?: BrowserTabDescriptor[] };
+        if (!body?.channelId || !Array.isArray(body.tabs)) {
+          return sendJson(res, 400, { error: "channelId and tabs[] are required" });
+        }
+        const tabs = collabEngine.getBrowserControlStore().syncTabs(body.channelId, body.tabs);
+        return sendJson(res, 200, { tabs });
+      }
+      const browserControlMatch = pathname.match(/^\/api\/v1\/browser\/tabs\/([^/]+)\/control$/);
+      if (browserControlMatch && req.method === "PUT") {
+        const tabId = decodeURIComponent(browserControlMatch[1]);
+        const body = (await readJsonBody(req)) as { controlOwner?: BrowserControlOwner; updatedBy?: string };
+        if (body?.controlOwner !== "user" && body?.controlOwner !== "agent" && body?.controlOwner !== "human_takeover") {
+          return sendJson(res, 400, { error: "Invalid controlOwner" });
+        }
+        const updated = collabEngine.getBrowserControlStore().setControlOwner(
+          tabId,
+          body.controlOwner,
+          body.updatedBy || "user"
+        );
+        if (!updated) return sendJson(res, 404, { error: "未找到对应的浏览器标签页" });
+        return sendJson(res, 200, { tab: updated });
+      }
+      const browserOpResultMatch = pathname.match(/^\/api\/v1\/browser\/ops\/([^/]+)\/result$/);
+      if (browserOpResultMatch && req.method === "POST") {
+        const opId = decodeURIComponent(browserOpResultMatch[1]);
+        const body = (await readJsonBody(req)) as BrowserAgentOpResult;
+        const accepted = collabEngine.getBrowserControlStore().completeOperation(opId, {
+          ok: Boolean(body?.ok),
+          code: typeof body?.code === "string" ? body.code : undefined,
+          error: typeof body?.error === "string" ? body.error : undefined,
+          data: body?.data,
+          effects: body?.effects,
+          cursor: body?.cursor,
+          screenshotPath: typeof body?.screenshotPath === "string" ? body.screenshotPath : undefined,
+        });
+        return sendJson(res, accepted ? 200 : 404, { accepted });
+      }
+
       // ── Approvals API ──
       if (pathname === "/api/v1/approvals/pending" && req.method === "GET") {
         return sendJson(res, 200, { approvals: approvalHub.listPending() });
@@ -2897,6 +2942,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     windowOccupancy,
     approvalHub,
     terminalAuthStore: collabEngine.getTerminalAuthStore(),
+    browserControlStore: collabEngine.getBrowserControlStore(),
     workItemStore,
     offerHub,
     automationEngine,
@@ -2909,6 +2955,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (walCheckpointTimer) clearInterval(walCheckpointTimer);
       pulls.close();
       collabEngine.getTerminalAuthStore().clear();
+      collabEngine.getBrowserControlStore().clear();
       automationEngine.stop();
       await collabEngine.stopTaskDelivery();
       notificationService.dispose();

@@ -29,6 +29,14 @@ import {
   type SystemInfoResponse,
   type TerminalBotOperationRequest,
   type TerminalGrantRecord,
+  type BrowserAgentOpRequest,
+  type BrowserAgentOpResult,
+  type BrowserControlOwner,
+  type BrowserCursorEvent,
+  type BrowserHistoryEntry,
+  type BrowserProfileId,
+  type BrowserTabDescriptor,
+  type DesktopBrowserBridge,
   type TokenMilestoneId,
   type TokenMilestonesResponse,
   type WsServerEnvelope,
@@ -186,6 +194,17 @@ import {
 } from "./sidebar-sessions.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
 import { WorkItemsPanel } from "./components/WorkItemsPanel.js";
+import { BrowserTabHost, type BrowserTabHostHandle } from "./components/BrowserTabHost.js";
+import { BrowserDataImportModal } from "./components/BrowserDataImportModal.js";
+import type { BrowserPaneMeta } from "./components/BrowserPreviewPane.js";
+import {
+  browserTabKey,
+  getBrowserProfileById,
+  isSafeHttpOrFileUrl,
+  loadBrowserHistory,
+  mergeBrowserHistory,
+  recordBrowserHistoryEntry,
+} from "./components/browser-utils.js";
 import {
   IconArrowDown,
   IconArrowUp,
@@ -208,6 +227,7 @@ import {
   IconFolder,
   IconGitFork,
   IconGithub,
+  IconGlobe,
   IconGroup,
   IconHome,
   IconPaperclip,
@@ -428,6 +448,37 @@ export function App() {
   const [activeFileTabId, setActiveFileTabId] = useState<string>(
     () => initialWorkspaceTabsRef.current?.activeFileTabId ?? ""
   );
+  const [openBrowserTabs, setOpenBrowserTabs] = useState<BrowserTabDescriptor[]>([]);
+  const [activeBrowserTabId, setActiveBrowserTabId] = useState<string>("");
+  const [browserLayoutMode, setBrowserLayoutMode] = useState<"full" | "split" | "pip">("split");
+  const browserLayoutModeRef = useRef(browserLayoutMode);
+  browserLayoutModeRef.current = browserLayoutMode;
+  const [browserSplitWidth, setBrowserSplitWidth] = useState<number | null>(() => {
+    try {
+      const v = Number(localStorage.getItem("haoagent:browser-split-width"));
+      return Number.isFinite(v) && v >= 320 ? v : null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (browserSplitWidth === null) localStorage.removeItem("haoagent:browser-split-width");
+      else localStorage.setItem("haoagent:browser-split-width", String(browserSplitWidth));
+    } catch {
+      // ignore
+    }
+  }, [browserSplitWidth]);
+  const openBrowserTabsRef = useRef<BrowserTabDescriptor[]>([]);
+  openBrowserTabsRef.current = openBrowserTabs;
+  const activeBrowserTabIdRef = useRef(activeBrowserTabId);
+  activeBrowserTabIdRef.current = activeBrowserTabId;
+  const browserHostRef = useRef<BrowserTabHostHandle | null>(null);
+  const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() => loadBrowserHistory());
+  const [browserImportModal, setBrowserImportModal] = useState<{ partition: string; profileLabel: string } | null>(null);
+  const [browserCursorByTab, setBrowserCursorByTab] = useState<Record<string, BrowserCursorEvent | null>>({});
+  const [browserAuthNoticeByTab, setBrowserAuthNoticeByTab] = useState<Record<string, string | null>>({});
+  const browserOpHandlerRef = useRef<((op: BrowserAgentOpRequest) => void) | null>(null);
   const openTabIdsRef = useRef(openTabIds);
   openTabIdsRef.current = openTabIds;
   const openFileTabsRef = useRef(openFileTabs);
@@ -613,7 +664,9 @@ export function App() {
   const workspaceDir = activeChannel?.type === "group" ? resolveChannelWorkspacePath(activeChannel) :
     activeChannel?.workspaceRoot || (activeDmBot ? resolveBotWorkspacePath(activeDmBot) : "");
   const [annotation, setAnnotation] = useState<{ anchor: DiffAnchor; channel: ChannelRecord; workspace: string }>();
-  const codeRefs = useCodeReferences(activeChannelId, workspaceDir, !activeFileTabId);
+  const isBrowserFull = Boolean(activeBrowserTabId) && browserLayoutMode === "full";
+  const isBrowserSplit = Boolean(activeBrowserTabId) && browserLayoutMode === "split";
+  const codeRefs = useCodeReferences(activeChannelId, workspaceDir, !activeFileTabId && !isBrowserFull);
   const buffers = useRef(new Map<string, BufferState>());
   const backupDirty = useRef(false);
   const trackBuffer = useCallback((id: string, content?: string, original?: string) => {
@@ -809,7 +862,7 @@ export function App() {
             : "";
   const expandedTerminal = terminals.active && terminals.expanded ? terminals.active.id : "";
   const expandedAiOutput = toolOutputs.active && toolOutputs.expanded ? toolOutputs.active.key : "";
-  const visibleChatId = !away && !showSettings && workspaceView === "chat" && !activeFileTabId && !expandedTerminal && !expandedAiOutput
+  const visibleChatId = !away && !showSettings && workspaceView === "chat" && !activeFileTabId && !isBrowserFull && !expandedTerminal && !expandedAiOutput
     ? activeChannelId
     : "";
   const visibleChatIdRef = useRef(visibleChatId);
@@ -1123,6 +1176,10 @@ export function App() {
     closeSettings();
     setWorkspaceView("chat");
     setActiveFileTabId("");
+    // Keep browser alive as PiP when user switches back to chat so running Agent ops stay visible.
+    if (browserLayoutModeRef.current === "full" && activeBrowserTabIdRef.current) {
+      setBrowserLayoutMode("pip");
+    }
     setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
     activeChannelRef.current = channelId;
     setShowMentionMenu(false);
@@ -1226,6 +1283,7 @@ export function App() {
     });
     terminals.setExpanded("");
     toolOutputs.setExpanded("");
+    setActiveBrowserTabId("");
     setActiveFileTabId(tabId);
   };
 
@@ -1269,6 +1327,7 @@ export function App() {
     });
     terminals.setExpanded("");
     toolOutputs.setExpanded("");
+    setActiveBrowserTabId("");
     setActiveFileTabId(tabId);
   };
 
@@ -1311,6 +1370,7 @@ export function App() {
     });
     terminals.setExpanded("");
     toolOutputs.setExpanded("");
+    setActiveBrowserTabId("");
     setActiveFileTabId(tabId);
   };
 
@@ -1380,11 +1440,16 @@ export function App() {
   const orderedWorkspaceTabs = useMemo(() => {
     type RawTab =
       | { key: string; kind: "terminal"; terminal: ShellTab; title: string; active: boolean }
-      | { key: string; kind: "file"; fileTab: OpenFileTab; title: string; active: boolean };
+      | { key: string; kind: "file"; fileTab: OpenFileTab; title: string; active: boolean }
+      | { key: string; kind: "browser"; browserTab: BrowserTabDescriptor; title: string; active: boolean };
     const raw: RawTab[] = [];
     for (const ft of openFileTabs) {
-      const active = !showSettings && workspaceView === "chat" && activeFileTabId === ft.tabId;
+      const active = !showSettings && workspaceView === "chat" && activeFileTabId === ft.tabId && !isBrowserFull;
       raw.push({ key: fileTabKey(ft.tabId), kind: "file", fileTab: ft, title: ft.fileName, active: active && !expandedTerminal });
+    }
+    for (const bt of openBrowserTabs) {
+      const active = !showSettings && workspaceView === "chat" && activeBrowserTabId === bt.tabId && !expandedTerminal;
+      raw.push({ key: browserTabKey(bt.tabId), kind: "browser", browserTab: bt, title: bt.title || "新标签", active });
     }
     for (const terminal of terminals.tabs) {
       if (expandedTerminal === terminal.id) {
@@ -1394,9 +1459,12 @@ export function App() {
     return orderWorkspaceTabs(raw, pinnedTabSet);
   }, [
     openFileTabs,
+    openBrowserTabs,
     showSettings,
     workspaceView,
     activeFileTabId,
+    activeBrowserTabId,
+    isBrowserFull,
     pinnedTabSet,
     terminals.tabs,
     expandedTerminal,
@@ -1414,9 +1482,10 @@ export function App() {
   };
   const activeWorkspaceTabKey = useMemo(() => {
     if (expandedTerminal) return `term:${expandedTerminal}`;
+    if (activeBrowserTabId) return browserTabKey(activeBrowserTabId);
     if (activeFileTabId) return fileTabKey(activeFileTabId);
     return "";
-  }, [activeFileTabId, expandedTerminal]);
+  }, [activeBrowserTabId, activeFileTabId, expandedTerminal]);
 
   const togglePinTab = (tabKey: string) => {
     setPinnedTabKeys((prev) =>
@@ -1452,6 +1521,15 @@ export function App() {
 
     const remainingFileTabs = openFileTabsRef.current.filter((ft) => !closeSet.has(fileTabKey(ft.tabId)));
     setOpenFileTabs(remainingFileTabs);
+    const remainingBrowserTabs = openBrowserTabsRef.current.filter((bt) => !closeSet.has(browserTabKey(bt.tabId)));
+    if (remainingBrowserTabs.length !== openBrowserTabsRef.current.length) {
+      setOpenBrowserTabs(remainingBrowserTabs);
+      setActiveBrowserTabId((curr) =>
+        curr && closeSet.has(browserTabKey(curr))
+          ? remainingBrowserTabs[remainingBrowserTabs.length - 1]?.tabId ?? ""
+          : curr
+      );
+    }
     setPinnedTabKeys((prev) => prev.filter((k) => !closeSet.has(k)));
 
     if (focusKey && !closeSet.has(focusKey)) {
@@ -1566,7 +1644,329 @@ export function App() {
   }, [fileOwnerId, channelMap, activeChannelId]);
 
   const isChatWorkspace = !showSettings && workspaceView === "chat";
-  const isFileTabVisible = isChatWorkspace && Boolean(activeFileTab);
+  const isFileTabVisible = isChatWorkspace && (Boolean(activeFileTab) || Boolean(activeBrowserTabId));
+
+  // Sync persisted desktop browser history on mount
+  const refreshDesktopBrowserHistory = useCallback(async () => {
+    const bridge = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+    if (!bridge?.listBrowserHistory) return;
+    try {
+      const persisted = await bridge.listBrowserHistory();
+      if (Array.isArray(persisted) && persisted.length > 0) {
+        setBrowserHistory((prev) => mergeBrowserHistory(prev, persisted));
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDesktopBrowserHistory();
+  }, [refreshDesktopBrowserHistory]);
+
+  const handleBrowserHistoryRecord = useCallback((url: string, title?: string, favicon?: string) => {
+    const next = recordBrowserHistoryEntry(url, title, favicon);
+    setBrowserHistory(next);
+  }, []);
+
+  const openBrowserTab = useCallback(
+    (
+      url = "",
+      profileId: BrowserProfileId = "default",
+      channelIdOverride?: string,
+      preferredMode: "full" | "split" | "pip" = "full"
+    ): string => {
+      const targetChannelId = channelIdOverride || activeChannelRef.current || "";
+      const profile = getBrowserProfileById(profileId);
+      const tabId = `bt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const nextTab: BrowserTabDescriptor = {
+        tabId,
+        channelId: targetChannelId,
+        url,
+        title: url ? (() => { try { return new URL(url).host.replace(/^www\./i, ""); } catch { return "网页"; } })() : "新标签",
+        profileId: profile.id,
+        profilePartition: profile.partition,
+        loading: Boolean(url),
+        isNewTab: !url,
+        controlOwner: "user",
+        agentControlled: false,
+      };
+      setOpenBrowserTabs((prev) => [...prev, nextTab]);
+      setActiveBrowserTabId(tabId);
+      const resolvedMode =
+        preferredMode === "split" && window.innerWidth < 960 ? "pip" : preferredMode;
+      setBrowserLayoutMode(resolvedMode);
+      if (resolvedMode === "full") {
+        setActiveFileTabId("");
+      }
+      terminalsSelectRef.current("");
+      closeSettings();
+      setWorkspaceView("chat");
+      if (!url) {
+        window.setTimeout(() => browserHostRef.current?.focusAddressBar(tabId), 60);
+      }
+      return tabId;
+    },
+    []
+  );
+
+  const closeBrowserTab = useCallback((tabId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const next = openBrowserTabsRef.current.filter((t) => t.tabId !== tabId);
+    setOpenBrowserTabs(next);
+    setActiveBrowserTabId((curr) => (curr === tabId ? next[next.length - 1]?.tabId ?? "" : curr));
+    setPinnedTabKeys((prev) => prev.filter((k) => k !== browserTabKey(tabId)));
+  }, []);
+
+  const handleBrowserMetaChange = useCallback((tabId: string, meta: BrowserPaneMeta) => {
+    setOpenBrowserTabs((prev) =>
+      prev.map((t) =>
+        t.tabId === tabId
+          ? {
+              ...t,
+              url: meta.url,
+              title: meta.title || t.title,
+              favicon: meta.favicon ?? t.favicon,
+              guestId: meta.guestId ?? t.guestId,
+              loading: meta.loading,
+              isNewTab: !meta.url,
+              profileId: meta.profileId,
+              profilePartition: meta.profilePartition,
+            }
+          : t
+      )
+    );
+  }, []);
+
+  const handleBrowserToggleTakeover = useCallback((tabId: string) => {
+    const target = openBrowserTabsRef.current.find((t) => t.tabId === tabId);
+    if (!target) return;
+    const nextOwner: BrowserControlOwner = target.controlOwner === "human_takeover" ? "agent" : "human_takeover";
+    setOpenBrowserTabs((prev) =>
+      prev.map((t) => (t.tabId === tabId ? { ...t, controlOwner: nextOwner } : t))
+    );
+    void api.setBrowserControlOwner(tabId, nextOwner, "user").catch(() => {});
+  }, []);
+
+  // Sync open browser tabs per channel to daemon (including clearing channels whose last tab closed)
+  const syncedBrowserChannelsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const byChannel = new Map<string, BrowserTabDescriptor[]>();
+    for (const tab of openBrowserTabs) {
+      if (!tab.channelId) continue;
+      const list = byChannel.get(tab.channelId) ?? [];
+      list.push(tab);
+      byChannel.set(tab.channelId, list);
+    }
+    for (const [chId, tabs] of byChannel.entries()) {
+      syncedBrowserChannelsRef.current.add(chId);
+      void api.syncBrowserTabs(chId, tabs).catch(() => {});
+    }
+    for (const prevChId of Array.from(syncedBrowserChannelsRef.current)) {
+      if (!byChannel.has(prevChId)) {
+        syncedBrowserChannelsRef.current.delete(prevChId);
+        void api.syncBrowserTabs(prevChId, []).catch(() => {});
+      }
+    }
+    if (activeChannelId && !byChannel.has(activeChannelId)) {
+      void api.syncBrowserTabs(activeChannelId, []).catch(() => {});
+    }
+  }, [openBrowserTabs, activeChannelId]);
+
+  // Phase 2: Agent browser operation dispatcher (WS browser.op_requested -> Electron CDP -> POST result)
+  browserOpHandlerRef.current = (op: BrowserAgentOpRequest) => {
+    const run = async () => {
+      const bridge = (window as unknown as { __HAOAGENT_BROWSER__?: DesktopBrowserBridge }).__HAOAGENT_BROWSER__;
+      const { action } = op.payload;
+
+      if (action === "open_tab") {
+        const rawUrl = (op.payload.url || "").trim();
+        if (rawUrl && !isSafeHttpOrFileUrl(rawUrl)) {
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: `无效或不允许的 URL：${rawUrl}` });
+          return;
+        }
+        const defaultAgentMode = window.innerWidth < 960 ? "pip" : "split";
+        const createdId = openBrowserTab(
+          rawUrl,
+          op.payload.profile || "default",
+          op.channelId,
+          defaultAgentMode
+        );
+        if (rawUrl) {
+          await browserHostRef.current?.waitForGuestReady(createdId, 8000);
+        }
+        await api.submitBrowserOpResult(op.opId, {
+          ok: true,
+          data: { tabId: createdId, url: rawUrl },
+        });
+        return;
+      }
+
+      if (action === "focus_tab") {
+        if (!op.tabId) {
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: "切换标签页需要指定 tab_id" });
+          return;
+        }
+        const exists = openBrowserTabsRef.current.some((t) => t.tabId === op.tabId);
+        if (!exists) {
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: "未找到目标浏览器标签页" });
+          return;
+        }
+        setActiveBrowserTabId(op.tabId);
+        if (browserLayoutModeRef.current === "pip") {
+          setBrowserLayoutMode(window.innerWidth < 960 ? "pip" : "split");
+        }
+        terminalsSelectRef.current("");
+        closeSettings();
+        setWorkspaceView("chat");
+        await api.submitBrowserOpResult(op.opId, { ok: true, data: { tabId: op.tabId } });
+        return;
+      }
+
+      if (action === "close_tab") {
+        if (!op.tabId) {
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: "关闭标签页需要指定 tab_id" });
+          return;
+        }
+        closeBrowserTab(op.tabId);
+        await api.submitBrowserOpResult(op.opId, { ok: true, data: { closed: op.tabId } });
+        return;
+      }
+
+      const isGotoNav =
+        action === "navigate" &&
+        op.payload.navAction !== "back" &&
+        op.payload.navAction !== "forward" &&
+        op.payload.navAction !== "reload";
+      const gotoUrl = isGotoNav ? (op.payload.url || "").trim() : "";
+      if (isGotoNav && (!gotoUrl || !isSafeHttpOrFileUrl(gotoUrl))) {
+        await api.submitBrowserOpResult(op.opId, { ok: false, error: `无效或不允许的 URL：${gotoUrl}` });
+        return;
+      }
+
+      // Locate or auto-open a browser tab for this channel (default to split view so chat stays visible!)
+      const hadActiveBrowser = Boolean(activeBrowserTabIdRef.current);
+      let targetTabId = op.tabId || "";
+      let alreadyNavigatedByMount = false;
+      if (!targetTabId) {
+        const existing = openBrowserTabsRef.current.find((t) => t.channelId === op.channelId);
+        if (existing) {
+          targetTabId = existing.tabId;
+        } else {
+          if (!isGotoNav) {
+            await api.submitBrowserOpResult(op.opId, {
+              ok: false,
+              error: "当前会话还没有已打开的网页标签，请先调用 browser_navigate 打开目标网址",
+            });
+            return;
+          }
+          targetTabId = openBrowserTab(
+            gotoUrl,
+            op.payload.profile || "default",
+            op.channelId,
+            window.innerWidth < 960 ? "pip" : "split"
+          );
+          alreadyNavigatedByMount = true;
+        }
+      }
+
+      const targetTab = openBrowserTabsRef.current.find((t) => t.tabId === targetTabId);
+      if (targetTab?.controlOwner === "human_takeover" && action !== "snapshot") {
+        await api.submitBrowserOpResult(op.opId, {
+          ok: false,
+          code: "human_takeover",
+          error: "用户正在人工接管此浏览器标签页，已暂停 AI 操作，请等待用户恢复",
+        });
+        return;
+      }
+
+      // Respect user's current mode if already viewing/minimized; otherwise open in split (never cover chat).
+      setActiveBrowserTabId(targetTabId);
+      if (!hadActiveBrowser) {
+        setBrowserLayoutMode(window.innerWidth < 960 ? "pip" : "split");
+      }
+      terminalsSelectRef.current("");
+      closeSettings();
+      setWorkspaceView("chat");
+
+      // Mark tab as agentControlled
+      setOpenBrowserTabs((prev) =>
+        prev.map((t) => (t.tabId === targetTabId ? { ...t, agentControlled: true } : t))
+      );
+
+      try {
+        const existingGuestId = browserHostRef.current?.getGuestId(targetTabId);
+        if (!alreadyNavigatedByMount && !existingGuestId) {
+          if (isGotoNav && gotoUrl) {
+            browserHostRef.current?.navigateTab(targetTabId, gotoUrl);
+            alreadyNavigatedByMount = true;
+          } else if (targetTab && !targetTab.url) {
+            await api.submitBrowserOpResult(op.opId, {
+              ok: false,
+              error: "当前标签页仍是新标签页，请先调用 browser_navigate 打开网址",
+            });
+            return;
+          }
+        }
+        const guestId = await browserHostRef.current?.waitForGuestReady(targetTabId, 12_000);
+        if (!guestId || !bridge?.execAgentOp) {
+          await api.submitBrowserOpResult(op.opId, {
+            ok: false,
+            error: "内置浏览器尚未就绪或不在桌面端环境中",
+          });
+          return;
+        }
+        const result: BrowserAgentOpResult = alreadyNavigatedByMount
+          ? await (async (): Promise<BrowserAgentOpResult> => {
+              const snap = await bridge.execAgentOp!(guestId, {
+                action: "snapshot",
+                interactiveOnly: true,
+                maxChars: 4000,
+              });
+              const tabState = browserHostRef.current?.getTabState(targetTabId);
+              const url = snap.effects?.url || tabState?.url || gotoUrl;
+              const title = snap.effects?.title || tabState?.title || "";
+              return {
+                ok: snap.ok,
+                code: snap.code,
+                error: snap.error,
+                data: { tabId: targetTabId, url, title },
+                effects: snap.effects
+                  ? { ...snap.effects, urlChanged: true }
+                  : { url, title, loading: false, urlChanged: true },
+              };
+            })()
+          : await bridge.execAgentOp(guestId, op.payload);
+        if (result.effects?.authNotice) {
+          setBrowserAuthNoticeByTab((prev) => ({ ...prev, [targetTabId]: result.effects!.authNotice! }));
+        }
+        if (result.cursor) {
+          const cursorEvent: BrowserCursorEvent = {
+            tabId: targetTabId,
+            ...result.cursor,
+            at: Date.now(),
+          };
+          setBrowserCursorByTab((prev) => ({ ...prev, [targetTabId]: cursorEvent }));
+          window.setTimeout(() => {
+            setBrowserCursorByTab((prev) =>
+              prev[targetTabId]?.at === cursorEvent.at ? { ...prev, [targetTabId]: null } : prev
+            );
+          }, 1200);
+        }
+        await api.submitBrowserOpResult(op.opId, result);
+      } catch (err) {
+        await api.submitBrowserOpResult(op.opId, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setOpenBrowserTabs((prev) =>
+          prev.map((t) => (t.tabId === targetTabId ? { ...t, agentControlled: false } : t))
+        );
+      }
+    };
+    void run();
+  };
   const hasVisibleSidePanel = showSidebar || (showInspector && isChatWorkspace);
   const workbenchFxActive =
     bgfxPrefs.enabled &&
@@ -1857,6 +2257,27 @@ export function App() {
         if (ownsSession(ev.op.channelId)) terminalOpHandlerRef.current?.(ev.op);
       } else if (ev.type === "terminal.control_updated") {
         terminalsUpdateRef.current(ev.terminalId, { controlOwner: ev.controlOwner });
+      } else if (ev.type === "browser.op_requested") {
+        if (ownsSession(ev.op.channelId)) browserOpHandlerRef.current?.(ev.op);
+      } else if (ev.type === "browser.control_updated") {
+        setOpenBrowserTabs((prev) =>
+          prev.map((t) => (t.tabId === ev.tabId ? { ...t, controlOwner: ev.controlOwner } : t))
+        );
+      } else if (ev.type === "browser.cursor_event") {
+        const cursor = ev.cursor;
+        setBrowserCursorByTab((prev) => {
+          const existing = prev[cursor.tabId];
+          // Avoid double-flashing when the local op handler just rendered the same ripple.
+          if (existing && Math.abs(cursor.at - existing.at) < 400 && existing.x === cursor.x && existing.y === cursor.y) {
+            return prev;
+          }
+          return { ...prev, [cursor.tabId]: cursor };
+        });
+        window.setTimeout(() => {
+          setBrowserCursorByTab((prev) =>
+            prev[cursor.tabId]?.at === cursor.at ? { ...prev, [cursor.tabId]: null } : prev
+          );
+        }, 1200);
       }
 
       if (env.channelId !== activeChannelRef.current) return;
@@ -2609,6 +3030,7 @@ export function App() {
       }
     }
     setActiveFileTabId("");
+    setActiveBrowserTabId("");
     setTimeout(() => composerRef.current?.focus(), 60);
     showToastMsg("已附带到当前会话输入框");
   };
@@ -3848,6 +4270,51 @@ export function App() {
                   : <button className="tab-close" aria-label={`关闭 ${t.title}`} onClick={() => terminals.close([t.id])}><IconClose size={12} /></button>}
               </div>;
             }
+            if (item.kind === "browser") {
+              const bt = item.browserTab;
+              return (
+                <div
+                  key={item.key}
+                  className={`tab-item browser-tab ${item.active ? "active" : ""} ${pinned ? "pinned" : ""}${bt.agentControlled ? " is-agent" : ""}`}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      closeBrowserTab(bt.tabId, e);
+                    }
+                  }}
+                >
+                  <button
+                    className="tab-select"
+                    aria-pressed={item.active}
+                    title={bt.url || "新标签"}
+                    onClick={() => {
+                      closeSettings();
+                      setWorkspaceView("chat");
+                      terminals.setExpanded("");
+                      toolOutputs.setExpanded("");
+                      setActiveFileTabId("");
+                      setActiveBrowserTabId(bt.tabId);
+                      setBrowserLayoutMode((curr) => (curr === "pip" ? "split" : curr));
+                    }}
+                  >
+                    {bt.agentControlled && <span className="browser-tab-agent-dot" aria-hidden="true" />}
+                    {bt.favicon ? (
+                      <img src={bt.favicon} alt="" width={14} height={14} className="browser-tab-favicon" />
+                    ) : (
+                      <IconGlobe size={14} />
+                    )}
+                    <span className="tab-label">{bt.title || "新标签"}</span>
+                  </button>
+                  <button
+                    className="tab-close"
+                    aria-label={`关闭 ${bt.title || "新标签"}`}
+                    onClick={(e) => closeBrowserTab(bt.tabId, e)}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
+              );
+            }
             const ft = item.fileTab;
             return (
               <div
@@ -3884,7 +4351,8 @@ export function App() {
                     closeSettings();
                     setWorkspaceView("chat");
                     terminals.setExpanded("");
-    toolOutputs.setExpanded("");
+                    toolOutputs.setExpanded("");
+                    setActiveBrowserTabId("");
                     setActiveFileTabId(ft.tabId);
                   }}
                   onDoubleClick={() => pinFileTab(ft.tabId)}
@@ -3944,7 +4412,30 @@ export function App() {
             >
               <div className="new-session-popover-head">
                 <div className="new-session-popover-title">新建</div>
-                <div className="new-session-popover-sub">开启会话，或在当前会话目录启动终端</div>
+                <div className="new-session-popover-sub">开启会话、内置浏览器，或在当前目录启动终端</div>
+              </div>
+              <div className="new-session-section new-session-browser">
+                <div className="new-session-section-head">
+                  <span className="new-session-section-title">内置浏览器</span>
+                  <span className="new-session-section-sub">多标签网页浏览 · 支持 AI 协同操控</span>
+                </div>
+                <div className="new-session-browser-actions">
+                  <button
+                    type="button"
+                    className="new-session-bot-main new-session-project-main"
+                    onClick={() => {
+                      setShowNewSessionMenu(false);
+                      openBrowserTab("");
+                    }}
+                  >
+                    <IconGlobe size={15} />
+                    <span className="new-session-bot-info">
+                      <span className="new-session-bot-name">新建浏览器标签页</span>
+                      <span className="new-session-bot-role">打开新标签或导入 Chrome / Edge 数据</span>
+                    </span>
+                    <IconChevronRight size={13} />
+                  </button>
+                </div>
               </div>
               {terminalBridgeAvailable && (
                 <div className="new-session-section new-session-terminal">
@@ -5015,7 +5506,7 @@ export function App() {
         {/* Center Main White Canvas */}
         <main
           ref={canvasRef}
-          className={`canvas ${canvasFileFxActive ? "bgfx-canvas-on" : ""} ${fileTranslucentActive && canvasFileFxActive ? "bgfx-file-translucent" : ""}`}
+          className={`canvas ${canvasFileFxActive ? "bgfx-canvas-on" : ""} ${fileTranslucentActive && canvasFileFxActive ? "bgfx-file-translucent" : ""}${isBrowserFull && !showSettings && workspaceView === "chat" && !expandedTerminal ? " is-browser-full-hidden" : ""}${isBrowserSplit && !showSettings && workspaceView === "chat" && !expandedTerminal ? " is-browser-split-chat" : ""}`}
         >
           {canvasFileFxActive && (
             <BackgroundFxLayer
@@ -5117,7 +5608,7 @@ export function App() {
               <button className="btn primary" onClick={() => host?.focus(activeChannelId)}>聚焦独立窗口</button>
               <button className="btn" onClick={() => host?.recall(activeChannelId)}>收回会话</button>
             </section>
-          ) : activeFileTab || expandedTerminal ? null : (
+          ) : activeFileTab || isBrowserFull || expandedTerminal ? null : (
             <>
           {daemonError && (
             <div className="approval-strip" style={{ background: "#fef2f2", borderColor: "#fecaca" }}>
@@ -6614,7 +7105,7 @@ export function App() {
               showToastMsg(`批注已加入「${target.name}」草稿`);
             }} />}
           {openFileTabs.filter(tab => tab.isDirty || tab === activeFileTab).map(tab => {
-            const isHidden = showSettings || workspaceView !== "chat" || tab !== activeFileTab;
+            const isHidden = showSettings || workspaceView !== "chat" || isBrowserFull || tab !== activeFileTab;
             if (tab.scope === "git-changes" && tab.channelId) {
               const targetChannel = channelMap.get(tab.channelId);
               return (
@@ -6653,6 +7144,62 @@ export function App() {
           })}
           {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         </main>
+        <BrowserTabHost
+          ref={browserHostRef}
+          tabs={openBrowserTabs}
+          activeTabId={activeBrowserTabId}
+          hidden={showSettings || workspaceView !== "chat" || !activeBrowserTabId || Boolean(expandedTerminal)}
+          layoutMode={browserLayoutMode}
+          splitWidth={browserSplitWidth}
+          resizeHandle={
+            <PanelResizeHandle
+              side="right"
+              onResize={(w) => setBrowserSplitWidth(w)}
+            />
+          }
+          onSetLayoutMode={(nextMode) => {
+            setBrowserLayoutMode(nextMode);
+            if (nextMode === "full") setActiveFileTabId("");
+          }}
+          history={browserHistory}
+          cursorByTab={browserCursorByTab}
+          authNoticeByTab={browserAuthNoticeByTab}
+          onMetaChange={handleBrowserMetaChange}
+          onHistoryRecord={handleBrowserHistoryRecord}
+          onOpenImport={(partition) => {
+            const label =
+              partition === "persist:haoagent-browser-work"
+                ? "工作"
+                : partition === "haoagent-browser-isolated"
+                  ? "临时无痕"
+                  : "默认";
+            setBrowserImportModal({ partition, profileLabel: label });
+          }}
+          onToggleTakeover={handleBrowserToggleTakeover}
+          onDismissAuthNotice={(tabId) =>
+            setBrowserAuthNoticeByTab((prev) => ({ ...prev, [tabId]: null }))
+          }
+          onNewTab={(url, profileId) =>
+            openBrowserTab(
+              url || "",
+              profileId || "default",
+              undefined,
+              activeBrowserTabIdRef.current ? browserLayoutModeRef.current : "full"
+            )
+          }
+          onCloseTab={(tabId) => closeBrowserTab(tabId)}
+          onSendToChat={activeChannelId ? handleBrowserSendToChat : undefined}
+          onToast={showToastMsg}
+        />
+        {browserImportModal && (
+          <BrowserDataImportModal
+            partition={browserImportModal.partition}
+            profileLabel={browserImportModal.profileLabel}
+            onClose={() => setBrowserImportModal(null)}
+            onHistoryImported={() => void refreshDesktopBrowserHistory()}
+            onToast={showToastMsg}
+          />
+        )}
 
         {floating.tabs.length > 0 && <React.Suspense fallback={null}><TerminalDock state={floating} agentContext={floatingAgentContext} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
         {/* Right Inspector Panel */}
