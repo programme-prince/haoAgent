@@ -15,6 +15,57 @@ import type { RuntimeEvent } from "@haoagent/shared";
 
 afterEach(() => vi.restoreAllMocks());
 
+it("pairs only measured Codex requests and ignores repeated totals and context snapshots", async () => {
+  let notify!: (method: string, params: Record<string, unknown>) => void;
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation(cb => { notify = cb; });
+  vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async method =>
+    method === "thread/start" ? { thread: { id: "test" }, approvalPolicy: "on-request", sandbox: { type: "workspaceWrite" } } : {});
+  const session = await new CodexAppServerAdapter().createSession({
+    botId: "bot", botName: "bot", channelId: "ch", cwd: process.cwd(), systemPrompt: "",
+    runtimeConfig: {}, approvalPolicy: "ask-all", mcpServers: [],
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  const stream = session.sendTurn("go");
+  const delta = () => notify("item/agentMessage/delta", { delta: "abc" });
+  const bill = (totalTokens: number, outputTokens: number, reasoningOutputTokens = 0) =>
+    notify("thread/tokenUsage/updated", { tokenUsage: {
+      last: { inputTokens: outputTokens ? 10 : 0, outputTokens, reasoningOutputTokens }, total: { totalTokens },
+    } });
+  notify("item/started", { item: { type: "commandExecution", id: "x" } });
+  bill(8000, 1800);
+  delta();
+  clock.mockReturnValue(1100);
+  delta();
+  bill(8210, 200);
+  bill(8000, 1800);
+  bill(19334, 0);
+  delta();
+  clock.mockReturnValue(1300);
+  delta();
+  bill(8420, 200, 160);
+  const withoutTotal = () => notify("thread/tokenUsage/updated", {
+    tokenUsage: { last: { inputTokens: 10, outputTokens: 60 } },
+  });
+  delta();
+  clock.mockReturnValue(1600);
+  delta();
+  withoutTotal();
+  withoutTotal();
+  delta();
+  clock.mockReturnValue(1900);
+  delta();
+  withoutTotal();
+  notify("turn/completed", { turn: { status: "completed" } });
+  const events = [];
+  for await (const e of stream) if (e.type === "usage") events.push(e);
+  expect(events.map(e => [e.usage.output, e.requests?.[0]?.genMs])).toEqual([
+    [1800, undefined], [200, 1000], [200, undefined], [60, 300], [60, 300],
+  ]);
+  await session.close();
+});
+
 it.each([true, undefined])("requires native tool isolation before sending a side question (ack %s)", async ack => {
   vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
   vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();

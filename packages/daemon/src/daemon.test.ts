@@ -157,6 +157,26 @@ describe("haoAgent Daemon end-to-end", () => {
     }));
   });
 
+  it.each(["codex-app", "claude-sdk", "opencode", "pi"] as const)("uses paired request timings for %s and still bills untimed tokens", async runtimeType => {
+    const bot = daemon.botRegistry.createBot({ id: "speed", name: "Speed", role: "", persona: "", avatar: "",
+      runtimeType, runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const channel = daemon.collabEngine.getChannel(`ch_dm_${bot.id}`)!;
+    const usage = (output: number) => ({ input: 100, cached: 0, output, model: "model" });
+    vi.spyOn(daemon.runtimeManager, "createSession").mockResolvedValue({ id: "tps",
+      async *sendTurn() {
+        yield { type: "usage", key: "a", live: true, usage: usage(1) };
+        yield { type: "usage", key: "model", usage: { ...usage(1000), input: 300 }, requests: [
+          { id: "a", genMs: 1000, usage: usage(300) },
+          { id: "b", genMs: 2000, usage: usage(300) },
+          { id: "c", usage: usage(400) },
+        ] };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: "done" };
+      }, async resolveApproval() {}, async close() {}, async cancelTurn() {} });
+    await daemon.collabEngine.runBotTurn({ botId: bot.id, channel, traceId: "tps", prompt: "go", parentMessageId: null, hopDepth: 0 });
+    const stats = (await (await fetch(`${daemon.baseUrl}/api/v1/channels/${channel.id}/stats`)).json()).stats;
+    expect(stats).toMatchObject({ totalInputTokens: 300, totalOutputTokens: 1000, outputTps: 200 });
+  });
+
   it("discards streamed usage when a turn ends without its authoritative roll-up", async () => {
     const bot = daemon.botRegistry.createBot({ id: "live-fail", name: "Live fail", role: "", persona: "", avatar: "",
       runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });

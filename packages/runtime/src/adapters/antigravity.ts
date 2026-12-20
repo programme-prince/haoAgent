@@ -150,6 +150,7 @@ class AntigravitySession implements RuntimeSession {
 
         const evType = String(parsed.type || "");
         if (evType === "result" || evType === "usage") {
+          // These are replaceable turn snapshots, with no request/stream pairing.
           const usage = tokenUsage("generic", parsed.usage ?? parsed, parsed.model);
           if (usage) queue.push({ type: "usage", usage, key: "result" });
         }

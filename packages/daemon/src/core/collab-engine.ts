@@ -124,6 +124,7 @@ import {
 } from "./message-revision.js";
 import { isRoutingGroupModel, ModelPricingService } from "./model-pricing.js";
 import { MagpieUsageResolver } from "./magpie-usage.js";
+import { TurnGenerationMetrics } from "./generation-metrics.js";
 import { computeChannelSessionStats, type ActiveTurnTimerState } from "./session-stats.js";
 
 const GROUP_REPLY_CONCURRENCY = 3;
@@ -2666,11 +2667,7 @@ export class CollabEngine implements HubBackendBridge {
     let awaitingFirstToken = true;
     let ttftSumMs = 0;
     let ttftCount = 0;
-    let genSegStartMs: number | null = null;
-    let genLastDeltaMs = 0;
-    let genDeltaCount = 0;
-    let genMs = 0;
-    const turnOutputByKey = new Map<string, number>();
+    const generation = new TurnGenerationMetrics();
     let finalizedTurnMetrics: {
       durationMs: number;
       approvalWaitMs: number;
@@ -2686,23 +2683,6 @@ export class CollabEngine implements HubBackendBridge {
           (turnTimer.pausedAtMs !== null ? Math.max(0, now - turnTimer.pausedAtMs) : 0)
         : 0;
 
-    const finishGenSegment = (end: number) => {
-      if (genSegStartMs === null) return;
-      const span = end - genSegStartMs;
-      // A single non-streaming delta carries no timing signal; require a real stream span so TPS is not wildly inflated.
-      if (genDeltaCount >= 2 && span >= 100) {
-        genMs += span;
-      }
-      genSegStartMs = null;
-      genDeltaCount = 0;
-    };
-
-    const flushGenSegment = (endNow?: number) => {
-      if (genSegStartMs === null) return;
-      const end = endNow !== undefined && endNow - genLastDeltaMs <= 1000 ? endNow : genLastDeltaMs;
-      finishGenSegment(end);
-    };
-
     const recordStreamDelta = () => {
       if (!turnTimer) return;
       const now = Date.now();
@@ -2712,19 +2692,6 @@ export class CollabEngine implements HubBackendBridge {
         ttftSumMs += ttft;
         ttftCount += 1;
         awaitingFirstToken = false;
-      }
-      if (genSegStartMs === null) {
-        genSegStartMs = now;
-        genLastDeltaMs = now;
-        genDeltaCount = 1;
-      } else if (now - genLastDeltaMs > 3000) {
-        finishGenSegment(genLastDeltaMs);
-        genSegStartMs = now;
-        genLastDeltaMs = now;
-        genDeltaCount = 1;
-      } else {
-        genLastDeltaMs = now;
-        genDeltaCount += 1;
       }
     };
 
@@ -3165,24 +3132,31 @@ export class CollabEngine implements HubBackendBridge {
               VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
               input=excluded.input, output=excluded.output, cached=excluded.cached,
               cache_write=excluded.cache_write, reported_cost_usd=excluded.reported_cost_usd, model=excluded.model`);
+            // Keep provisional keys stable even when the router finishes logging
+            // between message_start and message_delta.
             if (ev.live) {
               liveUsageRows = true;
             } else {
-              turnOutputByKey.set(eventKey, output);
               if (liveUsageRows) {
                 this.db.prepare("DELETE FROM token_usage WHERE message_id = ? AND event_key LIKE 'live:%'").run(botMessage.id);
                 liveUsageRows = false;
               }
+              const routed = ev.requests && currentExternalSessionId && turnTimer && isRoutingGroupModel(recordedModel)
+                ? this.magpieUsage.turnRequests(currentExternalSessionId, turnTimer.startedAtMs, Date.now() + 1, recordedModel)
+                : [];
+              generation.record(eventKey, ev, routed);
             }
-            const resolvedSegments =
-              isRoutingGroupModel(recordedModel) && currentExternalSessionId
+            const resolvedSegments = !ev.live && isRoutingGroupModel(recordedModel) && currentExternalSessionId
                 ? this.magpieUsage.resolveGroupUsage({
                     sessionIds: [currentExternalSessionId],
                     reqModel: recordedModel,
                     atMs: Date.now(),
                     input,
                     output,
+                    cached,
+                    cacheWrite,
                     turnStartMs: turnTimer?.startedAtMs,
+                    exactTurn: !!ev.requests,
                   })
                 : null;
             if (resolvedSegments && resolvedSegments.length > 0) {
@@ -3221,7 +3195,6 @@ export class CollabEngine implements HubBackendBridge {
             this.emitChannelStats(params.channel.id, params.traceId);
           } catch (error) { console.warn("无法记录 Token 用量", error); }
         } else if (ev.type === "compaction") {
-          flushGenSegment();
           blocks.push(ev);
           syncLiveSnapshot("force");
           this.eventBus.emit(params.channel.id, params.traceId, {
@@ -3324,9 +3297,6 @@ export class CollabEngine implements HubBackendBridge {
             botId: bot.id,
             toolCall: merged,
           });
-          if (merged.status === "running" || merged.status === "pending") {
-            flushGenSegment(Date.now());
-          }
           if ((merged.status === "completed" || merged.status === "error") && waitingApprovals === 0 && !getRunningToolLabel()) {
             setLiveActivityPhase("thinking", "等待下一步响应");
             markNextStepStart();
@@ -3335,7 +3305,6 @@ export class CollabEngine implements HubBackendBridge {
         } else if (ev.type === "approval_request") {
           const approvalSignal = ev.signal ? AbortSignal.any([turnApprovalSignal, ev.signal]) : turnApprovalSignal;
           if (approvalSignal.aborted) continue;
-          flushGenSegment();
           waitingApprovals++;
           if (waitingApprovals === 1 && turnTimer && turnTimer.pausedAtMs === null) {
             turnTimer.pausedAtMs = Date.now();
@@ -3373,7 +3342,6 @@ export class CollabEngine implements HubBackendBridge {
             }
           });
         } else if (ev.type === "error") {
-          flushGenSegment();
           approvalLifetime.abort();
           clearStallTimer();
           setRuntimeNotice(ev.message);
@@ -3383,7 +3351,6 @@ export class CollabEngine implements HubBackendBridge {
           const lastBlock = blocks[blocks.length - 1];
           appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
         } else if (ev.type === "turn_complete") {
-          flushGenSegment(Date.now());
           approvalLifetime.abort();
           clearStallTimer();
           if (ev.finalText && !content.trim()) {
@@ -3406,7 +3373,6 @@ export class CollabEngine implements HubBackendBridge {
         appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
       }
     } finally {
-      flushGenSegment(Date.now());
       // A turn that ends without its authoritative roll-up (error, cancel, empty reply)
       // must not leave provisional rows behind as if they were real usage.
       if (liveUsageRows) {
@@ -3420,15 +3386,12 @@ export class CollabEngine implements HubBackendBridge {
         const now = Date.now();
         const approvalWaitMs = currentPausedMs(now);
         const durationMs = Math.max(0, now - turnTimer.startedAtMs - approvalWaitMs);
-        let turnOutputTokens = 0;
-        for (const out of turnOutputByKey.values()) turnOutputTokens += out;
         finalizedTurnMetrics = {
           durationMs,
           approvalWaitMs,
           ttftSumMs,
           ttftCount,
-          genMs: genMs > 0 && turnOutputTokens > 0 ? genMs : 0,
-          genOutputTokens: genMs > 0 && turnOutputTokens > 0 ? turnOutputTokens : 0,
+          ...generation.totals(),
         };
         const channelTimers = this.activeTurnTimers.get(params.channel.id);
         channelTimers?.delete(turnTimer);
@@ -3529,14 +3492,15 @@ export class CollabEngine implements HubBackendBridge {
             `INSERT INTO turn_metrics (
                message_id, channel_id, bot_id, runtime,
                duration_ms, approval_wait_ms, ttft_sum_ms, ttft_count,
-               gen_ms, gen_output_tokens, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               gen_ms, gen_output_tokens, created_at, request_timed
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
              ON CONFLICT(message_id) DO UPDATE SET
                duration_ms = excluded.duration_ms,
                approval_wait_ms = excluded.approval_wait_ms,
                ttft_sum_ms = excluded.ttft_sum_ms,
                ttft_count = excluded.ttft_count,
                gen_ms = excluded.gen_ms,
+               request_timed = excluded.request_timed,
                gen_output_tokens = excluded.gen_output_tokens`
           )
           .run(

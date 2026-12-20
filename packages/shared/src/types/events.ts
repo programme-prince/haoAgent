@@ -83,6 +83,12 @@ export type RuntimeEvent =
        * runs and replaces it with the authoritative roll-up reported at turn end.
        */
       live?: boolean;
+      /**
+       * Completed requests from this turn only. The same id replaces a prior sample.
+       * Only paired output and generation time may contribute to TPS. A missing
+       * duration or a turn-only bill still counts towards usage and cost.
+       */
+      requests?: Array<{ id: string; usage: import("./channel.js").TokenUsage; genMs?: number }>;
     }
   | { type: "runtime_notice"; message: string; meta?: RuntimeNoticeMeta }
   | { type: "runtime_activity"; phase?: RuntimeActivityPhase; message?: string }

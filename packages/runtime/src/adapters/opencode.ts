@@ -1,4 +1,5 @@
 import { tokenUsage } from "../usage.js";
+import { RequestClock, requestUsage } from "../request-timing.js";
 import { probeOpenCodeAuthStatus } from "../auth-status.js";
 import { truncateToolPreview } from "../preview.js";
 import {
@@ -1160,6 +1161,34 @@ export function getOpenCodeDbPath(homeDir = os.homedir()): string {
   );
 }
 
+// streamed is the end of the model stream. completed can include tool execution.
+export function openCodeGenerationMs(time: unknown): number | undefined {
+  const { firstToken, streamed } = (time ?? {}) as { firstToken?: number; streamed?: number };
+  if (firstToken && streamed && Number.isSafeInteger(firstToken) && Number.isSafeInteger(streamed)
+      && firstToken > 0 && streamed > firstToken) return streamed - firstToken;
+}
+
+export function readOpenCodeTimings(requests: { sessionId: string; messageId: string; output: number }[],
+  dbPath = getOpenCodeDbPath()): Map<string, number> {
+  const timings = new Map<string, number>();
+  if (!requests.length || !fs.existsSync(dbPath)) return timings;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const query = db.prepare(`SELECT json_extract(data,'$.time.firstToken') AS firstToken,
+      json_extract(data,'$.time.streamed') AS streamed FROM session_message
+      WHERE id=? AND session_id=? AND type='assistant'
+      AND json_extract(data,'$.tokens.output') + coalesce(json_extract(data,'$.tokens.reasoning'),0) = ?`);
+    for (const { messageId, sessionId, output } of requests) {
+      const ms = openCodeGenerationMs(query.get(messageId, sessionId, output));
+      if (ms) timings.set(messageId, ms);
+    }
+  } catch {
+    // Older or remote servers may not expose a local v2 database.
+  } finally { db?.close(); }
+  return timings;
+}
+
 export function readOpenCodeModelFromDb(
   params: { messageId?: string; sessionId?: string },
   dbPath = getOpenCodeDbPath()
@@ -1550,6 +1579,11 @@ export class OpenCodeServerSession implements RuntimeSession {
   private currentStepModel?: string;
   private fallbackUsageModel?: string;
   private stepCount = 0;
+  private stepId?: string;
+  private stepClock = new RequestClock();
+  private stepHasTools = false;
+  private stepHasReasoning = false;
+  private compactionIndex = 0;
   private toolCalls = new Map<string, ToolCallSnapshot>();
   private toolNames = new Map<string, string>();
   private commandOutputs = new Map<string, CommandOutput>();
@@ -1870,12 +1904,17 @@ export class OpenCodeServerSession implements RuntimeSession {
       return;
     }
 
+    const messageId = typeof data.assistantMessageID === "string" ? data.assistantMessageID || undefined : undefined;
+    const sameStep = !this.stepId || !messageId || messageId === this.stepId;
     if (evType === "session.step.started") {
       this.stepCount += 1;
+      this.stepId = messageId;
+      this.stepClock.reset();
+      this.stepHasTools = this.stepHasReasoning = false;
       const stepModel = formatOpenCodeModelRef(
         data.model as { providerID?: unknown; id?: unknown } | undefined
       );
-      if (stepModel) this.currentStepModel = stepModel;
+      this.currentStepModel = stepModel || undefined;
       queue.push({ type: "runtime_activity", phase: "thinking" });
       return;
     }
@@ -1891,6 +1930,10 @@ export class OpenCodeServerSession implements RuntimeSession {
     if (evType === "session.reasoning.delta") {
       const delta = typeof data.delta === "string" ? data.delta : "";
       if (delta) {
+        if (sameStep) {
+          this.stepHasReasoning = true;
+          this.stepClock.delta();
+        }
         const text = this.thoughtState.needSeparator ? `\n\n${delta}` : delta;
         this.thoughtState.needSeparator = false;
         this.thoughtState.hasEmitted = true;
@@ -1902,6 +1945,7 @@ export class OpenCodeServerSession implements RuntimeSession {
     if (evType === "session.text.delta") {
       const delta = typeof data.delta === "string" ? data.delta : "";
       if (delta) {
+        if (sameStep) this.stepClock.delta();
         this.accumulatedText += delta;
         queue.push({ type: "text_delta", text: delta });
       }
@@ -1909,6 +1953,7 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
 
     const toolCallId = String(data.callID || data.id || "");
+    if (sameStep && evType.startsWith("session.tool.")) this.stepHasTools = true;
     if (evType === "session.tool.input.started") {
       const callId = toolCallId || crypto.randomBytes(4).toString("hex");
       const toolName = String(data.name || data.tool || "tool");
@@ -2027,29 +2072,27 @@ export class OpenCodeServerSession implements RuntimeSession {
       return;
     }
 
-    if (evType === "session.step.ended") {
+    if (evType === "session.step.ended" || evType === "session.step.failed") {
       const modelId = this.currentStepModel || this.fallbackUsageModel;
       const usage = tokenUsage("opencode", data.tokens, modelId, data.cost);
       if (usage) {
-        const key =
-          typeof data.assistantMessageID === "string" ? data.assistantMessageID : undefined;
-        queue.push({ type: "usage", usage, key });
+        const id = messageId ?? this.stepId;
+        const key = id ?? `step:${this.stepCount}`;
+        const hidden = !!(data.tokens as { reasoning?: number })?.reasoning && !this.stepHasReasoning;
+        const native = openCodeGenerationMs(data.time ?? data) ??
+          (id && this.externalSessionId && !this.customConnection
+            ? readOpenCodeTimings([{ sessionId: this.externalSessionId, messageId: id, output: usage.output }]).get(id)
+            : undefined);
+        const ms = native ?? (sameStep && !this.stepHasTools && !hidden ? this.stepClock.duration() : undefined);
+        queue.push(requestUsage(key, usage, ms));
       }
-      return;
-    }
-
-    if (evType === "session.step.failed") {
-      const modelId = this.currentStepModel || this.fallbackUsageModel;
-      const usage = tokenUsage("opencode", data.tokens, modelId, data.cost);
-      if (usage) {
-        const key =
-          typeof data.assistantMessageID === "string" ? data.assistantMessageID : undefined;
-        queue.push({ type: "usage", usage, key });
-      }
+      if (sameStep) this.stepClock.reset();
       return;
     }
 
     if (evType === "session.retry.scheduled") {
+      this.stepClock.reset();
+      this.stepHasReasoning = false;
       const attempt = typeof data.attempt === "number" ? data.attempt : 1;
       const at = typeof data.at === "number" ? data.at : Date.now();
       const delaySec = Math.max(1, Math.ceil((at - Date.now()) / 1000));
@@ -2067,6 +2110,8 @@ export class OpenCodeServerSession implements RuntimeSession {
     if (evType === "session.status") {
       const st = data.status as { type?: string; message?: string; attempt?: number; next?: number } | undefined;
       if (st?.type === "retry") {
+        this.stepClock.reset();
+        this.stepHasReasoning = false;
         const delaySec =
           typeof st.next === "number" ? Math.max(1, Math.ceil((st.next - Date.now()) / 1000)) : 3;
         queue.push({
@@ -2080,6 +2125,8 @@ export class OpenCodeServerSession implements RuntimeSession {
     }
 
     if (evType === "session.compaction.started") {
+      this.compactionIndex++;
+      this.stepClock.reset();
       queue.push({ type: "runtime_activity", phase: "compacting" });
       return;
     }
@@ -2089,7 +2136,8 @@ export class OpenCodeServerSession implements RuntimeSession {
         data.model as { providerID?: unknown; id?: unknown } | undefined
       );
       const usage = tokenUsage("opencode", data.tokens, compactModel || this.currentStepModel || this.fallbackUsageModel, data.cost);
-      if (usage) queue.push({ type: "usage", usage });
+      if (usage) queue.push({ type: "usage", usage, key: `compaction:${messageId ?? data.id ?? this.compactionIndex}` });
+      this.stepClock.reset();
       queue.push({ type: "compaction" });
       return;
     }
@@ -2178,6 +2226,10 @@ export class OpenCodeServerSession implements RuntimeSession {
     this.accumulatedText = "";
     this.thoughtState = { hasEmitted: false, needSeparator: false };
     this.stepCount = 0;
+    this.compactionIndex = 0;
+    this.currentStepModel = this.stepId = undefined;
+    this.stepClock.reset();
+    this.stepHasTools = this.stepHasReasoning = false;
     this.toolCalls.clear();
     this.toolNames.clear();
     this.clearCommandOutputs();

@@ -1,4 +1,5 @@
 import { tokenUsage } from "../usage.js";
+import { RequestClock, requestUsage } from "../request-timing.js";
 import { probePiAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -84,6 +85,9 @@ class PiSession implements RuntimeSession {
     let stderrText = "";
     let lineBuffer = "";
     const toolCalls = new Map<string, ToolCallSnapshot>();
+    const clock = new RequestClock();
+    let messageIndex = 0;
+    let streaming = false;
 
     try {
       const child = spawn(binary, args, {
@@ -120,13 +124,25 @@ class PiSession implements RuntimeSession {
         }
 
         const evType = String(parsed.type || "");
-        if (evType === "message_end") {
+        if (evType === "message_start") {
+          clock.reset();
+          streaming = true;
+          messageIndex++;
+        } else if (evType === "message_end") {
           const msg = parsed.message as Record<string, unknown> | undefined;
           const usage = msg?.role === "assistant" && tokenUsage("pi", msg.usage, msg.model);
-          if (usage) queue.push({ type: "usage", usage });
+          if (usage) {
+            const key = typeof msg.id === "string" && msg.id ? msg.id :
+              typeof msg.timestamp === "number" ? `at:${msg.timestamp}` : `message:${messageIndex}`;
+            queue.push(requestUsage(key, usage, clock.duration()));
+          }
+          streaming = false;
+          clock.reset();
         } else if (evType === "message_update") {
+          if (!streaming) { streaming = true; messageIndex++; }
           const ev = (parsed.assistantMessageEvent as Record<string, unknown>) ?? {};
           const kind = String(ev.type || "");
+          if (["text_delta", "thinking_delta", "toolcall_delta"].includes(kind) && ev.delta) clock.delta();
           if (kind === "text_delta" && typeof ev.delta === "string") {
             finalText += ev.delta;
             queue.push({ type: "text_delta", text: ev.delta });
@@ -136,10 +152,12 @@ class PiSession implements RuntimeSession {
             queue.push({ type: "thought_delta", text: ev.delta });
           }
         } else if (evType === "auto_compaction_start" || evType === "compaction_start") {
+          clock.reset();
           queue.push({ type: "runtime_activity", phase: "compacting" });
         } else if (evType === "auto_compaction_end" || evType === "compaction_end") {
           queue.push({ type: "compaction" });
         } else if (evType === "tool_execution_start" || evType === "tool_execution_end") {
+          clock.reset();
           const callId = String(parsed.toolCallId || crypto.randomBytes(4).toString("hex"));
           const existing = toolCalls.get(callId);
           const snap: ToolCallSnapshot = {

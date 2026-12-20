@@ -1,6 +1,24 @@
 import { expect, it } from "vitest";
 import { PiAdapter } from "./pi.js";
 
+it("assigns each Pi assistant message its own usage key and timing boundary", async () => {
+  const message = { role: "assistant", usage: { input: 10, output: 20 } };
+  const events = [
+    { type: "message_start" }, { type: "message_end", message: { ...message, id: "a" } },
+    { type: "message_start" }, { type: "message_end", message: { ...message, id: "b" } },
+    { type: "message_end", message: { ...message, id: "b" } },
+  ];
+  const session = await new PiAdapter().createSession({
+    botId: "test", botName: "test", channelId: "test", cwd: process.cwd(),
+    systemPrompt: "", mcpServers: [], approvalPolicy: "ask-all",
+    runtimeConfig: { binary: process.execPath,
+      args: ["-e", `for(const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event))`, "--"] },
+  });
+  const keys = [];
+  for await (const e of session.sendTurn("test")) if (e.type === "usage") keys.push([e.key, e.requests?.[0]?.genMs]);
+  expect(keys).toEqual([["a", undefined], ["b", undefined], ["b", undefined]]);
+});
+
 it("sends a private Pi question through stdin with tools, extensions and persistence disabled", async () => {
   const session = await new PiAdapter().createSession({
     botId: "test", botName: "test", channelId: "side", cwd: process.cwd(),

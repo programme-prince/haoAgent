@@ -4,6 +4,9 @@ import path from "node:path";
 
 export interface MagpieUsageEntry {
   routeId: string;
+  responseId?: string;
+  genMs?: number;
+  status?: number;
   tMs: number;
   req: string;
   actualModel: string;
@@ -116,6 +119,8 @@ export class MagpieUsageResolver {
 
         const tMs = typeof raw.t === "string" ? Date.parse(raw.t) : Number.NaN;
         if (!Number.isFinite(tMs)) continue;
+        // A failed attempt and its successful retry can share a route id.
+        if (typeof raw.status === "number" && raw.status !== 200) continue;
 
         const routeId =
           raw.route_id !== undefined && raw.route_id !== null
@@ -132,8 +137,13 @@ export class MagpieUsageResolver {
         const inputFull = inUncached + (cacheRead ?? 0) + (cacheWrite ?? 0);
         const output = num(raw.out);
 
+        const duration = num(raw.ms);
+        const ttft = num(raw.ttft_ms);
         const entry: MagpieUsageEntry = {
           routeId,
+          responseId: typeof raw.response_id === "string" ? raw.response_id : undefined,
+          status: num(raw.status),
+          genMs: ttft > 0 && duration > ttft ? duration - ttft : undefined,
           tMs,
           req: normalizeReq(req),
           actualModel,
@@ -168,6 +178,21 @@ export class MagpieUsageResolver {
     }
   }
 
+  /** Request start times, with no fuzzy overlap into adjacent turns. */
+  turnRequests(sessionId: string, start: number, end: number, model?: string): MagpieUsageEntry[] {
+    if (!sessionId || !Number.isFinite(start) || !Number.isFinite(end)) return [];
+    this.refresh();
+    const seen = new Set<string>();
+    const req = model && normalizeReq(model);
+    return (this.bySession.get(sessionId) ?? []).filter(e => {
+      if (req && req !== e.req) return false;
+      if (e.tMs < start || e.tMs >= end || e.status !== 200 || !e.responseId || !e.output) return false;
+      if (seen.has(e.responseId)) return false;
+      seen.add(e.responseId);
+      return true;
+    });
+  }
+
   /**
    * Resolves a `group/*` usage record into the actual served model segment(s) recorded by Magpie.
    * Returns `null` when no confident match exists (caller must keep the model as unknown/unpriced).
@@ -181,6 +206,7 @@ export class MagpieUsageResolver {
     cached?: number | null;
     cacheWrite?: number | null;
     turnStartMs?: number;
+    exactTurn?: boolean;
   }): ResolvedGroupSegment[] | null {
     if (!params.sessionIds.length || !params.reqModel.trim().toLowerCase().startsWith("group/")) {
       return null;
@@ -191,8 +217,8 @@ export class MagpieUsageResolver {
     // When explicit turn bounds are passed (live turn), scope to that turn; for historical rows
     // (where Claude Code's modelUsage can report cumulative session totals across hours), scan
     // all entries of this exact session UUID up to `atMs + 10s`.
-    const windowStart = params.turnStartMs !== undefined ? params.turnStartMs - 5_000 : 0;
-    const windowEnd = params.atMs + 10_000;
+    const windowStart = params.turnStartMs !== undefined ? params.turnStartMs - (params.exactTurn ? 0 : 5_000) : 0;
+    const windowEnd = params.atMs + (params.exactTurn ? 0 : 10_000);
 
     const candidates: MagpieUsageEntry[] = [];
     const seen = new Set<string>();
@@ -258,7 +284,7 @@ export class MagpieUsageResolver {
     }
 
     // 4. When explicit turn bounds are known and all requests in the turn exist, use them if tokens are very close
-    if (params.turnStartMs !== undefined) {
+    if (params.turnStartMs !== undefined && !params.exactTurn) {
       const turnEntries = candidates.filter(
         (c) => c.tMs >= params.turnStartMs! - 3_000 && c.tMs <= params.atMs + 5_000
       );
