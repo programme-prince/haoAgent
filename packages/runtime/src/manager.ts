@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { RuntimeCapabilities, RuntimeContextUsage, RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
-import { AntigravityAdapter } from "./adapters/antigravity.js";
+import { AntigravityAdapter, clearAntigravityModelsCache } from "./adapters/antigravity.js";
 import { ClaudeSdkAdapter } from "./adapters/claude-sdk.js";
 import { CodexAppServerAdapter } from "./adapters/codex-app.js";
 import { MockRuntimeAdapter } from "./adapters/mock.js";
@@ -337,6 +337,9 @@ export class RuntimeManager {
   invalidateHealthCache(type?: RuntimeType): void {
     if (type) this.lastHealthCache.delete(type);
     else this.lastHealthCache.clear();
+    if (!type || type === "antigravity") {
+      clearAntigravityModelsCache();
+    }
   }
 
   private resolveRuntimeEnv(type: RuntimeType, explicitEnv?: Record<string, string>): Record<string, string> | undefined {
@@ -487,6 +490,9 @@ export class RuntimeManager {
     binaryOverride?: string,
     options?: { checkUpdates?: boolean; forceRefresh?: boolean }
   ): Promise<RuntimeHealthInfo> {
+    if (options?.forceRefresh && type === "antigravity") {
+      clearAntigravityModelsCache();
+    }
     const adapter = this.getAdapter(type);
     const info = await adapter.checkHealth(binaryOverride, this.resolveRuntimeEnv(type));
     const pkgName = NPM_INSTALLERS[type]?.packageName;

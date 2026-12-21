@@ -68,9 +68,12 @@ import {
   UpdateChannelInputSchema,
   UpdateGlobalMcpInputSchema,
   UpdateWorkItemInputSchema,
+  type AiAccountsSnapshot,
+  type AiProviderAccountGroup,
   type BotFileNode,
   type ChannelRecord,
   type OfferStatus,
+  type RuntimeHealthInfo,
   type TerminalControlOwner,
   type TerminalDescriptor,
   type BrowserAgentOpResult,
@@ -136,6 +139,96 @@ import { discoverLocalSkills, readLocalSkillContent, syncBotSkills } from "./cor
 import { openDaemonDatabase } from "./db/schema.js";
 import { CheckpointRecovery } from "./core/checkpoint-recovery.js";
 import type { WindowProbeProvider } from "./core/recovery-windows.js";
+
+function resolveActiveAccountDisplay(
+  group: AiProviderAccountGroup | undefined,
+  fallbackDetail?: string
+): { label?: string; email?: string } {
+  if (group) {
+    if (group.isolationMode === "native-vault") {
+      const live = group.currentNativeAccount;
+      if (live) {
+        const matched = live.matchedAccountId
+          ? group.accounts.find((a) => a.id === live.matchedAccountId)
+          : undefined;
+        const email = live.email || matched?.email || undefined;
+        const label = matched?.displayName?.trim() || email || undefined;
+        return { label, email };
+      }
+      return {};
+    }
+    if (group.activeAccountId) {
+      const active = group.accounts.find((a) => a.id === group.activeAccountId);
+      if (active) {
+        const email = active.email || undefined;
+        const label = active.displayName?.trim() || email || undefined;
+        return { label, email };
+      }
+    }
+    const sysEmail = group.systemDefaultStatus?.email || undefined;
+    if (sysEmail) {
+      return { label: sysEmail, email: sysEmail };
+    }
+  }
+  const emailMatch = fallbackDetail?.match(/([^\s（()）,，;；@]+@[^\s（()）,，;；。@]+)/);
+  if (emailMatch?.[1]) {
+    return { label: emailMatch[1], email: emailMatch[1] };
+  }
+  return {};
+}
+
+export function enrichRuntimeHealthWithAccounts(
+  runtimes: RuntimeHealthInfo[],
+  accountsSnapshot: AiAccountsSnapshot | null
+): RuntimeHealthInfo[] {
+  const providerMap = new Map<string, AiProviderAccountGroup>(
+    (accountsSnapshot?.providers ?? []).map((p) => [p.provider, p])
+  );
+  return runtimes.map((rt) => {
+    if (!rt.available) return rt;
+    const group = providerMap.get(rt.type);
+
+    if (rt.type === "antigravity" && (!rt.authStatus || rt.authStatus === "unknown")) {
+      const live = group?.currentNativeAccount;
+      if (live) {
+        const { label, email } = resolveActiveAccountDisplay(group);
+        const detailAccount =
+          label && email && label !== email ? `${label} · ${email}` : label || email;
+        return {
+          ...rt,
+          authStatus: "authenticated" as const,
+          authLabel: label ? `已登录（${label}）` : "已登录",
+          authDetail: detailAccount ? `官方账号已登录（${detailAccount}）` : "官方账号已登录",
+        };
+      }
+      return {
+        ...rt,
+        authStatus: "unauthenticated" as const,
+        authLabel: "未登录",
+        authDetail: "尚未登录",
+      };
+    }
+
+    if (rt.authStatus === "authenticated" && (!rt.authLabel || rt.authLabel === "已登录")) {
+      const { label, email } = resolveActiveAccountDisplay(group, rt.authDetail);
+      if (label) {
+        const detailAccount =
+          email && label !== email ? `${label} · ${email}` : label;
+        const nextDetail =
+          rt.authDetail && rt.authDetail.includes(label)
+            ? rt.authDetail
+            : `官方账号已登录（${detailAccount}）`;
+        return {
+          ...rt,
+          authLabel: `已登录（${label}）`,
+          authDetail: nextDetail,
+        };
+      }
+    }
+
+    return rt;
+  });
+}
 
 export interface DaemonServerOptions {
   windowOccupancy?: WindowProbeProvider;
@@ -1206,27 +1299,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           runtimeManager.checkAllHealth(overrides, { forceRefresh }),
           aiAccountStore.getSnapshot().catch(() => null),
         ]);
-        const agyGroup = accountsSnapshot?.providers.find((p) => p.provider === "antigravity");
-        const enriched = runtimes.map((rt) => {
-          if (rt.type === "antigravity" && rt.available && (!rt.authStatus || rt.authStatus === "unknown")) {
-            const live = agyGroup?.currentNativeAccount;
-            if (live) {
-              return {
-                ...rt,
-                authStatus: "authenticated" as const,
-                authLabel: "已登录",
-                authDetail: live.email ? `官方账号已登录（${live.email}）` : "官方账号已登录",
-              };
-            }
-            return {
-              ...rt,
-              authStatus: "unauthenticated" as const,
-              authLabel: "未登录",
-              authDetail: "尚未登录",
-            };
-          }
-          return rt;
-        });
+        const enriched = enrichRuntimeHealthWithAccounts(runtimes, accountsSnapshot);
         sendJson(res, 200, { runtimes: enriched });
         return;
       }

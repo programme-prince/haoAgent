@@ -206,12 +206,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
   const [quotaLoading, setQuotaLoading] = useState<Partial<Record<AiAccountProvider, boolean>>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({
-    "codex-app": true,
-    "claude-sdk": true,
-    antigravity: true,
-    opencode: false,
-  });
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loginFlows, setLoginFlows] = useState<Partial<Record<AiAccountProvider, AiAccountLoginResult>>>({});
   const pollTimersRef = useRef<Partial<Record<AiAccountProvider, number>>>({});
 
@@ -643,7 +638,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       ) : (
         <div className="ai-accounts-provider-stack">
           {filteredProviders.map((group) => {
-            const isOpen = Boolean(expanded[group.provider]);
+            const isOpen = Boolean(expanded[group.provider]) || searchQuery.trim().length > 0;
             const rtHealth = runtimeMap.get(group.provider);
             const cliAvailable = rtHealth?.available ?? true;
             const usageText = formatCompactTokens(group.todayTokens);

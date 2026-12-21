@@ -516,7 +516,7 @@ export function ModelPicker(props: {
           <div className="ag-model-list">
             {filteredModels.length === 0 ? (
               <div className="ag-model-empty">
-                {allModels.length === 0 ? "未探测到模型列表，请点击下方手动输入" : "无匹配模型"}
+                {allModels.length === 0 ? "未探测到可用模型，请检查 CLI 登录状态后刷新" : "无匹配模型"}
               </div>
             ) : groupedByProvider ? (
               modelGroups.map((group) => (

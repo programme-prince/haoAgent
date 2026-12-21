@@ -1,14 +1,19 @@
 import { tokenUsage } from "../usage.js";
 import { probeAntigravityAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { killProcessTree as killChild, probeCliBinary } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
 import {
+  normalizeReasoningEffort,
+  resolveReasoningEffortForModel,
   RUNTIME_METADATA,
+  sortReasoningEfforts,
+  type ReasoningEffort,
   type RuntimeEvent,
   type RuntimeHealthInfo,
   type RuntimeModelOption,
@@ -46,34 +51,682 @@ function resolveAntigravityBinary(binaryOverride?: string): string {
   return "agy";
 }
 
-function readAntigravityModels(): RuntimeModelOption[] {
-  const models: RuntimeModelOption[] = [];
+const execFileAsync = promisify(execFile);
+const ANSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
+const ANTIGRAVITY_MODELS_TTL_MS = 5 * 60 * 1000;
+const ANTIGRAVITY_MODELS_TIMEOUT_MS = 20_000;
+
+interface AntigravityVariantGroup {
+  baseId: string;
+  defaultEffort?: ReasoningEffort;
+  efforts: ReasoningEffort[];
+  /** Maps canonical effort id (e.g. `xhigh`) -> exact `agy` CLI model id (e.g. `gemini-4-neon-xhigh`). */
+  effortToCliId: Map<string, string>;
+}
+
+interface ParsedAntigravityCatalog {
+  models: RuntimeModelOption[];
+  variantGroups: Map<string, AntigravityVariantGroup>;
+  /** Reverse lookup from exact CLI variant id (e.g. `gemini-4-neon-high`) -> `{ baseId, effort }`. */
+  cliIdToVariant: Map<string, { baseId: string; effort: ReasoningEffort }>;
+}
+
+interface CachedAntigravityModels {
+  catalog: ParsedAntigravityCatalog;
+  fetchedAt: number;
+}
+
+const antigravityModelsCache = new Map<string, CachedAntigravityModels>();
+const inFlightAntigravityModelProbes = new Map<string, Promise<ParsedAntigravityCatalog>>();
+let antigravityModelsCacheEpoch = 0;
+
+export function clearAntigravityModelsCache(): void {
+  antigravityModelsCacheEpoch += 1;
+  antigravityModelsCache.clear();
+  inFlightAntigravityModelProbes.clear();
+}
+
+const EFFORT_ID_SUFFIX_RE = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/i;
+const EFFORT_LABEL_SUFFIX_RE = /^(.+?)\s*\((none|minimal|low|medium|high|xhigh|extra[\s_-]*high|max)\)$/i;
+
+function splitAntigravityEffortVariant(
+  id: string,
+  label: string
+): { baseId: string; baseLabel: string; effort: ReasoningEffort } | null {
+  const idMatch = id.match(EFFORT_ID_SUFFIX_RE);
+  if (!idMatch) return null;
+  const baseId = idMatch[1].trim();
+  const idEffort = normalizeReasoningEffort(idMatch[2], { canonicalizeAliases: true });
+  if (!baseId || !idEffort) return null;
+
+  const trimmedLabel = label.trim();
+  if (!trimmedLabel || trimmedLabel.toLowerCase() === id.toLowerCase()) {
+    return { baseId, baseLabel: baseId, effort: idEffort };
+  }
+  const labelMatch = trimmedLabel.match(EFFORT_LABEL_SUFFIX_RE);
+  if (!labelMatch) return null;
+  const labelEffort = normalizeReasoningEffort(labelMatch[2].replace(/\s+/g, "_"), {
+    canonicalizeAliases: true,
+  });
+  if (labelEffort !== idEffort) return null;
+  const baseLabel = labelMatch[1].trim();
+  if (!baseLabel) return null;
+  return { baseId, baseLabel, effort: idEffort };
+}
+
+function inferAntigravityProvider(modelId: string): { providerId: string; providerLabel: string } {
+  const lower = modelId.trim().toLowerCase();
+  if (lower.startsWith("gemini")) {
+    return { providerId: "google", providerLabel: "Google" };
+  }
+  if (lower.startsWith("claude")) {
+    return { providerId: "anthropic", providerLabel: "Anthropic" };
+  }
+  if (/^(?:gpt|o[134])(?:[-_.]|$)/.test(lower)) {
+    return { providerId: "openai", providerLabel: "OpenAI" };
+  }
+  return { providerId: "antigravity", providerLabel: "Antigravity" };
+}
+
+function readAntigravityDefaultModel(homeDir = os.homedir()): string {
   try {
-    const cfgPath = path.join(os.homedir(), ".gemini", "antigravity-cli", "settings.json");
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as {
-        model?: string | { name?: string };
-      };
-      const defaultModel =
-        typeof parsed.model === "string"
-          ? parsed.model.trim()
-          : typeof parsed.model?.name === "string"
-            ? parsed.model.name.trim()
-            : "";
-      if (defaultModel) {
-        models.push({
-          id: defaultModel,
-          label: defaultModel,
-          description: "来自 ~/.gemini/antigravity-cli/settings.json 默认配置",
-          isDefault: true,
-          reasoningEfforts: [],
-        });
+    const cfgPath = path.join(homeDir, ".gemini", "antigravity-cli", "settings.json");
+    if (!fs.existsSync(cfgPath)) return "";
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as {
+      model?: string | { name?: string };
+    };
+    return typeof parsed.model === "string"
+      ? parsed.model.trim()
+      : typeof parsed.model?.name === "string"
+        ? parsed.model.name.trim()
+        : "";
+  } catch {
+    return "";
+  }
+}
+
+function pickGroupDefaultEffort(
+  rawOrder: ReasoningEffort[],
+  sorted: ReasoningEffort[]
+): ReasoningEffort | undefined {
+  if (sorted.length === 0) return undefined;
+  const first = rawOrder[0];
+  // If `agy models` already lists a non-ascending order (e.g. `high, xhigh, medium, low` or
+  // `medium, high, low`), its first entry is the CLI's default variant; otherwise pick `medium`
+  // when available (e.g. `low, medium, high` for Claude models).
+  const isStrictlyAscending =
+    rawOrder.length === sorted.length && rawOrder.every((e, idx) => e === sorted[idx]);
+  if (!isStrictlyAscending && first) return first;
+  if (sorted.includes("medium")) return "medium";
+  return first ?? sorted[0];
+}
+
+function parseAntigravityCatalog(raw: string): ParsedAntigravityCatalog {
+  const clean = raw.replace(ANSI_RE, "");
+  const seen = new Set<string>();
+  const entries: Array<{ id: string; label: string }> = [];
+
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^(?:fetching\b|usage:|flags:|error:|warning:)/i.test(line)) continue;
+
+    let id = "";
+    let label = "";
+    const tabIdx = line.indexOf("\t");
+    if (tabIdx > 0) {
+      id = line.slice(0, tabIdx).trim();
+      label = line.slice(tabIdx + 1).trim();
+    } else {
+      const match = line.match(/^([A-Za-z0-9][A-Za-z0-9._:/-]*)\s{2,}(.+)$/);
+      if (match) {
+        id = match[1].trim();
+        label = match[2].trim();
       }
     }
-  } catch {
-    // ignore settings read errors
+
+    if (!id || !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(id)) continue;
+    if (/^(?:id|model|models|name)$/i.test(id)) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    entries.push({ id, label: label || id });
   }
-  return models;
+
+  // Group effort-suffixed variants (e.g. `gemini-4-neon-low/medium/high/xhigh`) into
+  // a single logical model with a native reasoning-effort slider whenever a base model
+  // exposes >= 2 effort variants.
+  interface PendingGroup {
+    baseId: string;
+    baseLabel: string;
+    items: Array<{ cliId: string; rawLabel: string; effort: ReasoningEffort }>;
+  }
+  const candidateGroups = new Map<string, PendingGroup>();
+  for (const entry of entries) {
+    const split = splitAntigravityEffortVariant(entry.id, entry.label);
+    if (!split) continue;
+    let group = candidateGroups.get(split.baseId);
+    if (!group) {
+      group = { baseId: split.baseId, baseLabel: split.baseLabel, items: [] };
+      candidateGroups.set(split.baseId, group);
+    }
+    if (!group.items.some((i) => i.effort === split.effort)) {
+      group.items.push({ cliId: entry.id, rawLabel: entry.label, effort: split.effort });
+    }
+  }
+
+  const emittedGroups = new Set<string>();
+  const models: RuntimeModelOption[] = [];
+  const variantGroups = new Map<string, AntigravityVariantGroup>();
+  const cliIdToVariant = new Map<string, { baseId: string; effort: ReasoningEffort }>();
+
+  for (const entry of entries) {
+    const split = splitAntigravityEffortVariant(entry.id, entry.label);
+    const group = split ? candidateGroups.get(split.baseId) : undefined;
+    if (split && group && group.items.length >= 2) {
+      if (emittedGroups.has(group.baseId)) continue;
+      emittedGroups.add(group.baseId);
+      const rawOrder = group.items.map((i) => i.effort);
+      const sortedEfforts = sortReasoningEfforts(rawOrder);
+      const defaultEffort = pickGroupDefaultEffort(rawOrder, sortedEfforts);
+      const effortToCliId = new Map<string, string>();
+      for (const item of group.items) {
+        effortToCliId.set(item.effort, item.cliId);
+        cliIdToVariant.set(item.cliId, { baseId: group.baseId, effort: item.effort });
+      }
+      variantGroups.set(group.baseId, {
+        baseId: group.baseId,
+        defaultEffort,
+        efforts: sortedEfforts,
+        effortToCliId,
+      });
+      models.push({
+        id: group.baseId,
+        label: group.baseLabel,
+        isDefault: false,
+        ...inferAntigravityProvider(group.baseId),
+        reasoningEfforts: sortedEfforts,
+        ...(defaultEffort ? { defaultReasoningEffort: defaultEffort } : {}),
+      });
+      continue;
+    }
+
+    models.push({
+      id: entry.id,
+      label: entry.label,
+      isDefault: false,
+      ...inferAntigravityProvider(entry.id),
+      reasoningEfforts: [],
+    });
+  }
+
+  return { models, variantGroups, cliIdToVariant };
+}
+
+export function parseAntigravityModelsOutput(
+  raw: string,
+  defaultModel?: string
+): RuntimeModelOption[] {
+  const catalog = parseAntigravityCatalog(raw);
+  return applyAntigravityDefaultModel(catalog, defaultModel);
+}
+
+function applyAntigravityDefaultModel(
+  catalog: ParsedAntigravityCatalog,
+  defaultModel?: string
+): RuntimeModelOption[] {
+  const normalizedDefault = defaultModel?.trim() || "";
+  const defaultVariant = normalizedDefault
+    ? catalog.cliIdToVariant.get(normalizedDefault)
+    : undefined;
+  const effectiveDefaultId = defaultVariant?.baseId ?? normalizedDefault;
+
+  const result = catalog.models.map((m) => {
+    const isDefault = Boolean(effectiveDefaultId && m.id === effectiveDefaultId);
+    return {
+      ...m,
+      isDefault,
+      ...(isDefault && defaultVariant?.effort
+        ? { defaultReasoningEffort: defaultVariant.effort }
+        : {}),
+    };
+  });
+
+  if (effectiveDefaultId && !result.some((m) => m.id === effectiveDefaultId)) {
+    result.unshift({
+      id: normalizedDefault,
+      label: normalizedDefault,
+      description: "来自 ~/.gemini/antigravity-cli/settings.json 默认配置",
+      isDefault: true,
+      ...inferAntigravityProvider(normalizedDefault),
+      reasoningEfforts: [],
+    });
+  }
+
+  result.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  return result;
+}
+
+const EMPTY_CATALOG: ParsedAntigravityCatalog = {
+  models: [],
+  variantGroups: new Map(),
+  cliIdToVariant: new Map(),
+};
+
+async function discoverAntigravityCatalog(
+  bin: string,
+  env?: NodeJS.ProcessEnv
+): Promise<ParsedAntigravityCatalog> {
+  const cached = antigravityModelsCache.get(bin);
+  if (cached && Date.now() - cached.fetchedAt < ANTIGRAVITY_MODELS_TTL_MS) {
+    return cached.catalog;
+  }
+
+  let probe = inFlightAntigravityModelProbes.get(bin);
+  if (!probe) {
+    const probeEpoch = antigravityModelsCacheEpoch;
+    const useShell = process.platform === "win32" && !bin.toLowerCase().endsWith(".exe");
+    const createdProbe = execFileAsync(bin, ["models"], {
+      env: env ?? process.env,
+      shell: useShell,
+      timeout: ANTIGRAVITY_MODELS_TIMEOUT_MS,
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
+    })
+      .then(({ stdout }) => {
+        const parsed = parseAntigravityCatalog(stdout || "");
+        if (parsed.models.length > 0 && probeEpoch === antigravityModelsCacheEpoch) {
+          antigravityModelsCache.set(bin, { catalog: parsed, fetchedAt: Date.now() });
+        }
+        return parsed;
+      })
+      .catch(() => EMPTY_CATALOG)
+      .finally(() => {
+        if (inFlightAntigravityModelProbes.get(bin) === createdProbe) {
+          inFlightAntigravityModelProbes.delete(bin);
+        }
+      });
+    probe = createdProbe;
+    inFlightAntigravityModelProbes.set(bin, probe);
+  }
+
+  const discovered = await probe;
+  return discovered.models.length > 0 ? discovered : (cached?.catalog ?? EMPTY_CATALOG);
+}
+
+export async function discoverAntigravityModels(
+  bin: string,
+  env?: NodeJS.ProcessEnv,
+  homeDir = os.homedir()
+): Promise<RuntimeModelOption[]> {
+  const defaultModel = readAntigravityDefaultModel(homeDir);
+  const catalog = await discoverAntigravityCatalog(bin, env);
+  return applyAntigravityDefaultModel(catalog, defaultModel);
+}
+
+export function resolveAntigravityCliModelArgs(
+  catalog: ParsedAntigravityCatalog | undefined,
+  configuredModel?: string,
+  configuredEffort?: ReasoningEffort
+): string[] {
+  const model = configuredModel?.trim();
+  const effort = normalizeReasoningEffort(configuredEffort, { canonicalizeAliases: true });
+
+  if (!model) {
+    return effort ? ["--effort", effort] : [];
+  }
+
+  if (catalog) {
+    // 1. Folded base model id (e.g. `gemini-4-neon` + `xhigh` -> `--model gemini-4-neon-xhigh`)
+    const directGroup = catalog.variantGroups.get(model);
+    if (directGroup) {
+      const modelOption = catalog.models.find((m) => m.id === model);
+      const resolvedEffort =
+        resolveReasoningEffortForModel(modelOption, "antigravity", effort) ??
+        directGroup.defaultEffort ??
+        directGroup.efforts[0];
+      const cliId =
+        (resolvedEffort ? directGroup.effortToCliId.get(resolvedEffort) : undefined) ??
+        directGroup.effortToCliId.values().next().value;
+      if (cliId) return ["--model", cliId];
+    }
+
+    // 2. Concrete variant id already saved in a legacy session (e.g. `gemini-4-neon-high`)
+    const reverse = catalog.cliIdToVariant.get(model);
+    if (reverse) {
+      const group = catalog.variantGroups.get(reverse.baseId);
+      if (group && effort && effort !== reverse.effort) {
+        const modelOption = catalog.models.find((m) => m.id === reverse.baseId);
+        const resolvedEffort = resolveReasoningEffortForModel(modelOption, "antigravity", effort);
+        const cliId = resolvedEffort ? group.effortToCliId.get(resolvedEffort) : undefined;
+        if (cliId) return ["--model", cliId];
+      }
+      return ["--model", model];
+    }
+
+    // 3. Known non-effort model (e.g. `gemini-pro-orchestrator-neon`)
+    const knownFlat = catalog.models.find((m) => m.id === model);
+    if (knownFlat && (knownFlat.reasoningEfforts?.length ?? 0) === 0) {
+      return ["--model", model];
+    }
+  }
+
+  // Fallback for unknown/custom model ids or cold catalog
+  const args = ["--model", model];
+  if (effort && !EFFORT_ID_SUFFIX_RE.test(model)) {
+    args.push("--effort", effort);
+  }
+  return args;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function extractErrorMessage(obj: Record<string, unknown> | undefined): string | undefined {
+  if (!obj) return undefined;
+  if (typeof obj.message === "string" && obj.message.trim()) return obj.message.trim();
+  if (typeof obj.error === "string" && obj.error.trim()) return obj.error.trim();
+  const nestedErr = asRecord(obj.error);
+  if (typeof nestedErr?.message === "string" && nestedErr.message.trim()) {
+    return nestedErr.message.trim();
+  }
+  return undefined;
+}
+
+function parseAntigravityUsage(raw: unknown, model?: string) {
+  const u = asRecord(raw);
+  if (!u) return undefined;
+  const inputRaw =
+    typeof u.input_tokens === "number" && Number.isSafeInteger(u.input_tokens) && u.input_tokens >= 0
+      ? u.input_tokens
+      : undefined;
+  const cacheRead =
+    typeof u.cache_read_tokens === "number" &&
+    Number.isSafeInteger(u.cache_read_tokens) &&
+    u.cache_read_tokens >= 0
+      ? u.cache_read_tokens
+      : 0;
+  // `agy` reports `input_tokens` excluding `cache_read_tokens` (e.g. input_tokens=2999, cache_read_tokens=15341).
+  if (inputRaw !== undefined && cacheRead > 0) {
+    return tokenUsage(
+      "generic",
+      { ...u, input_tokens: inputRaw + cacheRead, cachedInputTokens: cacheRead },
+      model
+    );
+  }
+  return tokenUsage(
+    "generic",
+    cacheRead > 0 ? { ...u, cachedInputTokens: cacheRead } : u,
+    model
+  );
+}
+
+export interface AntigravityStreamParserState {
+  externalSessionId?: string;
+  model?: string;
+  finalText: string;
+  sawError: boolean;
+  sawSuccessResult: boolean;
+  toolCalls: Map<string, ToolCallSnapshot>;
+}
+
+export function createAntigravityStreamParserState(
+  initialSessionId?: string,
+  initialModel?: string
+): AntigravityStreamParserState {
+  return {
+    externalSessionId: initialSessionId,
+    model: initialModel,
+    finalText: "",
+    sawError: false,
+    sawSuccessResult: false,
+    toolCalls: new Map(),
+  };
+}
+
+export function parseAntigravityStreamLine(
+  rawLine: string,
+  state: AntigravityStreamParserState
+): RuntimeEvent[] {
+  const line = rawLine.trim();
+  if (!line) return [];
+  const events: RuntimeEvent[] = [];
+
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const candidate = JSON.parse(line) as unknown;
+    parsed = asRecord(candidate) ?? null;
+  } catch {
+    // Plain text fallback if CLI does not emit JSON lines
+    const prefix = state.finalText ? "\n" : "";
+    const delta = prefix + line;
+    state.finalText += delta;
+    events.push({ type: "text_delta", text: delta });
+    return events;
+  }
+  if (!parsed) return [];
+
+  const initPayload = asRecord(parsed.init);
+  const stepPayload = asRecord(parsed.step_update);
+  const resultPayload = asRecord(parsed.result);
+
+  const convId = [
+    parsed.conversation_id,
+    parsed.session_id,
+    initPayload?.conversation_id,
+    stepPayload?.conversation_id,
+    resultPayload?.conversation_id,
+  ].find((v): v is string => typeof v === "string" && v.trim().length > 0);
+  if (convId && convId !== state.externalSessionId) {
+    state.externalSessionId = convId;
+    events.push({ type: "session_ready", externalSessionId: convId });
+  }
+
+  const eventName = typeof parsed.event === "string" ? parsed.event.trim().toLowerCase() : "";
+  if (eventName) {
+    if (eventName === "init") {
+      if (typeof initPayload?.model === "string" && initPayload.model.trim()) {
+        state.model = initPayload.model.trim();
+      }
+      return events;
+    }
+
+    if (eventName === "step_update" && stepPayload) {
+      const stepType =
+        typeof stepPayload.step_type === "string" ? stepPayload.step_type.trim().toLowerCase() : "";
+      const stepState =
+        typeof stepPayload.state === "string" ? stepPayload.state.trim().toUpperCase() : "";
+
+      const thoughtDelta =
+        typeof stepPayload.thought_delta === "string"
+          ? stepPayload.thought_delta
+          : typeof stepPayload.thinking_delta === "string"
+            ? stepPayload.thinking_delta
+            : stepType === "thought" || stepType === "thinking"
+              ? typeof stepPayload.text_delta === "string"
+                ? stepPayload.text_delta
+                : typeof stepPayload.text === "string"
+                  ? stepPayload.text
+                  : ""
+              : "";
+      if (thoughtDelta) {
+        events.push({ type: "thought_delta", text: thoughtDelta });
+      }
+
+      const textDelta =
+        stepType !== "thought" && stepType !== "thinking" && typeof stepPayload.text_delta === "string"
+          ? stepPayload.text_delta
+          : "";
+      if (textDelta) {
+        state.finalText += textDelta;
+        events.push({ type: "text_delta", text: textDelta });
+      } else if (stepType === "agent_response" && stepState === "ACTIVE" && !thoughtDelta) {
+        events.push({ type: "runtime_activity", phase: "thinking" });
+      }
+
+      const toolInfo = asRecord(stepPayload.tool_info);
+      if (stepType === "tool" || toolInfo || typeof stepPayload.tool_name === "string") {
+        const callId = String(
+          stepPayload.tool_call_id ||
+            stepPayload.id ||
+            (typeof stepPayload.step_index === "number"
+              ? `step-${stepPayload.step_index}`
+              : crypto.randomBytes(4).toString("hex"))
+        );
+        const existing = state.toolCalls.get(callId);
+        const rawOutput =
+          toolInfo?.output ?? toolInfo?.result ?? stepPayload.output ?? stepPayload.result;
+        const rawError = toolInfo?.error ?? stepPayload.error;
+        const isError = Boolean(
+          stepPayload.is_error ||
+            toolInfo?.is_error ||
+            rawError ||
+            stepState === "ERROR" ||
+            stepState === "FAILED"
+        );
+        const status: ToolCallSnapshot["status"] = isError
+          ? "error"
+          : stepState === "DONE" || stepState === "COMPLETED"
+            ? "completed"
+            : "running";
+        const previewSource = rawOutput !== undefined ? rawOutput : rawError;
+        const resultPreview =
+          previewSource !== undefined
+            ? truncateToolPreview(
+                typeof previewSource === "string" ? previewSource : JSON.stringify(previewSource)
+              )
+            : existing?.resultPreview;
+        const snap: ToolCallSnapshot = {
+          callId,
+          toolName: String(
+            stepPayload.tool_name || toolInfo?.name || existing?.toolName || "tool"
+          ),
+          args:
+            asRecord(toolInfo?.parameters) ??
+            asRecord(toolInfo?.args) ??
+            asRecord(toolInfo?.input) ??
+            existing?.args ??
+            {},
+          status,
+          ...(resultPreview !== undefined ? { resultPreview } : {}),
+        };
+        state.toolCalls.set(callId, snap);
+        events.push({ type: "tool_call", toolCall: snap });
+      } else if (stepType === "compacting" || stepType === "compaction_start") {
+        events.push({ type: "runtime_activity", phase: "compacting" });
+      } else if (stepType === "compaction" || stepType === "compacted") {
+        events.push({ type: "compaction" });
+      } else if (stepState === "ERROR" || stepState === "FAILED") {
+        const msg = extractErrorMessage(stepPayload);
+        if (msg) {
+          state.sawError = true;
+          events.push({ type: "error", code: "AGY_ERROR", message: msg });
+        }
+      }
+
+      return events;
+    }
+
+    if (eventName === "result" && resultPayload) {
+      const model =
+        (typeof resultPayload.model === "string" && resultPayload.model.trim()) || state.model;
+      const usage = parseAntigravityUsage(resultPayload.usage, model);
+      if (usage) events.push({ type: "usage", usage, key: "result", aggregated: true });
+
+      const responseText =
+        typeof resultPayload.response === "string" ? resultPayload.response : "";
+      if (responseText && !state.finalText) {
+        state.finalText = responseText;
+        events.push({ type: "text_delta", text: responseText });
+      }
+
+      const status =
+        typeof resultPayload.status === "string" ? resultPayload.status.trim().toUpperCase() : "";
+      if (status === "ERROR" || status === "FAILED" || resultPayload.is_error === true) {
+        state.sawError = true;
+        const msg = extractErrorMessage(resultPayload) || "Antigravity CLI 执行失败";
+        events.push({ type: "error", code: "AGY_ERROR", message: msg });
+      } else if (status === "SUCCESS" || status === "OK" || status === "COMPLETED") {
+        state.sawSuccessResult = true;
+      }
+      return events;
+    }
+
+    if (eventName === "error") {
+      state.sawError = true;
+      const msg = extractErrorMessage(parsed) || "Antigravity CLI 返回错误";
+      events.push({ type: "error", code: "AGY_ERROR", message: msg });
+      return events;
+    }
+
+    return events;
+  }
+
+  // Legacy flat `type`-based NDJSON fallback
+  const evType = String(parsed.type || "");
+  if (evType === "result" || evType === "usage") {
+    const model = (typeof parsed.model === "string" && parsed.model.trim()) || state.model;
+    const usage = parseAntigravityUsage(parsed.usage ?? parsed, model);
+    if (usage) events.push({ type: "usage", usage, key: "result", aggregated: true });
+  }
+  if (evType === "thought" || evType === "thinking") {
+    const text = String(parsed.text || parsed.delta || parsed.content || "");
+    if (text) events.push({ type: "thought_delta", text });
+    else events.push({ type: "runtime_activity", phase: "thinking" });
+  } else if (evType === "compacting" || evType === "compaction_start") {
+    events.push({ type: "runtime_activity", phase: "compacting" });
+  } else if (evType === "compaction" || evType === "compacted") {
+    events.push({ type: "compaction" });
+  } else if (evType === "text" || evType === "message" || evType === "assistant" || evType === "delta") {
+    const text =
+      typeof parsed.delta === "string"
+        ? parsed.delta
+        : typeof parsed.text === "string"
+          ? parsed.text
+          : typeof parsed.content === "string"
+            ? parsed.content
+            : "";
+    if (text) {
+      state.finalText += text;
+      events.push({ type: "text_delta", text });
+    }
+  } else if (evType === "tool_use" || evType === "tool_call" || evType === "tool_result") {
+    const callId = String(parsed.id || parsed.tool_call_id || crypto.randomBytes(4).toString("hex"));
+    const existing = state.toolCalls.get(callId);
+    const snap: ToolCallSnapshot = {
+      callId,
+      toolName: String(parsed.name || parsed.tool || existing?.toolName || "tool"),
+      args:
+        (parsed.input as Record<string, unknown>) ??
+        (parsed.args as Record<string, unknown>) ??
+        existing?.args ??
+        {},
+      status:
+        evType === "tool_result"
+          ? parsed.is_error
+            ? "error"
+            : "completed"
+          : "running",
+      resultPreview:
+        parsed.output !== undefined
+          ? truncateToolPreview(String(parsed.output))
+          : parsed.result !== undefined
+            ? truncateToolPreview(String(parsed.result))
+            : existing?.resultPreview,
+    };
+    state.toolCalls.set(callId, snap);
+    events.push({ type: "tool_call", toolCall: snap });
+  } else if (typeof parsed.response === "string" && parsed.response && !state.finalText) {
+    state.finalText = parsed.response;
+    events.push({ type: "text_delta", text: parsed.response });
+  } else if (evType === "error" && typeof parsed.message === "string") {
+    state.sawError = true;
+    events.push({ type: "error", code: "AGY_ERROR", message: parsed.message });
+  }
+
+  return events;
 }
 
 class AntigravitySession implements RuntimeSession {
@@ -98,16 +751,32 @@ class AntigravitySession implements RuntimeSession {
     const fullPrompt = this.options.systemPrompt
       ? `${this.options.systemPrompt}\n\n---\n\n${prompt}`
       : prompt;
+    const mergedEnv = { ...process.env, ...this.options.runtimeConfig.env };
+    const configuredModel = this.options.runtimeConfig.model;
+    const configuredEffort = this.options.runtimeConfig.reasoningEffort;
+    let catalog = antigravityModelsCache.get(binary)?.catalog;
+    if (
+      !catalog &&
+      configuredModel &&
+      (!EFFORT_ID_SUFFIX_RE.test(configuredModel) || Boolean(configuredEffort))
+    ) {
+      // Cold daemon start: resolve folded base model ids or legacy variant ids when switching effort.
+      catalog = await discoverAntigravityCatalog(binary, mergedEnv);
+    }
+    if (this.cancelled) {
+      queue.push({ type: "turn_complete", stopReason: "cancelled", finalText: "" });
+      queue.end();
+      return;
+    }
+
     const args: string[] = [
       ...(this.options.runtimeConfig.args ?? []),
       "-p",
       fullPrompt,
       "--output-format",
       "stream-json",
+      ...resolveAntigravityCliModelArgs(catalog, configuredModel, configuredEffort),
     ];
-    if (this.options.runtimeConfig.model) {
-      args.push("--model", this.options.runtimeConfig.model);
-    }
     if (this.externalSessionId) {
       args.push("--resume", this.externalSessionId);
     }
@@ -116,15 +785,17 @@ class AntigravitySession implements RuntimeSession {
     }
 
     const useShell = process.platform === "win32" && !binary.toLowerCase().endsWith(".exe");
-    let finalText = "";
+    const parserState = createAntigravityStreamParserState(
+      this.externalSessionId,
+      this.options.runtimeConfig.model
+    );
     let stderrText = "";
     let lineBuffer = "";
-    const toolCalls = new Map<string, ToolCallSnapshot>();
 
     try {
       const child = spawn(binary, args, {
         cwd: this.options.cwd || process.cwd(),
-        env: { ...process.env, ...this.options.runtimeConfig.env },
+        env: mergedEnv,
         shell: useShell,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
@@ -132,88 +803,11 @@ class AntigravitySession implements RuntimeSession {
       this.activeChild = child;
 
       const handleLine = (rawLine: string) => {
-        const line = rawLine.trim();
-        if (!line) return;
-        let parsed: Record<string, unknown> | null = null;
-        try {
-          parsed = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          // Plain text fallback if CLI does not emit JSON lines
-          finalText += (finalText ? "\n" : "") + line;
-          queue.push({ type: "text_delta", text: (finalText ? "\n" : "") + line });
-          return;
+        const events = parseAntigravityStreamLine(rawLine, parserState);
+        if (parserState.externalSessionId) {
+          this.externalSessionId = parserState.externalSessionId;
         }
-
-        const convId =
-          typeof parsed.conversation_id === "string"
-            ? parsed.conversation_id
-            : typeof parsed.session_id === "string"
-              ? parsed.session_id
-              : undefined;
-        if (convId && convId !== this.externalSessionId) {
-          this.externalSessionId = convId;
-          queue.push({ type: "session_ready", externalSessionId: convId });
-        }
-
-        const evType = String(parsed.type || "");
-        if (evType === "result" || evType === "usage") {
-          // These are replaceable turn snapshots, with no request/stream pairing.
-          const usage = tokenUsage("generic", parsed.usage ?? parsed, parsed.model);
-          if (usage) queue.push({ type: "usage", usage, key: "result", aggregated: true });
-        }
-        if (evType === "thought" || evType === "thinking") {
-          const text = String(parsed.text || parsed.delta || parsed.content || "");
-          if (text) queue.push({ type: "thought_delta", text });
-          else queue.push({ type: "runtime_activity", phase: "thinking" });
-        } else if (evType === "compacting" || evType === "compaction_start") {
-          queue.push({ type: "runtime_activity", phase: "compacting" });
-        } else if (evType === "compaction" || evType === "compacted") {
-          queue.push({ type: "compaction" });
-        } else if (evType === "text" || evType === "message" || evType === "assistant" || evType === "delta") {
-          const text =
-            typeof parsed.delta === "string"
-              ? parsed.delta
-              : typeof parsed.text === "string"
-                ? parsed.text
-                : typeof parsed.content === "string"
-                  ? parsed.content
-                  : "";
-          if (text) {
-            finalText += text;
-            queue.push({ type: "text_delta", text });
-          }
-        } else if (evType === "tool_use" || evType === "tool_call" || evType === "tool_result") {
-          const callId = String(parsed.id || parsed.tool_call_id || crypto.randomBytes(4).toString("hex"));
-          const existing = toolCalls.get(callId);
-          const snap: ToolCallSnapshot = {
-            callId,
-            toolName: String(parsed.name || parsed.tool || existing?.toolName || "tool"),
-            args:
-              (parsed.input as Record<string, unknown>) ??
-              (parsed.args as Record<string, unknown>) ??
-              existing?.args ??
-              {},
-            status:
-              evType === "tool_result"
-                ? parsed.is_error
-                  ? "error"
-                  : "completed"
-                : "running",
-            resultPreview:
-              parsed.output !== undefined
-                ? truncateToolPreview(String(parsed.output))
-                : parsed.result !== undefined
-                  ? truncateToolPreview(String(parsed.result))
-                  : existing?.resultPreview,
-          };
-          toolCalls.set(callId, snap);
-          queue.push({ type: "tool_call", toolCall: snap });
-        } else if (typeof parsed.response === "string" && parsed.response && !finalText) {
-          finalText = parsed.response;
-          queue.push({ type: "text_delta", text: parsed.response });
-        } else if (evType === "error" && typeof parsed.message === "string") {
-          queue.push({ type: "error", code: "AGY_ERROR", message: parsed.message });
-        }
+        for (const ev of events) queue.push(ev);
       };
 
       child.stdout?.on("data", (chunk: Buffer) => {
@@ -232,19 +826,37 @@ class AntigravitySession implements RuntimeSession {
         child.on("close", (code) => {
           if (lineBuffer.trim()) handleLine(lineBuffer);
           if (this.cancelled) {
-            queue.push({ type: "turn_complete", stopReason: "cancelled", finalText });
+            queue.push({
+              type: "turn_complete",
+              stopReason: "cancelled",
+              finalText: parserState.finalText,
+            });
             resolve();
             return;
           }
-          if (code !== 0 && !finalText) {
+          if (parserState.sawError) {
+            queue.push({
+              type: "turn_complete",
+              stopReason: "error",
+              finalText: parserState.finalText,
+            });
+          } else if (code !== 0 && !parserState.sawSuccessResult) {
             queue.push({
               type: "error",
               code: "AGY_EXIT_ERROR",
               message: stderrText.trim() || `Antigravity CLI 退出异常 (code=${code ?? "unknown"})`,
             });
-            queue.push({ type: "turn_complete", stopReason: "error", finalText });
+            queue.push({
+              type: "turn_complete",
+              stopReason: "error",
+              finalText: parserState.finalText,
+            });
           } else {
-            queue.push({ type: "turn_complete", stopReason: "end_turn", finalText });
+            queue.push({
+              type: "turn_complete",
+              stopReason: "end_turn",
+              finalText: parserState.finalText,
+            });
           }
           resolve();
         });
@@ -260,7 +872,7 @@ class AntigravitySession implements RuntimeSession {
       queue.push({
         type: "turn_complete",
         stopReason: this.cancelled ? "cancelled" : "error",
-        finalText,
+        finalText: parserState.finalText,
       });
     } finally {
       this.activeChild = null;
@@ -287,8 +899,9 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
   readonly type = "antigravity" as const;
   readonly capabilities = RUNTIME_METADATA.antigravity.capabilities;
 
-  async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
+  async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = resolveAntigravityBinary(binaryOverride);
+    const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
     const installCommand =
       process.platform === "win32"
         ? 'powershell -NoProfile -Command "irm https://antigravity.google/cli/install.ps1 | iex"'
@@ -302,17 +915,21 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
       loginCommand: "agy login",
       docsUrl: "https://antigravity.google/docs/cli/reference",
       isDebug: false,
-      models: readAntigravityModels(),
     };
 
     try {
       const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
-      const auth = await probeAntigravityAuthStatus(bin);
-      return { ...meta, available: true, version, binaryPath: resolvedPath, ...auth };
+      const effectiveBin = resolvedPath || bin;
+      const [auth, models] = await Promise.all([
+        probeAntigravityAuthStatus(effectiveBin),
+        discoverAntigravityModels(effectiveBin, probeEnv),
+      ]);
+      return { ...meta, available: true, version, binaryPath: resolvedPath, models, ...auth };
     } catch {
       return {
         ...meta,
         available: false,
+        models: [],
         hint: `未检测到 Antigravity CLI (${bin})，可按需点击安装或指定可执行路径`,
       };
     }
