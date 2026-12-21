@@ -21,6 +21,31 @@ import {
   type StartSessionOptions,
 } from "../interface.js";
 
+function resolveAntigravityBinary(binaryOverride?: string): string {
+  const override = binaryOverride?.trim();
+  if (override) return override;
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const candidates = [
+      path.join(localAppData, "agy", "bin", "agy.exe"),
+      path.join(os.homedir(), ".local", "bin", "agy.exe"),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } else {
+    const candidates = [
+      path.join(os.homedir(), ".local", "bin", "agy"),
+      "/usr/local/bin/agy",
+      "/opt/homebrew/bin/agy",
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return "agy";
+}
+
 function readAntigravityModels(): RuntimeModelOption[] {
   const models: RuntimeModelOption[] = [];
   try {
@@ -69,7 +94,7 @@ class AntigravitySession implements RuntimeSession {
   }
 
   private async run(prompt: string, queue: AsyncEventQueue<RuntimeEvent>): Promise<void> {
-    const binary = this.options.runtimeConfig.binary || "agy";
+    const binary = resolveAntigravityBinary(this.options.runtimeConfig.binary);
     const fullPrompt = this.options.systemPrompt
       ? `${this.options.systemPrompt}\n\n---\n\n${prompt}`
       : prompt;
@@ -263,7 +288,7 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
   readonly capabilities = RUNTIME_METADATA.antigravity.capabilities;
 
   async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
-    const bin = binaryOverride?.trim() || "agy";
+    const bin = resolveAntigravityBinary(binaryOverride);
     const installCommand =
       process.platform === "win32"
         ? 'powershell -NoProfile -Command "irm https://antigravity.google/cli/install.ps1 | iex"'

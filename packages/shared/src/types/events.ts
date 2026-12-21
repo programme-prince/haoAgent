@@ -238,7 +238,8 @@ export type WsServerEvent =
   | { type: "browser.op_requested"; op: BrowserAgentOpRequest }
   | { type: "browser.tabs_updated"; channelId: string; tabs: BrowserTabDescriptor[] }
   | { type: "browser.control_updated"; tabId: string; controlOwner: BrowserControlOwner; updatedBy: string }
-  | { type: "browser.cursor_event"; cursor: BrowserCursorEvent };
+  | { type: "browser.cursor_event"; cursor: BrowserCursorEvent }
+  | { type: "accounts.updated"; provider?: import("./ai-accounts.js").AiAccountProvider; activeAccountId?: string | null; reason?: string };
 
 export interface WsServerEnvelope {
   seq: number;

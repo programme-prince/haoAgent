@@ -1,5 +1,8 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
 import type { RuntimeCapabilities, RuntimeContextUsage, RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { AcpAdapter } from "./adapters/acp.js";
@@ -93,6 +96,7 @@ export interface RuntimeLoginResult {
   command: string;
   message: string;
   mode?: RuntimeLoginMode;
+  accountId?: string;
   sessionId?: string;
   status?: RuntimeLoginStatus;
   loginUrl?: string;
@@ -103,6 +107,7 @@ export interface RuntimeLoginResult {
 interface ActiveLoginSession {
   id: string;
   type: RuntimeType;
+  accountId?: string;
   mode: RuntimeLoginMode;
   title: string;
   command: string;
@@ -202,6 +207,110 @@ function psSingleQuote(str: string): string {
   return `'${str.replace(/'/g, "''")}'`;
 }
 
+const LOGIN_SCRIPT_PREFIX = "haoagent-login-";
+const LOGIN_SCRIPT_TTL_MS = 60 * 60 * 1000;
+
+function cleanupStaleLoginScripts(): void {
+  try {
+    const tmpDir = os.tmpdir();
+    const cutoff = Date.now() - LOGIN_SCRIPT_TTL_MS;
+    for (const name of fs.readdirSync(tmpDir)) {
+      if (!name.startsWith(LOGIN_SCRIPT_PREFIX) || !name.endsWith(".cmd")) continue;
+      const fullPath = path.join(tmpDir, name);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.mtimeMs < cutoff) fs.unlinkSync(fullPath);
+      } catch {
+        // ignore individual file errors
+      }
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+function formatCopyableLoginCommand(
+  fullCmd: string,
+  envEntries: Array<[string, string]>
+): string {
+  if (envEntries.length === 0) return fullCmd;
+  if (process.platform === "win32") {
+    const psPrefix = envEntries
+      .map(([k, v]) => `$env:${k}=${psSingleQuote(v)}`)
+      .join("; ");
+    return `${psPrefix}; ${fullCmd}`;
+  }
+  const shPrefix = envEntries.map(([k, v]) => `${k}=${quoteForShell(v)}`).join(" ");
+  return `${shPrefix} ${fullCmd}`;
+}
+
+function launchWindowsVisibleTerminal(
+  title: string,
+  fullCmd: string,
+  extraEnv?: Record<string, string>
+): Promise<void> {
+  cleanupStaleLoginScripts();
+  const batPath = path.join(
+    os.tmpdir(),
+    `${LOGIN_SCRIPT_PREFIX}${crypto.randomBytes(6).toString("hex")}.cmd`
+  );
+  const safeTitle = title.replace(/[&|<>^%"]/g, " ");
+  const scriptContent = [
+    "@echo off",
+    "chcp 65001 >nul",
+    `title haoAgent - ${safeTitle}`,
+    "echo ============================================================",
+    `echo   haoAgent: ${safeTitle}`,
+    "echo ============================================================",
+    "echo.",
+    `call ${fullCmd}`,
+    "echo.",
+    "echo ------------------------------------------------------------",
+    "echo 授权完成后可关闭此窗口，并在 haoAgent「AI 账户」中点击刷新状态。",
+    "echo ------------------------------------------------------------",
+    "",
+  ].join("\r\n");
+  fs.writeFileSync(batPath, scriptContent, { encoding: "utf8" });
+
+  return new Promise<void>((resolve, reject) => {
+    const psCmd = `Start-Process -FilePath "cmd.exe" -ArgumentList @('/k', ${psSingleQuote(`"${batPath}"`)}) -WindowStyle Normal`;
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psCmd],
+      {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, ...extraEnv },
+      }
+    );
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    }, 6000);
+    timer.unref?.();
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(stderr.trim() || `启动终端窗口失败 (exit=${code ?? "unknown"})`));
+    });
+  });
+}
+
 export class RuntimeManager {
   private readonly adapters = new Map<RuntimeType, AgentRuntimeAdapter>();
   private readonly latestVersionCache = new Map<string, NpmLatestInfo & { checkedAt: number }>();
@@ -213,6 +322,28 @@ export class RuntimeManager {
   private readonly lastHealthCache = new Map<RuntimeType, RuntimeHealthInfo>();
   private readonly activeInstalls = new Map<RuntimeType, Promise<RuntimeInstallResult>>();
   private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
+  private runtimeEnvResolver?: (type: RuntimeType) => Record<string, string> | undefined;
+  private beforeCreateSessionHook?: (type: RuntimeType) => Promise<void>;
+
+  setRuntimeEnvResolver(resolver?: (type: RuntimeType) => Record<string, string> | undefined): void {
+    this.runtimeEnvResolver = resolver;
+    this.lastHealthCache.clear();
+  }
+
+  setBeforeCreateSession(hook?: (type: RuntimeType) => Promise<void>): void {
+    this.beforeCreateSessionHook = hook;
+  }
+
+  invalidateHealthCache(type?: RuntimeType): void {
+    if (type) this.lastHealthCache.delete(type);
+    else this.lastHealthCache.clear();
+  }
+
+  private resolveRuntimeEnv(type: RuntimeType, explicitEnv?: Record<string, string>): Record<string, string> | undefined {
+    const resolved = this.runtimeEnvResolver?.(type);
+    if (!resolved && !explicitEnv) return undefined;
+    return { ...resolved, ...explicitEnv };
+  }
 
   constructor() {
     this.register(new ClaudeSdkAdapter());
@@ -237,9 +368,9 @@ export class RuntimeManager {
     return result;
   }
 
-  async checkHealth(type: RuntimeType, binaryOverride?: string): Promise<RuntimeHealthInfo> {
+  async checkHealth(type: RuntimeType, binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const adapter = this.getAdapter(type);
-    const info = await adapter.checkHealth(binaryOverride);
+    const info = await adapter.checkHealth(binaryOverride, this.resolveRuntimeEnv(type, env));
     return this.cacheHealth(adapter, info);
   }
 
@@ -253,7 +384,8 @@ export class RuntimeManager {
   ): Promise<RuntimeContextUsage | null> {
     const adapter = this.adapters.get(type);
     if (!adapter?.readContextUsage) return null;
-    return adapter.readContextUsage(options);
+    const mergedEnv = this.resolveRuntimeEnv(type, options.env);
+    return adapter.readContextUsage(mergedEnv ? { ...options, env: mergedEnv } : options);
   }
 
   getCachedHealth(): RuntimeHealthInfo[] {
@@ -356,7 +488,7 @@ export class RuntimeManager {
     options?: { checkUpdates?: boolean; forceRefresh?: boolean }
   ): Promise<RuntimeHealthInfo> {
     const adapter = this.getAdapter(type);
-    const info = await adapter.checkHealth(binaryOverride);
+    const info = await adapter.checkHealth(binaryOverride, this.resolveRuntimeEnv(type));
     const pkgName = NPM_INSTALLERS[type]?.packageName;
     const canInstall = Boolean(pkgName || SCRIPT_INSTALLERS[type]);
     const latestVersion = options?.checkUpdates !== false && info.available && pkgName
@@ -488,6 +620,7 @@ export class RuntimeManager {
       ok: session.status !== "failed",
       launched: true,
       mode: session.mode,
+      accountId: session.accountId,
       sessionId: session.id,
       status: session.status,
       loginUrl: session.loginUrl,
@@ -520,7 +653,7 @@ export class RuntimeManager {
   async launchLogin(
     type: RuntimeType,
     binaryOverride?: string,
-    options?: { mode?: RuntimeLoginMode }
+    options?: { mode?: RuntimeLoginMode; env?: Record<string, string>; accountId?: string }
   ): Promise<RuntimeLoginResult> {
     const spec = LOGIN_SPECS[type];
     if (!spec) {
@@ -535,8 +668,13 @@ export class RuntimeManager {
     const args =
       mode === "device" && type === "codex-app"
         ? [...spec.args, "--device-auth"]
-        : [...spec.args];
+        : type === "opencode" && (options?.accountId || options?.env?.XDG_DATA_HOME)
+          ? [...spec.args, "--standalone"]
+          : [...spec.args];
     const fullCmd = [quoteForShell(resolvedBin), ...args.map(quoteForShell)].join(" ");
+    const extraEnv = options?.env ?? this.runtimeEnvResolver?.(type);
+    const envEntries = Object.entries(extraEnv ?? {}).filter(([, value]) => typeof value === "string");
+    const copyableCmd = formatCopyableLoginCommand(fullCmd, envEntries);
 
     // Stop any previous login attempt for this runtime so callback ports are freed
     this.cancelLogin(type);
@@ -544,20 +682,13 @@ export class RuntimeManager {
     if (mode === "terminal") {
       try {
         if (process.platform === "win32") {
-          const child = spawn(
-            "powershell.exe",
-            [
-              "-NoProfile",
-              "-WindowStyle",
-              "Hidden",
-              "-Command",
-              `Start-Process -FilePath "cmd.exe" -ArgumentList @('/k', ${psSingleQuote(fullCmd)})`,
-            ],
-            { detached: true, stdio: "ignore" }
-          );
-          child.unref();
+          await launchWindowsVisibleTerminal(spec.title, fullCmd, extraEnv);
         } else if (process.platform === "darwin") {
-          const escaped = fullCmd.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const envPrefix = envEntries
+            .map(([k, v]) => `${k}=${quoteForShell(v)}`)
+            .join(" ");
+          const terminalCmd = envPrefix ? `${envPrefix} ${fullCmd}` : fullCmd;
+          const escaped = terminalCmd.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
           const child = spawn(
             "osascript",
             [
@@ -570,25 +701,31 @@ export class RuntimeManager {
           );
           child.unref();
         } else {
-          const child = spawn(resolvedBin, args, { detached: true, stdio: "ignore" });
+          const child = spawn(resolvedBin, args, {
+            detached: true,
+            stdio: "ignore",
+            env: { ...process.env, ...extraEnv },
+          });
           child.unref();
         }
         return {
           ok: true,
           launched: true,
           mode: "terminal",
+          accountId: options?.accountId,
           status: "waiting",
-          command: fullCmd,
-          message: `已启动「${spec.title}」终端窗口，请在弹出的终端或浏览器中完成授权，完成后点击刷新即可。`,
+          command: copyableCmd,
+          message: `已启动「${spec.title}」终端窗口，请在弹出的终端或浏览器中完成授权，完成后点击下方「已完成登录，刷新状态」。`,
         };
       } catch (err) {
         return {
           ok: false,
           launched: false,
           mode: "terminal",
+          accountId: options?.accountId,
           status: "failed",
-          command: fullCmd,
-          message: `启动登录失败：${err instanceof Error ? err.message : String(err)}`,
+          command: copyableCmd,
+          message: `启动登录终端失败：${err instanceof Error ? err.message : String(err)}。你也可以复制下方命令到任意终端手动执行。`,
         };
       }
     }
@@ -604,6 +741,7 @@ export class RuntimeManager {
         stdio: ["pipe", "pipe", "pipe"],
         env: {
           ...process.env,
+          ...extraEnv,
           BROWSER: "none",
           NO_COLOR: "1",
           FORCE_COLOR: "0",
@@ -614,6 +752,7 @@ export class RuntimeManager {
         ok: false,
         launched: false,
         mode,
+        accountId: options?.accountId,
         status: "failed",
         command: fullCmd,
         message: `启动登录失败：${err instanceof Error ? err.message : String(err)}`,
@@ -623,6 +762,7 @@ export class RuntimeManager {
     const session: ActiveLoginSession = {
       id: crypto.randomUUID().slice(0, 12),
       type,
+      accountId: options?.accountId,
       mode,
       title: spec.title,
       command: fullCmd,
@@ -700,6 +840,19 @@ export class RuntimeManager {
     type: RuntimeType,
     options: StartSessionOptions
   ): Promise<RuntimeSession> {
-    return this.getAdapter(type).createSession(options);
+    if (this.beforeCreateSessionHook) {
+      await this.beforeCreateSessionHook(type);
+    }
+    const mergedEnv = this.resolveRuntimeEnv(type, options.runtimeConfig.env);
+    const mergedOptions = mergedEnv
+      ? {
+          ...options,
+          runtimeConfig: {
+            ...options.runtimeConfig,
+            env: mergedEnv,
+          },
+        }
+      : options;
+    return this.getAdapter(type).createSession(mergedOptions);
   }
 }

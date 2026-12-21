@@ -1,0 +1,152 @@
+import { z } from "zod";
+
+export const AiAccountProviderSchema = z.enum([
+  "codex-app",
+  "claude-sdk",
+  "antigravity",
+  "opencode",
+]);
+export type AiAccountProvider = z.infer<typeof AiAccountProviderSchema>;
+
+export const AI_ACCOUNT_PROVIDERS: readonly AiAccountProvider[] = [
+  "codex-app",
+  "claude-sdk",
+  "antigravity",
+  "opencode",
+] as const;
+
+export const AiAccountAuthStateSchema = z.enum([
+  "authenticated",
+  "configured",
+  "unauthenticated",
+  "expired",
+  "unknown",
+]);
+export type AiAccountAuthState = z.infer<typeof AiAccountAuthStateSchema>;
+
+export type AiAccountIsolationMode = "env-home" | "native-vault";
+
+export interface AiQuotaBucket {
+  id: string;
+  label: string;
+  group?: string;
+  window: "5h" | "weekly" | "monthly" | "other";
+  usedPercent: number;
+  remainingPercent: number;
+  resetsAt: string | null;
+  description?: string | null;
+}
+
+export interface AiAccountQuotaSnapshot {
+  status: "ok" | "unavailable" | "error";
+  source: "cli" | "api";
+  buckets: AiQuotaBucket[];
+  planType?: string | null;
+  error?: string | null;
+  updatedAt: string;
+}
+
+export interface AiAccountRecord {
+  id: string;
+  provider: AiAccountProvider;
+  displayName: string | null;
+  email: string | null;
+  providerAccountId: string | null;
+  planLabel: string | null;
+  authState: AiAccountAuthState;
+  authMethod: string | null;
+  authDetail?: string | null;
+  homeDir?: string;
+  paused: boolean;
+  cooldownUntil: number | null;
+  cooldownReason: string | null;
+  quota?: AiAccountQuotaSnapshot | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiSystemDefaultAccountStatus {
+  authState: AiAccountAuthState;
+  email: string | null;
+  planLabel: string | null;
+  authMethod: string | null;
+  detail: string | null;
+  quota?: AiAccountQuotaSnapshot | null;
+}
+
+export interface AiNativeCurrentAccountInfo {
+  email: string | null;
+  subject: string | null;
+  authMethod: string;
+  tierLabel: string | null;
+  expiresAt: number | null;
+  matchedAccountId: string | null;
+  quota?: AiAccountQuotaSnapshot | null;
+}
+
+export interface AiProviderAccountGroup {
+  provider: AiAccountProvider;
+  displayName: string;
+  subtitle: string;
+  isolationMode: AiAccountIsolationMode;
+  activeAccountId: string | null;
+  systemDefaultStatus?: AiSystemDefaultAccountStatus;
+  currentNativeAccount?: AiNativeCurrentAccountInfo | null;
+  accounts: AiAccountRecord[];
+  todayTokens: number;
+  supportsDeviceLogin?: boolean;
+  supportsTerminalLogin?: boolean;
+}
+
+export interface AiAccountsSnapshot {
+  autoSwitchEnabled: boolean;
+  shareCodexHistory: boolean;
+  providers: AiProviderAccountGroup[];
+  updatedAt: string;
+}
+
+export const UpdateAiAccountsSettingsInputSchema = z.object({
+  autoSwitchEnabled: z.boolean().optional(),
+  shareCodexHistory: z.boolean().optional(),
+});
+export type UpdateAiAccountsSettingsInput = z.infer<typeof UpdateAiAccountsSettingsInputSchema>;
+
+export const SelectAiAccountInputSchema = z.object({
+  accountId: z.string().min(1).max(128).nullable(),
+});
+export type SelectAiAccountInput = z.infer<typeof SelectAiAccountInputSchema>;
+
+export const UpdateAiAccountInputSchema = z.object({
+  displayName: z.string().max(120).nullable().optional(),
+  paused: z.boolean().optional(),
+  clearCooldown: z.boolean().optional(),
+});
+export type UpdateAiAccountInput = z.infer<typeof UpdateAiAccountInputSchema>;
+
+export const ReorderAiAccountsInputSchema = z.object({
+  accountIds: z.array(z.string().min(1).max(128)).max(256),
+});
+export type ReorderAiAccountsInput = z.infer<typeof ReorderAiAccountsInputSchema>;
+
+export const StartAiAccountLoginInputSchema = z.object({
+  accountId: z.string().min(1).max(128).optional(),
+  displayName: z.string().max(120).optional(),
+  mode: z.enum(["link", "device", "terminal"]).optional(),
+});
+export type StartAiAccountLoginInput = z.infer<typeof StartAiAccountLoginInputSchema>;
+
+export interface AiAccountLoginResult {
+  ok: boolean;
+  launched: boolean;
+  provider: AiAccountProvider;
+  accountId?: string;
+  mode?: "link" | "device" | "terminal";
+  sessionId?: string;
+  status?: "waiting" | "success" | "failed" | "cancelled";
+  loginUrl?: string;
+  userCode?: string;
+  command: string;
+  output?: string;
+  message: string;
+}

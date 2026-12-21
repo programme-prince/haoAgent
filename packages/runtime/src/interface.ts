@@ -59,7 +59,7 @@ export interface RuntimeSession {
 export interface AgentRuntimeAdapter {
   readonly type: RuntimeType;
   readonly capabilities: RuntimeCapabilities;
-  checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo>;
+  checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo>;
   createSession(options: StartSessionOptions): Promise<RuntimeSession>;
   readContextUsage?(options: ReadContextUsageOptions): Promise<RuntimeContextUsage | null>;
 }

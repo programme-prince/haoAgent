@@ -1,3 +1,4 @@
+import path from "node:path";
 import { RUNTIME_METADATA, type RuntimeHealthInfo } from "@haoagent/shared";
 import { probeOpenCodeAuthStatus } from "../auth-status.js";
 import { readOpenCodeContext } from "../context/opencode-context.js";
@@ -19,8 +20,9 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
   readonly type = "opencode" as const;
   readonly capabilities = RUNTIME_METADATA.opencode.capabilities;
 
-  async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
+  async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "opencode";
+    const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
     const meta = {
       type: "opencode" as const,
       displayName: "OpenCode CLI",
@@ -41,7 +43,7 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
       const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
       const [models, rawAuth] = await Promise.all([
         discoverOpenCodeModels(bin),
-        probeOpenCodeAuthStatus(bin),
+        probeOpenCodeAuthStatus(bin, probeEnv),
       ]);
       const hasBuiltInFreeModels = models.some((m) => m.id.startsWith("opencode/"));
       let auth = rawAuth;
@@ -81,6 +83,10 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
   }
 
   async readContextUsage(options: ReadContextUsageOptions) {
-    return readOpenCodeContext(options.externalSessionId);
+    // A managed account overrides XDG_DATA_HOME, so the default path would read the
+    // system default's database instead of the active account's.
+    const dataHome = options.env?.XDG_DATA_HOME?.trim();
+    const dbPath = dataHome ? path.join(dataHome, "opencode", "opencode.db") : undefined;
+    return readOpenCodeContext(options.externalSessionId, dbPath);
   }
 }

@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  AiAccountProviderSchema,
   AnswerWorkItemInputSchema,
   BatchPrivatizeInputSchema,
   CelebrateTokenMilestoneInputSchema,
@@ -23,12 +24,17 @@ import {
   DispatchTaskSchema,
   EditFactInputSchema,
   GrantPrivateMemoryInputSchema,
+  ReorderAiAccountsInputSchema,
   ResolveCandidateInputSchema,
   RevokePrivacyGrantsInputSchema,
   SaveExperienceInputSchema,
   SaveFactInputSchema,
   SearchMemoriesInputSchema,
+  SelectAiAccountInputSchema,
   SetFactPrivacyInputSchema,
+  StartAiAccountLoginInputSchema,
+  UpdateAiAccountInputSchema,
+  UpdateAiAccountsSettingsInputSchema,
   UpdateFactQualityInputSchema,
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -78,6 +84,8 @@ import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoage
 import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
 import { RuntimeManager } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
+import { AiAccountStore } from "./core/ai-account-store.js";
+import type { AntigravityCredentialBackend } from "./core/antigravity-credential-bridge.js";
 import type { TerminalAuthStore } from "./core/terminal-auth-store.js";
 import type { BrowserControlStore } from "./core/browser-control-store.js";
 import { AutomationEngine } from "./core/automation-engine.js";
@@ -132,6 +140,7 @@ import type { WindowProbeProvider } from "./core/recovery-windows.js";
 export interface DaemonServerOptions {
   windowOccupancy?: WindowProbeProvider;
   conversationEmbedder?: TurnEmbedder;
+  antigravityBridge?: AntigravityCredentialBackend;
   host?: string;
   port?: number;
   dataDir?: string;
@@ -159,6 +168,7 @@ export interface DaemonInstance {
   readonly automationEngine: AutomationEngine;
   readonly tokenRegistry: HubTokenRegistry;
   readonly runtimeManager: RuntimeManager;
+  readonly aiAccountStore: AiAccountStore;
   readonly settingsStore: SettingsStore;
   readonly notificationService: NotificationService;
   close(): Promise<void>;
@@ -589,6 +599,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
   const botRegistry = new BotRegistry(db, dataDir, memoryStore);
   const runtimeManager = new RuntimeManager();
+  const aiAccountStore = new AiAccountStore({
+    dataDir,
+    db,
+    antigravityBridge: options.antigravityBridge,
+  });
+  runtimeManager.setRuntimeEnvResolver((type) => aiAccountStore.getLaunchEnvForRuntime(type));
+  runtimeManager.setBeforeCreateSession((type) => aiAccountStore.ensureActiveAccountReady(type));
+  const pendingAccountLogins = new Map<string, { accountId?: string; isNew: boolean; finalized?: boolean }>();
   const reviewing = new Set<string>();
   /** 建议与增强分开计数，避免自动生成的建议挡住用户手动触发的 Ctrl+J。 */
   const assistingSuggestions = new Set<string>();
@@ -626,8 +644,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       embedder: options.conversationEmbedder,
     },
     pricingService,
-    magpieUsage
+    magpieUsage,
+    aiAccountStore
   );
+  aiAccountStore.setActiveRuntimeChecker((provider) => collabEngine.hasActiveTurnsForRuntime(provider));
   collabEngine.conversationSearch.startBackgroundBackfill();
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
@@ -1182,8 +1202,32 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/runtimes/health" && req.method === "GET") {
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
         const forceRefresh = url.searchParams.get("refresh") === "1";
-        const runtimes = await runtimeManager.checkAllHealth(overrides, { forceRefresh });
-        sendJson(res, 200, { runtimes });
+        const [runtimes, accountsSnapshot] = await Promise.all([
+          runtimeManager.checkAllHealth(overrides, { forceRefresh }),
+          aiAccountStore.getSnapshot().catch(() => null),
+        ]);
+        const agyGroup = accountsSnapshot?.providers.find((p) => p.provider === "antigravity");
+        const enriched = runtimes.map((rt) => {
+          if (rt.type === "antigravity" && rt.available && (!rt.authStatus || rt.authStatus === "unknown")) {
+            const live = agyGroup?.currentNativeAccount;
+            if (live) {
+              return {
+                ...rt,
+                authStatus: "authenticated" as const,
+                authLabel: "已登录",
+                authDetail: live.email ? `官方账号已登录（${live.email}）` : "官方账号已登录",
+              };
+            }
+            return {
+              ...rt,
+              authStatus: "unauthenticated" as const,
+              authLabel: "未登录",
+              authDetail: "尚未登录",
+            };
+          }
+          return rt;
+        });
+        sendJson(res, 200, { runtimes: enriched });
         return;
       }
 
@@ -1221,6 +1265,202 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const result = await runtimeManager.installOrUpdate(rtType, overrides[rtType]);
         sendJson(res, 200, result);
         return;
+      }
+
+      // ── AI 账户多账号管理 API ──
+      if (pathname === "/api/v1/ai-accounts" && req.method === "GET") {
+        const snapshot = await aiAccountStore.getSnapshot();
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (pathname === "/api/v1/ai-accounts/quota/refresh" && req.method === "POST") {
+        const body = (await readJsonBody(req).catch(() => ({}))) as { force?: boolean };
+        const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+        const snapshot = await aiAccountStore.refreshAllQuotas({
+          force: body?.force === true,
+          binaryOverrides: overrides,
+        });
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (pathname === "/api/v1/ai-accounts/settings" && req.method === "PATCH") {
+        const patch = UpdateAiAccountsSettingsInputSchema.parse(await readJsonBody(req));
+        aiAccountStore.updateSettings(patch);
+        const snapshot = await aiAccountStore.getSnapshot();
+        eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "settings" });
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      const accLoginStatusMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/login\/status$/);
+      if (accLoginStatusMatch && req.method === "GET") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accLoginStatusMatch[1]));
+        const login = runtimeManager.getLoginStatus(provider);
+        const pending = pendingAccountLogins.get(provider);
+        let finalizedAccount = null;
+        if (login?.status === "success" && pending && !pending.finalized) {
+          pending.finalized = true;
+          try {
+            finalizedAccount = await aiAccountStore.finalizeAccountLogin(provider, pending.accountId);
+            runtimeManager.invalidateHealthCache(provider);
+            eventBus.emit("*", "ai-accounts", {
+              type: "accounts.updated",
+              provider,
+              activeAccountId: finalizedAccount?.id ?? null,
+              reason: "login-completed",
+            });
+          } catch {
+            // Let user see snapshot/errors on next refresh
+          }
+        }
+        sendJson(res, 200, {
+          login: login ? { ...login, provider, accountId: login.accountId ?? pending?.accountId } : null,
+          account: finalizedAccount,
+        });
+        return;
+      }
+
+      const accLoginCancelMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/login\/cancel$/);
+      if (accLoginCancelMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accLoginCancelMatch[1]));
+        const result = runtimeManager.cancelLogin(provider);
+        const pending = pendingAccountLogins.get(provider);
+        if (pending?.isNew && pending.accountId) {
+          aiAccountStore.cleanupCancelledStub(provider, pending.accountId);
+        }
+        pendingAccountLogins.delete(provider);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const accProviderActionMatch = pathname.match(
+        /^\/api\/v1\/ai-accounts\/([^/]+)\/(login|select|import-current|reorder|quota)$/
+      );
+      if (accProviderActionMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accProviderActionMatch[1]));
+        const action = accProviderActionMatch[2];
+        const body = await readJsonBody(req).catch(() => ({}));
+
+        if (action === "quota") {
+          const parsedBody = (body && typeof body === "object" ? body : {}) as {
+            accountId?: string | null;
+            force?: boolean;
+          };
+          const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+          const snapshot = await aiAccountStore.refreshQuota(provider, {
+            accountId: parsedBody.accountId,
+            force: parsedBody.force !== false,
+            binaryOverrides: overrides,
+          });
+          sendJson(res, 200, snapshot);
+          return;
+        }
+
+        if (action === "login") {
+          const parsed = StartAiAccountLoginInputSchema.parse(body);
+          const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+          const prepared = aiAccountStore.prepareAccountForLogin(provider, {
+            accountId: parsed.accountId,
+            displayName: parsed.displayName,
+          });
+          pendingAccountLogins.set(provider, {
+            accountId: prepared.account?.id,
+            isNew: prepared.isNew,
+            finalized: false,
+          });
+          const loginResult = await runtimeManager.launchLogin(provider, overrides[provider], {
+            mode: parsed.mode,
+            env: prepared.env,
+            accountId: prepared.account?.id,
+          });
+          if (loginResult.status === "success") {
+            const pending = pendingAccountLogins.get(provider);
+            if (pending && !pending.finalized) {
+              pending.finalized = true;
+              await aiAccountStore.finalizeAccountLogin(provider, prepared.account?.id).catch(() => {});
+              runtimeManager.invalidateHealthCache(provider);
+              eventBus.emit("*", "ai-accounts", {
+                type: "accounts.updated",
+                provider,
+                activeAccountId: prepared.account?.id ?? null,
+                reason: "login-completed",
+              });
+            }
+          }
+          sendJson(res, loginResult.ok ? 200 : 500, {
+            ...loginResult,
+            provider,
+            accountId: prepared.account?.id,
+          });
+          return;
+        }
+
+        if (action === "select") {
+          const parsed = SelectAiAccountInputSchema.parse(body);
+          await aiAccountStore.selectAccount(provider, parsed.accountId);
+          runtimeManager.invalidateHealthCache(provider);
+          eventBus.emit("*", "ai-accounts", {
+            type: "accounts.updated",
+            provider,
+            activeAccountId: parsed.accountId,
+            reason: "selected",
+          });
+          const snapshot = await aiAccountStore.getSnapshot();
+          sendJson(res, 200, snapshot);
+          return;
+        }
+
+        if (action === "import-current") {
+          const account = await aiAccountStore.importCurrentAccount(provider);
+          runtimeManager.invalidateHealthCache(provider);
+          eventBus.emit("*", "ai-accounts", {
+            type: "accounts.updated",
+            provider,
+            activeAccountId: account.id,
+            reason: "imported",
+          });
+          const snapshot = await aiAccountStore.getSnapshot();
+          sendJson(res, 200, { account, snapshot });
+          return;
+        }
+
+        if (action === "reorder") {
+          const parsed = ReorderAiAccountsInputSchema.parse(body);
+          aiAccountStore.reorderAccounts(provider, parsed.accountIds);
+          eventBus.emit("*", "ai-accounts", {
+            type: "accounts.updated",
+            provider,
+            reason: "reordered",
+          });
+          const snapshot = await aiAccountStore.getSnapshot();
+          sendJson(res, 200, snapshot);
+          return;
+        }
+      }
+
+      const accItemMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/([^/]+)$/);
+      if (accItemMatch) {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accItemMatch[1]));
+        const accountId = decodeURIComponent(accItemMatch[2]);
+        if (req.method === "PATCH") {
+          const patch = UpdateAiAccountInputSchema.parse(await readJsonBody(req));
+          const account = aiAccountStore.updateAccount(provider, accountId, patch);
+          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "updated" });
+          const snapshot = await aiAccountStore.getSnapshot();
+          sendJson(res, 200, { account, snapshot });
+          return;
+        }
+        if (req.method === "DELETE") {
+          const deleted = aiAccountStore.removeAccount(provider, accountId);
+          if (!deleted) return sendJson(res, 404, { error: "AI account not found" });
+          runtimeManager.invalidateHealthCache(provider);
+          eventBus.emit("*", "ai-accounts", { type: "accounts.updated", provider, reason: "removed" });
+          const snapshot = await aiAccountStore.getSnapshot();
+          sendJson(res, 200, { deleted: true, snapshot });
+          return;
+        }
       }
 
       // ── 本机 Skills 发现与内容查看 API ──
@@ -3113,6 +3353,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     automationEngine,
     tokenRegistry,
     runtimeManager,
+    aiAccountStore,
     settingsStore,
     notificationService,
     async close() {

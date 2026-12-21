@@ -60,8 +60,8 @@ function isOfficialAnthropicBaseUrl(rawUrl?: string): boolean {
   return host === "api.anthropic.com";
 }
 
-function readClaudeSettingsEnv(homeDir: string): Record<string, string> {
-  const settings = readJsonObject(path.join(homeDir, ".claude", "settings.json"));
+function readClaudeSettingsEnv(configDir: string): Record<string, string> {
+  const settings = readJsonObject(path.join(configDir, "settings.json"));
   const envObj = settings?.env;
   if (!envObj || typeof envObj !== "object" || Array.isArray(envObj)) return {};
   const result: Record<string, string> = {};
@@ -117,13 +117,14 @@ export async function probeClaudeAuthStatus(
   env: NodeJS.ProcessEnv = process.env,
   homeDir = os.homedir()
 ): Promise<RuntimeAuthProbeResult> {
-  const settingsEnv = readClaudeSettingsEnv(homeDir);
+  const claudeConfigDir = env.CLAUDE_CONFIG_DIR?.trim() || path.join(homeDir, ".claude");
+  const settingsEnv = readClaudeSettingsEnv(claudeConfigDir);
   const effectiveBaseUrl = env.ANTHROPIC_BASE_URL?.trim() || settingsEnv.ANTHROPIC_BASE_URL;
   const effectiveApiKey = env.ANTHROPIC_API_KEY?.trim() || settingsEnv.ANTHROPIC_API_KEY;
   const effectiveAuthToken = env.ANTHROPIC_AUTH_TOKEN?.trim() || settingsEnv.ANTHROPIC_AUTH_TOKEN;
   const hasCustomBaseUrl = Boolean(effectiveBaseUrl && !isOfficialAnthropicBaseUrl(effectiveBaseUrl));
   const customHost = extractHostLabel(effectiveBaseUrl) || effectiveBaseUrl;
-  const credKeys = readJsonObjectKeys(path.join(homeDir, ".claude", ".credentials.json"));
+  const credKeys = readJsonObjectKeys(path.join(claudeConfigDir, ".credentials.json"));
   const hasLocalOAuthCreds = credKeys.length > 0;
 
   if (hasCustomBaseUrl && (effectiveApiKey || effectiveAuthToken)) {
@@ -136,6 +137,7 @@ export async function probeClaudeAuthStatus(
 
   try {
     const { stdout, stderr } = await execFileAsync(executable, ["auth", "status"], {
+      env,
       timeout: 3500,
       windowsHide: true,
     });
@@ -272,6 +274,7 @@ export async function probeCodexAuthStatus(
 
   try {
     const { stdout, stderr } = await execFileAsync(bin, ["login", "status"], {
+      env,
       shell: process.platform === "win32",
       timeout: 3500,
       windowsHide: true,
@@ -370,11 +373,13 @@ function readOpenCodeLocalAuthEntries(
   homeDir = os.homedir(),
   env: NodeJS.ProcessEnv = process.env
 ): { providers: string[]; hasOfficialOAuth: boolean } {
-  const candidates = [
-    path.join(homeDir, ".local", "share", "opencode", "auth.json"),
-    env.APPDATA ? path.join(env.APPDATA, "opencode", "auth.json") : "",
-    env.XDG_DATA_HOME ? path.join(env.XDG_DATA_HOME, "opencode", "auth.json") : "",
-  ].filter(Boolean);
+  const xdgOverride = env.XDG_DATA_HOME?.trim();
+  const candidates = xdgOverride
+    ? [path.join(xdgOverride, "opencode", "auth.json")]
+    : [
+        path.join(homeDir, ".local", "share", "opencode", "auth.json"),
+        env.APPDATA ? path.join(env.APPDATA, "opencode", "auth.json") : "",
+      ].filter(Boolean);
 
   const providers: string[] = [];
   const seen = new Set<string>();
@@ -413,8 +418,12 @@ export async function probeOpenCodeAuthStatus(
   let cliSucceeded = false;
   let providers: string[] = [];
 
+  const listArgs = env.XDG_DATA_HOME?.trim()
+    ? ["auth", "list", "--standalone"]
+    : ["auth", "list"];
   try {
-    const { stdout, stderr } = await execFileAsync(bin, ["auth", "list"], {
+    const { stdout, stderr } = await execFileAsync(bin, listArgs, {
+      env,
       shell: process.platform === "win32",
       timeout: 4000,
       windowsHide: true,

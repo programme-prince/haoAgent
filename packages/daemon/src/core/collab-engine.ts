@@ -106,7 +106,8 @@ import type {
 } from "@haoagent/hub-mcp";
 import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type BotMemoryStore } from "@haoagent/memory";
 import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
-import type { RuntimeManager, RuntimeSession } from "@haoagent/runtime";
+import { detectRateLimitError, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
+import { isAiAccountProvider, type AiAccountStore, type FailoverResult } from "./ai-account-store.js";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
 import type { BotRegistry } from "./bot-registry.js";
@@ -460,7 +461,8 @@ export class CollabEngine implements HubBackendBridge {
     private readonly automationEngine?: AutomationEngine,
     conversationSearchOptions?: ConversationSearchOptions,
     pricingService?: ModelPricingService,
-    magpieUsage?: MagpieUsageResolver
+    magpieUsage?: MagpieUsageResolver,
+    private readonly aiAccountStore?: AiAccountStore
   ) {
     this.pricingService =
       pricingService ?? new ModelPricingService({ dataDir, disableNetworkSync: !dataDir });
@@ -496,6 +498,16 @@ export class CollabEngine implements HubBackendBridge {
     for (const row of this.db.prepare("SELECT * FROM initialization_queues").all()) {
       this.channelQueues.set(String(row.channel_id), JSON.parse(String(row.items)));
     }
+  }
+
+  hasActiveTurnsForRuntime(type: RuntimeType): boolean {
+    for (const turn of this.activeTurns.values()) {
+      const channel = this.getChannel(turn.channelId);
+      const bot = this.botRegistry.getBot(turn.botId);
+      const rt = channel?.session?.runtimeType ?? bot?.runtimeType;
+      if (rt === type) return true;
+    }
+    return false;
   }
 
   getTerminalAuthStore(): TerminalAuthStore {
@@ -3112,9 +3124,21 @@ export class CollabEngine implements HubBackendBridge {
       turnPrompt = formatPromptWithAttachments(turnPrompt, params.attachments);
 
       scheduleStallWatchdog();
-      const runtimeSession = session;
+      let runtimeSession = session;
       const wake = params.traceId.startsWith("wake_task_");
       const db = this.db;
+      const aiAccountStore = this.aiAccountStore;
+      const runtimeManager = this.runtimeManager;
+      const eventBus = this.eventBus;
+      const currentBotId = bot.id;
+      const currentBotName = bot.name;
+      const trackSessionFn = (chId: string, s: RuntimeSession) => this.trackSession(chId, s);
+      const untrackSessionFn = (chId: string, s: RuntimeSession) => this.untrackSession(chId, s);
+      const effectiveApprovalPolicy = normalizeRuntimeApprovalPolicy(
+        params.channel.session?.approvalPolicy ??
+          this.resolveDefaultApprovalPolicy(bot, runtimeType),
+        runtimeType
+      );
       turnTimer = {
         startedAtMs: Date.now(),
         pausedAtMs: null,
@@ -3131,15 +3155,25 @@ export class CollabEngine implements HubBackendBridge {
       activeTimers.add(turnTimer);
 
       this.emitChannelStats(params.channel.id, params.traceId);
-      // Keep the turn lock and original batch. Only repeat a clean, empty completion, never a tool run.
+      // Keep the turn lock and original batch. Only repeat a clean, empty completion or a clean rate-limit auto-switch, never a tool run.
+      const MAX_ACCOUNT_SWITCH_HOPS = 2;
       async function* guardedEvents(): AsyncGenerator<RuntimeEvent> {
         let unsafe = false;
+        let accountSwitchHops = 0;
         for (let attempt = 1; ; attempt++) {
           signal.throwIfAborted();
           let completion: Extract<RuntimeEvent, { type: "turn_complete" }> | undefined;
+          let hadTextOutput = false;
+          const bufferedErrors: Array<Extract<RuntimeEvent, { type: "error" }>> = [];
+          const canBufferForAutoSwitch = Boolean(
+            aiAccountStore?.getAutoSwitchEnabled() &&
+              isAiAccountProvider(runtimeType) &&
+              accountSwitchHops < MAX_ACCOUNT_SWITCH_HOPS
+          );
           const usage = new Map<string | number, { input: number; output: number }>();
           for await (const event of runtimeSession.sendTurn(turnPrompt, params.attachments)) {
             if (event.type === "turn_complete") { completion = event; continue; }
+            if (event.type === "text_delta" && event.text.trim()) hadTextOutput = true;
             if (
               event.type === "tool_call" ||
               event.type === "tool_output" ||
@@ -3147,6 +3181,10 @@ export class CollabEngine implements HubBackendBridge {
               (event.type === "runtime_activity" && !event.phase) ||
               event.type === "pty_data"
             ) unsafe = true;
+            if (event.type === "error" && canBufferForAutoSwitch && !unsafe && !hadTextOutput) {
+              bufferedErrors.push(event);
+              continue;
+            }
             if (event.type === "usage") {
               // Provisional streamed usage is display-only; only the turn-end roll-up is counted.
               if (!event.live) usage.set(event.key ?? usage.size, event.usage);
@@ -3155,6 +3193,83 @@ export class CollabEngine implements HubBackendBridge {
             yield event;
           }
           signal.throwIfAborted();
+          if (bufferedErrors.length > 0) {
+            const combinedError = bufferedErrors.map((e) => e.message).join("\n");
+            const rl = detectRateLimitError(combinedError);
+            if (rl.isRateLimit && aiAccountStore && isAiAccountProvider(runtimeType) && !unsafe && !hadTextOutput) {
+              let failover: FailoverResult;
+              try {
+                failover = await aiAccountStore.failoverAccount(
+                  runtimeType,
+                  rl.reason ?? "达到用量上限",
+                  rl.retryAfterMs ?? 15 * 60_000
+                );
+              } catch (failoverErr) {
+                // Never let a store-level failure escape the turn generator: surface it as a notice.
+                failover = {
+                  switched: false,
+                  reason: "switch_failed",
+                  detail: failoverErr instanceof Error ? failoverErr.message : String(failoverErr),
+                };
+              }
+              if (failover.switched) {
+                accountSwitchHops++;
+                runtimeManager.invalidateHealthCache(runtimeType);
+                eventBus.emit("*", params.traceId, {
+                  type: "accounts.updated",
+                  provider: runtimeType,
+                  activeAccountId: failover.toAccountId ?? null,
+                  reason: "auto-switch",
+                });
+                yield {
+                  type: "runtime_notice",
+                  message: `账号「${failover.fromLabel}」已达用量上限，已自动切换至「${failover.toLabel}」并重试…`,
+                };
+                try {
+                  untrackSessionFn(params.channel.id, runtimeSession);
+                  await runtimeSession.close().catch(() => {});
+                  const nextSession = await runtimeManager.createSession(runtimeType, {
+                    botId: currentBotId,
+                    botName: currentBotName,
+                    channelId: params.channel.id,
+                    cwd,
+                    systemPrompt: systemPrompt + mcpContext,
+                    mcpServers,
+                    runtimeConfig: effectiveRuntimeConfig,
+                    approvalPolicy: effectiveApprovalPolicy,
+                  });
+                  runtimeSession = nextSession;
+                  session = nextSession;
+                  trackSessionFn(params.channel.id, nextSession);
+                  continue;
+                } catch (switchErr) {
+                  yield {
+                    type: "error",
+                    code: "ACCOUNT_SWITCH_RETRY_FAILED",
+                    message: `已切换至账号「${failover.toLabel}」，但重建会话失败：${switchErr instanceof Error ? switchErr.message : String(switchErr)}`,
+                  };
+                  yield { type: "turn_complete", stopReason: "error", finalText: "" };
+                  return;
+                }
+              }
+              if (failover.reason && failover.reason !== "disabled") {
+                const reasonText =
+                  failover.reason === "all_cooling_down"
+                    ? "所有已保存账号均处于冷却中，待额度恢复后可继续使用。"
+                    : failover.reason === "all_paused"
+                      ? "其他账号已暂停自动切换，可在「设置 → AI 账户」中恢复。"
+                      : failover.reason === "not_signed_in"
+                        ? "其他账号尚未完成登录，无法自动切换。"
+                        : failover.reason === "no_other_account"
+                          ? "当前仅配置了一个账号，无其他可切换账号。"
+                          : failover.detail || "未能切换至其他账号。";
+                yield { type: "runtime_notice", message: `自动切换账号未执行：${reasonText}` };
+              }
+            }
+            for (const errEv of bufferedErrors) yield errEv;
+            if (completion) yield completion;
+            return;
+          }
           if (finalStatus !== "done" || completion?.stopReason === "error" || completion?.stopReason === "cancelled" ||
               content.trim() || completion?.finalText.trim() || botMessage.attachments.length ||
               blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch" || b.type === "steering") || (!wake && toolCallsMap.size)) {

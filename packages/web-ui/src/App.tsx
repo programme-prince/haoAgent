@@ -2267,6 +2267,11 @@ export function App() {
         setItemsRefreshSignal((n) => n + 1);
       } else if (ev.type === "automation.updated" || ev.type === "automation.triggered") {
         setAutomationsRefreshSignal((n) => n + 1);
+      } else if (ev.type === "accounts.updated") {
+        window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: ev }));
+        if (ev.reason === "auto-switch" || ev.reason === "selected") {
+          void api.getRuntimesHealth(false).then((res) => setRuntimes(res.runtimes)).catch(() => {});
+        }
       } else if (
         ev.type === "notification.created" ||
         ev.type === "notification.updated" ||

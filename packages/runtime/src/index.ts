@@ -17,4 +17,6 @@ export * from "./shared/approval.js";
 export * from "./shared/command-output.js";
 export * from "./shared/plan-extract.js";
 export * from "./shared/process.js";
+export * from "./auth-status.js";
+export * from "./rate-limit.js";
 export { tokenUsage } from "./usage.js";

@@ -95,12 +95,17 @@ async function resolveClaudeExecutable(bin: string): Promise<string> {
   throw new Error("Claude Agent SDK 需要 claude.exe，请在设置中指定本机原生可执行文件");
 }
 
-async function probeClaudeAutomatic(binary: string): Promise<NonNullable<RuntimeHealthInfo["automaticApproval"]>> {
+async function probeClaudeAutomatic(
+  binary: string,
+  env?: Record<string, string>
+): Promise<NonNullable<RuntimeHealthInfo["automaticApproval"]>> {
   const { stdout } = await execFileAsync(binary, ["--help"], { timeout: 5000 });
   const modes = stdout.match(/--permission-mode <mode>[\s\S]*?(?=\n  --|$)/)?.[0];
   if (!modes?.includes('"auto"')) return { available: false, reason: "本机 Claude Code 不支持 auto 模式" };
   try {
-    const config = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "settings.json"), "utf8"));
+    // Read the settings of the account actually in use, not always the system default.
+    const configDir = env?.CLAUDE_CONFIG_DIR?.trim() || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+    const config = JSON.parse(fs.readFileSync(path.join(configDir, "settings.json"), "utf8"));
     if (config.permissions?.disableAutoMode === "disable" || config.disableAutoMode === "disable") {
       return { available: false, reason: "本机 Claude Code 设置禁用了 auto 模式" };
     }
@@ -611,7 +616,7 @@ export function extractClaudeEffortOptions(
   return out;
 }
 
-async function probeClaudeLiveModels(executable?: string): Promise<ClaudeSdkModelInfo[] | null> {
+async function probeClaudeLiveModels(executable?: string, env?: Record<string, string>): Promise<ClaudeSdkModelInfo[] | null> {
   if (!executable) return null;
   const controller = new AbortController();
   let active: Query | undefined;
@@ -621,6 +626,7 @@ async function probeClaudeLiveModels(executable?: string): Promise<ClaudeSdkMode
       prompt: "",
       options: {
         pathToClaudeCodeExecutable: executable,
+        ...(env && Object.keys(env).length > 0 ? { env: { ...process.env, ...env } } : {}),
         abortController: controller,
         persistSession: false,
         settingSources: ["user"],
@@ -649,14 +655,14 @@ async function probeClaudeLiveModels(executable?: string): Promise<ClaudeSdkMode
   }
 }
 
-async function readClaudeLocalModels(executable?: string): Promise<RuntimeModelOption[]> {
+async function readClaudeLocalModels(executable?: string, env?: Record<string, string>): Promise<RuntimeModelOption[]> {
   const models: RuntimeModelOption[] = [];
   const seen = new Set<string>();
   let defaultModel = "";
   let defaultEffort: ReasoningEffort | undefined;
-  let gatewayBaseUrl = process.env.ANTHROPIC_BASE_URL;
+  let gatewayBaseUrl = env?.ANTHROPIC_BASE_URL || process.env.ANTHROPIC_BASE_URL;
 
-  const liveModels = await probeClaudeLiveModels(executable);
+  const liveModels = await probeClaudeLiveModels(executable, env);
   const liveById = new Map<string, ClaudeSdkModelInfo>();
   let liveDefaultModel = "";
   if (liveModels) {
@@ -852,8 +858,9 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
   readonly type = "claude-sdk" as const;
   readonly capabilities = RUNTIME_METADATA["claude-sdk"].capabilities;
 
-  async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
+  async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "claude";
+    const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
     const meta = {
       type: "claude-sdk" as const,
       displayName: "Claude Code",
@@ -868,9 +875,9 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
       const executable = await resolveClaudeExecutable(bin);
       const { stdout } = await execFileAsync(executable, ["--version"], { timeout: 5000 });
       const [automaticApproval, auth, models] = await Promise.all([
-        probeClaudeAutomatic(executable),
-        probeClaudeAuthStatus(executable),
-        readClaudeLocalModels(executable),
+        probeClaudeAutomatic(executable, env),
+        probeClaudeAuthStatus(executable, probeEnv),
+        readClaudeLocalModels(executable, env),
       ]);
       return {
         ...meta,

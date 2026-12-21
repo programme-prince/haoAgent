@@ -1,0 +1,1698 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  AI_ACCOUNT_PROVIDERS,
+  type AiAccountAuthState,
+  type AiAccountProvider,
+  type AiAccountQuotaSnapshot,
+  type AiAccountRecord,
+  type AiAccountsSnapshot,
+  type AiNativeCurrentAccountInfo,
+  type AiProviderAccountGroup,
+  type AiSystemDefaultAccountStatus,
+  type RuntimeType,
+  type UpdateAiAccountInput,
+  type UpdateAiAccountsSettingsInput,
+} from "@haoagent/shared";
+import {
+  NativeAntigravityCredentialBridge,
+  parseAntigravityCredential,
+  type AntigravityCredentialBackend,
+  type ParsedAntigravityCredential,
+} from "./antigravity-credential-bridge.js";
+import { parseCodexCustomProviderInfo } from "@haoagent/runtime";
+import {
+  fetchAntigravityQuota,
+  fetchClaudeQuota,
+  fetchCodexQuota,
+} from "./ai-account-quota.js";
+
+interface PersistedAccountEntry {
+  id: string;
+  provider: AiAccountProvider;
+  displayName: string | null;
+  email: string | null;
+  providerAccountId: string | null;
+  planLabel: string | null;
+  authState: AiAccountAuthState;
+  authMethod: string | null;
+  authDetail: string | null;
+  homeDir?: string;
+  paused: boolean;
+  cooldownUntil: number | null;
+  cooldownReason: string | null;
+  quota?: AiAccountQuotaSnapshot | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface PersistedAiAccountsState {
+  version: 1;
+  autoSwitchEnabled: boolean;
+  shareCodexHistory: boolean;
+  activeAccountIds: Partial<Record<AiAccountProvider, string | null>>;
+  systemDefaultCooldowns: Partial<Record<AiAccountProvider, { until: number; reason: string }>>;
+  systemDefaultQuotas: Partial<Record<AiAccountProvider, AiAccountQuotaSnapshot | null>>;
+  antigravityNativeQuota?: AiAccountQuotaSnapshot | null;
+  accounts: Record<AiAccountProvider, PersistedAccountEntry[]>;
+}
+
+interface AntigravityVaultEntry {
+  id: string;
+  credentials: string;
+  email: string | null;
+  subject: string | null;
+  authMethod: string;
+  tierLabel: string | null;
+  expiresAt: number | null;
+  updatedAt: string;
+}
+
+interface AntigravityVaultFile {
+  version: 1;
+  entries: Record<string, AntigravityVaultEntry>;
+}
+
+export interface FailoverResult {
+  switched: boolean;
+  fromLabel?: string;
+  toLabel?: string;
+  toAccountId?: string | null;
+  reason?:
+    | "disabled"
+    | "no_other_account"
+    | "all_paused"
+    | "all_cooling_down"
+    | "not_signed_in"
+    | "switch_failed";
+  detail?: string;
+}
+
+export interface AiAccountQuotaFetcher {
+  fetchAntigravity(binaryOverride?: string): Promise<AiAccountQuotaSnapshot>;
+  fetchCodex(codexHomeDir: string, binaryOverride?: string): Promise<AiAccountQuotaSnapshot>;
+  fetchClaude(claudeConfigDir: string): Promise<AiAccountQuotaSnapshot>;
+}
+
+export interface AiAccountStoreOptions {
+  dataDir: string;
+  db?: DatabaseSync;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  antigravityBridge?: AntigravityCredentialBackend;
+  quotaFetcher?: AiAccountQuotaFetcher;
+  now?: () => number;
+}
+
+const PROVIDER_META: Record<
+  AiAccountProvider,
+  {
+    displayName: string;
+    subtitle: string;
+    isolationMode: "env-home" | "native-vault";
+    supportsDeviceLogin?: boolean;
+    supportsTerminalLogin?: boolean;
+  }
+> = {
+  "codex-app": {
+    displayName: "OpenAI Codex",
+    subtitle: "通过隔离 CODEX_HOME 同时登录多个 OpenAI / ChatGPT 账号，共享 skills 与配置，一键切换",
+    isolationMode: "env-home",
+    supportsDeviceLogin: true,
+    supportsTerminalLogin: true,
+  },
+  "claude-sdk": {
+    displayName: "Claude Code",
+    subtitle: "通过隔离 CLAUDE_CONFIG_DIR 同时登录多个 Anthropic 账号，共享 skills/plugins 与设置",
+    isolationMode: "env-home",
+    supportsDeviceLogin: false,
+    supportsTerminalLogin: true,
+  },
+  antigravity: {
+    displayName: "Antigravity (Google / Gemini)",
+    subtitle: "与本机 agy CLI 共用 Google 账户；切换会同步更新本机默认 agy 登录凭证",
+    isolationMode: "native-vault",
+    supportsDeviceLogin: false,
+    supportsTerminalLogin: true,
+  },
+  opencode: {
+    displayName: "OpenCode",
+    subtitle: "通过隔离 XDG_DATA_HOME 同时管理多套 OpenCode 供应商凭证配置",
+    isolationMode: "env-home",
+    supportsDeviceLogin: false,
+    supportsTerminalLogin: true,
+  },
+};
+
+const CODEX_SHARED_DIRS = ["skills", "rules", "plugins"] as const;
+const CODEX_HISTORY_DIRS = ["sessions", "archived_sessions"] as const;
+const CLAUDE_SHARED_DIRS = ["skills", "commands", "agents", "plugins", "hooks"] as const;
+
+export function isAiAccountProvider(type: RuntimeType | string): type is AiAccountProvider {
+  return (AI_ACCOUNT_PROVIDERS as readonly string[]).includes(type);
+}
+
+function emptyState(): PersistedAiAccountsState {
+  return {
+    version: 1,
+    autoSwitchEnabled: false,
+    shareCodexHistory: true,
+    activeAccountIds: {},
+    systemDefaultCooldowns: {},
+    systemDefaultQuotas: {},
+    antigravityNativeQuota: null,
+    accounts: {
+      "codex-app": [],
+      "claude-sdk": [],
+      antigravity: [],
+      opencode: [],
+    },
+  };
+}
+
+function atomicWriteJson(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function readJsonObject(filePath: string): Record<string, unknown> | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const raw = Buffer.from(parts[1].replace(/[\r\n]/g, ""), "base64url").toString("utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function getString(obj: Record<string, unknown> | null | undefined, key: string): string | null {
+  const value = obj?.[key];
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+function getObj(obj: Record<string, unknown> | null | undefined, key: string): Record<string, unknown> | null {
+  const value = obj?.[key];
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function formatPlanLabel(raw: string | null): string | null {
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower.includes("enterprise")) return "Enterprise";
+  if (lower.includes("team")) return "Team";
+  if (lower.includes("max")) return "Max";
+  if (lower.includes("pro")) return "Pro";
+  if (lower.includes("plus")) return "Plus";
+  if (lower.includes("free")) return "Free";
+  return raw;
+}
+
+export interface ParsedCodexAuth {
+  authState: AiAccountAuthState;
+  email: string | null;
+  providerAccountId: string | null;
+  planLabel: string | null;
+  authMethod: string | null;
+  detail: string | null;
+}
+
+/**
+ * Parse Codex `auth.json` (JWT `id_token` claims or `OPENAI_API_KEY`),
+ * matching the OpenAI token schema used by `codex login`.
+ */
+export function parseCodexAuthFile(authFilePath: string): ParsedCodexAuth {
+  const codexDir = path.dirname(authFilePath);
+  const cfgPath = path.join(codexDir, "config.toml");
+  try {
+    if (fs.existsSync(cfgPath)) {
+      const customInfo = parseCodexCustomProviderInfo(fs.readFileSync(cfgPath, "utf8"));
+      if (customInfo) {
+        let host = "";
+        if (customInfo.baseUrl) {
+          try {
+            host = new URL(customInfo.baseUrl).host;
+          } catch {
+            host = customInfo.baseUrl;
+          }
+        }
+        return {
+          authState: "configured",
+          email: null,
+          providerAccountId: null,
+          planLabel: "自定义接口",
+          authMethod: "custom-provider",
+          detail: host
+            ? `自定义供应商（${customInfo.provider} · ${host}）`
+            : `自定义供应商（${customInfo.provider}）`,
+        };
+      }
+    }
+  } catch {
+    // ignore malformed config.toml
+  }
+
+  const parsed = readJsonObject(authFilePath);
+  if (!parsed) {
+    return {
+      authState: "unauthenticated",
+      email: null,
+      providerAccountId: null,
+      planLabel: null,
+      authMethod: null,
+      detail: "尚未登录",
+    };
+  }
+  const tokens = getObj(parsed, "tokens");
+  if (tokens && Object.keys(tokens).length > 0) {
+    const idToken = getString(tokens, "id_token") ?? getString(tokens, "idToken");
+    const jwt = idToken ? decodeJwtPayload(idToken) : null;
+    const authClaim = getObj(jwt, "https://api.openai.com/auth");
+    const profileClaim = getObj(jwt, "https://api.openai.com/profile");
+    const email = getString(jwt, "email") ?? getString(profileClaim, "email");
+    const providerAccountId =
+      getString(tokens, "account_id") ??
+      getString(tokens, "accountId") ??
+      getString(authClaim, "chatgpt_account_id") ??
+      getString(jwt, "chatgpt_account_id");
+    const workspaceName =
+      getString(authClaim, "workspace_name") ?? getString(profileClaim, "workspace_name");
+    const planType = formatPlanLabel(getString(authClaim, "chatgpt_plan_type"));
+    const planLabel = workspaceName || planType;
+    return {
+      authState: "authenticated",
+      email,
+      providerAccountId,
+      planLabel,
+      authMethod: "chatgpt-oauth",
+      detail: email ? `已登录（${email}）` : "官方 OAuth 已登录",
+    };
+  }
+  const apiKey = getString(parsed, "OPENAI_API_KEY");
+  if (apiKey) {
+    const suffix = apiKey.length >= 6 ? `…${apiKey.slice(-4)}` : "";
+    return {
+      authState: "configured",
+      email: null,
+      providerAccountId: null,
+      planLabel: "API Key",
+      authMethod: "api-key",
+      detail: `已配置 OpenAI API Key${suffix ? ` (${suffix})` : ""}`,
+    };
+  }
+  return {
+    authState: "unauthenticated",
+    email: null,
+    providerAccountId: null,
+    planLabel: null,
+    authMethod: null,
+    detail: "尚未登录",
+  };
+}
+
+export interface ParsedClaudeAuth {
+  authState: AiAccountAuthState;
+  email: string | null;
+  providerAccountId: string | null;
+  planLabel: string | null;
+  authMethod: string | null;
+  detail: string | null;
+}
+
+/**
+ * Parse Claude Code credentials & identity from a Claude config directory
+ * (`.credentials.json`, `.claude.json`, and `settings.json`).
+ */
+export function parseClaudeAccountDir(configDir: string, systemHomeDir?: string): ParsedClaudeAuth {
+  const creds = readJsonObject(path.join(configDir, ".credentials.json"));
+  const oauthCred = getObj(creds, "claudeAiOauth");
+
+  // For system default (`~/.claude`), Claude Code stores account metadata in `~/.claude.json`;
+  // for custom `CLAUDE_CONFIG_DIR`, it stores `.claude.json` inside `CLAUDE_CONFIG_DIR`.
+  const claudeJson =
+    readJsonObject(path.join(configDir, ".claude.json")) ??
+    (systemHomeDir ? readJsonObject(path.join(systemHomeDir, ".claude.json")) : null);
+  const oauthAccount = getObj(claudeJson, "oauthAccount");
+
+  const email =
+    getString(oauthAccount, "emailAddress") ??
+    getString(oauthAccount, "email");
+  const providerAccountId =
+    getString(oauthAccount, "accountUuid") ??
+    getString(oauthAccount, "organizationUuid");
+  const orgName = getString(oauthAccount, "organizationName");
+  const subType =
+    formatPlanLabel(getString(oauthCred, "subscriptionType")) ??
+    formatPlanLabel(getString(oauthAccount, "billingType"));
+  const planLabel = subType || orgName;
+
+  const settings = readJsonObject(path.join(configDir, "settings.json"));
+  const settingsEnv = getObj(settings, "env");
+  const apiKey = getString(settingsEnv, "ANTHROPIC_API_KEY");
+  const authToken = getString(settingsEnv, "ANTHROPIC_AUTH_TOKEN");
+  const baseUrl = getString(settingsEnv, "ANTHROPIC_BASE_URL");
+
+  const hasOAuthCred = Boolean(
+    oauthCred && (getString(oauthCred, "accessToken") || getString(oauthCred, "refreshToken"))
+  );
+  const hasAnyCreds = Boolean(creds && Object.keys(creds).length > 0);
+
+  if (hasOAuthCred || hasAnyCreds) {
+    return {
+      authState: "authenticated",
+      email,
+      providerAccountId,
+      planLabel,
+      authMethod: "claude-oauth",
+      detail: email ? `已登录（${email}）` : "官方 OAuth 已登录",
+    };
+  }
+  if (email && providerAccountId) {
+    // On macOS, OAuth tokens can live in Keychain while `.claude.json` holds `oauthAccount`.
+    return {
+      authState: "authenticated",
+      email,
+      providerAccountId,
+      planLabel,
+      authMethod: "claude-oauth",
+      detail: `已登录（${email}）`,
+    };
+  }
+  if (apiKey || authToken) {
+    return {
+      authState: "configured",
+      email: null,
+      providerAccountId: null,
+      planLabel: baseUrl ? "自定义接口" : "API Key",
+      authMethod: baseUrl ? "custom-endpoint" : "api-key",
+      detail: baseUrl ? `自定义接口 (${baseUrl})` : "已配置 Anthropic API Key / Token",
+    };
+  }
+  return {
+    authState: "unauthenticated",
+    email: null,
+    providerAccountId: null,
+    planLabel: null,
+    authMethod: null,
+    detail: "尚未登录",
+  };
+}
+
+export interface ParsedOpenCodeAuth {
+  authState: AiAccountAuthState;
+  providers: string[];
+  hasOfficialOAuth: boolean;
+  detail: string | null;
+}
+
+export function parseOpenCodeAuthFile(authFilePath: string): ParsedOpenCodeAuth {
+  const obj = readJsonObject(authFilePath);
+  if (!obj) {
+    return { authState: "unauthenticated", providers: [], hasOfficialOAuth: false, detail: "尚未配置凭证" };
+  }
+  const providers: string[] = [];
+  let hasOfficialOAuth = false;
+  for (const [key, val] of Object.entries(obj)) {
+    if (val == null) continue;
+    if (typeof val === "string" && !val.trim()) continue;
+    if (typeof val === "object" && Object.keys(val as Record<string, unknown>).length === 0) continue;
+    providers.push(key);
+    if (
+      /^opencode$/i.test(key) &&
+      typeof val === "object" &&
+      !Array.isArray(val) &&
+      (val as { type?: string }).type === "oauth"
+    ) {
+      hasOfficialOAuth = true;
+    }
+  }
+  if (providers.length === 0) {
+    return { authState: "unauthenticated", providers: [], hasOfficialOAuth: false, detail: "尚未配置凭证" };
+  }
+  const preview = providers.slice(0, 3).join("、");
+  const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
+  return {
+    authState: hasOfficialOAuth ? "authenticated" : "configured",
+    providers,
+    hasOfficialOAuth,
+    detail: `已配置：${preview}${suffix}`,
+  };
+}
+
+function ensureDirLink(sourceDir: string, targetLink: string): void {
+  try {
+    if (!fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) return;
+    if (fs.existsSync(targetLink)) return;
+    try {
+      fs.lstatSync(targetLink);
+      return; // Broken symlink already exists; do not clobber
+    } catch {
+      // Not present; proceed
+    }
+    fs.mkdirSync(path.dirname(targetLink), { recursive: true });
+    fs.symlinkSync(sourceDir, targetLink, process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    // Non-fatal: isolated directory still works without shared link
+  }
+}
+
+function removeDirLinkIfSymlink(targetLink: string): void {
+  try {
+    const stat = fs.lstatSync(targetLink);
+    if (stat.isSymbolicLink()) {
+      fs.unlinkSync(targetLink);
+      return;
+    }
+    // On Windows, junctions can sometimes report via readlinkSync
+    if (process.platform === "win32") {
+      try {
+        fs.readlinkSync(targetLink);
+        fs.rmdirSync(targetLink);
+      } catch {
+        // Not a junction; keep real directory untouched
+      }
+    }
+  } catch {
+    // Missing or unreadable; ignore
+  }
+}
+
+function copyFileIfAbsent(src: string, dest: string): void {
+  try {
+    if (!fs.existsSync(src) || fs.existsSync(dest)) return;
+    if (!fs.statSync(src).isFile()) return;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(src, dest);
+  } catch {
+    // Non-fatal
+  }
+}
+
+export class AiAccountStore {
+  private readonly rootDir: string;
+  private readonly statePath: string;
+  private readonly agyVaultPath: string;
+  private readonly homeDir: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly db?: DatabaseSync;
+  private readonly agyBridge: AntigravityCredentialBackend;
+  private readonly quotaFetcher: AiAccountQuotaFetcher;
+  private readonly now: () => number;
+  private activeRuntimeChecker?: (provider: AiAccountProvider) => boolean;
+  private state: PersistedAiAccountsState;
+
+  setActiveRuntimeChecker(checker?: (provider: AiAccountProvider) => boolean): void {
+    this.activeRuntimeChecker = checker;
+  }
+
+  constructor(options: AiAccountStoreOptions) {
+    this.rootDir = path.join(options.dataDir, "ai-accounts");
+    this.statePath = path.join(this.rootDir, "state.json");
+    this.agyVaultPath = path.join(this.rootDir, "antigravity", "vault.json");
+    this.homeDir = options.homeDir ?? os.homedir();
+    this.env = options.env ?? process.env;
+    this.db = options.db;
+    this.now = options.now ?? Date.now;
+    this.agyBridge =
+      options.antigravityBridge ?? new NativeAntigravityCredentialBridge(this.homeDir, this.env);
+    this.quotaFetcher = options.quotaFetcher ?? {
+      fetchAntigravity: (binaryOverride) => fetchAntigravityQuota(binaryOverride, new Date(this.now()).toISOString()),
+      fetchCodex: (codexHomeDir, binaryOverride) =>
+        fetchCodexQuota(codexHomeDir, binaryOverride, new Date(this.now()).toISOString()),
+      fetchClaude: (claudeConfigDir) => fetchClaudeQuota(claudeConfigDir, new Date(this.now()).toISOString()),
+    };
+    this.state = this.loadState();
+  }
+
+  private loadState(): PersistedAiAccountsState {
+    const parsed = readJsonObject(this.statePath);
+    if (!parsed) return emptyState();
+    const base = emptyState();
+    base.autoSwitchEnabled = Boolean(parsed.autoSwitchEnabled);
+    base.shareCodexHistory = parsed.shareCodexHistory !== false;
+    const rawActive = getObj(parsed, "activeAccountIds");
+    if (rawActive) {
+      for (const provider of AI_ACCOUNT_PROVIDERS) {
+        const val = rawActive[provider];
+        if (typeof val === "string" || val === null) {
+          base.activeAccountIds[provider] = val;
+        }
+      }
+    }
+    const rawCooldowns = getObj(parsed, "systemDefaultCooldowns");
+    if (rawCooldowns) {
+      for (const provider of AI_ACCOUNT_PROVIDERS) {
+        const entry = getObj(rawCooldowns, provider);
+        if (entry && typeof entry.until === "number" && Number.isFinite(entry.until)) {
+          base.systemDefaultCooldowns[provider] = {
+            until: entry.until,
+            reason: typeof entry.reason === "string" ? entry.reason : "已达用量上限",
+          };
+        }
+      }
+    }
+    const rawQuotas = getObj(parsed, "systemDefaultQuotas");
+    if (rawQuotas) {
+      for (const provider of AI_ACCOUNT_PROVIDERS) {
+        const entry = getObj(rawQuotas, provider);
+        if (entry && Array.isArray(entry.buckets)) {
+          base.systemDefaultQuotas[provider] = entry as unknown as AiAccountQuotaSnapshot;
+        }
+      }
+    }
+    const rawNativeQuota = getObj(parsed, "antigravityNativeQuota");
+    if (rawNativeQuota && Array.isArray(rawNativeQuota.buckets)) {
+      base.antigravityNativeQuota = rawNativeQuota as unknown as AiAccountQuotaSnapshot;
+    }
+    const rawAccounts = getObj(parsed, "accounts");
+    if (rawAccounts) {
+      for (const provider of AI_ACCOUNT_PROVIDERS) {
+        const list = rawAccounts[provider];
+        if (!Array.isArray(list)) continue;
+        base.accounts[provider] = list
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+          .map((item) => ({
+            id: typeof item.id === "string" ? item.id : `acc_${crypto.randomBytes(6).toString("hex")}`,
+            provider,
+            displayName: typeof item.displayName === "string" ? item.displayName : null,
+            email: typeof item.email === "string" ? item.email : null,
+            providerAccountId: typeof item.providerAccountId === "string" ? item.providerAccountId : null,
+            planLabel: typeof item.planLabel === "string" ? item.planLabel : null,
+            authState:
+              item.authState === "authenticated" ||
+              item.authState === "configured" ||
+              item.authState === "unauthenticated" ||
+              item.authState === "expired" ||
+              item.authState === "unknown"
+                ? item.authState
+                : "unknown",
+            authMethod: typeof item.authMethod === "string" ? item.authMethod : null,
+            authDetail: typeof item.authDetail === "string" ? item.authDetail : null,
+            homeDir: typeof item.homeDir === "string" ? item.homeDir : undefined,
+            paused: Boolean(item.paused),
+            cooldownUntil:
+              typeof item.cooldownUntil === "number" && Number.isFinite(item.cooldownUntil)
+                ? item.cooldownUntil
+                : null,
+            cooldownReason: typeof item.cooldownReason === "string" ? item.cooldownReason : null,
+            quota:
+              item.quota && typeof item.quota === "object" && Array.isArray((item.quota as { buckets?: unknown }).buckets)
+                ? (item.quota as AiAccountQuotaSnapshot)
+                : null,
+            lastUsedAt: typeof item.lastUsedAt === "string" ? item.lastUsedAt : null,
+            createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+            updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date().toISOString(),
+          }));
+      }
+    }
+    return base;
+  }
+
+  private saveState(): void {
+    atomicWriteJson(this.statePath, this.state);
+  }
+
+  private loadAgyVault(): AntigravityVaultFile {
+    const parsed = readJsonObject(this.agyVaultPath);
+    if (!parsed) return { version: 1, entries: {} };
+    const entries = getObj(parsed, "entries");
+    if (!entries) return { version: 1, entries: {} };
+    const clean: Record<string, AntigravityVaultEntry> = {};
+    for (const [id, raw] of Object.entries(entries)) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const item = raw as Record<string, unknown>;
+      if (typeof item.credentials !== "string" || !item.credentials) continue;
+      clean[id] = {
+        id,
+        credentials: item.credentials,
+        email: typeof item.email === "string" ? item.email : null,
+        subject: typeof item.subject === "string" ? item.subject : null,
+        authMethod: typeof item.authMethod === "string" ? item.authMethod : "oauth-personal",
+        tierLabel: typeof item.tierLabel === "string" ? item.tierLabel : null,
+        expiresAt: typeof item.expiresAt === "number" ? item.expiresAt : null,
+        updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : new Date().toISOString(),
+      };
+    }
+    return { version: 1, entries: clean };
+  }
+
+  private saveAgyVault(vault: AntigravityVaultFile): void {
+    atomicWriteJson(this.agyVaultPath, vault);
+  }
+
+  private getSystemCodexHome(): string {
+    return path.join(this.homeDir, ".codex");
+  }
+
+  private getSystemClaudeConfigDir(): string {
+    return path.join(this.homeDir, ".claude");
+  }
+
+  private getSystemOpenCodeAuthPath(): string | null {
+    const candidates = [
+      path.join(this.homeDir, ".local", "share", "opencode", "auth.json"),
+      this.env.APPDATA ? path.join(this.env.APPDATA, "opencode", "auth.json") : "",
+    ].filter(Boolean);
+    return candidates.find((p) => fs.existsSync(p)) ?? candidates[0] ?? null;
+  }
+
+  private buildManagedHomePath(provider: AiAccountProvider, accountId: string): string {
+    if (provider === "codex-app") {
+      return path.join(this.rootDir, "codex", accountId, "home");
+    }
+    if (provider === "claude-sdk") {
+      return path.join(this.rootDir, "claude", accountId, "home");
+    }
+    if (provider === "opencode") {
+      return path.join(this.rootDir, "opencode", accountId);
+    }
+    return path.join(this.rootDir, "antigravity", accountId);
+  }
+
+  private assertOwnedAccountDir(targetPath: string): void {
+    const resolvedRoot = path.resolve(this.rootDir);
+    const resolvedTarget = path.resolve(targetPath);
+    const rel = path.relative(resolvedRoot, resolvedTarget);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`账号目录超出托管范围: ${targetPath}`);
+    }
+  }
+
+  private prepareCodexAccountHome(homeDir: string): void {
+    this.assertOwnedAccountDir(homeDir);
+    fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+    const sysHome = this.getSystemCodexHome();
+    copyFileIfAbsent(path.join(sysHome, "config.toml"), path.join(homeDir, "config.toml"));
+    for (const dirName of CODEX_SHARED_DIRS) {
+      ensureDirLink(path.join(sysHome, dirName), path.join(homeDir, dirName));
+    }
+    for (const dirName of CODEX_HISTORY_DIRS) {
+      const dest = path.join(homeDir, dirName);
+      if (this.state.shareCodexHistory) {
+        ensureDirLink(path.join(sysHome, dirName), dest);
+      } else {
+        removeDirLinkIfSymlink(dest);
+      }
+    }
+  }
+
+  private prepareClaudeAccountHome(homeDir: string): void {
+    this.assertOwnedAccountDir(homeDir);
+    fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+    const sysDir = this.getSystemClaudeConfigDir();
+    for (const dirName of CLAUDE_SHARED_DIRS) {
+      ensureDirLink(path.join(sysDir, dirName), path.join(homeDir, dirName));
+    }
+    copyFileIfAbsent(path.join(sysDir, "settings.json"), path.join(homeDir, "settings.json"));
+    copyFileIfAbsent(path.join(sysDir, "CLAUDE.md"), path.join(homeDir, "CLAUDE.md"));
+  }
+
+  private prepareOpenCodeAccountHome(accountDir: string): void {
+    this.assertOwnedAccountDir(accountDir);
+    fs.mkdirSync(path.join(accountDir, "data", "opencode"), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(accountDir, "state"), { recursive: true, mode: 0o700 });
+  }
+
+  private refreshEnvIsolatedAccount(account: PersistedAccountEntry): void {
+    if (!account.homeDir) return;
+    if (account.provider === "codex-app") {
+      const parsed = parseCodexAuthFile(path.join(account.homeDir, "auth.json"));
+      account.authState = parsed.authState;
+      if (parsed.email) account.email = parsed.email;
+      if (parsed.providerAccountId) account.providerAccountId = parsed.providerAccountId;
+      if (parsed.planLabel) account.planLabel = parsed.planLabel;
+      account.authMethod = parsed.authMethod;
+      account.authDetail = parsed.detail;
+    } else if (account.provider === "claude-sdk") {
+      const parsed = parseClaudeAccountDir(account.homeDir);
+      account.authState = parsed.authState;
+      if (parsed.email) account.email = parsed.email;
+      if (parsed.providerAccountId) account.providerAccountId = parsed.providerAccountId;
+      if (parsed.planLabel) account.planLabel = parsed.planLabel;
+      account.authMethod = parsed.authMethod;
+      account.authDetail = parsed.detail;
+    } else if (account.provider === "opencode") {
+      const parsed = parseOpenCodeAuthFile(path.join(account.homeDir, "data", "opencode", "auth.json"));
+      account.authState = parsed.authState;
+      account.planLabel = parsed.providers.length > 0 ? `${parsed.providers.length} 项凭证` : null;
+      account.authMethod = parsed.hasOfficialOAuth ? "opencode-oauth" : parsed.providers.length > 0 ? "provider-keys" : null;
+      account.authDetail = parsed.detail;
+    }
+  }
+
+  private getSystemDefaultStatus(provider: AiAccountProvider): AiSystemDefaultAccountStatus | undefined {
+    if (provider === "codex-app") {
+      const parsed = parseCodexAuthFile(path.join(this.getSystemCodexHome(), "auth.json"));
+      return {
+        authState: parsed.authState,
+        email: parsed.email,
+        planLabel: parsed.planLabel,
+        authMethod: parsed.authMethod,
+        detail: parsed.detail,
+        quota: this.state.systemDefaultQuotas["codex-app"] ?? null,
+      };
+    }
+    if (provider === "claude-sdk") {
+      const parsed = parseClaudeAccountDir(this.getSystemClaudeConfigDir(), this.homeDir);
+      return {
+        authState: parsed.authState,
+        email: parsed.email,
+        planLabel: parsed.planLabel,
+        authMethod: parsed.authMethod,
+        detail: parsed.detail,
+        quota: this.state.systemDefaultQuotas["claude-sdk"] ?? null,
+      };
+    }
+    if (provider === "opencode") {
+      const authPath = this.getSystemOpenCodeAuthPath();
+      const parsed = authPath
+        ? parseOpenCodeAuthFile(authPath)
+        : { authState: "unauthenticated" as const, providers: [], hasOfficialOAuth: false, detail: "尚未配置凭证" };
+      return {
+        authState: parsed.authState,
+        email: null,
+        planLabel: parsed.providers.length > 0 ? `${parsed.providers.length} 项凭证` : null,
+        authMethod: parsed.hasOfficialOAuth ? "opencode-oauth" : null,
+        detail: parsed.detail,
+      };
+    }
+    return undefined;
+  }
+
+  private matchAntigravityAccount(
+    vault: AntigravityVaultFile,
+    live: ParsedAntigravityCredential
+  ): PersistedAccountEntry | null {
+    const accounts = this.state.accounts.antigravity;
+    // Strong match 1: Google subject + authMethod
+    if (live.subject) {
+      const bySub = accounts.find(
+        (acc) => acc.providerAccountId === live.subject && (acc.authMethod ?? "oauth-personal") === live.authMethod
+      );
+      if (bySub) return bySub;
+    }
+    // Strong match 2: refreshToken or exact contents
+    for (const acc of accounts) {
+      const entry = vault.entries[acc.id];
+      if (!entry) continue;
+      if (entry.credentials === live.contents) return acc;
+      if (live.refreshToken) {
+        const parsedEntry = parseAntigravityCredential(entry.credentials);
+        if (parsedEntry?.refreshToken && parsedEntry.refreshToken === live.refreshToken) {
+          return acc;
+        }
+      }
+    }
+    // Fallback match: email + authMethod
+    if (live.email) {
+      const lower = live.email.toLowerCase();
+      const byEmail = accounts.find(
+        (acc) => acc.email?.toLowerCase() === lower && (acc.authMethod ?? "oauth-personal") === live.authMethod
+      );
+      if (byEmail) return byEmail;
+    }
+    return null;
+  }
+
+  private queryTodayTokensByRuntime(): Map<string, number> {
+    const totals = new Map<string, number>();
+    if (!this.db) return totals;
+    try {
+      const startOfDay = new Date(this.now());
+      startOfDay.setHours(0, 0, 0, 0);
+      const rows = this.db
+        .prepare(
+          `SELECT runtime_type, COALESCE(SUM(total_tokens), 0) AS total
+           FROM token_usage
+           WHERE created_at >= ?
+           GROUP BY runtime_type`
+        )
+        .all(startOfDay.toISOString()) as Array<{ runtime_type: string; total: number }>;
+      for (const row of rows) {
+        if (row.runtime_type && Number.isFinite(row.total)) {
+          totals.set(row.runtime_type, Number(row.total));
+        }
+      }
+    } catch {
+      // Table may not exist in isolated unit tests
+    }
+    return totals;
+  }
+
+  private pruneExpiredCooldowns(): boolean {
+    const nowMs = this.now();
+    let changed = false;
+    for (const provider of AI_ACCOUNT_PROVIDERS) {
+      const sysCd = this.state.systemDefaultCooldowns[provider];
+      if (sysCd && sysCd.until <= nowMs) {
+        delete this.state.systemDefaultCooldowns[provider];
+        changed = true;
+      }
+      for (const acc of this.state.accounts[provider]) {
+        if (acc.cooldownUntil !== null && acc.cooldownUntil <= nowMs) {
+          acc.cooldownUntil = null;
+          acc.cooldownReason = null;
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+
+  getAutoSwitchEnabled(): boolean {
+    return this.state.autoSwitchEnabled;
+  }
+
+  getAccountLabel(provider: AiAccountProvider, accountId: string | null): string {
+    if (!accountId) return "系统默认";
+    const found = this.state.accounts[provider].find((a) => a.id === accountId);
+    if (!found) return accountId;
+    return found.displayName || found.email || found.id;
+  }
+
+  getActiveAccount(provider: AiAccountProvider): AiAccountRecord | null {
+    const activeId = this.state.activeAccountIds[provider] ?? null;
+    if (!activeId) return null;
+    const found = this.state.accounts[provider].find((a) => a.id === activeId);
+    return found ? { ...found } : null;
+  }
+
+  /**
+   * Return environment variables to inject when launching or probing a runtime.
+   * For env-isolated providers, returns `{ CODEX_HOME }`, `{ CLAUDE_CONFIG_DIR }`, or
+   * `{ XDG_DATA_HOME, XDG_STATE_HOME, OPENCODE_AUTH_CONTENT }`.
+   * Returns `undefined` when System Default is active or for non-env-isolated providers.
+   */
+  getLaunchEnvForRuntime(type: RuntimeType): Record<string, string> | undefined {
+    if (!isAiAccountProvider(type)) return undefined;
+    if (type === "antigravity") return undefined;
+    const activeId = this.state.activeAccountIds[type] ?? null;
+    if (!activeId) return undefined;
+    const account = this.state.accounts[type].find((a) => a.id === activeId);
+    if (!account?.homeDir) return undefined;
+    return this.getEnvForAccount(type, account.homeDir);
+  }
+
+  getEnvForAccount(provider: AiAccountProvider, homeDir: string): Record<string, string> {
+    if (provider === "codex-app") {
+      this.prepareCodexAccountHome(homeDir);
+      return { CODEX_HOME: homeDir };
+    }
+    if (provider === "claude-sdk") {
+      this.prepareClaudeAccountHome(homeDir);
+      return { CLAUDE_CONFIG_DIR: homeDir };
+    }
+    if (provider === "opencode") {
+      this.prepareOpenCodeAccountHome(homeDir);
+      return {
+        XDG_DATA_HOME: path.join(homeDir, "data"),
+        XDG_STATE_HOME: path.join(homeDir, "state"),
+        OPENCODE_DB: "opencode.db",
+        OPENCODE_AUTH_CONTENT: "",
+      };
+    }
+    return {};
+  }
+
+  /**
+   * Read the live native Antigravity credential and reconcile it into the vault if it matches
+   * a saved account (preserving freshly rotated access/refresh tokens before any switch!).
+   */
+  private async reconcileAntigravityLive(): Promise<{
+    vault: AntigravityVaultFile;
+    live: ParsedAntigravityCredential | null;
+    matched: PersistedAccountEntry | null;
+    stateDirty: boolean;
+  }> {
+    const vault = this.loadAgyVault();
+    const live = await this.agyBridge.readActive().catch(() => null);
+    let matched: PersistedAccountEntry | null = null;
+    let stateDirty = false;
+    if (live) {
+      matched = this.matchAntigravityAccount(vault, live);
+      if (matched) {
+        const nowIso = new Date(this.now()).toISOString();
+        const prev = vault.entries[matched.id];
+        if (!prev || prev.credentials !== live.contents) {
+          vault.entries[matched.id] = {
+            id: matched.id,
+            credentials: live.contents,
+            email: live.email ?? prev?.email ?? matched.email,
+            subject: live.subject ?? prev?.subject ?? matched.providerAccountId,
+            authMethod: live.authMethod,
+            tierLabel: live.tierLabel ?? prev?.tierLabel ?? matched.planLabel,
+            expiresAt: live.expiresAt,
+            updatedAt: nowIso,
+          };
+          this.saveAgyVault(vault);
+        }
+        const before = `${matched.email}|${matched.providerAccountId}|${matched.planLabel}|${matched.authMethod}|${matched.authState}`;
+        matched.email = live.email ?? matched.email;
+        matched.providerAccountId = live.subject ?? matched.providerAccountId;
+        matched.planLabel = live.tierLabel ?? matched.planLabel;
+        matched.authMethod = live.authMethod;
+        matched.authState = "authenticated";
+        matched.authDetail = matched.email ? `已登录（${matched.email}）` : "Google 账户已登录";
+        const after = `${matched.email}|${matched.providerAccountId}|${matched.planLabel}|${matched.authMethod}|${matched.authState}`;
+        if (before !== after) {
+          matched.updatedAt = nowIso;
+          stateDirty = true;
+        }
+        if (!this.state.activeAccountIds.antigravity) {
+          this.state.activeAccountIds.antigravity = matched.id;
+          stateDirty = true;
+        }
+      }
+    }
+    return { vault, live, matched, stateDirty };
+  }
+
+  /**
+   * Ensure the active account is ready before a runtime session launches.
+   * For Antigravity, first reconciles any refreshed token back into its vault slot,
+   * then uses CAS write to restore the selected account if the host credential drifted.
+   */
+  async ensureActiveAccountReady(type: RuntimeType): Promise<void> {
+    if (!isAiAccountProvider(type)) return;
+    const activeId = this.state.activeAccountIds[type] ?? null;
+    if (!activeId) return;
+    const account = this.state.accounts[type].find((a) => a.id === activeId);
+    if (!account) return;
+
+    account.lastUsedAt = new Date(this.now()).toISOString();
+    if (type === "codex-app" && account.homeDir) {
+      this.prepareCodexAccountHome(account.homeDir);
+    } else if (type === "claude-sdk" && account.homeDir) {
+      this.prepareClaudeAccountHome(account.homeDir);
+    } else if (type === "opencode" && account.homeDir) {
+      this.prepareOpenCodeAccountHome(account.homeDir);
+    } else if (type === "antigravity") {
+      const { vault, live, matched } = await this.reconcileAntigravityLive();
+      const targetEntry = vault.entries[activeId];
+      if (!targetEntry) return;
+      if (!matched || matched.id !== activeId) {
+        await this.agyBridge.writeActive(targetEntry.credentials, live?.contents ?? null);
+      }
+    }
+    this.saveState();
+  }
+
+  async getSnapshot(): Promise<AiAccountsSnapshot> {
+    let stateDirty = this.pruneExpiredCooldowns();
+
+    // Refresh env-isolated accounts from local auth files
+    for (const provider of ["codex-app", "claude-sdk", "opencode"] as const) {
+      for (const acc of this.state.accounts[provider]) {
+        const before = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
+        this.refreshEnvIsolatedAccount(acc);
+        const after = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
+        if (before !== after) {
+          acc.updatedAt = new Date(this.now()).toISOString();
+          stateDirty = true;
+        }
+      }
+    }
+
+    // Reconcile Antigravity native credential with vault
+    const agyState = await this.reconcileAntigravityLive();
+    if (agyState.stateDirty) stateDirty = true;
+    const currentNativeAccount: AiNativeCurrentAccountInfo | null = agyState.live
+      ? {
+          email: agyState.live.email,
+          subject: agyState.live.subject,
+          authMethod: agyState.live.authMethod,
+          tierLabel: agyState.live.tierLabel,
+          expiresAt: agyState.live.expiresAt,
+          matchedAccountId: agyState.matched?.id ?? null,
+          quota: agyState.matched?.quota ?? this.state.antigravityNativeQuota ?? null,
+        }
+      : null;
+
+    if (stateDirty) {
+      this.saveState();
+    }
+
+    const todayTokens = this.queryTodayTokensByRuntime();
+    const providers: AiProviderAccountGroup[] = AI_ACCOUNT_PROVIDERS.map((provider) => {
+      const meta = PROVIDER_META[provider];
+      const accounts: AiAccountRecord[] = this.state.accounts[provider].map((a) => ({ ...a }));
+      return {
+        provider,
+        displayName: meta.displayName,
+        subtitle: meta.subtitle,
+        isolationMode: meta.isolationMode,
+        activeAccountId: this.state.activeAccountIds[provider] ?? null,
+        ...(meta.isolationMode === "env-home"
+          ? { systemDefaultStatus: this.getSystemDefaultStatus(provider) }
+          : { currentNativeAccount }),
+        accounts,
+        todayTokens: todayTokens.get(provider) ?? 0,
+        supportsDeviceLogin: meta.supportsDeviceLogin,
+        supportsTerminalLogin: meta.supportsTerminalLogin,
+      };
+    });
+
+    return {
+      autoSwitchEnabled: this.state.autoSwitchEnabled,
+      shareCodexHistory: this.state.shareCodexHistory,
+      providers,
+      updatedAt: new Date(this.now()).toISOString(),
+    };
+  }
+
+  /**
+   * Fetch and cache read-only quota (5h / weekly remaining & reset time) for a provider's accounts.
+   * Respects a 2-minute TTL unless `force: true` is passed.
+   */
+  async refreshQuota(
+    provider: AiAccountProvider,
+    options?: { accountId?: string | null; force?: boolean; binaryOverrides?: Record<string, string> }
+  ): Promise<AiAccountsSnapshot> {
+    const QUOTA_TTL_MS = 2 * 60 * 1000;
+    const nowMs = this.now();
+    const isFresh = (q?: AiAccountQuotaSnapshot | null): boolean => {
+      if (options?.force || !q || q.status !== "ok") return false;
+      const ts = Date.parse(q.updatedAt);
+      return Number.isFinite(ts) && nowMs - ts < QUOTA_TTL_MS;
+    };
+
+    if (provider === "antigravity") {
+      const { live, matched } = await this.reconcileAntigravityLive();
+      const targetQuota = matched?.quota ?? this.state.antigravityNativeQuota;
+      if (live && !isFresh(targetQuota)) {
+        const fetched = await this.quotaFetcher.fetchAntigravity(options?.binaryOverrides?.antigravity);
+        if (matched) {
+          matched.quota = fetched;
+          matched.updatedAt = new Date(this.now()).toISOString();
+        }
+        this.state.antigravityNativeQuota = fetched;
+        this.saveState();
+      }
+      return this.getSnapshot();
+    }
+
+    if (provider === "codex-app") {
+      const tasks: Array<Promise<void>> = [];
+      const sysAuth = parseCodexAuthFile(path.join(this.getSystemCodexHome(), "auth.json"));
+      if (
+        (options?.accountId === undefined || options.accountId === null) &&
+        sysAuth.authState === "authenticated" &&
+        !isFresh(this.state.systemDefaultQuotas["codex-app"])
+      ) {
+        tasks.push(
+          this.quotaFetcher
+            .fetchCodex(this.getSystemCodexHome(), options?.binaryOverrides?.["codex-app"])
+            .then((q) => {
+              this.state.systemDefaultQuotas["codex-app"] = q;
+            })
+        );
+      }
+      for (const acc of this.state.accounts["codex-app"]) {
+        if (options?.accountId !== undefined && options.accountId !== acc.id) continue;
+        if (!acc.homeDir) continue;
+        this.refreshEnvIsolatedAccount(acc);
+        if (acc.authState !== "authenticated" || isFresh(acc.quota)) continue;
+        tasks.push(
+          this.quotaFetcher
+            .fetchCodex(acc.homeDir, options?.binaryOverrides?.["codex-app"])
+            .then((q) => {
+              acc.quota = q;
+              if (q.planType && !acc.planLabel) acc.planLabel = formatPlanLabel(q.planType);
+              acc.updatedAt = new Date(this.now()).toISOString();
+            })
+        );
+      }
+      await Promise.allSettled(tasks);
+      if (tasks.length > 0) this.saveState();
+      return this.getSnapshot();
+    }
+
+    if (provider === "claude-sdk") {
+      const tasks: Array<Promise<void>> = [];
+      const sysAuth = parseClaudeAccountDir(this.getSystemClaudeConfigDir(), this.homeDir);
+      if (
+        (options?.accountId === undefined || options.accountId === null) &&
+        sysAuth.authState === "authenticated" &&
+        !isFresh(this.state.systemDefaultQuotas["claude-sdk"])
+      ) {
+        tasks.push(
+          this.quotaFetcher.fetchClaude(this.getSystemClaudeConfigDir()).then((q) => {
+            this.state.systemDefaultQuotas["claude-sdk"] = q;
+          })
+        );
+      }
+      for (const acc of this.state.accounts["claude-sdk"]) {
+        if (options?.accountId !== undefined && options.accountId !== acc.id) continue;
+        if (!acc.homeDir) continue;
+        this.refreshEnvIsolatedAccount(acc);
+        if (acc.authState !== "authenticated" || isFresh(acc.quota)) continue;
+        tasks.push(
+          this.quotaFetcher.fetchClaude(acc.homeDir).then((q) => {
+            acc.quota = q;
+            acc.updatedAt = new Date(this.now()).toISOString();
+          })
+        );
+      }
+      await Promise.allSettled(tasks);
+      if (tasks.length > 0) this.saveState();
+      return this.getSnapshot();
+    }
+
+    return this.getSnapshot();
+  }
+
+  async refreshAllQuotas(options?: { force?: boolean; binaryOverrides?: Record<string, string> }): Promise<AiAccountsSnapshot> {
+    await Promise.allSettled([
+      this.refreshQuota("antigravity", options),
+      this.refreshQuota("codex-app", options),
+      this.refreshQuota("claude-sdk", options),
+    ]);
+    return this.getSnapshot();
+  }
+
+  updateSettings(patch: UpdateAiAccountsSettingsInput): void {
+    let changed = false;
+    if (patch.autoSwitchEnabled !== undefined && patch.autoSwitchEnabled !== this.state.autoSwitchEnabled) {
+      this.state.autoSwitchEnabled = patch.autoSwitchEnabled;
+      changed = true;
+    }
+    if (patch.shareCodexHistory !== undefined && patch.shareCodexHistory !== this.state.shareCodexHistory) {
+      this.state.shareCodexHistory = patch.shareCodexHistory;
+      changed = true;
+      for (const acc of this.state.accounts["codex-app"]) {
+        if (acc.homeDir) this.prepareCodexAccountHome(acc.homeDir);
+      }
+    }
+    if (changed) this.saveState();
+  }
+
+  /**
+   * Prepare a new or existing managed account for an interactive CLI login flow.
+   */
+  prepareAccountForLogin(
+    provider: AiAccountProvider,
+    options?: { accountId?: string; displayName?: string }
+  ): { account: AiAccountRecord | null; env: Record<string, string>; isNew: boolean } {
+    if (provider === "antigravity") {
+      // Antigravity logs into the host credential store; after login finishes, we snapshot it into the vault.
+      return { account: null, env: {}, isNew: !options?.accountId };
+    }
+
+    if (options?.accountId) {
+      const existing = this.state.accounts[provider].find((a) => a.id === options.accountId);
+      if (!existing) throw new Error("未找到指定的托管账号");
+      if (!existing.homeDir) {
+        existing.homeDir = this.buildManagedHomePath(provider, existing.id);
+      }
+      const env = this.getEnvForAccount(provider, existing.homeDir);
+      return { account: { ...existing }, env, isNew: false };
+    }
+
+    const id = `acc_${crypto.randomBytes(6).toString("hex")}`;
+    const homeDir = this.buildManagedHomePath(provider, id);
+    const env = this.getEnvForAccount(provider, homeDir);
+    const nowIso = new Date(this.now()).toISOString();
+    const entry: PersistedAccountEntry = {
+      id,
+      provider,
+      displayName: options?.displayName?.trim() || null,
+      email: null,
+      providerAccountId: null,
+      planLabel: null,
+      authState: "unauthenticated",
+      authMethod: null,
+      authDetail: "等待登录授权…",
+      homeDir,
+      paused: false,
+      cooldownUntil: null,
+      cooldownReason: null,
+      lastUsedAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.accounts[provider].push(entry);
+    this.saveState();
+    return { account: { ...entry }, env, isNew: true };
+  }
+
+  /**
+   * Finalize an account after CLI login succeeds: refreshes its identity, deduplicates if needed,
+   * clears any cooldown, and activates it.
+   */
+  async finalizeAccountLogin(
+    provider: AiAccountProvider,
+    accountId?: string
+  ): Promise<AiAccountRecord | null> {
+    if (provider === "antigravity") {
+      return this.importCurrentAccount("antigravity");
+    }
+    if (!accountId) return null;
+    const list = this.state.accounts[provider];
+    const target = list.find((a) => a.id === accountId);
+    if (!target) return null;
+    this.refreshEnvIsolatedAccount(target);
+    target.cooldownUntil = null;
+    target.cooldownReason = null;
+    target.updatedAt = new Date(this.now()).toISOString();
+    if (target.authState === "authenticated" || target.authState === "configured") {
+      this.state.activeAccountIds[provider] = target.id;
+    }
+    this.saveState();
+    return { ...target };
+  }
+
+  /**
+   * Clean up a freshly created account stub if the user cancels login before authenticating.
+   */
+  cleanupCancelledStub(provider: AiAccountProvider, accountId?: string): void {
+    if (!accountId || provider === "antigravity") return;
+    const list = this.state.accounts[provider];
+    const idx = list.findIndex((a) => a.id === accountId);
+    if (idx < 0) return;
+    const target = list[idx];
+    this.refreshEnvIsolatedAccount(target);
+    if (target.authState !== "unauthenticated") return;
+    list.splice(idx, 1);
+    if (this.state.activeAccountIds[provider] === accountId) {
+      this.state.activeAccountIds[provider] = null;
+    }
+    const containerDir = (provider: AiAccountProvider, homeDir: string): string =>
+      provider === "opencode" ? homeDir : path.dirname(homeDir);
+
+    if (target.homeDir) {
+      try {
+        const dir = containerDir(provider, target.homeDir);
+        this.assertOwnedAccountDir(dir);
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    this.saveState();
+  }
+
+  /**
+   * Import/save the currently logged-in host system account into haoAgent's managed accounts.
+   */
+  async importCurrentAccount(provider: AiAccountProvider): Promise<AiAccountRecord> {
+    const nowIso = new Date(this.now()).toISOString();
+
+    if (provider === "antigravity") {
+      const live = await this.agyBridge.readActive();
+      if (!live) {
+        throw new Error(
+          "未检测到当前本机 agy 登录凭证。请先运行 agy login（或在 agy 中 /logout 后重新登录），再点击「保存当前登录」。"
+        );
+      }
+      const vault = this.loadAgyVault();
+      const matched = this.matchAntigravityAccount(vault, live);
+      if (matched) {
+        vault.entries[matched.id] = {
+          id: matched.id,
+          credentials: live.contents,
+          email: live.email ?? matched.email,
+          subject: live.subject ?? matched.providerAccountId,
+          authMethod: live.authMethod,
+          tierLabel: live.tierLabel ?? matched.planLabel,
+          expiresAt: live.expiresAt,
+          updatedAt: nowIso,
+        };
+        this.saveAgyVault(vault);
+        matched.email = live.email ?? matched.email;
+        matched.providerAccountId = live.subject ?? matched.providerAccountId;
+        matched.planLabel = live.tierLabel ?? matched.planLabel;
+        matched.authMethod = live.authMethod;
+        matched.authState = "authenticated";
+        matched.authDetail = matched.email ? `已登录（${matched.email}）` : "Google 账户已登录";
+        matched.cooldownUntil = null;
+        matched.cooldownReason = null;
+        matched.updatedAt = nowIso;
+        this.state.activeAccountIds.antigravity = matched.id;
+        this.saveState();
+        return { ...matched };
+      }
+
+      const id = `acc_${crypto.randomBytes(6).toString("hex")}`;
+      vault.entries[id] = {
+        id,
+        credentials: live.contents,
+        email: live.email,
+        subject: live.subject,
+        authMethod: live.authMethod,
+        tierLabel: live.tierLabel,
+        expiresAt: live.expiresAt,
+        updatedAt: nowIso,
+      };
+      this.saveAgyVault(vault);
+
+      const entry: PersistedAccountEntry = {
+        id,
+        provider: "antigravity",
+        displayName: null,
+        email: live.email,
+        providerAccountId: live.subject,
+        planLabel: live.tierLabel,
+        authState: "authenticated",
+        authMethod: live.authMethod,
+        authDetail: live.email ? `已登录（${live.email}）` : "Google 账户已登录",
+        paused: false,
+        cooldownUntil: null,
+        cooldownReason: null,
+        lastUsedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.state.accounts.antigravity.push(entry);
+      this.state.activeAccountIds.antigravity = id;
+      this.saveState();
+      return { ...entry };
+    }
+
+    if (provider === "codex-app") {
+      throw new Error(
+        "为避免同一份 OAuth Refresh Token 在系统 ~/.codex 与托管目录间并发轮转冲突，已禁用直接拷贝 Codex 凭证。系统默认账号可直接使用；如需添加更多账号，请点击「+ 添加新账号」在隔离目录中独立完成官方登录。"
+      );
+    }
+
+    if (provider === "claude-sdk") {
+      throw new Error(
+        "为避免同一份 OAuth Refresh Token 在系统 ~/.claude 与托管目录间并发轮转冲突（与 Orca 安全策略一致），已禁用直接拷贝 Claude 凭证。系统默认账号可直接使用；如需添加更多账号，请点击「+ 添加新账号」在隔离目录中独立完成官方登录。"
+      );
+    }
+
+    // OpenCode (only allow importing non-OAuth provider key configs)
+    const sysAuthPath = this.getSystemOpenCodeAuthPath();
+    if (!sysAuthPath || !fs.existsSync(sysAuthPath)) {
+      throw new Error("未检测到系统默认 OpenCode 凭证文件（auth.json）。");
+    }
+    const parsed = parseOpenCodeAuthFile(sysAuthPath);
+    if (parsed.authState === "unauthenticated") {
+      throw new Error("系统默认 OpenCode 凭证为空，无法导入。");
+    }
+    if (parsed.hasOfficialOAuth) {
+      throw new Error(
+        "系统默认 OpenCode 含官方 OAuth 凭证，为避免 Refresh Token 双份轮转冲突，请点击「+ 添加新账号」独立登录。"
+      );
+    }
+    const id = `acc_${crypto.randomBytes(6).toString("hex")}`;
+    const homeDir = this.buildManagedHomePath("opencode", id);
+    this.prepareOpenCodeAccountHome(homeDir);
+    fs.copyFileSync(sysAuthPath, path.join(homeDir, "data", "opencode", "auth.json"));
+    const entry: PersistedAccountEntry = {
+      id,
+      provider: "opencode",
+      displayName: parsed.providers.length > 0 ? parsed.providers.slice(0, 2).join(" / ") : "OpenCode 账号",
+      email: null,
+      providerAccountId: null,
+      planLabel: `${parsed.providers.length} 项凭证`,
+      authState: parsed.authState,
+      authMethod: parsed.hasOfficialOAuth ? "opencode-oauth" : "provider-keys",
+      authDetail: parsed.detail,
+      homeDir,
+      paused: false,
+      cooldownUntil: null,
+      cooldownReason: null,
+      lastUsedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.state.accounts.opencode.push(entry);
+    this.state.activeAccountIds.opencode = id;
+    this.saveState();
+    return { ...entry };
+  }
+
+  async selectAccount(
+    provider: AiAccountProvider,
+    accountId: string | null,
+    options?: { allowDuringActiveTurn?: boolean }
+  ): Promise<void> {
+    if (accountId === null) {
+      if (provider === "antigravity") {
+        this.state.activeAccountIds.antigravity = null;
+        this.saveState();
+        return;
+      }
+      this.state.activeAccountIds[provider] = null;
+      this.saveState();
+      return;
+    }
+
+    const account = this.state.accounts[provider].find((a) => a.id === accountId);
+    if (!account) {
+      throw new Error("未找到指定的 AI 账户");
+    }
+
+    if (provider === "antigravity") {
+      if (!options?.allowDuringActiveTurn && this.activeRuntimeChecker?.("antigravity")) {
+        throw new Error(
+          "当前有正在执行的 Antigravity 会话，请等待本轮回答结束后再切换账号，避免中途篡改本机 agy 凭据。"
+        );
+      }
+      // Step 1: Reconcile live credential first so any freshly rotated token on the outgoing account is preserved!
+      const { vault, live, matched } = await this.reconcileAntigravityLive();
+      const entry = vault.entries[accountId];
+      if (!entry) {
+        throw new Error("该 Antigravity 账号缺少已保存的凭证快照，请重新登录并保存。");
+      }
+      // Step 2: Only write native store if target differs from current live credential, guarded by CAS!
+      if (!matched || matched.id !== accountId || live?.contents !== entry.credentials) {
+        await this.agyBridge.writeActive(entry.credentials, live?.contents ?? null);
+      }
+    } else if (account.homeDir) {
+      this.getEnvForAccount(provider, account.homeDir);
+    }
+
+    this.state.activeAccountIds[provider] = accountId;
+    account.lastUsedAt = new Date(this.now()).toISOString();
+    account.updatedAt = account.lastUsedAt;
+    this.saveState();
+  }
+
+  updateAccount(
+    provider: AiAccountProvider,
+    accountId: string,
+    patch: UpdateAiAccountInput
+  ): AiAccountRecord {
+    const account = this.state.accounts[provider].find((a) => a.id === accountId);
+    if (!account) {
+      throw new Error("未找到指定的 AI 账户");
+    }
+    if (patch.displayName !== undefined) {
+      account.displayName = patch.displayName ? patch.displayName.trim() || null : null;
+    }
+    if (patch.paused !== undefined) {
+      account.paused = patch.paused;
+    }
+    if (patch.clearCooldown) {
+      account.cooldownUntil = null;
+      account.cooldownReason = null;
+    }
+    account.updatedAt = new Date(this.now()).toISOString();
+    this.saveState();
+    return { ...account };
+  }
+
+  reorderAccounts(provider: AiAccountProvider, accountIds: string[]): void {
+    const current = this.state.accounts[provider];
+    const byId = new Map(current.map((a) => [a.id, a]));
+    const ordered: PersistedAccountEntry[] = [];
+    const seen = new Set<string>();
+    for (const id of accountIds) {
+      const item = byId.get(id);
+      if (item && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(item);
+      }
+    }
+    for (const item of current) {
+      if (!seen.has(item.id)) ordered.push(item);
+    }
+    this.state.accounts[provider] = ordered;
+    this.saveState();
+  }
+
+  removeAccount(provider: AiAccountProvider, accountId: string): boolean {
+    const list = this.state.accounts[provider];
+    const idx = list.findIndex((a) => a.id === accountId);
+    if (idx < 0) return false;
+    const [removed] = list.splice(idx, 1);
+
+    if (this.state.activeAccountIds[provider] === accountId) {
+      this.state.activeAccountIds[provider] =
+        provider === "antigravity" ? (list[0]?.id ?? null) : null;
+    }
+
+    if (provider === "antigravity") {
+      const vault = this.loadAgyVault();
+      if (vault.entries[accountId]) {
+        delete vault.entries[accountId];
+        this.saveAgyVault(vault);
+      }
+    } else if (removed.homeDir) {
+      try {
+        const containerDir =
+          provider === "opencode" ? removed.homeDir : path.dirname(removed.homeDir);
+        this.assertOwnedAccountDir(containerDir);
+        fs.rmSync(containerDir, { recursive: true, force: true });
+      } catch {
+        // ignore fs removal errors
+      }
+    }
+
+    this.saveState();
+    return true;
+  }
+
+  /**
+   * Automatic account failover when a provider hits rate limit / usage limit.
+   * Marks the current account with a cooldown and switches to the next eligible
+   * non-paused, non-cooling-down, authenticated account in priority order.
+   */
+  async failoverAccount(
+    provider: AiAccountProvider,
+    reason: string,
+    retryAfterMs: number
+  ): Promise<FailoverResult> {
+    if (!this.state.autoSwitchEnabled) {
+      return { switched: false, reason: "disabled" };
+    }
+    this.pruneExpiredCooldowns();
+    const nowMs = this.now();
+    const cooldownUntil = nowMs + Math.max(60_000, retryAfterMs);
+    const currentId = this.state.activeAccountIds[provider] ?? null;
+    const fromLabel = this.getAccountLabel(provider, currentId);
+
+    // Record cooldown on current active account
+    if (currentId) {
+      const curr = this.state.accounts[provider].find((a) => a.id === currentId);
+      if (curr) {
+        curr.cooldownUntil = cooldownUntil;
+        curr.cooldownReason = reason;
+        curr.updatedAt = new Date(nowMs).toISOString();
+      }
+    } else {
+      this.state.systemDefaultCooldowns[provider] = { until: cooldownUntil, reason };
+    }
+
+    // Build candidate ring starting after current account in priority order
+    const list = this.state.accounts[provider];
+    const currentIdx = currentId ? list.findIndex((a) => a.id === currentId) : -1;
+    const rotated =
+      currentIdx >= 0
+        ? [...list.slice(currentIdx + 1), ...list.slice(0, currentIdx)]
+        : [...list];
+
+    let sawPaused = false;
+    let sawCoolingDown = false;
+    let sawUnauthenticated = false;
+
+    for (const candidate of rotated) {
+      if (candidate.paused) {
+        sawPaused = true;
+        continue;
+      }
+      if (candidate.cooldownUntil !== null && candidate.cooldownUntil > nowMs) {
+        sawCoolingDown = true;
+        continue;
+      }
+      if (provider !== "antigravity") {
+        this.refreshEnvIsolatedAccount(candidate);
+      }
+      if (candidate.authState !== "authenticated" && candidate.authState !== "configured") {
+        sawUnauthenticated = true;
+        continue;
+      }
+      try {
+        await this.selectAccount(provider, candidate.id, { allowDuringActiveTurn: true });
+        return {
+          switched: true,
+          fromLabel,
+          toLabel: this.getAccountLabel(provider, candidate.id),
+          toAccountId: candidate.id,
+        };
+      } catch (err) {
+        this.saveState();
+        return {
+          switched: false,
+          fromLabel,
+          reason: "switch_failed",
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    // For env-isolated providers, if we were on a managed account, also check System Default as fallback
+    if (provider !== "antigravity" && currentId !== null) {
+      const sysCd = this.state.systemDefaultCooldowns[provider];
+      const sysStatus = this.getSystemDefaultStatus(provider);
+      if (sysCd && sysCd.until > nowMs) {
+        sawCoolingDown = true;
+      } else if (sysStatus && (sysStatus.authState === "authenticated" || sysStatus.authState === "configured")) {
+        try {
+          await this.selectAccount(provider, null);
+          return {
+            switched: true,
+            fromLabel,
+            toLabel: sysStatus.email ? `系统默认 (${sysStatus.email})` : "系统默认",
+            toAccountId: null,
+          };
+        } catch (err) {
+          // Never let a fallback switch failure escape: the turn loop relies on this
+          // resolving so it can surface the rate-limit error to the user.
+          this.saveState();
+          return {
+            switched: false,
+            fromLabel,
+            reason: "switch_failed",
+            detail: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+    }
+
+    this.saveState();
+    const failReason = sawCoolingDown
+      ? "all_cooling_down"
+      : sawPaused
+        ? "all_paused"
+        : sawUnauthenticated
+          ? "not_signed_in"
+          : "no_other_account";
+    return { switched: false, fromLabel, reason: failReason };
+  }
+}

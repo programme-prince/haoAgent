@@ -1,5 +1,9 @@
 import type { SideChat, SideChatAction } from "@haoagent/shared";
 import type {
+  AiAccountLoginResult,
+  AiAccountProvider,
+  AiAccountRecord,
+  AiAccountsSnapshot,
   AppSettings,
   ApprovalRecord,
   AttachmentRecord,
@@ -67,6 +71,8 @@ import type {
   TerminalGrantRecord,
   TerminalPermissionSet,
   ToolOutputSnapshot,
+  UpdateAiAccountInput,
+  UpdateAiAccountsSettingsInput,
   UpdateAppSettingsInput,
   UpdateAutomationInput,
   UpdateBotInput,
@@ -309,6 +315,71 @@ export const api = {
     request<{ ok: boolean; cancelled: boolean }>(
       `/api/v1/runtimes/${encodeURIComponent(type)}/login/cancel`,
       { method: "POST" }
+    ),
+
+  getAiAccounts: () => request<AiAccountsSnapshot>("/api/v1/ai-accounts"),
+  refreshAllAiAccountsQuota: (force = false) =>
+    request<AiAccountsSnapshot>("/api/v1/ai-accounts/quota/refresh", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  refreshProviderQuota: (
+    provider: AiAccountProvider,
+    options?: { accountId?: string | null; force?: boolean }
+  ) =>
+    request<AiAccountsSnapshot>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/quota`, {
+      method: "POST",
+      body: JSON.stringify(options ?? { force: true }),
+    }),
+  updateAiAccountsSettings: (patch: UpdateAiAccountsSettingsInput) =>
+    request<AiAccountsSnapshot>("/api/v1/ai-accounts/settings", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  startAiAccountLogin: (
+    provider: AiAccountProvider,
+    options?: { accountId?: string; displayName?: string; mode?: RuntimeLoginMode }
+  ) =>
+    request<AiAccountLoginResult>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/login`, {
+      method: "POST",
+      body: JSON.stringify(options ?? {}),
+    }),
+  getAiAccountLoginStatus: (provider: AiAccountProvider) =>
+    request<{ login: AiAccountLoginResult | null; account: AiAccountRecord | null }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/login/status`
+    ),
+  cancelAiAccountLogin: (provider: AiAccountProvider) =>
+    request<{ ok: boolean; cancelled: boolean }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/login/cancel`,
+      { method: "POST" }
+    ),
+  importCurrentAiAccount: (provider: AiAccountProvider) =>
+    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/import-current`,
+      { method: "POST" }
+    ),
+  selectAiAccount: (provider: AiAccountProvider, accountId: string | null) =>
+    request<AiAccountsSnapshot>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/select`, {
+      method: "POST",
+      body: JSON.stringify({ accountId }),
+    }),
+  updateAiAccount: (provider: AiAccountProvider, accountId: string, patch: UpdateAiAccountInput) =>
+    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }
+    ),
+  reorderAiAccounts: (provider: AiAccountProvider, accountIds: string[]) =>
+    request<AiAccountsSnapshot>(`/api/v1/ai-accounts/${encodeURIComponent(provider)}/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ accountIds }),
+    }),
+  removeAiAccount: (provider: AiAccountProvider, accountId: string) =>
+    request<{ deleted: boolean; snapshot: AiAccountsSnapshot }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}`,
+      { method: "DELETE" }
     ),
 
   listLocalSkills: () => request<LocalSkillsResponse>("/api/v1/skills"),

@@ -1,6 +1,7 @@
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 import { UsagePanel } from "./UsagePanel.js";
 import { SubsessionRoutingSettings } from "./SubsessionRoutingSettings.js";
+import { AiAccountsPanel } from "./AiAccountsPanel.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultComposerAssist,
@@ -59,6 +60,7 @@ import {
   IconSubSession,
   IconTerminal,
   IconTrash,
+  IconUser,
   IconWrench,
   IconZap,
   RuntimeBrandIcon,
@@ -110,6 +112,7 @@ import {
 export type SettingsTab =
   | "usage"
   | "runtimes"
+  | "accounts"
   | "routing"
   | "mcp"
   | "bots"
@@ -121,6 +124,7 @@ export type SettingsTab =
 export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
   usage: "用量",
   runtimes: "智能体 CLI",
+  accounts: "AI 账户",
   routing: "分会话与模型",
   mcp: "MCP 服务器",
   bots: "Bots 设置",
@@ -1441,6 +1445,13 @@ export function SettingsPage(props: {
             </span>
           </button>
           <button
+            className={`settings-nav-item ${props.activeTab === "accounts" ? "active" : ""}`}
+            onClick={() => props.onTabChange("accounts")}
+          >
+            <IconUser size={15} />
+            <span>AI 账户</span>
+          </button>
+          <button
             className={`settings-nav-item ${props.activeTab === "routing" ? "active" : ""}`}
             onClick={() => props.onTabChange("routing")}
           >
@@ -1584,6 +1595,15 @@ export function SettingsPage(props: {
                 </div>
               </div>
             </div>
+          )}
+
+          {/* ── Tab 1.2: AI 账户 ── */}
+          {props.activeTab === "accounts" && (
+            <AiAccountsPanel
+              runtimes={props.runtimes}
+              onRefreshRuntimes={props.onRefresh}
+              onToast={props.onToast}
+            />
           )}
 
           {/* ── Tab 1.5: 分会话路由与模型治理 ── */}

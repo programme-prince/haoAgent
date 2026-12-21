@@ -135,14 +135,14 @@ export function parseCodexProviderBaseUrl(raw: string): string | undefined {
   return table?.match(/^\s*base_url\s*=\s*["']([^"']+)["']/m)?.[1]?.trim();
 }
 
-function readCodexConfigInfo(): {
+function readCodexConfigInfo(codexHomeDir = path.join(os.homedir(), ".codex")): {
   defaultModel?: string;
   defaultEffort?: ReasoningEffort;
   catalogPath?: string;
   providerBaseUrl?: string;
 } {
   try {
-    const cfgPath = path.join(os.homedir(), ".codex", "config.toml");
+    const cfgPath = path.join(codexHomeDir, "config.toml");
     if (!fs.existsSync(cfgPath)) return {};
     const raw = fs.readFileSync(cfgPath, "utf-8");
     const modelMatch = raw.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
@@ -249,8 +249,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
-async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> {
-  const { defaultModel, defaultEffort, catalogPath, providerBaseUrl } = readCodexConfigInfo();
+async function fetchCodexLiveModels(bin: string, env?: Record<string, string>): Promise<RuntimeModelOption[]> {
+  // Probe the account actually in use: a managed account overrides CODEX_HOME, so reading
+  // ~/.codex here would report the system default's model/provider instead of the active one.
+  const codexHomeDir = env?.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+  const { defaultModel, defaultEffort, catalogPath, providerBaseUrl } = readCodexConfigInfo(codexHomeDir);
   // Only `group/*` ids need the router's name, and probing a remote base URL can
   // take a second, so keep the lookup lazy and shared across all ids.
   let gatewayLabel: Promise<string> | undefined;
@@ -262,7 +265,7 @@ async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> 
   let items: CodexModelListItem[] = [];
 
   // 1. 优先实时向本机 codex app-server 请求 model/list
-  const rpc = new StdioJsonRpcClient(bin, ["app-server"], { cwd: process.cwd() });
+  const rpc = new StdioJsonRpcClient(bin, ["app-server"], { cwd: process.cwd(), env });
   try {
     await withTimeout(
       rpc.request("initialize", { clientInfo: { name: "haoAgent-probe", version: "0.1.0" } }),
@@ -283,7 +286,7 @@ async function fetchCodexLiveModels(bin: string): Promise<RuntimeModelOption[]> 
   // 2. 若 app-server 不可用，降级读取 config.toml 指向的 model_catalog_json 或 ~/.codex/models_cache.json
   const fallbackCatalogPaths = [
     catalogPath,
-    path.join(os.homedir(), ".codex", "models_cache.json"),
+    path.join(codexHomeDir, "models_cache.json"),
   ].filter((p): p is string => Boolean(p));
   for (const fallbackPath of fallbackCatalogPaths) {
     if (items.length > 0) break;
@@ -737,8 +740,9 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
   readonly type = "codex-app" as const;
   readonly capabilities = RUNTIME_METADATA["codex-app"].capabilities;
 
-  async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
+  async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "codex";
+    const probeEnv = env && Object.keys(env).length > 0 ? { ...process.env, ...env } : process.env;
     const meta = {
       type: "codex-app" as const,
       displayName: "OpenAI Codex",
@@ -755,8 +759,8 @@ export class CodexAppServerAdapter implements AgentRuntimeAdapter {
         firstLineOnly: false,
       });
       const [models, auth] = await Promise.all([
-        fetchCodexLiveModels(bin),
-        probeCodexAuthStatus(bin),
+        fetchCodexLiveModels(bin, env),
+        probeCodexAuthStatus(bin, probeEnv),
       ]);
       const parts = stdout.match(/(\d+)\.(\d+)\.(\d+)/);
       const automatic = Boolean(parts && (Number(parts[1]) > 0 || Number(parts[2]) >= 174));

@@ -22,3 +22,4 @@ export * from "./mcp-parser.js";
 export * from "./types/terminal.js";
 export * from "./types/browser.js";
 export * from "./types/session-window.js";
+export * from "./types/ai-accounts.js";
