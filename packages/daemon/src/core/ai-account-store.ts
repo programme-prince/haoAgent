@@ -957,6 +957,20 @@ export class AiAccountStore {
     return this.state.autoSwitchEnabled;
   }
 
+  /**
+   * Read the last cached quota snapshot synchronously (no I/O, no keyring call, no network).
+   */
+  getCachedQuota(provider: AiAccountProvider): AiAccountQuotaSnapshot | null {
+    const activeId = this.state.activeAccountIds[provider];
+    const activeAcc = activeId
+      ? this.state.accounts[provider].find((a) => a.id === activeId)
+      : undefined;
+    if (provider === "antigravity") {
+      return activeAcc?.quota ?? this.state.antigravityNativeQuota ?? null;
+    }
+    return activeAcc?.quota ?? this.state.systemDefaultQuotas[provider] ?? null;
+  }
+
   getAccountLabel(provider: AiAccountProvider, accountId: string | null): string {
     if (!accountId) return "系统默认";
     const found = this.state.accounts[provider].find((a) => a.id === accountId);
@@ -1156,18 +1170,21 @@ export class AiAccountStore {
 
   /**
    * Fetch and cache read-only quota (5h / weekly remaining & reset time) for a provider's accounts.
-   * Respects a 2-minute TTL unless `force: true` is passed.
+   * Respects a 2-minute TTL for both successful snapshots and failed attempts (cooldown/backoff)
+   * unless `force: true` is passed.
    */
   async refreshQuota(
     provider: AiAccountProvider,
     options?: { accountId?: string | null; force?: boolean; binaryOverrides?: Record<string, string> }
   ): Promise<AiAccountsSnapshot> {
     const QUOTA_TTL_MS = 2 * 60 * 1000;
+    const QUOTA_FAILURE_COOLDOWN_MS = 2 * 60 * 1000;
     const nowMs = this.now();
     const isFresh = (q?: AiAccountQuotaSnapshot | null): boolean => {
-      if (options?.force || !q || q.status !== "ok") return false;
+      if (options?.force || !q) return false;
       const ts = Date.parse(q.updatedAt);
-      return Number.isFinite(ts) && nowMs - ts < QUOTA_TTL_MS;
+      const ttlMs = q.status === "ok" ? QUOTA_TTL_MS : QUOTA_FAILURE_COOLDOWN_MS;
+      return Number.isFinite(ts) && nowMs - ts < ttlMs;
     };
 
     if (provider === "antigravity") {

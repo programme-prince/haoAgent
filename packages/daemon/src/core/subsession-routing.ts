@@ -16,6 +16,49 @@ import {
   type SubsessionRoutingPreferences,
 } from "@haoagent/shared";
 
+export const RUNTIME_UNAVAILABLE_COOLDOWN_MS = 5 * 60 * 1000;
+
+export interface RuntimeUnavailableInfo {
+  reason: string;
+  kind?: "network" | "region";
+  untilMs?: number;
+}
+
+/**
+ * Detect transport/connectivity/geo-restriction failures that indicate the upstream
+ * runtime endpoint is currently unreachable or blocked (e.g. VPN off / region denied).
+ * Intentionally conservative so normal tool/shell errors never trigger cooldown.
+ */
+export function detectRuntimeConnectivityError(message: string): {
+  isUnavailable: boolean;
+  kind?: "network" | "region";
+  reason?: string;
+} {
+  const text = (message ?? "").trim();
+  if (!text) return { isUnavailable: false };
+
+  if (
+    /(?:not available|unsupported).{0,24}(?:country|region|location)|geo[- ]?restrict|location is not supported|user location is not supported|当前地区不支持|不支持的地区/i.test(
+      text
+    )
+  ) {
+    return { isUnavailable: true, kind: "region", reason: "当前网络/地区不可用" };
+  }
+
+  if (
+    /\b(?:ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT)\b/i.test(
+      text
+    ) ||
+    /fetch failed|failed to fetch|socket hang up|connection (?:refused|reset|timed? ?out|failed)|could not connect|unable to connect|network (?:is )?unreachable|network error|tls handshake|proxy error|\b(?:502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b|无法连接|连接超时|连接被拒绝|网络不可达|网络错误/i.test(
+      text
+    )
+  ) {
+    return { isUnavailable: true, kind: "network", reason: "网络连接失败或超时" };
+  }
+
+  return { isUnavailable: false };
+}
+
 export interface ResolveSubsessionDispatchInput {
   profile?: SubsessionProfile;
   runtimeType?: InteractiveRuntimeType;
@@ -40,6 +83,8 @@ export interface ResolveSubsessionDispatchInput {
   };
   routing?: SubsessionRoutingPreferences;
   availableRuntimes: RuntimeHealthInfo[];
+  /** Runtimes currently in failure cooldown (e.g. network unreachable / VPN off). */
+  unavailableRuntimes?: Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>>;
 }
 
 export interface ResolvedSubsessionDispatch {
@@ -391,6 +436,42 @@ export function resolveSubsessionDispatchConfig(
     effectiveRuntime = input.primary.runtimeType;
   }
 
+  let switchedFromUnavailable = false;
+  const targetUnavailable = input.unavailableRuntimes?.[effectiveRuntime];
+  if (targetUnavailable) {
+    const isUsable = (rt: InteractiveRuntimeType) =>
+      !input.unavailableRuntimes?.[rt] &&
+      input.availableRuntimes.some((r) => r.type === rt && r.available);
+    const hasAllowedModel = (rt: InteractiveRuntimeType): boolean => {
+      if (!routing.restrictToAllowedModels) return true;
+      const models = findRuntimeModels(input.availableRuntimes, rt);
+      const allowed = (id: string) => isModelExplicitlyAllowed(routing, rt, id, input.primary).allowed;
+      if (models.some((m) => allowed(m.id) && getGovernance(routing, rt, m.id)?.recommended)) {
+        return true;
+      }
+      return rt === input.primary.runtimeType && Boolean(input.primary.model) && allowed(input.primary.model!);
+    };
+    const candidates = input.availableRuntimes
+      .map((r) => r.type as InteractiveRuntimeType)
+      .filter((rt) => isUsable(rt));
+    const orderedCandidates = isUsable(input.primary.runtimeType)
+      ? [input.primary.runtimeType, ...candidates.filter((rt) => rt !== input.primary.runtimeType)]
+      : candidates;
+    const fallbackRuntime =
+      orderedCandidates.find((rt) => hasAllowedModel(rt)) ?? orderedCandidates[0];
+    if (!fallbackRuntime) {
+      throw new Error(
+        `引擎 "${effectiveRuntime}" 暂时不可用（${targetUnavailable.reason}），且当前没有其他可用引擎可自动切换。请勿反复重试 "${effectiveRuntime}"，请先检查网络/VPN 或等待冷却结束。`
+      );
+    }
+    const skippedRuntime = effectiveRuntime;
+    effectiveRuntime = fallbackRuntime;
+    switchedFromUnavailable = true;
+    notes.push(
+      `引擎 "${skippedRuntime}" 暂时不可用（${targetUnavailable.reason}，冷却中，避免反复重试触发风控），已自动改派给 "${fallbackRuntime}"`
+    );
+  }
+
   const runtimeModels = findRuntimeModels(input.availableRuntimes, effectiveRuntime);
   const freshnessMap = annotateFamilyFreshness(runtimeModels, routing, effectiveRuntime);
   const runtimeChangedOnReuse =
@@ -401,7 +482,7 @@ export function resolveSubsessionDispatchConfig(
   // 2. Resolve model with cross-Agent validation & governance guardrails
   let resolvedModel: string | undefined;
   let interceptedSuccessor: string | undefined;
-  const requestedModel = input.model?.trim() || undefined;
+  const requestedModel = switchedFromUnavailable ? undefined : input.model?.trim() || undefined;
 
   if (requestedModel) {
     // Cross-Agent sanity check: if the target runtime has a discovered model catalog, verify membership.
@@ -634,9 +715,10 @@ export function formatAvailableModelsToolOutput(params: {
   cachedRuntimes: RuntimeHealthInfo[];
   routing: SubsessionRoutingPreferences;
   primary?: { runtimeType: InteractiveRuntimeType; model?: string; reasoningEffort?: ReasoningEffort };
+  unavailableRuntimes?: Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>>;
   query: ListAvailableModelsParams;
 }): string {
-  const { cachedRuntimes, routing, primary, query } = params;
+  const { cachedRuntimes, routing, primary, unavailableRuntimes, query } = params;
 
   if (cachedRuntimes.length === 0) {
     return "当前本机未探测到可用的交互式智能体引擎。";
@@ -688,9 +770,13 @@ export function formatAvailableModelsToolOutput(params: {
       const defaultItem = visible.find((v) => v.model.isDefault);
       const recommendedItems = visible.filter((v) => v.recommended);
 
+      const unavail = unavailableRuntimes?.[rt];
       lines.push(
-        `### \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt}) — 可用 ${visible.length} 个模型${hiddenCount > 0 ? `（已隐藏 ${hiddenCount} 个旧模型）` : ""}${freeCount > 0 ? `，含 ${freeCount} 个免费模型` : ""}`
+        `### \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt})${unavail ? " [暂不可用/冷却中]" : ""} — 可用 ${visible.length} 个模型${hiddenCount > 0 ? `（已隐藏 ${hiddenCount} 个旧模型）` : ""}${freeCount > 0 ? `，含 ${freeCount} 个免费模型` : ""}`
       );
+      if (unavail) {
+        lines.push(`- ⚠️ 暂不可用：${unavail.reason}（冷却中，派发时会自动改派给其他可用引擎，请勿反复重试）`);
+      }
       if (defaultItem) {
         lines.push(`- 默认模型：\`${defaultItem.model.id}\``);
       }
@@ -786,6 +872,10 @@ export function formatAvailableModelsToolOutput(params: {
   lines.push(
     `## \`${rt}\` (${RUNTIME_DISPLAY_NAMES[rt] ?? rt}) 可用模型（第 ${page}/${totalPages} 页，展示 ${total === 0 ? 0 : startIdx + 1}-${startIdx + pageItems.length} / 共 ${total} 个；无静默截断）`
   );
+  const detailUnavail = unavailableRuntimes?.[rt];
+  if (detailUnavail) {
+    lines.push(`> ⚠️ 暂不可用/冷却中：${detailUnavail.reason}（派发给 \`${rt}\` 时会自动改派给其他可用引擎，请勿反复重试）`);
+  }
   if (filterTags.length > 0) {
     lines.push(`当前筛选：${filterTags.join("，")}`);
   }
@@ -878,15 +968,20 @@ export function buildLeanSubsessionPromptContext(params: {
 export function buildAvailableRuntimesSummaryForListSubsessions(params: {
   cachedRuntimes: RuntimeHealthInfo[];
   routing: SubsessionRoutingPreferences;
+  unavailableRuntimes?: Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>>;
 }) {
   return params.cachedRuntimes.map((r) => {
     const visible = enrichAndRankModelsForRuntime(r, params.routing);
     const defaultItem = visible.find((v) => v.model.isDefault);
+    const unavail = params.unavailableRuntimes?.[r.type as InteractiveRuntimeType];
     return {
       runtime_type: r.type,
       model_count: visible.length,
       default_model: defaultItem?.model.id ?? null,
-      hint: "调用 list_available_models 查看完整分页模型列表",
+      ...(unavail ? { unavailable: true, unavailable_reason: unavail.reason } : {}),
+      hint: unavail
+        ? `暂不可用/冷却中（${unavail.reason}），派发时会自动改派给其他可用引擎，请勿反复重试`
+        : "调用 list_available_models 查看完整分页模型列表",
     };
   });
 }

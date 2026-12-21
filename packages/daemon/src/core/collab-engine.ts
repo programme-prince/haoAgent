@@ -1,11 +1,14 @@
 import { SideChats } from "./side-chat.js";
 import { deliverArtifactFile } from "./artifact-delivery.js";
 import {
+  RUNTIME_UNAVAILABLE_COOLDOWN_MS,
   buildAvailableRuntimesSummaryForListSubsessions,
   buildLeanSubsessionPromptContext,
+  detectRuntimeConnectivityError,
   formatAvailableModelsToolOutput,
   resolveSubsessionDispatchConfig,
   type ListAvailableModelsParams,
+  type RuntimeUnavailableInfo,
 } from "./subsession-routing.js";
 import crypto from "node:crypto";
 import { taskProject } from "./project-root.js";
@@ -407,6 +410,11 @@ export class CollabEngine implements HubBackendBridge {
     return this.tokenRegistry.verify(header) ?? this.dispatchTokens.get(header?.replace(/^Bearer /i, "") ?? "") ?? null;
   }
   private readonly subsessionRuns = new Map<string, SubsessionRunRecord>();
+  private readonly runtimeCooldowns = new Map<
+    InteractiveRuntimeType,
+    { reason: string; kind: "network" | "region"; failedAtMs: number; untilMs: number }
+  >();
+  private readonly runtimeLastSuccessAtMs = new Map<InteractiveRuntimeType, number>();
   private readonly liveStreamingMessages = new Map<
     string,
     {
@@ -515,6 +523,75 @@ export class CollabEngine implements HubBackendBridge {
       if (rt === type) return true;
     }
     return false;
+  }
+
+  private recordRuntimeFailure(runtimeType: RuntimeType, message: string): void {
+    if (!isInteractiveRuntime(runtimeType)) return;
+    const detected = detectRuntimeConnectivityError(message);
+    if (!detected.isUnavailable || !detected.kind || !detected.reason) return;
+    const nowMs = Date.now();
+    this.runtimeCooldowns.set(runtimeType, {
+      reason: detected.reason,
+      kind: detected.kind,
+      failedAtMs: nowMs,
+      untilMs: nowMs + RUNTIME_UNAVAILABLE_COOLDOWN_MS,
+    });
+  }
+
+  private clearRuntimeCooldown(runtimeType: RuntimeType): void {
+    if (!isInteractiveRuntime(runtimeType)) return;
+    this.runtimeCooldowns.delete(runtimeType);
+    this.runtimeLastSuccessAtMs.set(runtimeType, Date.now());
+  }
+
+  private getUnavailableRuntimes(
+    nowMs = Date.now()
+  ): Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>> {
+    const result: Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>> = {};
+
+    for (const [rt, entry] of this.runtimeCooldowns.entries()) {
+      if (nowMs >= entry.untilMs) {
+        this.runtimeCooldowns.delete(rt);
+        continue;
+      }
+      result[rt] = { reason: entry.reason, kind: entry.kind, untilMs: entry.untilMs };
+    }
+
+    if (this.aiAccountStore) {
+      for (const rt of ["antigravity", "codex-app", "claude-sdk"] as const) {
+        const quota = this.aiAccountStore.getCachedQuota(rt);
+        if (!quota?.updatedAt) continue;
+        const quotaTs = Date.parse(quota.updatedAt);
+        if (!Number.isFinite(quotaTs)) continue;
+
+        if (quota.status === "ok") {
+          const active = this.runtimeCooldowns.get(rt);
+          if (active && quotaTs > active.failedAtMs) {
+            this.runtimeCooldowns.delete(rt);
+            delete result[rt];
+          }
+          continue;
+        }
+
+        if (quota.status === "error" && quota.error) {
+          const lastOk = this.runtimeLastSuccessAtMs.get(rt) ?? 0;
+          const quotaUntilMs = quotaTs + RUNTIME_UNAVAILABLE_COOLDOWN_MS;
+          if (quotaTs <= lastOk || nowMs >= quotaUntilMs) continue;
+          const existing = result[rt];
+          if (existing?.untilMs !== undefined && existing.untilMs >= quotaUntilMs) continue;
+          const detected = detectRuntimeConnectivityError(quota.error);
+          if (detected.isUnavailable && detected.reason) {
+            result[rt] = {
+              reason: detected.reason,
+              kind: detected.kind,
+              untilMs: quotaUntilMs,
+            };
+          }
+        }
+      }
+    }
+
+    return result;
   }
 
   getTerminalAuthStore(): TerminalAuthStore {
@@ -2832,6 +2909,7 @@ export class CollabEngine implements HubBackendBridge {
     let liveUsageRows = false;
     let emptyReply = false;
     let finalStatus: MessageRecord["status"] = "done";
+    let lastTurnError = "";
     let lastPersistedAt = 0;
     let runtimeNotice: string | undefined;
     let runtimeNoticeMeta: RuntimeNoticeMeta | undefined;
@@ -3757,6 +3835,7 @@ export class CollabEngine implements HubBackendBridge {
           clearStallTimer();
           setRuntimeNotice(ev.message);
           finalStatus = "error";
+          lastTurnError = lastTurnError ? `${lastTurnError}\n${ev.message}` : ev.message;
           const errLine = `⚠️ ${ev.message}`;
           content = content ? `${content}\n\n${errLine}` : errLine;
           const lastBlock = blocks[blocks.length - 1];
@@ -3780,6 +3859,7 @@ export class CollabEngine implements HubBackendBridge {
       finalStatus = signal.aborted ? "cancelled" : "error";
       const msg = err instanceof Error ? err.message : String(err);
       if (!signal.aborted) {
+        lastTurnError = lastTurnError ? `${lastTurnError}\n${msg}` : msg;
         const errLine = `⚠️ 执行失败: ${msg}`;
         content = content ? `${content}\n\n${errLine}` : errLine;
         const lastBlock = blocks[blocks.length - 1];
@@ -3831,6 +3911,12 @@ export class CollabEngine implements HubBackendBridge {
 
     if (runtimeType === "antigravity" && currentExternalSessionId) {
       this.backfillOrchestratorUsageModels(botMessage.id, currentExternalSessionId, turnTimer?.startedAtMs);
+    }
+
+    if (finalStatus === "error" && lastTurnError) {
+      this.recordRuntimeFailure(runtimeType, lastTurnError);
+    } else if (finalStatus === "done" && !emptyReply) {
+      this.clearRuntimeCooldown(runtimeType);
     }
 
     // 收口任何残留为 running/pending 的工具调用状态，避免消息完成后 UI 仍显示 running
@@ -4812,6 +4898,7 @@ export class CollabEngine implements HubBackendBridge {
         bot: botBaseline,
         routing: appSettings?.subsessionRouting,
         availableRuntimes: cachedRuntimes,
+        unavailableRuntimes: this.getUnavailableRuntimes(),
       });
       resolvedProfile = resolved.profile;
       resolvedSelectionReason = resolved.selectionReason;
@@ -4847,6 +4934,7 @@ export class CollabEngine implements HubBackendBridge {
         bot: botBaseline,
         routing: appSettings?.subsessionRouting,
         availableRuntimes: cachedRuntimes,
+        unavailableRuntimes: this.getUnavailableRuntimes(),
       });
       effectiveRuntime = resolved.runtimeType;
       resolvedProfile = resolved.profile;
@@ -4953,7 +5041,10 @@ export class CollabEngine implements HubBackendBridge {
 
     void runPromise.then(
       res => this.finishTask(subTraceId, res.message.status, res.finalText),
-      err => this.finishTask(subTraceId, "error", String(err)),
+      err => {
+        this.recordRuntimeFailure(effectiveRuntime, String(err));
+        this.finishTask(subTraceId, "error", String(err));
+      },
     ).catch(err => console.error("Failed to persist subtask result", err));
 
     if (!params.waitResult) {
@@ -5123,14 +5214,21 @@ export class CollabEngine implements HubBackendBridge {
       .getCachedHealth()
       .filter((r) => r.available && isInteractiveRuntime(r.type));
     const routing = this.settingsStore?.getSettings().subsessionRouting;
+    const unavailableRuntimes = this.getUnavailableRuntimes();
     const availableRuntimes = routing
-      ? buildAvailableRuntimesSummaryForListSubsessions({ cachedRuntimes, routing })
-      : cachedRuntimes.map((r) => ({
-          runtime_type: r.type,
-          model_count: (r.models ?? []).length,
-          default_model: (r.models ?? []).find((m) => m.isDefault)?.id ?? null,
-          hint: "调用 list_available_models 查看完整分页模型列表",
-        }));
+      ? buildAvailableRuntimesSummaryForListSubsessions({ cachedRuntimes, routing, unavailableRuntimes })
+      : cachedRuntimes.map((r) => {
+          const unavail = unavailableRuntimes[r.type as InteractiveRuntimeType];
+          return {
+            runtime_type: r.type,
+            model_count: (r.models ?? []).length,
+            default_model: (r.models ?? []).find((m) => m.isDefault)?.id ?? null,
+            ...(unavail ? { unavailable: true, unavailable_reason: unavail.reason } : {}),
+            hint: unavail
+              ? `暂不可用/冷却中（${unavail.reason}），派发时会自动改派给其他可用引擎，请勿反复重试`
+              : "调用 list_available_models 查看完整分页模型列表",
+          };
+        });
 
     return {
       bot_id: ctx.botId,
@@ -5189,6 +5287,7 @@ export class CollabEngine implements HubBackendBridge {
             reasoningEffort: primaryChannel?.session?.reasoningEffort,
           }
         : undefined,
+      unavailableRuntimes: this.getUnavailableRuntimes(),
       query: params,
     });
   }

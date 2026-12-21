@@ -548,6 +548,48 @@ describe("AiAccountStore", () => {
     // Force refresh bypasses TTL
     await store.refreshQuota("antigravity", { force: true });
     expect(fetchCount).toBe(2);
+
+    // Failure cooldown: non-ok responses are also cached for 2 minutes on non-force refreshes
+    let failFetchCount = 0;
+    let failClock = Date.parse("2026-12-21T04:00:00.000Z");
+    const failStore = new AiAccountStore({
+      dataDir: createTempDir(),
+      homeDir: path.join(root, "home-fail"),
+      antigravityBridge: bridge,
+      now: () => failClock,
+      quotaFetcher: {
+        fetchAntigravity: async () => {
+          failFetchCount++;
+          return {
+            status: "error",
+            source: "cli",
+            buckets: [],
+            error: "network timeout",
+            updatedAt: new Date(failClock).toISOString(),
+          };
+        },
+        fetchCodex: async () => codexQuota,
+        fetchClaude: async () => claudeQuota,
+      },
+    });
+
+    const failSnap1 = await failStore.refreshQuota("antigravity", { force: false });
+    expect(failFetchCount).toBe(1);
+    expect(failSnap1.providers.find((p) => p.provider === "antigravity")?.currentNativeAccount?.quota?.status).toBe("error");
+
+    // Within 2-min failure cooldown: non-force refresh does not retry
+    failClock += 30_000;
+    await failStore.refreshQuota("antigravity", { force: false });
+    expect(failFetchCount).toBe(1);
+
+    // Force refresh bypasses failure cooldown
+    await failStore.refreshQuota("antigravity", { force: true });
+    expect(failFetchCount).toBe(2);
+
+    // After 2-min failure cooldown expires: non-force refresh retries
+    failClock += 2 * 60_000;
+    await failStore.refreshQuota("antigravity", { force: false });
+    expect(failFetchCount).toBe(3);
   });
 
   it("reports today's token totals per runtime from token_usage", async () => {

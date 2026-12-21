@@ -7,7 +7,9 @@ import {
 } from "@haoagent/shared";
 import {
   annotateFamilyFreshness,
+  buildAvailableRuntimesSummaryForListSubsessions,
   buildLeanSubsessionPromptContext,
+  detectRuntimeConnectivityError,
   extractModelFamilyVersion,
   formatAvailableModelsToolOutput,
   resolveSubsessionDispatchConfig,
@@ -106,6 +108,103 @@ describe("dynamic subsession routing, freshness inference, and anti-truncation m
     expect(() => resolveSubsessionDispatchConfig({ ...input, runtimeType: "claude-sdk" })).toThrow(/白名单/);
     routing.modelGovernance[modelGovernanceKey("claude-sdk", "trae-cn/glm-5.3[1m]")] = { recommended: true };
     expect(resolveSubsessionDispatchConfig({ ...input, runtimeType: "claude-sdk" }).model).toBe("trae-cn/glm-5.3[1m]");
+  });
+
+  it("detects connectivity/region failures conservatively and switches away from runtimes in cooldown", () => {
+    expect(detectRuntimeConnectivityError("fetch failed: ECONNREFUSED 127.0.0.1:443")).toMatchObject({
+      isUnavailable: true,
+      kind: "network",
+    });
+    expect(detectRuntimeConnectivityError("User location is not supported for the API use.")).toMatchObject({
+      isUnavailable: true,
+      kind: "region",
+    });
+    expect(detectRuntimeConnectivityError("ENOENT: missing file")).toEqual({ isUnavailable: false });
+    expect(detectRuntimeConnectivityError("vitest command timeout after 5000ms")).toEqual({ isUnavailable: false });
+    expect(detectRuntimeConnectivityError("stdio connection closed")).toEqual({ isUnavailable: false });
+
+    const runtimes: RuntimeHealthInfo[] = [
+      ...makeRuntimes(),
+      {
+        type: "antigravity",
+        available: true,
+        models: [{ id: "gemini-3-pro", label: "Gemini 3 Pro", isDefault: true }],
+      },
+    ];
+    const unavailableRuntimes = {
+      antigravity: { reason: "网络连接失败或超时", kind: "network" as const },
+    };
+
+    const switched = resolveSubsessionDispatchConfig({
+      runtimeType: "antigravity",
+      model: "gemini-3-pro",
+      primary: { runtimeType: "opencode", model: "deepseek/model-1" },
+      bot: { runtimeType: "opencode" },
+      availableRuntimes: runtimes,
+      unavailableRuntimes,
+    });
+    expect(switched.runtimeType).toBe("opencode");
+    expect(switched.model).not.toBe("gemini-3-pro");
+    expect(switched.routingNote).toContain("antigravity");
+    expect(switched.routingNote).toContain("opencode");
+
+    const overview = formatAvailableModelsToolOutput({
+      cachedRuntimes: runtimes,
+      routing: cloneDefaultSubsessionRouting(),
+      unavailableRuntimes,
+      query: {},
+    });
+    expect(overview).toContain("[暂不可用/冷却中]");
+    expect(overview).toContain("网络连接失败或超时");
+
+    const detail = formatAvailableModelsToolOutput({
+      cachedRuntimes: runtimes,
+      routing: cloneDefaultSubsessionRouting(),
+      unavailableRuntimes,
+      query: { runtimeType: "antigravity" },
+    });
+    expect(detail).toContain("暂不可用/冷却中");
+
+    const summary = buildAvailableRuntimesSummaryForListSubsessions({
+      cachedRuntimes: runtimes,
+      routing: cloneDefaultSubsessionRouting(),
+      unavailableRuntimes,
+    });
+    expect(summary.find((r) => r.runtime_type === "antigravity")).toMatchObject({
+      unavailable: true,
+      unavailable_reason: "网络连接失败或超时",
+    });
+
+    const restrictedRouting = cloneDefaultSubsessionRouting();
+    restrictedRouting.restrictToAllowedModels = true;
+    restrictedRouting.modelGovernance = {
+      [modelGovernanceKey("claude-sdk", "trae-cn/glm-5.3[1m]")]: { recommended: true },
+    };
+    const restrictedSwitch = resolveSubsessionDispatchConfig({
+      runtimeType: "antigravity",
+      model: "gemini-3-pro",
+      primary: { runtimeType: "antigravity", model: "gemini-3-pro" },
+      bot: { runtimeType: "antigravity" },
+      routing: restrictedRouting,
+      availableRuntimes: [
+        runtimes[runtimes.length - 1],
+        runtimes[0],
+        runtimes[1],
+      ],
+      unavailableRuntimes,
+    });
+    expect(restrictedSwitch.runtimeType).toBe("claude-sdk");
+    expect(restrictedSwitch.model).toBe("trae-cn/glm-5.3[1m]");
+
+    expect(() =>
+      resolveSubsessionDispatchConfig({
+        runtimeType: "antigravity",
+        primary: { runtimeType: "antigravity" },
+        bot: { runtimeType: "antigravity" },
+        availableRuntimes: [runtimes[runtimes.length - 1]],
+        unavailableRuntimes,
+      })
+    ).toThrow(/请勿反复重试/);
   });
 
   it("rejects a model whose lowest supported effort exceeds the ceiling", () => {
