@@ -63,6 +63,8 @@ export interface RichComposerProps {
   onCloseMentionMenu: () => void;
   onEscape: () => void;
   onSend: () => void;
+  /** Ctrl/Cmd+Enter：运行中直接插话发送（空闲时等同普通发送）。 */
+  onSteerSend?: () => void;
   onPasteFiles: (files: File[], meta?: { skippedDirectoryCount: number }) => void;
 }
 
@@ -561,10 +563,10 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
               return false;
             }
 
-            // Ctrl+Enter / Cmd+Enter 强制发送（即使在代码块内）
+            // Ctrl+Enter / Cmd+Enter：运行中直接插话介入，空闲时强制发送（即使在代码块内）
             if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
               event.preventDefault();
-              currentProps.onSend();
+              (currentProps.onSteerSend ?? currentProps.onSend)();
               return true;
             }
 

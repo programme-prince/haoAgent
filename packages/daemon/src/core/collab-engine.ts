@@ -83,6 +83,7 @@ import {
   type RuntimeEvent,
   type RuntimeType,
   type SendMessageInput,
+  type SteeringTimelineBlock,
   type SubsessionProfile,
   type SubsessionProgress,
   type SubsessionTimelineBlock,
@@ -414,6 +415,20 @@ export class CollabEngine implements HubBackendBridge {
     }
   >();
   private readonly channelQueues = new Map<string, QueuedMessageRecord[]>();
+  private readonly steeringQueueChannels = new Map<string, number>();
+  private readonly channelIdleWaiters = new Map<string, Set<() => void>>();
+  private readonly activeTurnSteerHandlers = new Map<
+    string,
+    {
+      botId: string;
+      traceId: string;
+      steer: (input: SendMessageInput) => Promise<{
+        steeringBlock: SteeringTimelineBlock;
+        botMessageId: string;
+        traceId: string;
+      }>;
+    }
+  >();
   private readonly activeGroupReplies = new Map<string, { controller: AbortController; botIds: Set<string> }>();
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
@@ -1698,6 +1713,9 @@ export class CollabEngine implements HubBackendBridge {
     queued?: boolean;
     queueItem?: QueuedMessageRecord;
     queueLength?: number;
+    steeredInTurn?: boolean;
+    steeringBlock?: SteeringTimelineBlock;
+    botMessageId?: string;
   }> {
     const queue = this.channelQueues.get(channelId);
     if (this.waitingForInitialization(channelId)) throw new Error("请先完成或跳过 Worktree 初始化");
@@ -1705,11 +1723,10 @@ export class CollabEngine implements HubBackendBridge {
     if (!queue || idx < 0) {
       throw new Error("排队消息不存在或已开始执行");
     }
-    const [item] = queue.splice(idx, 1);
-    if (queue.length === 0) this.channelQueues.delete(channelId);
-    this.emitQueueUpdate(channelId);
+    const item = queue[idx];
+    this.steeringQueueChannels.set(channelId, (this.steeringQueueChannels.get(channelId) ?? 0) + 1);
     try {
-      return await this.handleUserMessage(channelId, {
+      const result = await this.handleUserMessage(channelId, {
         content: item.content,
         mentions: item.mentions,
         groupReply: item.groupReply,
@@ -1717,18 +1734,33 @@ export class CollabEngine implements HubBackendBridge {
         sourceGateway: item.sourceGateway ?? "desktop",
         mode: "steer",
       });
-    } catch (error) {
-      // 打断失败（如当前轮次未能及时停止）时把消息放回队首，避免静默丢失
-      const list = this.channelQueues.get(channelId) ?? [];
-      list.unshift(item);
-      this.channelQueues.set(channelId, list);
-      this.emitQueueUpdate(channelId);
-      throw error;
+      const currentQueue = this.channelQueues.get(channelId);
+      if (currentQueue) {
+        const removeIdx = currentQueue.findIndex((entry) => entry.id === queueId);
+        if (removeIdx >= 0) {
+          currentQueue.splice(removeIdx, 1);
+          if (currentQueue.length === 0) this.channelQueues.delete(channelId);
+          this.emitQueueUpdate(channelId);
+        }
+      }
+      return result;
+    } finally {
+      const nextCount = (this.steeringQueueChannels.get(channelId) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.steeringQueueChannels.delete(channelId);
+        if (!this.deliveryStopped) this.drainChannelQueue(channelId);
+      } else {
+        this.steeringQueueChannels.set(channelId, nextCount);
+      }
     }
   }
 
   private drainChannelQueue(channelId: string): void {
-    if (this.isSessionBusy(channelId) || this.waitingForInitialization(channelId)) return;
+    if (
+      this.isSessionBusy(channelId) ||
+      this.waitingForInitialization(channelId) ||
+      (this.steeringQueueChannels.get(channelId) ?? 0) > 0
+    ) return;
     const queue = this.channelQueues.get(channelId);
     if (!queue || queue.length === 0) return;
     const next = queue.shift()!;
@@ -1756,6 +1788,9 @@ export class CollabEngine implements HubBackendBridge {
     queued?: boolean;
     queueItem?: QueuedMessageRecord;
     queueLength?: number;
+    steeredInTurn?: boolean;
+    steeringBlock?: SteeringTimelineBlock;
+    botMessageId?: string;
   }> {
     const channel = this.getChannel(channelId);
     if (!channel) throw new Error(`Channel not found: ${channelId}`);
@@ -1765,10 +1800,29 @@ export class CollabEngine implements HubBackendBridge {
     const waiting = this.projectRuns.blocked(channel.workspaceRoot);
     if (waiting || this.isSessionBusy(channelId)) {
       if (!waiting && mode === "steer") {
-        await this.cancelChannel(channelId, { drainQueue: false });
-        const becameIdle = await this.waitForChannelIdle(channelId, 8_000);
-        if (!becameIdle) {
-          throw new Error("当前轮次尚未完全停止，请稍后再试");
+        // Prefer native mid-turn steering (no cancel, no turn split, no "cancelled" badge)
+        // when the active runtime session supports injecting follow-up input in place.
+        const nativeSteer = this.activeTurnSteerHandlers.get(channelId);
+        if (nativeSteer) {
+          try {
+            const steered = await nativeSteer.steer(input);
+            return {
+              triggeredBotIds: [nativeSteer.botId],
+              traceId: steered.traceId,
+              steeredInTurn: true,
+              steeringBlock: steered.steeringBlock,
+              botMessageId: steered.botMessageId,
+            };
+          } catch {
+            // Active turn may have just ended or runtime rejected mid-turn steer; fall back cleanly.
+          }
+        }
+        if (this.isSessionBusy(channelId)) {
+          await this.cancelChannel(channelId, { drainQueue: false });
+          const becameIdle = await this.waitForChannelIdle(channelId, 8_000);
+          if (!becameIdle) {
+            throw new Error("当前轮次尚未完全停止，请稍后再试");
+          }
         }
       } else {
         const queueItem: QueuedMessageRecord = {
@@ -1964,6 +2018,7 @@ export class CollabEngine implements HubBackendBridge {
         this.syncGroupChatLog(channel.id);
       } finally {
         this.activeGroupReplies.delete(channel.id);
+        this.notifyChannelIdleIfReady(channel.id);
         this.eventBus.emit(channel.id, userMessage.traceId, { type: "session.busy", busy: this.isSessionBusy(channel.id) });
         if (!signal.aborted && !this.deliveryStopped) this.drainChannelQueue(channel.id);
         this.scheduleDispatchCallbacks(channel.id);
@@ -2409,6 +2464,7 @@ export class CollabEngine implements HubBackendBridge {
       return await this.executeBotTurn({ ...params, channel }, controller.signal);
     } finally {
       this.activeTurns.delete(key);
+      this.notifyChannelIdleIfReady(channel.id);
       this.botRegistry.setBusy(params.botId, [...this.activeTurns.values()].some((turn) => turn.botId === params.botId));
       this.emitTurnState(channel.id, params.botId, params.traceId, false);
       if (!this.deliveryStopped && !controller.signal.aborted && !this.isSessionBusy(channel.id)) {
@@ -2841,6 +2897,13 @@ export class CollabEngine implements HubBackendBridge {
     };
     this.activeTurnBlockAppenders.set(turnKey, appender);
     let checkpoint: Awaited<ReturnType<Checkpoints["begin"]>>;
+    let steerClosed = false;
+    const closeSteerHandler = () => {
+      steerClosed = true;
+      if (this.activeTurnSteerHandlers.get(params.channel.id)?.traceId === params.traceId) {
+        this.activeTurnSteerHandlers.delete(params.channel.id);
+      }
+    };
     try {
       signal.throwIfAborted();
       if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
@@ -2866,6 +2929,84 @@ export class CollabEngine implements HubBackendBridge {
 
       signal.throwIfAborted();
       this.trackSession(params.channel.id, session);
+
+      const formatPromptWithAttachments = (basePrompt: string, attachments?: AttachmentRecord[]): string => {
+        if (!attachments || attachments.length === 0) return basePrompt;
+        const attachmentLines = attachments.map((att) => {
+          let resolvedAbs = att.path;
+          if (!path.isAbsolute(att.path) && this.dataDir) {
+            if (att.scope === "workspace") {
+              const wsRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
+              resolvedAbs = path.resolve(wsRoot, att.path);
+            } else if (params.channel.type === "group") {
+              const groupDir = getGroupDir(params.channel.id, this.dataDir);
+              const defaultGroupWs = getGroupWorkspaceDir(params.channel.id, this.dataDir);
+              const useCustomDir =
+                Boolean(params.channel.workspaceRoot) &&
+                path.resolve(params.channel.workspaceRoot) !== path.resolve(defaultGroupWs);
+              const cleanedAttPath = att.path.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+              const normAttPath = (process.platform === "win32" ? cleanedAttPath.replace(/[. ]+$/, "") : cleanedAttPath).toLowerCase();
+              const isGroupConfigFile = normAttPath === "group.json" || normAttPath === "transcript.jsonl";
+              const baseDir = useCustomDir ? params.channel.workspaceRoot : groupDir;
+              const primaryCandidate = path.resolve(baseDir, att.path);
+              // Delivered artifacts live under the group dir even when the
+              // group binds a custom project workspace; mirror the HTTP routes.
+              resolvedAbs = !isGroupConfigFile && !fs.existsSync(primaryCandidate)
+                ? path.resolve(groupDir, att.path)
+                : primaryCandidate;
+            } else {
+              resolvedAbs = path.resolve(getBotDir(bot.id, this.dataDir), att.path);
+            }
+          }
+          return `- ${att.name || path.basename(att.path)} (${att.type}): ${resolvedAbs}`;
+        });
+        return `${basePrompt}\n\n[用户附带文件，可直接读取处理]\n${attachmentLines.join("\n")}`;
+      };
+
+      const registeredSteerHandler =
+        params.channel.type === "dm" && session.steerTurn
+          ? {
+              botId: bot.id,
+              traceId: params.traceId,
+              steer: async (steerInput: SendMessageInput) => {
+                if (steerClosed || signal.aborted || !session?.steerTurn) {
+                  throw new Error("当前轮次已结束");
+                }
+                const steeredPrompt = formatPromptWithAttachments(
+                  steerInput.content,
+                  steerInput.attachments
+                );
+                await session.steerTurn(steeredPrompt, steerInput.attachments);
+                const steeringBlock: SteeringTimelineBlock = {
+                  type: "steering",
+                  id: makeSortableId("str"),
+                  content: steerInput.content,
+                  ...(steerInput.attachments && steerInput.attachments.length > 0
+                    ? { attachments: steerInput.attachments }
+                    : {}),
+                  createdAt: new Date().toISOString(),
+                };
+                blocks.push(steeringBlock);
+                syncLiveSnapshot("force");
+                this.eventBus.emit(params.channel.id, params.traceId, {
+                  type: "message.block",
+                  messageId: botMessage.id,
+                  botId: bot.id,
+                  block: steeringBlock,
+                });
+                setLiveActivityPhase("thinking", "已收到插话，等待下一步响应");
+                scheduleStallWatchdog();
+                return {
+                  steeringBlock,
+                  botMessageId: botMessage.id,
+                  traceId: params.traceId,
+                };
+              },
+            }
+          : undefined;
+      if (registeredSteerHandler) {
+        this.activeTurnSteerHandlers.set(params.channel.id, registeredSteerHandler);
+      }
 
       let turnPrompt = params.prompt;
       const cutoffId = params.parentMessageId ?? botMessage.id;
@@ -2968,37 +3109,7 @@ export class CollabEngine implements HubBackendBridge {
         }
         this.markRevisionsSynced(unsyncedRevisions.map((r) => r.id));
       }
-      if (params.attachments && params.attachments.length > 0) {
-        const attachmentLines = params.attachments.map((att) => {
-          let resolvedAbs = att.path;
-          if (!path.isAbsolute(att.path) && this.dataDir) {
-            if (att.scope === "workspace") {
-              const wsRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
-              resolvedAbs = path.resolve(wsRoot, att.path);
-            } else if (params.channel.type === "group") {
-              const groupDir = getGroupDir(params.channel.id, this.dataDir);
-              const defaultGroupWs = getGroupWorkspaceDir(params.channel.id, this.dataDir);
-              const useCustomDir =
-                Boolean(params.channel.workspaceRoot) &&
-                path.resolve(params.channel.workspaceRoot) !== path.resolve(defaultGroupWs);
-              const cleanedAttPath = att.path.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
-              const normAttPath = (process.platform === "win32" ? cleanedAttPath.replace(/[. ]+$/, "") : cleanedAttPath).toLowerCase();
-              const isGroupConfigFile = normAttPath === "group.json" || normAttPath === "transcript.jsonl";
-              const baseDir = useCustomDir ? params.channel.workspaceRoot : groupDir;
-              const primaryCandidate = path.resolve(baseDir, att.path);
-              // Delivered artifacts live under the group dir even when the
-              // group binds a custom project workspace; mirror the HTTP routes.
-              resolvedAbs = !isGroupConfigFile && !fs.existsSync(primaryCandidate)
-                ? path.resolve(groupDir, att.path)
-                : primaryCandidate;
-            } else {
-              resolvedAbs = path.resolve(getBotDir(bot.id, this.dataDir), att.path);
-            }
-          }
-          return `- ${att.name || path.basename(att.path)} (${att.type}): ${resolvedAbs}`;
-        });
-        turnPrompt = `${turnPrompt}\n\n[用户附带文件，可直接读取处理]\n${attachmentLines.join("\n")}`;
-      }
+      turnPrompt = formatPromptWithAttachments(turnPrompt, params.attachments);
 
       scheduleStallWatchdog();
       const runtimeSession = session;
@@ -3046,7 +3157,7 @@ export class CollabEngine implements HubBackendBridge {
           signal.throwIfAborted();
           if (finalStatus !== "done" || completion?.stopReason === "error" || completion?.stopReason === "cancelled" ||
               content.trim() || completion?.finalText.trim() || botMessage.attachments.length ||
-              blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch") || (!wake && toolCallsMap.size)) {
+              blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch" || b.type === "steering") || (!wake && toolCallsMap.size)) {
             if (completion) yield completion;
             return;
           }
@@ -3385,7 +3496,9 @@ export class CollabEngine implements HubBackendBridge {
           scheduleStallWatchdog();
         }
       }
+      closeSteerHandler();
     } catch (err) {
+      closeSteerHandler();
       finalStatus = signal.aborted ? "cancelled" : "error";
       const msg = err instanceof Error ? err.message : String(err);
       if (!signal.aborted) {
@@ -3431,6 +3544,7 @@ export class CollabEngine implements HubBackendBridge {
           await session.close().catch(() => {});
         }
       } finally {
+        closeSteerHandler();
         this.activeTurnBlockAppenders.delete(turnKey);
       }
       if (signal.aborted) finalStatus = "cancelled";
@@ -3468,7 +3582,9 @@ export class CollabEngine implements HubBackendBridge {
         this.db.prepare("UPDATE bot_dispatches SET callback_status = 'delivered', callback_text = '' WHERE id = ? AND callback_status = 'sending'")
           .run(params.dispatchCallbackId);
       }
-      const collaborationBlocks = blocks.filter((block) => block.type === "bot_dispatch" || block.type === "subsession");
+      const collaborationBlocks = blocks.filter(
+        (block) => block.type === "bot_dispatch" || block.type === "subsession" || block.type === "steering"
+      );
       if (params.reservedReply || collaborationBlocks.length) {
         const message = this.updateMessage(botMessage.id, {
           status: "done", content: "", thought: "", toolCalls: [], blocks: collaborationBlocks,
@@ -3997,13 +4113,47 @@ export class CollabEngine implements HubBackendBridge {
     };
   }
 
+  private notifyChannelIdleIfReady(channelId: string): void {
+    if (this.isSessionBusy(channelId)) return;
+    const waiters = this.channelIdleWaiters.get(channelId);
+    if (!waiters || waiters.size === 0) return;
+    this.channelIdleWaiters.delete(channelId);
+    for (const resolve of waiters) resolve();
+  }
+
   private async waitForChannelIdle(channelId: string, maxWaitMs = 30_000): Promise<boolean> {
-    const deadline = Date.now() + maxWaitMs;
-    while (this.isSessionBusy(channelId)) {
-      if (Date.now() >= deadline) return false;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    return true;
+    if (!this.isSessionBusy(channelId)) return true;
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        const set = this.channelIdleWaiters.get(channelId);
+        if (set) {
+          set.delete(onIdle);
+          if (set.size === 0) this.channelIdleWaiters.delete(channelId);
+        }
+        clearTimeout(timer);
+      };
+      const onIdle = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(!this.isSessionBusy(channelId));
+      }, maxWaitMs);
+      timer.unref?.();
+      let set = this.channelIdleWaiters.get(channelId);
+      if (!set) {
+        set = new Set();
+        this.channelIdleWaiters.set(channelId, set);
+      }
+      set.add(onIdle);
+      if (!this.isSessionBusy(channelId)) onIdle();
+    });
   }
 
   private publishTaskChannels(...channelIds: string[]): void {

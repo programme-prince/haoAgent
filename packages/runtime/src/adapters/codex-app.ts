@@ -696,6 +696,19 @@ class CodexAppSession implements RuntimeSession {
     }
   }
 
+  async steerTurn(prompt: string): Promise<void> {
+    if (!this.externalSessionId || !this.activeTurnId || this.cancelled) {
+      throw new Error("当前轮次尚未就绪或已结束");
+    }
+    await this.rpc.request<{ turnId?: string }>("turn/steer", {
+      threadId: this.externalSessionId,
+      expectedTurnId: this.activeTurnId,
+      input: [{ type: "text", text: prompt }],
+    });
+    this.requestClock.reset();
+    this.awaitingRequest = true;
+  }
+
   async cancelTurn(): Promise<void> {
     this.cancelled = true;
     for (const resolve of this.pendingApprovals.values()) resolve({ decision: "deny" });

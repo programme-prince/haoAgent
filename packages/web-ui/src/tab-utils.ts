@@ -218,3 +218,66 @@ export function reconcileWorkspaceTabs(
     activeFileTabId,
   };
 }
+
+export type ChannelRefreshMutation<T extends { id: string }> =
+  | { epoch: number; kind: "upsert"; channel: T }
+  | { epoch: number; kind: "remove" };
+
+/**
+ * Merges a `listChannels()` snapshot captured at `refreshStartEpoch` with any
+ * local or WebSocket channel mutations recorded after that refresh began.
+ * Prevents a slow in-flight `refreshCore()` response from wiping newly created
+ * sessions (and triggering tab fallback) or resurrecting recently deleted ones.
+ */
+export function mergeRefreshedChannels<T extends { id: string }>(
+  fetchedChannels: readonly T[],
+  mutations: ReadonlyMap<string, ChannelRefreshMutation<T>>,
+  refreshStartEpoch: number
+): T[] {
+  const newerRemoves = new Set<string>();
+  const newerUpserts: Array<{ epoch: number; channel: T }> = [];
+  for (const [id, entry] of mutations.entries()) {
+    if (entry.epoch <= refreshStartEpoch) continue;
+    if (entry.kind === "remove") {
+      newerRemoves.add(id);
+    } else {
+      newerUpserts.push({ epoch: entry.epoch, channel: entry.channel });
+    }
+  }
+  if (newerRemoves.size === 0 && newerUpserts.length === 0) {
+    return [...fetchedChannels];
+  }
+
+  const upsertById = new Map<string, T>();
+  for (const item of newerUpserts) {
+    upsertById.set(item.channel.id, item.channel);
+  }
+
+  const result: T[] = [];
+  const seen = new Set<string>();
+  const fetchedIds = new Set(fetchedChannels.map((c) => c.id));
+  newerUpserts
+    .filter((item) => !fetchedIds.has(item.channel.id))
+    .sort((a, b) => b.epoch - a.epoch)
+    .forEach(({ channel }) => {
+      if (seen.has(channel.id)) return;
+      seen.add(channel.id);
+      result.push(channel);
+    });
+
+  for (const ch of fetchedChannels) {
+    if (newerRemoves.has(ch.id) || seen.has(ch.id)) continue;
+    seen.add(ch.id);
+    result.push(upsertById.get(ch.id) ?? ch);
+  }
+  return result;
+}
+
+export function pruneChannelRefreshMutations<T extends { id: string }>(
+  mutations: Map<string, ChannelRefreshMutation<T>>,
+  upToEpoch: number
+): void {
+  for (const [id, entry] of mutations.entries()) {
+    if (entry.epoch <= upToEpoch) mutations.delete(id);
+  }
+}

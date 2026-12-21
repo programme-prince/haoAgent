@@ -58,6 +58,7 @@ import type {
   ReviseMessageResult,
   RuntimeHealthInfo,
   RuntimeType,
+  SteeringTimelineBlock,
   SystemInfoResponse,
   TerminalAccessAuditEntry,
   TerminalBotOperationResult,
@@ -730,6 +731,9 @@ export const api = {
       queued?: boolean;
       queueItem?: QueuedMessageRecord;
       queueLength?: number;
+      steeredInTurn?: boolean;
+      steeringBlock?: SteeringTimelineBlock;
+      botMessageId?: string;
     }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages`, {
       method: "POST",
       body: JSON.stringify({
@@ -809,7 +813,14 @@ export const api = {
       { method: "DELETE" }
     ),
   steerQueuedMessage: (channelId: string, queueId: string) =>
-    request<{ userMessage?: MessageRecord; triggeredBotIds: string[]; traceId: string }>(
+    request<{
+      userMessage?: MessageRecord;
+      triggeredBotIds: string[];
+      traceId: string;
+      steeredInTurn?: boolean;
+      steeringBlock?: SteeringTimelineBlock;
+      botMessageId?: string;
+    }>(
       `/api/v1/channels/${encodeURIComponent(channelId)}/queue/${encodeURIComponent(queueId)}/steer`,
       { method: "POST" }
     ),

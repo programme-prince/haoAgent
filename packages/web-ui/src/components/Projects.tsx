@@ -327,12 +327,8 @@ export function ProjectSidebar(props: {
                 aria-expanded={groupShowAll}
                 onClick={() => toggleSessionList(groupKey)}
               >
-                <IconChevronRight
-                  size={12}
-                  className={`disclosure-chevron ${groupShowAll ? "open" : ""}`}
-                />
                 <span>
-                  {groupShowAll ? "收起会话列表" : `展开全部会话（还有 ${groupHiddenCount} 个）`}
+                  {groupShowAll ? "收起" : `查看全部（${groupHiddenCount}）`}
                 </span>
               </button>
             )}
@@ -359,12 +355,8 @@ export function ProjectSidebar(props: {
               aria-expanded={projectShowAll}
               onClick={() => toggleSessionList(project.id)}
             >
-              <IconChevronRight
-                size={12}
-                className={`disclosure-chevron ${projectShowAll ? "open" : ""}`}
-              />
               <span>
-                {projectShowAll ? "收起会话列表" : `展开全部会话（还有 ${hiddenSessionCount} 个）`}
+                {projectShowAll ? "收起" : `查看全部（${hiddenSessionCount}）`}
               </span>
             </button>
           )}

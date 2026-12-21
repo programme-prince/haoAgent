@@ -45,6 +45,12 @@ export interface RuntimeSession {
     reason?: string,
     answers?: Record<string, string>
   ): Promise<void>;
+  /**
+   * Injects a user steering prompt into an actively running turn without
+   * cancelling the turn. Rejects if the turn is not steerable so the host
+   * can fall back cleanly.
+   */
+  steerTurn?(prompt: string, attachments?: AttachmentRecord[]): Promise<void>;
   cancelTurn(): Promise<void>;
   writePty?(data: string): void;
   close(): Promise<void>;

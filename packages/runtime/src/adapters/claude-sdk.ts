@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { query, type Options, type PermissionResult, type Query } from "@anthropic-ai/claude-agent-sdk";
+import { query, type Options, type PermissionResult, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { promisify } from "node:util";
 import {
   hasQuestionAnswers,
@@ -48,6 +48,12 @@ const NO_RESPONSE_TEXT = "No response requested.";
  * written. Wait this long for the next message before ending the turn.
  */
 const EMPTY_RESULT_GRACE_MS = 15_000;
+/**
+ * Grace period after a `result` when a mid-turn steer was pushed to stdin.
+ * Long enough for real API/proxy TTFT if the CLI starts a follow-up turn,
+ * bounded so an already-absorbed steer does not stall turn completion.
+ */
+const POST_STEER_RESULT_GRACE_MS = 4_000;
 
 /**
  * A result with `num_turns: 0` and no text is not an answer: Claude Code emits
@@ -107,6 +113,9 @@ class ClaudeCodeSession implements RuntimeSession {
   readonly id = `claude_${crypto.randomBytes(6).toString("hex")}`;
   externalSessionId?: string;
   private activeQuery?: Query;
+  private inputQueue?: AsyncEventQueue<SDKUserMessage>;
+  private steeredSinceLastResult = false;
+  private turnEnded = false;
   private readonly controller = new AbortController();
   private readonly pendingApprovals = new Map<string, (allow: boolean, reason?: string, answers?: Record<string, string>) => void>();
 
@@ -219,17 +228,43 @@ class ClaudeCodeSession implements RuntimeSession {
       const baseline = this.externalSessionId
         ? await readClaudeBaseline(this.externalSessionId, this.options.cwd, options.env?.CLAUDE_CONFIG_DIR)
         : undefined;
-      this.activeQuery = query({ prompt, options });
+      this.turnEnded = false;
+      this.steeredSinceLastResult = false;
+      if (this.options.reviewOnly) {
+        this.activeQuery = query({ prompt, options });
+      } else {
+        const inputQueue = new AsyncEventQueue<SDKUserMessage>();
+        this.inputQueue = inputQueue;
+        inputQueue.push({
+          type: "user",
+          session_id: this.externalSessionId ?? "",
+          message: { role: "user", content: [{ type: "text", text: prompt }] },
+          parent_tool_use_id: null,
+        });
+        this.activeQuery = query({ prompt: inputQueue, options });
+      }
       const iterator = this.activeQuery[Symbol.asyncIterator]();
       let noopResults = 0;
       let awaitingAfterNoop = false;
+      let awaitingAfterSteerResult = false;
       for (;;) {
-        // Only the read right after a skipped no-op result gets a deadline: the
-        // real turn either starts then, or never comes. Later reads wait as long
-        // as they like, so a slow tool never truncates a live turn.
-        const step = await nextWithin(iterator, awaitingAfterNoop ? EMPTY_RESULT_GRACE_MS : 0);
-        if (step === "timeout" || step.done) break;
+        // Only the read right after a skipped no-op result or a post-steer result
+        // gets a deadline. Later reads wait as long as they like so slow tools never truncate.
+        const timeoutMs = awaitingAfterNoop
+          ? EMPTY_RESULT_GRACE_MS
+          : awaitingAfterSteerResult
+            ? POST_STEER_RESULT_GRACE_MS
+            : 0;
+        const step = await nextWithin(iterator, timeoutMs);
+        if (step === "timeout") {
+          if (awaitingAfterSteerResult) {
+            this.inputQueue?.end();
+          }
+          break;
+        }
+        if (step.done) break;
         awaitingAfterNoop = false;
+        awaitingAfterSteerResult = false;
         const message = step.value;
         if (message.type === "system" && message.subtype === "api_retry") {
           const cause = message.error_status ? `HTTP ${message.error_status}` :
@@ -286,6 +321,12 @@ class ClaudeCodeSession implements RuntimeSession {
           if (mode === "auto" && message.permission_denials?.some((denial) => denial.auto_mode_unchecked)) {
             throw new Error("Claude Code 自动审查未能给出判定，相关操作已由代理拦截");
           }
+          if (this.steeredSinceLastResult) {
+            this.steeredSinceLastResult = false;
+            awaitingAfterSteerResult = true;
+            continue;
+          }
+          this.inputQueue?.end();
           break;
         }
       }
@@ -311,11 +352,28 @@ class ClaudeCodeSession implements RuntimeSession {
       queue.push({ type: "turn_complete", stopReason: this.controller.signal.aborted ? "cancelled" : "error",
         finalText: finalText || finalFallback });
     } finally {
+      this.turnEnded = true;
+      this.inputQueue?.end();
+      this.inputQueue = undefined;
       for (const settle of this.pendingApprovals.values()) settle(false);
       this.activeQuery?.close();
       this.activeQuery = undefined;
       queue.end();
     }
+  }
+
+  async steerTurn(prompt: string): Promise<void> {
+    if (!this.inputQueue || !this.activeQuery || this.turnEnded || this.controller.signal.aborted) {
+      throw new Error("当前轮次尚未就绪或已结束");
+    }
+    this.steeredSinceLastResult = true;
+    this.inputQueue.push({
+      type: "user",
+      session_id: this.externalSessionId ?? "",
+      message: { role: "user", content: [{ type: "text", text: prompt }] },
+      parent_tool_use_id: null,
+      priority: "now",
+    });
   }
 
   async resolveApproval(id: string, decision: "allow" | "deny", reason?: string, answers?: Record<string, string>): Promise<void> {
@@ -326,6 +384,7 @@ class ClaudeCodeSession implements RuntimeSession {
 
   async cancelTurn(): Promise<void> {
     this.controller.abort();
+    this.inputQueue?.end();
     for (const settle of this.pendingApprovals.values()) settle(false);
     this.activeQuery?.close();
   }

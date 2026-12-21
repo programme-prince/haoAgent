@@ -404,12 +404,21 @@ export interface ChannelSessionStats {
   usageRecords: number;
 }
 
+export interface SteeringTimelineBlock {
+  type: "steering";
+  id: string;
+  content: string;
+  attachments?: AttachmentRecord[];
+  createdAt: string;
+}
+
 export type MessageTimelineBlock =
   | CompactionBlock
   | { type: "plan"; steps: Array<{ title: string; status: string }> }
   | { type: "thought"; text: string }
   | { type: "text"; text: string }
   | { type: "tool"; callId: string }
+  | SteeringTimelineBlock
   | SubsessionTimelineBlock
   | BotDispatchTimelineBlock;
 

@@ -173,11 +173,14 @@ import {
 import {
   computeClosableTabKeys,
   fileTabKey,
+  mergeRefreshedChannels,
   orderWorkspaceTabs,
   parsePersistedWorkspaceTabs,
+  pruneChannelRefreshMutations,
   reconcileWorkspaceTabs,
   serializePersistedWorkspaceTabs,
   WORKSPACE_TABS_STORAGE_KEY,
+  type ChannelRefreshMutation,
 } from "./tab-utils.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { suggestContinuation } from "./composer-completion.js";
@@ -364,6 +367,9 @@ function appendCustomMessageBlock(
         b.dispatchId === block.dispatchId
     );
     if (exists) return next;
+  } else if (block.type === "steering") {
+    const exists = next.some((b) => b.type === "steering" && b.id === block.id);
+    if (exists) return next;
   }
   next.push(block);
   return next;
@@ -376,6 +382,7 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
     if (b.type === "tool") score += 20;
     else if (b.type === "subsession") score += 25;
     else if (b.type === "bot_dispatch") score += 25;
+    else if (b.type === "steering") score += 25;
     else if (b.type === "plan" || b.type === "compaction") score += 20;
     else score += b.text.length;
   }
@@ -483,6 +490,17 @@ export function App() {
   openFileTabsRef.current = openFileTabs;
   const activeFileTabIdRef = useRef(activeFileTabId);
   activeFileTabIdRef.current = activeFileTabId;
+  const refreshCoreSeqRef = useRef(0);
+  const channelMutationEpochRef = useRef(0);
+  const channelRefreshMutationsRef = useRef<Map<string, ChannelRefreshMutation<ChannelRecord>>>(new Map());
+  const recordChannelUpsert = (channel: ChannelRecord) => {
+    const epoch = ++channelMutationEpochRef.current;
+    channelRefreshMutationsRef.current.set(channel.id, { epoch, kind: "upsert", channel });
+  };
+  const recordChannelRemove = (channelId: string) => {
+    const epoch = ++channelMutationEpochRef.current;
+    channelRefreshMutationsRef.current.set(channelId, { epoch, kind: "remove" });
+  };
   const [messageRows, setMessages] = useState<MessageRecord[]>([]);
   const messages = useMemo(
     () => orderTaskNotices(messageRows.filter((message) => message.channelId === activeChannelId)),
@@ -498,6 +516,12 @@ export function App() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [channelQueues, setChannelQueues] = useState<Record<string, QueuedMessageRecord[]>>({});
   const [steeringQueueId, setSteeringQueueId] = useState<string | null>(null);
+  const [pendingSteeringsByChannel, setPendingSteeringsByChannel] = useState<
+    Record<
+      string,
+      Array<{ tempId: string; content: string; attachments: AttachmentRecord[]; createdAt: string }>
+    >
+  >({});
   const [itemsRefreshSignal, setItemsRefreshSignal] = useState(0);
   const [automationsRefreshSignal, setAutomationsRefreshSignal] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -858,8 +882,8 @@ export function App() {
             : "";
   const expandedTerminal = terminals.active && terminals.expanded ? terminals.active.id : "";
   const expandedAiOutput = toolOutputs.active && toolOutputs.expanded ? toolOutputs.active.key : "";
-  const visibleChatId = !away && !showSettings && workspaceView === "chat" && !activeFileTabId && !isBrowserFull && !expandedTerminal && !expandedAiOutput
-    ? activeChannelId
+  const visibleChatId = !away && !showSettings && workspaceView === "chat" && !activeFileTabId && !isBrowserFull && !expandedTerminal && !expandedAiOutput && activeChannel
+    ? activeChannel.id
     : "";
   const visibleChatIdRef = useRef(visibleChatId);
   visibleChatIdRef.current = visibleChatId;
@@ -1175,6 +1199,9 @@ export function App() {
     // Keep browser alive as PiP when user switches back to chat so running Agent ops stay visible.
     if (browserLayoutModeRef.current === "full" && activeBrowserTabIdRef.current) {
       setBrowserLayoutMode("pip");
+    }
+    if (!openTabIdsRef.current.includes(channelId)) {
+      openTabIdsRef.current = [...openTabIdsRef.current, channelId];
     }
     setOpenTabIds((prev) => (prev.includes(channelId) ? prev : [...prev, channelId]));
     activeChannelRef.current = channelId;
@@ -1998,6 +2025,8 @@ export function App() {
   const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
   const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
   const refreshCore = async (forceRuntimeRefresh = false) => {
+    const reqSeq = ++refreshCoreSeqRef.current;
+    const startEpoch = channelMutationEpochRef.current;
     void recoverProjectRuns().catch(error => showToastMsg(error.message));
     try {
       const [bRes, cRes, aRes, rRes, sRes, mRes, oRes] = await Promise.all([
@@ -2011,8 +2040,16 @@ export function App() {
         loadApprovals(),
         loadNotifications(),
       ]);
+      // Drop superseded refresh responses so an older slow refresh never overwrites a newer one.
+      if (reqSeq !== refreshCoreSeqRef.current) return true;
+      const effectiveChannels = mergeRefreshedChannels(
+        cRes.channels,
+        channelRefreshMutationsRef.current,
+        startEpoch
+      );
+      pruneChannelRefreshMutations(channelRefreshMutationsRef.current, startEpoch);
       setBots(bRes.bots);
-      setChannels(cRes.channels);
+      setChannels(effectiveChannels);
       setProjects(cRes.projects ?? []);
       setArchivedChannels(aRes.channels);
       setRuntimes(rRes.runtimes);
@@ -2022,7 +2059,7 @@ export function App() {
       setDaemonError("");
 
       // 清理已不存在的会话与文件标签页，并在当前激活标签被删时平滑回退到剩余有效标签
-      const validChannelIds = new Set(cRes.channels.map((c) => c.id));
+      const validChannelIds = new Set(effectiveChannels.map((c) => c.id));
       const validBotIds = new Set(bRes.bots.map((b) => b.id));
       const reconciled = reconcileWorkspaceTabs(
         {
@@ -2038,18 +2075,22 @@ export function App() {
         reconciled.openTabIds.length !== openTabIdsRef.current.length ||
         reconciled.openTabIds.some((id, idx) => id !== openTabIdsRef.current[idx])
       ) {
+        openTabIdsRef.current = reconciled.openTabIds;
         setOpenTabIds(reconciled.openTabIds);
       }
       if (reconciled.activeChannelId !== activeChannelRef.current) {
+        activeChannelRef.current = reconciled.activeChannelId;
         setActiveChannelId(reconciled.activeChannelId);
       }
       if (
         reconciled.openFileTabs.length !== openFileTabsRef.current.length ||
         reconciled.openFileTabs.some((t, idx) => t.tabId !== openFileTabsRef.current[idx]?.tabId)
       ) {
+        openFileTabsRef.current = reconciled.openFileTabs;
         setOpenFileTabs(reconciled.openFileTabs);
       }
       if (reconciled.activeFileTabId !== activeFileTabIdRef.current) {
+        activeFileTabIdRef.current = reconciled.activeFileTabId;
         setActiveFileTabId(reconciled.activeFileTabId);
       }
       return true;
@@ -2165,6 +2206,7 @@ export function App() {
           }, 900);
         }
       } else if (ev.type === "channel.created") {
+        recordChannelUpsert(ev.channel);
         setChannels((previous) => [
           ev.channel,
           ...previous.filter((item) => item.id !== ev.channel.id),
@@ -2180,8 +2222,10 @@ export function App() {
         }
       } else if (ev.type === "channel.updated") {
         if (ev.channel.archived) {
+          recordChannelRemove(ev.channel.id);
           void refreshCore();
         } else {
+          recordChannelUpsert(ev.channel);
           setArchivedChannels((previous) => previous.filter((item) => item.id !== ev.channel.id));
         }
         setChannels((previous) => {
@@ -2696,19 +2740,26 @@ export function App() {
     if (
       !visibleChatId ||
       loadedChannelId !== visibleChatId ||
-      pendingRestoreChannelRef.current === visibleChatId ||
-      !autoFollowRef.current
+      pendingRestoreChannelRef.current === visibleChatId
     ) {
       return;
     }
     const raf = requestAnimationFrame(() => {
       if (
-        autoFollowRef.current &&
-        visibleChatIdRef.current === visibleChatId &&
-        loadedChannelIdRef.current === visibleChatId &&
-        pendingRestoreChannelRef.current === ""
+        visibleChatIdRef.current !== visibleChatId ||
+        loadedChannelIdRef.current !== visibleChatId ||
+        pendingRestoreChannelRef.current !== ""
       ) {
+        return;
+      }
+      if (autoFollowRef.current) {
         scrollToBottom(false);
+        return;
+      }
+      const el = chatScrollRef.current;
+      if (el) {
+        const nearBottom = isNearBottom(el.scrollHeight, el.scrollTop, el.clientHeight);
+        setShowScrollBottom((prev) => (prev === !nearBottom ? prev : !nearBottom));
       }
     });
     return () => cancelAnimationFrame(raf);
@@ -3079,6 +3130,52 @@ export function App() {
     }
   };
 
+  const handleSteerQueuedItem = async (item: QueuedMessageRecord) => {
+    const channelId = activeChannelId;
+    if (!channelId || awaitingInitialization || steeringQueueId !== null) return;
+    const tempId = `qsteer_${item.id}_${Date.now()}`;
+    setSteeringQueueId(item.id);
+    setPendingSteeringsByChannel((prev) => ({
+      ...prev,
+      [channelId]: [
+        ...(prev[channelId] ?? []),
+        {
+          tempId,
+          content: item.content,
+          attachments: item.attachments ?? [],
+          createdAt: item.createdAt || new Date().toISOString(),
+        },
+      ],
+    }));
+    autoFollowRef.current = true;
+    setShowScrollBottom(false);
+    requestAnimationFrame(() => scrollToBottom(true));
+    try {
+      const res = await api.steerQueuedMessage(channelId, item.id);
+      if (res.steeredInTurn && res.steeringBlock && res.botMessageId) {
+        const block = res.steeringBlock;
+        const targetBotMsgId = res.botMessageId;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === targetBotMsgId ? { ...m, blocks: appendCustomMessageBlock(m.blocks, block) } : m
+          )
+        );
+      } else if (res.userMessage) {
+        const createdUserMsg = res.userMessage;
+        setMessages((prev) => (prev.some((m) => m.id === createdUserMsg.id) ? prev : [...prev, createdUserMsg]));
+      }
+      showToastMsg(res.steeredInTurn ? "已插话介入当前轮次" : "已打断当前轮次并立即介入");
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPendingSteeringsByChannel((prev) => ({
+        ...prev,
+        [channelId]: (prev[channelId] ?? []).filter((entry) => entry.tempId !== tempId),
+      }));
+      setSteeringQueueId((curr) => (curr === item.id ? null : curr));
+    }
+  };
+
   const handleRelaunch = async () => {
     setShowUserMenu(false);
     if (window.__HAOAGENT_RUN_MENU_COMMAND__) {
@@ -3156,6 +3253,16 @@ export function App() {
       atBottom: true,
     });
     requestAnimationFrame(() => scrollToBottom(true));
+    const pendingSteerTempId = mode === "steer" ? `steer_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` : null;
+    if (pendingSteerTempId) {
+      setPendingSteeringsByChannel((prev) => ({
+        ...prev,
+        [channelId]: [
+          ...(prev[channelId] ?? []),
+          { tempId: pendingSteerTempId, content: finalContent, attachments: attached, createdAt: new Date().toISOString() },
+        ],
+      }));
+    }
     try {
       // 附件在发送时才落盘：上传成功后再发消息，上传失败则保留在输入框等待重试。
       const sendAttachments = await uploadPendingAttachments(channelId, attached);
@@ -3165,6 +3272,24 @@ export function App() {
         [channelId]: (prev[channelId] ?? []).filter((item) => !sentIds.has(item.id)),
       }));
       const res = await api.sendMessage(channelId, finalContent, draftMentions, sendAttachments, mode, groupReply);
+      if (res.steeredInTurn && res.steeringBlock && res.botMessageId) {
+        const block = res.steeringBlock;
+        const targetBotMsgId = res.botMessageId;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === targetBotMsgId ? { ...m, blocks: appendCustomMessageBlock(m.blocks, block) } : m
+          )
+        );
+      } else if (res.userMessage) {
+        const createdUserMsg = res.userMessage;
+        setMessages((prev) => (prev.some((m) => m.id === createdUserMsg.id) ? prev : [...prev, createdUserMsg]));
+      }
+      if (pendingSteerTempId) {
+        setPendingSteeringsByChannel((prev) => ({
+          ...prev,
+          [channelId]: (prev[channelId] ?? []).filter((entry) => entry.tempId !== pendingSteerTempId),
+        }));
+      }
       if (res.queued) {
         if (res.queueItem) {
           const added = res.queueItem;
@@ -3174,11 +3299,17 @@ export function App() {
             return { ...prev, [channelId]: [...list, added] };
           });
         }
-        showToastMsg(awaitingInitialization ? "已排队，等待 Worktree 初始化完成" : `已加入排队（第 ${res.queueLength ?? 1} 条），点击上方「发送」可立即介入`);
+        showToastMsg(awaitingInitialization ? "已排队，等待 Worktree 初始化完成" : `已加入排队（第 ${res.queueLength ?? 1} 条），点「插话」或按 Ctrl/Cmd+Enter 可立即介入`);
       } else if (mode === "steer") {
-        showToastMsg("已打断当前轮次并立即介入");
+        showToastMsg(res.steeredInTurn ? "已插话介入当前轮次" : "已打断当前轮次并立即介入");
       }
     } catch (err) {
+      if (pendingSteerTempId) {
+        setPendingSteeringsByChannel((prev) => ({
+          ...prev,
+          [channelId]: (prev[channelId] ?? []).filter((entry) => entry.tempId !== pendingSteerTempId),
+        }));
+      }
       setDraft((current) => current || text);
       if (references) codeRefs.restore();
       if (groupReply) setGroupReplyDrafts((prev) => ({ ...prev, [channelId]: prev[channelId] ?? groupReply }));
@@ -3349,6 +3480,7 @@ export function App() {
     setForkingMessageId(message.id);
     try {
       const res = await api.forkChannelSession(activeChannel.id, message.id);
+      recordChannelUpsert(res.channel);
       setChannels((current) => [res.channel, ...current.filter((item) => item.id !== res.channel.id)]);
       if (res.channel.type === "dm" && res.channel.memberBotIds[0]) {
         expandBot(res.channel.memberBotIds[0]);
@@ -3369,6 +3501,7 @@ export function App() {
     const el = container.querySelector(`[data-msg-id="${targetId}"]`) as HTMLElement | null;
     if (!el) return;
 
+    pendingRestoreChannelRef.current = "";
     autoFollowRef.current = false;
     setActiveJumpMsgId(targetId);
     if (highlightTimerRef.current !== null) {
@@ -3599,6 +3732,7 @@ export function App() {
         parentSessionId,
         reuseEmpty: true,
       });
+      recordChannelUpsert(channel);
       setChannels((current) =>
         reused && current.some((item) => item.id === channel.id)
           ? current.map((item) => (item.id === channel.id ? channel : item))
@@ -3643,6 +3777,23 @@ export function App() {
         .filter((c) => c.type === "dm" && c.memberBotIds[0] === botId)
         .map((c) => c.id),
     ]);
+    setPendingSteeringsByChannel((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of botChannelIds) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    for (const id of botChannelIds) {
+      recordChannelRemove(id);
+      clearAskSession(id);
+      channelScrollSnapshotsRef.current.delete(id);
+    }
+    openTabIdsRef.current = openTabIdsRef.current.filter((x) => !botChannelIds.has(x));
     setOpenTabIds((prev) => prev.filter((x) => !botChannelIds.has(x)));
     setOpenFileTabs((prev) => prev.filter((t) => t.botId !== botId));
     setLastPrimarySessionByBot((prev) => {
@@ -3651,15 +3802,18 @@ export function App() {
       delete next[botId];
       return next;
     });
-    for (const id of botChannelIds) {
-      clearAskSession(id);
-      channelScrollSnapshotsRef.current.delete(id);
+    if (botChannelIds.has(activeChannelRef.current) || botChannelIds.has(activeChannelId)) {
+      activeChannelRef.current = "";
+      setActiveChannelId("");
     }
-    if (botChannelIds.has(activeChannelId)) setActiveChannelId("");
-    if (activeFileTab?.botId === botId) setActiveFileTabId("");
+    if (activeFileTab?.botId === botId) {
+      activeFileTabIdRef.current = "";
+      setActiveFileTabId("");
+    }
   };
 
   const cleanupChannelTabs = (channelId: string) => {
+    openTabIdsRef.current = openTabIdsRef.current.filter((x) => x !== channelId);
     setOpenTabIds((prev) => prev.filter((x) => x !== channelId));
     setOpenFileTabs((prev) => prev.filter((t) => t.channelId !== channelId));
     setLastPrimarySessionByBot((prev) => {
@@ -3674,9 +3828,21 @@ export function App() {
       }
       return changed ? next : prev;
     });
+    setPendingSteeringsByChannel((prev) => {
+      if (!(channelId in prev)) return prev;
+      const next = { ...prev };
+      delete next[channelId];
+      return next;
+    });
     channelScrollSnapshotsRef.current.delete(channelId);
-    if (activeChannelId === channelId) setActiveChannelId("");
-    if (activeFileTab?.channelId === channelId) setActiveFileTabId("");
+    if (activeChannelRef.current === channelId || activeChannelId === channelId) {
+      activeChannelRef.current = "";
+      setActiveChannelId("");
+    }
+    if (activeFileTab?.channelId === channelId) {
+      activeFileTabIdRef.current = "";
+      setActiveFileTabId("");
+    }
   };
 
   const copyPathToClipboard = async (pathText: string) => {
@@ -3989,6 +4155,7 @@ export function App() {
     }
     try {
       await api.archiveChannel(channel.id);
+      recordChannelRemove(channel.id);
       if (activeChannelId === channel.id) cleanupChannelTabs(channel.id);
       showToastMsg(`已归档「${channel.name}」`);
       await refreshCore();
@@ -4078,6 +4245,7 @@ export function App() {
 
     try {
       await Promise.all([api.deleteChannel(id), minAnimDelay]);
+      recordChannelRemove(id);
       clearAskSession(id);
       cleanupChannelTabs(id);
       setMessages(prev => prev.filter(row => row.channelId !== id));
@@ -5278,6 +5446,7 @@ export function App() {
                         if (channelMap.has(targetBotSessionId)) return openChannelTab(targetBotSessionId);
                         try {
                           const { channel } = await api.ensureBotHome(bot.id);
+                          recordChannelUpsert(channel);
                           setChannels(prev => [channel, ...prev.filter(c => c.id !== channel.id)]);
                           openChannelTab(channel.id);
                         } catch (error) {
@@ -5462,12 +5631,8 @@ export function App() {
                               aria-expanded={showAllSessions}
                               onClick={() => toggleSessionList(bot.id)}
                             >
-                              <IconChevronRight
-                                size={12}
-                                className={`disclosure-chevron ${showAllSessions ? "open" : ""}`}
-                              />
                               <span>
-                                {showAllSessions ? "收起会话列表" : `展开全部会话（还有 ${hiddenSessionCount} 个）`}
+                                {showAllSessions ? "收起" : `查看全部（${hiddenSessionCount}）`}
                               </span>
                             </button>
                           )}
@@ -6608,6 +6773,18 @@ export function App() {
                         </div>
                       );
                     }} />
+                    {(pendingSteeringsByChannel[activeChannel.id] ?? []).map((pending) => (
+                      <div key={pending.tempId} className="msg-row user">
+                        <div className="msg-user-bubble">
+                          <MarkdownContent
+                            content={pending.content}
+                            mentionTokens={mentionTokens}
+                            preserveLineBreaks
+                            className="md-body-user"
+                          />
+                        </div>
+                      </div>
+                    ))}
                     {!isStreaming && loadedChannelId === activeChannel.id && (
                       <SessionReview key={JSON.stringify([activeChannel.id, chatWorkspace])} messages={messages}
                         checkpoints={!!(activeChannel.projectId || activeChannel.worktreeBranch)}
@@ -6734,7 +6911,7 @@ export function App() {
                   <div className="composer-queue-bar" aria-label="排队消息">
                     <div className="composer-queue-head">
                       <span>排队中 ({activeQueue.length})</span>
-                      <span className="composer-queue-hint">{awaitingInitialization ? "完成或跳过 Worktree 初始化后发送" : "当前轮次完成后自动发送 · 点击「发送」立即介入"}</span>
+                      <span className="composer-queue-hint">{awaitingInitialization ? "完成或跳过 Worktree 初始化后发送" : "当前轮次完成后自动发送 · 点「插话」或空输入框按 Ctrl/Cmd+Enter 立即介入"}</span>
                     </div>
                     <div className="composer-queue-list">
                       {activeQueue.map((item, idx) => {
@@ -6755,21 +6932,11 @@ export function App() {
                               type="button"
                               className="composer-queue-steer"
                               disabled={awaitingInitialization || steeringQueueId !== null}
-                              title="打断当前轮次并立即发送介入"
-                              onClick={async () => {
-                                setSteeringQueueId(item.id);
-                                try {
-                                  await api.steerQueuedMessage(activeChannelId, item.id);
-                                  showToastMsg("已打断当前轮次并立即介入");
-                                } catch (err) {
-                                  showToastMsg(err instanceof Error ? err.message : String(err));
-                                } finally {
-                                  setSteeringQueueId((curr) => (curr === item.id ? null : curr));
-                                }
-                              }}
+                              title="立即插话介入（支持原生插话的引擎不会中断当前回复）"
+                              onClick={() => void handleSteerQueuedItem(item)}
                             >
                               <IconArrowUp size={11} />
-                              <span>{isSteeringThis ? "介入中..." : "发送"}</span>
+                              <span>{isSteeringThis ? "插话中…" : "插话"}</span>
                             </button>
                             <button
                               type="button"
@@ -6976,7 +7143,9 @@ export function App() {
                     history={composerHistory}
                     placeholder={
                       isStreaming
-                        ? "会话运行中：发送将默认排队，可在上方排队条点击「发送」立即介入（Shift+Enter 换行）"
+                        ? activeQueue.length > 0
+                          ? "会话运行中：Enter 排队，Ctrl/Cmd+Enter 立即插话（空输入按 Ctrl/Cmd+Enter 插话首条排队消息）"
+                          : "会话运行中：Enter 排队，Ctrl/Cmd+Enter 立即插话（Shift+Enter 换行）"
                         : activeChannel.type === "group"
                           ? "随心输入，支持富文本粘贴与 Markdown，@ 提及 Bot 或 @所有人，Enter 发送 / Shift+Enter 换行"
                           : "随心输入，支持富文本粘贴与 Markdown，Enter 发送 / Shift+Enter 换行"
@@ -7033,6 +7202,17 @@ export function App() {
                     }}
                     onSend={() => {
                       void handleSend(isStreaming ? "queue" : "normal");
+                    }}
+                    onSteerSend={() => {
+                      if (isStreaming) {
+                        if (draft.trim() || channelAttachments.length > 0 || codeRefs.items.length > 0) {
+                          void handleSend("steer");
+                        } else if (activeQueue.length > 0) {
+                          void handleSteerQueuedItem(activeQueue[0]);
+                        }
+                      } else {
+                        void handleSend("normal");
+                      }
                     }}
                     onPasteFiles={(files, meta) => {
                       if (meta?.skippedDirectoryCount) {
@@ -7197,7 +7377,7 @@ export function App() {
                           onClick={() => void api.cancelChannel(activeChannel.id)}><IconStop size={11} /></button>
                       ) : (
                         <button type="button" className="send-circle" disabled={!draft.trim() && !channelAttachments.length && !codeRefs.items.length}
-                          title={isStreaming ? "发送并排队" : "发送"} aria-label={isStreaming ? "发送并排队" : "发送"}
+                          title={isStreaming ? "发送并排队（Ctrl/Cmd+Enter 立即插话）" : "发送"} aria-label={isStreaming ? "发送并排队" : "发送"}
                           onClick={() => void handleSend(isStreaming ? "queue" : "normal")}><IconArrowUp size={15} /></button>
                       )}
                     </div>
@@ -7527,6 +7707,7 @@ export function App() {
           }}
           onSubmit={async (input) => {
             const res = await api.createChannel(input);
+            recordChannelUpsert(res.channel);
             await refreshCore();
             openChannelTab(res.channel.id);
             showToastMsg(`已创建协作群聊「${res.channel.name}」`);

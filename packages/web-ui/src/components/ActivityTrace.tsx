@@ -9,6 +9,7 @@ import {
   type MessageTimelineBlock,
   type RuntimeNoticeMeta,
   type RuntimeType,
+  type SteeringTimelineBlock,
   type SubsessionTimelineBlock,
   type ToolCallSnapshot,
 } from "@haoagent/shared";
@@ -59,8 +60,34 @@ function renderCompaction({ key, block: { before, after } }: CompactionItem) {
   return <div key={key} className="context-compaction">上下文已压缩{detail && ` · ${detail} 个 token`}</div>;
 }
 
+type SteeringItem = { kind: "steering"; key: string; block: SteeringTimelineBlock };
+function renderSteering({ key, block }: SteeringItem, mentionTokens?: string[]) {
+  return (
+    <div key={key} className="timeline-steering-row" data-steering-id={block.id}>
+      <div className="msg-user-bubble">
+        <MarkdownContent
+          content={block.content}
+          mentionTokens={mentionTokens}
+          preserveLineBreaks
+          className="md-body-user"
+        />
+        {block.attachments && block.attachments.length > 0 && (
+          <div className="timeline-steering-attachments">
+            {block.attachments.map((att, idx) => (
+              <span key={`${att.path}-${idx}`} className="timeline-steering-att">
+                {att.name || att.path}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 type TimelineItem =
   | CompactionItem
+  | SteeringItem
   | { kind: "thought"; key: string; text: string }
   | { kind: "text"; key: string; text: string }
   | { kind: "tool"; key: string; step: ResolvedToolStep }
@@ -72,6 +99,7 @@ type ProcessEntry =
 
 type TimelineSegment =
   | CompactionItem
+  | SteeringItem
   | { kind: "process"; key: string; entries: ProcessEntry[] }
   | { kind: "text"; key: string; text: string }
   | { kind: "subsession"; key: string; block: SubsessionTimelineBlock };
@@ -834,6 +862,10 @@ export function MessageTimeline(props: {
       props.blocks.forEach((block, idx) => {
         if (block.type === "compaction") {
           result.push({ kind: "compaction", key: `compact-${idx}`, block });
+        } else if (block.type === "steering") {
+          if (block.content.trim() || (block.attachments && block.attachments.length > 0)) {
+            result.push({ kind: "steering", key: `b-str-${block.id || idx}`, block });
+          }
         } else if (block.type === "thought") {
           const text = block.text.trim();
           if (text) result.push({ kind: "thought", key: `b-th-${idx}`, text });
@@ -1387,6 +1419,7 @@ export function MessageTimeline(props: {
       <div className="msg-timeline msg-timeline-live">
         {segments.map((seg, segIdx) => {
           if (seg.kind === "compaction") return renderCompaction(seg);
+          if (seg.kind === "steering") return renderSteering(seg, props.mentionTokens);
           if (seg.kind === "process") {
             const isLastSegment = segIdx === segments.length - 1;
             const isLiveGroup = isLastSegment && !isDisconnected;
@@ -1481,10 +1514,11 @@ export function MessageTimeline(props: {
   );
   type CompletedProcessItem = Exclude<
     TimelineItem,
-    CompactionItem | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
+    CompactionItem | SteeringItem | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
   >;
   type CompletedSegment =
     | CompactionItem
+    | SteeringItem
     | { kind: "process"; key: string; items: CompletedProcessItem[] };
   const completedSegments: CompletedSegment[] = [];
   let currentProcessChunk: CompletedProcessItem[] = [];
@@ -1501,7 +1535,7 @@ export function MessageTimeline(props: {
   };
   for (const item of rawProcessItems) {
     if (item.kind === "subsession") continue;
-    if (item.kind === "compaction") {
+    if (item.kind === "compaction" || item.kind === "steering") {
       flushCompletedChunk();
       completedSegments.push(item);
     } else {
@@ -1520,8 +1554,8 @@ export function MessageTimeline(props: {
   const hasCompletedProcess = lastCompletedProcessIdx >= 0;
 
   const finalItems = lastProcessIdx >= 0 ? items.slice(lastProcessIdx + 1) : items;
-  // A compaction notice is a status divider, not a reply.
-  const replyItems = finalItems.filter((item) => item.kind !== "compaction");
+  // Compaction notices and mid-turn steering bubbles are dividers/inputs, not bot replies.
+  const replyItems = finalItems.filter((item) => item.kind !== "compaction" && item.kind !== "steering");
 
   const hasResult =
     replyItems.length > 0 || pinnedSubsessions.length > 0 || Boolean(props.hasAttachments);
@@ -1538,6 +1572,7 @@ export function MessageTimeline(props: {
     <div className="msg-timeline">
       {completedSegments.map((seg, segIdx) => {
         if (seg.kind === "compaction") return renderCompaction(seg);
+        if (seg.kind === "steering") return renderSteering(seg, props.mentionTokens);
         const segHasIntermediateText = seg.items.some((i) => i.kind === "text");
         const segDefaultOpen =
           replyItems.length === 0 && pinnedSubsessions.length === 0 && segHasIntermediateText;
@@ -1617,22 +1652,25 @@ export function MessageTimeline(props: {
       )}
 
       {finalItems.length > 0 && (
-        <div
-          className="msg-bot-text"
-          data-revisable-body={props.status === "done" ? "true" : undefined}
-        >
+        <>
           {finalItems.map((item) => {
             if (item.kind === "compaction") return renderCompaction(item);
+            if (item.kind === "steering") return renderSteering(item, props.mentionTokens);
             if (item.kind === "text") {
               return (
-                <MarkdownContent
-                  files={files}
+                <div
                   key={item.key}
-                  content={item.text}
-                  mentionTokens={props.mentionTokens}
-                  revisions={props.revisions}
-                  onClickRevision={props.onClickRevision}
-                />
+                  className="msg-bot-text"
+                  data-revisable-body={props.status === "done" ? "true" : undefined}
+                >
+                  <MarkdownContent
+                    files={files}
+                    content={item.text}
+                    mentionTokens={props.mentionTokens}
+                    revisions={props.revisions}
+                    onClickRevision={props.onClickRevision}
+                  />
+                </div>
               );
             }
             if (item.kind === "subsession") {
@@ -1649,7 +1687,7 @@ export function MessageTimeline(props: {
             }
             return null;
           })}
-        </div>
+        </>
       )}
       {(props.onRetryEmpty || props.onRetryBusy || props.onResumeTask) && <div className="msg-conn-notice-actions">
         {props.onRetryEmpty && (

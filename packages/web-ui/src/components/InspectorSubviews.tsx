@@ -571,7 +571,14 @@ export function InspectorAutomationsSubview(props: {
   const [prompt, setPrompt] = useState("");
   const [busyId, setBusyId] = useState("");
   const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [runsByAutoId, setRunsByAutoId] = useState<Record<string, AutomationRunRecord[]>>({});
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteId]);
 
   useEffect(() => {
     if (!selectedBotId && (props.defaultBotId || enabledBots[0]?.id)) {
@@ -718,6 +725,7 @@ export function InspectorAutomationsSubview(props: {
     setBusyId(auto.id);
     try {
       await api.deleteAutomation(auto.id);
+      setConfirmDeleteId(null);
       await props.onReload();
       props.onToast("已删除自动化");
     } catch (err) {
@@ -731,7 +739,8 @@ export function InspectorAutomationsSubview(props: {
     <div className="ins-subview-body">
       <div className="ins-subview-head">
         <span className="ins-section-label">
-          定时与巡检 ({props.automations.length})
+          定时与巡检
+          <span className="ins-count">{props.automations.length}</span>
         </span>
         <button
           type="button"
@@ -917,18 +926,20 @@ export function InspectorAutomationsSubview(props: {
                   />
                 </div>
                 <div className="ins-auto-meta">{describeBinding(auto)}</div>
-                <div className="ins-auto-meta">
-                  {describeSchedule(auto)} · 已跑 {auto.runCount} 次
+                <div className="ins-auto-meta ins-auto-schedule">
+                  <span>{describeSchedule(auto)}</span>
+                  <span className="ins-auto-sep">·</span>
+                  <span>已跑 {auto.runCount} 次</span>
                 </div>
                 {auto.prompt && <div className="ins-auto-prompt">{auto.prompt}</div>}
                 <div className="ins-auto-actions">
                   <button
                     type="button"
-                    className="ins-subtle-action"
+                    className="ins-subtle-action primary"
                     disabled={busyId === auto.id}
                     onClick={() => void handleTrigger(auto)}
                   >
-                    <IconPlay size={10} /> 立即运行
+                    <IconPlay size={12} /> 立即运行
                   </button>
                   <button
                     type="button"
@@ -936,15 +947,18 @@ export function InspectorAutomationsSubview(props: {
                     disabled={busyId === auto.id}
                     onClick={() => void handleToggleRuns(auto.id)}
                   >
-                    <IconClock size={10} /> {runsOpen ? "收起记录" : "运行记录"}
+                    <IconClock size={12} /> {runsOpen ? "收起记录" : "运行记录"}
                   </button>
                   <button
                     type="button"
-                    className="ins-subtle-action muted"
+                    className={`ins-subtle-action ins-auto-delete ${confirmDeleteId === auto.id ? "danger" : "muted"}`}
                     disabled={busyId === auto.id}
-                    onClick={() => void handleDelete(auto)}
+                    onClick={() => {
+                      if (confirmDeleteId === auto.id) void handleDelete(auto);
+                      else setConfirmDeleteId(auto.id);
+                    }}
                   >
-                    <IconTrash size={11} /> 删除
+                    <IconTrash size={12} /> {confirmDeleteId === auto.id ? "确认删除？" : "删除"}
                   </button>
                 </div>
                 {runsOpen && (
