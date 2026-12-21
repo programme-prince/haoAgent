@@ -33,18 +33,23 @@ import {
   RuntimeBrandIcon,
 } from "../icons.js";
 import "./ai-accounts.css";
+import {
+  accountPrimaryLabel,
+  activeSummaryLabel,
+  formatCompactTokens,
+  formatRemainingPercent,
+  formatResetTime,
+  getActiveQuota,
+  pickHeaderQuotaBuckets,
+  providerHeaderStatusText,
+  quotaTone,
+  remainingPercent,
+} from "./ai-account-shared.js";
 
 interface AiAccountsPanelProps {
   runtimes: RuntimeHealthInfo[];
   onRefreshRuntimes: (forceRefresh?: boolean) => Promise<unknown>;
   onToast: (message: string) => void;
-}
-
-function formatCompactTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) return "";
-  if (tokens >= 1_000_000) return `今日 ${(tokens / 1_000_000).toFixed(1)}M tok`;
-  if (tokens >= 1_000) return `今日 ${(tokens / 1_000).toFixed(1)}K tok`;
-  return `今日 ${Math.round(tokens)} tok`;
 }
 
 function formatCooldownRemaining(cooldownUntil: number | null): string | null {
@@ -60,25 +65,6 @@ function formatCooldownRemaining(cooldownUntil: number | null): string | null {
   return `${mins}m`;
 }
 
-function accountPrimaryLabel(account: AiAccountRecord): string {
-  return account.displayName || account.email || account.authDetail || account.id;
-}
-
-function activeSummaryLabel(group: AiProviderAccountGroup): string {
-  if (group.activeAccountId) {
-    const active = group.accounts.find((a) => a.id === group.activeAccountId);
-    if (active) return accountPrimaryLabel(active);
-  }
-  if (group.isolationMode === "native-vault") {
-    if (group.currentNativeAccount?.email) return group.currentNativeAccount.email;
-    return group.accounts.length > 0 ? "未选定" : "未保存";
-  }
-  if (group.systemDefaultStatus?.email) {
-    return `系统默认 (${group.systemDefaultStatus.email})`;
-  }
-  return "系统默认";
-}
-
 function authStateBadge(state: AiAccountRecord["authState"]): { label: string; tone: "ok" | "warn" | "err" | "muted" } {
   switch (state) {
     case "authenticated":
@@ -92,74 +78,6 @@ function authStateBadge(state: AiAccountRecord["authState"]): { label: string; t
     default:
       return { label: "未知", tone: "muted" };
   }
-}
-
-function quotaTone(usedPercent: number): "ok" | "warn" | "err" {
-  if (usedPercent >= 95) return "err";
-  if (usedPercent >= 75) return "warn";
-  return "ok";
-}
-
-function formatResetTime(resetsAt: string | null): string | null {
-  if (!resetsAt) return null;
-  const ts = Date.parse(resetsAt);
-  if (!Number.isFinite(ts)) return null;
-  const diffMs = ts - Date.now();
-  if (diffMs <= 0) return "即将重置";
-  const mins = Math.ceil(diffMs / 60_000);
-  if (mins < 60) return `${mins}m 后重置`;
-  if (mins < 24 * 60) {
-    const hrs = Math.floor(mins / 60);
-    const rem = mins % 60;
-    return rem > 0 ? `${hrs}h ${rem}m 后重置` : `${hrs}h 后重置`;
-  }
-  const d = new Date(ts);
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const min = String(d.getMinutes()).padStart(2, "0");
-  return `${mm}/${dd} ${hh}:${min} 重置`;
-}
-
-function providerHeaderStatusText(group: AiProviderAccountGroup): { text: string; muted: boolean } {
-  if (group.isolationMode === "native-vault") {
-    if (group.currentNativeAccount) return { text: "已登录", muted: false };
-    return { text: "未登录", muted: true };
-  }
-  const active = group.activeAccountId
-    ? group.accounts.find((a) => a.id === group.activeAccountId)
-    : null;
-  if (active) {
-    if (active.authState === "authenticated") return { text: "已登录", muted: false };
-    if (active.authState === "configured") {
-      return { text: active.planLabel === "自定义接口" ? "自定义接口" : "已配置凭证", muted: false };
-    }
-    return { text: "未登录", muted: true };
-  }
-  const sys = group.systemDefaultStatus;
-  if (sys?.authState === "authenticated") return { text: "已登录", muted: false };
-  if (sys?.authState === "configured") {
-    return { text: sys.planLabel === "自定义接口" ? "自定义接口" : "已配置凭证", muted: false };
-  }
-  return { text: "未登录", muted: true };
-}
-
-function getActiveQuota(group: AiProviderAccountGroup): AiAccountQuotaSnapshot | null {
-  if (group.activeAccountId) {
-    const active = group.accounts.find((a) => a.id === group.activeAccountId);
-    if (active?.quota) return active.quota;
-  }
-  if (group.isolationMode === "native-vault") {
-    return group.currentNativeAccount?.quota ?? null;
-  }
-  return group.systemDefaultStatus?.quota ?? null;
-}
-
-function pickHeaderQuotaBuckets(quota: AiAccountQuotaSnapshot | null): AiQuotaBucket[] {
-  if (!quota || quota.status !== "ok" || quota.buckets.length === 0) return [];
-  const gemini = quota.buckets.filter((b) => b.group?.toLowerCase().includes("gemini"));
-  if (gemini.length > 0) return gemini.slice(0, 2);
-  return quota.buckets.slice(0, 2);
 }
 
 const QuotaDetailsStrip: React.FC<{ quota?: AiAccountQuotaSnapshot | null }> = ({ quota }) => {
@@ -178,13 +96,13 @@ const QuotaDetailsStrip: React.FC<{ quota?: AiAccountQuotaSnapshot | null }> = (
             <div className="ai-quota-item-head">
               <span className="ai-quota-label">{bucket.label}</span>
               <span className="ai-quota-values">
-                已用 {bucket.usedPercent}% · 剩余 {bucket.remainingPercent}%
+                剩余 {formatRemainingPercent(bucket)}%
               </span>
             </div>
-            <div className="ai-quota-track" aria-label={`${bucket.label} 已用 ${bucket.usedPercent}%`}>
+            <div className="ai-quota-track" aria-label={`${bucket.label} 剩余 ${formatRemainingPercent(bucket)}%`}>
               <div
                 className={`ai-quota-fill ${tone}`}
-                style={{ width: `${Math.min(100, Math.max(0, bucket.usedPercent))}%` }}
+                style={{ width: `${remainingPercent(bucket)}%` }}
               />
             </div>
             {resetLabel && <div className="ai-quota-reset">{resetLabel}</div>}
@@ -688,17 +606,17 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     onClick={(e) => e.stopPropagation()}
                   >
                     {headerQuotaBuckets.length > 0 ? (
-                      <div className="ai-header-quota-stack" title="当前激活账号的周期已用额度">
+                      <div className="ai-header-quota-stack" title="当前激活账号的周期剩余额度">
                         {headerQuotaBuckets.map((b) => (
                           <div key={b.id} className="ai-header-quota-row">
                             <span className="ai-header-quota-label">{b.label}</span>
                             <span className="ai-header-quota-bar">
                               <span
                                 className={`ai-quota-fill ${quotaTone(b.usedPercent)}`}
-                                style={{ width: `${Math.min(100, Math.max(0, b.usedPercent))}%` }}
+                                style={{ width: `${remainingPercent(b)}%` }}
                               />
                             </span>
-                            <span className="ai-header-quota-pct">已用 {b.usedPercent}%</span>
+                            <span className="ai-header-quota-pct">剩余 {formatRemainingPercent(b)}%</span>
                           </div>
                         ))}
                       </div>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AntigravityOrchestratorSchema, type AntigravityOrchestrator } from "../antigravity-orchestrator.js";
 import {
   ApprovalPolicySchema,
   InteractiveRuntimeTypeSchema,
@@ -42,6 +43,7 @@ export const UpdateSessionConfigInputSchema = z.object({
   runtimeType: InteractiveRuntimeTypeSchema.optional(),
   model: z.string().trim().max(120).nullable().optional(),
   reasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  orchestrator: AntigravityOrchestratorSchema.nullable().optional(),
   approvalPolicy: ApprovalPolicySchema.optional(),
 });
 export type UpdateSessionConfigInput = z.infer<typeof UpdateSessionConfigInputSchema>;
@@ -237,6 +239,7 @@ export interface ChannelRecord {
     approvalPolicy: ApprovalPolicy;
     model?: string;
     reasoningEffort?: ReasoningEffort;
+    orchestrator?: AntigravityOrchestrator;
     primary: boolean;
     parentSessionId?: string;
     taskProgress?: SubsessionProgress;

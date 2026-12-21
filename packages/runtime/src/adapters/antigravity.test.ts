@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearAntigravityModelsCache,
+  AntigravityAdapter,
   createAntigravityStreamParserState,
   discoverAntigravityModels,
   parseAntigravityModelsOutput,
@@ -44,6 +45,7 @@ describe("antigravity model discovery", () => {
         providerId: "anthropic",
         providerLabel: "Anthropic",
         reasoningEfforts: ["low", "medium", "high"],
+        antigravityVariants: { low: "claude-opus-5-5-low", medium: "claude-opus-5-5-medium", high: "claude-opus-5-5-high" },
         defaultReasoningEffort: "high",
       },
       {
@@ -53,6 +55,7 @@ describe("antigravity model discovery", () => {
         providerId: "google",
         providerLabel: "Google",
         reasoningEfforts: ["low", "medium", "high", "xhigh"],
+        antigravityVariants: { low: "gemini-4-neon-low", medium: "gemini-4-neon-medium", high: "gemini-4-neon-high", xhigh: "gemini-4-neon-xhigh" },
         defaultReasoningEffort: "high",
       },
       {
@@ -64,6 +67,31 @@ describe("antigravity model discovery", () => {
         reasoningEfforts: [],
       },
     ]);
+  });
+
+  it("passes a literal settings argument on both fresh and resumed turns without a global effort", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-orchestrator-"));
+    tempDirs.push(dir);
+    const script = path.join(dir, "capture.cjs");
+    fs.writeFileSync(script, "require('node:fs').writeFileSync('args.json',JSON.stringify(process.argv.slice(2)))");
+    const model = "gemini-pro-orchestrator-carbon";
+    const orchestrator = { planner: "gemini-carbon-high", executor: "gemini-4-neon-low" };
+    for (const resumeExternalSessionId of [undefined, "existing"]) {
+      const session = await new AntigravityAdapter().createSession({
+        botId: "test", botName: "Test", channelId: "test", cwd: dir, systemPrompt: "", mcpServers: [],
+        approvalPolicy: "ask-all", resumeExternalSessionId,
+        runtimeConfig: { binary: process.execPath, args: [script], model, reasoningEffort: "high", orchestrator },
+      });
+      for await (const event of session.sendTurn("verify settings")) expect(event.type).not.toBe("error");
+      expect(JSON.parse(fs.readFileSync(path.join(dir, "args.json"), "utf8"))).toEqual([
+        "-p", "verify settings", "--output-format", "stream-json", "--model", model,
+        "--settings", JSON.stringify({ orchestrator }), ...(resumeExternalSessionId ? ["--resume", "existing"] : []),
+      ]);
+      await session.close();
+    }
+    expect(resolveAntigravityCliModelArgs(undefined, model, "high")).toEqual(["--model", model]);
+    expect(resolveAntigravityCliModelArgs(undefined, "gemini-4-neon-low", undefined, orchestrator))
+      .toEqual(["--model", "gemini-4-neon-low"]);
   });
 
   it("keeps single-variant effort-named models unfolded so standalone models are not misclassified", () => {

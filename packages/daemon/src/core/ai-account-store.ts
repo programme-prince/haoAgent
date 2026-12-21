@@ -854,17 +854,21 @@ export class AiAccountStore {
     try {
       const startOfDay = new Date(this.now());
       startOfDay.setHours(0, 0, 0, 0);
+      // `at` is the ISO usage timestamp written by collab-engine and the history backfill,
+      // and `input + output` is the total token count; the snapshot used to query
+      // `runtime_type` / `total_tokens` / `created_at`, which token_usage never had, so the
+      // statement always threw and todayTokens was permanently 0.
       const rows = this.db
         .prepare(
-          `SELECT runtime_type, COALESCE(SUM(total_tokens), 0) AS total
+          `SELECT runtime, COALESCE(SUM(input + output), 0) AS total
            FROM token_usage
-           WHERE created_at >= ?
-           GROUP BY runtime_type`
+           WHERE at >= ?
+           GROUP BY runtime`
         )
-        .all(startOfDay.toISOString()) as Array<{ runtime_type: string; total: number }>;
+        .all(startOfDay.toISOString()) as Array<{ runtime: string; total: number }>;
       for (const row of rows) {
-        if (row.runtime_type && Number.isFinite(row.total)) {
-          totals.set(row.runtime_type, Number(row.total));
+        if (row.runtime && Number.isFinite(row.total)) {
+          totals.set(row.runtime, Number(row.total));
         }
       }
     } catch {

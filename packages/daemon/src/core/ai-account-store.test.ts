@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { startDaemonServer } from "../server.js";
+import { openDaemonDatabase } from "../db/schema.js";
 import {
   AiAccountStore,
   parseClaudeAccountDir,
@@ -546,5 +547,39 @@ describe("AiAccountStore", () => {
     // Force refresh bypasses TTL
     await store.refreshQuota("antigravity", { force: true });
     expect(fetchCount).toBe(2);
+  });
+
+  it("reports today's token totals per runtime from token_usage", async () => {
+    const root = createTempDir();
+    const db = openDaemonDatabase(":memory:");
+    // Local noon keeps the "today" boundary away from a UTC/local midnight mismatch.
+    const now = new Date(2026, 11, 21, 12, 0, 0);
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+    const insert = db.prepare(
+      `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, at)
+       VALUES (?, ?, 'ch1', 'bot1', ?, 'm', ?, ?, NULL, NULL, NULL, ?)`
+    );
+    const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString();
+    insert.run("m1", "e1", "claude-sdk", 1_000, 500, at(0));
+    insert.run("m1", "e2", "claude-sdk", 2_000, 300, at(-3_600_000));
+    insert.run("m2", "e1", "antigravity", 700, 300, at(-60_000));
+    // Yesterday must not count.
+    insert.run("m3", "e1", "claude-sdk", 999_999, 999_999, new Date(startOfToday.getTime() - 1).toISOString());
+
+    const store = new AiAccountStore({
+      dataDir: root,
+      homeDir: path.join(root, "home"),
+      db,
+      now: () => now.getTime(),
+    });
+    const snapshot = await store.getSnapshot();
+    const tokens = (provider: string) =>
+      snapshot.providers.find((p) => p.provider === provider)?.todayTokens;
+
+    expect(tokens("claude-sdk")).toBe(3_800);
+    expect(tokens("antigravity")).toBe(1_000);
+    expect(tokens("codex-app")).toBe(0);
+    expect(tokens("opencode")).toBe(0);
   });
 });

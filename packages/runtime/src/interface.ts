@@ -1,5 +1,6 @@
 import type {
   ApprovalPolicy,
+  AntigravityOrchestrator,
   AttachmentRecord,
   McpServerConfig,
   RuntimeCapabilities,
@@ -28,7 +29,7 @@ export interface StartSessionOptions {
   systemPrompt: string;
   mcpServers: McpServerConfig[];
   resumeExternalSessionId?: string;
-  runtimeConfig: RuntimeConfig;
+  runtimeConfig: RuntimeConfig & { orchestrator?: AntigravityOrchestrator };
   approvalPolicy: ApprovalPolicy;
 }
 

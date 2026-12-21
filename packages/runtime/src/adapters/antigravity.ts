@@ -9,6 +9,8 @@ import { promisify } from "node:util";
 import { killProcessTree as killChild, probeCliBinary } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
 import {
+  isAntigravityOrchestrator,
+  type AntigravityOrchestrator,
   normalizeReasoningEffort,
   resolveReasoningEffortForModel,
   RUNTIME_METADATA,
@@ -245,6 +247,7 @@ function parseAntigravityCatalog(raw: string): ParsedAntigravityCatalog {
         isDefault: false,
         ...inferAntigravityProvider(group.baseId),
         reasoningEfforts: sortedEfforts,
+        antigravityVariants: Object.fromEntries(effortToCliId),
         ...(defaultEffort ? { defaultReasoningEffort: defaultEffort } : {}),
       });
       continue;
@@ -366,13 +369,20 @@ export async function discoverAntigravityModels(
 export function resolveAntigravityCliModelArgs(
   catalog: ParsedAntigravityCatalog | undefined,
   configuredModel?: string,
-  configuredEffort?: ReasoningEffort
+  configuredEffort?: ReasoningEffort,
+  orchestrator?: AntigravityOrchestrator
 ): string[] {
   const model = configuredModel?.trim();
   const effort = normalizeReasoningEffort(configuredEffort, { canonicalizeAliases: true });
 
   if (!model) {
     return effort ? ["--effort", effort] : [];
+  }
+
+  if (isAntigravityOrchestrator(model)) {
+    const args = ["--model", model];
+    if (orchestrator) args.push("--settings", JSON.stringify({ orchestrator }));
+    return args;
   }
 
   if (catalog) {
@@ -757,7 +767,7 @@ class AntigravitySession implements RuntimeSession {
     let catalog = antigravityModelsCache.get(binary)?.catalog;
     if (
       !catalog &&
-      configuredModel &&
+      configuredModel && !isAntigravityOrchestrator(configuredModel) &&
       (!EFFORT_ID_SUFFIX_RE.test(configuredModel) || Boolean(configuredEffort))
     ) {
       // Cold daemon start: resolve folded base model ids or legacy variant ids when switching effort.
@@ -775,7 +785,7 @@ class AntigravitySession implements RuntimeSession {
       fullPrompt,
       "--output-format",
       "stream-json",
-      ...resolveAntigravityCliModelArgs(catalog, configuredModel, configuredEffort),
+      ...resolveAntigravityCliModelArgs(catalog, configuredModel, configuredEffort, this.options.runtimeConfig.orchestrator),
     ];
     if (this.externalSessionId) {
       args.push("--resume", this.externalSessionId);
@@ -784,7 +794,14 @@ class AntigravitySession implements RuntimeSession {
       args.push("--dangerously-skip-permissions");
     }
 
-    const useShell = process.platform === "win32" && !binary.toLowerCase().endsWith(".exe");
+    const hasPair = this.options.runtimeConfig.orchestrator && isAntigravityOrchestrator(configuredModel);
+    // Prefer direct argv for JSON, including native commands resolved on PATH.
+    const useShell = process.platform === "win32" &&
+      (hasPair ? /\.(cmd|bat)$/i.test(binary) : !binary.toLowerCase().endsWith(".exe"));
+    if (useShell && hasPair) {
+      const index = args.lastIndexOf("--settings") + 1;
+      args[index] = args[index].replaceAll('"', '\\"');
+    }
     const parserState = createAntigravityStreamParserState(
       this.externalSessionId,
       this.options.runtimeConfig.model

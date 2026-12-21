@@ -2,6 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { BotConfig, RuntimeHealthInfo } from "@haoagent/shared";
+import { getOrchestratorOptions } from "./OrchestratorPicker.js";
 import {
   computeEffortIndexFromClientX,
   getEffortsForModel,
@@ -48,6 +49,51 @@ const OPENCODE_RUNTIME: RuntimeHealthInfo = {
     },
   ],
 };
+
+describe("Antigravity session pairs", () => {
+  const runtime: RuntimeHealthInfo = {
+    type: "antigravity", available: true, displayName: "Antigravity CLI",
+    models: [
+      { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", reasoningEfforts: [] },
+      { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", reasoningEfforts: [] },
+      { id: "a", label: "Gemini Carbon", reasoningEfforts: ["medium", "high"], antigravityVariants: { medium: "a-mid", high: "a-high" } },
+      { id: "gemini-4-neon", label: "Gemini Helium", reasoningEfforts: ["low", "high"], antigravityVariants: { low: "b-low", high: "b-high" } },
+      { id: "opus", label: "Claude Opus 5.5" },
+      { id: "sonnet", label: "Claude Sonnet 5.5" },
+      { id: "other", label: "Other" },
+    ],
+  };
+  it("matches roles by display family and restores the exact independent variants", () => {
+    const options = getOrchestratorOptions(runtime.models!);
+    expect(options.planner.map(m => m.id)).toEqual(["a", "opus"]);
+    expect(options.executor.map(m => m.id)).toEqual(["gemini-4-neon", "sonnet"]);
+    const html = renderToStaticMarkup(React.createElement(ModelPicker, {
+      bot: MOCK_BOT, runtimeType: "antigravity", runtime, defaultOpen: true,
+      selectedModel: "gemini-pro-orchestrator",
+      orchestrator: { planner: "a-mid", executor: "b-high" }, onSelect: async () => {},
+    }));
+    expect(html.match(/>Orchestrator<\/span>/g)).toHaveLength(1);
+    expect(html).not.toContain(">Orchestrator (Carbon)</span>");
+    expect(html).not.toContain(">Orchestrator (Neon)</span>");
+    expect(html).toContain("Carbon Medium → Helium High");
+    expect(html).toContain('aria-label="规划模型思考强度"');
+    expect(html).toContain('aria-label="执行模型思考强度"');
+    expect(html.match(/aria-pressed="true"/g)).toHaveLength(2);
+    expect(html).toContain("已应用");
+  });
+  it("retains separate legacy choices when the catalog cannot supply both roles", () => {
+    expect(getOrchestratorOptions(runtime.models!, "v1.5.13").entries).toEqual([]);
+    expect(getOrchestratorOptions(runtime.models!, "v1.5.14").entries).toHaveLength(2);
+    expect(getOrchestratorOptions([{ id: "gemini-pro-orchestrator", label: "Orchestrator" }]).entries).toEqual([]);
+    const html = renderToStaticMarkup(React.createElement(ModelPicker, {
+      bot: MOCK_BOT, runtimeType: "antigravity", runtime: { ...runtime, models: runtime.models!.slice(0, 2) },
+      selectedModel: "gemini-pro-orchestrator-neon", defaultOpen: true, onSelect: async () => {},
+    }));
+    expect(html).toContain("Orchestrator (Neon)");
+    expect(html).toContain("Orchestrator (Carbon)");
+    expect(html).not.toContain("应用组合");
+  });
+});
 
 describe("ModelPicker effort slider & helpers", () => {
   it("resolves model-specific efforts and clamps unsupported preferred effort", () => {

@@ -25,6 +25,8 @@ import {
   getGroupDir,
   getGroupWorkspaceDir,
   isInteractiveRuntimeType,
+  isAntigravityOrchestrator,
+  AntigravityOrchestratorSchema,
   isTurnAggregatedUsageRuntime,
   normalizeMcpServerPayload,
   normalizeRuntimeApprovalPolicy,
@@ -669,7 +671,7 @@ export class CollabEngine implements HubBackendBridge {
     const reasoningEffort = this.resolveRuntimeEffortForModel(runtimeType, model,
       session?.reasoningEffort ?? base.reasoningEffort);
     const binary = base.binary || this.settingsStore?.getSettings().runtimeBinaryOverrides?.[runtimeType];
-    return { runtimeType, config: { binary, model, reasoningEffort, env: base.env } };
+    return { runtimeType, config: { binary, model, reasoningEffort, orchestrator: session?.orchestrator, env: base.env } };
   }
 
   openSideChat(channelId: string, workspaceRoot: string, messageId: string, selection?: string) {
@@ -727,15 +729,16 @@ export class CollabEngine implements HubBackendBridge {
         });
         this.db
           .prepare(
-            `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort)
-             VALUES (?, ?, COALESCE(?, 'ask-all'), ?, ?)`
+            `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort, orchestrator_json)
+             VALUES (?, ?, COALESCE(?, 'ask-all'), ?, ?, ?)`
           )
           .run(
             newChannel.id,
             runtimeType,
             source.session?.approvalPolicy ?? null,
             source.session?.model ?? null,
-            source.session?.reasoningEffort ?? null
+            source.session?.reasoningEffort ?? null,
+            source.session?.orchestrator ? JSON.stringify(source.session.orchestrator) : null
           );
         this.db.prepare("UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ? WHERE id = ?")
           .run(source.session?.parentSessionId ?? null, source.projectId ?? null, source.worktreeBranch ?? null, newChannel.id);
@@ -888,12 +891,16 @@ export class CollabEngine implements HubBackendBridge {
         : runtimeChanged
           ? null
           : existingRow?.model ?? null;
-    const storedEffort =
-      patch.reasoningEffort !== undefined
-        ? patch.reasoningEffort
-        : runtimeChanged
-          ? null
-          : existingRow?.reasoning_effort ?? null;
+    const isOrchestrator = nextRuntime === "antigravity" && isAntigravityOrchestrator(storedModel);
+    if (patch.orchestrator && !isOrchestrator) {
+      throw new Error("双模型配置仅适用于 Antigravity Orchestrator");
+    }
+    const pair = patch.orchestrator !== undefined ? patch.orchestrator
+      : isOrchestrator && !runtimeChanged && storedModel === existingRow?.model
+        ? channel.session.orchestrator : null;
+    const storedEffort = isOrchestrator || patch.reasoningEffort === null
+      ? null
+      : patch.reasoningEffort ?? (runtimeChanged ? null : existingRow?.reasoning_effort ?? null);
 
     this.db.exec("BEGIN");
     try {
@@ -903,14 +910,15 @@ export class CollabEngine implements HubBackendBridge {
           .run(channelId);
       }
       this.db.prepare(
-        `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort, orchestrator_json)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(channel_id) DO UPDATE SET
            runtime_type = excluded.runtime_type,
            approval_policy = excluded.approval_policy,
            model = excluded.model,
-           reasoning_effort = excluded.reasoning_effort`
-      ).run(channelId, storedRuntime, storedPolicy, storedModel, storedEffort);
+           reasoning_effort = excluded.reasoning_effort,
+           orchestrator_json = excluded.orchestrator_json`
+      ).run(channelId, storedRuntime, storedPolicy, storedModel, storedEffort, pair ? JSON.stringify(pair) : null);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -936,7 +944,7 @@ export class CollabEngine implements HubBackendBridge {
       .run(channelId);
     this.db
       .prepare(
-        "UPDATE dm_session_settings SET runtime_type = NULL, model = NULL, reasoning_effort = NULL WHERE channel_id = ?"
+        "UPDATE dm_session_settings SET runtime_type = NULL, model = NULL, reasoning_effort = NULL, orchestrator_json = NULL WHERE channel_id = ?"
       )
       .run(channelId);
     const updated = this.getChannel(channelId);
@@ -1422,6 +1430,7 @@ export class CollabEngine implements HubBackendBridge {
         ...baseRuntimeConfig,
         ...(sessionModel ? { model: sessionModel } : {}),
         reasoningEffort: effectiveEffort,
+        orchestrator: channel.session?.orchestrator,
         binary: baseRuntimeConfig.binary || binaryOverride,
       };
 
@@ -2709,6 +2718,7 @@ export class CollabEngine implements HubBackendBridge {
       ...(dispatchToken && { env: { ...baseRuntimeConfig.env, HAOAGENT_DISPATCH_AUTH: dispatchToken } }),
       ...(sessionModel ? { model: sessionModel } : {}),
       reasoningEffort: effectiveEffort,
+      orchestrator: params.channel.session?.orchestrator,
       binary: baseRuntimeConfig.binary || binaryOverride,
     };
 
@@ -6311,7 +6321,7 @@ export class CollabEngine implements HubBackendBridge {
       .all(row.id) as Array<{ bot_id: string }>;
     const botId = memberRows[0]?.bot_id;
     const settings = row.type === "dm" && botId ? this.db.prepare(`
-      SELECT d.runtime_type, d.approval_policy, d.model, d.reasoning_effort, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, r.external_session_id AS saved_external_session_id, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json, b.session_approval_policy AS bot_session_approval_policy
+      SELECT d.runtime_type, d.approval_policy, d.model, d.reasoning_effort, d.orchestrator_json, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, r.external_session_id AS saved_external_session_id, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json, b.session_approval_policy AS bot_session_approval_policy
       FROM bots b LEFT JOIN dm_session_settings d ON d.channel_id = ?
       LEFT JOIN runtime_sessions r ON r.channel_id = ? AND r.bot_id = b.id AND r.status = 'active'
       WHERE b.id = ?`).get(row.id, row.id, botId) as {
@@ -6319,6 +6329,7 @@ export class CollabEngine implements HubBackendBridge {
         approval_policy: ApprovalPolicy | null;
         model: string | null;
         reasoning_effort: ReasoningEffort | null;
+        orchestrator_json: string | null;
         saved_runtime: BotConfig["runtimeType"] | null;
         saved_cwd: string | null;
         saved_external_session_id: string | null;
@@ -6344,6 +6355,14 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
     const effectiveRuntime = settings ? (settings.runtime_type ?? settings.saved_runtime ?? settings.bot_runtime) : undefined;
+    let orchestrator;
+    if (effectiveRuntime === "antigravity" && isAntigravityOrchestrator(settings?.model) && settings?.orchestrator_json) {
+      try {
+        orchestrator = AntigravityOrchestratorSchema.safeParse(JSON.parse(settings.orchestrator_json)).data;
+      } catch {
+        // Keep a legacy session usable if its optional override cannot be decoded.
+      }
+    }
     return {
       id: row.id,
       type: row.type,
@@ -6359,7 +6378,8 @@ export class CollabEngine implements HubBackendBridge {
           effectiveRuntime
         ),
         model: settings.model || fallbackBotModel,
-        reasoningEffort: settings.reasoning_effort || fallbackBotEffort,
+        reasoningEffort: orchestrator ? undefined : settings.reasoning_effort || fallbackBotEffort,
+        ...(orchestrator && { orchestrator }),
         primary: !row.parent_session_id,
         taskProgress: progress ? { ...progress, createdAt: progress.createdAt || undefined } : undefined,
         pendingTasks: Number(pending?.total ?? 0),

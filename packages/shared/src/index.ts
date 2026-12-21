@@ -1,4 +1,5 @@
 export * from "./constants.js";
+export * from "./antigravity-orchestrator.js";
 export * from "./inline-answer.js";
 export * from "./reasoning-effort.js";
 export * from "./runtime-capabilities.js";

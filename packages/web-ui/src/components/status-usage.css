@@ -1,0 +1,245 @@
+/* Status bar usage bar + popover — Hao Ink & Porcelain tokens only */
+
+/* A bare progress bar that sits directly after its engine icon. No text here:
+   the percentage and reset time live in the tooltip and the popover. */
+.status-usage-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  margin-left: var(--space-2xs);
+  padding: 0 var(--space-2xs);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.status-usage-btn:hover,
+.status-usage-btn[aria-expanded="true"] {
+  background: var(--color-surface-hover);
+}
+
+.status-usage-btn .status-usage-bar-track {
+  width: 32px;
+}
+
+.status-usage-bar-row {
+  display: grid;
+  /* The last column holds "68.2%", so it is sized for a decimal, not an integer. */
+  grid-template-columns: 96px minmax(0, 1fr) 42px;
+  align-items: center;
+  gap: var(--space-sm);
+  font-size: var(--font-label-xs-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.status-usage-bar-label {
+  color: var(--color-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-usage-bar-track {
+  position: relative;
+  display: block;
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-active);
+  overflow: hidden;
+}
+
+.status-usage-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-full);
+  transition: width var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.status-usage-bar-fill.ok { background: var(--color-accent); }
+.status-usage-bar-fill.warn { background: var(--color-warning); }
+.status-usage-bar-fill.err { background: var(--color-error); }
+
+.status-usage-bar-pct {
+  color: var(--color-primary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.status-usage-popover {
+  position: fixed;
+  z-index: 260;
+  width: min(360px, calc(100vw - 16px));
+  /* Inline `max-height` from the component caps this to the room above the chip. */
+  max-height: calc(100vh - 16px);
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  color: var(--color-primary);
+  font-size: var(--font-body-sm-size);
+  overflow: hidden;
+}
+
+.status-usage-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-lg) var(--space-xl) var(--space-md);
+}
+
+.status-usage-popover-head strong {
+  font-size: var(--font-headline-sm-size);
+  font-weight: var(--font-headline-sm-weight);
+}
+
+.status-usage-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-secondary);
+  cursor: pointer;
+}
+
+.status-usage-icon-btn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.status-usage-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.status-usage-icon-btn .is-spinning {
+  animation: status-usage-spin 800ms linear infinite;
+}
+
+@keyframes status-usage-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-usage-icon-btn .is-spinning {
+    animation: none;
+  }
+}
+
+.status-usage-popover-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 var(--space-md);
+  overflow-y: auto;
+}
+
+.status-usage-row {
+  padding: var(--space-md) 0 var(--space-lg);
+  border-top: 1px solid var(--color-border);
+}
+
+.status-usage-row:first-child {
+  border-top: 0;
+}
+
+.status-usage-row-head {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto 12px;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  padding: var(--space-2xs) var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.status-usage-row-head:hover {
+  background: var(--color-surface-hover);
+}
+
+.status-usage-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.status-usage-row-name {
+  font-size: var(--font-label-md-size);
+  font-weight: var(--font-label-md-weight);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-usage-row-meta {
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.status-usage-row-meta.muted {
+  color: var(--color-muted);
+}
+
+.status-usage-row-chevron {
+  color: var(--color-muted);
+}
+
+.status-usage-bars {
+  display: grid;
+  gap: var(--space-xs);
+  margin-top: var(--space-sm);
+  padding: 0 var(--space-sm);
+}
+
+.status-usage-popover-foot {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-xs) var(--space-md) var(--space-md);
+  border-top: 1px solid var(--color-border);
+}
+
+.status-usage-popover-foot small {
+  padding: var(--space-xs) var(--space-sm) 0;
+  color: var(--color-muted);
+  font-size: var(--font-label-xs-size);
+}
+
+.status-usage-foot-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-primary);
+  font: inherit;
+  font-size: var(--font-body-sm-size);
+  text-align: left;
+  cursor: pointer;
+}
+
+.status-usage-foot-link:hover {
+  background: var(--color-surface-hover);
+}
+
+.status-usage-foot-link svg {
+  color: var(--color-muted);
+}

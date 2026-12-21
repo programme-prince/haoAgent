@@ -93,6 +93,8 @@ import { ThoughtTranslation, useThoughtTranslation } from "./components/ThoughtT
 import { AutomationsPanel } from "./components/AutomationsPanel.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
+import { StatusUsage, useStatusUsage } from "./components/StatusUsage.js";
+import { pickStatusUsageSummary } from "./components/ai-account-shared.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, mergeLazySubtree, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import type { SessionFileChange } from "./session-changes.js";
@@ -4365,6 +4367,12 @@ export function App() {
       type: r.type,
       label: RUNTIME_SHORT_LABELS[r.type] || r.displayName || r.type,
     }));
+  const statusUsage = useStatusUsage(showToastMsg);
+  // The bar attaches to the icon of the engine whose quota is closest to its limit,
+  // so only engines that actually have an icon in the status bar are candidates.
+  const usageSummary = statusUsage.snapshot
+    ? pickStatusUsageSummary(statusUsage.snapshot, availableRuntimes.map((r) => r.type))
+    : null;
   const developerMode = systemInfo?.settings.developerMode ?? false;
   const sessionWindow = useSessionWindow({
     backupDirty,
@@ -7308,6 +7316,7 @@ export function App() {
                           runtimeType={activeChannel.session.runtimeType}
                           selectedModel={activeChannel.session.model}
                           selectedEffort={activeChannel.session.reasoningEffort}
+                          orchestrator={activeChannel.session.orchestrator}
                           align="right"
                           runtime={runtimes.find((r) => r.type === activeChannel.session?.runtimeType)}
                           modelGovernance={systemInfo?.settings.subsessionRouting?.modelGovernance}
@@ -7315,10 +7324,22 @@ export function App() {
                             const { channel } = await api.updateSessionConfig(activeChannel.id, {
                               model: patch.model ?? null,
                               reasoningEffort: patch.reasoningEffort ?? null,
+                              orchestrator: patch.orchestrator ?? null,
                             });
                             setChannels((current) =>
                               current.map((item) => (item.id === channel.id ? channel : item))
                             );
+                            if (patch.orchestrator) {
+                              if (!channel.session?.orchestrator) {
+                                throw new Error("当前后台未保存双模型配置，请重启 haoAgent 后重试");
+                              }
+                              showToastMsg("已应用 Orchestrator 组合（仅当前会话）");
+                              return;
+                            }
+                            if (!patch.model && activeChannel.session?.orchestrator) {
+                              showToastMsg("已恢复会话默认模型");
+                              return;
+                            }
                             if (
                               activeChannel.id === `ch_dm_${activeDmBot.id}` &&
                               activeChannel.session?.runtimeType === activeDmBot.runtimeType
@@ -7647,6 +7668,14 @@ export function App() {
               {availableRuntimes.map((runtime) => (
                 <span key={runtime.type} className="status-runtime" title={`${runtime.label} · 可用`}>
                   <RuntimeBrandIcon type={runtime.type} size={12} />
+                  {usageSummary?.provider === runtime.type && (
+                    <StatusUsage
+                      usage={statusUsage}
+                      summary={usageSummary}
+                      onOpenUsage={() => openSettings("usage")}
+                      onOpenAccounts={() => openSettings("accounts")}
+                    />
+                  )}
                 </span>
               ))}
             </span>

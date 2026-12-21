@@ -146,6 +146,8 @@ export interface RuntimeModelOption {
    * `undefined` means the runtime did not report per-model reasoning capability.
    */
   reasoningEfforts?: ReasoningEffort[];
+  /** Exact CLI IDs for folded Antigravity effort variants. */
+  antigravityVariants?: Record<string, string>;
   /** Optional rich per-effort metadata (labels/descriptions) corresponding to `reasoningEfforts`. */
   reasoningEffortOptions?: RuntimeReasoningEffortOption[];
   defaultReasoningEffort?: ReasoningEffort;

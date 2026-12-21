@@ -3,6 +3,8 @@ import {
   getModelReasoningEffortOptions,
   getModelReasoningEfforts,
   getReasoningEffortMeta,
+  isAntigravityOrchestrator,
+  type AntigravityOrchestrator,
   modelGovernanceKey,
   resolveReasoningEffortForModel,
   RUNTIME_SHORT_LABELS,
@@ -15,6 +17,7 @@ import {
 } from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconSearch } from "../icons.js";
 import { ModelBrandIcon } from "./ModelBrandIcon.js";
+import { getOrchestratorOptions, OrchestratorPicker, orchestratorSummary } from "./OrchestratorPicker.js";
 
 const EFFORT_SPARKS = [
   { sx: -22, sy: -16, delay: 0, size: 4 },
@@ -112,15 +115,17 @@ export function ModelPicker(props: {
   runtimeType?: RuntimeType;
   selectedModel?: string;
   selectedEffort?: ReasoningEffort;
+  orchestrator?: AntigravityOrchestrator;
   runtime?: RuntimeHealthInfo;
   modelGovernance?: Record<string, ModelGovernanceEntry>;
   align?: "left" | "right";
   defaultOpen?: boolean;
-  onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort }) => Promise<void>;
+  onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort; orchestrator?: AntigravityOrchestrator }) => Promise<void>;
 }) {
   const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const [search, setSearch] = useState("");
   const [showHiddenModels, setShowHiddenModels] = useState(false);
+  const [editingPair, setEditingPair] = useState(false);
   const [previewModel, setPreviewModel] = useState<{ model: string | undefined } | null>(null);
   const [previewEffort, setPreviewEffort] = useState<ReasoningEffort | null>(null);
   const [isDraggingEffort, setIsDraggingEffort] = useState(false);
@@ -235,9 +240,21 @@ export function ModelPicker(props: {
     [allModels, governanceFor, activeModelId]
   );
 
+  const options = useMemo(() => getOrchestratorOptions(effectiveRuntimeType === "antigravity"
+    ? allModels.filter(m => showHiddenModels || !governanceFor(m.id)?.hidden || m.id === activeModelId)
+    : [], props.runtime?.version), [allModels, effectiveRuntimeType, governanceFor, showHiddenModels, activeModelId, props.runtime?.version]);
+  const entry = options.entries.find(m => m.id === activeModelId) ?? options.entries[0];
+  const canConfigure = !!entry && options.planner.length > 0 && options.executor.length > 0;
+  const modelCount = allModels.length - (canConfigure ? options.entries.length - 1 : 0);
+  const pairSelected = effectiveRuntimeType === "antigravity" && isAntigravityOrchestrator(activeModelId)
+    && (entry?.id === activeModelId || !!props.orchestrator);
+  const showPair = canConfigure && (editingPair || pairSelected);
   const q = search.trim().toLowerCase();
   const filteredModels = useMemo(() => {
     const visible = allModels.filter((m) => {
+      if (canConfigure && options.entries.includes(m)) {
+        return m.id === entry.id && options.entries.some(opt => (opt.id + " " + opt.label).toLowerCase().includes(q));
+      }
       const gov = governanceFor(m.id);
       if (gov?.hidden && !showHiddenModels && m.id !== activeModelId && !q) {
         return false;
@@ -255,10 +272,11 @@ export function ModelPicker(props: {
       const bRec = governanceFor(b.id)?.recommended ? 1 : 0;
       return bRec - aRec;
     });
-  }, [allModels, governanceFor, showHiddenModels, activeModelId, q]);
+  }, [allModels, governanceFor, showHiddenModels, activeModelId, q, canConfigure, entry, options]);
 
   useEffect(() => {
     if (!open) {
+      setEditingPair(false);
       setSearch("");
       setIsDraggingEffort(false);
       setPreviewModel(null);
@@ -283,6 +301,7 @@ export function ModelPicker(props: {
   }, [open]);
 
   const handleChooseModelAndEffort = (modelId: string | undefined, effort?: ReasoningEffort) => {
+    setEditingPair(false);
     const seq = ++selectionSeqRef.current;
     setPreviewModel({ model: modelId });
     setPreviewEffort(effort ?? null);
@@ -385,7 +404,8 @@ export function ModelPicker(props: {
     }
   };
 
-  const displayLabel = activeModelObj?.label || activeModelId || "CLI 默认模型";
+  const summary = pairSelected && props.orchestrator ? orchestratorSummary(allModels, props.orchestrator) : "";
+  const displayLabel = summary ? "Orchestrator · " + summary : activeModelObj?.label || activeModelId || "CLI 默认模型";
   const activeProviderLabel = (activeModelObj?.providerLabel ?? "").trim();
   const labelProviders = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -419,7 +439,8 @@ export function ModelPicker(props: {
     modelGroups.length > 1 && modelGroups.every((g) => g.key && g.label);
 
   const renderModelRow = (m: RuntimeModelOption) => {
-    const isSelected = activeModelId === m.id;
+    const isEntry = canConfigure && m.id === entry.id;
+    const isSelected = isEntry ? pairSelected : activeModelId === m.id;
     const gov = governanceFor(m.id);
     const isRecommended = Boolean(gov?.recommended);
     const isHidden = Boolean(gov?.hidden);
@@ -438,14 +459,19 @@ export function ModelPicker(props: {
         <button
           type="button"
           className="ag-model-row-btn"
+          aria-expanded={isEntry ? showPair : undefined}
           title={
             [m.providerLabel ? `${m.providerLabel} · ${m.id}` : m.id, customNote]
               .filter(Boolean)
               .join(" — ")
           }
           onClick={() => {
-            if (!isSelected) {
+            if (isEntry) {
+              setEditingPair(true);
+            } else if (!isSelected) {
               handleChooseModelAndEffort(m.id, targetEffort);
+            } else {
+              setEditingPair(false);
             }
           }}
         >
@@ -456,7 +482,8 @@ export function ModelPicker(props: {
             providerLabel={m.providerLabel}
             size={14}
           />
-          <span className="ag-model-row-name">{m.label}</span>
+          <span className="ag-model-row-name">{isEntry ? "Orchestrator" : m.label}</span>
+          {isEntry && <span className="ag-model-row-badge">规划 + 执行</span>}
           {isRecommended && (
             <span
               className="ag-model-row-badge recommended"
@@ -491,7 +518,7 @@ export function ModelPicker(props: {
     <div className={`ag-model-picker align-${props.align ?? "right"}`} ref={rootRef}>
       {open && (
         <div
-          className="ag-model-popover"
+          className={`ag-model-popover${showPair ? " with-orchestrator" : ""}`}
           role="dialog"
           aria-label="选择模型与思考强度"
         >
@@ -508,7 +535,7 @@ export function ModelPicker(props: {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={`搜索 ${allModels.length} 个模型...`}
+                placeholder={`搜索 ${modelCount} 个模型...`}
               />
             </div>
           )}
@@ -531,7 +558,20 @@ export function ModelPicker(props: {
           </div>
 
           {/* 内联思考强度滑块：严格按当前模型原生支持的模式渲染；不支持调节时给出明确提示 */}
-          {supportsEffort && activeEffort && activeEffortMeta ? (
+          {showPair ? (
+            <OrchestratorPicker
+              key={entry.id + ":" + (props.orchestrator?.planner ?? "") + ":" + (props.orchestrator?.executor ?? "")}
+              options={options}
+              entry={entry}
+              saved={pairSelected ? props.orchestrator : undefined}
+              apply={async (model, orchestrator) => {
+                await props.onSelect({ model, orchestrator });
+                setPreviewModel(null);
+                setPreviewEffort(null);
+                setOpen(false);
+              }}
+            />
+          ) : supportsEffort && activeEffort && activeEffortMeta ? (
             <div
               className={[
                 "ag-effort-section",
@@ -670,8 +710,8 @@ export function ModelPicker(props: {
                 title="清除固定的模型，改由本机 CLI 自己决定用哪个模型"
                 onClick={() => handleChooseModelAndEffort(undefined, undefined)}
               >
-                <span>恢复跟随本机 CLI 默认</span>
-                <span className="ag-model-foot-hint">{defaultModel?.id || "Auto"}</span>
+                <span>{props.orchestrator && props.bot.runtimeConfig.model ? "恢复跟随 Bot 默认" : "恢复跟随本机 CLI 默认"}</span>
+                <span className="ag-model-foot-hint">{(props.orchestrator && props.bot.runtimeConfig.model) || defaultModel?.id || "Auto"}</span>
               </button>
             )}
           </div>
@@ -693,7 +733,9 @@ export function ModelPicker(props: {
           size={15}
         />
         {triggerProviderLabel && <span className="ag-trigger-provider">{triggerProviderLabel}</span>}
-        <span className={`ag-trigger-name ${isCustomModel ? "custom" : ""}`}>{displayLabel}</span>
+        <span className={`ag-trigger-name ${isCustomModel ? "custom" : ""} ${summary ? "with-pair" : ""}`}>
+          {summary ? <><span className="ag-pair-prefix">Orchestrator · </span>{summary}</> : displayLabel}
+        </span>
         {displayEffortLabel && (
           <span className={`ag-trigger-effort ${isHighTier ? "tier-high" : ""}`}>
             {displayEffortLabel}

@@ -259,7 +259,8 @@ CREATE TABLE IF NOT EXISTS dm_session_settings (
     runtime_type     TEXT,
     approval_policy  TEXT NOT NULL DEFAULT 'ask-all',
     model            TEXT,
-    reasoning_effort TEXT
+    reasoning_effort TEXT,
+    orchestrator_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS approvals (
@@ -476,6 +477,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!sessionCols.includes("reasoning_effort")) {
     db.exec("ALTER TABLE dm_session_settings ADD COLUMN reasoning_effort TEXT");
+  }
+  if (!sessionCols.includes("orchestrator_json")) {
+    db.exec("ALTER TABLE dm_session_settings ADD COLUMN orchestrator_json TEXT");
   }
   const botCols = (
     db.prepare("PRAGMA table_info(bots)").all() as Array<{ name: string }>

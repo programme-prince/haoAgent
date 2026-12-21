@@ -368,7 +368,8 @@
 
 .ai-header-quota-row {
   display: grid;
-  grid-template-columns: 74px 64px 58px;
+  /* The last column holds "剩余 68.2%", so it is sized for a decimal, not an integer. */
+  grid-template-columns: 74px 64px 68px;
   align-items: center;
   gap: var(--space-sm);
   font-size: var(--font-label-xs-size);
