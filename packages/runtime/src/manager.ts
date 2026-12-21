@@ -37,14 +37,42 @@ const NPM_INSTALLERS: Partial<Record<RuntimeType, { packageName: string; bin: st
 };
 
 const SCRIPT_INSTALLERS: Partial<
-  Record<RuntimeType, { win32: string; unix: string; packageLabel: string }>
+  Record<
+    RuntimeType,
+    {
+      win32: string;
+      unix: string;
+      packageLabel: string;
+      manifestBaseUrl?: string;
+      updateArgs?: string[];
+      requiresProxyHint?: string;
+    }
+  >
 > = {
   antigravity: {
     win32: "irm https://antigravity.google/cli/install.ps1 | iex",
     unix: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     packageLabel: "antigravity-cli",
+    manifestBaseUrl: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+    updateArgs: ["update"],
+    requiresProxyHint: "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
   },
 };
+
+export function resolveManifestPlatform(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): string | null {
+  const mappedArch = arch === "x64" ? "amd64" : arch === "arm64" ? "arm64" : null;
+  if (!mappedArch) return null;
+  if (platform === "win32") return `windows_${mappedArch}`;
+  if (platform === "darwin") return `darwin_${mappedArch}`;
+  if (platform === "linux") {
+    const muslLoader = `/lib/libc.musl-${mappedArch === "amd64" ? "x86_64" : "aarch64"}.so.1`;
+    return fs.existsSync(muslLoader) ? `linux_${mappedArch}_musl` : `linux_${mappedArch}`;
+  }
+  return null;
+}
 
 const LOGIN_SPECS: Partial<
   Record<RuntimeType, { defaultBin: string; args: string[]; title: string; preferTerminal?: boolean }>
@@ -532,6 +560,41 @@ export class RuntimeManager {
     return info;
   }
 
+  private async getLatestManifestVersion(
+    manifestBaseUrl: string,
+    cacheKey: string,
+    forceRefresh = false
+  ): Promise<string | null> {
+    const key = `manifest:${cacheKey}`;
+    const cached = this.latestVersionCache.get(key);
+    if (!forceRefresh && cached && Date.now() - cached.checkedAt < LATEST_VERSION_TTL_MS) {
+      return cached.version;
+    }
+    const platform = resolveManifestPlatform();
+    if (!platform) return null;
+    let version: string | null = null;
+    try {
+      const base = manifestBaseUrl.replace(/\/+$/, "");
+      const res = await fetch(`${base}/manifests/${platform}.json`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { version?: unknown };
+        version = typeof data.version === "string" && data.version.trim() ? data.version.trim() : null;
+      }
+    } catch {
+      version = null;
+    }
+    this.latestVersionCache.set(key, {
+      version,
+      registry: manifestBaseUrl,
+      configuredRegistry: manifestBaseUrl,
+      checkedAt: Date.now(),
+    });
+    return version;
+  }
+
   private async checkHealthWithUpdates(
     type: RuntimeType,
     binaryOverride?: string,
@@ -560,10 +623,21 @@ export class RuntimeManager {
     const probe = (async () => {
       const info = await adapter.checkHealth(binaryOverride, resolvedEnv);
       const pkgName = NPM_INSTALLERS[type]?.packageName;
-      const canInstall = Boolean(pkgName || SCRIPT_INSTALLERS[type]);
-      const latestVersion = checkUpdates && info.available && pkgName
-        ? (await this.getLatestNpmInfo(pkgName, options?.forceRefresh)).version ?? undefined
-        : undefined;
+      const scriptSpec = SCRIPT_INSTALLERS[type];
+      const canInstall = Boolean(pkgName || scriptSpec);
+      let latestVersion: string | undefined;
+      if (checkUpdates && info.available) {
+        if (pkgName) {
+          latestVersion = (await this.getLatestNpmInfo(pkgName, options?.forceRefresh)).version ?? undefined;
+        } else if (scriptSpec?.manifestBaseUrl) {
+          latestVersion =
+            (await this.getLatestManifestVersion(
+              scriptSpec.manifestBaseUrl,
+              type,
+              options?.forceRefresh
+            )) ?? undefined;
+        }
+      }
       const result: RuntimeHealthInfo = {
         ...info,
         latestVersion,
@@ -621,6 +695,7 @@ export class RuntimeManager {
       : before.binaryPath;
     let plan: InstallCommand;
     let usesNpm = false;
+    let usesNativeUpdate = false;
     let registryNotice: string | undefined;
     if (npm) {
       const prefix = beforePath && await findNpmPrefix(beforePath, npm.packageName, npm.bin);
@@ -648,6 +723,13 @@ export class RuntimeManager {
         plan = npmInstallCommand(packageName, prefix || undefined, registryOverride);
         usesNpm = true;
       }
+    } else if (script?.updateArgs && before.available && before.binaryPath) {
+      plan = {
+        command: `${quoteForShell(before.binaryPath)} ${script.updateArgs.join(" ")}`,
+        file: before.binaryPath,
+        args: script.updateArgs,
+      };
+      usesNativeUpdate = true;
     } else {
       plan = isWin ? {
         command: `powershell -NoProfile -ExecutionPolicy Bypass -Command "${script!.win32}"`,
@@ -675,9 +757,13 @@ export class RuntimeManager {
     if (pathUnverified) {
       diagnostics.push(`无法确认更新后的 CLI 路径。更新前：${beforePath}`);
     }
-    const versionStillBehind = result.ok && usesNpm && runtime.hasUpdate;
+    const versionStillBehind = result.ok && (usesNpm || usesNativeUpdate) && runtime.hasUpdate;
     if (versionStillBehind) {
-      diagnostics.push(`当前检测到的 CLI 仍为 ${runtime.version}（${afterPath || runtime.binaryPath || npm?.bin}），npm 最新版为 ${runtime.latestVersion}。`);
+      const sourceLabel = usesNpm ? "npm 最新版" : "官方最新版";
+      diagnostics.push(`当前检测到的 CLI 仍为 ${runtime.version}（${afterPath || runtime.binaryPath || npm?.bin || type}），${sourceLabel}为 ${runtime.latestVersion}。`);
+    }
+    if ((!result.ok || versionStillBehind) && script?.requiresProxyHint) {
+      diagnostics.push(script.requiresProxyHint);
     }
     return {
       ok: result.ok && runtime.available && !pathChanged && !pathUnverified && !versionStillBehind,

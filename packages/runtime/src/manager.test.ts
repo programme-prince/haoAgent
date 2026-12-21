@@ -10,6 +10,7 @@ import {
   buildWindowsLoginScript,
   extractDeviceCode,
   extractLoginUrl,
+  resolveManifestPlatform,
   RuntimeManager,
   stripAnsi,
 } from "./manager.js";
@@ -432,5 +433,96 @@ describe("RuntimeManager registered CLI adapters", () => {
     const r6 = await manager.checkAllHealth({ mock: "custom-mock" }, { checkUpdates: false });
     expect(probeSpy).toHaveBeenCalledTimes(4);
     expect(r6.find((r) => r.type === "mock")?.version).toBe("1.0.4");
+  });
+
+  it("probes Antigravity latest version from its official manifest and degrades gracefully offline", async () => {
+    const platform = resolveManifestPlatform();
+    expect(platform).toBeTruthy();
+    expect(resolveManifestPlatform("win32", "x64")).toBe("windows_amd64");
+    expect(resolveManifestPlatform("win32", "arm64")).toBe("windows_arm64");
+    expect(resolveManifestPlatform("darwin", "arm64")).toBe("darwin_arm64");
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ version: "1.6.2" })));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const manager = new RuntimeManager();
+      for (const rt of ["claude-sdk", "codex-app", "opencode", "pi", "acp", "pty", "mock"] as const) {
+        const adapter = manager.getAdapter(rt);
+        manager.register({
+          ...adapter,
+          checkHealth: async () => ({
+            type: rt,
+            displayName: rt,
+            description: "",
+            available: false,
+            models: [],
+            isDebug: false,
+          }),
+        });
+      }
+      const base = manager.getAdapter("antigravity");
+      manager.register({
+        ...base,
+        checkHealth: async () => ({
+          type: "antigravity",
+          displayName: "Antigravity CLI",
+          description: "",
+          available: true,
+          version: "1.6.1",
+          binaryPath: "/fake/agy",
+          models: [],
+          isDebug: false,
+        }),
+      });
+
+      const [online] = await manager.checkAllHealth(undefined, { forceRefresh: true })
+        .then((all) => all.filter((r) => r.type === "antigravity"));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${platform}.json`,
+        expect.anything()
+      );
+      expect(online).toMatchObject({ latestVersion: "1.6.2", hasUpdate: true });
+
+      // Offline / unreachable manifest degrades to undefined without failing health check
+      fetchMock.mockRejectedValueOnce(new Error("network down"));
+      const [offline] = await manager.checkAllHealth(undefined, { forceRefresh: true })
+        .then((all) => all.filter((r) => r.type === "antigravity"));
+      expect(offline?.available).toBe(true);
+      expect(offline?.latestVersion).toBeUndefined();
+      expect(offline?.hasUpdate).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("uses native `agy update` instead of re-running the install script when Antigravity is already installed", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ version: "1.6.2" }))));
+    try {
+      const manager = new RuntimeManager();
+      const base = manager.getAdapter("antigravity");
+      manager.register({
+        ...base,
+        checkHealth: async () => ({
+          type: "antigravity",
+          displayName: "Antigravity CLI",
+          description: "",
+          available: true,
+          version: "1.6.1",
+          binaryPath: process.execPath,
+          models: [],
+          isDebug: false,
+        }),
+      });
+
+      const result = await manager.installOrUpdate("antigravity");
+      expect(result.command).toContain("update");
+      expect(result.command).not.toContain("install.ps1");
+      expect(result.command).not.toContain("install.sh");
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain("VPN");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

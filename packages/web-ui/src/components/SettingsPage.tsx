@@ -510,6 +510,25 @@ export function SettingsPage(props: {
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState<RuntimeType | null>(null);
   const [expandedPathRuntime, setExpandedPathRuntime] = useState<RuntimeType | null>(null);
   const [probing, setProbing] = useState(false);
+  const [latestBadgeTarget, setLatestBadgeTarget] = useState<RuntimeType | "all" | null>(null);
+  const latestBadgeTimerRef = useRef<number | null>(null);
+  const flashLatestBadges = useCallback((target: RuntimeType | "all") => {
+    setLatestBadgeTarget(target);
+    if (latestBadgeTimerRef.current !== null) {
+      window.clearTimeout(latestBadgeTimerRef.current);
+    }
+    latestBadgeTimerRef.current = window.setTimeout(() => {
+      latestBadgeTimerRef.current = null;
+      setLatestBadgeTarget(null);
+    }, 4000);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (latestBadgeTimerRef.current !== null) {
+        window.clearTimeout(latestBadgeTimerRef.current);
+      }
+    };
+  }, []);
   const [loginSessions, setLoginSessions] = useState<
     Partial<Record<RuntimeType, RuntimeLoginResult & { showOutput?: boolean }>>
   >({});
@@ -991,8 +1010,12 @@ export function SettingsPage(props: {
     const menuOpen = openRuntimeMenu === rt.type;
     const isCredentialCli = rt.type === "opencode" || rt.type === "pi";
     const preferTerminalLogin = rt.loginPreferTerminal ?? isCredentialCli;
+    const hasAuthenticatedAccount = rt.authStatus === "authenticated";
+    const canLoginAction = Boolean(rt.canLogin || rt.loginCommand);
+    const showLatestBadge =
+      latestBadgeTarget === "all" || latestBadgeTarget === rt.type;
     const authBadgeLabel =
-      rt.authStatus === "authenticated"
+      hasAuthenticatedAccount
         ? rt.authLabel || "已登录"
         : rt.authStatus === "configured"
           ? rt.authLabel || "已配置接口"
@@ -1005,18 +1028,16 @@ export function SettingsPage(props: {
       ? preferTerminalLogin
         ? "打开终端中..."
         : "获取链接中..."
-      : rt.authStatus === "authenticated"
-        ? "重新登录"
-        : isCredentialCli
-          ? "配置凭证"
-          : rt.authStatus === "configured"
-            ? "官方登录"
-            : "登录";
+      : isCredentialCli
+        ? "配置凭证"
+        : rt.authStatus === "configured"
+          ? "官方登录"
+          : "登录";
     const loginButtonTitle =
-      rt.authStatus === "authenticated"
+      hasAuthenticatedAccount
         ? rt.authDetail
-          ? `${rt.authDetail} · 点击重新登录或切换官方账号`
-          : "重新登录或切换官方账号"
+          ? `${rt.authDetail} · 切换或重新登录官方账号`
+          : "切换或重新登录官方账号"
         : isCredentialCli
           ? rt.authDetail
             ? `${rt.authDetail} · 打开终端配置或管理供应商凭证`
@@ -1051,7 +1072,7 @@ export function SettingsPage(props: {
               {installed && rt.hasUpdate && rt.latestVersion && (
                 <span className="cli-update-badge">有新版本 v{rt.latestVersion}</span>
               )}
-              {installed && !rt.hasUpdate && rt.latestVersion && (
+              {installed && !rt.hasUpdate && rt.latestVersion && showLatestBadge && (
                 <span className="cli-latest-badge">已是最新</span>
               )}
             </div>
@@ -1075,7 +1096,7 @@ export function SettingsPage(props: {
                     {isUpdating ? "更新中..." : "更新"}
                   </button>
                 )}
-                {(rt.canLogin || rt.loginCommand) && (
+                {!hasAuthenticatedAccount && canLoginAction && (
                   <button
                     type="button"
                     className="btn sm"
@@ -1141,15 +1162,38 @@ export function SettingsPage(props: {
                       {log.visible ? "隐藏执行日志" : "查看执行日志"}
                     </button>
                   )}
+                  {installed && hasAuthenticatedAccount && canLoginAction && (
+                    <button
+                      type="button"
+                      className="row-dropdown-item"
+                      disabled={busyRuntime !== null}
+                      title={loginButtonTitle}
+                      onClick={() =>
+                        void handleRuntimeLogin(rt, preferTerminalLogin ? "terminal" : "link")
+                      }
+                    >
+                      {isLoggingIn
+                        ? preferTerminalLogin
+                          ? "打开终端中..."
+                          : "获取链接中..."
+                        : "切换账号"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="row-dropdown-item"
                     onClick={async () => {
                       setOpenRuntimeMenu(null);
                       setProbing(true);
-                      await props.onRefresh(true);
-                      setProbing(false);
-                      props.onToast(`已重新检测 ${rt.displayName || rt.type}`);
+                      try {
+                        const ok = await props.onRefresh(true);
+                        if (ok !== false) {
+                          flashLatestBadges(rt.type);
+                          props.onToast(`已重新检测 ${rt.displayName || rt.type}`);
+                        }
+                      } finally {
+                        setProbing(false);
+                      }
                     }}
                   >
                     重新检测
@@ -1534,9 +1578,15 @@ export function SettingsPage(props: {
                   disabled={probing}
                   onClick={async () => {
                     setProbing(true);
-                    await props.onRefresh(true);
-                    setProbing(false);
-                    props.onToast("已刷新本机智能体状态与版本信息");
+                    try {
+                      const ok = await props.onRefresh(true);
+                      if (ok !== false) {
+                        flashLatestBadges("all");
+                        props.onToast("已刷新本机智能体状态与版本信息");
+                      }
+                    } finally {
+                      setProbing(false);
+                    }
                   }}
                 >
                   <IconRefresh size={13} /> {probing ? "刷新中..." : "刷新"}
