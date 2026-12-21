@@ -718,8 +718,11 @@ export function parseAntigravityStreamLine(
       }
 
       if (stepPayload.usage !== undefined && !isToolStep) {
+        const usageRecord = asRecord(stepPayload.usage);
         const model =
-          (typeof stepPayload.model === "string" && stepPayload.model.trim()) || state.model;
+          (typeof stepPayload.model === "string" && stepPayload.model.trim()) ||
+          (typeof usageRecord?.model === "string" && usageRecord.model.trim()) ||
+          state.model;
         const usage = parseAntigravityUsage(stepPayload.usage, model);
         if (usage) {
           const stepKey =
@@ -737,8 +740,11 @@ export function parseAntigravityStreamLine(
     }
 
     if (eventName === "result" && resultPayload) {
+      const resultUsageRecord = asRecord(resultPayload.usage);
       const model =
-        (typeof resultPayload.model === "string" && resultPayload.model.trim()) || state.model;
+        (typeof resultPayload.model === "string" && resultPayload.model.trim()) ||
+        (typeof resultUsageRecord?.model === "string" && resultUsageRecord.model.trim()) ||
+        state.model;
       const usage = parseAntigravityUsage(resultPayload.usage, model);
       if (usage) {
         if (state.stepUsages.size === 0) {

@@ -13,14 +13,19 @@ describe("model-pricing", () => {
     expect(keys).toContain("claude-sonnet-4-5");
     expect(buildModelLookupKeys("claude-4-5-sonnet")).toContain("claude-sonnet-4-5");
     expect(buildModelLookupKeys("openai/gpt-5.3-codex")).toContain("gpt-5.3-codex");
-    // Routing groups (`group/*`) must NEVER be guessed from their user-chosen group names
+    // Routing groups (`group/*`) and virtual Antigravity Orchestrator IDs must NEVER be guessed
     expect(buildModelLookupKeys("group/wb-deepseek-v4.1-flash[1m]")).toEqual([]);
     expect(buildModelLookupKeys("group/trae-group[1m]")).toEqual([]);
+    expect(buildModelLookupKeys("gemini-pro-orchestrator-neon")).toEqual([]);
+    expect(buildModelLookupKeys("orchestrator")).toEqual([]);
     // Non-group prefixed model IDs still normalize cleanly
     expect(buildModelLookupKeys("trae-cn/glm-5.3-flash[1m]")).toContain("glm-5.3-flash");
     expect(buildModelLookupKeys("deepseek-v4.1-flash-max")).toContain("deepseek-flash");
     expect(buildModelLookupKeys("opus 5.5")).toContain("claude-opus-5-5");
     expect(buildModelLookupKeys("gemini 4 neon")).toContain("gemini-4-neon");
+    expect(buildModelLookupKeys("gemini-neon-high")).toContain("gemini-4-neon");
+    expect(buildModelLookupKeys("gemini-carbon-high")).toContain("gemini-4-carbon");
+    expect(buildModelLookupKeys("gemini-4-helium-high")).toContain("gemini-helium");
     expect(isExplicitlyFreeModel("opencode/hy4-flash-free")).toBe(true);
     expect(isExplicitlyFreeModel("openrouter/deepseek/deepseek-r1:free")).toBe(true);
     expect(isExplicitlyFreeModel("claude-sonnet-4-6")).toBe(false);
@@ -132,6 +137,38 @@ describe("model-pricing", () => {
     expect(builtinRes.source).toBe("builtin");
     // 0.1*1.75 + 0.9*0.175 + 0.1*14 = 0.175 + 0.1575 + 1.4 = 1.7325
     expect(builtinRes.costUsd).toBeCloseTo(1.7325, 6);
+
+    // Builtin Gemini 4 / Helium pricing resolves offline for both effort-suffixed and short codenames
+    const neonRes = svc.resolveUsageCost({
+      model: "gemini-4-neon-high",
+      runtime: "antigravity",
+      input: 132_372,
+      output: 2_842,
+      cached: 130_238,
+    });
+    expect(neonRes.source).toBe("builtin");
+    expect(neonRes.costUsd).toBeCloseTo(0.0685677, 6);
+
+    const heliumRes = svc.resolveUsageCost({
+      model: "gemini-helium-high",
+      runtime: "antigravity",
+      input: 114_139,
+      output: 265,
+      cached: 0,
+    });
+    expect(heliumRes.source).toBe("builtin");
+    expect(heliumRes.costUsd).toBeCloseTo(0.173196, 6);
+
+    // Virtual orchestrator model stays unknown until resolved to concrete planner/executor models
+    expect(
+      svc.resolveUsageCost({
+        model: "gemini-pro-orchestrator-neon",
+        runtime: "antigravity",
+        input: 100_000,
+        output: 1_000,
+        cached: 90_000,
+      })
+    ).toEqual({ costUsd: null, source: "unknown" });
 
     // Unknown custom model -> null
     expect(

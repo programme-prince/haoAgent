@@ -1,5 +1,9 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDaemonDatabase } from "../db/schema.js";
+import { AntigravityTranscriptUsageResolver } from "./antigravity-usage.js";
 import { ModelPricingService } from "./model-pricing.js";
 import { computeChannelSessionStats } from "./session-stats.js";
 
@@ -153,6 +157,78 @@ describe("session-stats", () => {
       expect(stats.outputTps).toBe(80);
     } finally {
       db.close();
+    }
+  });
+
+  it("resolves Antigravity Orchestrator rows to concrete planner/executor models for pricing", () => {
+    const db = openDaemonDatabase(":memory:");
+    const brainDir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-stats-agy-"));
+    try {
+      const now = new Date().toISOString();
+      const sid = "b8948d6c-0149-4402-9e02-daffe2fe785d";
+      const logsDir = path.join(brainDir, sid, ".system_generated", "logs");
+      fs.mkdirSync(logsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(logsDir, "transcript.jsonl"),
+        [
+          JSON.stringify({
+            step_index: 85,
+            created_at: now,
+            model: "gemini-4-neon-high",
+            input_tokens: 2134,
+            cache_read_tokens: 130238,
+            output_tokens: 2842,
+          }),
+          JSON.stringify({
+            step_index: 88,
+            created_at: now,
+            model: "gemini-helium-high",
+            input_tokens: 114139,
+            cache_read_tokens: 0,
+            output_tokens: 265,
+          }),
+        ].join("\n") + "\n",
+        "utf8"
+      );
+
+      db.prepare(
+        `INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at)
+         VALUES ('haohao', 'haohao', 'coder', '/p', '/m', 'antigravity', ?, ?)`
+      ).run(now, now);
+      db.prepare(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch_orch', 'dm', 'Orch', ?, ?)`).run(now, now);
+      db.prepare(
+        `INSERT INTO messages (id, channel_id, trace_id, sender_type, content, status, created_at, updated_at)
+         VALUES ('m_orch', 'ch_orch', 'tr_orch', 'bot', 'done', 'done', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, status, created_at, last_active_at)
+         VALUES ('rs1', 'haohao', 'ch_orch', 'antigravity', ?, '/repo', 'active', ?, ?)`
+      ).run(sid, now, now);
+      db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, aggregated, at)
+         VALUES ('m_orch', 'id:step:85', 'ch_orch', 'haohao', 'antigravity', 'gemini-pro-orchestrator-neon', 132372, 2842, 130238, NULL, NULL, 0, ?)`
+      ).run(now);
+      db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, aggregated, at)
+         VALUES ('m_orch', 'id:step:88', 'ch_orch', 'haohao', 'antigravity', 'gemini-pro-orchestrator-neon', 114139, 265, 0, NULL, NULL, 0, ?)`
+      ).run(now);
+
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      const agyUsage = new AntigravityTranscriptUsageResolver(brainDir);
+      const stats = computeChannelSessionStats(db, pricing, "ch_orch", null, null, agyUsage);
+
+      // Step 85 (Neon): (2134*3 + 130238*0.15 + 2842*15) / 1e6 = 0.0685677
+      // Step 88 (Helium): (114139*1.5 + 265*7.5) / 1e6 = 0.173196
+      expect(stats.hasUnpricedModels).toBe(false);
+      expect(stats.totalCostUsd).toBeCloseTo(0.0685677 + 0.173196, 6);
+      expect(stats.byModel).toHaveLength(2);
+      expect(stats.byModel.map((m) => m.model).sort()).toEqual([
+        "gemini-4-neon-high",
+        "gemini-helium-high",
+      ]);
+    } finally {
+      db.close();
+      fs.rmSync(brainDir, { recursive: true, force: true });
     }
   });
 });

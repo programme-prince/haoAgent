@@ -1,15 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   parseClaudeAuthStatusOutput,
   parseCodexCustomProvider,
   parseCodexCustomProviderInfo,
+  parseOpenCodeAuthListDetails,
   parseOpenCodeAuthListOutput,
   probeClaudeAuthStatus,
   probeCodexAuthStatus,
   probeOpenCodeAuthStatus,
+  readOpenCodeLocalAuthEntries,
 } from "./auth-status.js";
 
 describe("runtime CLI auth status parsers", () => {
@@ -133,6 +136,27 @@ describe("runtime CLI auth status parsers", () => {
       "└  0 credentials",
     ].join("\n");
     expect(parseOpenCodeAuthListOutput(emptyOutput)).toEqual([]);
+
+    expect(parseOpenCodeAuthListDetails("OpenCode       API key                     stored")).toEqual({
+      providers: ["OpenCode"],
+      hasOfficialOAuth: false,
+      email: null,
+    });
+    expect(parseOpenCodeAuthListDetails("opencode stored")).toEqual({
+      providers: ["opencode"],
+      hasOfficialOAuth: false,
+      email: null,
+    });
+    expect(parseOpenCodeAuthListDetails("OpenCode       user@example.com            stored")).toEqual({
+      providers: ["OpenCode"],
+      hasOfficialOAuth: true,
+      email: "user@example.com",
+    });
+    expect(parseOpenCodeAuthListDetails("OpenCode oauth")).toEqual({
+      providers: ["OpenCode"],
+      hasOfficialOAuth: true,
+      email: null,
+    });
   });
 
   it("distinguishes OpenCode third-party credentials from official OAuth", async () => {
@@ -160,6 +184,76 @@ describe("runtime CLI auth status parsers", () => {
       authStatus: "authenticated",
       authLabel: "已登录",
       authDetail: "已登录 OpenCode 官方账号（凭证：opencode）",
+    });
+  });
+
+  it("reads OpenCode v2 SQLite credential table (active=1) and ignores inactive rows", async () => {
+    const home = makeTempHome();
+    const authDir = path.join(home, ".local", "share", "opencode");
+    fs.mkdirSync(authDir, { recursive: true });
+    // Empty legacy auth.json should not hide v2 opencode.db credentials.
+    fs.writeFileSync(path.join(authDir, "auth.json"), "{}");
+
+    const db = new DatabaseSync(path.join(authDir, "opencode.db"));
+    try {
+      db.exec(`
+        CREATE TABLE credential (
+          id TEXT PRIMARY KEY,
+          integration_id TEXT NOT NULL,
+          label TEXT,
+          value TEXT NOT NULL,
+          active INTEGER,
+          time_created INTEGER,
+          time_updated INTEGER
+        );
+      `);
+      db.prepare(
+        `INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        "cred_inactive",
+        "qingyangwanxi",
+        "API key",
+        JSON.stringify({ type: "key", key: "sk-old" }),
+        null,
+        1000,
+        1000
+      );
+      db.prepare(
+        `INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        "cred_active",
+        "opencode",
+        "user@example.com",
+        JSON.stringify({
+          type: "oauth",
+          methodID: "device",
+          access: "st_tok",
+          refresh: "rt_tok",
+          metadata: { accountID: "user_123", email: "user@example.com" },
+        }),
+        1,
+        2000,
+        2000
+      );
+    } finally {
+      db.close();
+    }
+
+    const local = readOpenCodeLocalAuthEntries(home, {});
+    expect(local).toEqual({
+      providers: ["opencode"],
+      hasOfficialOAuth: true,
+      email: "user@example.com",
+      providerAccountId: "user_123",
+    });
+
+    const probed = await probeOpenCodeAuthStatus("__nonexistent_opencode_bin__", {}, home);
+    expect(probed).toEqual({
+      authStatus: "authenticated",
+      authLabel: "已登录",
+      authDetail: "已登录 OpenCode 官方账号（user@example.com）",
     });
   });
 

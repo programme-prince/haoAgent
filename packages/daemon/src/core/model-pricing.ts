@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { CostSource } from "@haoagent/shared";
+import { isAntigravityOrchestrator, type CostSource } from "@haoagent/shared";
 
 /** Official per-1M-token pricing in USD. */
 export interface ModelPriceEntry {
@@ -103,6 +103,11 @@ export const BUILTIN_OFFICIAL_PRICING: Record<string, ModelPriceEntry> = {
   "codex-mini-latest": { input: 1.5, output: 6, cacheRead: 0.375 },
 
   // Google Gemini
+  "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2 },
+  "gemini-4-argon": { input: 4, output: 20, cacheRead: 0.2 },
+  "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15 },
+  "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
+  "gemini-helium": { input: 1.5, output: 7.5, cacheRead: 0.075 },
   "gemini-3-pro": { input: 2, output: 12, cacheRead: 0.2, over200k: { input: 4, output: 18, cacheRead: 0.4 } },
   "gemini-3-flash": { input: 0.5, output: 3, cacheRead: 0.05 },
   "gemini-2.5-pro": { input: 1.25, output: 10, cacheRead: 0.125, over200k: { input: 2.5, output: 15, cacheRead: 0.25 } },
@@ -248,7 +253,13 @@ const SHORT_CLAUDE_RE = /^(opus|sonnet|haiku)[-_\s]?(\d+(?:[.-]\d+)?.*)$/;
  */
 export function buildModelLookupKeys(rawModel: string): string[] {
   const cleaned = rawModel.trim().toLowerCase().replace(/\s+/g, "-");
-  if (!cleaned || cleaned === "未上报模型" || cleaned === "<synthetic>" || isRoutingGroupModel(cleaned)) {
+  if (
+    !cleaned ||
+    cleaned === "未上报模型" ||
+    cleaned === "<synthetic>" ||
+    isRoutingGroupModel(cleaned) ||
+    isAntigravityOrchestrator(cleaned)
+  ) {
     return [];
   }
 
@@ -300,6 +311,14 @@ export function buildModelLookupKeys(rawModel: string): string[] {
     if (/^deepseek-v4[.-]1-flash(?:$|-)/.test(id)) {
       push("deepseek-v4-flash");
       push("deepseek-flash");
+    }
+    // Antigravity Gemini 4 codename aliases: `gemini-neon-high` -> `gemini-4-neon`, `gemini-4-helium-high` -> `gemini-helium`
+    const shortGemini4 = id.match(/^gemini-(neon|carbon|hydrogen|argon)(?:$|-)/);
+    if (shortGemini4) {
+      push(`gemini-4-${shortGemini4[1]}`);
+    }
+    if (/^gemini-4-helium(?:$|-)/.test(id)) {
+      push("gemini-helium");
     }
   };
 

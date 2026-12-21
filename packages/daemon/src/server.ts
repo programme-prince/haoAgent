@@ -55,6 +55,7 @@ import {
   getGroupDir,
   getGroupsDir,
   getGroupWorkspaceDir,
+  isAntigravityOrchestrator,
   RuntimeTypeSchema,
   ReviseMessageInputSchema,
   SearchMemoryInputSchema,
@@ -102,6 +103,7 @@ import { getTokenMilestones, markTokenMilestoneCelebrated } from "./core/usage-m
 import { isRoutingGroupModel, ModelPricingService } from "./core/model-pricing.js";
 import { isUsageRecordAggregated, mergeCostSource } from "./core/session-stats.js";
 import { MagpieUsageResolver } from "./core/magpie-usage.js";
+import { AntigravityTranscriptUsageResolver } from "./core/antigravity-usage.js";
 import { taskProject } from "./core/project-root.js";
 import {
   containsDirectory,
@@ -714,6 +716,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     disableNetworkSync: dbPath === ":memory:",
   });
   const magpieUsage = new MagpieUsageResolver(dbPath === ":memory:" ? "" : undefined);
+  const antigravityUsage = new AntigravityTranscriptUsageResolver(
+    dbPath === ":memory:" ? "" : undefined
+  );
 
   let actualPort = requestedPort;
   let previewPort = 0;
@@ -738,7 +743,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     },
     pricingService,
     magpieUsage,
-    aiAccountStore
+    aiAccountStore,
+    antigravityUsage
   );
   aiAccountStore.setActiveRuntimeChecker((provider) => collabEngine.hasActiveTurnsForRuntime(provider));
   collabEngine.conversationSearch.startBackgroundBackfill();
@@ -1032,7 +1038,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         if (!Number.isSafeInteger(page) || page < 0 || page > 1e8) return sendJson(res, 400, { error: "页码无效" });
         const dimensions = "bot_id AS botId, channel_id AS channelId, runtime, model";
         const range = "FROM token_usage WHERE at >= ? AND at < ?";
-        const routedUsage = "(LOWER(model) LIKE 'group/%' OR event_key GLOB 'magpie:*')";
+        const routedUsage =
+          "(LOWER(model) LIKE 'group/%' OR event_key GLOB 'magpie:*' OR event_key GLOB 'agy:*' OR (runtime = 'antigravity' AND LOWER(model) LIKE '%orchestrator%'))";
         const detailColumns = `${dimensions}, at, input, output, cached,
           cache_write AS cacheWrite, reported_cost_usd AS reportedCostUsd,
           aggregated, event_key AS eventKey, 1 AS records`;
@@ -1122,17 +1129,36 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const bucketKey = (r: RawUsageRow) =>
           `${r.botId}\0${r.channelId}\0${r.runtime}\0${r.model}\0${r.at}\0${r.cached === null}\0${r.reportedCostUsd === null}`;
         for (const r of rawNonGroupRows) hourlyBuckets.set(bucketKey(r), enrichRow(r));
+        const resolveVirtualUsage = (r: RawUsageRow) => {
+          if (isRoutingGroupModel(r.model)) {
+            return magpieUsage.resolveGroupUsage({
+              sessionIds: getSessionIds(r.channelId, r.botId),
+              reqModel: r.model,
+              atMs: Date.parse(r.at),
+              input: Number(r.input) || 0,
+              output: Number(r.output) || 0,
+              cached: r.cached,
+              cacheWrite: r.cacheWrite,
+            });
+          }
+          if (r.runtime === "antigravity" && isAntigravityOrchestrator(r.model)) {
+            return antigravityUsage.resolveOrchestratorUsage({
+              sessionIds: getSessionIds(r.channelId, r.botId),
+              reqModel: r.model,
+              eventKey: r.eventKey,
+              atMs: Date.parse(r.at),
+              input: Number(r.input) || 0,
+              output: Number(r.output) || 0,
+              cached: r.cached,
+              cacheWrite: r.cacheWrite,
+            });
+          }
+          return null;
+        };
+
         for (const r of rawRoutedRows) {
           const hourIso = `${r.at.slice(0, 13)}:00:00Z`;
-          const segs = isRoutingGroupModel(r.model) ? magpieUsage.resolveGroupUsage({
-            sessionIds: getSessionIds(r.channelId, r.botId),
-            reqModel: r.model,
-            atMs: Date.parse(r.at),
-            input: Number(r.input) || 0,
-            output: Number(r.output) || 0,
-            cached: r.cached,
-            cacheWrite: r.cacheWrite,
-          }) : null;
+          const segs = resolveVirtualUsage(r);
           const pieces = segs
             ? segs.map((s) => ({
                 model: s.actualModel,
@@ -1185,16 +1211,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               ${range} ORDER BY at DESC, rowid DESC LIMIT 20 OFFSET ?`).all(from, to, page * 20) as RawUsageRow[])
           : [];
         const details = rawDetails.map((r) => {
-          if (!isRoutingGroupModel(r.model)) return enrichRow(r);
-          const segs = magpieUsage.resolveGroupUsage({
-            sessionIds: getSessionIds(r.channelId, r.botId),
-            reqModel: r.model,
-            atMs: Date.parse(r.at),
-            input: Number(r.input) || 0,
-            output: Number(r.output) || 0,
-            cached: r.cached,
-            cacheWrite: r.cacheWrite,
-          });
+          const segs = resolveVirtualUsage(r);
           if (!segs || segs.length === 0) return enrichRow(r);
           const distinctModels = [...new Set(segs.map((s) => s.actualModel))];
           let totalCost = 0;

@@ -1,10 +1,20 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RUNTIME_METADATA, type RuntimeHealthInfo } from "@haoagent/shared";
 import { runInstallCommand } from "./installer.js";
-import { extractDeviceCode, extractLoginUrl, RuntimeManager, stripAnsi } from "./manager.js";
+import {
+  buildWindowsLoginScript,
+  extractDeviceCode,
+  extractLoginUrl,
+  RuntimeManager,
+  stripAnsi,
+} from "./manager.js";
+
+const execFileAsync = promisify(execFile);
 
 describe("runtime login URL & device code extractors", () => {
   it("strips ANSI color escapes and extracts Claude Code OAuth URL", () => {
@@ -45,6 +55,41 @@ describe("runtime login URL & device code extractors", () => {
 
   it("ignores bare localhost URLs when no external auth URL is present", () => {
     expect(extractLoginUrl("Listening on http://localhost:1455/callback")).toBeUndefined();
+  });
+
+  it("reports success vs non-zero failure accurately in the Windows terminal login script", async () => {
+    const script = buildWindowsLoginScript("Antigravity CLI 登录", 'agy login');
+    expect(script).toContain('if not "%HAOAGENT_LOGIN_EXIT%"=="0" goto :login_failed');
+    expect(script).toContain("登录失败（退出码：%HAOAGENT_LOGIN_EXIT%）");
+    expect(script).toContain("授权已完成，可关闭此窗口");
+
+    if (process.platform !== "win32") return;
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), "haoagent-login-script-"));
+    try {
+      const okBat = path.join(dir, "ok.cmd");
+      const failBat = path.join(dir, "fail.cmd");
+      await writeFile(
+        okBat,
+        buildWindowsLoginScript("Antigravity CLI 登录", `"${process.execPath}" -e "process.exit(0)"`),
+        "utf8"
+      );
+      await writeFile(
+        failBat,
+        buildWindowsLoginScript("Antigravity CLI 登录", `"${process.execPath}" -e "process.exit(2)"`),
+        "utf8"
+      );
+
+      const okRes = await execFileAsync("cmd.exe", ["/c", okBat], { encoding: "utf8", windowsHide: true });
+      expect(okRes.stdout).toContain("授权已完成，可关闭此窗口");
+      expect(okRes.stdout).not.toContain("登录失败");
+
+      const failRes = await execFileAsync("cmd.exe", ["/c", failBat], { encoding: "utf8", windowsHide: true });
+      expect(failRes.stdout).toContain("登录失败（退出码：2）");
+      expect(failRes.stdout).not.toContain("授权已完成");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -23,7 +23,12 @@ import {
   type AntigravityCredentialBackend,
   type ParsedAntigravityCredential,
 } from "./antigravity-credential-bridge.js";
-import { parseCodexCustomProviderInfo } from "@haoagent/runtime";
+import {
+  parseCodexCustomProviderInfo,
+  readOpenCodeDataDirAuth,
+  readOpenCodeLocalAuthEntries,
+  type OpenCodeLocalAuthSnapshot,
+} from "@haoagent/runtime";
 import {
   fetchAntigravityQuota,
   fetchClaudeQuota,
@@ -436,16 +441,63 @@ export interface ParsedOpenCodeAuth {
   authState: AiAccountAuthState;
   providers: string[];
   hasOfficialOAuth: boolean;
+  email: string | null;
+  providerAccountId: string | null;
   detail: string | null;
+}
+
+function formatOpenCodeAuthSnapshot(snapshot: OpenCodeLocalAuthSnapshot): ParsedOpenCodeAuth {
+  const { providers, hasOfficialOAuth, email, providerAccountId } = snapshot;
+  if (providers.length === 0 && !hasOfficialOAuth) {
+    return {
+      authState: "unauthenticated",
+      providers: [],
+      hasOfficialOAuth: false,
+      email: null,
+      providerAccountId: null,
+      detail: "尚未配置凭证",
+    };
+  }
+  const preview = providers.slice(0, 3).join("、");
+  const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
+  if (hasOfficialOAuth) {
+    return {
+      authState: "authenticated",
+      providers,
+      hasOfficialOAuth: true,
+      email,
+      providerAccountId,
+      detail: email ? `已登录（${email}）` : `已登录 OpenCode 官方账号（${preview}${suffix}）`,
+    };
+  }
+  return {
+    authState: "configured",
+    providers,
+    hasOfficialOAuth: false,
+    email: null,
+    providerAccountId: null,
+    detail: `已配置：${preview}${suffix}`,
+  };
+}
+
+export function parseOpenCodeDataDir(dataDir: string): ParsedOpenCodeAuth {
+  return formatOpenCodeAuthSnapshot(readOpenCodeDataDirAuth(dataDir));
 }
 
 export function parseOpenCodeAuthFile(authFilePath: string): ParsedOpenCodeAuth {
   const obj = readJsonObject(authFilePath);
   if (!obj) {
-    return { authState: "unauthenticated", providers: [], hasOfficialOAuth: false, detail: "尚未配置凭证" };
+    return formatOpenCodeAuthSnapshot({
+      providers: [],
+      hasOfficialOAuth: false,
+      email: null,
+      providerAccountId: null,
+    });
   }
   const providers: string[] = [];
   let hasOfficialOAuth = false;
+  let email: string | null = null;
+  let providerAccountId: string | null = null;
   for (const [key, val] of Object.entries(obj)) {
     if (val == null) continue;
     if (typeof val === "string" && !val.trim()) continue;
@@ -458,19 +510,17 @@ export function parseOpenCodeAuthFile(authFilePath: string): ParsedOpenCodeAuth 
       (val as { type?: string }).type === "oauth"
     ) {
       hasOfficialOAuth = true;
+      const valObj = val as Record<string, unknown>;
+      const meta = getObj(valObj, "metadata");
+      email = getString(meta, "email") ?? getString(valObj, "email");
+      providerAccountId =
+        getString(meta, "accountID") ??
+        getString(meta, "accountId") ??
+        getString(valObj, "accountID") ??
+        getString(valObj, "accountId");
     }
   }
-  if (providers.length === 0) {
-    return { authState: "unauthenticated", providers: [], hasOfficialOAuth: false, detail: "尚未配置凭证" };
-  }
-  const preview = providers.slice(0, 3).join("、");
-  const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
-  return {
-    authState: hasOfficialOAuth ? "authenticated" : "configured",
-    providers,
-    hasOfficialOAuth,
-    detail: `已配置：${preview}${suffix}`,
-  };
+  return formatOpenCodeAuthSnapshot({ providers, hasOfficialOAuth, email, providerAccountId });
 }
 
 function ensureDirLink(sourceDir: string, targetLink: string): void {
@@ -683,11 +733,18 @@ export class AiAccountStore {
   }
 
   private getSystemOpenCodeAuthPath(): string | null {
-    const candidates = [
-      path.join(this.homeDir, ".local", "share", "opencode", "auth.json"),
-      this.env.APPDATA ? path.join(this.env.APPDATA, "opencode", "auth.json") : "",
-    ].filter(Boolean);
+    const xdgOverride = this.env.XDG_DATA_HOME?.trim();
+    const candidates = xdgOverride
+      ? [path.join(xdgOverride, "opencode", "auth.json")]
+      : [
+          path.join(this.homeDir, ".local", "share", "opencode", "auth.json"),
+          this.env.APPDATA ? path.join(this.env.APPDATA, "opencode", "auth.json") : "",
+        ].filter(Boolean);
     return candidates.find((p) => fs.existsSync(p)) ?? candidates[0] ?? null;
+  }
+
+  private parseSystemOpenCodeAuth(): ParsedOpenCodeAuth {
+    return formatOpenCodeAuthSnapshot(readOpenCodeLocalAuthEntries(this.homeDir, this.env));
   }
 
   private buildManagedHomePath(provider: AiAccountProvider, accountId: string): string {
@@ -766,8 +823,10 @@ export class AiAccountStore {
       account.authMethod = parsed.authMethod;
       account.authDetail = parsed.detail;
     } else if (account.provider === "opencode") {
-      const parsed = parseOpenCodeAuthFile(path.join(account.homeDir, "data", "opencode", "auth.json"));
+      const parsed = parseOpenCodeDataDir(path.join(account.homeDir, "data", "opencode"));
       account.authState = parsed.authState;
+      if (parsed.email) account.email = parsed.email;
+      if (parsed.providerAccountId) account.providerAccountId = parsed.providerAccountId;
       account.planLabel = parsed.providers.length > 0 ? `${parsed.providers.length} 项凭证` : null;
       account.authMethod = parsed.hasOfficialOAuth ? "opencode-oauth" : parsed.providers.length > 0 ? "provider-keys" : null;
       account.authDetail = parsed.detail;
@@ -798,15 +857,12 @@ export class AiAccountStore {
       };
     }
     if (provider === "opencode") {
-      const authPath = this.getSystemOpenCodeAuthPath();
-      const parsed = authPath
-        ? parseOpenCodeAuthFile(authPath)
-        : { authState: "unauthenticated" as const, providers: [], hasOfficialOAuth: false, detail: "尚未配置凭证" };
+      const parsed = this.parseSystemOpenCodeAuth();
       return {
         authState: parsed.authState,
-        email: null,
+        email: parsed.email,
         planLabel: parsed.providers.length > 0 ? `${parsed.providers.length} 项凭证` : null,
-        authMethod: parsed.hasOfficialOAuth ? "opencode-oauth" : null,
+        authMethod: parsed.hasOfficialOAuth ? "opencode-oauth" : parsed.providers.length > 0 ? "provider-keys" : null,
         detail: parsed.detail,
       };
     }
@@ -1419,17 +1475,25 @@ export class AiAccountStore {
     }
 
     // OpenCode (only allow importing non-OAuth provider key configs)
+    const systemParsed = this.parseSystemOpenCodeAuth();
+    if (systemParsed.authState === "unauthenticated") {
+      throw new Error("系统默认 OpenCode 凭证为空，无法导入。");
+    }
+    if (systemParsed.hasOfficialOAuth) {
+      throw new Error(
+        "系统默认 OpenCode 含官方 OAuth 凭证，为避免 Refresh Token 双份轮转冲突，请点击「+ 添加新账号」独立登录。"
+      );
+    }
     const sysAuthPath = this.getSystemOpenCodeAuthPath();
     if (!sysAuthPath || !fs.existsSync(sysAuthPath)) {
-      throw new Error("未检测到系统默认 OpenCode 凭证文件（auth.json）。");
+      throw new Error(
+        "当前系统默认 OpenCode 凭证位于 OpenCode v2 数据库中，请点击「+ 添加新账号」在独立目录中重新配置。"
+      );
     }
     const parsed = parseOpenCodeAuthFile(sysAuthPath);
     if (parsed.authState === "unauthenticated") {
-      throw new Error("系统默认 OpenCode 凭证为空，无法导入。");
-    }
-    if (parsed.hasOfficialOAuth) {
       throw new Error(
-        "系统默认 OpenCode 含官方 OAuth 凭证，为避免 Refresh Token 双份轮转冲突，请点击「+ 添加新账号」独立登录。"
+        "当前系统默认 OpenCode 凭证位于 OpenCode v2 数据库中，请点击「+ 添加新账号」在独立目录中重新配置。"
       );
     }
     const id = `acc_${crypto.randomBytes(6).toString("hex")}`;

@@ -132,6 +132,7 @@ import {
 } from "./message-revision.js";
 import { isRoutingGroupModel, ModelPricingService } from "./model-pricing.js";
 import { MagpieUsageResolver } from "./magpie-usage.js";
+import { AntigravityTranscriptUsageResolver } from "./antigravity-usage.js";
 import { TurnGenerationMetrics } from "./generation-metrics.js";
 import { computeChannelSessionStats, type ActiveTurnTimerState } from "./session-stats.js";
 
@@ -443,6 +444,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly browserControlStore: BrowserControlStore;
   private readonly pricingService: ModelPricingService;
   private readonly magpieUsage: MagpieUsageResolver;
+  private readonly antigravityUsage: AntigravityTranscriptUsageResolver;
   private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
 
   readonly sideChats: SideChats;
@@ -464,11 +466,14 @@ export class CollabEngine implements HubBackendBridge {
     conversationSearchOptions?: ConversationSearchOptions,
     pricingService?: ModelPricingService,
     magpieUsage?: MagpieUsageResolver,
-    private readonly aiAccountStore?: AiAccountStore
+    private readonly aiAccountStore?: AiAccountStore,
+    antigravityUsage?: AntigravityTranscriptUsageResolver
   ) {
     this.pricingService =
       pricingService ?? new ModelPricingService({ dataDir, disableNetworkSync: !dataDir });
     this.magpieUsage = magpieUsage ?? new MagpieUsageResolver(dataDir ? undefined : "");
+    this.antigravityUsage =
+      antigravityUsage ?? new AntigravityTranscriptUsageResolver(dataDir ? undefined : "");
     this.conversationSearch = new ConversationSearchIndex(this.db, conversationSearchOptions);
     this.toolOutputStore = new ToolOutputStore({
       onFlush: (snapshot, delta) => {
@@ -1271,8 +1276,104 @@ export class CollabEngine implements HubBackendBridge {
       this.pricingService,
       channelId,
       activeTimers && activeTimers.size > 0 ? [...activeTimers] : undefined,
-      this.magpieUsage
+      this.magpieUsage,
+      this.antigravityUsage
     );
+  }
+
+  private backfillOrchestratorUsageModels(
+    messageId: string,
+    externalSessionId: string,
+    turnStartMs?: number
+  ): void {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT rowid, channel_id, bot_id, event_key, model, input, output, cached, cache_write, at
+           FROM token_usage
+           WHERE message_id = ? AND runtime = 'antigravity'`
+        )
+        .all(messageId) as Array<{
+        rowid: number;
+        channel_id: string;
+        bot_id: string;
+        event_key: string;
+        model: string;
+        input: number;
+        output: number;
+        cached: number | null;
+        cache_write: number | null;
+        at: string;
+      }>;
+      const pending = rows.filter((r) => isAntigravityOrchestrator(r.model));
+      if (pending.length === 0) return;
+
+      const updateModelStmt = this.db.prepare(
+        `UPDATE token_usage SET model = ?, cached = ?, cache_write = ?, aggregated = 0 WHERE rowid = ?`
+      );
+      const hasStepStmt = this.db.prepare(
+        `SELECT 1 FROM token_usage WHERE message_id = ? AND event_key = ? LIMIT 1`
+      );
+      const deleteRowStmt = this.db.prepare(`DELETE FROM token_usage WHERE rowid = ?`);
+      const upsertSegStmt = this.db.prepare(
+        `INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,cache_write,reported_cost_usd,aggregated,at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
+         input=excluded.input, output=excluded.output, cached=excluded.cached,
+         cache_write=excluded.cache_write, reported_cost_usd=excluded.reported_cost_usd, aggregated=excluded.aggregated, model=excluded.model`
+      );
+
+      for (const row of pending) {
+        const resolved = this.antigravityUsage.resolveOrchestratorUsage({
+          sessionIds: [externalSessionId],
+          reqModel: row.model,
+          eventKey: row.event_key,
+          atMs: Date.parse(row.at),
+          input: Number(row.input) || 0,
+          output: Number(row.output) || 0,
+          cached: row.cached,
+          cacheWrite: row.cache_write,
+          turnStartMs,
+        });
+        if (!resolved || resolved.length === 0) continue;
+        if (resolved.length === 1) {
+          const seg = resolved[0];
+          updateModelStmt.run(seg.actualModel, seg.cached, seg.cacheWrite, row.rowid);
+        } else {
+          this.db.exec("BEGIN IMMEDIATE");
+          try {
+            deleteRowStmt.run(row.rowid);
+            for (const seg of resolved) {
+              if (hasStepStmt.get(messageId, `id:${seg.stepKey}`)) continue;
+              upsertSegStmt.run(
+                messageId,
+                `agy:${seg.stepKey}`,
+                row.channel_id,
+                row.bot_id,
+                "antigravity",
+                seg.actualModel,
+                seg.input,
+                seg.output,
+                seg.cached,
+                seg.cacheWrite,
+                null,
+                0,
+                row.at
+              );
+            }
+            this.db.exec("COMMIT");
+          } catch (err) {
+            try {
+              this.db.exec("ROLLBACK");
+            } catch {
+              // ignore rollback error when no transaction is active
+            }
+            throw err;
+          }
+        }
+      }
+    } catch {
+      // Best-effort post-turn resolution; computeChannelSessionStats also resolves lazily on read.
+    }
   }
 
   private emitChannelStats(channelId: string, traceId: string): void {
@@ -3417,6 +3518,24 @@ export class CollabEngine implements HubBackendBridge {
                     exactTurn: !!ev.requests,
                   })
                 : null;
+            const resolvedAgySegments =
+              !resolvedSegments &&
+              !ev.live &&
+              runtimeType === "antigravity" &&
+              isAntigravityOrchestrator(recordedModel) &&
+              currentExternalSessionId
+                ? this.antigravityUsage.resolveOrchestratorUsage({
+                    sessionIds: [currentExternalSessionId],
+                    reqModel: recordedModel,
+                    eventKey,
+                    atMs: Date.now(),
+                    input,
+                    output,
+                    cached,
+                    cacheWrite,
+                    turnStartMs: turnTimer?.startedAtMs,
+                  })
+                : null;
             if (resolvedSegments && resolvedSegments.length > 0) {
               for (const seg of resolvedSegments) {
                 insertStmt.run(
@@ -3435,9 +3554,37 @@ export class CollabEngine implements HubBackendBridge {
                   nowIso
                 );
               }
+            } else if (resolvedAgySegments && resolvedAgySegments.length > 1) {
+              const hasStepStmt = this.db.prepare(
+                "SELECT 1 FROM token_usage WHERE message_id = ? AND event_key = ? LIMIT 1"
+              );
+              for (const seg of resolvedAgySegments) {
+                if (hasStepStmt.get(botMessage.id, `${keyPrefix}id:${seg.stepKey}`)) continue;
+                insertStmt.run(
+                  botMessage.id,
+                  `${keyPrefix}agy:${seg.stepKey}`,
+                  params.channel.id,
+                  bot.id,
+                  runtimeType,
+                  seg.actualModel,
+                  seg.input,
+                  seg.output,
+                  seg.cached,
+                  seg.cacheWrite,
+                  null,
+                  0,
+                  nowIso
+                );
+              }
             } else {
-              const aggregatedFlag =
-                ev.aggregated !== undefined
+              const singleAgy =
+                resolvedAgySegments && resolvedAgySegments.length === 1
+                  ? resolvedAgySegments[0]
+                  : null;
+              const effectiveModel = singleAgy ? singleAgy.actualModel : recordedModel;
+              const aggregatedFlag = singleAgy
+                ? 0
+                : ev.aggregated !== undefined
                   ? ev.aggregated ? 1 : 0
                   : isTurnAggregatedUsageRuntime(runtimeType) ? 1 : 0;
               insertStmt.run(
@@ -3446,11 +3593,11 @@ export class CollabEngine implements HubBackendBridge {
                 params.channel.id,
                 bot.id,
                 runtimeType,
-                recordedModel,
+                effectiveModel,
                 input,
                 output,
-                cached,
-                cacheWrite ?? null,
+                singleAgy ? singleAgy.cached : cached,
+                singleAgy ? singleAgy.cacheWrite : (cacheWrite ?? null),
                 costUsd ?? null,
                 aggregatedFlag,
                 nowIso
@@ -3680,6 +3827,10 @@ export class CollabEngine implements HubBackendBridge {
       }
       if (signal.aborted) finalStatus = "cancelled";
       await this.checkpoints.finish(checkpoint, finalStatus);
+    }
+
+    if (runtimeType === "antigravity" && currentExternalSessionId) {
+      this.backfillOrchestratorUsageModels(botMessage.id, currentExternalSessionId, turnTimer?.startedAtMs);
     }
 
     // 收口任何残留为 running/pending 的工具调用状态，避免消息完成后 UI 仍显示 running

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
+  isAntigravityOrchestrator,
   isTurnAggregatedUsageRuntime,
   type ChannelSessionStats,
   type CostSource,
@@ -7,6 +8,7 @@ import {
 } from "@haoagent/shared";
 import { isRoutingGroupModel, type ModelPricingService } from "./model-pricing.js";
 import type { MagpieUsageResolver } from "./magpie-usage.js";
+import type { AntigravityTranscriptUsageResolver } from "./antigravity-usage.js";
 import { historicalGeneration } from "./generation-history.js";
 
 export interface ActiveTurnLiveMetrics {
@@ -62,7 +64,7 @@ export function isUsageRecordAggregated(
   aggregated: number | null,
   eventKey?: string
 ): boolean {
-  if (eventKey?.startsWith("magpie:")) return false;
+  if (eventKey?.startsWith("magpie:") || eventKey?.startsWith("agy:")) return false;
   return aggregated === null ? isTurnAggregatedUsageRuntime(runtime) : Boolean(aggregated);
 }
 
@@ -71,7 +73,8 @@ export function computeChannelSessionStats(
   pricing: ModelPricingService,
   channelId: string,
   activeTurn?: ActiveTurnTimerState | ActiveTurnTimerState[] | null,
-  magpieUsage?: MagpieUsageResolver | null
+  magpieUsage?: MagpieUsageResolver | null,
+  antigravityUsage?: AntigravityTranscriptUsageResolver | null
 ): ChannelSessionStats {
   const usageRows = db
     .prepare(
@@ -81,10 +84,16 @@ export function computeChannelSessionStats(
     )
     .all(channelId) as unknown as TokenUsageDbRow[];
 
-  // Load linked external session IDs for this channel only if any row uses a routing group (`group/*`)
+  // Load linked external session IDs for this channel only if any row uses a virtual routing model
+  // (`group/*` via Magpie or `gemini-pro-orchestrator-*` via Antigravity CLI).
   let channelSessionIdsByBot: Map<string, string[]> | null = null;
   let allChannelSessionIds: string[] = [];
-  if (magpieUsage && usageRows.some((r) => isRoutingGroupModel(r.model))) {
+  const needsMagpieSessions = Boolean(magpieUsage && usageRows.some((r) => isRoutingGroupModel(r.model)));
+  const needsAntigravitySessions = Boolean(
+    antigravityUsage &&
+      usageRows.some((r) => r.runtime === "antigravity" && isAntigravityOrchestrator(r.model))
+  );
+  if (needsMagpieSessions || needsAntigravitySessions) {
     channelSessionIdsByBot = new Map();
     const sessRows = db
       .prepare(
@@ -149,11 +158,12 @@ export function computeChannelSessionStats(
         ? null
         : Number(row.reported_cost_usd);
 
-    // If this row recorded a routing group (`group/*`), expand it into actual served model(s) from Magpie usage.jsonl
+    // Expand virtual routing models (`group/*` via Magpie or Antigravity Orchestrator via local transcript)
+    const sessionIds = channelSessionIdsByBot?.get(row.bot_id) ?? allChannelSessionIds;
     const expandedSegments =
       magpieUsage && isRoutingGroupModel(row.model)
         ? magpieUsage.resolveGroupUsage({
-            sessionIds: channelSessionIdsByBot?.get(row.bot_id) ?? allChannelSessionIds,
+            sessionIds,
             reqModel: row.model,
             atMs: Date.parse(row.at),
             input: rawInput,
@@ -161,7 +171,18 @@ export function computeChannelSessionStats(
             cached: rawCached,
             cacheWrite: rawCacheWrite,
           })
-        : null;
+        : antigravityUsage && row.runtime === "antigravity" && isAntigravityOrchestrator(row.model)
+          ? antigravityUsage.resolveOrchestratorUsage({
+              sessionIds,
+              reqModel: row.model,
+              eventKey: row.event_key,
+              atMs: Date.parse(row.at),
+              input: rawInput,
+              output: rawOutput,
+              cached: rawCached,
+              cacheWrite: rawCacheWrite,
+            })
+          : null;
 
     const segments = expandedSegments
       ? expandedSegments.map((seg) => ({

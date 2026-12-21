@@ -584,4 +584,33 @@ describe("antigravity model discovery", () => {
       { type: "runtime_activity", phase: "thinking", message: "Summarizing findings" },
     ]);
   });
+
+  it("prefers per-step usage.model over virtual orchestrator init model when provided", () => {
+    const state = createAntigravityStreamParserState(undefined, "gemini-pro-orchestrator-neon");
+    const events = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 88,
+          state: "DONE",
+          step_type: "agent_response",
+          duration_seconds: 5.0,
+          usage: {
+            model: "gemini-helium-high",
+            input_tokens: 1000,
+            output_tokens: 100,
+            cache_read_tokens: 500,
+          },
+        },
+      }),
+      state
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "usage",
+        key: "step:88",
+        usage: { input: 1500, output: 100, cached: 500, model: "gemini-helium-high" },
+      })
+    );
+  });
 });

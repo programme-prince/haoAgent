@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import type { RuntimeAuthStatus } from "@haoagent/shared";
 
@@ -326,9 +327,24 @@ export async function probeCodexAuthStatus(
   return { authStatus: "unauthenticated", authLabel: "未登录", authDetail: "尚未登录" };
 }
 
-export function parseOpenCodeAuthListOutput(raw: string): string[] {
+export interface OpenCodeLocalAuthSnapshot {
+  providers: string[];
+  hasOfficialOAuth: boolean;
+  email: string | null;
+  providerAccountId: string | null;
+}
+
+interface ParsedOpenCodeAuthList {
+  providers: string[];
+  hasOfficialOAuth: boolean;
+  email: string | null;
+}
+
+export function parseOpenCodeAuthListDetails(raw: string): ParsedOpenCodeAuthList {
   const providers: string[] = [];
-  const seen = new Set<string>();
+  const seenLower = new Set<string>();
+  let hasOfficialOAuth = false;
+  let email: string | null = null;
   const lines = stripAnsi(raw).split(/\r?\n/);
 
   for (const rawLine of lines) {
@@ -348,66 +364,278 @@ export function parseOpenCodeAuthListOutput(raw: string): string[] {
     }
 
     // Match either "Name   API key   stored" / "DeepSeek   DEEPSEEK_API_KEY   environment"
-    // or clack-style "Anthropic oauth" / "OpenAI api"
+    // or "OpenCode   user@example.com   stored" or clack-style "Anthropic oauth" / "OpenAI api"
     const cols = cleaned.split(/\s{2,}/).map((c) => c.trim()).filter(Boolean);
     if (cols.length >= 2) {
       const name = cols[0];
-      if (name && !seen.has(name)) {
-        seen.add(name);
+      const lower = name.toLowerCase();
+      if (name && !seenLower.has(lower)) {
+        seenLower.add(lower);
         providers.push(name);
+      }
+      if (/^opencode$/i.test(name)) {
+        const labelCol = cols[1] ?? "";
+        const sourceCol = cols[2] ?? "";
+        const looksLikeEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(labelCol);
+        const isOAuth = /\boauth\b/i.test(labelCol) || /\boauth\b/i.test(sourceCol);
+        if (looksLikeEmail || isOAuth) {
+          hasOfficialOAuth = true;
+          if (!email && looksLikeEmail) {
+            email = labelCol;
+          }
+        }
       }
       continue;
     }
 
     const tokenMatch = cleaned.match(/^([A-Za-z0-9._-]+)\s+(oauth|api|stored|environment|env)\b/i);
-    if (tokenMatch?.[1] && !seen.has(tokenMatch[1])) {
-      seen.add(tokenMatch[1]);
-      providers.push(tokenMatch[1]);
-    }
-  }
-
-  return providers;
-}
-
-function readOpenCodeLocalAuthEntries(
-  homeDir = os.homedir(),
-  env: NodeJS.ProcessEnv = process.env
-): { providers: string[]; hasOfficialOAuth: boolean } {
-  const xdgOverride = env.XDG_DATA_HOME?.trim();
-  const candidates = xdgOverride
-    ? [path.join(xdgOverride, "opencode", "auth.json")]
-    : [
-        path.join(homeDir, ".local", "share", "opencode", "auth.json"),
-        env.APPDATA ? path.join(env.APPDATA, "opencode", "auth.json") : "",
-      ].filter(Boolean);
-
-  const providers: string[] = [];
-  const seen = new Set<string>();
-  let hasOfficialOAuth = false;
-  for (const filePath of candidates) {
-    const obj = readJsonObject(filePath);
-    if (!obj) continue;
-    for (const [key, val] of Object.entries(obj)) {
-      if (val == null) continue;
-      if (typeof val === "string" && !val.trim()) continue;
-      if (typeof val === "object" && Object.keys(val as Record<string, unknown>).length === 0) {
-        continue;
+    if (tokenMatch?.[1]) {
+      const name = tokenMatch[1];
+      const kind = tokenMatch[2] ?? "";
+      const lower = name.toLowerCase();
+      if (!seenLower.has(lower)) {
+        seenLower.add(lower);
+        providers.push(name);
       }
-      if (!seen.has(key)) {
-        seen.add(key);
-        providers.push(key);
-      }
-      if (
-        /^opencode$/i.test(key) &&
-        typeof val === "object" &&
-        !Array.isArray(val) &&
-        (val as { type?: string }).type === "oauth"
-      ) {
+      if (/^opencode$/i.test(name) && /^oauth$/i.test(kind)) {
         hasOfficialOAuth = true;
       }
     }
   }
-  return { providers, hasOfficialOAuth };
+
+  return { providers, hasOfficialOAuth, email };
+}
+
+export function parseOpenCodeAuthListOutput(raw: string): string[] {
+  return parseOpenCodeAuthListDetails(raw).providers;
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function extractOpenCodeOAuthIdentity(
+  value: unknown,
+  fallbackLabel?: unknown
+): { email: string | null; providerAccountId: string | null } {
+  let email: string | null = null;
+  let providerAccountId: string | null = null;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    const meta =
+      obj.metadata && typeof obj.metadata === "object" && !Array.isArray(obj.metadata)
+        ? (obj.metadata as Record<string, unknown>)
+        : null;
+    email = asNonEmptyString(meta?.email) ?? asNonEmptyString(obj.email);
+    providerAccountId =
+      asNonEmptyString(meta?.accountID) ??
+      asNonEmptyString(meta?.accountId) ??
+      asNonEmptyString(obj.accountID) ??
+      asNonEmptyString(obj.accountId);
+  }
+  if (!email) {
+    const labelStr = asNonEmptyString(fallbackLabel);
+    if (labelStr && labelStr.includes("@")) {
+      email = labelStr;
+    }
+  }
+  return { email, providerAccountId };
+}
+
+function mergeOpenCodeSnapshots(snapshots: OpenCodeLocalAuthSnapshot[]): OpenCodeLocalAuthSnapshot {
+  const providers: string[] = [];
+  const seenLower = new Set<string>();
+  let hasOfficialOAuth = false;
+  let email: string | null = null;
+  let providerAccountId: string | null = null;
+
+  for (const snap of snapshots) {
+    for (const p of snap.providers) {
+      const lower = p.toLowerCase();
+      if (!seenLower.has(lower)) {
+        seenLower.add(lower);
+        providers.push(p);
+      }
+    }
+    if (snap.hasOfficialOAuth) hasOfficialOAuth = true;
+    if (!email && snap.email) email = snap.email;
+    if (!providerAccountId && snap.providerAccountId) {
+      providerAccountId = snap.providerAccountId;
+    }
+  }
+
+  return { providers, hasOfficialOAuth, email, providerAccountId };
+}
+
+function readOpenCodeDbAuthEntries(dbPath: string): OpenCodeLocalAuthSnapshot {
+  const empty: OpenCodeLocalAuthSnapshot = {
+    providers: [],
+    hasOfficialOAuth: false,
+    email: null,
+    providerAccountId: null,
+  };
+  if (!fs.existsSync(dbPath)) return empty;
+
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const providers: string[] = [];
+    const seenLower = new Set<string>();
+    let hasOfficialOAuth = false;
+    let email: string | null = null;
+    let providerAccountId: string | null = null;
+
+    // OpenCode v2 stores active integrations & OAuth credentials in `credential` (active = 1).
+    try {
+      const rows = db
+        .prepare(
+          "SELECT integration_id, label, value FROM credential WHERE active = 1 ORDER BY time_updated DESC"
+        )
+        .all() as Array<{ integration_id?: unknown; label?: unknown; value?: unknown }>;
+
+      for (const row of rows) {
+        const integrationId = asNonEmptyString(row.integration_id);
+        if (!integrationId) continue;
+
+        let parsedVal: unknown = null;
+        if (typeof row.value === "string") {
+          const trimmed = row.value.trim();
+          if (!trimmed) continue;
+          try {
+            parsedVal = JSON.parse(trimmed);
+          } catch {
+            parsedVal = trimmed;
+          }
+        } else if (row.value != null) {
+          parsedVal = row.value;
+        }
+        if (parsedVal == null) continue;
+        if (typeof parsedVal === "string" && !parsedVal.trim()) continue;
+        if (
+          typeof parsedVal === "object" &&
+          !Array.isArray(parsedVal) &&
+          Object.keys(parsedVal as Record<string, unknown>).length === 0
+        ) {
+          continue;
+        }
+
+        const lower = integrationId.toLowerCase();
+        if (!seenLower.has(lower)) {
+          seenLower.add(lower);
+          providers.push(integrationId);
+        }
+
+        if (/^opencode$/i.test(integrationId) && typeof parsedVal === "object" && !Array.isArray(parsedVal)) {
+          const valObj = parsedVal as Record<string, unknown>;
+          const isOAuth =
+            valObj.type === "oauth" ||
+            Boolean(asNonEmptyString(valObj.access) || asNonEmptyString(valObj.refresh));
+          if (isOAuth) {
+            hasOfficialOAuth = true;
+            const identity = extractOpenCodeOAuthIdentity(valObj, row.label);
+            if (!email && identity.email) email = identity.email;
+            if (!providerAccountId && identity.providerAccountId) {
+              providerAccountId = identity.providerAccountId;
+            }
+          }
+        }
+      }
+    } catch {
+      // Table `credential` may not exist in older v2 databases.
+    }
+
+    // Fallback for earlier OpenCode v2 schemas (`control_account`).
+    if (!hasOfficialOAuth) {
+      try {
+        const row = db
+          .prepare(
+            "SELECT email, access_token, refresh_token FROM control_account WHERE active = 1 ORDER BY time_updated DESC LIMIT 1"
+          )
+          .get() as { email?: unknown; access_token?: unknown; refresh_token?: unknown } | undefined;
+        if (row && (asNonEmptyString(row.access_token) || asNonEmptyString(row.refresh_token))) {
+          hasOfficialOAuth = true;
+          if (!seenLower.has("opencode")) {
+            seenLower.add("opencode");
+            providers.push("opencode");
+          }
+          if (!email) email = asNonEmptyString(row.email);
+        }
+      } catch {
+        // Ignore if table does not exist.
+      }
+    }
+
+    return { providers, hasOfficialOAuth, email, providerAccountId };
+  } catch {
+    return empty;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
+function readOpenCodeAuthJsonEntries(filePath: string): OpenCodeLocalAuthSnapshot {
+  const obj = readJsonObject(filePath);
+  if (!obj) {
+    return { providers: [], hasOfficialOAuth: false, email: null, providerAccountId: null };
+  }
+  const providers: string[] = [];
+  const seenLower = new Set<string>();
+  let hasOfficialOAuth = false;
+  let email: string | null = null;
+  let providerAccountId: string | null = null;
+
+  for (const [key, val] of Object.entries(obj)) {
+    if (val == null) continue;
+    if (typeof val === "string" && !val.trim()) continue;
+    if (typeof val === "object" && Object.keys(val as Record<string, unknown>).length === 0) {
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (!seenLower.has(lower)) {
+      seenLower.add(lower);
+      providers.push(key);
+    }
+    if (
+      /^opencode$/i.test(key) &&
+      typeof val === "object" &&
+      !Array.isArray(val) &&
+      (val as { type?: string }).type === "oauth"
+    ) {
+      hasOfficialOAuth = true;
+      const identity = extractOpenCodeOAuthIdentity(val);
+      if (!email && identity.email) email = identity.email;
+      if (!providerAccountId && identity.providerAccountId) {
+        providerAccountId = identity.providerAccountId;
+      }
+    }
+  }
+  return { providers, hasOfficialOAuth, email, providerAccountId };
+}
+
+export function readOpenCodeDataDirAuth(dataDir: string): OpenCodeLocalAuthSnapshot {
+  return mergeOpenCodeSnapshots([
+    readOpenCodeDbAuthEntries(path.join(dataDir, "opencode.db")),
+    readOpenCodeAuthJsonEntries(path.join(dataDir, "auth.json")),
+  ]);
+}
+
+export function readOpenCodeLocalAuthEntries(
+  homeDir = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env
+): OpenCodeLocalAuthSnapshot {
+  const xdgOverride = env.XDG_DATA_HOME?.trim();
+  const dataDirs = xdgOverride
+    ? [path.join(xdgOverride, "opencode")]
+    : [
+        path.join(homeDir, ".local", "share", "opencode"),
+        env.APPDATA ? path.join(env.APPDATA, "opencode") : "",
+      ].filter(Boolean);
+
+  return mergeOpenCodeSnapshots(dataDirs.map((dir) => readOpenCodeDataDirAuth(dir)));
 }
 
 export async function probeOpenCodeAuthStatus(
@@ -416,7 +644,11 @@ export async function probeOpenCodeAuthStatus(
   homeDir = os.homedir()
 ): Promise<RuntimeAuthProbeResult> {
   let cliSucceeded = false;
-  let providers: string[] = [];
+  let cliParsed: ParsedOpenCodeAuthList = {
+    providers: [],
+    hasOfficialOAuth: false,
+    email: null,
+  };
 
   const listArgs = env.XDG_DATA_HOME?.trim()
     ? ["auth", "list", "--standalone"]
@@ -429,17 +661,32 @@ export async function probeOpenCodeAuthStatus(
       windowsHide: true,
     });
     cliSucceeded = true;
-    providers = parseOpenCodeAuthListOutput(`${stdout || ""}\n${stderr || ""}`);
+    cliParsed = parseOpenCodeAuthListDetails(`${stdout || ""}\n${stderr || ""}`);
   } catch {
-    // Fallback to auth.json check below
+    // Fallback to local SQLite/auth.json check below
   }
 
   const local = readOpenCodeLocalAuthEntries(homeDir, env);
-  for (const name of local.providers) {
-    if (!providers.includes(name)) providers.push(name);
+  const providers: string[] = [];
+  const seenLower = new Set<string>();
+  for (const name of [...cliParsed.providers, ...local.providers]) {
+    const lower = name.toLowerCase();
+    if (!seenLower.has(lower)) {
+      seenLower.add(lower);
+      providers.push(name);
+    }
   }
+  const hasOfficialOAuth = local.hasOfficialOAuth || cliParsed.hasOfficialOAuth;
+  const email = local.email ?? cliParsed.email;
 
-  if (local.hasOfficialOAuth) {
+  if (hasOfficialOAuth) {
+    if (email) {
+      return {
+        authStatus: "authenticated",
+        authLabel: "已登录",
+        authDetail: `已登录 OpenCode 官方账号（${email}）`,
+      };
+    }
     const preview = providers.slice(0, 3).join("、");
     const suffix = providers.length > 3 ? ` 等 ${providers.length} 项` : "";
     return {

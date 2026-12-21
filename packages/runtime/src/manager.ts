@@ -244,6 +244,33 @@ function formatCopyableLoginCommand(
   return `${shPrefix} ${fullCmd}`;
 }
 
+export function buildWindowsLoginScript(title: string, fullCmd: string): string {
+  const safeTitle = title.replace(/[&|<>^%"]/g, " ");
+  return [
+    "@echo off",
+    "chcp 65001 >nul",
+    "setlocal",
+    `title haoAgent - ${safeTitle}`,
+    "echo ============================================================",
+    `echo   haoAgent: ${safeTitle}`,
+    "echo ============================================================",
+    "echo.",
+    `call ${fullCmd}`,
+    'set "HAOAGENT_LOGIN_EXIT=%ERRORLEVEL%"',
+    "echo.",
+    "echo ------------------------------------------------------------",
+    'if not "%HAOAGENT_LOGIN_EXIT%"=="0" goto :login_failed',
+    "echo 授权已完成，可关闭此窗口，并在 haoAgent「AI 账户」中点击保存或刷新状态。",
+    "goto :login_done",
+    ":login_failed",
+    "echo 登录失败（退出码：%HAOAGENT_LOGIN_EXIT%），请查看上方错误信息并处理后重试。",
+    ":login_done",
+    "echo ------------------------------------------------------------",
+    "endlocal",
+    "",
+  ].join("\r\n");
+}
+
 function launchWindowsVisibleTerminal(
   title: string,
   fullCmd: string,
@@ -254,22 +281,7 @@ function launchWindowsVisibleTerminal(
     os.tmpdir(),
     `${LOGIN_SCRIPT_PREFIX}${crypto.randomBytes(6).toString("hex")}.cmd`
   );
-  const safeTitle = title.replace(/[&|<>^%"]/g, " ");
-  const scriptContent = [
-    "@echo off",
-    "chcp 65001 >nul",
-    `title haoAgent - ${safeTitle}`,
-    "echo ============================================================",
-    `echo   haoAgent: ${safeTitle}`,
-    "echo ============================================================",
-    "echo.",
-    `call ${fullCmd}`,
-    "echo.",
-    "echo ------------------------------------------------------------",
-    "echo 授权完成后可关闭此窗口，并在 haoAgent「AI 账户」中点击刷新状态。",
-    "echo ------------------------------------------------------------",
-    "",
-  ].join("\r\n");
+  const scriptContent = buildWindowsLoginScript(title, fullCmd);
   fs.writeFileSync(batPath, scriptContent, { encoding: "utf8" });
 
   return new Promise<void>((resolve, reject) => {

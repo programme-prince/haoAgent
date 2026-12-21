@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { startDaemonServer } from "../server.js";
 import { openDaemonDatabase } from "../db/schema.js";
@@ -581,5 +582,101 @@ describe("AiAccountStore", () => {
     expect(tokens("antigravity")).toBe(1_000);
     expect(tokens("codex-app")).toBe(0);
     expect(tokens("opencode")).toBe(0);
+  });
+
+  it("reads OpenCode v2 SQLite OAuth credentials for system default and isolated accounts", async () => {
+    const root = createTempDir();
+    const homeDir = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const sysOpenCodeDir = path.join(homeDir, ".local", "share", "opencode");
+    fs.mkdirSync(sysOpenCodeDir, { recursive: true });
+    fs.writeFileSync(path.join(sysOpenCodeDir, "auth.json"), "{}", "utf8");
+
+    const seedOpenCodeDb = (
+      dbPath: string,
+      rows: Array<{ id: string; integrationId: string; label: string; value: unknown; active: number | null }>
+    ) => {
+      const ocDb = new DatabaseSync(dbPath);
+      try {
+        ocDb.exec(`
+          CREATE TABLE credential (
+            id TEXT PRIMARY KEY,
+            integration_id TEXT NOT NULL,
+            label TEXT,
+            value TEXT NOT NULL,
+            active INTEGER,
+            time_created INTEGER,
+            time_updated INTEGER
+          );
+        `);
+        const stmt = ocDb.prepare(
+          `INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        );
+        rows.forEach((r, idx) => {
+          stmt.run(r.id, r.integrationId, r.label, JSON.stringify(r.value), r.active, 1000 + idx, 1000 + idx);
+        });
+      } finally {
+        ocDb.close();
+      }
+    };
+
+    seedOpenCodeDb(path.join(sysOpenCodeDir, "opencode.db"), [
+      {
+        id: "cred_old",
+        integrationId: "qingyangwanxi",
+        label: "API key",
+        value: { type: "key", key: "sk-old" },
+        active: null,
+      },
+      {
+        id: "cred_oauth",
+        integrationId: "opencode",
+        label: "gh-user@example.com",
+        value: {
+          type: "oauth",
+          access: "st_sys",
+          refresh: "rt_sys",
+          metadata: { email: "gh-user@example.com", accountID: "user_sys" },
+        },
+        active: 1,
+      },
+    ]);
+
+    const store = new AiAccountStore({ dataDir, homeDir, env: {} });
+    const snapshot = await store.getSnapshot();
+    const opencodeGroup = snapshot.providers.find((p) => p.provider === "opencode")!;
+    expect(opencodeGroup.systemDefaultStatus).toEqual({
+      authState: "authenticated",
+      email: "gh-user@example.com",
+      planLabel: "1 项凭证",
+      authMethod: "opencode-oauth",
+      detail: "已登录（gh-user@example.com）",
+    });
+
+    await expect(store.importCurrentAccount("opencode")).rejects.toThrow("Refresh Token");
+
+    // Managed isolated OpenCode account logging in via OpenCode v2 opencode.db
+    const prep = store.prepareAccountForLogin("opencode", { displayName: "OpenCode 工作号" });
+    seedOpenCodeDb(path.join(prep.account!.homeDir!, "data", "opencode", "opencode.db"), [
+      {
+        id: "cred_iso",
+        integrationId: "opencode",
+        label: "work@example.com",
+        value: {
+          type: "oauth",
+          access: "st_work",
+          refresh: "rt_work",
+          metadata: { email: "work@example.com", accountID: "user_work" },
+        },
+        active: 1,
+      },
+    ]);
+    const finalized = (await store.finalizeAccountLogin("opencode", prep.account!.id))!;
+    expect(finalized.authState).toBe("authenticated");
+    expect(finalized.email).toBe("work@example.com");
+    expect(finalized.providerAccountId).toBe("user_work");
+    expect(finalized.authMethod).toBe("opencode-oauth");
+    expect(finalized.authDetail).toBe("已登录（work@example.com）");
   });
 });
