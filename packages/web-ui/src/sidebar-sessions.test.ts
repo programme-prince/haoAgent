@@ -171,7 +171,7 @@ describe("sidebar-sessions helpers", () => {
     expect(searching.sessionListCanToggle).toBe(false);
   });
 
-  it("keeps project sessions flat without bot avatars when single-bot and no worktrees exist", () => {
+  it("keeps single-bot project sessions flat while always showing bot avatars consistently", () => {
     const root = "D:\\Desktop\\Agent\\haoAgent";
     const s1 = makeChannel({ id: "ch_p1", memberBotIds: ["haohao"], workspaceRoot: root });
     const s2 = makeChannel({ id: "ch_p2", memberBotIds: ["haohao"], workspaceRoot: `${root}\\` });
@@ -182,13 +182,49 @@ describe("sidebar-sessions helpers", () => {
       visibleRows: [s1, s2],
     });
     expect(model.hasWorktrees).toBe(false);
-    expect(model.showBotAvatars).toBe(false);
+    expect(model.showBotAvatars).toBe(true);
+    expect(model.hasMultipleBots).toBe(false);
+    expect(model.botGroups.map((g) => ({ botId: g.botId, ids: g.rows.map((r) => r.id) }))).toEqual([
+      { botId: "haohao", ids: ["ch_p1", "ch_p2"] },
+    ]);
     expect(model.groups).toHaveLength(1);
     expect(model.groups[0].key).toBe("main");
     expect(model.groups[0].rows.map((r) => r.id)).toEqual(["ch_p1", "ch_p2"]);
   });
 
-  it("groups by worktree with main directory first and shows bot avatars only when multiple bots participate", () => {
+  it("groups multi-bot project sessions by bot and keeps child sub-sessions under their parent root's bot", () => {
+    const root = "D:\\Desktop\\Agent\\haoAgent";
+    const a1 = makeChannel({ id: "ch_a1", memberBotIds: ["haohao"], workspaceRoot: root });
+    const b1 = makeChannel({ id: "ch_b1", memberBotIds: ["maomao"], workspaceRoot: root });
+    const a1Sub = makeChannel({
+      id: "ch_a1_sub",
+      memberBotIds: ["maomao"],
+      workspaceRoot: root,
+      session: {
+        runtimeType: "claude-sdk",
+        approvalPolicy: "auto-safe",
+        primary: false,
+        parentSessionId: "ch_a1",
+        busy: false,
+      },
+    });
+    const a2 = makeChannel({ id: "ch_a2", memberBotIds: ["haohao"], workspaceRoot: root });
+
+    const model = buildProjectSidebarModel({
+      project: { root },
+      allSessions: [a1, a1Sub, b1, a2],
+      visibleRows: [a1, a1Sub, b1, a2],
+    });
+    expect(model.hasWorktrees).toBe(false);
+    expect(model.showBotAvatars).toBe(true);
+    expect(model.hasMultipleBots).toBe(true);
+    expect(model.botGroups.map((g) => ({ botId: g.botId, ids: g.rows.map((r) => r.id) }))).toEqual([
+      { botId: "haohao", ids: ["ch_a1", "ch_a1_sub", "ch_a2"] },
+      { botId: "maomao", ids: ["ch_b1"] },
+    ]);
+  });
+
+  it("groups by worktree with main directory first and categorizes bots inside each worktree group", () => {
     const root = "D:\\Desktop\\Agent\\haoAgent";
     const wtA = makeChannel({
       id: "ch_wt_a",
@@ -196,9 +232,14 @@ describe("sidebar-sessions helpers", () => {
       workspaceRoot: `${root}\\.haoagent\\worktrees\\feat-ui`,
       worktreeBranch: "feat/ui",
     });
-    const mainSession = makeChannel({
-      id: "ch_main",
+    const mainSessionA = makeChannel({
+      id: "ch_main_a",
       memberBotIds: ["maomao"],
+      workspaceRoot: root,
+    });
+    const mainSessionB = makeChannel({
+      id: "ch_main_b",
+      memberBotIds: ["haohao"],
       workspaceRoot: root,
     });
     const wtB = makeChannel({
@@ -210,15 +251,43 @@ describe("sidebar-sessions helpers", () => {
 
     const model = buildProjectSidebarModel({
       project: { root },
-      allSessions: [wtA, mainSession, wtB],
-      visibleRows: [wtA, mainSession, wtB],
+      allSessions: [wtA, mainSessionA, mainSessionB, wtB],
+      visibleRows: [wtA, mainSessionA, mainSessionB, wtB],
     });
     expect(model.hasWorktrees).toBe(true);
     expect(model.showBotAvatars).toBe(true);
-    expect(model.groups.map((g) => ({ label: g.label, isWorktree: g.isWorktree, ids: g.rows.map((r) => r.id) }))).toEqual([
-      { label: "主目录", isWorktree: false, ids: ["ch_main"] },
-      { label: "feat/ui", isWorktree: true, ids: ["ch_wt_a"] },
-      { label: "fix/api", isWorktree: true, ids: ["ch_wt_b"] },
+    expect(model.hasMultipleBots).toBe(true);
+    expect(model.groups.map((g) => ({
+      label: g.label,
+      isWorktree: g.isWorktree,
+      hasMultipleBots: g.hasMultipleBots,
+      ids: g.rows.map((r) => r.id),
+      bots: g.botGroups.map((bg) => ({ botId: bg.botId, ids: bg.rows.map((r) => r.id) })),
+    }))).toEqual([
+      {
+        label: "主目录",
+        isWorktree: false,
+        hasMultipleBots: true,
+        ids: ["ch_main_a", "ch_main_b"],
+        bots: [
+          { botId: "maomao", ids: ["ch_main_a"] },
+          { botId: "haohao", ids: ["ch_main_b"] },
+        ],
+      },
+      {
+        label: "feat/ui",
+        isWorktree: true,
+        hasMultipleBots: false,
+        ids: ["ch_wt_a"],
+        bots: [{ botId: "haohao", ids: ["ch_wt_a"] }],
+      },
+      {
+        label: "fix/api",
+        isWorktree: true,
+        hasMultipleBots: false,
+        ids: ["ch_wt_b"],
+        bots: [{ botId: "haohao", ids: ["ch_wt_b"] }],
+      },
     ]);
   });
 

@@ -285,9 +285,9 @@ export function SubsessionRoutingSettings(props: {
           disabled={probing}
           onClick={async () => {
             setProbing(true);
-            await props.onRefresh(true);
+            const ok = await props.onRefresh(true);
             setProbing(false);
-            props.onToast("已刷新各引擎可用模型列表");
+            props.onToast(ok === false ? "刷新失败，无法连接 Daemon 或查询运行时状态" : "已刷新各引擎可用模型列表");
           }}
         >
           <IconRefresh size={13} /> {probing ? "刷新中..." : "刷新模型列表"}

@@ -68,7 +68,7 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
     }
   });
 
-  startDaemonServer({ host, port })
+  startDaemonServer({ host, port, warmupRuntimes: true })
     .then((daemon) => {
       activeDaemon = daemon;
       if (pendingPrivacyKey) {

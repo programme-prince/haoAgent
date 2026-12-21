@@ -12,7 +12,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "node ../../scripts/run-tests.mjs vitest run"
   },
   "dependencies": {
     "@haoagent/hub-mcp": "workspace:*",

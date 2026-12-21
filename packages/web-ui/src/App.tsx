@@ -495,6 +495,7 @@ export function App() {
   const activeFileTabIdRef = useRef(activeFileTabId);
   activeFileTabIdRef.current = activeFileTabId;
   const refreshCoreSeqRef = useRef(0);
+  const refreshRuntimesSeqRef = useRef(0);
   const channelMutationEpochRef = useRef(0);
   const channelRefreshMutationsRef = useRef<Map<string, ChannelRefreshMutation<ChannelRecord>>>(new Map());
   const recordChannelUpsert = (channel: ChannelRecord) => {
@@ -2035,16 +2036,29 @@ export function App() {
 
   const loadApprovals = () => refreshApprovals(async () => (await api.listPendingApprovals()).approvals);
   const loadNotifications = () => refreshNotifications(async () => (await api.listNotifications({ limit: 200 })).notifications);
+  const refreshRuntimes = async (forceRefresh = false): Promise<boolean> => {
+    const reqSeq = ++refreshRuntimesSeqRef.current;
+    try {
+      const rRes = await api.getRuntimesHealth(forceRefresh);
+      if (reqSeq !== refreshRuntimesSeqRef.current) return true;
+      setRuntimes(rRes.runtimes);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const refreshCore = async (forceRuntimeRefresh = false) => {
     const reqSeq = ++refreshCoreSeqRef.current;
     const startEpoch = channelMutationEpochRef.current;
     void recoverProjectRuns().catch(error => showToastMsg(error.message));
+    // Kick off runtime health check in parallel without blocking fast local SQLite data
+    // (bots, projects, channels). Only await it when the caller explicitly requested a forced probe.
+    const runtimeRefreshPromise = refreshRuntimes(forceRuntimeRefresh);
     try {
-      const [bRes, cRes, aRes, rRes, sRes, mRes, oRes] = await Promise.all([
+      const [bRes, cRes, aRes, sRes, mRes, oRes] = await Promise.all([
         api.listBots(),
         api.listChannels(),
         api.listArchivedChannels(),
-        api.getRuntimesHealth(forceRuntimeRefresh),
         api.getSystemInfo(),
         api.listMcpServers(),
         api.listOffers({ status: "pending" }),
@@ -2052,7 +2066,9 @@ export function App() {
         loadNotifications(),
       ]);
       // Drop superseded refresh responses so an older slow refresh never overwrites a newer one.
-      if (reqSeq !== refreshCoreSeqRef.current) return true;
+      if (reqSeq !== refreshCoreSeqRef.current) {
+        return forceRuntimeRefresh ? await runtimeRefreshPromise : true;
+      }
       const effectiveChannels = mergeRefreshedChannels(
         cRes.channels,
         channelRefreshMutationsRef.current,
@@ -2063,7 +2079,6 @@ export function App() {
       setChannels(effectiveChannels);
       setProjects(cRes.projects ?? []);
       setArchivedChannels(aRes.channels);
-      setRuntimes(rRes.runtimes);
       setSystemInfo(sRes);
       setMcpServers(mRes.servers);
       setOffers(oRes.offers);
@@ -2103,6 +2118,9 @@ export function App() {
       if (reconciled.activeFileTabId !== activeFileTabIdRef.current) {
         activeFileTabIdRef.current = reconciled.activeFileTabId;
         setActiveFileTabId(reconciled.activeFileTabId);
+      }
+      if (forceRuntimeRefresh) {
+        return await runtimeRefreshPromise;
       }
       return true;
     } catch (err) {
@@ -2281,8 +2299,10 @@ export function App() {
       } else if (ev.type === "accounts.updated") {
         window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", { detail: ev }));
         if (ev.reason === "auto-switch" || ev.reason === "selected") {
-          void api.getRuntimesHealth(false).then((res) => setRuntimes(res.runtimes)).catch(() => {});
+          void refreshRuntimes(false);
         }
+      } else if (ev.type === "runtimes.updated") {
+        void refreshRuntimes(false);
       } else if (
         ev.type === "notification.created" ||
         ev.type === "notification.updated" ||

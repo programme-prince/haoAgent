@@ -243,6 +243,7 @@ export interface DaemonServerOptions {
   seedDefaults?: boolean;
   watchMemoryFiles?: boolean;
   startAutomationScheduler?: boolean;
+  warmupRuntimes?: boolean;
   githubReader?: GitHubReader;
 }
 
@@ -1313,10 +1314,35 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
         const forceRefresh = url.searchParams.get("refresh") === "1";
         const [runtimes, accountsSnapshot] = await Promise.all([
-          runtimeManager.checkAllHealth(overrides, { forceRefresh }),
+          runtimeManager.checkAllHealth(
+            overrides,
+            forceRefresh
+              ? { forceRefresh: true, checkUpdates: true }
+              : {
+                  checkUpdates: false,
+                  allowStale: true,
+                  onRevalidated: () => {
+                    eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "revalidated" });
+                  },
+                }
+          ),
           aiAccountStore.getSnapshot().catch(() => null),
         ]);
+        // Refresh version metadata regardless of warmup mode so embedders that start
+        // the daemon without warmupRuntimes still get hasUpdate/latestVersion after TTL expiry.
+        void runtimeManager
+          .refreshLatestVersions()
+          .then((changed) => {
+            if (changed) {
+              eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
+            }
+          })
+          .catch(() => {});
         const enriched = enrichRuntimeHealthWithAccounts(runtimes, accountsSnapshot);
+        if (forceRefresh) {
+          // Let other connected clients pick up the forced re-detect result.
+          eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "refresh" });
+        }
         sendJson(res, 200, { runtimes: enriched });
         return;
       }
@@ -3420,6 +3446,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   collabEngine.recoverCollaboration();
   automationEngine.recoverInterruptedRuns();
   pulls.start();
+  if (options.warmupRuntimes === true) {
+    const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+    void runtimeManager
+      .checkAllHealth(overrides, { checkUpdates: false })
+      .then(() => {
+        // No WS client can be subscribed yet; connecting clients fetch fresh /health anyway.
+        return runtimeManager.refreshLatestVersions();
+      })
+      .then((changed) => {
+        if (changed) {
+          eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "updates" });
+        }
+      })
+      .catch(() => {});
+  }
   return {
     get port() {
       return actualPort;

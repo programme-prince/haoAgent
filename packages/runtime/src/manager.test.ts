@@ -435,6 +435,95 @@ describe("RuntimeManager registered CLI adapters", () => {
     expect(r6.find((r) => r.type === "mock")?.version).toBe("1.0.4");
   });
 
+  it("supports stale-while-revalidate and background latest-version refresh without blocking local probes", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ version: "2.0.0" })));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const manager = new RuntimeManager();
+      for (const rt of ["claude-sdk", "codex-app", "opencode", "pi", "acp", "pty", "mock"] as const) {
+        const adapter = manager.getAdapter(rt);
+        manager.register({
+          ...adapter,
+          checkHealth: async () => ({
+            type: rt,
+            displayName: rt,
+            description: "",
+            available: false,
+            models: [],
+            isDebug: false,
+          }),
+        });
+      }
+      let probeCount = 0;
+      let releaseSecondProbe!: () => void;
+      const secondProbeGate = new Promise<void>((resolve) => {
+        releaseSecondProbe = resolve;
+      });
+      const agyBase = manager.getAdapter("antigravity");
+      manager.register({
+        ...agyBase,
+        checkHealth: vi.fn(async () => {
+          probeCount += 1;
+          if (probeCount === 2) await secondProbeGate;
+          return {
+            type: "antigravity" as const,
+            displayName: "Antigravity CLI",
+            description: "",
+            available: true,
+            version: `1.0.${probeCount}`,
+            binaryPath: "/fake/agy",
+            models: [],
+            isDebug: false,
+          };
+        }),
+      });
+
+      // Cold local probe skips remote version check
+      const initial = await manager.checkAllHealth(undefined, { checkUpdates: false });
+      expect(initial.find((r) => r.type === "antigravity")).toMatchObject({
+        version: "1.0.1",
+        latestVersion: undefined,
+        hasUpdate: false,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(0);
+
+      // Background version refresh populates latestVersion onto cache
+      const changed = await manager.refreshLatestVersions();
+      expect(changed).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const afterVersion = await manager.checkAllHealth(undefined, { checkUpdates: false });
+      expect(afterVersion.find((r) => r.type === "antigravity")).toMatchObject({
+        version: "1.0.1",
+        latestVersion: "2.0.0",
+        hasUpdate: true,
+      });
+
+      // Advance past TTL: allowStale returns cached 1.0.1 immediately while revalidating in background
+      vi.advanceTimersByTime(6 * 60 * 1000);
+      let revalidated = false;
+      const stale = await manager.checkAllHealth(undefined, {
+        checkUpdates: false,
+        allowStale: true,
+        onRevalidated: () => {
+          revalidated = true;
+        },
+      });
+      expect(stale.find((r) => r.type === "antigravity")?.version).toBe("1.0.1");
+      expect(probeCount).toBe(2);
+      expect(revalidated).toBe(false);
+
+      // Once background probe finishes, callback fires and cache has 1.0.2
+      releaseSecondProbe();
+      await vi.waitFor(() => expect(revalidated).toBe(true));
+      const fresh = await manager.checkAllHealth(undefined, { checkUpdates: false });
+      expect(fresh.find((r) => r.type === "antigravity")?.version).toBe("1.0.2");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("probes Antigravity latest version from its official manifest and degrades gracefully offline", async () => {
     const platform = resolveManifestPlatform();
     expect(platform).toBeTruthy();
