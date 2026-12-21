@@ -150,7 +150,12 @@ describe("review turns", () => {
 
   it("counts missing and excluded patches", () => {
     const tool = edit("e", "demo.ts", "a", "b");
-    expect(reviewCoverage([message("m", "bot", [{ ...tool, args: {} }, { ...tool, status: "error" }])]))
-      .toMatchObject({ missing: 1, skipped: 1 });
+    expect(reviewCoverage([message("m", "bot", [
+      { ...tool, args: {} },
+      { ...tool, status: "error" },
+      { callId: "agy-write", toolName: "write_to_file", args: { Path: "a.ts" }, status: "completed" },
+      { callId: "agy-edit", toolName: "replace_file_content", args: { TargetFile: "b.ts" }, status: "completed" },
+      { callId: "agy-multi", toolName: "multi_replace_file_content", args: { TargetFile: "c.ts" }, status: "completed" },
+    ])])).toMatchObject({ missing: 4, skipped: 1 });
   });
 });

@@ -62,7 +62,7 @@ export function toolFilePaths(tool: ToolCallSnapshot): string[] {
     return args.changes.flatMap(change => [change?.path, change?.kind?.move_path, change?.kind?.movePath]
       .filter((value): value is string => typeof value === "string"));
   }
-  const path = args.file_path ?? args.path ?? args.target_file;
+  const path = args.file_path ?? args.path ?? args.Path ?? args.target_file ?? args.TargetFile ?? args.AbsolutePath;
   return typeof path === "string" ? [path] : [];
 }
 

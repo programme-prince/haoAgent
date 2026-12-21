@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ToolCallSnapshot } from "@haoagent/shared";
-import { indexProject, planChatFileOpen, resolveChatFile } from "./chat-files.js";
+import { indexProject, planChatFileOpen, resolveChatFile, toolFilePaths } from "./chat-files.js";
 import { fileChangeRows, fileChanges } from "./file-changes.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { MessageTimeline } from "./components/ActivityTrace.js";
@@ -151,5 +151,51 @@ describe("file changes in the timeline", () => {
       { kind: "remove", oldNumber: 1, text: "old" },
       { kind: "add", newNumber: 1, text: "new" },
     ]);
+  });
+
+  it("extracts Antigravity PascalCase Path labels and renders synthesized filePatch diffs", () => {
+    const readTool: ToolCallSnapshot = {
+      callId: "agy-read",
+      toolName: "read_file",
+      args: { Path: "D:\\Desktop\\Agent\\haoAgent\\packages\\runtime\\src\\manager.test.ts" },
+      status: "completed",
+    };
+    const editToolRunning: ToolCallSnapshot = {
+      callId: "agy-edit-running",
+      toolName: "edit_file",
+      args: { Path: "D:\\Desktop\\Agent\\haoAgent\\packages\\runtime\\src\\manager.test.ts" },
+      status: "running",
+    };
+    const editToolPatched: ToolCallSnapshot = {
+      callId: "agy-edit-done",
+      toolName: "edit_file",
+      args: { Path: "D:\\Desktop\\Agent\\haoAgent\\packages\\runtime\\src\\manager.test.ts" },
+      status: "completed",
+      filePatch: {
+        path: "D:\\Desktop\\Agent\\haoAgent\\packages\\runtime\\src\\manager.test.ts",
+        kind: "update",
+        lines: ["@@ -1,2 +1,2 @@", "-const a = 1;", "+const a = 2;", " const b = 3;"],
+      },
+    };
+
+    expect(toolFilePaths(readTool)).toEqual([
+      "D:\\Desktop\\Agent\\haoAgent\\packages\\runtime\\src\\manager.test.ts",
+    ]);
+
+    const html = renderToStaticMarkup(React.createElement(MessageTimeline, {
+      messageId: "agy-1",
+      status: "streaming",
+      content: "",
+      thought: "",
+      toolCalls: [readTool, editToolRunning, editToolPatched],
+      mentionTokens: [],
+      workspace: "D:\\Desktop\\Agent\\haoAgent",
+      onOpenFile: files.open,
+    }));
+
+    expect(html).toContain("src/manager.test.ts");
+    expect(html).not.toContain(">文件<");
+    expect(html).toContain('class="file-add-count">+1');
+    expect(html).toContain('class="file-remove-count">−1');
   });
 });

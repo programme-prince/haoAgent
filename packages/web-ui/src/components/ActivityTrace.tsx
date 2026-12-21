@@ -386,16 +386,22 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   }
 
   if (lower === "read" || lower === "read_file" || lower === "view_file") {
-    const p = pickStr(args, ["file_path", "path", "target_file"]);
+    const p = pickStr(args, ["file_path", "path", "Path", "target_file", "TargetFile", "AbsolutePath"]);
     return { verb: "读取文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "read" };
   }
 
-  if (lower === "edit" || lower === "multiedit" || lower === "edit_file" || lower === "replace_file_content") {
-    const p = pickStr(args, ["file_path", "path", "target_file"]);
+  if (
+    lower === "edit" ||
+    lower === "multiedit" ||
+    lower === "edit_file" ||
+    lower === "replace_file_content" ||
+    lower === "multi_replace_file_content"
+  ) {
+    const p = pickStr(args, ["file_path", "path", "Path", "target_file", "TargetFile", "AbsolutePath"]);
     return { verb: "编辑文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
   }
-  if (lower === "write" || lower === "write_file" || lower === "filechange" || itemType === "filechange") {
-    const p = pickStr(args, ["file_path", "path", "target_file"]);
+  if (lower === "write" || lower === "write_file" || lower === "write_to_file" || lower === "filechange" || itemType === "filechange") {
+    const p = pickStr(args, ["file_path", "path", "Path", "target_file", "TargetFile", "AbsolutePath"]);
     return { verb: "写入文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
   }
 
@@ -421,22 +427,22 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   }
 
   if (lower === "ls" || lower === "list_dir" || lower === "listdir") {
-    const p = pickStr(args, ["path", "dir", "directory"]);
+    const p = pickStr(args, ["path", "Path", "dir", "directory", "DirectoryPath"]);
     return { verb: "查看目录", target: p ? basenameOf(p) : ".", fullTarget: p || undefined, category: "read" };
   }
-  if (lower === "grep" || lower === "glob" || lower === "search" || lower === "find_by_name") {
-    const pat = pickStr(args, ["pattern", "query", "regex"]);
-    const p = pickStr(args, ["path", "dir"]);
+  if (lower === "grep" || lower === "glob" || lower === "search" || lower === "find_by_name" || lower === "grep_search") {
+    const pat = pickStr(args, ["pattern", "Pattern", "query", "Query", "regex"]);
+    const p = pickStr(args, ["path", "Path", "dir", "SearchPath", "SearchDirectory"]);
     const label = pat ? `"${pat.slice(0, 48)}"${p ? ` · ${basenameOf(p)}` : ""}` : p ? basenameOf(p) : "代码库";
     return { verb: "搜索", target: label, fullTarget: pat || p || undefined, category: "search" };
   }
 
   if (lower === "websearch" || lower === "search_web") {
-    const q = pickStr(args, ["query", "q"]);
+    const q = pickStr(args, ["query", "Query", "q"]);
     return { verb: "检索网页", target: q ? q.slice(0, 64) : "网络信息", fullTarget: q || undefined, category: "search" };
   }
-  if (lower === "webfetch" || lower === "fetch") {
-    const u = pickStr(args, ["url"]);
+  if (lower === "webfetch" || lower === "fetch" || lower === "read_url_content") {
+    const u = pickStr(args, ["url", "Url"]);
     return { verb: "抓取网页", target: u ? u.slice(0, 72) : "URL", fullTarget: u || undefined, category: "read" };
   }
 

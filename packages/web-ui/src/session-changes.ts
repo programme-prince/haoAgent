@@ -134,7 +134,7 @@ export function reviewCoverage(replies: readonly MessageRecord[]) {
     for (const tool of reply.toolCalls ?? []) {
       if (tool.status !== "completed" || tool.filePatch?.staged) { skipped++; continue; }
       if (tool.filePatch ? !tool.filePatch.lines.length :
-        /^(filechange|write(_file)?|edit(_file)?|multiedit|apply_patch)$/i.test(tool.toolName) &&
+        /^(filechange|write(_file|_to_file)?|edit(_file)?|multiedit|replace_file_content|multi_replace_file_content|apply_patch)$/i.test(tool.toolName) &&
         !fileChanges(tool).some(file => file.path && file.lines.length)) missing++;
     }
   }

@@ -613,4 +613,151 @@ describe("antigravity model discovery", () => {
       })
     );
   });
+
+  it("synthesizes filePatch diffs for edit_file and write_file when captureFilePatches is enabled", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-agy-patch-"));
+    try {
+      const targetFile = path.join(dir, "manager.test.ts");
+      fs.writeFileSync(targetFile, "const before = 1;\nconst keep = 2;\n", "utf8");
+
+      const state = createAntigravityStreamParserState(undefined, "gemini-helium-high", {
+        cwd: dir,
+        captureFilePatches: true,
+      });
+
+      const activeEvents = parseAntigravityStreamLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_index: 3,
+            state: "ACTIVE",
+            step_type: "tool",
+            tool_name: "edit_file",
+            tool_info: { name: "edit_file", parameters: { Path: targetFile } },
+          },
+        }),
+        state
+      );
+      expect(activeEvents).toContainEqual(
+        expect.objectContaining({
+          type: "tool_call",
+          toolCall: expect.objectContaining({
+            callId: "step-3",
+            toolName: "edit_file",
+            status: "running",
+          }),
+        })
+      );
+
+      // Simulate agy writing the edited content to disk before emitting DONE.
+      fs.writeFileSync(targetFile, "const after = 10;\nconst keep = 2;\n", "utf8");
+
+      const doneEvents = parseAntigravityStreamLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_index: 3,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "edit_file",
+            duration_seconds: 1.5,
+            tool_info: { name: "edit_file", parameters: { Path: targetFile } },
+          },
+        }),
+        state
+      );
+      expect(doneEvents).toContainEqual({
+        type: "tool_call",
+        toolCall: {
+          callId: "step-3",
+          toolName: "edit_file",
+          args: { Path: targetFile },
+          status: "completed",
+          durationMs: 1500,
+          filePatch: {
+            path: targetFile,
+            kind: "update",
+            lines: ["@@ -1,2 +1,2 @@", "-const before = 1;", "+const after = 10;", " const keep = 2;"],
+          },
+        },
+      });
+      expect(state.fileSnapshots.size).toBe(0);
+
+      // New file via write_file should produce a create filePatch.
+      const createdFile = path.join(dir, "new-file.ts");
+      parseAntigravityStreamLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_index: 4,
+            state: "ACTIVE",
+            step_type: "tool",
+            tool_name: "write_file",
+            tool_info: { name: "write_file", parameters: { Path: createdFile } },
+          },
+        }),
+        state
+      );
+      fs.writeFileSync(createdFile, "export const created = true;\n", "utf8");
+      const createDone = parseAntigravityStreamLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_index: 4,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "write_file",
+            tool_info: { name: "write_file", parameters: { Path: createdFile } },
+          },
+        }),
+        state
+      );
+      expect(createDone).toContainEqual(
+        expect.objectContaining({
+          type: "tool_call",
+          toolCall: expect.objectContaining({
+            callId: "step-4",
+            filePatch: {
+              path: createdFile,
+              kind: "create",
+              lines: ["+export const created = true;"],
+            },
+          }),
+        })
+      );
+
+      // Failed edit_file should not emit filePatch and must release its snapshot.
+      parseAntigravityStreamLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_index: 5,
+            state: "ACTIVE",
+            step_type: "tool",
+            tool_name: "edit_file",
+            tool_info: { name: "edit_file", parameters: { Path: targetFile } },
+          },
+        }),
+        state
+      );
+      const errDone = parseAntigravityStreamLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            step_index: 5,
+            state: "ERROR",
+            step_type: "tool",
+            tool_name: "edit_file",
+            tool_info: { name: "edit_file", parameters: { Path: targetFile }, error: "boom" },
+          },
+        }),
+        state
+      );
+      const errTool = errDone.find((e) => e.type === "tool_call");
+      expect(errTool?.type === "tool_call" ? errTool.toolCall.filePatch : "missing").toBeUndefined();
+      expect(state.fileSnapshots.size).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

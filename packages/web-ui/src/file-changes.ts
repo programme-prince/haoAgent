@@ -47,12 +47,13 @@ export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
         startsAtFileBeginning: kind === "add" || kind === "delete" }];
     });
   }
-  const path = args.file_path ?? args.path;
+  const path = args.file_path ?? args.path ?? args.Path ?? args.target_file ?? args.TargetFile ?? args.AbsolutePath;
   if (typeof path !== "string") return [];
   const name = tool.toolName.toLowerCase();
-  if ((name === "write" || name === "write_file") && typeof args.content === "string") {
+  const content = typeof args.content === "string" ? args.content : typeof args.Content === "string" ? args.Content : undefined;
+  if ((name === "write" || name === "write_file" || name === "write_to_file") && content !== undefined) {
     const created = /file created successfully/i.test(tool.resultPreview ?? "");
-    return [{ path, label: "写入", lines: linesOf(args.content).map(l => "+" + l),
+    return [{ path, label: "写入", lines: linesOf(content).map(l => "+" + l),
       contentsOnly: !created, startsAtFileBeginning: true }];
   }
   if (name === "edit" || name === "edit_file" || name === "multiedit") {

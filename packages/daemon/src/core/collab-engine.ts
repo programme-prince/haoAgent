@@ -3773,7 +3773,13 @@ export class CollabEngine implements HubBackendBridge {
             });
           }
           if (params.traceId.startsWith("task_")) {
-            const file = merged.args.file_path ?? merged.args.path;
+            const file =
+              merged.args.file_path ??
+              merged.args.path ??
+              merged.args.Path ??
+              merged.args.target_file ??
+              merged.args.TargetFile ??
+              merged.args.AbsolutePath;
             const label = typeof file === "string" ? `${merged.toolName} · ${path.basename(file)}` : merged.toolName;
             this.updateTaskActivity(params.traceId, params.channel.id, label);
           }

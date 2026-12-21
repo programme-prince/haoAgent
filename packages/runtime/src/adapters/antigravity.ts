@@ -1,6 +1,11 @@
 import { tokenUsage } from "../usage.js";
 import { requestUsage } from "../request-timing.js";
 import { extractTodoPlanSteps } from "../shared/plan-extract.js";
+import {
+  buildFilePatchFromSnapshot,
+  captureFileSnapshot,
+  type FileContentSnapshot,
+} from "../shared/file-diff.js";
 import { probeAntigravityAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -529,28 +534,54 @@ function subtractEmittedStepUsage(
   };
 }
 
+const ANTIGRAVITY_FILE_MUTATION_TOOLS = new Set([
+  "edit",
+  "edit_file",
+  "multiedit",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "write",
+  "write_file",
+  "write_to_file",
+]);
+
+function extractAntigravityToolFilePath(args: Record<string, unknown>): string | undefined {
+  for (const key of ["Path", "path", "file_path", "TargetFile", "target_file", "AbsolutePath"]) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 export interface AntigravityStreamParserState {
   externalSessionId?: string;
   model?: string;
+  cwd?: string;
+  captureFilePatches?: boolean;
   finalText: string;
   sawError: boolean;
   sawSuccessResult: boolean;
   toolCalls: Map<string, ToolCallSnapshot>;
+  fileSnapshots: Map<string, FileContentSnapshot>;
   stepUsages: Map<string, TokenUsage>;
   lastPlanJson?: string;
 }
 
 export function createAntigravityStreamParserState(
   initialSessionId?: string,
-  initialModel?: string
+  initialModel?: string,
+  options?: { cwd?: string; captureFilePatches?: boolean }
 ): AntigravityStreamParserState {
   return {
     externalSessionId: initialSessionId,
     model: initialModel,
+    cwd: options?.cwd,
+    captureFilePatches: options?.captureFilePatches,
     finalText: "",
     sawError: false,
     sawSuccessResult: false,
     toolCalls: new Map(),
+    fileSnapshots: new Map(),
     stepUsages: new Map(),
   };
 }
@@ -598,6 +629,9 @@ export function parseAntigravityStreamLine(
     if (eventName === "init") {
       if (typeof initPayload?.model === "string" && initPayload.model.trim()) {
         state.model = initPayload.model.trim();
+      }
+      if (!state.cwd && typeof initPayload?.cwd === "string" && initPayload.cwd.trim()) {
+        state.cwd = initPayload.cwd.trim();
       }
       return events;
     }
@@ -673,20 +707,41 @@ export function parseAntigravityStreamLine(
           status === "completed" || status === "error"
             ? parseDurationMs(stepPayload.duration_seconds) ?? existing?.durationMs
             : existing?.durationMs;
+        const toolName = String(
+          stepPayload.tool_name || toolInfo?.name || existing?.toolName || "tool"
+        );
+        const args =
+          asRecord(toolInfo?.parameters) ??
+          asRecord(toolInfo?.args) ??
+          asRecord(toolInfo?.input) ??
+          existing?.args ??
+          {};
+        let filePatch = existing?.filePatch;
+        if (
+          state.captureFilePatches &&
+          ANTIGRAVITY_FILE_MUTATION_TOOLS.has(toolName.trim().toLowerCase())
+        ) {
+          const targetPath = extractAntigravityToolFilePath(args);
+          if (status === "running") {
+            if (targetPath && !state.fileSnapshots.has(callId)) {
+              state.fileSnapshots.set(callId, captureFileSnapshot(targetPath, state.cwd));
+            }
+          } else {
+            const snapshot = state.fileSnapshots.get(callId);
+            state.fileSnapshots.delete(callId);
+            if (status === "completed" && !isError && snapshot) {
+              filePatch = buildFilePatchFromSnapshot(snapshot) ?? filePatch;
+            }
+          }
+        }
         const snap: ToolCallSnapshot = {
           callId,
-          toolName: String(
-            stepPayload.tool_name || toolInfo?.name || existing?.toolName || "tool"
-          ),
-          args:
-            asRecord(toolInfo?.parameters) ??
-            asRecord(toolInfo?.args) ??
-            asRecord(toolInfo?.input) ??
-            existing?.args ??
-            {},
+          toolName,
+          args,
           status,
           ...(resultPreview !== undefined ? { resultPreview } : {}),
           ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(filePatch ? { filePatch } : {}),
         };
         state.toolCalls.set(callId, snap);
         events.push({ type: "tool_call", toolCall: snap });
@@ -931,7 +986,8 @@ class AntigravitySession implements RuntimeSession {
     }
     const parserState = createAntigravityStreamParserState(
       this.externalSessionId,
-      this.options.runtimeConfig.model
+      this.options.runtimeConfig.model,
+      { cwd: this.options.cwd || process.cwd(), captureFilePatches: true }
     );
     let stderrText = "";
     let lineBuffer = "";
