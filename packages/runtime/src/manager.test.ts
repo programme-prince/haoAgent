@@ -358,4 +358,79 @@ describe("RuntimeManager registered CLI adapters", () => {
       expect(info?.isDebug).toBe(false);
     }
   });
+
+  it("caches checkAllHealth results within TTL, coalesces concurrent probes, and respects forceRefresh/invalidation", async () => {
+    const manager = new RuntimeManager();
+    for (const rt of ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp", "pty"] as const) {
+      const adapter = manager.getAdapter(rt);
+      manager.register({
+        ...adapter,
+        checkHealth: async () => ({
+          type: rt,
+          displayName: rt,
+          description: "",
+          available: false,
+          models: [],
+          isDebug: false,
+        }),
+      });
+    }
+    const baseAdapter = manager.getAdapter("mock");
+    let calls = 0;
+    let releaseFirst!: () => void;
+    let gate: Promise<void> = Promise.resolve();
+    const probeSpy = vi.fn(async (binaryOverride?: string) => {
+      calls += 1;
+      await gate;
+      return {
+        type: "mock" as const,
+        displayName: "Mock",
+        description: "Mock runtime",
+        available: true,
+        version: `1.0.${calls}`,
+        binaryPath: binaryOverride || "mock",
+        models: [],
+        isDebug: true,
+      };
+    });
+    manager.register({
+      ...baseAdapter,
+      checkHealth: probeSpy,
+    });
+
+    // Coalesce concurrent probes
+    gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const p1 = manager.checkAllHealth(undefined, { checkUpdates: false });
+    const p2 = manager.checkAllHealth(undefined, { checkUpdates: false });
+    // Let both reach the mock adapter check
+    await Promise.resolve();
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+    expect(r1.find((r) => r.type === "mock")?.version).toBe("1.0.1");
+    expect(r2.find((r) => r.type === "mock")?.version).toBe("1.0.1");
+
+    // Subsequent call within TTL reuses cache
+    const r3 = await manager.checkAllHealth(undefined, { checkUpdates: false });
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+    expect(r3.find((r) => r.type === "mock")?.version).toBe("1.0.1");
+
+    // Different binary override busts cache key
+    const r4 = await manager.checkAllHealth({ mock: "custom-mock" }, { checkUpdates: false });
+    expect(probeSpy).toHaveBeenCalledTimes(2);
+    expect(r4.find((r) => r.type === "mock")?.version).toBe("1.0.2");
+
+    // forceRefresh bypasses cache
+    const r5 = await manager.checkAllHealth({ mock: "custom-mock" }, { checkUpdates: false, forceRefresh: true });
+    expect(probeSpy).toHaveBeenCalledTimes(3);
+    expect(r5.find((r) => r.type === "mock")?.version).toBe("1.0.3");
+
+    // Explicit invalidateHealthCache forces re-probe
+    manager.invalidateHealthCache("mock");
+    const r6 = await manager.checkAllHealth({ mock: "custom-mock" }, { checkUpdates: false });
+    expect(probeSpy).toHaveBeenCalledTimes(4);
+    expect(r6.find((r) => r.type === "mock")?.version).toBe("1.0.4");
+  });
 });

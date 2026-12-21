@@ -61,9 +61,23 @@ const LOGIN_SPECS: Partial<
   pi: { defaultBin: "pi", args: [], title: "Pi CLI 凭证配置", preferTerminal: true },
 };
 
+const HEALTH_CACHE_TTL_MS = 60 * 1000;
 const LATEST_VERSION_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 const execFileAsync = promisify(execFile);
+
+function healthCacheKey(
+  binaryOverride: string | undefined,
+  checkUpdates: boolean,
+  env: Record<string, string> | undefined
+): string {
+  const sortedEnv = env
+    ? Object.keys(env)
+        .sort()
+        .map((k) => [k, env[k]])
+    : null;
+  return JSON.stringify([binaryOverride?.trim() || "", checkUpdates, sortedEnv]);
+}
 
 function normalizeNpmRegistry(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -332,6 +346,12 @@ export class RuntimeManager {
     checkedAt: number;
   } | null = null;
   private readonly lastHealthCache = new Map<RuntimeType, RuntimeHealthInfo>();
+  private readonly healthCacheMeta = new Map<RuntimeType, { checkedAt: number; key: string }>();
+  private readonly inFlightHealthProbes = new Map<
+    RuntimeType,
+    { key: string; promise: Promise<RuntimeHealthInfo> }
+  >();
+  private healthCacheEpoch = 0;
   private readonly activeInstalls = new Map<RuntimeType, Promise<RuntimeInstallResult>>();
   private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
   private runtimeEnvResolver?: (type: RuntimeType) => Record<string, string> | undefined;
@@ -339,7 +359,10 @@ export class RuntimeManager {
 
   setRuntimeEnvResolver(resolver?: (type: RuntimeType) => Record<string, string> | undefined): void {
     this.runtimeEnvResolver = resolver;
+    this.healthCacheEpoch += 1;
     this.lastHealthCache.clear();
+    this.healthCacheMeta.clear();
+    this.inFlightHealthProbes.clear();
   }
 
   setBeforeCreateSession(hook?: (type: RuntimeType) => Promise<void>): void {
@@ -347,8 +370,16 @@ export class RuntimeManager {
   }
 
   invalidateHealthCache(type?: RuntimeType): void {
-    if (type) this.lastHealthCache.delete(type);
-    else this.lastHealthCache.clear();
+    this.healthCacheEpoch += 1;
+    if (type) {
+      this.lastHealthCache.delete(type);
+      this.healthCacheMeta.delete(type);
+      this.inFlightHealthProbes.delete(type);
+    } else {
+      this.lastHealthCache.clear();
+      this.healthCacheMeta.clear();
+      this.inFlightHealthProbes.clear();
+    }
     if (!type || type === "antigravity") {
       clearAntigravityModelsCache();
     }
@@ -373,7 +404,10 @@ export class RuntimeManager {
 
   register(adapter: AgentRuntimeAdapter): void {
     this.adapters.set(adapter.type, adapter);
+    this.healthCacheEpoch += 1;
     this.lastHealthCache.delete(adapter.type);
+    this.healthCacheMeta.delete(adapter.type);
+    this.inFlightHealthProbes.delete(adapter.type);
   }
 
   private cacheHealth(adapter: AgentRuntimeAdapter, info: RuntimeHealthInfo): RuntimeHealthInfo {
@@ -386,6 +420,7 @@ export class RuntimeManager {
   async checkHealth(type: RuntimeType, binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const adapter = this.getAdapter(type);
     const info = await adapter.checkHealth(binaryOverride, this.resolveRuntimeEnv(type, env));
+    this.healthCacheMeta.delete(type);
     return this.cacheHealth(adapter, info);
   }
 
@@ -502,25 +537,59 @@ export class RuntimeManager {
     binaryOverride?: string,
     options?: { checkUpdates?: boolean; forceRefresh?: boolean }
   ): Promise<RuntimeHealthInfo> {
-    if (options?.forceRefresh && type === "antigravity") {
+    const checkUpdates = options?.checkUpdates !== false;
+    const resolvedEnv = this.resolveRuntimeEnv(type);
+    const cacheKey = healthCacheKey(binaryOverride, checkUpdates, resolvedEnv);
+
+    if (!options?.forceRefresh) {
+      const meta = this.healthCacheMeta.get(type);
+      const cached = this.lastHealthCache.get(type);
+      if (meta && cached && meta.key === cacheKey && Date.now() - meta.checkedAt < HEALTH_CACHE_TTL_MS) {
+        return cached;
+      }
+      const inFlight = this.inFlightHealthProbes.get(type);
+      if (inFlight && inFlight.key === cacheKey) {
+        return inFlight.promise;
+      }
+    } else if (type === "antigravity") {
       clearAntigravityModelsCache();
     }
+
     const adapter = this.getAdapter(type);
-    const info = await adapter.checkHealth(binaryOverride, this.resolveRuntimeEnv(type));
-    const pkgName = NPM_INSTALLERS[type]?.packageName;
-    const canInstall = Boolean(pkgName || SCRIPT_INSTALLERS[type]);
-    const latestVersion = options?.checkUpdates !== false && info.available && pkgName
-      ? (await this.getLatestNpmInfo(pkgName, options?.forceRefresh)).version ?? undefined
-      : undefined;
-    return this.cacheHealth(adapter, {
-      ...info,
-      latestVersion,
-      hasUpdate: isNewerSemver(info.version, latestVersion),
-      canInstall,
-      canUpdate: canInstall,
-      canLogin: Boolean(LOGIN_SPECS[type]),
-      loginPreferTerminal: Boolean(LOGIN_SPECS[type]?.preferTerminal),
+    const epoch = this.healthCacheEpoch;
+    const probe = (async () => {
+      const info = await adapter.checkHealth(binaryOverride, resolvedEnv);
+      const pkgName = NPM_INSTALLERS[type]?.packageName;
+      const canInstall = Boolean(pkgName || SCRIPT_INSTALLERS[type]);
+      const latestVersion = checkUpdates && info.available && pkgName
+        ? (await this.getLatestNpmInfo(pkgName, options?.forceRefresh)).version ?? undefined
+        : undefined;
+      const result: RuntimeHealthInfo = {
+        ...info,
+        latestVersion,
+        hasUpdate: isNewerSemver(info.version, latestVersion),
+        canInstall,
+        canUpdate: canInstall,
+        canLogin: Boolean(LOGIN_SPECS[type]),
+        loginPreferTerminal: Boolean(LOGIN_SPECS[type]?.preferTerminal),
+        capabilities: adapter.capabilities,
+      };
+      if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
+        this.cacheHealth(adapter, result);
+        this.healthCacheMeta.set(type, { checkedAt: Date.now(), key: cacheKey });
+      }
+      return result;
+    })();
+
+    const wrapped = probe.finally(() => {
+      if (this.inFlightHealthProbes.get(type)?.promise === wrapped) {
+        this.inFlightHealthProbes.delete(type);
+      }
     });
+    if (!options?.forceRefresh) {
+      this.inFlightHealthProbes.set(type, { key: cacheKey, promise: wrapped });
+    }
+    return wrapped;
   }
 
   async checkAllHealth(

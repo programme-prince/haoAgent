@@ -4200,16 +4200,37 @@ export function App() {
     setRenameSaving(true);
     try {
       if (target.kind === "bot") {
-        await api.updateBot(target.id, { name: trimmed });
-        await refreshCore();
+        const res = await api.updateBot(target.id, { name: trimmed });
+        setBots((prev) => prev.map((b) => (b.id === target.id ? res.bot : b)));
       } else if (target.kind === "project") {
         const project = projects.find((p) => p.id === target.id);
         if (project) {
           await saveProject({ ...project, name: trimmed });
         }
       } else {
-        await api.updateChannel(target.id, { name: trimmed });
-        await refreshCore();
+        const res = await api.updateChannel(target.id, { name: trimmed });
+        if (res.channel.archived) {
+          setArchivedChannels((prev) =>
+            prev.map((item) => (item.id === res.channel.id ? { ...item, ...res.channel } : item))
+          );
+        } else {
+          recordChannelUpsert(res.channel);
+          setChannels((prev) =>
+            prev.map((item) =>
+              item.id === res.channel.id
+                ? {
+                    ...res.channel,
+                    session: res.channel.session
+                      ? {
+                          ...res.channel.session,
+                          busy: item.session?.busy ?? res.channel.session.busy,
+                        }
+                      : res.channel.session,
+                  }
+                : item
+            )
+          );
+        }
       }
       setInlineRename(null);
       showToastMsg(`已重命名为「${trimmed}」`);
