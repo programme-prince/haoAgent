@@ -194,8 +194,10 @@ import {
   groupArchivedChannels,
 } from "./archived-sessions.js";
 import {
+  formatSubsessionToggleTitle,
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
+  resolveRootSubsessionState,
   sliceVisibleBotSessions,
 } from "./sidebar-sessions.js";
 import { FeedbackDialog, PROJECT_URL as GITHUB_PROJECT_URL, type FeedbackDraft } from "./components/FeedbackDialog.js";
@@ -538,13 +540,10 @@ export function App() {
   const loadedChannelIdRef = useRef(loadedChannelId);
   loadedChannelIdRef.current = loadedChannelId;
   const [archivedOpen, setArchivedOpen] = useState(false);
-  const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>(() => {
-    try { return JSON.parse(localStorage.getItem("haoagent:collapsedRoots") || "{}") || {}; } catch { return {}; }
-  });
+  const [subsessionOverrides, setSubsessionOverrides] = useState<Record<string, boolean>>({});
   useEffect(() => {
-    if (child) return;
-    try { localStorage.setItem("haoagent:collapsedRoots", JSON.stringify(collapsedRoots)); } catch { /* optional persistence */ }
-  }, [collapsedRoots]);
+    setSubsessionOverrides({});
+  }, [activeChannelId]);
   const [collapsedBotIds, setCollapsedBotIds] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem("haoagent:collapsedBots");
@@ -1210,7 +1209,12 @@ export function App() {
     }
     const parentId = target.session?.parentSessionId;
     if (parentId) {
-      setCollapsedRoots((prev) => (prev[parentId] ? { ...prev, [parentId]: false } : prev));
+      setSubsessionOverrides((prev) => {
+        if (!(parentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[parentId];
+        return next;
+      });
     }
     openChannelTab(channelId);
   };
@@ -2965,14 +2969,20 @@ export function App() {
     });
   };
 
-  const openMessageImageLightbox = (channelId: string, attachments: AttachmentRecord[], targetPath: string, targetIdxInMsg: number) => {
+  const openMessageImageLightbox = (
+    channelId: string,
+    attachments: AttachmentRecord[],
+    targetPath: string,
+    targetIdxInMsg: number,
+    targetScope?: "workspace"
+  ) => {
     const imgEntries: Array<{ origIdx: number; item: LightboxImageItem }> = [];
     attachments.forEach((att, idx) => {
       if (isImageAttachment(att)) {
         imgEntries.push({
           origIdx: idx,
           item: {
-            src: getChannelFileRawUrl(channelId, att.path),
+            src: getChannelFileRawUrl(channelId, att.path, att.scope),
             name: att.name || att.path,
             size: att.size,
           },
@@ -2980,7 +2990,7 @@ export function App() {
       }
     });
     const matchedIdx = imgEntries.findIndex(
-      (entry) => entry.origIdx === targetIdxInMsg || entry.item.src === getChannelFileRawUrl(channelId, targetPath)
+      (entry) => entry.origIdx === targetIdxInMsg || entry.item.src === getChannelFileRawUrl(channelId, targetPath, targetScope)
     );
     if (matchedIdx < 0) return;
     setLightboxState({
@@ -3209,7 +3219,7 @@ export function App() {
     const imageSources = copyChannelId
       ? (message.attachments ?? [])
           .filter((att) => isImageAttachment(att) && att.path)
-          .map((att) => getChannelFileRawUrl(copyChannelId, att.path))
+          .map((att) => getChannelFileRawUrl(copyChannelId, att.path, att.scope))
       : [];
     if (!text && imageSources.length === 0) {
       showToastMsg("该消息没有可复制的文本内容");
@@ -3594,7 +3604,14 @@ export function App() {
           ? current.map((item) => (item.id === channel.id ? channel : item))
           : [channel, ...current.filter((item) => item.id !== channel.id)]
       );
-      if (parentSessionId) setCollapsedRoots(prev => ({ ...prev, [parentSessionId]: false }));
+      if (parentSessionId) {
+        setSubsessionOverrides((prev) => {
+          if (!(parentSessionId in prev)) return prev;
+          const next = { ...prev };
+          delete next[parentSessionId];
+          return next;
+        });
+      }
       setShowNewSessionMenu(false);
       if (!channel.projectId) expandBot(botId);
       if (workspace) {
@@ -5047,6 +5064,8 @@ export function App() {
                           childCount?: number;
                           isRootCollapsed?: boolean;
                           hasActiveDescendant?: boolean;
+                          childBusyCount?: number;
+                          childAttentionCount?: number;
                           onToggleRoot?: () => void;
                         }
                       ) => {
@@ -5127,7 +5146,12 @@ export function App() {
                                 className={`session-type-icon primary session-toggle ${opts.isRootCollapsed ? "is-collapsed" : ""}`}
                                 aria-expanded={!opts.isRootCollapsed}
                                 aria-label={`${opts.isRootCollapsed ? "展开" : "收起"}「${displayName}」的 ${opts.childCount} 个分会话`}
-                                title={`${opts.isRootCollapsed ? "展开" : "收起"}分会话 (${opts.childCount})`}
+                                title={formatSubsessionToggleTitle({
+                                  count: opts.childCount,
+                                  isOpen: !opts.isRootCollapsed,
+                                  busyCount: opts.childBusyCount ?? 0,
+                                  attentionCount: opts.childAttentionCount ?? 0,
+                                })}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   opts.onToggleRoot!();
@@ -5186,13 +5210,31 @@ export function App() {
                               className="bot-session-meta"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {opts?.childCount && opts.childCount > 0 && !q && opts.isRootCollapsed ? (
-                                <span
-                                  className={`bot-session-count ${opts.hasActiveDescendant ? "has-active" : ""}`}
-                                  aria-hidden="true"
+                              {opts?.childCount && opts.childCount > 0 && !q && opts.isRootCollapsed && opts.onToggleRoot ? (
+                                <button
+                                  type="button"
+                                  className={`bot-session-count is-toggle ${opts.hasActiveDescendant ? "has-active" : ""} ${(opts.childAttentionCount ?? 0) > 0 ? "has-attention" : (opts.childBusyCount ?? 0) > 0 ? "has-busy" : ""}`}
+                                  aria-expanded={false}
+                                  aria-label={`展开「${displayName}」的 ${opts.childCount} 个分会话`}
+                                  title={formatSubsessionToggleTitle({
+                                    count: opts.childCount,
+                                    isOpen: false,
+                                    busyCount: opts.childBusyCount ?? 0,
+                                    attentionCount: opts.childAttentionCount ?? 0,
+                                  })}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    opts.onToggleRoot!();
+                                  }}
                                 >
-                                  {opts.childCount}
-                                </span>
+                                  {((opts.childAttentionCount ?? 0) > 0 || (opts.childBusyCount ?? 0) > 0) && (
+                                    <span
+                                      className={`bot-session-count-dot ${(opts.childAttentionCount ?? 0) > 0 ? "attention" : "busy"}`}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <span>{opts.childCount}</span>
+                                </button>
                               ) : null}
                               {attentionChannelSet.has(channel.id) ? (
                                 <span className="session-attention-dot" title="等待审批或确认" />
@@ -5361,26 +5403,33 @@ export function App() {
                                   const isHome = root.id === dmId;
                                   const allRootChildren = children.get(root.id) ?? [];
                                   const rootChildren = allRootChildren;
-                                  const isRootCollapsed = Boolean(collapsedRoots[root.id]) && !q;
-                                  const hasActiveDescendant = rootChildren.some(
-                                    (c) => c.id === activeChannelId
-                                  );
+                                  const subState = resolveRootSubsessionState({
+                                    rootId: root.id,
+                                    descendants: rootChildren,
+                                    activeChannelId,
+                                    attention: attentionChannelSet,
+                                    queryActive: Boolean(q),
+                                    manualOverride: subsessionOverrides[root.id],
+                                  });
+                                  const isRootCollapsed = !subState.isOpen;
                                   return (
                                     <div key={root.id} className="session-root-group">
                                       {renderSessionRow(root, {
                                         isHome,
                                         childCount: allRootChildren.length,
                                         isRootCollapsed,
-                                        hasActiveDescendant,
+                                        hasActiveDescendant: subState.hasActiveDescendant,
+                                        childBusyCount: subState.busyCount,
+                                        childAttentionCount: subState.attentionCount,
                                         onToggleRoot: () =>
-                                          setCollapsedRoots((prev) => ({
+                                          setSubsessionOverrides((prev) => ({
                                             ...prev,
-                                            [root.id]: !prev[root.id],
+                                            [root.id]: !subState.isOpen,
                                           })),
                                       })}
                                       {rootChildren.length > 0 && (
                                         <Collapsible
-                                          open={!isRootCollapsed}
+                                          open={subState.isOpen}
                                           className="session-children-collapse"
                                         >
                                           <SubsessionLogoStrip
@@ -6184,7 +6233,7 @@ export function App() {
                                     const imgAtt = isImageAttachment(att);
                                     const sizeText = formatFileSize(att.size);
                                     if (imgAtt) {
-                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path);
+                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
                                       return (
                                         <button
                                           key={`${att.path}-${idx}`}
@@ -6192,7 +6241,7 @@ export function App() {
                                           className="msg-att-image-card"
                                           title={`点击查看大图：${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
                                           onClick={() =>
-                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx)
+                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx, att.scope)
                                           }
                                         >
                                           <img
@@ -6212,7 +6261,9 @@ export function App() {
                                         className="msg-att-chip"
                                         title={`点击预览 ${att.path}`}
                                         onClick={() => {
-                                          if (activeChannel.type === "group") {
+                                          if (att.scope === "workspace") {
+                                            void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
+                                          } else if (activeChannel.type === "group") {
                                             void openChannelFileInCenter(activeChannel, att.path, true);
                                           } else if (activeDmBot) {
                                             void openFileInCenter(activeDmBot, att.path, true);
@@ -6441,7 +6492,7 @@ export function App() {
                                     const imgAtt = isImageAttachment(att);
                                     const sizeText = formatFileSize(att.size);
                                     if (imgAtt) {
-                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path);
+                                      const rawUrl = getChannelFileRawUrl(activeChannel.id, att.path, att.scope);
                                       return (
                                         <button
                                           key={`${att.path}-${idx}`}
@@ -6449,7 +6500,7 @@ export function App() {
                                           className="msg-att-image-card"
                                           title={`点击查看大图：${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
                                           onClick={() =>
-                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx)
+                                            openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx, att.scope)
                                           }
                                         >
                                           <img
@@ -6470,7 +6521,9 @@ export function App() {
                                         style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
                                         title={`点击预览 ${att.path}`}
                                         onClick={() => {
-                                          if (activeChannel.type === "group") {
+                                          if (att.scope === "workspace") {
+                                            void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
+                                          } else if (activeChannel.type === "group") {
                                             void openChannelFileInCenter(activeChannel, att.path, true);
                                           } else if (activeDmBot) {
                                             void openFileInCenter(activeDmBot, att.path, true);

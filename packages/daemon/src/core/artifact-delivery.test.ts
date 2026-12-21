@@ -26,7 +26,38 @@ describe("deliverArtifactFile", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("copies a relative project workspace file into artifacts without mutating the source", () => {
+  it("delivers files inside directWorkspaceRoot with zero copy and workspace scope", () => {
+    const src = path.join(projectRoot, "reports", "summary.html");
+    fs.writeFileSync(src, "<h1>live</h1>", "utf-8");
+
+    const byRel = deliverArtifactFile({
+      baseRoot,
+      workspaceRoot,
+      directWorkspaceRoot: projectRoot,
+      allowedRoots: [projectRoot, workspaceRoot, baseRoot],
+      path: "reports/summary.html",
+    });
+    expect(byRel.copied).toBe(false);
+    expect(byRel.scope).toBe("workspace");
+    expect(byRel.fileName).toBe("summary.html");
+    expect(byRel.relPath).toBe("reports/summary.html");
+    expect(byRel.size).toBe(Buffer.byteLength("<h1>live</h1>", "utf-8"));
+    expect(fs.existsSync(path.join(workspaceRoot, "artifacts"))).toBe(false);
+
+    const byAbs = deliverArtifactFile({
+      baseRoot,
+      workspaceRoot,
+      directWorkspaceRoot: projectRoot,
+      allowedRoots: [projectRoot, workspaceRoot, baseRoot],
+      path: src,
+    });
+    expect(byAbs.copied).toBe(false);
+    expect(byAbs.scope).toBe("workspace");
+    expect(byAbs.relPath).toBe("reports/summary.html");
+    expect(fs.existsSync(path.join(workspaceRoot, "artifacts"))).toBe(false);
+  });
+
+  it("copies a relative project workspace file into artifacts when outside directWorkspaceRoot", () => {
     const src = path.join(projectRoot, "reports", "summary.html");
     fs.writeFileSync(src, "<h1>v1</h1>", "utf-8");
 
@@ -38,6 +69,7 @@ describe("deliverArtifactFile", () => {
     });
 
     expect(res.copied).toBe(true);
+    expect(res.scope).toBeUndefined();
     expect(res.fileName).toBe("summary.html");
     expect(res.relPath).toBe("workspace/artifacts/summary.html");
     expect(res.size).toBe(Buffer.byteLength("<h1>v1</h1>", "utf-8"));

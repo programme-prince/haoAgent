@@ -102,6 +102,11 @@ function copyArtifactExclusively(artifactsDir: string, safeName: string, sourceA
 export interface DeliverArtifactInput {
   baseRoot: string;
   workspaceRoot: string;
+  /**
+   * 当前频道用于 `?scope=workspace` 直连预览的工作区根目录。
+   * 当源文件位于该目录内（经 realpath 校验）时直接返回工作区相对路径，零复制不写入 artifacts/。
+   */
+  directWorkspaceRoot?: string;
   allowedRoots: ReadonlyArray<string | undefined | null>;
   path?: string;
   filename?: string;
@@ -114,6 +119,7 @@ export interface DeliverArtifactResult {
   fileName: string;
   size: number;
   copied: boolean;
+  scope?: "workspace";
 }
 
 export function deliverArtifactFile(input: DeliverArtifactInput): DeliverArtifactResult {
@@ -207,6 +213,21 @@ export function deliverArtifactFile(input: DeliverArtifactInput): DeliverArtifac
 
   if (sourceStat.size > maxBytes) {
     throw new Error(`Artifact 文件过大（超过 ${maxMb} MB 上限）`);
+  }
+
+  // 优先直连当前频道工作区内的原文件（零复制，避免把项目文件反复拷进 botDir/groupDir 撑爆磁盘）。
+  const directRoot = input.directWorkspaceRoot?.trim();
+  if (directRoot && fs.existsSync(directRoot) && isWithinRealDir(directRoot, sourceAbs, sourceStat)) {
+    const realDirectRoot = resolveRealPath(directRoot);
+    const realSourceAbs = resolveRealPath(sourceAbs);
+    const relPath = path.relative(realDirectRoot, realSourceAbs).replace(/\\/g, "/");
+    return {
+      relPath,
+      fileName: path.basename(realSourceAbs),
+      size: sourceStat.size,
+      copied: false,
+      scope: "workspace",
+    };
   }
 
   // 若源文件已在目标 artifacts/ 目录内，直接复用，不产生冗余副本。

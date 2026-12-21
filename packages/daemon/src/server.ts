@@ -2328,7 +2328,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
               return sendJson(res, 403, { error: "文件位于当前工作区外" });
             }
-            const maxBytes = model3d || format ? MAX_PREVIEW_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
+            const maxBytes = getImageMime(fullPath) || model3d || format ? MAX_PREVIEW_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
             if (stat.size > maxBytes) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
             // A task can mention a different repository. Only edit explicitly bound workspaces.
             const parentId = channel.session?.parentSessionId;

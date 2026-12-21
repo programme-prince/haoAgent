@@ -102,8 +102,9 @@ export interface FileTreeBatchResult {
   failed: number;
 }
 
-export function getChannelFileRawUrl(channelId: string, relPath: string): string {
-  return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}`;
+export function getChannelFileRawUrl(channelId: string, relPath: string, scope?: "workspace"): string {
+  const scopeParam = scope === "workspace" ? "&scope=workspace" : "";
+  return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${scopeParam}`;
 }
 
 export function resolveApiUrl(pathOrUrl: string): string {

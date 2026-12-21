@@ -92,6 +92,7 @@ export const CommentWorkItemInputSchema = z.object({
         path: z.string().min(1),
         name: z.string().optional(),
         mimeType: z.string().optional(),
+        scope: z.literal("workspace").optional(),
       })
     )
     .optional()

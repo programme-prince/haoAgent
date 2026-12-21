@@ -419,6 +419,11 @@ export interface AttachmentRecord {
   name?: string;
   mimeType?: string;
   size?: number;
+  /**
+   * 为 `"workspace"` 时表示 `path` 相对于当前频道绑定的工作区根目录（直连原文件，不复制到 artifacts/）；
+   * 省略时表示位于 botDir / groupDir 下的附件或快照。
+   */
+  scope?: "workspace";
 }
 
 export type MessageStatus = "queued" | "streaming" | "done" | "cancelled" | "error" | "blocked";
@@ -535,6 +540,7 @@ export const SendMessageInputSchema = z.object({
         name: z.string().optional(),
         mimeType: z.string().optional(),
         size: z.number().int().nonnegative().optional(),
+        scope: z.literal("workspace").optional(),
       })
     )
     .optional()

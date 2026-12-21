@@ -54,11 +54,13 @@ describe("send_artifact workspace delivery E2E", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("delivers relative and absolute project files in a DM session, snapshots duplicates, and serves previews", async () => {
+  it("delivers relative and absolute project files in a DM session directly from workspace (zero copy) and still snapshots inline content", async () => {
     const projectDir = path.join(tmpDir, "my-project");
     fs.mkdirSync(path.join(projectDir, "reports"), { recursive: true });
     const reportAbs = path.join(projectDir, "reports", "audit.html");
     fs.writeFileSync(reportAbs, "<html><body>v1</body></html>", "utf-8");
+    const imgAbs = path.join(projectDir, "reports", "shot.png");
+    fs.writeFileSync(imgAbs, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
 
     const bot = daemon.botRegistry.createBot(
       CreateBotInputSchema.parse({
@@ -73,48 +75,81 @@ describe("send_artifact workspace delivery E2E", () => {
     const channelId = `ch_dm_${bot.id}`;
     const token = daemon.tokenRegistry.issue({ botId: bot.id, channelId, traceId: "t1", hopDepth: 0 });
 
-    // 1. Relative path inside project workspace
+    // 1. Relative path inside project workspace -> zero-copy workspace reference
     const first = await callHubTool(daemon.baseUrl, token, "send_artifact", {
       path: "reports/audit.html",
       caption: "初版报告",
     });
     expect(first.isError).toBeFalsy();
-    const att1 = first.data.attachment as { path: string; name: string; mimeType: string };
+    const att1 = first.data.attachment as { path: string; name: string; mimeType: string; scope?: string };
     expect(att1.name).toBe("audit.html");
-    expect(att1.path).toBe("workspace/artifacts/audit.html");
+    expect(att1.path).toBe("reports/audit.html");
+    expect(att1.scope).toBe("workspace");
     expect(att1.mimeType).toBe("text/html");
 
-    // 2. Edit source and send via absolute path -> snapshots to a new suffixed artifact
+    // 2. Edit source and send via absolute path -> still zero-copy direct reference
     fs.writeFileSync(reportAbs, "<html><body>v2</body></html>", "utf-8");
     const second = await callHubTool(daemon.baseUrl, token, "send_artifact", {
       path: reportAbs,
       caption: "更新版报告",
     });
     expect(second.isError).toBeFalsy();
-    const att2 = second.data.attachment as { path: string; name: string };
-    expect(att2.name).toBe(path.basename(att2.path));
-    expect(att2.path).toMatch(/^workspace\/artifacts\/audit-[0-9a-f]{8}\.html$/);
+    const att2 = second.data.attachment as { path: string; name: string; scope?: string };
+    expect(att2.name).toBe("audit.html");
+    expect(att2.path).toBe("reports/audit.html");
+    expect(att2.scope).toBe("workspace");
 
-    // 3. Both old and new attachments are readable and previewable via daemon HTTP routes
-    const read1 = await (await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/file?path=${encodeURIComponent(att1.path)}`)).json() as {
-      content: string;
-      previewUrl: string;
-    };
-    const read2 = await (await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/file?path=${encodeURIComponent(att2.path)}`)).json() as {
-      content: string;
-      previewUrl: string;
-    };
-    expect(read1.content).toBe("<html><body>v1</body></html>");
-    expect(read2.content).toBe("<html><body>v2</body></html>");
-    const previewRes = await fetch(read2.previewUrl);
+    // 3. Image inside workspace -> zero-copy direct reference served via /file/raw?scope=workspace
+    const imgSent = await callHubTool(daemon.baseUrl, token, "send_artifact", {
+      path: imgAbs,
+      caption: "截图",
+    });
+    expect(imgSent.isError).toBeFalsy();
+    const imgAtt = imgSent.data.attachment as { type: string; path: string; scope?: string };
+    expect(imgAtt.type).toBe("image");
+    expect(imgAtt.path).toBe("reports/shot.png");
+    expect(imgAtt.scope).toBe("workspace");
+    const imgRawRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${channelId}/file/raw?path=${encodeURIComponent(imgAtt.path)}&scope=workspace`
+    );
+    expect(imgRawRes.status).toBe(200);
+    expect(imgRawRes.headers.get("content-type")).toBe("image/png");
+
+    // 4. Workspace-scoped attachments are readable & HTML-previewable directly via channel workspace routes
+    const readRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${channelId}/file?path=${encodeURIComponent(att2.path)}&scope=workspace`
+    );
+    expect(readRes.status).toBe(200);
+    const readJson = (await readRes.json()) as { content: string; previewUrl: string };
+    expect(readJson.content).toBe("<html><body>v2</body></html>");
+    const previewRes = await fetch(readJson.previewUrl);
     expect(previewRes.status).toBe(200);
     expect(await previewRes.text()).toBe("<html><body>v2</body></html>");
 
-    // 4. Artifacts live in bot workspace, not polluting projectDir
-    expect(fs.existsSync(path.join(getBotWorkspaceDir(bot.id, tmpDir), "artifacts", "audit.html"))).toBe(true);
+    // 5. Zero copy: neither bot workspace artifacts/ nor projectDir/workspace was created
+    expect(fs.existsSync(path.join(getBotWorkspaceDir(bot.id, tmpDir), "artifacts"))).toBe(false);
     expect(fs.existsSync(path.join(projectDir, "workspace"))).toBe(false);
 
-    // 5. Out-of-bounds paths are rejected
+    // 6. Inline filename + content still writes immutable snapshots under bot workspace/artifacts/
+    const inline1 = await callHubTool(daemon.baseUrl, token, "send_artifact", {
+      filename: "inline.html",
+      content: "<html><body>inline-1</body></html>",
+    });
+    const inline2 = await callHubTool(daemon.baseUrl, token, "send_artifact", {
+      filename: "inline.html",
+      content: "<html><body>inline-2</body></html>",
+    });
+    const inAtt1 = inline1.data.attachment as { path: string; scope?: string };
+    const inAtt2 = inline2.data.attachment as { path: string; scope?: string };
+    expect(inAtt1.scope).toBeUndefined();
+    expect(inAtt1.path).toBe("workspace/artifacts/inline.html");
+    expect(inAtt2.path).toMatch(/^workspace\/artifacts\/inline-[0-9a-f]{8}\.html$/);
+    const readIn1 = (await (await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/file?path=${encodeURIComponent(inAtt1.path)}`)).json()) as { content: string };
+    const readIn2 = (await (await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/file?path=${encodeURIComponent(inAtt2.path)}`)).json()) as { content: string };
+    expect(readIn1.content).toBe("<html><body>inline-1</body></html>");
+    expect(readIn2.content).toBe("<html><body>inline-2</body></html>");
+
+    // 7. Out-of-bounds paths are rejected
     const outsideFile = path.join(tmpDir, "outside.txt");
     fs.writeFileSync(outsideFile, "secret", "utf-8");
     const badRel = await callHubTool(daemon.baseUrl, token, "send_artifact", { path: "../outside.txt" });
@@ -123,7 +158,7 @@ describe("send_artifact workspace delivery E2E", () => {
     expect(badAbs.isError).toBe(true);
   });
 
-  it("delivers project files in a group bound to a custom workspace and serves channel previews", async () => {
+  it("delivers project files in a group bound to a custom workspace directly (zero copy) and keeps inline artifacts read-only", async () => {
     const groupProject = path.join(tmpDir, "group-repo");
     fs.mkdirSync(path.join(groupProject, "docs"), { recursive: true });
     const docAbs = path.join(groupProject, "docs", "release.html");
@@ -153,21 +188,26 @@ describe("send_artifact workspace delivery E2E", () => {
       caption: "群交付报告",
     });
     expect(sent.isError).toBeFalsy();
-    const att = sent.data.attachment as { path: string; name: string };
+    const att = sent.data.attachment as { path: string; name: string; scope?: string };
     expect(att.name).toBe("release.html");
-    expect(att.path).toBe("workspace/artifacts/release.html");
+    expect(att.path).toBe("docs/release.html");
+    expect(att.scope).toBe("workspace");
 
-    // Stored under group's data dir, keeping bound project clean
-    expect(fs.existsSync(path.join(getGroupWorkspaceDir(group.id, tmpDir), "artifacts", "release.html"))).toBe(true);
+    // Zero copy: neither group artifacts/ nor project workspace/ was created
+    expect(fs.existsSync(path.join(getGroupWorkspaceDir(group.id, tmpDir), "artifacts"))).toBe(false);
     expect(fs.existsSync(path.join(groupProject, "workspace"))).toBe(false);
 
-    // Channel file, raw, and HTML preview endpoints all resolve the delivered artifact
-    const fileRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(att.path)}`);
+    // Channel workspace file, raw, and HTML preview endpoints all resolve the workspace file directly
+    const fileRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(att.path)}&scope=workspace`
+    );
     expect(fileRes.status).toBe(200);
     const fileJson = (await fileRes.json()) as { content: string; previewUrl: string };
     expect(fileJson.content).toBe("<html><body>Group Release</body></html>");
 
-    const rawRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(att.path)}`);
+    const rawRes = await fetch(
+      `${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(att.path)}&scope=workspace`
+    );
     expect(rawRes.status).toBe(200);
     expect(await rawRes.text()).toBe("<html><body>Group Release</body></html>");
 
@@ -175,10 +215,26 @@ describe("send_artifact workspace delivery E2E", () => {
     expect(previewRes.status).toBe(200);
     expect(await previewRes.text()).toBe("<html><body>Group Release</body></html>");
 
-    // Editing a delivered artifact must not write into the user's custom
-    // workspace: the channel file route exposes it read-only.
+    // Inline content artifacts still live under group dir, stay readable via
+    // fallback, and reject PUT with 403 so edits never ghost into groupProject.
+    const inlineSent = await callHubTool(daemon.baseUrl, token, "send_artifact", {
+      filename: "snapshot.html",
+      content: "<html><body>Group Snapshot</body></html>",
+    });
+    expect(inlineSent.isError).toBeFalsy();
+    const inlineAtt = inlineSent.data.attachment as { path: string; scope?: string };
+    expect(inlineAtt.scope).toBeUndefined();
+    expect(inlineAtt.path).toBe("workspace/artifacts/snapshot.html");
+
+    const snapGet = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(inlineAtt.path)}`);
+    expect(snapGet.status).toBe(200);
+    expect(((await snapGet.json()) as { content: string; readonly: boolean })).toMatchObject({
+      content: "<html><body>Group Snapshot</body></html>",
+      readonly: true,
+    });
+
     const editRes = await fetch(
-      `${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(att.path)}`,
+      `${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(inlineAtt.path)}`,
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -187,8 +243,8 @@ describe("send_artifact workspace delivery E2E", () => {
     );
     expect(editRes.status).toBe(403);
     expect(fs.existsSync(path.join(groupProject, "workspace", "artifacts"))).toBe(false);
-    expect(fs.readFileSync(path.join(getGroupWorkspaceDir(group.id, tmpDir), "artifacts", "release.html"), "utf-8"))
-      .toBe("<html><body>Group Release</body></html>");
+    expect(fs.readFileSync(path.join(getGroupWorkspaceDir(group.id, tmpDir), "artifacts", "snapshot.html"), "utf-8"))
+      .toBe("<html><body>Group Snapshot</body></html>");
 
     // Leading-slash / mixed-case variants of group.json / transcript.jsonl must
     // never leak from the group dir behind a custom workspace view.

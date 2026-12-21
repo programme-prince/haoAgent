@@ -2972,7 +2972,10 @@ export class CollabEngine implements HubBackendBridge {
         const attachmentLines = params.attachments.map((att) => {
           let resolvedAbs = att.path;
           if (!path.isAbsolute(att.path) && this.dataDir) {
-            if (params.channel.type === "group") {
+            if (att.scope === "workspace") {
+              const wsRoot = this.resolveChannelPreviewWorkspaceRoot(params.channel, bot);
+              resolvedAbs = path.resolve(wsRoot, att.path);
+            } else if (params.channel.type === "group") {
               const groupDir = getGroupDir(params.channel.id, this.dataDir);
               const defaultGroupWs = getGroupWorkspaceDir(params.channel.id, this.dataDir);
               const useCustomDir =
@@ -5278,6 +5281,36 @@ export class CollabEngine implements HubBackendBridge {
     });
   }
 
+  /**
+   * 与 server.ts 的 previewRoot(channel) 保持完全一致：
+   * 返回 `?scope=workspace` 文件/预览路由对应的工作区根目录。
+   */
+  private resolveChannelPreviewWorkspaceRoot(channel: ChannelRecord, bot?: BotConfig): string {
+    if (channel.type === "group") {
+      return channel.workspaceRoot || (this.dataDir ? getGroupWorkspaceDir(channel.id, this.dataDir) : process.cwd());
+    }
+    const botId = bot?.id ?? channel.memberBotIds[0];
+    if (!botId) {
+      return channel.workspaceRoot || (this.dataDir ? getGroupWorkspaceDir(channel.id, this.dataDir) : process.cwd());
+    }
+    const fallback = this.dataDir ? getBotWorkspaceDir(botId, this.dataDir) : process.cwd();
+    const resolvedBot = bot ?? this.botRegistry.getBot(botId);
+    const appSettings = this.settingsStore?.getSettings();
+    const cwd = channel.workspaceRoot || resolvedBot?.workspaceRoot || appSettings?.defaultWorkspaceRoot || fallback;
+    if (
+      !channel.projectId &&
+      channel.session?.parentSessionId &&
+      this.dataDir &&
+      [fallback, getBotDir(botId, this.dataDir)].some((root) => !path.relative(root, cwd))
+    ) {
+      const first = this.db
+        .prepare(`SELECT content FROM messages WHERE channel_id = ? AND sender_type = 'user' ORDER BY id LIMIT 1`)
+        .get(channel.id) as { content: string } | undefined;
+      if (first) return taskProject(first.content) ?? cwd;
+    }
+    return cwd;
+  }
+
   async sendArtifact(
     ctx: HubCallerContext,
     params: { path?: string; filename?: string; content?: string; caption?: string }
@@ -5322,11 +5355,13 @@ export class CollabEngine implements HubBackendBridge {
             ? baseRoot
             : bot.workspaceRoot || appSettings?.defaultWorkspaceRoot || workspaceRoot);
 
-    const allowedRoots = [sessionWorkspace, channel.workspaceRoot, workspaceRoot, baseRoot];
+    const directWorkspaceRoot = this.resolveChannelPreviewWorkspaceRoot(channel, bot);
+    const allowedRoots = [sessionWorkspace, directWorkspaceRoot, channel.workspaceRoot, workspaceRoot, baseRoot];
 
     const delivered = deliverArtifactFile({
       baseRoot,
       workspaceRoot,
+      directWorkspaceRoot,
       allowedRoots,
       path: params.path,
       filename: params.filename,
@@ -5358,6 +5393,7 @@ export class CollabEngine implements HubBackendBridge {
       name: fileName,
       mimeType: mimeMap[ext] ?? "text/plain",
       size: delivered.size,
+      ...(delivered.scope ? { scope: delivered.scope } : {}),
     };
 
     const msg = this.insertMessage({
