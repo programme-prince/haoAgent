@@ -2,9 +2,11 @@ import type { ChannelRecord } from "@haoagent/shared";
 import { describe, expect, it } from "vitest";
 import {
   buildProjectSidebarModel,
+  formatSubsessionToggleTitle,
   isBotPrimarySession,
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
+  resolveRootSubsessionState,
   sliceVisibleBotSessions,
   sliceVisibleProjectSessions,
 } from "./sidebar-sessions.js";
@@ -308,5 +310,108 @@ describe("sidebar-sessions helpers", () => {
     expect(small.visibleRows).toHaveLength(4);
     expect(small.hiddenSessionCount).toBe(0);
     expect(small.sessionListCanToggle).toBe(false);
+  });
+
+  it("auto-collapses inactive root subsessions and opens when the root, descendant, or query is active", () => {
+    const busySub = makeChannel({
+      id: "ch_sub_busy",
+      session: {
+        runtimeType: "codex-app",
+        approvalPolicy: "auto-safe",
+        primary: false,
+        parentSessionId: "ch_s1",
+        busy: true,
+      },
+    });
+    const attentionSub = makeChannel({
+      id: "ch_sub_attn",
+      session: {
+        runtimeType: "claude-sdk",
+        approvalPolicy: "auto-safe",
+        primary: false,
+        parentSessionId: "ch_s1",
+        busy: false,
+      },
+    });
+    const descendants = [busySub, attentionSub];
+    const attention = new Set(["ch_sub_attn"]);
+
+    // Inactive root -> collapsed by default, but exposes child busy/attention counts
+    const inactive = resolveRootSubsessionState({
+      rootId: "ch_s1",
+      descendants,
+      activeChannelId: "ch_s2",
+      attention,
+      queryActive: false,
+    });
+    expect(inactive).toEqual({
+      isOpen: false,
+      hasActiveDescendant: false,
+      busyCount: 1,
+      attentionCount: 1,
+    });
+
+    // Active root -> automatically expanded
+    expect(
+      resolveRootSubsessionState({
+        rootId: "ch_s1",
+        descendants,
+        activeChannelId: "ch_s1",
+        attention,
+        queryActive: false,
+      }).isOpen
+    ).toBe(true);
+
+    // Active child subsession -> automatically expanded
+    const activeChild = resolveRootSubsessionState({
+      rootId: "ch_s1",
+      descendants,
+      activeChannelId: "ch_sub_busy",
+      attention,
+      queryActive: false,
+    });
+    expect(activeChild.isOpen).toBe(true);
+    expect(activeChild.hasActiveDescendant).toBe(true);
+
+    // Manual override can expand an inactive root or collapse an active root
+    expect(
+      resolveRootSubsessionState({
+        rootId: "ch_s1",
+        descendants,
+        activeChannelId: "ch_s2",
+        attention,
+        queryActive: false,
+        manualOverride: true,
+      }).isOpen
+    ).toBe(true);
+    expect(
+      resolveRootSubsessionState({
+        rootId: "ch_s1",
+        descendants,
+        activeChannelId: "ch_s1",
+        attention,
+        queryActive: false,
+        manualOverride: false,
+      }).isOpen
+    ).toBe(false);
+
+    // Search query forces open regardless of manual override
+    expect(
+      resolveRootSubsessionState({
+        rootId: "ch_s1",
+        descendants,
+        activeChannelId: "ch_s2",
+        attention,
+        queryActive: true,
+        manualOverride: false,
+      }).isOpen
+    ).toBe(true);
+
+    expect(
+      formatSubsessionToggleTitle({ count: 2, isOpen: false, busyCount: 1, attentionCount: 1 })
+    ).toBe("2 个分会话 · 1 个等待处理 · 1 个运行中 · 点击展开");
+    expect(
+      formatSubsessionToggleTitle({ count: 2, isOpen: true, busyCount: 1, attentionCount: 1 })
+    ).toBe("收起分会话 (2)");
   });
 });

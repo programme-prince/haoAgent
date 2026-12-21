@@ -10,7 +10,13 @@ import { BotAvatar } from "./BotAvatar.js";
 import { ProjectMark, type RuntimeChoice } from "./ProjectSettings.js";
 import { SubsessionLogoStrip } from "./SubsessionLogoStrip.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
-import { buildProjectSidebarModel, getProjectWorktreeGroupKey, sliceVisibleProjectSessions } from "../sidebar-sessions.js";
+import {
+  buildProjectSidebarModel,
+  formatSubsessionToggleTitle,
+  getProjectWorktreeGroupKey,
+  resolveRootSubsessionState,
+  sliceVisibleProjectSessions,
+} from "../sidebar-sessions.js";
 import "./projects.css";
 
 export type WorkspaceTarget = { kind: "add" } | { kind: "project"; project: ProjectRecord } |
@@ -32,12 +38,16 @@ export function ProjectSidebar(props: {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
   const [collapsedWorktrees, setCollapsedWorktrees] = useState<Record<string, boolean>>({});
+  const [subsessionOverrides, setSubsessionOverrides] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [sort, setSort] = useState(false);
   const channelById = new Map(props.channels.map(c => [c.id, c]));
   const toggleSessionList = (key: string) =>
     setExpandedSessionLists(prev => ({ ...prev, [key]: !prev[key] }));
   const { active, query } = props;
+  useEffect(() => {
+    setSubsessionOverrides({});
+  }, [active?.id]);
   useEffect(() => {
     const id = active?.projectId;
     if (!id || !active) return;
@@ -71,7 +81,18 @@ export function ProjectSidebar(props: {
       allSessions: all,
       visibleRows: rows,
     });
-    const renderProjectSession = (c: ChannelRecord, grouped: boolean) => {
+    const renderProjectSession = (
+      c: ChannelRecord,
+      grouped: boolean,
+      subsessionInfo?: {
+        count: number;
+        isOpen: boolean;
+        hasActiveDescendant: boolean;
+        busyCount: number;
+        attentionCount: number;
+        onToggle: () => void;
+      },
+    ) => {
       const bot = props.bots.find(b => b.id === c.memberBotIds[0]);
       const rt = c.session?.runtimeType;
       const isChild = Boolean(c.session?.parentSessionId);
@@ -105,12 +126,72 @@ export function ProjectSidebar(props: {
           />
         </div>;
       }
-      return <button type="button" key={c.id}
-        className={`project-session ${grouped ? "in-group" : ""} ${isChild ? "child" : ""} ${active?.id === c.id ? "active" : ""} ${c.session?.busy ? "is-busy" : ""}`}
+      const hasCollapsedActiveChild = Boolean(subsessionInfo && !subsessionInfo.isOpen && subsessionInfo.hasActiveDescendant);
+      return <div
+        key={c.id}
+        role="button"
+        tabIndex={0}
+        aria-pressed={active?.id === c.id}
+        className={`project-session ${grouped ? "in-group" : ""} ${isChild ? "child" : ""} ${active?.id === c.id ? "active" : ""} ${hasCollapsedActiveChild ? "has-active-child" : ""} ${c.session?.busy ? "is-busy" : ""}`}
         title={`${tooltipParts.join(" · ")}\n${c.workspaceRoot}`}
-        onClick={() => props.onOpen(c.id)} onContextMenu={e => props.onMenu(e, c)}>
+        onClick={() => props.onOpen(c.id)}
+        onKeyDown={e => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            props.onOpen(c.id);
+          }
+        }}
+        onContextMenu={e => props.onMenu(e, c)}
+      >
         {iconEl}
         <span className="project-text">{!grouped && c.worktreeBranch ? `${c.worktreeBranch} · ` : ""}{c.name}</span>
+        {subsessionInfo && !query && (!subsessionInfo.isOpen ? (
+          <button
+            type="button"
+            className={`bot-session-count is-toggle ${subsessionInfo.hasActiveDescendant ? "has-active" : ""} ${subsessionInfo.attentionCount > 0 ? "has-attention" : subsessionInfo.busyCount > 0 ? "has-busy" : ""}`}
+            aria-expanded={false}
+            aria-label={`展开「${c.name}」的 ${subsessionInfo.count} 个分会话`}
+            title={formatSubsessionToggleTitle({
+              count: subsessionInfo.count,
+              isOpen: false,
+              busyCount: subsessionInfo.busyCount,
+              attentionCount: subsessionInfo.attentionCount,
+            })}
+            onClick={e => {
+              e.stopPropagation();
+              subsessionInfo.onToggle();
+            }}
+            onKeyDown={e => e.stopPropagation()}
+          >
+            {(subsessionInfo.attentionCount > 0 || subsessionInfo.busyCount > 0) && (
+              <span
+                className={`bot-session-count-dot ${subsessionInfo.attentionCount > 0 ? "attention" : "busy"}`}
+                aria-hidden="true"
+              />
+            )}
+            <span>{subsessionInfo.count}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="project-session-sub-toggle"
+            aria-expanded={true}
+            aria-label={`收起「${c.name}」的 ${subsessionInfo.count} 个分会话`}
+            title={formatSubsessionToggleTitle({
+              count: subsessionInfo.count,
+              isOpen: true,
+              busyCount: subsessionInfo.busyCount,
+              attentionCount: subsessionInfo.attentionCount,
+            })}
+            onClick={e => {
+              e.stopPropagation();
+              subsessionInfo.onToggle();
+            }}
+            onKeyDown={e => e.stopPropagation()}
+          >
+            <IconChevronRight size={11} className="disclosure-chevron open" />
+          </button>
+        ))}
         {showBotAvatars && rt && (
           <span className="project-session-rt" aria-hidden="true">
             <RuntimeBrandIcon type={rt} size={12} />
@@ -119,7 +200,7 @@ export function ProjectSidebar(props: {
         {c.session?.busy
           ? (!rt && <span className="activity-spinner" title="运行中" aria-label="运行中" />)
           : props.attention.has(c.id) && <span className="session-unread-dot" />}
-      </button>;
+      </div>;
     };
     const renderVisibleRoot = (
       c: ChannelRecord,
@@ -131,17 +212,46 @@ export function ProjectSidebar(props: {
       const childSessions = (slice.descendantIdsByRoot[c.id] ?? [])
         .map(id => channelById.get(id))
         .filter((child): child is ChannelRecord => Boolean(child));
+      const subState = childSessions.length > 0
+        ? resolveRootSubsessionState({
+            rootId: c.id,
+            descendants: childSessions,
+            activeChannelId: active?.id,
+            attention: props.attention,
+            queryActive: Boolean(query),
+            manualOverride: subsessionOverrides[c.id],
+          })
+        : null;
       return <React.Fragment key={c.id}>
-        {renderProjectSession(c, grouped)}
-        {childSessions.length > 0 && (
-          <SubsessionLogoStrip
-            sessions={childSessions}
-            activeId={active?.id}
-            attention={props.attention}
-            onOpen={props.onOpen}
-            onMenu={props.onMenu}
-            className={`project-subsession-strip ${grouped ? "in-group" : ""}`}
-          />
+        {renderProjectSession(
+          c,
+          grouped,
+          subState
+            ? {
+                count: childSessions.length,
+                isOpen: subState.isOpen,
+                hasActiveDescendant: subState.hasActiveDescendant,
+                busyCount: subState.busyCount,
+                attentionCount: subState.attentionCount,
+                onToggle: () =>
+                  setSubsessionOverrides(prev => ({
+                    ...prev,
+                    [c.id]: !subState.isOpen,
+                  })),
+              }
+            : undefined,
+        )}
+        {childSessions.length > 0 && subState && (
+          <Collapsible open={subState.isOpen} className="session-children-collapse">
+            <SubsessionLogoStrip
+              sessions={childSessions}
+              activeId={active?.id}
+              attention={props.attention}
+              onOpen={props.onOpen}
+              onMenu={props.onMenu}
+              className={`project-subsession-strip ${grouped ? "in-group" : ""}`}
+            />
+          </Collapsible>
         )}
       </React.Fragment>;
     };

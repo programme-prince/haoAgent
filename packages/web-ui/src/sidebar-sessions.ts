@@ -284,3 +284,64 @@ export function sliceVisibleProjectSessions(params: {
     descendantIdsByRoot,
   };
 }
+
+export interface RootSubsessionState {
+  isOpen: boolean;
+  hasActiveDescendant: boolean;
+  busyCount: number;
+  attentionCount: number;
+}
+
+/**
+ * Resolves whether a primary/root session's sub-session strip should be expanded
+ * and summarizes child activity for collapsed badge indicators:
+ * - Automatically opens when searching (`queryActive`), when the root itself is active,
+ *   or when any descendant sub-session is active.
+ * - Supports a temporary per-root manual override (`manualOverride`) when not searching.
+ * - Defaults to collapsed for inactive roots so the sidebar stays compact.
+ */
+export function resolveRootSubsessionState(params: {
+  rootId: string;
+  descendants: readonly ChannelRecord[];
+  activeChannelId?: string | null;
+  attention?: ReadonlySet<string>;
+  queryActive: boolean;
+  manualOverride?: boolean;
+}): RootSubsessionState {
+  const { rootId, descendants, activeChannelId, attention, queryActive, manualOverride } = params;
+  let hasActiveDescendant = false;
+  let busyCount = 0;
+  let attentionCount = 0;
+  for (const child of descendants) {
+    if (child.id === activeChannelId) hasActiveDescendant = true;
+    if (child.session?.busy) busyCount += 1;
+    if (attention?.has(child.id)) attentionCount += 1;
+  }
+  const autoOpen = queryActive || activeChannelId === rootId || hasActiveDescendant;
+  const isOpen = queryActive
+    ? true
+    : manualOverride !== undefined
+      ? manualOverride
+      : autoOpen;
+  return {
+    isOpen,
+    hasActiveDescendant,
+    busyCount,
+    attentionCount,
+  };
+}
+
+export function formatSubsessionToggleTitle(params: {
+  count: number;
+  isOpen: boolean;
+  busyCount: number;
+  attentionCount: number;
+}): string {
+  const { count, isOpen, busyCount, attentionCount } = params;
+  if (isOpen) return `收起分会话 (${count})`;
+  const parts = [`${count} 个分会话`];
+  if (attentionCount > 0) parts.push(`${attentionCount} 个等待处理`);
+  if (busyCount > 0) parts.push(`${busyCount} 个运行中`);
+  parts.push("点击展开");
+  return parts.join(" · ");
+}

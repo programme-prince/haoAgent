@@ -2070,6 +2070,155 @@ body,
   border-top: 1px solid var(--border);
 }
 
+.session-changes-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm) var(--space-sm);
+}
+
+.session-changes-search {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 3px var(--space-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--muted);
+}
+
+.session-changes-search:focus-within {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-ring);
+}
+
+.session-changes-search > input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-label-xs-size);
+}
+
+.session-changes-search > input::placeholder {
+  color: var(--muted);
+}
+
+.session-changes-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.session-changes-search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.session-changes-unread-toggle {
+  flex: none;
+  padding: 3px var(--space-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--font-label-xs-size);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--motion-state-change-duration, 120ms) ease,
+    border-color var(--motion-state-change-duration, 120ms) ease,
+    color var(--motion-state-change-duration, 120ms) ease;
+}
+
+.session-changes-unread-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.session-changes-unread-toggle.active {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  font-weight: 500;
+}
+
+.session-changes-filter-meta {
+  font-size: var(--font-label-xs-size);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.session-changes-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  color: var(--muted);
+  font-size: var(--font-label-xs-size);
+}
+
+.session-changes-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.session-changes-items.scrollable {
+  max-height: min(420px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 2px;
+}
+
+.session-changes-more {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  margin: var(--space-xs) var(--space-sm) 2px;
+  padding: 4px var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--font-label-xs-size);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration, 120ms) ease,
+    color var(--motion-state-change-duration, 120ms) ease;
+}
+
+.session-changes-more:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.session-changes-more:focus-visible {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: -1px;
+}
+
 .session-change-item {
   min-width: 0;
   border-radius: var(--radius-sm);
@@ -10129,8 +10278,83 @@ textarea.input {
   padding: 0 2px;
 }
 
+.bot-session-count.is-toggle {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background var(--motion-state-change-duration, 120ms) ease,
+    border-color var(--motion-state-change-duration, 120ms) ease,
+    color var(--motion-state-change-duration, 120ms) ease;
+}
+
+.bot-session-count.is-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.bot-session-count.is-toggle:focus-visible {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: -1px;
+}
+
 .bot-session-count.has-active {
   color: var(--color-accent);
+}
+
+.bot-session-count.is-toggle.has-busy {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-ring);
+}
+
+.bot-session-count.is-toggle.has-attention {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+
+.bot-session-count-dot {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: var(--radius-full);
+}
+
+.bot-session-count-dot.attention {
+  background: var(--color-warning);
+}
+
+.bot-session-count-dot.busy {
+  background: var(--color-accent);
+  animation: subsessionBadgePulse 1.6s ease-in-out infinite;
+}
+
+@keyframes subsessionBadgePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-session-count-dot.busy {
+    animation: none;
+  }
 }
 
 .bot-sessions-tree {

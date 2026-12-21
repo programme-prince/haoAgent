@@ -3,9 +3,11 @@ import React, { useMemo, useState } from "react";
 import {
   IconChevronDown,
   IconChevronRight,
+  IconClose,
   IconExternalLink,
   IconFile,
   IconGitFork,
+  IconSearch,
 } from "../icons.js";
 import { anchorKey, sessionRows } from "../review-guide.js";
 import { ReviewGuide, revealAnchor } from "./ReviewGuide.js";
@@ -18,6 +20,51 @@ import { collectSessionChanges, reviewCoverage, reviewTurns, type SessionFileCha
 import { formatDiffCount, splitFilePath } from "./git-utils.js";
 
 const MAX_DIFF_ROWS = 200;
+export const DEFAULT_VISIBLE_CHANGES = 6;
+export const COLLAPSE_CHANGES_THRESHOLD = 8;
+
+export function sliceSessionChanges(params: {
+  changes: readonly SessionFileChange[];
+  query: string;
+  unreadOnly: boolean;
+  isRead: (key: string) => boolean;
+  showAll: boolean;
+}): {
+  filtered: SessionFileChange[];
+  visible: SessionFileChange[];
+  hiddenCount: number;
+  canToggle: boolean;
+  filterActive: boolean;
+  showFilterBar: boolean;
+  shouldScrollList: boolean;
+} {
+  const { changes, query, unreadOnly, isRead, showAll } = params;
+  const trimmed = query.trim().toLowerCase();
+  const filterActive = Boolean(trimmed || unreadOnly);
+  const showFilterBar = changes.length > COLLAPSE_CHANGES_THRESHOLD;
+  const filtered = changes.filter((change) => {
+    if (unreadOnly && isRead(change.key)) return false;
+    if (trimmed) {
+      const hayRel = change.relPath.toLowerCase();
+      const hayFull = change.path.toLowerCase();
+      if (!hayRel.includes(trimmed) && !hayFull.includes(trimmed)) return false;
+    }
+    return true;
+  });
+  const canToggle = !filterActive && filtered.length > COLLAPSE_CHANGES_THRESHOLD;
+  const visible = canToggle && !showAll ? filtered.slice(0, DEFAULT_VISIBLE_CHANGES) : filtered;
+  const hiddenCount = Math.max(0, filtered.length - visible.length);
+  const shouldScrollList = (showAll || filterActive) && visible.length > COLLAPSE_CHANGES_THRESHOLD;
+  return {
+    filtered,
+    visible,
+    hiddenCount,
+    canToggle,
+    filterActive,
+    showFilterBar,
+    shouldScrollList,
+  };
+}
 
 function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAnnotate?: Annotate }) {
   const rows = useMemo(() => sessionRows(file), [file]);
@@ -156,6 +203,9 @@ export function SessionChangesCard({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [showAll, setShowAll] = useState(false);
+  const [query, setQuery] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
 
   const versions = useMemo(() => new Map(changes.map(file => [file.key, reviewVersion(file.changes)])), [changes]);
   const progress = useReviewProgress(progressKey, versions);
@@ -164,9 +214,25 @@ export function SessionChangesCard({
     path: file.relPath, version: versions.get(file.key)!,
     anchors: sessionRows(file).slice(0, MAX_DIFF_ROWS).flatMap(item => item.anchor ? [item.anchor] : []),
   })), [changes, versions]);
+  const {
+    filtered,
+    visible,
+    hiddenCount,
+    canToggle,
+    filterActive,
+    showFilterBar,
+    shouldScrollList,
+  } = sliceSessionChanges({
+    changes,
+    query,
+    unreadOnly,
+    isRead: progress.read,
+    showAll,
+  });
   if (!controls && !changes.length) return null;
   const additions = changes.reduce((sum, change) => sum + change.additions, 0);
   const deletions = changes.reduce((sum, change) => sum + change.deletions, 0);
+  const unreadCount = Math.max(0, changes.length - progress.count);
   const toggleFile = (key: string) =>
     setExpanded((previous) => {
       const next = new Set(previous);
@@ -174,6 +240,10 @@ export function SessionChangesCard({
       else next.add(key);
       return next;
     });
+  const resetFilter = () => {
+    setQuery("");
+    setUnreadOnly(false);
+  };
 
   return (
     <section ref={container} className="session-changes-card" aria-label="本次会话文件改动">
@@ -204,52 +274,129 @@ export function SessionChangesCard({
           {channelId && changes.length > 0 && <ReviewGuide channelId={channelId} files={files} onAnnotate={onAnnotate}
             onJump={anchor => {
               const file = changes.find(change => change.relPath === anchor.path);
-              if (file) setExpanded(prev => new Set(prev).add(file.key));
+              if (file) {
+                if (!visible.some(item => item.key === file.key)) {
+                  setShowAll(true);
+                  const trimmed = query.trim().toLowerCase();
+                  if (trimmed && !file.relPath.toLowerCase().includes(trimmed) && !file.path.toLowerCase().includes(trimmed)) {
+                    setQuery("");
+                  }
+                  if (unreadOnly && progress.read(file.key)) {
+                    setUnreadOnly(false);
+                  }
+                }
+                setExpanded(prev => new Set(prev).add(file.key));
+              }
               revealAnchor(container.current, anchor);
             }} />}
           {progress.temporary && <span className="review-note">本地存储不可用，进度仅本次有效。</span>}
           {!changes.length && <span className="review-note">此范围没有可展示的工具补丁。</span>}
-          {changes.map((change) => {
-            const isOpen = expanded.has(change.key);
-            const { name, dir } = splitFilePath(change.relPath);
-            return (
-              <div key={change.key} className={`session-change-item ${isOpen ? "open" : ""}`}>
-                <div className="session-change-row">
+          {showFilterBar && (
+            <div className="session-changes-filter">
+              <label className="session-changes-search">
+                <IconSearch size={12} aria-hidden="true" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  placeholder="筛选文件名或路径…"
+                  aria-label="筛选已更改的文件"
+                />
+                {query && (
                   <button
                     type="button"
-                    className="session-change-main"
-                    aria-expanded={isOpen}
-                    title={`${change.relPath} · ${isOpen ? "收起改动" : "展开改动"}`}
-                    onClick={() => toggleFile(change.key)}
+                    className="session-changes-search-clear"
+                    aria-label="清空筛选词"
+                    title="清空筛选词"
+                    onClick={() => setQuery("")}
                   >
-                    <IconFile size={13} />
-                    <span className="session-change-name">{name}</span>
-                    {dir && <span className="session-change-dir">{dir}</span>}
-                    <span className="session-change-stats">
-                      {change.additions > 0 && (
-                        <span className="git-stat-add">+{formatDiffCount(change.additions)}</span>
-                      )}
-                      {change.deletions > 0 && (
-                        <span className="git-stat-del">-{formatDiffCount(change.deletions)}</span>
-                      )}
-                    </span>
-                    <IconChevronRight size={12} className="session-change-chevron" />
+                    <IconClose size={11} />
                   </button>
-                  <ReviewRead path={change.key} progress={progress} />
-                  <button
-                    type="button"
-                    className="session-change-open"
-                    title="在编辑器中打开"
-                    aria-label={`在编辑器中打开 ${change.relPath}`}
-                    onClick={() => onOpenChange(change)}
-                  >
-                    <IconExternalLink size={12} />
-                  </button>
-                </div>
-                {isOpen && <SessionChangeDiff file={change} onAnnotate={onAnnotate} />}
-              </div>
-            );
-          })}
+                )}
+              </label>
+              <button
+                type="button"
+                className={`session-changes-unread-toggle ${unreadOnly ? "active" : ""}`}
+                aria-pressed={unreadOnly}
+                onClick={() => setUnreadOnly(value => !value)}
+              >
+                仅看未读 ({unreadCount})
+              </button>
+              {filterActive && (
+                <span className="session-changes-filter-meta">
+                  显示 {filtered.length}/{changes.length}
+                </span>
+              )}
+            </div>
+          )}
+          {filterActive && filtered.length === 0 ? (
+            <div className="session-changes-empty">
+              <span>{unreadOnly && !query.trim() ? "所有已更改的文件均已标记为已读。" : "没有匹配的已更改文件。"}</span>
+              <button type="button" className="btn-link" onClick={resetFilter}>重置筛选</button>
+            </div>
+          ) : (
+            <div className={`session-changes-items ${shouldScrollList ? "scrollable" : ""}`}>
+              {visible.map((change) => {
+                const isOpen = expanded.has(change.key);
+                const { name, dir } = splitFilePath(change.relPath);
+                return (
+                  <div key={change.key} className={`session-change-item ${isOpen ? "open" : ""}`}>
+                    <div className="session-change-row">
+                      <button
+                        type="button"
+                        className="session-change-main"
+                        aria-expanded={isOpen}
+                        title={`${change.relPath} · ${isOpen ? "收起改动" : "展开改动"}`}
+                        onClick={() => toggleFile(change.key)}
+                      >
+                        <IconFile size={13} />
+                        <span className="session-change-name">{name}</span>
+                        {dir && <span className="session-change-dir">{dir}</span>}
+                        <span className="session-change-stats">
+                          {change.additions > 0 && (
+                            <span className="git-stat-add">+{formatDiffCount(change.additions)}</span>
+                          )}
+                          {change.deletions > 0 && (
+                            <span className="git-stat-del">-{formatDiffCount(change.deletions)}</span>
+                          )}
+                        </span>
+                        <IconChevronRight size={12} className="session-change-chevron" />
+                      </button>
+                      <ReviewRead path={change.key} progress={progress} />
+                      <button
+                        type="button"
+                        className="session-change-open"
+                        title="在编辑器中打开"
+                        aria-label={`在编辑器中打开 ${change.relPath}`}
+                        onClick={() => onOpenChange(change)}
+                      >
+                        <IconExternalLink size={12} />
+                      </button>
+                    </div>
+                    {isOpen && <SessionChangeDiff file={change} onAnnotate={onAnnotate} />}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {canToggle && (
+            <button
+              type="button"
+              className="session-changes-more"
+              aria-expanded={showAll}
+              onClick={() => setShowAll(value => !value)}
+            >
+              <IconChevronRight
+                size={12}
+                className={`disclosure-chevron ${showAll ? "open" : ""}`}
+              />
+              <span>
+                {showAll
+                  ? `收起，仅显示前 ${DEFAULT_VISIBLE_CHANGES} 个`
+                  : `展开其余 ${hiddenCount} 个文件`}
+              </span>
+            </button>
+          )}
         </div>
       )}
     </section>
