@@ -9,10 +9,18 @@ import { isRoutingGroupModel, type ModelPricingService } from "./model-pricing.j
 import type { MagpieUsageResolver } from "./magpie-usage.js";
 import { historicalGeneration } from "./generation-history.js";
 
+export interface ActiveTurnLiveMetrics {
+  ttftSumMs: number;
+  ttftCount: number;
+  genMs: number;
+  genOutputTokens: number;
+}
+
 export interface ActiveTurnTimerState {
   startedAtMs: number;
   pausedAtMs: number | null;
   pausedTotalMs: number;
+  getLiveMetrics?: () => ActiveTurnLiveMetrics;
 }
 
 interface TokenUsageDbRow {
@@ -242,6 +250,11 @@ export function computeChannelSessionStats(
   let activeTurnStartedAtMs: number | null = null;
   let activeTurnPaused = false;
 
+  let liveTtftSumMs = 0;
+  let liveTtftCount = 0;
+  let liveGenMs = 0;
+  let liveGenOutputTokens = 0;
+
   const activeTimers = activeTurn
     ? Array.isArray(activeTurn)
       ? activeTurn
@@ -253,6 +266,13 @@ export function computeChannelSessionStats(
     let hasTicking = false;
     let hasPaused = false;
     for (const timer of activeTimers) {
+      const live = timer.getLiveMetrics?.();
+      if (live) {
+        liveTtftSumMs += Math.max(0, live.ttftSumMs || 0);
+        liveTtftCount += Math.max(0, live.ttftCount || 0);
+        liveGenMs += Math.max(0, live.genMs || 0);
+        liveGenOutputTokens += Math.max(0, live.genOutputTokens || 0);
+      }
       if (timer.pausedAtMs !== null) {
         const elapsedBeforePause = Math.max(
           0,
@@ -273,14 +293,17 @@ export function computeChannelSessionStats(
     }
   }
 
-  const ttftSumMs = Math.max(0, Number(metricsRow?.ttftSumMs) || 0);
-  const ttftCount = Math.max(0, Number(metricsRow?.ttftCount) || 0);
+  const ttftSumMs = Math.max(0, Number(metricsRow?.ttftSumMs) || 0) + liveTtftSumMs;
+  const ttftCount = Math.max(0, Number(metricsRow?.ttftCount) || 0) + liveTtftCount;
   const avgTtftMs = ttftCount > 0 ? Math.round(ttftSumMs / ttftCount) : null;
 
   const history = metricsRow?.legacyCount && magpieUsage
     ? historicalGeneration(db, channelId, magpieUsage) : null;
-  const genMs = Math.max(0, Number(metricsRow?.genMs) || 0) + (history?.genMs ?? 0);
-  const genOutputTokens = Math.max(0, Number(metricsRow?.genOutputTokens) || 0) + (history?.genOutputTokens ?? 0);
+  const genMs = Math.max(0, Number(metricsRow?.genMs) || 0) + (history?.genMs ?? 0) + liveGenMs;
+  const genOutputTokens =
+    Math.max(0, Number(metricsRow?.genOutputTokens) || 0) +
+    (history?.genOutputTokens ?? 0) +
+    liveGenOutputTokens;
   const outputTps =
     genMs >= 100 && genOutputTokens > 0
       ? Math.round((genOutputTokens / (genMs / 1000)) * 10) / 10

@@ -110,7 +110,7 @@ describe("Cross-engine runtime capability contracts", () => {
     expect(supportsRuntimePerRequestTps("codex-app")).toBe(true);
     expect(supportsRuntimePerRequestTps("opencode")).toBe(true);
     expect(supportsRuntimePerRequestTps("pi")).toBe(true);
-    expect(supportsRuntimePerRequestTps("antigravity")).toBe(false);
+    expect(supportsRuntimePerRequestTps("antigravity")).toBe(true);
     expect(supportsRuntimePerRequestTps("acp")).toBe(false);
     expect(supportsRuntimePerRequestTps("pty")).toBe(false);
     expect(supportsRuntimePerRequestTps("mock")).toBe(false);

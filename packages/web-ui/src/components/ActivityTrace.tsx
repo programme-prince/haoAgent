@@ -34,6 +34,12 @@ import { SubsessionCard } from "./SubsessionCard.js";
 import { ThoughtBody } from "./ThoughtTranslation.js";
 import { formatByteCount, formatInlineOutputPreview, type ToolOutputEntry } from "../tool-outputs.js";
 import { isToolImagePath, resolveToolImage, type ToolImageRoots, type ToolImageTarget } from "../tool-image.js";
+import {
+  extractPlanStepsFromArgs,
+  FOCUS_TOOL_NAME_RE,
+  normalizePlanStepStatus,
+  PLAN_TOOL_NAME_RE,
+} from "../plan-steps.js";
 
 type ToolCategory = "read" | "write" | "cmd" | "search" | "memory" | "collab" | "deliver" | "other";
 
@@ -360,6 +366,23 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   if (lower === "wait_subsessions" && tc.status === "completed") {
     const result = tc.resultPreview || JSON.stringify(args.result ?? "");
     if (result.includes("分会话仍在运行")) return { verb: "等待分会话结果", target: "分会话仍在运行", category: "collab" };
+  }
+
+  if (PLAN_TOOL_NAME_RE.test(shortName)) {
+    const planSteps = extractPlanStepsFromArgs(args) ?? [];
+    const done = planSteps.filter((s) => normalizePlanStepStatus(s.status) === "done").length;
+    const active = planSteps.find((s) => normalizePlanStepStatus(s.status) === "in_progress");
+    const target =
+      planSteps.length > 0
+        ? active
+          ? `${done}/${planSteps.length} · ${active.title}`
+          : `${done}/${planSteps.length} 已完成`
+        : "";
+    return { verb: "更新执行步骤", target, fullTarget: target || undefined, category: "other" };
+  }
+  if (FOCUS_TOOL_NAME_RE.test(shortName)) {
+    const focus = pickStr(args, ["focus"]);
+    return { verb: "更新当前状态", target: focus, fullTarget: focus || undefined, category: "other" };
   }
 
   if (lower === "read" || lower === "read_file" || lower === "view_file") {
@@ -836,20 +859,26 @@ export function MessageTimeline(props: {
   }), [props.workspace, props.toolCalls, props.onOpenFile, props.fileIndex]);
 
   const steps = useMemo<ResolvedToolStep[]>(() => {
-    return props.toolCalls.map((tc) => {
-      const effectiveStatus: ToolCallSnapshot["status"] =
-        !isStreaming && (tc.status === "running" || tc.status === "pending")
-          ? props.status === "error" || props.status === "cancelled"
-            ? "error"
-            : "completed"
-          : tc.status;
-      return {
-        tc,
-        changes: fileChanges(tc),
-        info: formatToolStep(tc),
-        effectiveStatus,
-      };
-    });
+    return props.toolCalls
+      .filter((tc) => {
+        if (tc.status === "error") return true;
+        const shortName = (tc.toolName || "").trim().replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "");
+        return !PLAN_TOOL_NAME_RE.test(shortName) && !FOCUS_TOOL_NAME_RE.test(shortName);
+      })
+      .map((tc) => {
+        const effectiveStatus: ToolCallSnapshot["status"] =
+          !isStreaming && (tc.status === "running" || tc.status === "pending")
+            ? props.status === "error" || props.status === "cancelled"
+              ? "error"
+              : "completed"
+            : tc.status;
+        return {
+          tc,
+          changes: fileChanges(tc),
+          info: formatToolStep(tc),
+          effectiveStatus,
+        };
+      });
   }, [props.toolCalls, isStreaming, props.status]);
 
   const items = useMemo<TimelineItem[]>(() => {

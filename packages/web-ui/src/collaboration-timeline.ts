@@ -10,6 +10,7 @@ import {
   type WorkItemRecord,
 } from "@haoagent/shared";
 import { parseSystemSubsessionNotice, summarizeClientText } from "./components/SubsessionCard.js";
+import { extractMessagePlanSteps, normalizePlanStepStatus } from "./plan-steps.js";
 
 export type TimelineFilter = "all" | "collab" | "issues";
 
@@ -123,16 +124,6 @@ export function formatTimelineDuration(ms?: number): string {
   if (min < 60) return `${Math.max(1, min)} 分钟`;
   const hours = (ms / 3_600_000).toFixed(1).replace(/\.0$/, "");
   return `${hours} 小时`;
-}
-
-function todoSteps(calls: ToolCallSnapshot[]): Array<{ title: string; status: string }> {
-  for (let i = calls.length - 1; i >= 0; i--) {
-    const call = calls[i];
-    if (call.toolName.toLowerCase() !== "todowrite" || call.status === "error" || !Array.isArray(call.args.todos)) continue;
-    return call.args.todos.flatMap(todo => typeof todo?.content === "string" ?
-      [{ title: todo.content, status: String(todo.status ?? "pending") }] : []);
-  }
-  return [];
 }
 
 function summarizeText(raw: string, maxLen = 72): string {
@@ -865,17 +856,18 @@ export function buildCollaborationTimeline(params: {
     }
     for (const msg of history) {
       if (msg.senderType !== "bot") continue;
-      const plan = msg.blocks?.find(block => block.type === "plan");
-      const steps = plan?.steps ?? todoSteps(msg.toolCalls);
+      const steps = extractMessagePlanSteps(msg);
       for (const [i, step] of steps.entries()) {
-        const status = step.status.toLowerCase().replaceAll("_", "");
-        const done = status === "completed";
-        const interrupted = !done && (msg.status === "cancelled" || msg.status === "error");
-        const active = status === "inprogress" && msg.status === "streaming";
-        const unfinished = status === "inprogress" && msg.status === "done";
-        const tone = interrupted ? "warning" : done ? "success" : active ? "accent" : "muted";
-        pushNode({ id: "plan-" + msg.id + "-" + i, kind: "local_task", isCollab: false, isIssue: interrupted,
-          title: step.title, summary: "", statusText: interrupted ? "已中断" : done ? "已完成" : active ? "进行中" :
+        const status = normalizePlanStepStatus(step.status);
+        const done = status === "done";
+        const skipped = status === "skipped";
+        const failed = status === "failed";
+        const interrupted = !done && !skipped && !failed && (msg.status === "cancelled" || msg.status === "error");
+        const active = status === "in_progress" && msg.status === "streaming";
+        const unfinished = status === "in_progress" && msg.status === "done";
+        const tone = failed || interrupted ? "warning" : done ? "success" : active ? "accent" : "muted";
+        pushNode({ id: "plan-" + msg.id + "-" + i, kind: "local_task", isCollab: false, isIssue: failed || interrupted,
+          title: step.title, summary: "", statusText: failed ? "执行失败" : interrupted ? "已中断" : done ? "已完成" : skipped ? "已跳过" : active ? "进行中" :
             unfinished ? "回合已结束 · 未确认完成" : "待执行",
           tone, statusTone: tone, dotStyle: "solid", messageId: msg.id, timestamp: msg.createdAt, timeLabel: formatTimelineClock(msg.createdAt) });
       }

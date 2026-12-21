@@ -116,6 +116,8 @@ import { GitChangesPane, type GitChangesScope } from "./components/GitChangesPan
 import { ProjectActionBar } from "./components/ProjectActions.js";
 import { executeProjectAction, recoverProjectRuns, useProjectRun, waiting } from "./project-actions.js";
 import { ComposerWorkspace } from "./components/ComposerWorkspace.js";
+import { ComposerPlanDock } from "./components/ComposerPlanDock.js";
+import { resolveActiveChannelPlan } from "./plan-steps.js";
 import { AnnotationDialog, CodeReferences, useCodeReferences } from "./components/CodeReferences.js";
 import { type Annotate, type CodeReference, type CodeSelection, type DiffAnchor, formatReferences } from "./code-references.js";
 import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js";
@@ -659,6 +661,13 @@ export function App() {
   const channelAttachments = pendingAttachments[activeChannelId] ?? [];
   const activeReplyTarget = replyTargets[activeChannelId] ?? null;
   const activeQueue = channelQueues[activeChannelId] ?? [];
+  const [dismissedPlanIds, setDismissedPlanIds] = useState<Record<string, boolean>>({});
+  const activeChannelPlan = useMemo(() => {
+    const plan = resolveActiveChannelPlan(messages);
+    if (!plan) return null;
+    if (plan.messageStatus !== "streaming" && dismissedPlanIds[plan.messageId]) return null;
+    return plan;
+  }, [messages, dismissedPlanIds]);
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
   const showSidebarRef = useRef(showSidebar);
@@ -6972,6 +6981,19 @@ export function App() {
                       })}
                     </div>
                   </div>
+                )}
+
+                {activeChannelPlan && (
+                  <ComposerPlanDock
+                    key={activeChannelPlan.messageId}
+                    plan={activeChannelPlan}
+                    onDismiss={() =>
+                      setDismissedPlanIds((prev) => ({
+                        ...prev,
+                        [activeChannelPlan.messageId]: true,
+                      }))
+                    }
+                  />
                 )}
 
                 {composerAssistPrefs.suggestions && (composerAssist.suggestionsLoading || composerAssist.suggestions.length > 0) && (

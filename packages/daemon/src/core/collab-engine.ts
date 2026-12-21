@@ -2774,6 +2774,7 @@ export class CollabEngine implements HubBackendBridge {
         ttftSumMs += ttft;
         ttftCount += 1;
         awaitingFirstToken = false;
+        this.emitChannelStats(params.channel.id, params.traceId);
       }
     };
 
@@ -3153,6 +3154,11 @@ export class CollabEngine implements HubBackendBridge {
         startedAtMs: Date.now(),
         pausedAtMs: null,
         pausedTotalMs: 0,
+        getLiveMetrics: () => ({
+          ttftSumMs,
+          ttftCount,
+          ...generation.totals(),
+        }),
       };
       stepStartMs = turnTimer.startedAtMs;
       stepPausedBeforeStart = 0;

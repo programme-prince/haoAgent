@@ -330,4 +330,258 @@ describe("antigravity model discovery", () => {
     expect(okState.sawError).toBe(false);
     expect(okState.sawSuccessResult).toBe(true);
   });
+
+  it("emits live per-step usage with TPS timing and avoids double-counting on result", () => {
+    const state = createAntigravityStreamParserState();
+    const lines = [
+      JSON.stringify({
+        event: "init",
+        conversation_id: "conv-live",
+        init: { model: "gemini-helium-high" },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "conv-live",
+          step_index: 2,
+          state: "DONE",
+          step_type: "agent_response",
+          duration_seconds: 7.512,
+          usage: {
+            input_tokens: 17326,
+            output_tokens: 501,
+            thinking_tokens: 437,
+            cache_read_tokens: 0,
+            total_tokens: 17827,
+          },
+        },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "conv-live",
+          step_index: 3,
+          state: "DONE",
+          step_type: "tool",
+          tool_name: "run_command",
+          duration_seconds: 4.2,
+          tool_info: { name: "run_command", parameters: { CommandLine: "dir" }, output: "ok" },
+        },
+      }),
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "conv-live",
+          step_index: 4,
+          state: "DONE",
+          step_type: "agent_response",
+          text_delta: "20\n",
+          duration_seconds: 5.982,
+          usage: {
+            input_tokens: 2310,
+            output_tokens: 269,
+            thinking_tokens: 266,
+            cache_read_tokens: 16773,
+            total_tokens: 2579,
+          },
+        },
+      }),
+      JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: "conv-live",
+          status: "SUCCESS",
+          response: "20\n",
+          usage: {
+            input_tokens: 19636,
+            output_tokens: 770,
+            thinking_tokens: 703,
+            cache_read_tokens: 16773,
+            total_tokens: 20406,
+          },
+        },
+      }),
+    ];
+
+    const emitted = lines.flatMap((line) => parseAntigravityStreamLine(line, state));
+    const usages = emitted.filter((e) => e.type === "usage");
+    expect(usages).toEqual([
+      {
+        type: "usage",
+        key: "step:2",
+        aggregated: false,
+        usage: { input: 17326, output: 501, cached: 0, model: "gemini-helium-high" },
+        requests: [
+          {
+            id: "step:2",
+            usage: { input: 17326, output: 501, cached: 0, model: "gemini-helium-high" },
+            genMs: 7512,
+          },
+        ],
+      },
+      {
+        type: "usage",
+        key: "step:4",
+        aggregated: false,
+        usage: { input: 19083, output: 269, cached: 16773, model: "gemini-helium-high" },
+        requests: [
+          {
+            id: "step:4",
+            usage: { input: 19083, output: 269, cached: 16773, model: "gemini-helium-high" },
+            genMs: 5982,
+          },
+        ],
+      },
+    ]);
+    const toolEvent = emitted.find((e) => e.type === "tool_call");
+    expect(toolEvent).toMatchObject({
+      type: "tool_call",
+      toolCall: { callId: "step-3", durationMs: 4200 },
+    });
+  });
+
+  it("emits only the positive remainder when result.usage exceeds per-step sums", () => {
+    const state = createAntigravityStreamParserState(undefined, "gemini-helium-high");
+    const stepEvents = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 1,
+          state: "DONE",
+          step_type: "agent_response",
+          duration_seconds: 2.0,
+          usage: {
+            input_tokens: 1000,
+            output_tokens: 100,
+            cache_read_tokens: 200,
+            cache_creation_input_tokens: 150,
+          },
+        },
+      }),
+      state
+    );
+    const resultEvents = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "result",
+        result: {
+          status: "SUCCESS",
+          usage: {
+            input_tokens: 1500,
+            output_tokens: 160,
+            cache_read_tokens: 500,
+            cache_creation_input_tokens: 220,
+          },
+        },
+      }),
+      state
+    );
+    expect(stepEvents.filter((e) => e.type === "usage")).toHaveLength(1);
+    expect(resultEvents.filter((e) => e.type === "usage")).toEqual([
+      {
+        type: "usage",
+        key: "result-remainder",
+        aggregated: true,
+        usage: { input: 800, output: 60, cached: 300, cacheWrite: 70, model: "gemini-helium-high" },
+      },
+    ]);
+  });
+
+  it("ignores usage/TPS on tool steps missing step_type='tool'", () => {
+    const state = createAntigravityStreamParserState(undefined, "gemini-helium-high");
+    const events = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 7,
+          state: "DONE",
+          tool_name: "run_command",
+          tool_info: { name: "run_command", parameters: { CommandLine: "echo ok" }, output: "ok" },
+          duration_seconds: 12.5,
+          usage: { input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0 },
+        },
+      }),
+      state
+    );
+    expect(events.filter((e) => e.type === "tool_call")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "usage")).toEqual([]);
+  });
+
+  it("extracts plan_update from update_steps (deduplicated) and runtime_activity from update_focus", () => {
+    const state = createAntigravityStreamParserState();
+    const stepsInput = {
+      steps: [
+        { status: "done", title: "Inspect working tree changes" },
+        { status: "in_progress", title: "Fix any bugs found" },
+        { status: "pending", title: "Run build, typecheck, and tests" },
+      ],
+    };
+    const activeEvents = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 5,
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "update_steps",
+          tool_info: { name: "update_steps", parameters: stepsInput },
+        },
+      }),
+      state
+    );
+    const doneEvents = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 5,
+          state: "DONE",
+          step_type: "tool",
+          tool_name: "update_steps",
+          tool_info: { name: "update_steps", parameters: stepsInput, output: "OK" },
+        },
+      }),
+      state
+    );
+    const focusEvents = parseAntigravityStreamLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 6,
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "update_focus",
+          tool_info: { name: "update_focus", parameters: { focus: "Running test suite" } },
+        },
+      }),
+      state
+    );
+
+    expect(activeEvents.filter((e) => e.type === "plan_update")).toEqual([
+      {
+        type: "plan_update",
+        steps: [
+          { title: "Inspect working tree changes", status: "done" },
+          { title: "Fix any bugs found", status: "in_progress" },
+          { title: "Run build, typecheck, and tests", status: "pending" },
+        ],
+      },
+    ]);
+    // Identical payload on DONE should not emit a redundant plan_update.
+    expect(doneEvents.filter((e) => e.type === "plan_update")).toEqual([]);
+    expect(focusEvents.filter((e) => e.type === "runtime_activity")).toEqual([
+      { type: "runtime_activity", phase: "thinking", message: "Running test suite" },
+    ]);
+
+    const legacyFocusEvents = parseAntigravityStreamLine(
+      JSON.stringify({
+        type: "tool_use",
+        id: "legacy-focus-1",
+        name: "update_focus",
+        input: { focus: "Summarizing findings" },
+      }),
+      state
+    );
+    expect(legacyFocusEvents.filter((e) => e.type === "runtime_activity")).toEqual([
+      { type: "runtime_activity", phase: "thinking", message: "Summarizing findings" },
+    ]);
+  });
 });

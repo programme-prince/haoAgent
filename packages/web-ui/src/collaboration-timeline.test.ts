@@ -131,6 +131,42 @@ describe("correlating collaboration history", () => {
     plan.status = "cancelled";
     expect(statuses()).toEqual(["已完成", "已中断"]);
   });
+
+  it("recognizes update_steps tool calls and done/skipped/failed statuses", () => {
+    const msg = makeMessage({
+      id: "agy-steps",
+      senderType: "bot",
+      status: "streaming",
+      toolCalls: [
+        {
+          callId: "step-4",
+          toolName: "update_steps",
+          status: "completed",
+          args: {
+            steps: [
+              { title: "Inspect working tree", status: "done" },
+              { title: "Skip optional check", status: "skipped" },
+              { title: "Run broken test", status: "failed" },
+              { title: "Push changes", status: "in_progress" },
+            ],
+          },
+        },
+      ],
+    });
+    const nodes = buildCollaborationTimeline({
+      activeChannel: primary,
+      messages: [msg],
+      channels: [primary],
+      bots: [],
+      taskView: {},
+    }).nodes.filter((n) => n.kind === "local_task");
+    expect(nodes.map((n) => [n.title, n.statusText, n.isIssue])).toEqual([
+      ["Inspect working tree", "已完成", false],
+      ["Skip optional check", "已跳过", false],
+      ["Run broken test", "执行失败", true],
+      ["Push changes", "进行中", false],
+    ]);
+  });
   it("tracks two reviews in place, distinguishes findings from input requests, and scopes local plans", () => {
     const review = carrier("review", sub, { ...sub, title: "backend", taskId: "back", sessionId: "other" });
     review.parentMessageId = "request";

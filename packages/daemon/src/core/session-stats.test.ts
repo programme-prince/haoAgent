@@ -131,4 +131,28 @@ describe("session-stats", () => {
       db.close();
     }
   });
+
+  it("includes live in-progress TTFT and TPS from activeTurn.getLiveMetrics before turn_metrics is persisted", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const now = new Date().toISOString();
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      db.prepare(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch_live', 'dm', 'live', ?, ?)`).run(now, now);
+      const stats = computeChannelSessionStats(db, pricing, "ch_live", {
+        startedAtMs: Date.now() - 5000,
+        pausedAtMs: null,
+        pausedTotalMs: 0,
+        getLiveMetrics: () => ({
+          ttftSumMs: 920,
+          ttftCount: 1,
+          genMs: 4000,
+          genOutputTokens: 320,
+        }),
+      });
+      expect(stats.avgTtftMs).toBe(920);
+      expect(stats.outputTps).toBe(80);
+    } finally {
+      db.close();
+    }
+  });
 });

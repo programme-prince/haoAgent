@@ -4574,6 +4574,283 @@ body,
   color: var(--text);
 }
 
+.composer-plan-dock {
+  margin-bottom: 8px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.composer-plan-dock.tone-running {
+  border-color: var(--color-accent-ring);
+}
+
+.composer-plan-dock.tone-error {
+  border-color: var(--color-error-border);
+}
+
+.composer-plan-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.composer-plan-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.composer-plan-toggle:hover {
+  background: var(--color-surface-hover);
+}
+
+.composer-plan-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--color-muted);
+}
+
+.composer-plan-status-icon.tone-running {
+  color: var(--color-accent);
+}
+
+.composer-plan-status-icon.tone-done {
+  color: var(--color-success);
+}
+
+.composer-plan-status-icon.tone-warn {
+  color: var(--color-warning);
+}
+
+.composer-plan-status-icon.tone-error {
+  color: var(--color-error);
+}
+
+.composer-plan-count {
+  flex-shrink: 0;
+  font-family: var(--font-code-sm-family);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-hover);
+  color: var(--color-secondary);
+}
+
+.composer-plan-dock.tone-running .composer-plan-count {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.composer-plan-dock.tone-done .composer-plan-count {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.composer-plan-dock.tone-warn .composer-plan-count {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.composer-plan-dock.tone-error .composer-plan-count {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+}
+
+.composer-plan-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--color-primary);
+}
+
+.composer-plan-chevron {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-muted);
+}
+
+.composer-plan-dismiss {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin-right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--color-muted);
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.composer-plan-dismiss:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.composer-plan-progress {
+  height: 2px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+
+.composer-plan-progress-fill {
+  height: 100%;
+  background: var(--color-accent);
+  transition: width 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.composer-plan-progress-fill.tone-done {
+  background: var(--color-success);
+}
+
+.composer-plan-progress-fill.tone-warn {
+  background: var(--color-warning);
+}
+
+.composer-plan-progress-fill.tone-error {
+  background: var(--color-error);
+}
+
+.composer-plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 210px;
+  overflow-y: auto;
+  background: var(--color-surface-elevated);
+}
+
+.composer-plan-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.composer-plan-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--color-muted);
+}
+
+.composer-plan-step.is-done .composer-plan-step-icon {
+  color: var(--color-success);
+}
+
+.composer-plan-step.is-in_progress .composer-plan-step-icon {
+  color: var(--color-accent);
+}
+
+.composer-plan-step.is-failed .composer-plan-step-icon {
+  color: var(--color-error);
+}
+
+.composer-plan-step.is-interrupted .composer-plan-step-icon,
+.composer-plan-step.is-unfinished .composer-plan-step-icon {
+  color: var(--color-warning);
+}
+
+.composer-plan-step-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-full);
+  border: 1.5px solid var(--color-border-strong);
+  box-sizing: border-box;
+}
+
+.composer-plan-step-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-primary);
+  word-break: break-word;
+}
+
+.composer-plan-step.is-done .composer-plan-step-text {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+
+.composer-plan-step.is-skipped .composer-plan-step-text {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+
+.composer-plan-step.is-in_progress .composer-plan-step-text {
+  color: var(--color-primary);
+  font-weight: 500;
+}
+
+.composer-plan-step.is-failed .composer-plan-step-text {
+  color: var(--color-error);
+  font-weight: 500;
+}
+
+.composer-plan-step-badge {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+}
+
+.composer-plan-step-badge.is-running {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.composer-plan-step-badge.is-warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.composer-plan-step-badge.is-error {
+  background: var(--color-error-soft);
+  color: var(--color-error);
+}
+
+.composer-plan-step-badge.is-muted {
+  background: var(--color-surface-hover);
+  color: var(--color-muted);
+}
+
 .composer-card {
   background: var(--color-surface-elevated);
   border: 1px solid var(--color-border);

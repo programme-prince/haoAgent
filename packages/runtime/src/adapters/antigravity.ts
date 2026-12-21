@@ -1,4 +1,6 @@
 import { tokenUsage } from "../usage.js";
+import { requestUsage } from "../request-timing.js";
+import { extractTodoPlanSteps } from "../shared/plan-extract.js";
 import { probeAntigravityAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -19,6 +21,7 @@ import {
   type RuntimeEvent,
   type RuntimeHealthInfo,
   type RuntimeModelOption,
+  type TokenUsage,
   type ToolCallSnapshot,
 } from "@haoagent/shared";
 import {
@@ -452,14 +455,13 @@ function parseAntigravityUsage(raw: unknown, model?: string) {
     typeof u.input_tokens === "number" && Number.isSafeInteger(u.input_tokens) && u.input_tokens >= 0
       ? u.input_tokens
       : undefined;
-  const cacheRead =
+  const hasCacheRead =
     typeof u.cache_read_tokens === "number" &&
     Number.isSafeInteger(u.cache_read_tokens) &&
-    u.cache_read_tokens >= 0
-      ? u.cache_read_tokens
-      : 0;
+    u.cache_read_tokens >= 0;
+  const cacheRead = hasCacheRead ? (u.cache_read_tokens as number) : 0;
   // `agy` reports `input_tokens` excluding `cache_read_tokens` (e.g. input_tokens=2999, cache_read_tokens=15341).
-  if (inputRaw !== undefined && cacheRead > 0) {
+  if (inputRaw !== undefined && hasCacheRead) {
     return tokenUsage(
       "generic",
       { ...u, input_tokens: inputRaw + cacheRead, cachedInputTokens: cacheRead },
@@ -468,9 +470,63 @@ function parseAntigravityUsage(raw: unknown, model?: string) {
   }
   return tokenUsage(
     "generic",
-    cacheRead > 0 ? { ...u, cachedInputTokens: cacheRead } : u,
+    hasCacheRead ? { ...u, cachedInputTokens: cacheRead } : u,
     model
   );
+}
+
+function parseDurationMs(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  const ms = Math.round(value * 1000);
+  return ms > 0 && Number.isSafeInteger(ms) ? ms : undefined;
+}
+
+function parseAntigravityGenerationMs(value: unknown): number | undefined {
+  const ms = parseDurationMs(value);
+  return ms !== undefined && ms >= 100 ? ms : undefined;
+}
+
+function subtractEmittedStepUsage(
+  total: TokenUsage,
+  emitted: Iterable<TokenUsage>
+): TokenUsage | undefined {
+  let sumInput = 0;
+  let sumOutput = 0;
+  let sumCached = 0;
+  let sumCacheWrite = 0;
+  let allHaveCached = true;
+  for (const item of emitted) {
+    sumInput += item.input;
+    sumOutput += item.output;
+    if (item.cached !== null && Number.isFinite(item.cached)) {
+      sumCached += item.cached;
+    } else {
+      allHaveCached = false;
+    }
+    if (typeof item.cacheWrite === "number" && Number.isFinite(item.cacheWrite)) {
+      sumCacheWrite += item.cacheWrite;
+    }
+  }
+  const remInput = Math.max(0, total.input - sumInput);
+  const remOutput = Math.max(0, total.output - sumOutput);
+  if (remInput === 0 && remOutput === 0) return undefined;
+  const remCached =
+    total.cached !== null && allHaveCached
+      ? Math.min(remInput, Math.max(0, total.cached - sumCached))
+      : null;
+  const remCacheWrite =
+    total.cacheWrite === undefined
+      ? undefined
+      : total.cacheWrite === null
+        ? null
+        : Math.max(0, total.cacheWrite - sumCacheWrite);
+  return {
+    model: total.model,
+    input: remInput,
+    output: remOutput,
+    cached: remCached,
+    ...(remCacheWrite !== undefined ? { cacheWrite: remCacheWrite } : {}),
+  };
 }
 
 export interface AntigravityStreamParserState {
@@ -480,6 +536,8 @@ export interface AntigravityStreamParserState {
   sawError: boolean;
   sawSuccessResult: boolean;
   toolCalls: Map<string, ToolCallSnapshot>;
+  stepUsages: Map<string, TokenUsage>;
+  lastPlanJson?: string;
 }
 
 export function createAntigravityStreamParserState(
@@ -493,6 +551,7 @@ export function createAntigravityStreamParserState(
     sawError: false,
     sawSuccessResult: false,
     toolCalls: new Map(),
+    stepUsages: new Map(),
   };
 }
 
@@ -577,7 +636,9 @@ export function parseAntigravityStreamLine(
       }
 
       const toolInfo = asRecord(stepPayload.tool_info);
-      if (stepType === "tool" || toolInfo || typeof stepPayload.tool_name === "string") {
+      const isToolStep =
+        stepType === "tool" || Boolean(toolInfo) || typeof stepPayload.tool_name === "string";
+      if (isToolStep) {
         const callId = String(
           stepPayload.tool_call_id ||
             stepPayload.id ||
@@ -608,6 +669,10 @@ export function parseAntigravityStreamLine(
                 typeof previewSource === "string" ? previewSource : JSON.stringify(previewSource)
               )
             : existing?.resultPreview;
+        const durationMs =
+          status === "completed" || status === "error"
+            ? parseDurationMs(stepPayload.duration_seconds) ?? existing?.durationMs
+            : existing?.durationMs;
         const snap: ToolCallSnapshot = {
           callId,
           toolName: String(
@@ -621,9 +686,25 @@ export function parseAntigravityStreamLine(
             {},
           status,
           ...(resultPreview !== undefined ? { resultPreview } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
         };
         state.toolCalls.set(callId, snap);
         events.push({ type: "tool_call", toolCall: snap });
+        if (!isError) {
+          const planSteps = extractTodoPlanSteps(snap.toolName, snap.args);
+          if (planSteps) {
+            const planJson = JSON.stringify(planSteps);
+            if (planJson !== state.lastPlanJson) {
+              state.lastPlanJson = planJson;
+              events.push({ type: "plan_update", steps: planSteps });
+            }
+          } else if (snap.toolName.trim().toLowerCase() === "update_focus") {
+            const focus = typeof snap.args.focus === "string" ? snap.args.focus.trim() : "";
+            if (focus) {
+              events.push({ type: "runtime_activity", phase: "thinking", message: focus });
+            }
+          }
+        }
       } else if (stepType === "compacting" || stepType === "compaction_start") {
         events.push({ type: "runtime_activity", phase: "compacting" });
       } else if (stepType === "compaction" || stepType === "compacted") {
@@ -636,6 +717,22 @@ export function parseAntigravityStreamLine(
         }
       }
 
+      if (stepPayload.usage !== undefined && !isToolStep) {
+        const model =
+          (typeof stepPayload.model === "string" && stepPayload.model.trim()) || state.model;
+        const usage = parseAntigravityUsage(stepPayload.usage, model);
+        if (usage) {
+          const stepKey =
+            typeof stepPayload.step_index === "number"
+              ? `step:${stepPayload.step_index}`
+              : `step:${state.stepUsages.size + 1}`;
+          const genMs =
+            usage.output > 0 ? parseAntigravityGenerationMs(stepPayload.duration_seconds) : undefined;
+          state.stepUsages.set(stepKey, usage);
+          events.push({ ...requestUsage(stepKey, usage, genMs), aggregated: false });
+        }
+      }
+
       return events;
     }
 
@@ -643,7 +740,16 @@ export function parseAntigravityStreamLine(
       const model =
         (typeof resultPayload.model === "string" && resultPayload.model.trim()) || state.model;
       const usage = parseAntigravityUsage(resultPayload.usage, model);
-      if (usage) events.push({ type: "usage", usage, key: "result", aggregated: true });
+      if (usage) {
+        if (state.stepUsages.size === 0) {
+          events.push({ type: "usage", usage, key: "result", aggregated: true });
+        } else {
+          const remainder = subtractEmittedStepUsage(usage, state.stepUsages.values());
+          if (remainder) {
+            events.push({ type: "usage", usage: remainder, key: "result-remainder", aggregated: true });
+          }
+        }
+      }
 
       const responseText =
         typeof resultPayload.response === "string" ? resultPayload.response : "";
@@ -728,6 +834,21 @@ export function parseAntigravityStreamLine(
     };
     state.toolCalls.set(callId, snap);
     events.push({ type: "tool_call", toolCall: snap });
+    if (snap.status !== "error") {
+      const planSteps = extractTodoPlanSteps(snap.toolName, snap.args);
+      if (planSteps) {
+        const planJson = JSON.stringify(planSteps);
+        if (planJson !== state.lastPlanJson) {
+          state.lastPlanJson = planJson;
+          events.push({ type: "plan_update", steps: planSteps });
+        }
+      } else if (snap.toolName.trim().toLowerCase() === "update_focus") {
+        const focus = typeof snap.args.focus === "string" ? snap.args.focus.trim() : "";
+        if (focus) {
+          events.push({ type: "runtime_activity", phase: "thinking", message: focus });
+        }
+      }
+    }
   } else if (typeof parsed.response === "string" && parsed.response && !state.finalText) {
     state.finalText = parsed.response;
     events.push({ type: "text_delta", text: parsed.response });

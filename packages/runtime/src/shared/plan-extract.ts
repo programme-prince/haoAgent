@@ -3,10 +3,10 @@ export interface PlanStep {
   status: string;
 }
 
-const TODO_TOOL_RE = /^(todowrite|todo_write|update_plan|write_todos)$/i;
+const TODO_TOOL_RE = /^(todowrite|todo_write|update_plan|write_todos|update_steps)$/i;
 
 /**
- * Extracts normalized plan steps from Todo/Plan tool inputs (`TodoWrite`, `update_plan`, `write_todos`).
+ * Extracts normalized plan steps from Todo/Plan tool inputs (`TodoWrite`, `update_plan`, `write_todos`, `update_steps`).
  */
 export function extractTodoPlanSteps(
   toolName: string,
