@@ -1190,6 +1190,8 @@ export function SettingsPage(props: {
                         if (ok !== false) {
                           flashLatestBadges(rt.type);
                           props.onToast(`已重新检测 ${rt.displayName || rt.type}`);
+                        } else {
+                          props.onToast("重新检测失败，无法连接 Daemon 或查询运行时状态");
                         }
                       } finally {
                         setProbing(false);
@@ -1583,6 +1585,8 @@ export function SettingsPage(props: {
                       if (ok !== false) {
                         flashLatestBadges("all");
                         props.onToast("已刷新本机智能体状态与版本信息");
+                      } else {
+                        props.onToast("刷新失败，无法连接 Daemon 或查询运行时状态");
                       }
                     } finally {
                       setProbing(false);

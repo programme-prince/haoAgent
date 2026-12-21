@@ -114,12 +114,20 @@ export function sliceVisibleBotSessions(params: {
   };
 }
 
+export interface ProjectBotSessionGroup {
+  key: string;
+  botId: string;
+  rows: ChannelRecord[];
+}
+
 export interface ProjectSessionGroup {
   key: string;
   label: string;
   workspaceRoot: string;
   isWorktree: boolean;
   rows: ChannelRecord[];
+  botGroups: ProjectBotSessionGroup[];
+  hasMultipleBots: boolean;
 }
 
 function normalizeWorkspacePath(value?: string): string {
@@ -148,9 +156,41 @@ export function getProjectWorktreeGroupKey(
   };
 }
 
+export function groupProjectRowsByBot(
+  rows: readonly ChannelRecord[]
+): ProjectBotSessionGroup[] {
+  const rowById = new Map(rows.map((r) => [r.id, r]));
+  const resolveRootBotId = (row: ChannelRecord): string => {
+    let current: ChannelRecord = row;
+    const seen = new Set<string>([current.id]);
+    while (current.session?.parentSessionId) {
+      const parent = rowById.get(current.session.parentSessionId);
+      if (!parent || seen.has(parent.id)) break;
+      seen.add(parent.id);
+      current = parent;
+    }
+    return current.memberBotIds[0] ?? "";
+  };
+
+  const groupMap = new Map<string, ProjectBotSessionGroup>();
+  const orderedGroups: ProjectBotSessionGroup[] = [];
+  for (const row of rows) {
+    const botId = resolveRootBotId(row);
+    const key = botId ? `bot:${botId}` : "bot:unknown";
+    let group = groupMap.get(key);
+    if (!group) {
+      group = { key, botId, rows: [] };
+      groupMap.set(key, group);
+      orderedGroups.push(group);
+    }
+    group.rows.push(row);
+  }
+  return orderedGroups;
+}
+
 /**
  * Groups a project's visible sidebar sessions by workspace (main directory vs linked worktrees)
- * and detects whether the project contains sessions from multiple distinct bots.
+ * and categorizes sessions by owning Bot while always displaying Bot avatars consistently.
  */
 export function buildProjectSidebarModel(params: {
   project: Pick<ProjectRecord, "root">;
@@ -159,16 +199,15 @@ export function buildProjectSidebarModel(params: {
 }): {
   groups: ProjectSessionGroup[];
   hasWorktrees: boolean;
+  botGroups: ProjectBotSessionGroup[];
+  hasMultipleBots: boolean;
   showBotAvatars: boolean;
 } {
-  const { project, allSessions, visibleRows } = params;
+  const { project, visibleRows } = params;
 
-  const distinctBots = new Set<string>();
-  for (const session of allSessions) {
-    const botId = session.memberBotIds[0];
-    if (botId) distinctBots.add(botId);
-  }
-  const showBotAvatars = distinctBots.size > 1;
+  const botGroups = groupProjectRowsByBot(visibleRows);
+  const hasMultipleBots = botGroups.length > 1;
+  const showBotAvatars = true;
 
   const groupMap = new Map<string, ProjectSessionGroup>();
   const orderedGroups: ProjectSessionGroup[] = [];
@@ -185,11 +224,18 @@ export function buildProjectSidebarModel(params: {
         workspaceRoot: isWorktree ? row.workspaceRoot : project.root,
         isWorktree,
         rows: [],
+        botGroups: [],
+        hasMultipleBots: false,
       };
       groupMap.set(key, group);
       orderedGroups.push(group);
     }
     group.rows.push(row);
+  }
+
+  for (const group of orderedGroups) {
+    group.botGroups = groupProjectRowsByBot(group.rows);
+    group.hasMultipleBots = group.botGroups.length > 1;
   }
 
   // Keep main directory group first when worktrees are present
@@ -198,7 +244,7 @@ export function buildProjectSidebarModel(params: {
   const groups = mainGroup ? [mainGroup, ...worktreeGroups] : worktreeGroups;
   const hasWorktrees = worktreeGroups.length > 0;
 
-  return { groups, hasWorktrees, showBotAvatars };
+  return { groups, hasWorktrees, botGroups, hasMultipleBots, showBotAvatars };
 }
 
 /**

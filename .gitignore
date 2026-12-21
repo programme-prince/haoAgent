@@ -8,6 +8,7 @@ release/
 .DS_Store
 Thumbs.db
 coverage/
+.tmp/
 *.db
 *.db-shm
 *.db-wal

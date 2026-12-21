@@ -89,14 +89,13 @@ const LOGIN_SPECS: Partial<
   pi: { defaultBin: "pi", args: [], title: "Pi CLI 凭证配置", preferTerminal: true },
 };
 
-const HEALTH_CACHE_TTL_MS = 60 * 1000;
+const HEALTH_CACHE_TTL_MS = 5 * 60 * 1000;
 const LATEST_VERSION_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org";
 const execFileAsync = promisify(execFile);
 
 function healthCacheKey(
   binaryOverride: string | undefined,
-  checkUpdates: boolean,
   env: Record<string, string> | undefined
 ): string {
   const sortedEnv = env
@@ -104,7 +103,7 @@ function healthCacheKey(
         .sort()
         .map((k) => [k, env[k]])
     : null;
-  return JSON.stringify([binaryOverride?.trim() || "", checkUpdates, sortedEnv]);
+  return JSON.stringify([binaryOverride?.trim() || "", sortedEnv]);
 }
 
 function normalizeNpmRegistry(value: unknown): string | undefined {
@@ -379,6 +378,7 @@ export class RuntimeManager {
     RuntimeType,
     { key: string; promise: Promise<RuntimeHealthInfo> }
   >();
+  private inFlightVersionRefresh: Promise<boolean> | null = null;
   private healthCacheEpoch = 0;
   private readonly activeInstalls = new Map<RuntimeType, Promise<RuntimeInstallResult>>();
   private readonly activeLogins = new Map<RuntimeType, ActiveLoginSession>();
@@ -595,21 +595,72 @@ export class RuntimeManager {
     return version;
   }
 
-  private async checkHealthWithUpdates(
-    type: RuntimeType,
-    binaryOverride?: string,
-    options?: { checkUpdates?: boolean; forceRefresh?: boolean }
-  ): Promise<RuntimeHealthInfo> {
-    const checkUpdates = options?.checkUpdates !== false;
-    const resolvedEnv = this.resolveRuntimeEnv(type);
-    const cacheKey = healthCacheKey(binaryOverride, checkUpdates, resolvedEnv);
+  private peekCachedLatestVersion(type: RuntimeType): string | undefined {
+    const pkgName = NPM_INSTALLERS[type]?.packageName;
+    if (pkgName) {
+      return this.latestVersionCache.get(pkgName)?.version ?? undefined;
+    }
+    const scriptSpec = SCRIPT_INSTALLERS[type];
+    if (scriptSpec?.manifestBaseUrl) {
+      return this.latestVersionCache.get(`manifest:${type}`)?.version ?? undefined;
+    }
+    return undefined;
+  }
 
-    if (!options?.forceRefresh) {
-      const meta = this.healthCacheMeta.get(type);
-      const cached = this.lastHealthCache.get(type);
-      if (meta && cached && meta.key === cacheKey && Date.now() - meta.checkedAt < HEALTH_CACHE_TTL_MS) {
-        return cached;
-      }
+  private hasFreshLatestVersionCache(type: RuntimeType): boolean {
+    const pkgName = NPM_INSTALLERS[type]?.packageName;
+    const key = pkgName || (SCRIPT_INSTALLERS[type]?.manifestBaseUrl ? `manifest:${type}` : null);
+    if (!key) return true;
+    const cached = this.latestVersionCache.get(key);
+    return Boolean(cached && Date.now() - cached.checkedAt < LATEST_VERSION_TTL_MS);
+  }
+
+  private async resolveLatestVersionForType(
+    type: RuntimeType,
+    forceRefresh = false
+  ): Promise<string | undefined> {
+    const pkgName = NPM_INSTALLERS[type]?.packageName;
+    if (pkgName) {
+      return (await this.getLatestNpmInfo(pkgName, forceRefresh)).version ?? undefined;
+    }
+    const scriptSpec = SCRIPT_INSTALLERS[type];
+    if (scriptSpec?.manifestBaseUrl) {
+      return (
+        (await this.getLatestManifestVersion(scriptSpec.manifestBaseUrl, type, forceRefresh)) ??
+        undefined
+      );
+    }
+    return undefined;
+  }
+
+  private enrichHealthMetadata(
+    adapter: AgentRuntimeAdapter,
+    info: RuntimeHealthInfo,
+    latestVersion?: string
+  ): RuntimeHealthInfo {
+    const type = adapter.type;
+    const canInstall = Boolean(NPM_INSTALLERS[type]?.packageName || SCRIPT_INSTALLERS[type]);
+    const effectiveLatest = latestVersion ?? info.latestVersion;
+    return {
+      ...info,
+      latestVersion: effectiveLatest,
+      hasUpdate: isNewerSemver(info.version, effectiveLatest),
+      canInstall,
+      canUpdate: canInstall,
+      canLogin: Boolean(LOGIN_SPECS[type]),
+      loginPreferTerminal: Boolean(LOGIN_SPECS[type]?.preferTerminal),
+      capabilities: adapter.capabilities,
+    };
+  }
+
+  private startLocalHealthProbe(
+    type: RuntimeType,
+    binaryOverride: string | undefined,
+    resolvedEnv: Record<string, string> | undefined,
+    cacheKey: string,
+    forceRefresh: boolean
+  ): Promise<RuntimeHealthInfo> {
+    if (!forceRefresh) {
       const inFlight = this.inFlightHealthProbes.get(type);
       if (inFlight && inFlight.key === cacheKey) {
         return inFlight.promise;
@@ -622,32 +673,8 @@ export class RuntimeManager {
     const epoch = this.healthCacheEpoch;
     const probe = (async () => {
       const info = await adapter.checkHealth(binaryOverride, resolvedEnv);
-      const pkgName = NPM_INSTALLERS[type]?.packageName;
-      const scriptSpec = SCRIPT_INSTALLERS[type];
-      const canInstall = Boolean(pkgName || scriptSpec);
-      let latestVersion: string | undefined;
-      if (checkUpdates && info.available) {
-        if (pkgName) {
-          latestVersion = (await this.getLatestNpmInfo(pkgName, options?.forceRefresh)).version ?? undefined;
-        } else if (scriptSpec?.manifestBaseUrl) {
-          latestVersion =
-            (await this.getLatestManifestVersion(
-              scriptSpec.manifestBaseUrl,
-              type,
-              options?.forceRefresh
-            )) ?? undefined;
-        }
-      }
-      const result: RuntimeHealthInfo = {
-        ...info,
-        latestVersion,
-        hasUpdate: isNewerSemver(info.version, latestVersion),
-        canInstall,
-        canUpdate: canInstall,
-        canLogin: Boolean(LOGIN_SPECS[type]),
-        loginPreferTerminal: Boolean(LOGIN_SPECS[type]?.preferTerminal),
-        capabilities: adapter.capabilities,
-      };
+      const cachedLatest = !forceRefresh && info.available ? this.peekCachedLatestVersion(type) : undefined;
+      const result = this.enrichHealthMetadata(adapter, info, cachedLatest);
       if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
         this.cacheHealth(adapter, result);
         this.healthCacheMeta.set(type, { checkedAt: Date.now(), key: cacheKey });
@@ -660,18 +687,161 @@ export class RuntimeManager {
         this.inFlightHealthProbes.delete(type);
       }
     });
-    if (!options?.forceRefresh) {
+    if (!forceRefresh) {
       this.inFlightHealthProbes.set(type, { key: cacheKey, promise: wrapped });
     }
     return wrapped;
   }
 
+  private async checkHealthWithUpdates(
+    type: RuntimeType,
+    binaryOverride?: string,
+    options?: {
+      checkUpdates?: boolean;
+      forceRefresh?: boolean;
+      allowStale?: boolean;
+      revalidations?: Array<Promise<unknown>>;
+    }
+  ): Promise<RuntimeHealthInfo> {
+    const checkUpdates = options?.checkUpdates !== false;
+    const forceRefresh = options?.forceRefresh === true;
+    const allowStale = options?.allowStale === true;
+    const resolvedEnv = this.resolveRuntimeEnv(type);
+    const cacheKey = healthCacheKey(binaryOverride, resolvedEnv);
+    const adapter = this.getAdapter(type);
+
+    let base: RuntimeHealthInfo | undefined;
+    if (!forceRefresh) {
+      const meta = this.healthCacheMeta.get(type);
+      const cached = this.lastHealthCache.get(type);
+      if (meta && cached && meta.key === cacheKey) {
+        const isFresh = Date.now() - meta.checkedAt < HEALTH_CACHE_TTL_MS;
+        if (isFresh) {
+          base = cached;
+        } else if (allowStale) {
+          // Stale-while-revalidate: return cached snapshot immediately and refresh in background.
+          const bg = this.startLocalHealthProbe(type, binaryOverride, resolvedEnv, cacheKey, false);
+          options?.revalidations?.push(bg);
+          base = cached;
+        }
+      }
+    }
+
+    if (!base) {
+      base = await this.startLocalHealthProbe(type, binaryOverride, resolvedEnv, cacheKey, forceRefresh);
+    }
+
+    if (!base.available) {
+      return base;
+    }
+
+    if (!checkUpdates) {
+      const cachedLatest = this.peekCachedLatestVersion(type);
+      if (cachedLatest && cachedLatest !== base.latestVersion) {
+        const updated = this.enrichHealthMetadata(adapter, base, cachedLatest);
+        if (this.adapters.get(type) === adapter) {
+          this.cacheHealth(adapter, updated);
+        }
+        return updated;
+      }
+      return base;
+    }
+
+    const epoch = this.healthCacheEpoch;
+    const latestVersion = await this.resolveLatestVersionForType(type, forceRefresh);
+    const updated: RuntimeHealthInfo = {
+      ...this.enrichHealthMetadata(adapter, base),
+      latestVersion,
+      hasUpdate: isNewerSemver(base.version, latestVersion),
+    };
+    if (this.adapters.get(type) === adapter && this.healthCacheEpoch === epoch) {
+      this.cacheHealth(adapter, updated);
+    }
+    return updated;
+  }
+
+  /**
+   * Refreshes remote latest-version metadata in the background for currently cached available runtimes.
+   * Returns true if any cached runtime's latestVersion or hasUpdate flag changed.
+   */
+  async refreshLatestVersions(options?: { forceRefresh?: boolean }): Promise<boolean> {
+    const forceRefresh = options?.forceRefresh === true;
+    if (!forceRefresh && this.inFlightVersionRefresh) {
+      return this.inFlightVersionRefresh;
+    }
+    const candidates = Array.from(this.lastHealthCache.values()).filter(
+      (info) =>
+        info.available &&
+        (forceRefresh || !this.hasFreshLatestVersionCache(info.type))
+    );
+    if (candidates.length === 0) return false;
+
+    const epoch = this.healthCacheEpoch;
+    const run = (async () => {
+      let changed = false;
+      await Promise.allSettled(
+        candidates.map(async (info) => {
+          const adapter = this.adapters.get(info.type);
+          if (!adapter) return;
+          const latestVersion = await this.resolveLatestVersionForType(info.type, forceRefresh);
+          if (this.adapters.get(info.type) !== adapter || this.healthCacheEpoch !== epoch) return;
+          const current = this.lastHealthCache.get(info.type) ?? info;
+          const nextHasUpdate = isNewerSemver(current.version, latestVersion);
+          if (current.latestVersion !== latestVersion || current.hasUpdate !== nextHasUpdate) {
+            this.cacheHealth(adapter, {
+              ...current,
+              latestVersion,
+              hasUpdate: nextHasUpdate,
+            });
+            changed = true;
+          }
+        })
+      );
+      return changed;
+    })();
+
+    if (!forceRefresh) {
+      const tracked = run.finally(() => {
+        if (this.inFlightVersionRefresh === tracked) {
+          this.inFlightVersionRefresh = null;
+        }
+      });
+      this.inFlightVersionRefresh = tracked;
+      return tracked;
+    }
+    return run;
+  }
+
   async checkAllHealth(
     binaryOverrides?: Record<string, string>,
-    options?: { checkUpdates?: boolean; forceRefresh?: boolean }
+    options?: {
+      checkUpdates?: boolean;
+      forceRefresh?: boolean;
+      allowStale?: boolean;
+      onRevalidated?: () => void;
+    }
   ): Promise<RuntimeHealthInfo[]> {
-    return Promise.all(Array.from(this.adapters.keys(), (type) =>
-      this.checkHealthWithUpdates(type, binaryOverrides?.[type], options)));
+    const revalidations: Array<Promise<unknown>> = [];
+    const results = await Promise.all(
+      Array.from(this.adapters.keys(), (type) =>
+        this.checkHealthWithUpdates(type, binaryOverrides?.[type], {
+          checkUpdates: options?.checkUpdates,
+          forceRefresh: options?.forceRefresh,
+          allowStale: options?.allowStale,
+          revalidations,
+        })
+      )
+    );
+    if (revalidations.length > 0 && options?.onRevalidated) {
+      const onRevalidated = options.onRevalidated;
+      const epoch = this.healthCacheEpoch;
+      void Promise.allSettled(revalidations).then(() => {
+        if (this.healthCacheEpoch === epoch) {
+          onRevalidated();
+        }
+      });
+    }
+    return results;
   }
 
   async installOrUpdate(type: RuntimeType, binaryOverride?: string): Promise<RuntimeInstallResult> {
