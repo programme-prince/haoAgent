@@ -3,29 +3,29 @@
 
 :root {
   /* Colors */
-  --color-primary: #14262b;
-  --color-primary-hover: #1f3940;
-  --color-on-primary: #ffffff;
-  --color-secondary: #4a595e;
-  --color-muted: #7c878b;
-  --color-accent: #0f766e;
-  --color-accent-hover: #115e59;
-  --color-accent-soft: rgba(15, 118, 110, 0.065);
-  --color-accent-ring: rgba(15, 118, 110, 0.16);
-  --color-surface: #fefefe;
+  --color-primary: #161616;
+  --color-primary-hover: #2b2b2b;
+  --color-on-primary: #faf9f5;
+  --color-secondary: #70696b;
+  --color-muted: #756d70;
+  --color-accent: #b55233;
+  --color-accent-hover: #a8492b;
+  --color-accent-soft: #f6ded7;
+  --color-accent-ring: rgba(20, 20, 19, 0.18);
+  --color-surface: #ffffff;
   --color-surface-elevated: #ffffff;
-  --color-surface-chrome: #f8f8f6;
-  --color-surface-workspace: #f4f3ef;
-  --color-surface-subtle: #fafaf8;
-  --color-surface-hover: #f1f0ec;
-  --color-surface-active: #e9e8e2;
-  --color-border: #ebeae4;
-  --color-border-strong: #dcdad2;
+  --color-surface-chrome: #fafafa;
+  --color-surface-workspace: #fafafa;
+  --color-surface-subtle: #f9f9f9;
+  --color-surface-hover: rgba(6, 6, 6, 0.08);
+  --color-surface-active: rgba(6, 6, 6, 0.06);
+  --color-border: rgba(22, 22, 22, 0.06);
+  --color-border-strong: rgba(22, 22, 22, 0.14);
   --color-success: #15803d;
-  --color-unread: #3575b5;
+  --color-unread: #2671cc;
   --color-success-soft: rgba(21, 128, 61, 0.08);
   --color-warning: #b45309;
-  --color-warning-soft: rgba(180, 83, 9, 0.08);
+  --color-warning-soft: rgba(250, 178, 25, 0.14);
   --color-error: #be123c;
   --color-error-soft: rgba(190, 18, 60, 0.07);
   --color-error-border: #fecdd3;
@@ -33,7 +33,7 @@
   --color-revision-bg-hover: #fde68a;
   --color-revision-border: #f59e0b;
   --color-timeline-spine: #b87a62;
-  --color-usage-heat: #5682cf;
+  --color-usage-heat: #3b7ddd;
   --color-usage-leaf: #7ca72b;
   --color-usage-orange: #e78332;
   --color-usage-jade: #289f7b;
@@ -43,52 +43,52 @@
   --color-effort-purple-magenta: #d946ef;
   --color-effort-purple-soft: rgba(124, 58, 237, 0.1);
   --color-effort-purple-glow: rgba(147, 51, 234, 0.34);
-  --color-glass-surface: rgba(254, 254, 252, 0.72);
-  --color-glass-surface-strong: rgba(255, 255, 255, 0.84);
-  --color-glass-border: rgba(255, 255, 255, 0.68);
-  --color-glass-border-subtle: rgba(20, 38, 43, 0.08);
-  --color-glass-highlight: rgba(255, 255, 255, 0.55);
-  --color-backdrop: rgba(20, 38, 43, 0.28);
-  --color-backdrop-glass: rgba(20, 38, 43, 0.24);
+  --color-glass-surface: #ffffff;
+  --color-glass-surface-strong: #ffffff;
+  --color-glass-border: rgba(22, 22, 22, 0.08);
+  --color-glass-border-subtle: rgba(22, 22, 22, 0.06);
+  --color-glass-highlight: rgba(255, 255, 255, 0);
+  --color-backdrop: rgba(20, 20, 19, 0.22);
+  --color-backdrop-glass: rgba(20, 20, 19, 0.22);
 
   /* Typography */
-  --font-headline-lg-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --font-headline-lg-size: 22px;
-  --font-headline-lg-weight: 600;
-  --font-headline-lg-line-height: 1.3;
-  --font-headline-lg-letter-spacing: -0.02em;
-  --font-headline-md-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --font-headline-md-size: 17px;
-  --font-headline-md-weight: 600;
-  --font-headline-md-line-height: 1.35;
+  --font-headline-lg-family: "Noto Serif Variable", "Noto Sans SC Variable", Georgia, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-headline-lg-size: 24px;
+  --font-headline-lg-weight: 500;
+  --font-headline-lg-line-height: 1.25;
+  --font-headline-lg-letter-spacing: -0.015em;
+  --font-headline-md-family: "Noto Serif Variable", "Noto Sans SC Variable", Georgia, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-headline-md-size: 18px;
+  --font-headline-md-weight: 500;
+  --font-headline-md-line-height: 1.3;
   --font-headline-md-letter-spacing: -0.01em;
-  --font-headline-sm-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-headline-sm-family: "Noto Serif Variable", "Noto Sans SC Variable", Georgia, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-headline-sm-size: 15px;
-  --font-headline-sm-weight: 600;
-  --font-headline-sm-line-height: 1.4;
-  --font-body-md-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-headline-sm-weight: 500;
+  --font-headline-sm-line-height: 1.35;
+  --font-body-md-family: "Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-body-md-size: 13px;
   --font-body-md-weight: 400;
   --font-body-md-line-height: 1.55;
-  --font-body-sm-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-body-sm-family: "Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-body-sm-size: 12px;
   --font-body-sm-weight: 400;
   --font-body-sm-line-height: 1.5;
-  --font-label-md-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-label-md-family: "Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-label-md-size: 13px;
   --font-label-md-weight: 500;
   --font-label-md-line-height: 1.35;
-  --font-label-sm-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-label-sm-family: "Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-label-sm-size: 12px;
   --font-label-sm-weight: 500;
   --font-label-sm-line-height: 1.35;
-  --font-label-xs-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-label-xs-family: "Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-label-xs-size: 11px;
   --font-label-xs-weight: 500;
   --font-label-xs-line-height: 1.3;
-  --font-code-sm-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-code-sm-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-code-sm-size: 12px;
-  --font-code-sm-weight: 400;
+  --font-code-sm-weight: 500;
   --font-code-sm-line-height: 1.55;
 
   /* Spacing & Layout */
@@ -107,10 +107,15 @@
 
   /* Border Radius */
   --radius-xs: 4px;
+  --radius-tab: 5px;
   --radius-sm: 6px;
+  --radius-control: 7px;
   --radius-md: 8px;
+  --radius-switch: 10px;
   --radius-lg: 12px;
+  --radius-bubble: 13px;
   --radius-xl: 16px;
+  --radius-composer: 18px;
   --radius-full: 999px;
 
   /* Motion */
@@ -120,10 +125,10 @@
   --motion-control-toggle-duration: 150ms;
   --motion-control-toggle-delay: 0ms;
   --motion-control-toggle-easing: ease-out;
-  --motion-surface-enter-duration: 180ms;
+  --motion-surface-enter-duration: 250ms;
   --motion-surface-enter-delay: 0ms;
-  --motion-surface-enter-easing: cubic-bezier(0.2, 0, 0, 1);
+  --motion-surface-enter-easing: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-surface-exit-duration: 120ms;
   --motion-surface-exit-delay: 0ms;
-  --motion-surface-exit-easing: cubic-bezier(0.3, 0, 1, 1);
+  --motion-surface-exit-easing: cubic-bezier(0.22, 1, 0.36, 1);
 }

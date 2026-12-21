@@ -28,7 +28,9 @@ const INTEGER_PX_RE = /^\d+px$/;
 const FORBIDDEN_HEX_RE = /#(2563eb|3b82f6|1d4ed8|60a5fa|f3f4f6|e5e7eb|d1d5db|9ca3af|6b7280|4b5563|374151|1f2937|111827)\b/gi;
 const HALF_PIXEL_FONT_SIZE_RE = /font-size\s*:\s*(\d+\.\d+)px\b/gi;
 const NON_SCALE_RADIUS_DECL_RE = /border(?:-(?:top|bottom)-(?:left|right))?-radius\s*:([^;{}]+)/gi;
-const NON_SCALE_RADIUS_VALUE_RE = /(?<![A-Za-z0-9_.-])((?:3|5|7|9|10|11|13|14|15)(?:\.\d+)?|\d+\.\d+)px\b/gi;
+// Allowed radius scale: 0, 2, 4, 5, 6, 7, 8, 10, 12, 13, 16, 18, 999px (plus %, calc).
+// Still blocks off-scale 3/9/11/14/15px and decimal px radii.
+const NON_SCALE_RADIUS_VALUE_RE = /(?<![A-Za-z0-9_.-])((?:3|9|11|14|15)(?:\.\d+)?|\d+\.\d+)px\b/gi;
 
 const CANONICAL_SECTIONS = [
   ["Overview", "Brand & Style"],

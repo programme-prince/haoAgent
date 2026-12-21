@@ -5,9 +5,12 @@ import { App } from "./App.js";
 import { migrateAskSessions } from "./components/ask-session.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { WORKSPACE_TABS_STORAGE_KEY } from "./tab-utils.js";
+import "@fontsource-variable/noto-sans-sc/wght.css";
+import "./fonts.css";
 import "./tokens.css";
 import "./styles.css";
 import "./bgfx/bgfx.css";
+import "./claude-theme.css";
 
 function clearPersistedFileTabsAndReload(): void {
   try {

@@ -1,43 +1,45 @@
 ---
 version: alpha
-name: haoAgent — Hao Ink & Porcelain
-description: Original warm-porcelain and mineral-teal desktop design system crafted for haoAgent's multi-bot control plane and workspace UI.
+name: haoAgent — Warm Neutral & Terracotta
+description: Claude-inspired warm-neutral and terracotta desktop design system for haoAgent's multi-bot control plane and workspace UI, pairing Inter Variable UI sans, Noto Serif Variable editorial headings/prose, and JetBrains Mono Variable code.
 ---
 
 # haoAgent Design System
 
 ## Overview
 
-视觉母题为「浩墨宣纸 · 青石（Hao Ink & Porcelain）」：4 层暖宣纸表面（`surface-workspace` → `surface-chrome` → `surface` → `surface-elevated`）、深墨青文字（`primary`）、矿石青（`accent`）作为唯一品牌交互色。
-弹窗与展示型浮层优先采用清透瓷釉毛玻璃（直接复用 `.modal.glass-modal` + `.modal-backdrop.glass-backdrop`，或在独立样式中使用 `--color-glass-surface*` + `backdrop-filter: blur(22px) saturate(160%)` + `--color-glass-border*` + `--color-glass-highlight`，配 `@supports not (backdrop-filter: blur(1px))` 回退）。
+视觉母题为低饱和中性灰阶 + 克制陶土橙点缀（浅色主画布 `#ffffff`、侧栏/工具栏 `#fafafa`、主墨 `#161616`、用户气泡 `#f4f2f3`、陶土橙交互强调）。
+弹层、下拉菜单与模态弹窗统一采用**实色白卡 + 1px 细描边 + 轻柔阴影**（不再默认叠加毛玻璃模糊），并通过语义化时长与曲线令牌保持统一动效质感。
+字体采用四套 OFL 开源可变字体（均按 `unicode-range` 切片按需加载）：**Inter Variable**（界面拉丁）、**Noto Serif Variable**（标题与对话正文拉丁）、**Noto Sans SC Variable**（中文子集）、**JetBrains Mono Variable**（代码与标识）。
 
 ## Colors
 
 ```yaml
 colors:
-  primary: "#14262b"
-  primary-hover: "#1f3940"
-  on-primary: "#ffffff"
-  secondary: "#4a595e"
-  muted: "#7c878b"
-  accent: "#0f766e"
-  accent-hover: "#115e59"
-  accent-soft: "rgba(15, 118, 110, 0.065)"
-  accent-ring: "rgba(15, 118, 110, 0.16)"
-  surface: "#fefefe"
+  primary: "#161616"
+  primary-hover: "#2b2b2b"
+  on-primary: "#faf9f5"
+  secondary: "#70696b"
+  muted: "#756d70"
+  # AA 达标陶土橙（on #ffffff 为 4.98:1）；纯装饰填充/图标/开关可使用 --ct-terracotta (#d97757)
+  accent: "#b55233"
+  accent-hover: "#a8492b"
+  accent-soft: "#f6ded7"
+  accent-ring: "rgba(20, 20, 19, 0.18)"
+  surface: "#ffffff"
   surface-elevated: "#ffffff"
-  surface-chrome: "#f8f8f6"
-  surface-workspace: "#f4f3ef"
-  surface-subtle: "#fafaf8"
-  surface-hover: "#f1f0ec"
-  surface-active: "#e9e8e2"
-  border: "#ebeae4"
-  border-strong: "#dcdad2"
+  surface-chrome: "#fafafa"
+  surface-workspace: "#fafafa"
+  surface-subtle: "#f9f9f9"
+  surface-hover: "rgba(6, 6, 6, 0.08)"
+  surface-active: "rgba(6, 6, 6, 0.06)"
+  border: "rgba(22, 22, 22, 0.06)"
+  border-strong: "rgba(22, 22, 22, 0.14)"
   success: "#15803d"
-  unread: "#3575b5"
+  unread: "#2671cc"
   success-soft: "rgba(21, 128, 61, 0.08)"
   warning: "#b45309"
-  warning-soft: "rgba(180, 83, 9, 0.08)"
+  warning-soft: "rgba(250, 178, 25, 0.14)"
   error: "#be123c"
   error-soft: "rgba(190, 18, 60, 0.07)"
   error-border: "#fecdd3"
@@ -46,7 +48,7 @@ colors:
   revision-border: "#f59e0b"
   timeline-spine: "#b87a62"
   # 用量图表专用色：蓝色热力层级、模型分类色，不用于交互状态。
-  usage-heat: "#5682cf"
+  usage-heat: "#3b7ddd"
   usage-leaf: "#7ca72b"
   usage-orange: "#e78332"
   usage-jade: "#289f7b"
@@ -56,13 +58,14 @@ colors:
   effort-purple-magenta: "#d946ef"
   effort-purple-soft: "rgba(124, 58, 237, 0.1)"
   effort-purple-glow: "rgba(147, 51, 234, 0.34)"
-  glass-surface: "rgba(254, 254, 252, 0.72)"
-  glass-surface-strong: "rgba(255, 255, 255, 0.84)"
-  glass-border: "rgba(255, 255, 255, 0.68)"
-  glass-border-subtle: "rgba(20, 38, 43, 0.08)"
-  glass-highlight: "rgba(255, 255, 255, 0.55)"
-  backdrop: "rgba(20, 38, 43, 0.28)"
-  backdrop-glass: "rgba(20, 38, 43, 0.24)"
+  # 浮层与弹窗统一改为实色白卡，保留既有令牌名以兼容存量引用。
+  glass-surface: "#ffffff"
+  glass-surface-strong: "#ffffff"
+  glass-border: "rgba(22, 22, 22, 0.08)"
+  glass-border-subtle: "rgba(22, 22, 22, 0.06)"
+  glass-highlight: "rgba(255, 255, 255, 0)"
+  backdrop: "rgba(20, 20, 19, 0.22)"
+  backdrop-glass: "rgba(20, 20, 19, 0.22)"
 ```
 
 ## Typography
@@ -70,51 +73,51 @@ colors:
 ```yaml
 typography:
   headline-lg:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
-    fontSize: 22px
-    fontWeight: 600
-    lineHeight: 1.3
-    letterSpacing: -0.02em
+    fontFamily: '"Noto Serif Variable", "Noto Sans SC Variable", Georgia, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontSize: 24px
+    fontWeight: 500
+    lineHeight: 1.25
+    letterSpacing: -0.015em
   headline-md:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
-    fontSize: 17px
-    fontWeight: 600
-    lineHeight: 1.35
+    fontFamily: '"Noto Serif Variable", "Noto Sans SC Variable", Georgia, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontSize: 18px
+    fontWeight: 500
+    lineHeight: 1.3
     letterSpacing: -0.01em
   headline-sm:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontFamily: '"Noto Serif Variable", "Noto Sans SC Variable", Georgia, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
     fontSize: 15px
-    fontWeight: 600
-    lineHeight: 1.4
+    fontWeight: 500
+    lineHeight: 1.35
   body-md:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontFamily: '"Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
     fontSize: 13px
     fontWeight: 400
     lineHeight: 1.55
   body-sm:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontFamily: '"Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
     fontSize: 12px
     fontWeight: 400
     lineHeight: 1.5
   label-md:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontFamily: '"Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
     fontSize: 13px
     fontWeight: 500
     lineHeight: 1.35
   label-sm:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontFamily: '"Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
     fontSize: 12px
     fontWeight: 500
     lineHeight: 1.35
   label-xs:
-    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+    fontFamily: '"Inter Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
     fontSize: 11px
     fontWeight: 500
     lineHeight: 1.3
   code-sm:
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+    fontFamily: '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
     fontSize: 12px
-    fontWeight: 400
+    fontWeight: 500
     lineHeight: 1.55
 ```
 
@@ -140,17 +143,22 @@ spacing:
 
 ## Elevation & Depth
 
-静态卡片用 `--shadow-card`，真正浮起的菜单与模态弹窗才用 `--shadow-modal`；毛玻璃遮罩用 `--color-backdrop-glass` + `backdrop-filter: blur(10px)`。
+静态卡片用 `--shadow-card`（极轻暖灰阴影），弹层/菜单/弹窗统一使用实色白卡 + `1px` 细描边 + 柔和阴影；Windows 标准缩放下分隔线使用低透明度 `1px` 细线，仅在 `>=2dppx` 高分屏下切为 `0.5px`。
 
 ## Shapes
 
 ```yaml
 rounded:
   xs: 4px
+  tab: 5px
   sm: 6px
+  control: 7px
   md: 8px
+  switch: 10px
   lg: 12px
+  bubble: 13px
   xl: 16px
+  composer: 18px
   full: 999px
 ```
 
@@ -167,13 +175,13 @@ motion:
     delay: 0ms
     timingFunction: ease-out
   surface-enter:
-    duration: 180ms
+    duration: 250ms
     delay: 0ms
-    timingFunction: cubic-bezier(0.2, 0, 0, 1)
+    timingFunction: cubic-bezier(0.22, 1, 0.36, 1)
   surface-exit:
     duration: 120ms
     delay: 0ms
-    timingFunction: cubic-bezier(0.3, 0, 1, 1)
+    timingFunction: cubic-bezier(0.22, 1, 0.36, 1)
 ```
 
 ## Voice & Content Strategy
@@ -183,18 +191,18 @@ motion:
 
 ## Components
 
-- 每屏/每弹窗仅限一个主按钮（`.btn.primary`），次要动作降级为 `.btn` 或 `.icon-btn`；表单控件复用全局 `.input`。
+- 每屏/每弹窗仅限一个主按钮（`.btn.primary`），采用 pill 圆角与陶土橙强调色；次要动作降级为 `.btn` 或 `.icon-btn`；表单控件复用全局 `.input`。
 
 ```yaml
 components:
   button-primary:
-    backgroundColor: "{colors.primary}"
+    backgroundColor: "{colors.accent}"
     textColor: "{colors.on-primary}"
     typography: "{typography.label-md}"
-    rounded: "{rounded.md}"
+    rounded: "{rounded.full}"
     padding: 8px
   button-primary-hover:
-    backgroundColor: "{colors.primary-hover}"
+    backgroundColor: "{colors.accent-hover}"
     textColor: "{colors.on-primary}"
   button-secondary:
     backgroundColor: "{colors.surface-elevated}"
@@ -251,7 +259,7 @@ components:
     rounded: "{rounded.xl}"
     padding: 16px
   glass-modal-surface:
-    backgroundColor: "{colors.glass-surface}"
+    backgroundColor: "{colors.surface-elevated}"
     textColor: "{colors.primary}"
     rounded: "{rounded.xl}"
     padding: 20px
@@ -259,9 +267,10 @@ components:
     backgroundColor: "{colors.surface-elevated}"
     textColor: "{colors.primary}"
     rounded: "{rounded.lg}"
-    padding: 4px
+    padding: 6px
 ```
 
 ## Do's and Don'ts
 
 - `muted` 仅用于时间戳与弱提示，不用于正文或报错；新增组件样式放在独立模块化 `.css` 文件并复用 `--color-*` / `--space-*` / `--radius-*` / `--font-*` 变量。
+- 禁止复制外部仓库源码、Anthropic 官方字体或吉祥物资源；仅使用 OFL 开源可变字体子集。

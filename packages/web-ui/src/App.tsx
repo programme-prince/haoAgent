@@ -4480,6 +4480,7 @@ export function App() {
         "--inspector-user-width": rightPanelWidth === null ? undefined : `${rightPanelWidth}px`,
         "--side-chat-user-width": sideChatWidth === null ? undefined : `${sideChatWidth}px`,
         ...chatAppearanceStyle(chatAppearance),
+        ...(chatAppearance.fontFamily ? {} : { "--chat-ui-font": undefined }),
       } as React.CSSProperties}>
       <header className="topbar">
         <div className="topbar-left">

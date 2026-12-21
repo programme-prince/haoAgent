@@ -153,7 +153,7 @@ describe("DESIGN.md token sync & guardrails", () => {
       ".bad {",
       "  font-size: 12.5px;",
       "  border-radius: 9px;",
-      "  border-top-left-radius: 7px;",
+      "  border-top-left-radius: 11px;",
       "  color: #2563EB;",
       "  background: #f3f4f6;",
       "}",
@@ -162,7 +162,7 @@ describe("DESIGN.md token sync & guardrails", () => {
     expect(findings.halfPixelFontSize).toEqual([{ line: 2, value: "12.5px" }]);
     expect(findings.nonScaleBorderRadius).toEqual([
       { line: 3, value: "9px" },
-      { line: 4, value: "7px" },
+      { line: 4, value: "11px" },
     ]);
     expect(findings.forbiddenHexColor).toEqual([
       { line: 5, value: "#2563eb" },

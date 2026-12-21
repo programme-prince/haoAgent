@@ -3216,7 +3216,7 @@ export function SettingsPage(props: {
                     <div
                       className="chat-font-preview"
                       style={{
-                        fontFamily: resolveUiFont(fontNameDraft),
+                        fontFamily: normalizeFontName(fontNameDraft) ? resolveUiFont(fontNameDraft) : "var(--ct-font-serif)",
                         fontSize: `${chatAppearance.fontSize}px`,
                         lineHeight: chatAppearance.lineHeight,
                       }}
