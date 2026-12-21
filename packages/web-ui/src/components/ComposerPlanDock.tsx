@@ -11,9 +11,12 @@ import {
 } from "../icons.js";
 import type { ActiveChannelPlan, NormalizedPlanStep } from "../plan-steps.js";
 
+const UNCLOSED_STEP_HINT = "本轮已正常结束，Agent 未回写此步骤状态（不代表执行失败或需要你确认）";
+
 function resolveHeadline(plan: ActiveChannelPlan): {
   text: string;
   tone: "running" | "done" | "warn" | "error" | "idle";
+  hint?: string;
 } {
   const isStreaming = plan.messageStatus === "streaming";
   const isInterrupted = plan.messageStatus === "cancelled" || plan.messageStatus === "error";
@@ -48,14 +51,15 @@ function resolveHeadline(plan: ActiveChannelPlan): {
   return {
     text: remaining ? `回合已结束 · ${remaining.title}` : "执行计划",
     tone: "idle",
+    hint: remaining ? UNCLOSED_STEP_HINT : undefined,
   };
 }
 
-function resolveStepBadge(
+export function resolveStepBadge(
   step: NormalizedPlanStep,
   isStreaming: boolean,
   isInterrupted: boolean
-): { label: string; cls: string } | null {
+): { label: string; cls: string; title?: string } | null {
   if (step.status === "done") return null;
   if (step.status === "failed") return { label: "失败", cls: "is-error" };
   if (step.status === "skipped") return { label: "已跳过", cls: "is-muted" };
@@ -63,7 +67,7 @@ function resolveStepBadge(
   if (step.status === "in_progress") {
     return isStreaming
       ? { label: "进行中", cls: "is-running" }
-      : { label: "未确认", cls: "is-warn" };
+      : { label: "未收尾", cls: "is-muted", title: UNCLOSED_STEP_HINT };
   }
   return null;
 }
@@ -78,7 +82,7 @@ export function ComposerPlanDock({
   const [expanded, setExpanded] = useState(false);
   const isStreaming = plan.messageStatus === "streaming";
   const isInterrupted = plan.messageStatus === "cancelled" || plan.messageStatus === "error";
-  const { text, tone } = resolveHeadline(plan);
+  const { text, tone, hint } = resolveHeadline(plan);
   const completedTotal = plan.doneCount + plan.skippedCount;
   const pct = plan.totalCount > 0 ? Math.min(100, Math.round((completedTotal / plan.totalCount) * 100)) : 0;
 
@@ -94,7 +98,7 @@ export function ComposerPlanDock({
           className="composer-plan-toggle"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          title={expanded ? "收起执行步骤" : "展开查看全部步骤"}
+          title={expanded ? "收起执行步骤" : hint ? `${hint}（点击展开）` : "展开查看全部步骤"}
         >
           <span className={`composer-plan-status-icon tone-${tone}`} aria-hidden="true">
             {tone === "running" ? (
@@ -112,7 +116,7 @@ export function ComposerPlanDock({
           <span className="composer-plan-count">
             {plan.doneCount}/{plan.totalCount}
           </span>
-          <span className="composer-plan-title" title={text}>
+          <span className="composer-plan-title" title={hint ? `${text}\n${hint}` : text}>
             {text}
           </span>
           <span className="composer-plan-chevron" aria-hidden="true">
@@ -173,7 +177,12 @@ export function ComposerPlanDock({
                 </span>
                 <span className="composer-plan-step-text">{step.title}</span>
                 {badge && (
-                  <span className={`composer-plan-step-badge ${badge.cls}`}>{badge.label}</span>
+                  <span
+                    className={`composer-plan-step-badge ${badge.cls}`}
+                    title={badge.title}
+                  >
+                    {badge.label}
+                  </span>
                 )}
               </li>
             );

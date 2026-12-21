@@ -47,14 +47,14 @@ export const TOKEN_BADGE_PALETTES: Record<TokenMilestoneId, TokenBadgePalette> =
     laurelDark: "#9ebac2",
     textLight: "#f7fcfc",
     textDark: "#b9d3d9",
-    logoBody: "#eef7f8",
-    logoStar: "#2dd4bf",
-    logoStarGlow: "rgba(45, 212, 191, 0.55)",
-    auraPrimary: "rgba(15, 118, 110, 0.24)",
-    auraSecondary: "rgba(148, 197, 206, 0.26)",
-    sprigColor: "#6f989e",
-    accentPillBg: "rgba(15, 118, 110, 0.09)",
-    accentPillText: "#0f766e",
+    logoBody: "#faf9f5",
+    logoStar: "#d97757",
+    logoStarGlow: "rgba(217, 119, 87, 0.55)",
+    auraPrimary: "rgba(217, 119, 87, 0.24)",
+    auraSecondary: "rgba(20, 20, 19, 0.14)",
+    sprigColor: "#91888b",
+    accentPillBg: "rgba(217, 119, 87, 0.10)",
+    accentPillText: "#b55233",
   },
   "10m": {
     id: "10m",
@@ -76,7 +76,7 @@ export const TOKEN_BADGE_PALETTES: Record<TokenMilestoneId, TokenBadgePalette> =
     logoStar: "#34d399",
     logoStarGlow: "rgba(52, 211, 153, 0.5)",
     auraPrimary: "rgba(196, 165, 108, 0.28)",
-    auraSecondary: "rgba(15, 118, 110, 0.22)",
+    auraSecondary: "rgba(217, 119, 87, 0.22)",
     sprigColor: "#b59b6d",
     accentPillBg: "rgba(181, 155, 109, 0.14)",
     accentPillText: "#7c653c",
@@ -101,7 +101,7 @@ export const TOKEN_BADGE_PALETTES: Record<TokenMilestoneId, TokenBadgePalette> =
     logoStar: "#2dd4bf",
     logoStarGlow: "rgba(45, 212, 191, 0.52)",
     auraPrimary: "rgba(217, 169, 78, 0.30)",
-    auraSecondary: "rgba(20, 38, 43, 0.14)",
+    auraSecondary: "rgba(20, 20, 19, 0.14)",
     sprigColor: "#c59b49",
     accentPillBg: "rgba(197, 155, 73, 0.14)",
     accentPillText: "#8a6620",
@@ -153,7 +153,7 @@ export const TOKEN_BADGE_PALETTES: Record<TokenMilestoneId, TokenBadgePalette> =
     logoStar: "#5eead4",
     logoStarGlow: "rgba(240, 200, 105, 0.72)",
     auraPrimary: "rgba(232, 185, 82, 0.36)",
-    auraSecondary: "rgba(15, 118, 110, 0.20)",
+    auraSecondary: "rgba(217, 119, 87, 0.20)",
     sprigColor: "#c89d43",
     accentPillBg: "rgba(200, 157, 67, 0.16)",
     accentPillText: "#8a6318",
@@ -334,7 +334,7 @@ export function buildTokenBadgeSvgMarkup(
       <stop offset="100%" stop-color="#fbbf24" />
     </linearGradient>
     <filter id="${id("shadow")}" x="10" y="10" width="220" height="226" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#14262b" flood-opacity="0.22" />
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#161616" flood-opacity="0.22" />
     </filter>
     <filter id="${id("text-shadow")}" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
       <feDropShadow dx="0" dy="1.5" stdDeviation="1.4" flood-color="#000000" flood-opacity="0.45" />

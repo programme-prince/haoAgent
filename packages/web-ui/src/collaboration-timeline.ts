@@ -868,7 +868,7 @@ export function buildCollaborationTimeline(params: {
         const tone = failed || interrupted ? "warning" : done ? "success" : active ? "accent" : "muted";
         pushNode({ id: "plan-" + msg.id + "-" + i, kind: "local_task", isCollab: false, isIssue: failed || interrupted,
           title: step.title, summary: "", statusText: failed ? "执行失败" : interrupted ? "已中断" : done ? "已完成" : skipped ? "已跳过" : active ? "进行中" :
-            unfinished ? "回合已结束 · 未确认完成" : "待执行",
+            unfinished ? "回合已结束 · 未收尾" : "待执行",
           tone, statusTone: tone, dotStyle: "solid", messageId: msg.id, timestamp: msg.createdAt, timeLabel: formatTimelineClock(msg.createdAt) });
       }
     }

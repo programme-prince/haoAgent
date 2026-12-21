@@ -20,8 +20,8 @@ export interface TokenBadgeExportPayload {
 }
 
 const PLATFORM_BAR_COLORS = [
-  "#0f766e", // mineral teal
-  "#5682cf", // usage heat blue
+  "#d97757", // terracotta
+  "#3b7ddd", // usage heat blue
   "#e78332", // warm orange
   "#8869cb", // iris violet
   "#7ca72b", // leaf green
@@ -192,7 +192,7 @@ export async function renderTokenBadgeCardBlob(
   const cardH = H - cardY * 2;
 
   ctx.save();
-  ctx.shadowColor = "rgba(20, 38, 43, 0.14)";
+  ctx.shadowColor = "rgba(20, 20, 19, 0.14)";
   ctx.shadowBlur = 64;
   ctx.shadowOffsetY = 24;
   roundRectPath(ctx, cardX, cardY, cardW, cardH, 44);
@@ -231,7 +231,7 @@ export async function renderTokenBadgeCardBlob(
   ctx.stroke();
 
   roundRectPath(ctx, cardX, cardY, cardW, cardH, 44);
-  ctx.strokeStyle = "rgba(20, 38, 43, 0.09)";
+  ctx.strokeStyle = "rgba(20, 20, 19, 0.09)";
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
@@ -240,16 +240,16 @@ export async function renderTokenBadgeCardBlob(
   ctx.translate(cardX + 48, cardY + 46);
   ctx.scale(2.05, 2.05);
   const logoPath = new Path2D(HAOAGENT_LOGO_PATH);
-  ctx.fillStyle = "#14262b";
+  ctx.fillStyle = "#161616";
   ctx.fill(logoPath);
-  ctx.fillStyle = "#0f766e";
+  ctx.fillStyle = "#d97757";
   ctx.beginPath();
   ctx.arc(12.2, 4.3, 1.7, 0, Math.PI * 2);
   ctx.arc(23.2, 17, 1.6, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  ctx.fillStyle = "#14262b";
+  ctx.fillStyle = "#161616";
   ctx.font = `600 34px ${uiFont}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
@@ -285,7 +285,7 @@ export async function renderTokenBadgeCardBlob(
 
   // 5. Title flanked by laurel sprigs
   const titleY = cardY + 650;
-  ctx.fillStyle = "#14262b";
+  ctx.fillStyle = "#161616";
   ctx.font = `700 ${isLive ? 46 : 50}px ${uiFont}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
@@ -298,11 +298,11 @@ export async function renderTokenBadgeCardBlob(
   drawLaurelSprig(ctx, W / 2 + titleW / 2 + 38, titleY - 2, "right", palette.sprigColor);
 
   // 6. Greeting & Milestone Copy
-  ctx.fillStyle = "#14262b";
+  ctx.fillStyle = "#161616";
   ctx.font = `600 32px ${uiFont}`;
   ctx.fillText("恭喜 你", W / 2, titleY + 76);
 
-  ctx.fillStyle = "#4a595e";
+  ctx.fillStyle = "#70696b";
   ctx.font = `400 28px ${uiFont}`;
   const leadLine = isLive
     ? `你在 haoAgent 的跨平台累计使用量已达 ${formatCompactCnTokens(payload.totalTokens)} Token。`
@@ -335,7 +335,7 @@ export async function renderTokenBadgeCardBlob(
     const summaryText = topPlatforms
       .map((p) => `${p.label} ${(p.share * 100).toFixed(0)}%`)
       .join("   ·   ");
-    ctx.fillStyle = "#4a595e";
+    ctx.fillStyle = "#70696b";
     ctx.font = `500 22px ${uiFont}`;
     ctx.fillText(summaryText, W / 2, nextY + 38);
     nextY += 96;
@@ -356,16 +356,16 @@ export async function renderTokenBadgeCardBlob(
   const pillY = nextY;
 
   roundRectPath(ctx, pillX, pillY, pillW, pillH, 30);
-  ctx.fillStyle = "rgba(20, 38, 43, 0.055)";
+  ctx.fillStyle = "rgba(20, 20, 19, 0.055)";
   ctx.fill();
-  ctx.strokeStyle = "rgba(20, 38, 43, 0.08)";
+  ctx.strokeStyle = "rgba(20, 20, 19, 0.08)";
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
   // Mini calendar icon inside pill
   const iconX = pillX + 34;
   const iconY = pillY + 19;
-  ctx.strokeStyle = "#4a595e";
+  ctx.strokeStyle = "#70696b";
   ctx.lineWidth = 2;
   roundRectPath(ctx, iconX, iconY + 3, 20, 18, 4);
   ctx.stroke();
@@ -378,12 +378,12 @@ export async function renderTokenBadgeCardBlob(
   ctx.lineTo(iconX + 14, iconY + 5);
   ctx.stroke();
 
-  ctx.fillStyle = "#14262b";
+  ctx.fillStyle = "#161616";
   ctx.textAlign = "left";
   ctx.fillText(dateText, iconX + 30, pillY + pillH / 2 + 1);
 
   // 9. Subtle brand footer inside card
-  ctx.fillStyle = "#7c878b";
+  ctx.fillStyle = "#756d70";
   ctx.font = `400 21px ${uiFont}`;
   ctx.textAlign = "center";
   ctx.fillText("haoAgent · 跨平台多智能体工作台", W / 2, cardY + cardH - 46);

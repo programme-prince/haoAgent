@@ -125,7 +125,7 @@ describe("correlating collaboration history", () => {
     ] });
     const statuses = () => buildCollaborationTimeline({ activeChannel: primary, messages: [plan], channels: [primary], bots: [], taskView: {} })
       .nodes.filter(n => n.kind === "local_task").map(n => n.statusText);
-    expect(statuses()).toEqual(["已完成", "回合已结束 · 未确认完成"]);
+    expect(statuses()).toEqual(["已完成", "回合已结束 · 未收尾"]);
     plan.status = "streaming";
     expect(statuses()).toEqual(["已完成", "进行中"]);
     plan.status = "cancelled";

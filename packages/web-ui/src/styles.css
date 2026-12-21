@@ -4738,6 +4738,10 @@ body,
   background: var(--color-error);
 }
 
+.composer-plan-progress-fill.tone-idle {
+  background: var(--color-muted);
+}
+
 .composer-plan-list {
   list-style: none;
   margin: 0;
@@ -4783,9 +4787,12 @@ body,
   color: var(--color-error);
 }
 
-.composer-plan-step.is-interrupted .composer-plan-step-icon,
-.composer-plan-step.is-unfinished .composer-plan-step-icon {
+.composer-plan-step.is-interrupted .composer-plan-step-icon {
   color: var(--color-warning);
+}
+
+.composer-plan-step.is-unfinished .composer-plan-step-icon {
+  color: var(--color-muted);
 }
 
 .composer-plan-step-dot {

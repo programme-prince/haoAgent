@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { MessageRecord } from "@haoagent/shared";
 import { resolveActiveChannelPlan } from "../plan-steps.js";
-import { ComposerPlanDock } from "./ComposerPlanDock.js";
+import { ComposerPlanDock, resolveStepBadge } from "./ComposerPlanDock.js";
 import { MessageTimeline } from "./ActivityTrace.js";
 
 function makeMsg(overrides: Partial<MessageRecord> = {}): MessageRecord {
@@ -97,6 +97,47 @@ describe("ComposerPlanDock & plan-steps", () => {
     );
     expect(failedHtml).toContain("步骤失败 · Run migration");
     expect(failedHtml).toContain("tone-error");
+  });
+
+  it("labels unclosed in_progress steps calmly as 未收尾 when a turn ends normally", () => {
+    const endedMsg = makeMsg({
+      id: "b-ended",
+      status: "done",
+      blocks: [
+        {
+          type: "plan",
+          steps: [
+            { title: "Build", status: "done" },
+            { title: "Commit and push", status: "in_progress" },
+          ],
+        },
+      ],
+    });
+    const endedPlan = resolveActiveChannelPlan([endedMsg])!;
+    const collapsedHtml = renderToStaticMarkup(React.createElement(ComposerPlanDock, { plan: endedPlan }));
+    expect(collapsedHtml).toContain("tone-idle");
+    expect(collapsedHtml).toContain("回合已结束 · Commit and push");
+    expect(collapsedHtml).toContain("Agent 未回写此步骤状态");
+    expect(collapsedHtml).not.toContain("未确认");
+
+    expect(resolveStepBadge(endedPlan.steps[1], false, false)).toEqual({
+      label: "未收尾",
+      cls: "is-muted",
+      title: "本轮已正常结束，Agent 未回写此步骤状态（不代表执行失败或需要你确认）",
+    });
+    expect(resolveStepBadge(endedPlan.steps[1], false, true)).toEqual({
+      label: "已中断",
+      cls: "is-warn",
+    });
+    expect(resolveStepBadge(endedPlan.steps[1], true, false)).toEqual({
+      label: "进行中",
+      cls: "is-running",
+    });
+
+    const cancelledPlan = resolveActiveChannelPlan([{ ...endedMsg, status: "cancelled" }])!;
+    const cancelledHtml = renderToStaticMarkup(React.createElement(ComposerPlanDock, { plan: cancelledPlan }));
+    expect(cancelledHtml).toContain("tone-warn");
+    expect(cancelledHtml).toContain("已中断 · Commit and push");
   });
 
   it("hides non-error update_steps/update_focus rows from ActivityTrace while keeping failed calls visible", () => {
