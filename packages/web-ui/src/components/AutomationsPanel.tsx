@@ -15,6 +15,7 @@ import {
   type RuntimeType,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { confirmDialog } from "../app-dialog.js";
 import "./automations.css";
 
 const RUNTIME_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
@@ -196,6 +197,12 @@ export function AutomationsPanel(props: {
   };
 
   const handleDelete = async (auto: AutomationRecord) => {
+    const ok = await confirmDialog(`确定删除自动化任务「${auto.name}」？此操作不可撤销。`, {
+      title: "删除自动化任务",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(auto.id);
     try {
       await api.deleteAutomation(auto.id);

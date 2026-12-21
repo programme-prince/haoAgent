@@ -18,6 +18,7 @@ import {
   type WorkItemRecord,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { confirmDialog } from "../app-dialog.js";
 import { MemoryPanel } from "./MemoryPanel.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
@@ -571,14 +572,7 @@ export function InspectorAutomationsSubview(props: {
   const [prompt, setPrompt] = useState("");
   const [busyId, setBusyId] = useState("");
   const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [runsByAutoId, setRunsByAutoId] = useState<Record<string, AutomationRunRecord[]>>({});
-
-  useEffect(() => {
-    if (!confirmDeleteId) return;
-    const timer = window.setTimeout(() => setConfirmDeleteId(null), 4000);
-    return () => window.clearTimeout(timer);
-  }, [confirmDeleteId]);
 
   useEffect(() => {
     if (!selectedBotId && (props.defaultBotId || enabledBots[0]?.id)) {
@@ -722,10 +716,15 @@ export function InspectorAutomationsSubview(props: {
   };
 
   const handleDelete = async (auto: AutomationRecord) => {
+    const ok = await confirmDialog(`确定删除自动化任务「${auto.name}」？此操作不可撤销。`, {
+      title: "删除自动化任务",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     setBusyId(auto.id);
     try {
       await api.deleteAutomation(auto.id);
-      setConfirmDeleteId(null);
       await props.onReload();
       props.onToast("已删除自动化");
     } catch (err) {
@@ -951,14 +950,11 @@ export function InspectorAutomationsSubview(props: {
                   </button>
                   <button
                     type="button"
-                    className={`ins-subtle-action ins-auto-delete ${confirmDeleteId === auto.id ? "danger" : "muted"}`}
+                    className="ins-subtle-action muted"
                     disabled={busyId === auto.id}
-                    onClick={() => {
-                      if (confirmDeleteId === auto.id) void handleDelete(auto);
-                      else setConfirmDeleteId(auto.id);
-                    }}
+                    onClick={() => void handleDelete(auto)}
                   >
-                    <IconTrash size={12} /> {confirmDeleteId === auto.id ? "确认删除？" : "删除"}
+                    <IconTrash size={12} /> 删除
                   </button>
                 </div>
                 {runsOpen && (
