@@ -25,6 +25,7 @@ import {
   orderSelectedNodes,
   pruneSelection,
   resolveContextSelection,
+  resolveDeleteKeyTargets,
   selectAllVisible,
   selectPlain,
   selectRange,
@@ -578,8 +579,8 @@ export function Inspector(props: {
   const filterAncestorPaths = useMemo(() => collectFilterAncestorPaths(filteredTree), [filteredTree]);
 
   useEffect(() => {
-    setSelection((prev) => pruneSelection(prev, validTreePaths));
-  }, [validTreePaths]);
+    setSelection((prev) => pruneSelection(prev, validTreePaths, filterAncestorPaths));
+  }, [validTreePaths, filterAncestorPaths]);
 
   const selectedNodes = useMemo(
     () => orderSelectedNodes(filteredTree, selection.selected),
@@ -759,10 +760,12 @@ export function Inspector(props: {
                 }
                 if (modKey) {
                   event.preventDefault();
-                  setSelection(prev => toggleSelect(prev, node.path));
+                  setSelection(prev => toggleSelect(prev, node.path, filterAncestorPaths));
                   return;
                 }
-                setSelection(selectPlain(node.path));
+                if (!filterAncestorPaths.has(node.path)) {
+                  setSelection(selectPlain(node.path));
+                }
                 if (isDir) toggleDir(node.path);
                 else openTreeFile(node.path, false);
               }}
@@ -789,16 +792,14 @@ export function Inspector(props: {
                 }
                 if (event.key === "Delete") {
                   event.preventDefault();
-                  // The selection set, not the focused row, owns Delete once
-                  // multi-select is active (focus may sit on a deselected row).
-                  if (selection.selected.size > 1) {
-                    openDeleteForNodes(selectedNodes);
-                  } else if (editable) {
-                    setFileAction({ action: "delete", node });
-                  }
+                  event.stopPropagation();
+                  // Always follow the active selection set (never a deselected
+                  // focused row after Ctrl+click toggle or Esc).
+                  const targets = resolveDeleteKeyTargets(filteredTree, selection);
+                  if (targets.length > 0) openDeleteForNodes(targets);
                   return;
                 }
-                if (event.key === "F2" && editable && selection.selected.size <= 1) {
+                if (event.key === "F2" && editable && selection.selected.size <= 1 && (selection.selected.size === 0 || isSelected)) {
                   event.preventDefault();
                   setRenaming(node.path);
                 }
@@ -1828,6 +1829,12 @@ export function Inspector(props: {
                     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
                       event.preventDefault();
                       setSelection(selectAllVisible(visibleRows, filterAncestorPaths));
+                    } else if (event.key === "Delete") {
+                      const targets = resolveDeleteKeyTargets(filteredTree, selection);
+                      if (targets.length > 0) {
+                        event.preventDefault();
+                        openDeleteForNodes(targets);
+                      }
                     }
                   }}
                 >

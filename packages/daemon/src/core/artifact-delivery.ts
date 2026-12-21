@@ -210,13 +210,14 @@ export function deliverArtifactFile(input: DeliverArtifactInput): DeliverArtifac
   }
 
   // 若源文件已在目标 artifacts/ 目录内，直接复用，不产生冗余副本。
-  // relPath 必须基于真实路径重建：源可能经由目录别名/链接命中 artifacts，
-  // 用原始 sourceAbs 计算 baseRoot 相对路径会得到无法读取的 ../ 或跨盘路径。
+  // relPath 必须基于真实路径重建：源或 baseRoot 可能经由目录别名/软链/macOS /var 命中，
+  // 两端都用 realpath 计算相对路径，避免混用未解析路径与真实路径导致 ../ 或跨盘路径。
   if (fs.existsSync(artifactsDir) && isWithinRealDir(artifactsDir, sourceAbs, sourceStat)) {
+    const realBaseRoot = fs.existsSync(input.baseRoot) ? resolveRealPath(input.baseRoot) : path.resolve(input.baseRoot);
     const realArtifactsDir = resolveRealPath(artifactsDir);
     const realSourceAbs = resolveRealPath(sourceAbs);
     const relInArtifacts = path.relative(realArtifactsDir, realSourceAbs).replace(/\\/g, "/");
-    const baseToArtifacts = path.relative(input.baseRoot, realArtifactsDir).replace(/\\/g, "/");
+    const baseToArtifacts = path.relative(realBaseRoot, realArtifactsDir).replace(/\\/g, "/");
     return {
       relPath: baseToArtifacts ? `${baseToArtifacts}/${relInArtifacts}` : relInArtifacts,
       fileName: path.basename(realSourceAbs),

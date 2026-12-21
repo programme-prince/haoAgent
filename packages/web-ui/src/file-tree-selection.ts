@@ -69,7 +69,12 @@ export function selectPlain(targetPath: string): FileTreeSelectionState {
 }
 
 /** Ctrl/Cmd click: toggle target membership and update anchor to target. */
-export function toggleSelect(state: FileTreeSelectionState, targetPath: string): FileTreeSelectionState {
+export function toggleSelect(
+  state: FileTreeSelectionState,
+  targetPath: string,
+  excludedPaths?: ReadonlySet<string>
+): FileTreeSelectionState {
+  if (excludedPaths?.has(targetPath)) return state;
   const next = new Set(state.selected);
   if (next.has(targetPath)) next.delete(targetPath);
   else next.add(targetPath);
@@ -92,6 +97,7 @@ export function selectRange(
 
   const anchorIdx = state.anchor ? visibleRows.indexOf(state.anchor) : -1;
   if (anchorIdx === -1) {
+    if (excludedPaths?.has(targetPath)) return state;
     const next = additive ? new Set(state.selected) : new Set<string>();
     next.add(targetPath);
     return { selected: next, anchor: targetPath };
@@ -123,19 +129,24 @@ export function selectAllVisible(
   };
 }
 
-/** Removes paths that no longer exist in the tree (filter change, refresh, deletion). */
+/**
+ * Removes paths that no longer exist in the tree or became excluded
+ * (e.g. a previously selected directory turning into a filter-ancestor dir).
+ */
 export function pruneSelection(
   state: FileTreeSelectionState,
-  validPaths: ReadonlySet<string>
+  validPaths: ReadonlySet<string>,
+  excludedPaths?: ReadonlySet<string>
 ): FileTreeSelectionState {
   if (state.selected.size === 0 && state.anchor === null) return state;
+  const isAllowed = (item: string) => validPaths.has(item) && !excludedPaths?.has(item);
   let changed = false;
   const next = new Set<string>();
   for (const item of state.selected) {
-    if (validPaths.has(item)) next.add(item);
+    if (isAllowed(item)) next.add(item);
     else changed = true;
   }
-  const nextAnchor = state.anchor && validPaths.has(state.anchor) ? state.anchor : null;
+  const nextAnchor = state.anchor && isAllowed(state.anchor) ? state.anchor : null;
   if (nextAnchor !== state.anchor) changed = true;
   if (!changed) return state;
   if (next.size === 0 && nextAnchor === null) return EMPTY_FILE_TREE_SELECTION;
@@ -190,6 +201,19 @@ export function dedupeNestedNodes(nodes: readonly BotFileNode[]): BotFileNode[] 
     emitted.add(node.path);
     return true;
   });
+}
+
+/**
+ * Resolves the nodes to delete on a keyboard Delete press.
+ * Always follows the active selection set (never a deselected focused row);
+ * returns empty when nothing is selected.
+ */
+export function resolveDeleteKeyTargets(
+  nodes: readonly BotFileNode[],
+  selection: FileTreeSelectionState
+): BotFileNode[] {
+  if (selection.selected.size === 0) return [];
+  return orderSelectedNodes(nodes, selection.selected);
 }
 
 /** Returns selected BotFileNodes in visual tree order. */

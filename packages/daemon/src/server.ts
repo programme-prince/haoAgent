@@ -484,6 +484,15 @@ function isBotJson(botDir: string, fullPath: string): boolean {
   return (process.platform === "win32" ? name.toLowerCase() : name) === "bot.json";
 }
 
+function isGroupConfigRelPath(relPath: string): boolean {
+  // Mirror resolveSafeBotPath normalization (strip leading/trailing slashes and
+  // Windows trailing dots/spaces) so `/group.json`, `\\GROUP.JSON`, etc. cannot
+  // bypass managed read-only protection or custom-workspace isolation.
+  const cleaned = relPath.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  const normalized = (process.platform === "win32" ? cleaned.replace(/[. ]+$/, "") : cleaned).toLowerCase();
+  return normalized === "group.json" || normalized === "transcript.jsonl";
+}
+
 function saveBotJson(
   res: ServerResponse,
   botId: string,
@@ -2184,10 +2193,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             Boolean(channel.workspaceRoot) &&
             path.resolve(channel.workspaceRoot) !== path.resolve(defaultWs);
           const browseDir = useCustomDir ? channel.workspaceRoot : groupDir;
-          const normRelRaw = relPath.replace(/\\/g, "/").toLowerCase();
           // Group config files must never fall back into (or be served from
           // behind) a custom project workspace view.
-          const isGroupConfigFile = normRelRaw === "group.json" || normRelRaw === "transcript.jsonl";
+          const isGroupConfigFile = isGroupConfigRelPath(relPath);
           const candidatePrimary = resolveSafeBotPath(browseDir, relPath);
           if (candidatePrimary && fs.existsSync(candidatePrimary)) {
             fullPath = candidatePrimary;
@@ -2266,8 +2274,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const workspaceFile = url.searchParams.get("scope") === "workspace";
         if (channel.type === "dm" && !workspaceFile) return sendJson(res, 400, { error: "请指定会话工作区" });
         const normRel = relPath.replace(/\\/g, "/");
-        const normRelLower = normRel.toLowerCase();
-        const isGroupConfigFile = normRelLower === "group.json" || normRelLower === "transcript.jsonl";
+        const isGroupConfigFile = isGroupConfigRelPath(relPath);
         let browseDir = workspaceFile ? previewRoot(channel) : useCustomDir ? channel.workspaceRoot : groupDir;
         let fullPath = resolveSafeBotPath(browseDir, relPath);
         let fellBackToGroupDir = false;
@@ -3033,8 +3040,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             : useCustomDir ? channel.workspaceRoot : groupDir;
         if (scope !== "workspace" && channel.type === "group" && useCustomDir) {
           const decodedRel = decodeRelPathSegments(chPreviewMatch[3]);
-          const normRelLower = (decodedRel ?? "").replace(/\\/g, "/").toLowerCase();
-          const isGroupConfigFile = normRelLower === "group.json" || normRelLower === "transcript.jsonl";
+          const isGroupConfigFile = isGroupConfigRelPath(decodedRel ?? "");
           const primaryCandidate = decodedRel ? resolveSafeBotPath(baseDir, decodedRel) : null;
           if (!primaryCandidate || !fs.existsSync(primaryCandidate)) {
             if (!isGroupConfigFile) {

@@ -189,5 +189,36 @@ describe("send_artifact workspace delivery E2E", () => {
     expect(fs.existsSync(path.join(groupProject, "workspace", "artifacts"))).toBe(false);
     expect(fs.readFileSync(path.join(getGroupWorkspaceDir(group.id, tmpDir), "artifacts", "release.html"), "utf-8"))
       .toBe("<html><body>Group Release</body></html>");
+
+    // Leading-slash / mixed-case variants of group.json / transcript.jsonl must
+    // never leak from the group dir behind a custom workspace view.
+    for (const badRel of ["/group.json", "\\GROUP.JSON", "/transcript.jsonl"]) {
+      const fRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file?path=${encodeURIComponent(badRel)}`);
+      expect(fRes.status).toBe(404);
+      const rRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/file/raw?path=${encodeURIComponent(badRel)}`);
+      expect(rRes.status).toBe(404);
+    }
+
+    // In a default group (no custom workspace), leading-slash variants must
+    // still enforce read-only protection on group.json / transcript.jsonl.
+    const defaultGroup = daemon.collabEngine.createChannel({
+      type: "group",
+      name: "默认群",
+      masterBotId: bot.id,
+      memberBotIds: [bot.id],
+      maxHops: 4,
+    });
+    for (const badRel of ["/group.json", "\\GROUP.JSON", "/transcript.jsonl"]) {
+      const getRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(badRel)}`);
+      expect(getRes.status).toBe(200);
+      expect(((await getRes.json()) as { readonly: boolean }).readonly).toBe(true);
+
+      const putRes = await fetch(`${daemon.baseUrl}/api/v1/channels/${defaultGroup.id}/file?path=${encodeURIComponent(badRel)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: "overwritten" }),
+      });
+      expect(putRes.status).toBe(400);
+    }
   });
 });

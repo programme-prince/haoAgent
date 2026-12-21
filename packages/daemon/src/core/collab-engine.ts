@@ -2978,7 +2978,8 @@ export class CollabEngine implements HubBackendBridge {
               const useCustomDir =
                 Boolean(params.channel.workspaceRoot) &&
                 path.resolve(params.channel.workspaceRoot) !== path.resolve(defaultGroupWs);
-              const normAttPath = att.path.replace(/\\/g, "/").toLowerCase();
+              const cleanedAttPath = att.path.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+              const normAttPath = (process.platform === "win32" ? cleanedAttPath.replace(/[. ]+$/, "") : cleanedAttPath).toLowerCase();
               const isGroupConfigFile = normAttPath === "group.json" || normAttPath === "transcript.jsonl";
               const baseDir = useCustomDir ? params.channel.workspaceRoot : groupDir;
               const primaryCandidate = path.resolve(baseDir, att.path);

@@ -10,6 +10,7 @@ import {
   orderSelectedNodes,
   pruneSelection,
   resolveContextSelection,
+  resolveDeleteKeyTargets,
   selectAllVisible,
   selectPlain,
   selectRange,
@@ -172,8 +173,34 @@ describe("file-tree selection model", () => {
     expect([...ranged.selected]).toEqual(["src/a.tmp"]);
     expect(ranged.anchor).toBe("src/a.tmp");
 
+    // Shift-clicking a filter-ancestor dir with no anchor must not select it.
+    const shiftOnAncestor = selectRange(EMPTY_FILE_TREE_SELECTION, "src", visible, false, ancestors);
+    expect(shiftOnAncestor).toBe(EMPTY_FILE_TREE_SELECTION);
+
+    // Ctrl-clicking a filter-ancestor dir must not toggle it into selection.
+    const ctrlOnAncestor = toggleSelect(ranged, "src", ancestors);
+    expect(ctrlOnAncestor).toBe(ranged);
+
+    // A dir selected before filtering must be pruned once it becomes a filterAncestor.
+    const preFilterSelected = toggleSelect(selectPlain("src"), "a.tmp");
+    const prunedAfterFilter = pruneSelection(preFilterSelected, collectTreePaths(filteredTree), ancestors);
+    expect([...prunedAfterFilter.selected]).toEqual(["a.tmp"]);
+    expect(prunedAfterFilter.anchor).toBe("a.tmp");
+
     // Without the exclusion set (unfiltered tree), select-all keeps dirs.
     const plainAll = selectAllVisible(visible);
     expect(plainAll.selected.has("src")).toBe(true);
+  });
+
+  it("resolves Delete key targets strictly from active selection, including single-item selection after Ctrl-deselect", () => {
+    // Select src/a.ts and README.md, then Ctrl-deselect README.md (focus stays on README.md).
+    const afterDeselect = toggleSelect(toggleSelect(selectPlain("src/a.ts"), "README.md"), "README.md");
+    expect([...afterDeselect.selected]).toEqual(["src/a.ts"]);
+    expect(afterDeselect.anchor).toBe("README.md");
+    expect(resolveDeleteKeyTargets(sampleTree, afterDeselect).map((n) => n.path)).toEqual(["src/a.ts"]);
+
+    // Deselecting the last item leaves selection empty -> Delete must target nothing.
+    const cleared = toggleSelect(afterDeselect, "src/a.ts");
+    expect(resolveDeleteKeyTargets(sampleTree, cleared)).toEqual([]);
   });
 });

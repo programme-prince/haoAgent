@@ -87,6 +87,28 @@ describe("deliverArtifactFile", () => {
     expect(fs.readdirSync(artifactsDir)).toEqual(["already.md"]);
   });
 
+  it("computes clean relPath without ../ when baseRoot itself is reached via a symlink or junction", () => {
+    const artifactsDir = path.join(workspaceRoot, "artifacts");
+    fs.mkdirSync(artifactsDir, { recursive: true });
+    const existing = path.join(artifactsDir, "linked.md");
+    fs.writeFileSync(existing, "# Linked", "utf-8");
+
+    const baseAlias = path.join(tmpDir, "bot-alias");
+    fs.symlinkSync(baseRoot, baseAlias, process.platform === "win32" ? "junction" : "dir");
+    const aliasWorkspaceRoot = path.join(baseAlias, "workspace");
+
+    const res = deliverArtifactFile({
+      baseRoot: baseAlias,
+      workspaceRoot: aliasWorkspaceRoot,
+      allowedRoots: [aliasWorkspaceRoot, baseAlias],
+      path: "artifacts/linked.md",
+    });
+
+    expect(res.copied).toBe(false);
+    expect(res.relPath).toBe("workspace/artifacts/linked.md");
+    expect(res.relPath.includes("..")).toBe(false);
+  });
+
   it("writes filename + content into artifacts and avoids clobbering existing files", () => {
     const first = deliverArtifactFile({
       baseRoot,
