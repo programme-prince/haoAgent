@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import type { BotConfig, ChannelRecord, CreateBotSessionInput, GitWorkspace, InteractiveRuntimeType, ProjectRecord } from "@haoagent/shared";
+import type { BotConfig, ChannelRecord, CreateBotSessionInput, GitWorkspace, InteractiveRuntimeType, ProjectRecord, RemoteHostSummary } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconListTree, IconMoreHorizontal, IconPlus, IconPrimarySession, IconSearch, IconSettings, IconSubSession, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconListTree, IconMoreHorizontal, IconPlus, IconPrimarySession, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
@@ -34,6 +34,7 @@ export function ProjectSidebar(props: {
   onCommitRename: (target: InlineRenameTarget, nextValue: string) => void;
   onCancelRename: () => void;
   onRemove: (project: ProjectRecord) => void; onSettings: (project: ProjectRecord) => void;
+  onOpenRemoteTerminal?: (project: ProjectRecord) => void;
   onSearch: (id: string) => void; onVisibility: (project: ProjectRecord) => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -401,6 +402,7 @@ export function ProjectSidebar(props: {
         <SidebarMenu className="project-action" title={`${project.name} 的更多操作`} icon={<IconMoreHorizontal />} entries={[
           { label: "重命名", icon: <IconEdit />, run: () => props.onStartRenameProject(project) },
           { label: "项目设置", icon: <IconSettings />, run: () => props.onSettings(project) },
+          ...(project.hostId && props.onOpenRemoteTerminal ? [{ label: "打开远程终端", icon: <IconTerminal />, run: () => props.onOpenRemoteTerminal?.(project) }] : []),
           { label: "搜索项目会话", icon: <IconSearch />, run: () => props.onSearch(project.id) },
           { label: project.preferences?.hidden ? "在侧栏中显示" : "在侧栏中隐藏", icon: <IconEye />, run: () => props.onVisibility(project) },
           { label: "移除项目", icon: <IconTrash />, danger: true, run: () => props.onRemove(project) },
@@ -467,12 +469,19 @@ export function WorkspaceDialog(props: {
   target: WorkspaceTarget; projects: ProjectRecord[]; bots: BotConfig[]; busy: boolean;
   runtimes: RuntimeChoice[];
   onProject: (project: ProjectRecord) => void;
+  onOpenRemoteTerminal?: (project: ProjectRecord) => void;
   onAdded: (project: ProjectRecord) => void; onClose: () => void;
   onCreate: (bot: string, runtime: InteractiveRuntimeType, options: Pick<CreateBotSessionInput, "projectId" | "sourceChannelId" | "worktree">) => Promise<void>;
 }) {
   const { target, onClose, bots, runtimes } = props;
   const choose = (window as Window & { __HAOAGENT_CHOOSE_PROJECT__?: () => Promise<string | null> }).__HAOAGENT_CHOOSE_PROJECT__;
   const [root, setRoot] = useState("");
+  const [addSource, setAddSource] = useState<"local" | "remote">("local");
+  const [remoteHosts, setRemoteHosts] = useState<RemoteHostSummary[]>([]);
+  const [selectedHostId, setSelectedHostId] = useState("");
+  const [browsePath, setBrowsePath] = useState("/");
+  const [browseEntries, setBrowseEntries] = useState<Array<{ name: string; path: string; isDirectory: boolean }>>([]);
+  const [browsing, setBrowsing] = useState(false);
   const defaults = target.kind === "project" ? target.project.preferences : undefined;
   const [botId, setBotId] = useState(
     target.kind === "bot"
@@ -496,16 +505,47 @@ export function WorkspaceDialog(props: {
   const sourceChannelId = target.kind === "channel" ? target.channel.id : undefined;
   const scope = projectId ? "projects" : sourceChannelId ? "channels" : "bots";
   const id = target.kind === "add" ? "" : projectId || sourceChannelId || botId;
+  const project = target.kind === "project" ? target.project : props.projects.find(p => p.id === (target.kind === "channel" ? target.channel.projectId : selectedProject));
+  const isRemoteProject = Boolean(project?.hostId);
   const [git, setGit] = useState<GitWorkspace>();
   const [gitError, setGitError] = useState("");
   useEffect(() => {
-    if (!id) return;
+    if (target.kind !== "add" || addSource !== "remote") return;
+    let live = true;
+    api.listRemoteHosts().then(res => {
+      if (!live) return;
+      setRemoteHosts(res.hosts);
+      if (!selectedHostId && res.hosts[0]) setSelectedHostId(res.hosts[0].id);
+    }).catch(e => { if (live) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, [target.kind, addSource, selectedHostId]);
+  const loadRemoteDir = async (hostId: string, dir: string) => {
+    setBrowsing(true);
+    setError("");
+    try {
+      const res = await api.browseRemoteHost(hostId, dir);
+      setBrowsePath(res.path);
+      setBrowseEntries(res.entries);
+      if (res.path !== "/") setRoot(res.path);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBrowseEntries([]);
+    } finally {
+      setBrowsing(false);
+    }
+  };
+  useEffect(() => {
+    if (!id || isRemoteProject) {
+      setGit(undefined);
+      setGitError(isRemoteProject ? "远程项目暂不支持 Bot 运行时会话；可在绑定群聊的右侧浏览/编辑文件、使用 Git 面板，或打开远程终端。" : "");
+      return;
+    }
     let live = true;
     setGit(undefined);
     setGitError("");
     api.gitWorkspace(scope, id).then(g => { if (live) setGit(g); }).catch(e => { if (live) { setGitError(e.message); setMode("current"); } });
     return () => { live = false; };
-  }, [id, scope]);
+  }, [id, scope, isRemoteProject]);
   const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -514,8 +554,9 @@ export function WorkspaceDialog(props: {
     try {
       if (target.kind === "add") {
         setAdding(true);
-        props.onAdded((await api.addProject(root.trim())).project);
-      } else if (bot && runtime) {
+        const hostId = addSource === "remote" ? selectedHostId || undefined : undefined;
+        props.onAdded((await api.addProject(root.trim(), hostId)).project);
+      } else if (bot && runtime && !isRemoteProject) {
         const worktree = mode === "current" ? undefined : mode === "new" ? { branch: branch.trim(), initializeWith: selectedAction?.id } : { path: mode };
         await props.onCreate(bot.id, runtime.type, { projectId, sourceChannelId, worktree });
       }
@@ -524,25 +565,120 @@ export function WorkspaceDialog(props: {
   };
   const addingProject = target.kind === "add";
   const title = addingProject ? "添加项目" : "新建会话";
-  const disabled = addingProject ? !root.trim() : !bot || !runtime || (mode !== "current" && !git) || (mode === "new" && !branch.trim());
-  const project = target.kind === "project" ? target.project : props.projects.find(p => p.id === (target.kind === "channel" ? target.channel.projectId : selectedProject));
+  const disabled = addingProject
+    ? !root.trim() || (addSource === "remote" && !selectedHostId)
+    : isRemoteProject || !bot || !runtime || (mode !== "current" && !git) || (mode === "new" && !branch.trim());
   const actions = project?.preferences?.actions ?? [];
   const selectedAction = actions.find(item => item.id === initialization);
   const directory = git?.directory || (target.kind === "channel" ? target.channel.workspaceRoot : project?.root || bot?.workspaceRoot);
   const trees = git?.worktrees.filter(w => w.path !== git.directory) ?? [];
   const sources = props.projects.filter(p => !p.preferences?.hidden || p.id === project?.id);
-  const sourceOptions = sources.map(p => ({ value: p.id, label: p.name, sublabel: p.root, icon: <ProjectMark project={p} /> }));
+  const sourceOptions = sources.map(p => ({ value: p.id, label: p.name, sublabel: p.hostId ? `[远程] ${p.root}` : p.root, icon: <ProjectMark project={p} /> }));
   const existing = mode !== "current" && mode !== "new";
   return <div className="modal-backdrop" onClick={e => { if (!busy && e.target === e.currentTarget) onClose(); }}>
     <form ref={dialog} tabIndex={-1} className="modal project-dialog" role="dialog" aria-modal="true" aria-label={title} onSubmit={submit}>
       <div className="modal-header"><h3>{title}</h3><button className="icon-btn" type="button" aria-label="关闭" disabled={busy} onClick={onClose}><IconClose /></button></div>
       <div className="modal-body">
-        {addingProject ? <div className="field"><label htmlFor="project-path">项目目录</label><div className="project-path">
-          <input id="project-path" required autoFocus value={root} onChange={e => setRoot(e.target.value)} placeholder="输入本地文件夹的完整路径" />
-          {choose && <button className="btn" type="button" onClick={async () => {
-            try { const dir = await choose(); if (dir) setRoot(dir); } catch (e) { setError(String(e)); }
-          }}><IconFolder /> 浏览</button>}
-        </div></div> : <>
+        {addingProject ? (
+          <div className="field">
+            <div className="project-modes" role="group" aria-label="项目位置" style={{ marginBottom: 8 }}>
+              <button type="button" aria-pressed={addSource === "local"} onClick={() => { setAddSource("local"); setRoot(""); setError(""); }}>
+                <IconFolder /><span>本地目录</span>{addSource === "local" && <IconCheck />}
+              </button>
+              <button type="button" aria-pressed={addSource === "remote"} onClick={() => { setAddSource("remote"); setRoot(""); setError(""); }}>
+                <span>远程主机 (SSH)</span>{addSource === "remote" && <IconCheck />}
+              </button>
+            </div>
+            {addSource === "local" ? (
+              <>
+                <label htmlFor="project-path">项目目录</label>
+                <div className="project-path">
+                  <input id="project-path" required autoFocus value={root} onChange={e => setRoot(e.target.value)} placeholder="输入本地文件夹的完整路径" />
+                  {choose && <button className="btn" type="button" onClick={async () => {
+                    try { const dir = await choose(); if (dir) setRoot(dir); } catch (e) { setError(String(e)); }
+                  }}><IconFolder /> 浏览</button>}
+                </div>
+              </>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <label htmlFor="remote-host-select">远程主机</label>
+                <InspectorCompactSelect
+                  ariaLabel="选择远程主机"
+                  value={selectedHostId}
+                  options={remoteHosts.map(h => ({
+                    value: h.id,
+                    label: `${h.label} (${h.state})`,
+                    sublabel: `${h.username}@${h.host}:${h.port}`,
+                  }))}
+                  onChange={(value) => {
+                    setSelectedHostId(value);
+                    setBrowseEntries([]);
+                    setError("");
+                  }}
+                />
+                {selectedHostId && remoteHosts.find(h => h.id === selectedHostId)?.state !== "connected" && (
+                  <button
+                    type="button"
+                    className="btn xs"
+                    style={{ alignSelf: "flex-start" }}
+                    onClick={async () => {
+                      try {
+                        await api.connectRemoteHost(selectedHostId);
+                        const res = await api.listRemoteHosts();
+                        setRemoteHosts(res.hosts);
+                      } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+                    }}
+                  >
+                    连接远程主机
+                  </button>
+                )}
+                <label htmlFor="project-path">远程 POSIX 目录路径</label>
+                <div className="project-path">
+                  <input
+                    id="project-path"
+                    required
+                    value={root}
+                    onChange={e => setRoot(e.target.value)}
+                    placeholder="例如 /home/user/my-project"
+                  />
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={!selectedHostId || browsing}
+                    onClick={() => void loadRemoteDir(selectedHostId, root.trim() || browsePath || "/")}
+                  >
+                    <IconFolder /> {browsing ? "读取中…" : "浏览"}
+                  </button>
+                </div>
+                {browseEntries.length > 0 && (
+                  <div style={{ maxHeight: 160, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 6, padding: 4, display: "flex", flexDirection: "column", gap: 2 }}>
+                    {browsePath !== "/" && (
+                      <button
+                        type="button"
+                        className="btn xs"
+                        style={{ justifyContent: "flex-start" }}
+                        onClick={() => void loadRemoteDir(selectedHostId, browsePath.replace(/\/[^/]+$/, "") || "/")}
+                      >
+                        .. (上级目录)
+                      </button>
+                    )}
+                    {browseEntries.map(entry => (
+                      <button
+                        key={entry.path}
+                        type="button"
+                        className="btn xs"
+                        style={{ justifyContent: "flex-start" }}
+                        onClick={() => void loadRemoteDir(selectedHostId, entry.path)}
+                      >
+                        <IconFolder size={12} /> <span>{entry.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : <>
           <div className="project-identity">
             {project ? <ProjectMark project={project} /> : <IconFolder size={24} />}
             <div>
@@ -598,6 +734,18 @@ export function WorkspaceDialog(props: {
             {selectedAction && <div className="project-location">{selectedAction.command}<div>创建后确认实际目录与命令，消息将等待初始化完成。</div></div>}
           </div>}
           {gitError && <div className="project-location">{gitError}</div>}
+          {isRemoteProject && project && props.onOpenRemoteTerminal && (
+            <div className="field">
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => { props.onOpenRemoteTerminal?.(project); onClose(); }}
+              >
+                <IconTerminal size={14} /> 打开远程终端（{project.root}）
+              </button>
+            </div>
+          )}
         </>}
         {error && <div className="project-error" role="alert">{error}</div>}
       </div>

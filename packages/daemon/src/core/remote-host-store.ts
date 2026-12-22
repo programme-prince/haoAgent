@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { Client, SFTPWrapper } from "ssh2";
 import {
   CreateRemoteHostInputSchema, RemoteHostSchema, UpdateRemoteHostInputSchema,
   type RemoteHost, type RemoteHostSummary,
@@ -9,6 +10,7 @@ import { SshConfigResolver } from "./ssh/ssh-config-resolver.js";
 import { SshConnection, type SshConnectionCallbacks } from "./ssh/ssh-connection.js";
 import { SshHostKeys } from "./ssh/ssh-host-keys.js";
 import { SshError } from "./ssh/ssh-errors.js";
+import { execRemoteGit } from "./ssh/ssh-git.js";
 import { openSshPty } from "./ssh/ssh-pty.js";
 
 // An explicit allowlist in both directions keeps new form fields out of SQLite.
@@ -16,11 +18,11 @@ const columns = {
   id: "id", label: "label", configHost: "config_host", host: "host", port: "port", username: "username",
   authMethod: "auth_method", identityFile: "identity_file", identityAgent: "identity_agent",
   identitiesOnly: "identities_only", proxyCommand: "proxy_command", jumpHost: "jump_host",
-  gssapiAuthentication: "gssapi_authentication", systemSshConnectionReuse: "system_ssh_connection_reuse",
+  gssapiAuthentication: "gssapi_authentication", agentForward: "agent_forward", systemSshConnectionReuse: "system_ssh_connection_reuse",
   remotePlatform: "remote_platform", source: "source", createdAt: "created_at", updatedAt: "updated_at",
 } satisfies Partial<Record<keyof RemoteHost, string>>;
 const names = Object.keys(columns) as (keyof typeof columns)[];
-const bools = new Set(["identitiesOnly", "gssapiAuthentication", "systemSshConnectionReuse"]);
+const bools = new Set(["identitiesOnly", "gssapiAuthentication", "agentForward", "systemSshConnectionReuse"]);
 
 function decode(row: Record<string, unknown>): RemoteHost {
   return RemoteHostSchema.parse(Object.fromEntries(names.map(key => {
@@ -37,6 +39,7 @@ export class RemoteHostStore {
   private readonly connections = new Map<string, SshConnection>();
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly sessions = new Map<string, number>();
+  private readonly sftpChannels = new Map<string, { client: Client; promise: Promise<SFTPWrapper> }>();
 
   constructor(private readonly db: DatabaseSync, dataDir: string, private readonly callbacks: SshConnectionCallbacks, home?: string) {
     this.config = new SshConfigResolver(home);
@@ -103,6 +106,10 @@ export class RemoteHostStore {
 
   delete(id: string) {
     const host = this.find(id);
+    // Check project references BEFORE disconnecting or forgetting host keys.
+    const refRow = this.db.prepare("SELECT COUNT(*) AS n FROM projects WHERE host_id = ?").get(id) as { n?: number } | undefined;
+    const count = Number(refRow?.n ?? 0);
+    if (count > 0) invalid(`仍有 ${count} 个远程项目引用此主机，请先移除项目`);
     this.release(id);
     this.keys.forget(host);
     this.db.prepare("DELETE FROM remote_hosts WHERE id = ?").run(id);
@@ -151,8 +158,46 @@ export class RemoteHostStore {
   private release(id: string) {
     clearTimeout(this.idleTimers.get(id));
     this.idleTimers.delete(id);
+    this.sftpChannels.delete(id);
     this.connections.get(id)?.dispose();
     this.connections.delete(id);
+  }
+
+  async withSftp<T>(id: string, fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+    const transport = this.connections.get(id)?.connectedClient();
+    if (!transport) throw new SshError("channel", "请先连接远程主机");
+    let entry = this.sftpChannels.get(id);
+    if (!entry || entry.client !== transport.client) {
+      const clear = () => {
+        if (this.sftpChannels.get(id)?.client === transport.client) this.sftpChannels.delete(id);
+      };
+      const promise = new Promise<SFTPWrapper>((resolve, reject) => {
+        if (transport.signal.aborted) return reject(new SshError("channel", "远程连接已断开"));
+        const onAbort = () => { clear(); reject(new SshError("channel", "远程连接已断开")); };
+        transport.signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          transport.client.sftp((err, sftp) => {
+            transport.signal.removeEventListener("abort", onAbort);
+            if (err || !sftp) {
+              clear();
+              return reject(new SshError("channel", err?.message || "无法打开远程 SFTP 通道"));
+            }
+            sftp.once("end", clear);
+            sftp.once("close", clear);
+            sftp.once("error", clear);
+            resolve(sftp);
+          });
+        } catch (error) {
+          transport.signal.removeEventListener("abort", onAbort);
+          clear();
+          reject(new SshError("channel", error instanceof Error ? error.message : "无法打开远程 SFTP 通道"));
+        }
+      });
+      entry = { client: transport.client, promise };
+      this.sftpChannels.set(id, entry);
+    }
+    const sftp = await entry.promise;
+    return fn(sftp);
   }
 
   async openTerminal(id: string, cols: number, rows: number) {
@@ -174,6 +219,12 @@ export class RemoteHostStore {
       release();
       throw error;
     }
+  }
+
+  execGit(id: string, cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }): Promise<string> {
+    const transport = this.connections.get(id)?.connectedClient();
+    if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
+    return execRemoteGit(transport.client, transport.signal, cwd, args, options);
   }
 
   dispose() {

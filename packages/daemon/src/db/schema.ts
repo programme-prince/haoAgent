@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS bots (
 CREATE TABLE IF NOT EXISTS projects (
     id                  TEXT PRIMARY KEY,
     name                TEXT NOT NULL,
-    root                TEXT NOT NULL UNIQUE,
+    root                TEXT NOT NULL,
+    host_id             TEXT REFERENCES remote_hosts(id),
     preferences         TEXT NOT NULL DEFAULT '{}'
 );
 
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS initialization_queues (
 
 CREATE TABLE IF NOT EXISTS channels (
     project_id          TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    host_id             TEXT REFERENCES remote_hosts(id),
     worktree_branch     TEXT,
     id                  TEXT PRIMARY KEY,
     type                TEXT NOT NULL,
@@ -85,6 +87,7 @@ CREATE TABLE IF NOT EXISTS channels (
     max_hops            INTEGER NOT NULL DEFAULT 4,
     archived            INTEGER NOT NULL DEFAULT 0,
     archived_at         TEXT,
+    pinned_at           TEXT,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
@@ -306,6 +309,7 @@ CREATE TABLE IF NOT EXISTS remote_hosts (
     proxy_command TEXT,
     jump_host TEXT,
     gssapi_authentication INTEGER,
+    agent_forward INTEGER,
     system_ssh_connection_reuse INTEGER NOT NULL DEFAULT 1,
     remote_platform TEXT,
     source TEXT NOT NULL DEFAULT 'manual',
@@ -468,6 +472,33 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   if (!db.prepare("PRAGMA table_info(projects)").all().some(column => column.name === "preferences")) {
     db.exec("ALTER TABLE projects ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'");
   }
+  if (!db.prepare("PRAGMA table_info(projects)").all().some(column => column.name === "host_id")) {
+    // Rebuild projects to drop legacy column-level UNIQUE(root) and add nullable host_id FK.
+    // Uniqueness is enforced by idx_projects_host_root using COALESCE(host_id, '') so local
+    // projects (host_id IS NULL) remain globally unique while remote hosts may share a path.
+    db.exec("PRAGMA foreign_keys = OFF");
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      db.exec(`CREATE TABLE projects_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root TEXT NOT NULL,
+        host_id TEXT REFERENCES remote_hosts(id),
+        preferences TEXT NOT NULL DEFAULT '{}'
+      );
+      INSERT INTO projects_new (id, name, root, host_id, preferences)
+        SELECT id, name, root, NULL, preferences FROM projects;
+      DROP TABLE projects;
+      ALTER TABLE projects_new RENAME TO projects;`);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    } finally {
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_host_root ON projects(COALESCE(host_id, ''), root)");
   // Older installations had exactly one coordinator per bot. Backfill only once.
   const channelCols = db.prepare("PRAGMA table_info(channels)").all();
   if (!channelCols.some(column => column.name === "worktree_branch")) {
@@ -480,6 +511,16 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     db.exec("ALTER TABLE channels ADD COLUMN archived_at TEXT");
     // Backfill existing archived sessions with their last update time as a best-effort archive time.
     db.exec("UPDATE channels SET archived_at = updated_at WHERE archived = 1 AND archived_at IS NULL");
+  }
+  if (!channelCols.some(column => column.name === "pinned_at")) {
+    db.exec("ALTER TABLE channels ADD COLUMN pinned_at TEXT");
+  }
+  if (!channelCols.some(column => column.name === "host_id")) {
+    db.exec("ALTER TABLE channels ADD COLUMN host_id TEXT REFERENCES remote_hosts(id)");
+  }
+  const remoteHostCols = db.prepare("PRAGMA table_info(remote_hosts)").all();
+  if (!remoteHostCols.some(column => column.name === "agent_forward")) {
+    db.exec("ALTER TABLE remote_hosts ADD COLUMN agent_forward INTEGER");
   }
   if (!channelCols.some(column => column.name === "parent_session_id")) {
     db.exec(`BEGIN IMMEDIATE;

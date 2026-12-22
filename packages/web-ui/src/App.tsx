@@ -72,11 +72,8 @@ import { shellNames, useTerminalPreferences } from "./terminal-preferences.js";
 import { chatAppearanceStyle, useChatAppearance } from "./chat-appearance.js";
 import type { TerminalAgentContext, TerminalAgentDirectoryPreset } from "./components/TerminalAgentLauncher.js";
 import { TerminalStatusBar, type BackgroundTaskStatusItem } from "./components/TerminalStatusBar.js";
-import {
-  CliUpdateStatusBar,
-  getUpdatableRuntimes,
-  summarizeCliUpdateCheck,
-} from "./components/CliUpdateStatusBar.js";
+import { CliUpdateStatusBar } from "./components/CliUpdateStatusBar.js";
+import { summarizeCliUpdateCheck, useCliUpdates } from "./use-cli-updates.js";
 import { shortCommandTitle } from "./tool-outputs.js";
 import { summarizeActivities } from "./terminal-status.js";
 import { useTerminals, type ShellTab } from "./use-terminals.js";
@@ -3736,9 +3733,18 @@ export function App() {
   });
   if (sortBots) filteredBots.sort((a, b) => a.name.localeCompare(b.name));
   const botsCollapsed = filteredBots.every(b => collapsedBotIds[b.id]);
-  const filteredGroups = channels.filter(
-    (c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q))
-  );
+  const filteredGroups = channels
+    .filter((c) => c.type === "group" && (!q || c.name.toLowerCase().includes(q)))
+    .sort((a, b) => {
+      if (q) return 0;
+      const ap = a.pinnedAt ? 1 : 0;
+      const bp = b.pinnedAt ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      if (a.pinnedAt && b.pinnedAt && a.pinnedAt !== b.pinnedAt) {
+        return b.pinnedAt.localeCompare(a.pinnedAt);
+      }
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
   const filteredArchivedChannels = archivedChannels.filter((channel) => {
     if (!q) return true;
     const bot = botMap.get(channel.memberBotIds[0]);
@@ -4251,6 +4257,17 @@ export function App() {
     }
   };
 
+  const handleTogglePinChannel = async (channel: ChannelRecord) => {
+    const nextPinned = !channel.pinnedAt;
+    try {
+      await api.updateChannel(channel.id, { pinned: nextPinned });
+      showToastMsg(nextPinned ? `已置顶「${channel.name}」` : `已取消置顶「${channel.name}」`);
+      await refreshCore();
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleArchiveChannel = async (channel: ChannelRecord) => {
     if (channels.some(ch => !ownsSession(ch.id) && (ch.id === channel.id || ch.session?.parentSessionId === channel.id)))
       return showToastMsg("请先收回独立窗口，再归档");
@@ -4259,11 +4276,19 @@ export function App() {
       showToastMsg("请先保存会话中的文件修改，再归档");
       return;
     }
+    const linkedSessionCount =
+      channel.type === "group"
+        ? channels.filter((ch) => ch.type === "dm" && ch.sourceGroupId === channel.id && !ch.archived).length
+        : 0;
     try {
       await api.archiveChannel(channel.id);
       recordChannelRemove(channel.id);
       if (activeChannelId === channel.id) cleanupChannelTabs(channel.id);
-      showToastMsg(`已归档「${channel.name}」`);
+      showToastMsg(
+        linkedSessionCount > 0
+          ? `已归档群聊「${channel.name}」（关联的 ${linkedSessionCount} 个项目主会话未受影响）`
+          : `已归档「${channel.name}」`
+      );
       await refreshCore();
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
@@ -4485,6 +4510,32 @@ export function App() {
     toolOutputs.select("");
     terminals.createRemote(host, cwd);
   };
+  const openProjectRemoteTerminal = async (project: ProjectRecord, directory?: string) => {
+    if (!project.hostId) return;
+    const host = remote.hosts.find((item) => item.id === project.hostId);
+    if (!host) return showToastMsg("未找到该远程主机，请先在设置中检查远程主机");
+    if (!canCreateTerminal) return showToastMsg(terminalUnavailableHint);
+    if (!ownsSession(activeChannelId)) return showToastMsg("请在当前会话所属的窗口打开远程终端");
+    let ready = host;
+    if (host.state !== "connected") {
+      try {
+        const res = await api.connectRemoteHost(host.id);
+        ready = { ...host, state: res.state };
+        void remote.refresh();
+      } catch (e) {
+        return showToastMsg(e instanceof Error ? e.message : String(e));
+      }
+      if (ready.state !== "connected") return showToastMsg("远程主机尚未连接，请先在设置中完成连接");
+    }
+    setShowNewSessionMenu(false);
+    closeSettings();
+    setProjectSettings(null);
+    setWorkspaceView("chat");
+    setActiveFileTabId("");
+    setActiveBrowserTabId("");
+    toolOutputs.select("");
+    terminals.createRemote(ready, directory || project.root);
+  };
   const createTerminalFromMenu = (shell: keyof typeof shellNames) => {
     if (!canCreateTerminal) return;
     setShowNewSessionMenu(false);
@@ -4510,7 +4561,12 @@ export function App() {
   const usageSummary = statusUsage.snapshot
     ? pickStatusUsageSummary(statusUsage.snapshot, availableRuntimes.map((r) => r.type))
     : null;
-  const updatableRuntimes = useMemo(() => getUpdatableRuntimes(runtimes), [runtimes]);
+  const cliUpdates = useCliUpdates({
+    runtimes,
+    onRefresh: refreshRuntimes,
+    onToast: showToastMsg,
+  });
+  const updatableRuntimes = cliUpdates.updatable;
   const developerMode = systemInfo?.settings.developerMode ?? false;
   const sessionWindow = useSessionWindow({
     backupDirty,
@@ -5318,6 +5374,7 @@ export function App() {
                           <div className="bot-row-info">
                             <div className="bot-row-top">
                               <span className="bot-row-name">{ch.name}</span>
+                              {ch.pinnedAt && <IconPin size={11} className="sidebar-pin-indicator" />}
                             </div>
                             <div className="bot-row-sub">
                               {memberBots.map((m) => m.name || m.id).join(", ")}
@@ -5377,7 +5434,16 @@ export function App() {
                         ...sessions.filter(
                           (c) => c.session?.primary && (matched.has(c.id) || children.has(c.id))
                         ),
-                      ];
+                      ].sort((a, b) => {
+                        if (q) return 0;
+                        const ap = a.pinnedAt ? 1 : 0;
+                        const bp = b.pinnedAt ? 1 : 0;
+                        if (ap !== bp) return bp - ap;
+                        if (a.pinnedAt && b.pinnedAt && a.pinnedAt !== b.pinnedAt) {
+                          return b.pinnedAt.localeCompare(a.pinnedAt);
+                        }
+                        return 0;
+                      });
                       const orphanDmChildren = !showDmRoot && !dmChannel ? dmChildren : [];
                       const showAllSessions = Boolean(q || expandedSessionLists[bot.id]);
                       const {
@@ -5540,7 +5606,10 @@ export function App() {
                                   onCancel={() => setInlineRename(null)}
                                 />
                               ) : (
-                                <span className="bot-session-title">{channel.worktreeBranch && `${channel.worktreeBranch} · `}{displayName}</span>
+                                <span className="bot-session-title">
+                                  {channel.pinnedAt && <IconPin size={11} className="sidebar-pin-indicator" />}{" "}
+                                  {channel.worktreeBranch && `${channel.worktreeBranch} · `}{displayName}
+                                </span>
                               )}
                               {!isRenamingSession && progressLabel && (
                                 <small className="task-activity">{progressLabel}</small>
@@ -5827,7 +5896,7 @@ export function App() {
                 onStartRenameProject={project => setInlineRename({ kind: "project", id: project.id, initialValue: project.name })}
                 onCommitRename={(target, next) => void handleCommitInlineRename(target, next)}
                 onCancelRename={() => setInlineRename(null)}
-                onSettings={setProjectSettings} onSearch={setSearchScope} onRemove={removeProject}
+                onSettings={setProjectSettings} onOpenRemoteTerminal={openProjectRemoteTerminal} onSearch={setSearchScope} onRemove={removeProject}
                 onVisibility={project => void saveProject({ ...project, preferences: { ...project.preferences, hidden: !project.preferences?.hidden } })
                   .catch(e => showToastMsg(String(e)))} />
               {archivedChannels.length > 0 && (!q || filteredArchivedChannels.length > 0) && (
@@ -5851,18 +5920,26 @@ export function App() {
                               const projectName = projects.find(p => p.id === channel.projectId)?.name;
                               const isRenamingArchived = inlineRename?.kind === "channel" && inlineRename.id === channel.id;
                               const titleParts = deriveArchivedTitle(channel.name);
-                              const meta = buildArchivedMeta({
-                                stamp: titleParts.stamp,
-                                botName,
-                                projectName,
-                                branch: channel.worktreeBranch,
-                              });
-                              const metaTooltip = buildArchivedMetaTooltip({
-                                stamp: titleParts.stamp,
-                                botName,
-                                projectName,
-                                branch: channel.worktreeBranch,
-                              });
+                              const isGroupChannel = channel.type === "group";
+                              const archivedGroupMembers = isGroupChannel
+                                ? channel.memberBotIds.map((id) => botMap.get(id) ?? { id, name: id })
+                                : [];
+                              const meta = isGroupChannel
+                                ? `群聊 · ${channel.memberBotIds.length} Bot`
+                                : buildArchivedMeta({
+                                    stamp: titleParts.stamp,
+                                    botName,
+                                    projectName,
+                                    branch: channel.worktreeBranch,
+                                  });
+                              const metaTooltip = isGroupChannel
+                                ? [meta, projectName].filter(Boolean).join(" · ")
+                                : buildArchivedMetaTooltip({
+                                    stamp: titleParts.stamp,
+                                    botName,
+                                    projectName,
+                                    branch: channel.worktreeBranch,
+                                  });
                               const archivedAt = archiveTimestamp(channel);
                               const archivedTimeLabel = formatArchivedRelative(archivedAt);
                               const archivedTimeTooltip = `${channel.archivedAt ? "归档于" : "最后更新于"} ${formatMessageTimestamp(archivedAt)}`;
@@ -5870,9 +5947,20 @@ export function App() {
                                 <div
                                   key={channel.id}
                                   className={`archived-session-row${isRenamingArchived ? " is-renaming" : ""}`}
-                                  onContextMenu={e => openSidebarContextMenu(e, { kind: "session", channel, bot })}
+                                  onContextMenu={e =>
+                                    openSidebarContextMenu(
+                                      e,
+                                      isGroupChannel
+                                        ? { kind: "group", channel }
+                                        : { kind: "session", channel, bot }
+                                    )
+                                  }
                                 >
-                                  <BotAvatar value={bot?.avatar} size="sm" />
+                                  {isGroupChannel ? (
+                                    <GroupAvatar members={archivedGroupMembers} size="sm" />
+                                  ) : (
+                                    <BotAvatar value={bot?.avatar} size="sm" />
+                                  )}
                                   <div className="bot-row-info archived-row-info">
                                     <div className="archived-row-title-line">
                                       {isRenamingArchived ? (
@@ -5908,8 +5996,8 @@ export function App() {
                                     <button
                                       type="button"
                                       className="archived-restore-btn"
-                                      aria-label={`恢复会话 ${channel.name}`}
-                                      title={`恢复会话「${channel.name}」`}
+                                      aria-label={isGroupChannel ? `恢复群聊 ${channel.name}` : `恢复会话 ${channel.name}`}
+                                      title={isGroupChannel ? `恢复群聊「${channel.name}」` : `恢复会话「${channel.name}」`}
                                       onClick={() => void handleRestoreChannel(channel)}
                                     >
                                       <IconRotateCcw size={13} />
@@ -5951,6 +6039,7 @@ export function App() {
               onClose={closeSettings}
               systemInfo={systemInfo}
               runtimes={runtimes}
+              cliUpdates={cliUpdates}
               mcpServers={mcpServers}
               remoteHosts={remote.hosts}
               onRemoteHostsChange={remote.refresh}
@@ -6673,6 +6762,27 @@ export function App() {
                               )}
                             </div>
                             <div className="msg-actions-bar user-bar">
+                              {(() => {
+                                const dispatchBlock = m.blocks?.find(
+                                  (b): b is Extract<typeof b, { type: "bot_dispatch" }> =>
+                                    b.type === "bot_dispatch" && Boolean(b.sourceGroupId)
+                                );
+                                if (!dispatchBlock?.sourceGroupId) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    className="msg-action-btn"
+                                    title="查看群聊原消息"
+                                    onClick={() =>
+                                      dispatchBlock.originMessageId
+                                        ? void jumpToMessage(dispatchBlock.sourceGroupId!, dispatchBlock.originMessageId)
+                                        : jumpToSession(dispatchBlock.sourceGroupId!)
+                                    }
+                                  >
+                                    <span>查看群聊原消息 ↗</span>
+                                  </button>
+                                );
+                              })()}
                               {sideAction(m)}
                               <span
                                 className="msg-timestamp"
@@ -7683,10 +7793,29 @@ export function App() {
                         channelId={activeChannel.id}
                         busy={isStreaming}
                         messages={messages}
-                        modelId={activeChannel.session?.model || activeDmBot?.runtimeConfig.model}
-                        runtimeType={activeRuntime || activeDmBot?.runtimeType}
+                        nativeContextEnabled={activeChannel.type === "group"}
+                        modelId={
+                          activeChannel.session?.model ||
+                          activeDmBot?.runtimeConfig.model ||
+                          (activeChannel.type === "group"
+                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeConfig.model
+                            : undefined)
+                        }
+                        runtimeType={
+                          activeRuntime ||
+                          activeDmBot?.runtimeType ||
+                          (activeChannel.type === "group"
+                            ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeType
+                            : undefined)
+                        }
                         runtime={runtimes.find(
-                          (item) => item.type === (activeRuntime || activeDmBot?.runtimeType)
+                          (item) =>
+                            item.type ===
+                            (activeRuntime ||
+                              activeDmBot?.runtimeType ||
+                              (activeChannel.type === "group"
+                                ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeType
+                                : undefined))
                         )}
                         stats={channelStats?.channelId === activeChannel.id ? channelStats : null}
                         currency={costCurrency}
@@ -7993,10 +8122,8 @@ export function App() {
           {developerMode && <span>群聊: {channels.filter((c) => c.type === "group").length}</span>}
           {(developerMode || approvals.length > 0) && <span>待处理: {approvals.length}</span>}
           <CliUpdateStatusBar
-            runtimes={runtimes}
-            onRefresh={refreshRuntimes}
+            updates={cliUpdates}
             onOpenSettings={() => openSettings("runtimes")}
-            onToast={showToastMsg}
           />
         </div>
       </footer>
@@ -8017,10 +8144,13 @@ export function App() {
           setSearchTarget(id ? { channelId: channel.id, id } : null);
         }} />}
       {projectSettings && <ProjectSettings project={projectSettings} bots={enabledBots} runtimes={sessionRuntimes}
+        remoteHostLabel={remote.hosts.find(host => host.id === projectSettings.hostId)?.label}
+        onOpenRemoteTerminal={projectSettings.hostId ? (directory) => { const target = projectSettings; setProjectSettings(null); void openProjectRemoteTerminal(target, directory); } : undefined}
         terminalInUse={path => terminals.inUse(path) || floating.inUse(path)}
         onSave={saveProject} onRemove={() => void removeProject(projectSettings)} onClose={() => setProjectSettings(null)} />}
       {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind}
         target={workspaceTarget} bots={enabledBots} projects={projects} onProject={project => setWorkspaceTarget({ kind: "project", project })}
+        onOpenRemoteTerminal={openProjectRemoteTerminal}
         runtimes={sessionRuntimes} busy={creatingSession} onClose={() => setWorkspaceTarget(null)}
         onAdded={project => {
           setProjects(prev => [project, ...prev.filter(p => p.id !== project.id)]);
@@ -8120,6 +8250,7 @@ export function App() {
         onRestoreChannel={(channel) => void handleRestoreChannel(channel)}
         mutedChannelIds={notificationPrefs.mutedChannelIds}
         onToggleMuteChannel={(channelId) => void handleToggleMuteChannel(channelId)}
+        onTogglePinChannel={(channel) => void handleTogglePinChannel(channel)}
       />
 
       <NotificationCenter

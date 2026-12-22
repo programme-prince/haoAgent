@@ -11,8 +11,18 @@ import type { DaemonEventBus } from "./event-bus.js";
 
 const AUTO_COMPACT_MESSAGE_THRESHOLD = 20;
 const AUTO_COMPACT_CHAR_THRESHOLD = 18_000;
+const AUTO_EPOCH_ARCHIVE_MESSAGE_THRESHOLD = 60;
 const DEFAULT_TAIL_MESSAGES = 6;
 const MAX_DIGEST_MARKDOWN_CHARS = 2500;
+
+export class EpochEmptyError extends Error {
+  readonly statusCode = 409;
+  readonly code = "EPOCH_EMPTY";
+  constructor(message = "本阶段没有新消息，无需再次归档") {
+    super(message);
+    this.name = "EpochEmptyError";
+  }
+}
 
 interface DigestRow {
   channel_id: string;
@@ -336,6 +346,31 @@ export class GroupContextCompactor {
     return archivable.length >= AUTO_COMPACT_MESSAGE_THRESHOLD || totalChars >= AUTO_COMPACT_CHAR_THRESHOLD;
   }
 
+  shouldAutoArchiveEpoch(channelId: string): boolean {
+    const digest = this.getDigest(channelId);
+    if (!digest?.coveredUntilMessageId) return false;
+    const lastArchive = this.db
+      .prepare("SELECT to_message_id FROM group_epoch_archives WHERE channel_id = ? ORDER BY epoch DESC LIMIT 1")
+      .get(channelId) as { to_message_id: string | null } | undefined;
+    if (lastArchive?.to_message_id && lastArchive.to_message_id >= digest.coveredUntilMessageId) {
+      return false;
+    }
+    const countRow = lastArchive?.to_message_id
+      ? (this.db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM messages
+             WHERE channel_id = ? AND id > ? AND id <= ? AND status = 'done' AND content != '' AND sender_type IN ('user', 'bot')`
+          )
+          .get(channelId, lastArchive.to_message_id, digest.coveredUntilMessageId) as { n?: number } | undefined)
+      : (this.db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM messages
+             WHERE channel_id = ? AND id <= ? AND status = 'done' AND content != '' AND sender_type IN ('user', 'bot')`
+          )
+          .get(channelId, digest.coveredUntilMessageId) as { n?: number } | undefined);
+    return Number(countRow?.n ?? 0) >= AUTO_EPOCH_ARCHIVE_MESSAGE_THRESHOLD;
+  }
+
   async compactGroupChannel(
     channelId: string,
     options?: { keepTail?: number; force?: boolean }
@@ -547,17 +582,69 @@ export class GroupContextCompactor {
     }
   ): Promise<{ archive: GroupEpochArchive; digest: GroupContextDigest; archivedSessions: number; archivedMessageCount: number }> {
     const before = this.getDigest(channelId);
-    const digestAfterCompact =
-      (await this.compactGroupChannel(channelId, { keepTail: options.keepTail ?? DEFAULT_TAIL_MESSAGES, force: true })) ??
-      this.updateDigestByUser(channelId, {});
+    const lastArchive = this.db
+      .prepare(
+        "SELECT id, to_message_id, created_at FROM group_epoch_archives WHERE channel_id = ? ORDER BY epoch DESC LIMIT 1"
+      )
+      .get(channelId) as { id: string; to_message_id: string | null; created_at: string } | undefined;
+    const hasNewDoneSinceArchive = (() => {
+      if (lastArchive) {
+        const sinceRow = lastArchive.to_message_id
+          ? this.db
+              .prepare(
+                `SELECT 1 FROM messages
+                 WHERE channel_id = ? AND id > ? AND created_at > ? AND status = 'done' AND content != '' AND sender_type IN ('user', 'bot')
+                 LIMIT 1`
+              )
+              .get(channelId, lastArchive.to_message_id, lastArchive.created_at)
+          : this.db
+              .prepare(
+                `SELECT 1 FROM messages
+                 WHERE channel_id = ? AND created_at > ? AND status = 'done' AND content != '' AND sender_type IN ('user', 'bot')
+                 LIMIT 1`
+              )
+              .get(channelId, lastArchive.created_at);
+        return Boolean(sinceRow);
+      }
+      const anyRow = this.db
+        .prepare(
+          `SELECT 1 FROM messages
+           WHERE channel_id = ? AND status = 'done' AND content != '' AND sender_type IN ('user', 'bot')
+           LIMIT 1`
+        )
+        .get(channelId);
+      return Boolean(anyRow);
+    })();
+    if (!hasNewDoneSinceArchive) {
+      throw new EpochEmptyError();
+    }
+    const digestAfterCompact = await this.compactGroupChannel(channelId, {
+      keepTail: options.keepTail ?? DEFAULT_TAIL_MESSAGES,
+      force: true,
+    });
+    const effectiveDigest = digestAfterCompact ?? before;
     const archivedMessageCount = Math.max(
       0,
-      digestAfterCompact.coveredMessageCount - (before?.coveredMessageCount ?? 0)
+      (effectiveDigest?.coveredMessageCount ?? 0) - (before?.coveredMessageCount ?? 0)
     );
-    const currentEpoch = digestAfterCompact.epoch;
-    const archiveId = `ep_${crypto.randomBytes(6).toString("hex")}`;
     const now = new Date().toISOString();
-    const title = options.title?.trim() || `第 ${currentEpoch} 阶段归档`;
+    const currentEpoch = effectiveDigest?.epoch ?? 1;
+    const summaryMarkdown = effectiveDigest?.digestMarkdown || "（本阶段暂无摘要内容）";
+    const toMessageId = effectiveDigest?.coveredUntilMessageId ?? null;
+    if (!effectiveDigest) {
+      this.db
+        .prepare(
+          `INSERT INTO group_context_digests
+             (channel_id, epoch, digest_json, digest_markdown, covered_until_message_id, covered_message_count, token_estimate, updated_by, updated_at)
+           VALUES (?, ?, ?, '', NULL, 0, 0, 'system', ?)
+           ON CONFLICT(channel_id) DO NOTHING`
+        )
+        .run(channelId, currentEpoch, JSON.stringify(emptyDigestPayload()), now);
+    }
+    const archiveId = `ep_${crypto.randomBytes(6).toString("hex")}`;
+    const title =
+      options.title?.trim() ||
+      (options.reason === "auto_watermark" ? `第 ${currentEpoch} 阶段自动归档` : `第 ${currentEpoch} 阶段归档`);
 
     this.db
       .prepare(
@@ -570,9 +657,9 @@ export class GroupContextCompactor {
         channelId,
         currentEpoch,
         title,
-        digestAfterCompact.digestMarkdown || "（本阶段暂无摘要内容）",
+        summaryMarkdown,
         before?.coveredUntilMessageId ?? null,
-        digestAfterCompact.coveredUntilMessageId ?? null,
+        toMessageId,
         options.dividerMessageId ?? null,
         options.reason,
         now
@@ -600,9 +687,9 @@ export class GroupContextCompactor {
       channelId,
       epoch: currentEpoch,
       title,
-      summaryMarkdown: digestAfterCompact.digestMarkdown || "（本阶段暂无摘要内容）",
+      summaryMarkdown,
       fromMessageId: before?.coveredUntilMessageId ?? null,
-      toMessageId: digestAfterCompact.coveredUntilMessageId ?? null,
+      toMessageId,
       dividerMessageId: options.dividerMessageId ?? null,
       triggerReason: options.reason,
       createdAt: now,

@@ -167,6 +167,7 @@ const CONTEXT_VISIBLE_RECEIPT = `NOT (sender_type = 'system' AND trace_id GLOB '
 interface ChannelRow {
   worktree_branch: string | null;
   project_id: string | null;
+  host_id?: string | null;
   parent_session_id: string | null;
   source_group_id?: string | null;
   source_dispatch_id?: string | null;
@@ -178,6 +179,7 @@ interface ChannelRow {
   max_hops: number;
   archived: number;
   archived_at?: string | null;
+  pinned_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -659,7 +661,7 @@ export class CollabEngine implements HubBackendBridge {
 
   listChannels(includeArchived = false): ChannelRecord[] {
     const rows = this.db
-      .prepare(`SELECT * FROM channels ${includeArchived ? "" : "WHERE archived = 0"} ORDER BY type DESC, updated_at DESC`)
+      .prepare(`SELECT * FROM channels ${includeArchived ? "" : "WHERE archived = 0"} ORDER BY type DESC, (pinned_at IS NULL) ASC, pinned_at DESC, updated_at DESC`)
       .all() as unknown as ChannelRow[];
     return rows.map((r) => this.rowToChannel(r));
   }
@@ -669,8 +671,9 @@ export class CollabEngine implements HubBackendBridge {
     const archived = new Set(all.filter((channel) => channel.archived).map((channel) => channel.id));
     return all
       .filter((channel) =>
-        channel.archived && channel.type === "dm" &&
-        (!channel.session?.parentSessionId || !archived.has(channel.session.parentSessionId))
+        channel.archived &&
+        (channel.type === "dm" || channel.type === "group") &&
+        (channel.type === "group" || !channel.session?.parentSessionId || !archived.has(channel.session.parentSessionId))
       )
       .sort((a, b) =>
         (b.archivedAt || b.updatedAt).localeCompare(a.archivedAt || a.updatedAt)
@@ -739,8 +742,15 @@ export class CollabEngine implements HubBackendBridge {
       throw new Error("请选择当前 Bot 的主会话作为父会话");
     }
     const projectId = parent?.projectId ?? internalOptions?.projectId ?? input.projectId;
-    const project = projectId ? this.db.prepare("SELECT root FROM projects WHERE id = ?").get(projectId) : null;
+    const project = projectId
+      ? (this.db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(projectId) as
+          | { root: string; host_id: string | null }
+          | undefined)
+      : null;
     if (projectId && !project) throw new Error("项目已移除，请刷新");
+    if (project?.host_id) {
+      throw new Error("远程项目暂不支持创建 Bot 运行时会话，请打开远程终端或通过绑定群聊在右侧浏览/编辑文件");
+    }
     const workspaceRoot = internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || String(project?.root ?? "") ||
       bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || "");
     if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error("项目工作目录不存在");
@@ -1110,12 +1120,18 @@ export class CollabEngine implements HubBackendBridge {
       null;
     const requestedProjectId = input.projectId?.trim() || null;
     let resolvedWorkspaceRoot = input.workspaceRoot ?? "";
+    let resolvedHostId: string | null = null;
     if (requestedProjectId) {
-      const project = this.db.prepare("SELECT root FROM projects WHERE id = ?").get(requestedProjectId) as
-        | { root: string }
+      const project = this.db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(requestedProjectId) as
+        | { root: string; host_id: string | null }
         | undefined;
       if (!project) throw new Error(`项目不存在: ${requestedProjectId}`);
-      if (!fs.statSync(project.root, { throwIfNoEntry: false })?.isDirectory()) {
+      if (project.host_id) {
+        if (input.type !== "group") {
+          throw new Error("远程项目暂不支持创建 Bot 运行时会话");
+        }
+        resolvedHostId = project.host_id;
+      } else if (!fs.statSync(project.root, { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`项目目录不存在: ${project.root}`);
       }
       resolvedWorkspaceRoot = project.root;
@@ -1124,14 +1140,15 @@ export class CollabEngine implements HubBackendBridge {
     this.db
       .prepare(
         `INSERT INTO channels
-         (id, type, name, project_id, master_bot_id, workspace_root, max_hops, archived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+         (id, type, name, project_id, host_id, master_bot_id, workspace_root, max_hops, archived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
       )
       .run(
         id,
         input.type,
         input.name,
         requestedProjectId,
+        resolvedHostId,
         masterBotId,
         resolvedWorkspaceRoot,
         input.maxHops ?? 4,
@@ -1264,22 +1281,29 @@ export class CollabEngine implements HubBackendBridge {
     }
     const now = new Date().toISOString();
     let nextProjectId: string | null = existing.projectId ?? null;
+    let nextHostId: string | null = existing.hostId ?? null;
     let nextWorkspaceRoot = patch.workspaceRoot ?? existing.workspaceRoot;
 
     if (existing.type === "group" && patch.projectId !== undefined) {
       const normalizedProjectId = patch.projectId ? patch.projectId.trim() : null;
       if (normalizedProjectId) {
-        const project = this.db.prepare("SELECT root FROM projects WHERE id = ?").get(normalizedProjectId) as
-          | { root: string }
+        const project = this.db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(normalizedProjectId) as
+          | { root: string; host_id: string | null }
           | undefined;
         if (!project) throw new Error(`项目不存在: ${normalizedProjectId}`);
-        if (!fs.statSync(project.root, { throwIfNoEntry: false })?.isDirectory()) {
-          throw new Error(`项目目录不存在: ${project.root}`);
+        if (project.host_id) {
+          nextHostId = project.host_id;
+        } else {
+          if (!fs.statSync(project.root, { throwIfNoEntry: false })?.isDirectory()) {
+            throw new Error(`项目目录不存在: ${project.root}`);
+          }
+          nextHostId = null;
         }
         nextProjectId = normalizedProjectId;
         nextWorkspaceRoot = project.root;
       } else {
         nextProjectId = null;
+        nextHostId = null;
         if (patch.workspaceRoot === undefined) {
           nextWorkspaceRoot = "";
         }
@@ -1305,19 +1329,32 @@ export class CollabEngine implements HubBackendBridge {
       existing.type === "group" &&
       (nextProjectId !== (existing.projectId ?? null) || nextWorkspaceRoot !== existing.workspaceRoot);
 
+    const onlyPinChanged =
+      patch.pinned !== undefined &&
+      patch.name === undefined &&
+      patch.masterBotId === undefined &&
+      patch.memberBotIds === undefined &&
+      patch.projectId === undefined &&
+      patch.workspaceRoot === undefined &&
+      patch.maxHops === undefined;
+    const nextPinnedAt =
+      patch.pinned === undefined ? (existing.pinnedAt ?? null) : patch.pinned ? (existing.pinnedAt || now) : null;
+
     this.db
       .prepare(
         `UPDATE channels
-         SET name = ?, project_id = ?, master_bot_id = ?, workspace_root = ?, max_hops = ?, updated_at = ?
+         SET name = ?, project_id = ?, host_id = ?, master_bot_id = ?, workspace_root = ?, max_hops = ?, pinned_at = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
         patch.name ?? existing.name,
         nextProjectId,
+        nextHostId,
         patch.masterBotId !== undefined ? patch.masterBotId : existing.masterBotId,
         nextWorkspaceRoot,
         patch.maxHops ?? existing.maxHops,
-        now,
+        nextPinnedAt,
+        onlyPinChanged ? existing.updatedAt : now,
         channelId
       );
 
@@ -1350,17 +1387,18 @@ export class CollabEngine implements HubBackendBridge {
     return updated;
   }
 
-  discardEmptyBotSession(channelId: string): boolean {
+  discardEmptyBotSession(channelId: string, ignoreMessageId?: string): boolean {
     const channel = this.getChannel(channelId);
     if (!channel?.session || channel.type !== "dm" || channel.archived ||
         channelId === `ch_dm_${channel.memberBotIds[0]}` ||
         this.projectRuns.protectsChannel(channelId) || this.isSessionBusy(channelId) || this.listChannelQueue(channelId).length) return false;
 
     // Check at the point of deletion so a message accepted by another client protects the session.
+    const ignoreId = ignoreMessageId ?? null;
     const result = this.db.prepare(`
       DELETE FROM channels WHERE id = ?
         AND EXISTS (SELECT 1 FROM dm_session_settings WHERE channel_id = channels.id)
-        AND NOT EXISTS (SELECT 1 FROM messages WHERE channel_id = channels.id)
+        AND NOT EXISTS (SELECT 1 FROM messages WHERE channel_id = channels.id AND (? IS NULL OR id != ?))
         AND NOT EXISTS (SELECT 1 FROM channels AS child WHERE child.parent_session_id = channels.id)
         AND NOT EXISTS (SELECT 1 FROM subsession_tasks WHERE parent_id = channels.id OR child_id = channels.id)
         AND NOT EXISTS (SELECT 1 FROM runtime_sessions WHERE channel_id = channels.id)
@@ -1369,7 +1407,7 @@ export class CollabEngine implements HubBackendBridge {
         AND NOT EXISTS (SELECT 1 FROM automations WHERE channel_id = channels.id)
         AND NOT EXISTS (SELECT 1 FROM approvals WHERE channel_id = channels.id)
         AND NOT EXISTS (SELECT 1 FROM offers WHERE channel_id = channels.id)
-    `).run(channelId);
+    `).run(channelId, ignoreId, ignoreId);
     return Number(result.changes) > 0;
   }
 
@@ -1395,19 +1433,35 @@ export class CollabEngine implements HubBackendBridge {
   archiveChannel(channelId: string): boolean {
     const channel = this.getChannel(channelId);
     if (!channel || channel.archived) return false;
-    if (channel.type !== "dm") throw new Error("当前只支持归档 Bot 会话");
+    if (channel.type !== "dm" && channel.type !== "group") throw new Error("当前只支持归档 Bot 会话或群聊");
     if (channel.type === "dm" && channelId === `ch_dm_${channel.memberBotIds[0]}`) {
       throw new Error("默认主会话不能归档，请归档其他主会话或分会话");
     }
 
-    const ids = this.channelSubtreeIds(channelId);
+    const ids = channel.type === "group" ? [channelId] : this.channelSubtreeIds(channelId);
     const blocked = ids.some((id) =>
       this.projectRuns.protectsChannel(id) ||
       this.isSessionBusy(id) ||
       this.listChannelQueue(id).length > 0 ||
       Boolean(this.db.prepare("SELECT 1 FROM approvals WHERE channel_id = ? AND status = 'pending' LIMIT 1").get(id))
     );
-    if (blocked) throw new Error("请先停止运行中的任务并处理排队消息和待审批事项，再归档会话");
+    if (blocked) {
+      throw new Error(
+        channel.type === "group"
+          ? "请先停止运行中的任务并处理排队消息和待审批事项，再归档群聊"
+          : "请先停止运行中的任务并处理排队消息和待审批事项，再归档会话"
+      );
+    }
+    if (channel.type === "group") {
+      const activeDispatch = this.db
+        .prepare("SELECT 1 FROM bot_dispatches WHERE channel_id = ? AND terminal_json IS NULL LIMIT 1")
+        .get(channelId);
+      if (activeDispatch) throw new Error("该群聊仍有未结算的派活任务，请等待完成或取消后再归档");
+      const activeAutomation = this.db
+        .prepare("SELECT 1 FROM automations WHERE channel_id = ? AND enabled = 1 LIMIT 1")
+        .get(channelId);
+      if (activeAutomation) throw new Error("该群聊仍有启用中的自动化任务，请先停用后再归档");
+    }
 
     const now = new Date().toISOString();
     this.db.exec("BEGIN");
@@ -1652,19 +1706,11 @@ export class CollabEngine implements HubBackendBridge {
     return this.groupCompactor.updateDigestByUser(groupId, patch);
   }
 
-  async createGroupMilestone(
+  private insertGroupMilestoneDivider(
     groupId: string,
-    title?: string
-  ): Promise<{ archive: GroupEpochArchive; digest: GroupContextDigest; dividerMessageId: string }> {
-    const channel = this.getChannel(groupId);
-    if (!channel || channel.type !== "group") {
-      throw new Error(`群聊不存在: ${groupId}`);
-    }
-    const { archive, digest, archivedMessageCount } = await this.groupCompactor.performEpochRollover(groupId, {
-      reason: "manual_milestone",
-      title,
-      masterBotId: channel.masterBotId ?? channel.memberBotIds[0] ?? null,
-    });
+    archive: GroupEpochArchive,
+    archivedMessageCount: number
+  ): string {
     const dividerBlock: GroupMilestoneTimelineBlock = {
       type: "group_milestone",
       epochId: archive.id,
@@ -1698,10 +1744,27 @@ export class CollabEngine implements HubBackendBridge {
     this.db
       .prepare("UPDATE group_epoch_archives SET divider_message_id = ? WHERE id = ?")
       .run(dividerMsg.id, archive.id);
+    return dividerMsg.id;
+  }
+
+  async createGroupMilestone(
+    groupId: string,
+    title?: string
+  ): Promise<{ archive: GroupEpochArchive; digest: GroupContextDigest; dividerMessageId: string }> {
+    const channel = this.getChannel(groupId);
+    if (!channel || channel.type !== "group") {
+      throw new Error(`群聊不存在: ${groupId}`);
+    }
+    const { archive, digest, archivedMessageCount } = await this.groupCompactor.performEpochRollover(groupId, {
+      reason: "manual_milestone",
+      title,
+      masterBotId: channel.masterBotId ?? channel.memberBotIds[0] ?? null,
+    });
+    const dividerMessageId = this.insertGroupMilestoneDivider(groupId, archive, archivedMessageCount);
     return {
-      archive: { ...archive, dividerMessageId: dividerMsg.id },
+      archive: { ...archive, dividerMessageId },
       digest,
-      dividerMessageId: dividerMsg.id,
+      dividerMessageId,
     };
   }
 
@@ -1727,6 +1790,16 @@ export class CollabEngine implements HubBackendBridge {
           if (!this.groupCompactor.shouldAutoCompact(channelId)) return;
           await this.groupCompactor.compactGroupChannel(channelId);
           succeeded = true;
+          if (!this.deliveryStopped && this.groupCompactor.shouldAutoArchiveEpoch(channelId)) {
+            const latest = this.getChannel(channelId);
+            if (latest && latest.type === "group" && !latest.archived) {
+              const { archive, archivedMessageCount } = await this.groupCompactor.performEpochRollover(channelId, {
+                reason: "auto_watermark",
+                masterBotId: latest.masterBotId ?? latest.memberBotIds[0] ?? null,
+              });
+              this.insertGroupMilestoneDivider(channelId, archive, archivedMessageCount);
+            }
+          }
         } catch (error) {
           console.warn("Group auto compaction failed", error);
         } finally {
@@ -3433,7 +3506,10 @@ export class CollabEngine implements HubBackendBridge {
     };
     try {
       signal.throwIfAborted();
-      if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      if (params.channel.hostId) {
+      throw new Error("远程项目暂不支持运行 Bot 会话，请在远程终端中操作");
+    }
+    if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`工作目录不存在，请检查项目或 Worktree：${cwd}`);
       }
       checkpoint = await this.checkpoints.begin(params, cwd);
@@ -5747,6 +5823,7 @@ export class CollabEngine implements HubBackendBridge {
     let workspaceLockHeld = false;
     let lockEntry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean } | null = null;
     let createdProjectSessionId: string | undefined;
+    let createdProjectTaskMsgId: string | undefined;
     const releaseWorkspaceLock = () => {
       if (workspaceLockHeld) {
         workspaceLockHeld = false;
@@ -5756,9 +5833,11 @@ export class CollabEngine implements HubBackendBridge {
     const cleanupCreatedSession = () => {
       if (!createdProjectSessionId) return;
       const id = createdProjectSessionId;
+      const taskMsgId = createdProjectTaskMsgId;
       createdProjectSessionId = undefined;
+      createdProjectTaskMsgId = undefined;
       try {
-        this.discardEmptyBotSession(id);
+        this.discardEmptyBotSession(id, taskMsgId);
       } catch {
         // best-effort cleanup of an empty session created by a failed dispatch
       }
@@ -5912,13 +5991,44 @@ export class CollabEngine implements HubBackendBridge {
         promptForTarget = `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}${workspaceHint}：\n\n${params.message}${replyInstruction}`;
       }
 
+      let projectTaskMsgId: string | null = null;
+      if (useProjectSessionMode) {
+        const taskCardBlock: BotDispatchTimelineBlock = {
+          ...sent,
+          sourceGroupId: channel.id,
+          ...(originMessageId ? { originMessageId } : {}),
+        };
+        const taskCardMsg = this.insertMessage(
+          {
+            channelId: executionChannel.id,
+            traceId: `dsp_${dispatchId}`,
+            parentMessageId: null,
+            senderType: "user",
+            senderBotId: null,
+            targetBotId: target.id,
+            hopDepth: 0,
+            content: `[来自群聊「${channel.name}」的委派任务]（dispatch:${dispatchId}）\n\n${params.message}`,
+            thought: "",
+            toolCalls: [],
+            attachments: [],
+            status: "done",
+            sourceGateway: "api",
+          },
+          { publish: false }
+        );
+        this.appendStoredBlock(taskCardMsg.id, taskCardBlock);
+        this.publishMessage({ ...taskCardMsg, blocks: [taskCardBlock] });
+        projectTaskMsgId = taskCardMsg.id;
+        if (createdProjectSessionId) createdProjectTaskMsgId = taskCardMsg.id;
+      }
+
       runPromise = this.runBotTurn({
         botId: target.id,
         channel: executionChannel,
         traceId: useProjectSessionMode ? `dsp_${dispatchId}` : ctx.traceId,
         hopDepth: nextHop,
         prompt: promptForTarget,
-        parentMessageId: useProjectSessionMode ? null : (dispatchMsg?.id ?? null),
+        parentMessageId: useProjectSessionMode ? projectTaskMsgId : (dispatchMsg?.id ?? null),
         dispatchId,
         workspaceRoot: useProjectSessionMode ? effectiveWorkspaceRoot : explicitWorkspaceRoot,
       });
@@ -8298,6 +8408,7 @@ export class CollabEngine implements HubBackendBridge {
       } }),
       name: row.name,
       projectId: row.project_id ?? undefined,
+      hostId: row.host_id ?? undefined,
       worktreeBranch: row.worktree_branch ?? undefined,
       masterBotId: row.master_bot_id,
       memberBotIds: memberRows.map((m) => m.bot_id),
@@ -8307,6 +8418,7 @@ export class CollabEngine implements HubBackendBridge {
       maxHops: row.max_hops,
       archived: row.archived === 1,
       archivedAt: row.archived === 1 ? (row.archived_at ?? undefined) : undefined,
+      pinnedAt: row.pinned_at ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };

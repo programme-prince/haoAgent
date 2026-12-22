@@ -62,6 +62,7 @@ function HostEditor({ host, onClose, onSaved }: {
   const [configHost, setConfigHost] = useState(host?.configHost ?? "");
   const [identityAgent, setIdentityAgent] = useState(host?.identityAgent ?? "");
   const [identitiesOnly, setIdentitiesOnly] = useState(host?.identitiesOnly);
+  const [agentForward, setAgentForward] = useState(host?.agentForward);
   const [jumpHost, setJumpHost] = useState(host?.jumpHost ?? "");
   const [proxyCommand, setProxyCommand] = useState(host?.proxyCommand ?? "");
   const [error, setError] = useState("");
@@ -92,7 +93,7 @@ function HostEditor({ host, onClose, onSaved }: {
       label, host: address, port: port ? Number(port) : 22, username, authMethod: method,
       identityFile: withIdentity ? identityFile.trim() || undefined : host?.identityFile,
       identityAgent: identityAgent.trim() || undefined,
-      configHost: configHost.trim() || undefined, identitiesOnly,
+      configHost: configHost.trim() || undefined, identitiesOnly, agentForward,
       source: host?.source ?? "manual", systemSshConnectionReuse: host?.systemSshConnectionReuse ?? true,
     };
     if (needsFile && !fields.identityFile) return setError("请选择私钥文件");
@@ -198,6 +199,10 @@ function HostEditor({ host, onClose, onSaved }: {
                 <label className="rh-checkbox">
                   <input type="checkbox" checked={!!identitiesOnly} disabled={!withIdentity} onChange={e => setIdentitiesOnly(e.target.checked)} />
                   仅使用指定密钥
+                </label>
+                <label className="rh-checkbox">
+                  <input type="checkbox" checked={!!agentForward} onChange={e => setAgentForward(e.target.checked)} />
+                  转发 SSH Agent（用于远程 git push）
                 </label>
                 <div className="rh-hint">跳板、代理和连接复用需要系统 SSH，当前版本仅支持直连。</div>
                 <label className="rh-field">跳板主机

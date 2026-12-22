@@ -160,6 +160,7 @@ export class SshConnection {
       client.connect({
         host: host.host, port: host.port, username: host.username,
         readyTimeout: 0, keepaliveInterval: 15_000, keepaliveCountMax: 3, tryKeyboard: true,
+        ...(host.agentForward ? { agentForward: true, agent: host.identityAgent || process.env.SSH_AUTH_SOCK } : {}),
         hostVerifier: (key: Buffer, verify: (accept: boolean) => void) => {
           void this.options.keys.verify(host, key, resolved,
             (request, s) => interactive(() => this.callbacks.onHostKeyVerification(request, s)), signal)

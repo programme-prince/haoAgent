@@ -1,5 +1,30 @@
 import { WindowOccupancy } from "./core/window-occupancy.js";
 import { localRequest, SshGateway } from "./core/ssh/ssh-gateway.js";
+import { SshError } from "./core/ssh/ssh-errors.js";
+import {
+  applyRemoteFileTreeAction,
+  applyRemoteFileTreeBatchAction,
+  assertRemoteParentWithinRoot,
+  assertRemotePathWithinRoot,
+  buildRemoteFileTree,
+  createRemoteWorkspaceFs,
+  resolveSafeRemotePath,
+} from "./core/workspace-fs.js";
+import {
+  remoteAddWorktree,
+  remoteGitCommit,
+  remoteGitCompare,
+  remoteGitDiff,
+  remoteGitDiscard,
+  remoteGitLog,
+  remoteGitRefs,
+  remoteGitStage,
+  remoteGitSuggestCommitMessage,
+  remoteGitSync,
+  remoteGitUnstage,
+  remoteGitWorkspace,
+  remoteRemoveWorktree,
+} from "./core/ssh/ssh-git.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { isUtf8 } from "node:buffer";
@@ -63,6 +88,7 @@ import {
   ReviseMessageInputSchema,
   SearchMemoryInputSchema,
   MessageSearchSchema,
+  remoteProjectRoot,
   UpdateProjectSchema,
   ProjectRunRequestSchema,
   SendMessageInputSchema,
@@ -678,7 +704,13 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }, 30 * 60 * 1000)
     : null;
   walCheckpointTimer?.unref();
-  const projectRecord = (row: Record<string, unknown>) => ({ ...row, preferences: JSON.parse(String(row.preferences)) });
+  const projectRecord = (row: Record<string, unknown>) => ({
+    id: String(row.id),
+    name: String(row.name),
+    root: String(row.root),
+    ...(row.host_id ? { hostId: String(row.host_id) } : {}),
+    preferences: JSON.parse(String(row.preferences)),
+  });
   const listProjects = () => db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all().map(projectRecord);
   const eventBus = new DaemonEventBus();
   const settingsStore = new SettingsStore(db);
@@ -1728,12 +1760,33 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/projects") {
         if (req.method === "GET") return sendJson(res, 200, { projects: listProjects() });
         if (req.method === "POST") {
-          const body = await readJsonBody(req) as { root?: unknown };
+          const body = await readJsonBody(req) as { root?: unknown; hostId?: unknown };
+          const hostId = typeof body.hostId === "string" && body.hostId.trim() ? body.hostId.trim() : null;
+          if (hostId) {
+            if (!ssh.authorized(req)) {
+              return sendJson(res, 403, { error: "请通过本机桌面主窗口添加远程项目" });
+            }
+            const root = remoteProjectRoot(body.root);
+            const st = await ssh.withSftp(hostId, (sftp) => createRemoteWorkspaceFs(sftp).stat(root));
+            if (!st.isDirectory) return sendJson(res, 400, { error: "远程路径不是目录" });
+            const existing = db
+              .prepare("SELECT * FROM projects WHERE COALESCE(host_id, '') = ? AND root = ?")
+              .get(hostId, root);
+            if (existing) return sendJson(res, 200, { project: projectRecord(existing) });
+            const project = { id: randomUUID(), name: path.posix.basename(root) || root, root, hostId, preferences: {} };
+            db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES (?, ?, ?, ?)").run(
+              project.id,
+              project.name,
+              root,
+              hostId
+            );
+            return sendJson(res, 201, { project });
+          }
           const root = localDirectory(body.root);
-          const existing = db.prepare("SELECT * FROM projects WHERE root = ?").get(root);
+          const existing = db.prepare("SELECT * FROM projects WHERE COALESCE(host_id, '') = '' AND root = ?").get(root);
           if (existing) return sendJson(res, 200, { project: projectRecord(existing) });
           const project = { id: randomUUID(), name: path.basename(root), root, preferences: {} };
-          db.prepare("INSERT INTO projects (id, name, root) VALUES (?, ?, ?)").run(project.id, project.name, root);
+          db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES (?, ?, ?, NULL)").run(project.id, project.name, root);
           return sendJson(res, 201, { project });
         }
       }
@@ -1754,10 +1807,60 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const parsed = MessageSearchSchema.parse(await readJsonBody(req));
         return sendJson(res, 200, collabEngine.conversationSearch.searchForUser(parsed));
       }
+      const addWorktreeMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/git\/worktrees\/add$/);
+      if (addWorktreeMatch && req.method === "POST") {
+        try {
+          const project = db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(decodeURIComponent(addWorktreeMatch[1])) as
+            | { root?: string; host_id?: string | null }
+            | undefined;
+          if (!project?.host_id || !project.root) throw new Error("仅远程项目支持此接口创建 Worktree");
+          if (!ssh.authorized(req)) return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程 Worktree" });
+          const input = await readJsonBody(req) as { branch?: unknown } | null;
+          if (typeof input?.branch !== "string" || !input.branch.trim()) throw new Error("请输入分支名称");
+          const created = await ssh.withSftp(project.host_id, (sftp) =>
+            remoteAddWorktree(
+              (args, options) => ssh.execGit(project.host_id!, project.root!, args, options),
+              project.root!,
+              input.branch as string,
+              createRemoteWorkspaceFs(sftp)
+            )
+          );
+          return sendJson(res, 201, { worktree: created });
+        } catch (error) {
+          return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法创建远程 Worktree" });
+        }
+      }
       const removeWorktreeMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/git\/worktrees\/remove$/);
       if (removeWorktreeMatch && req.method === "POST") {
         try {
-          const project = db.prepare("SELECT root FROM projects WHERE id = ?").get(decodeURIComponent(removeWorktreeMatch[1]));
+          const project = db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(decodeURIComponent(removeWorktreeMatch[1])) as
+            | { root?: string; host_id?: string | null }
+            | undefined;
+          if (project?.host_id && project.root) {
+            if (!ssh.authorized(req)) return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程 Worktree" });
+            const input = await readJsonBody(req) as { path?: unknown; missing?: unknown } | null;
+            if (typeof input?.path !== "string" || typeof input.missing !== "boolean") throw new Error("请选择有效的 Worktree");
+            const hostId = project.host_id;
+            const root = project.root;
+            const targetPath = String(input.path).replace(/\/+$/, "") || "/";
+            const linked = db.prepare("SELECT root FROM projects WHERE host_id = ?").all(hostId) as Array<{ root?: string }>;
+            if (linked.some((item) => {
+              const projectRoot = String(item.root || "").replace(/\/+$/, "") || "/";
+              return projectRoot === targetPath || projectRoot.startsWith(`${targetPath}/`);
+            })) {
+              throw new Error("此 Worktree 仍是已添加项目的目录，请先从项目列表移除该项目");
+            }
+            await ssh.withSftp(hostId, (sftp) =>
+              remoteRemoveWorktree(
+                (args, options) => ssh.execGit(hostId, root, args, options),
+                root,
+                input.path as string,
+                input.missing as boolean,
+                createRemoteWorkspaceFs(sftp)
+              )
+            );
+            return sendJson(res, 200, { removed: true });
+          }
           const input = await readJsonBody(req) as { path?: unknown; missing?: unknown } | null;
           if (typeof input?.path !== "string" || typeof input.missing !== "boolean") throw new Error("请选择有效的 Worktree");
           await removeWorktree(localDirectory(project?.root), input.path, input.missing, (target, remove) => {
@@ -1777,16 +1880,106 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const [, scope, key, action] = gitMatch;
         const id = decodeURIComponent(key);
         let directory: string;
+        let remoteGitTarget: { hostId: string; root: string } | null = null;
         if (scope === "channels") {
           const channel = collabEngine.getChannel(id);
           if (!channel) throw new Error("会话不存在");
+          if (channel.hostId) remoteGitTarget = { hostId: channel.hostId, root: channel.workspaceRoot };
           directory = previewRoot(channel);
         } else if (scope === "projects") {
-          directory = localDirectory(db.prepare("SELECT root FROM projects WHERE id = ?").get(id)?.root);
+          const proj = db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(id) as
+            | { root?: string; host_id?: string | null }
+            | undefined;
+          if (proj?.host_id) {
+            remoteGitTarget = { hostId: proj.host_id, root: proj.root || "" };
+            directory = proj.root || "";
+          } else {
+            directory = localDirectory(proj?.root);
+          }
         } else {
           const bot = botRegistry.getBot(id);
           if (!bot) throw new Error("Bot 不存在");
           directory = bot.workspaceRoot || settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(id, dataDir);
+        }
+        if (remoteGitTarget) {
+          if (!ssh.authorized(req)) {
+            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程 Git" });
+          }
+          const runGit = (args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }) =>
+            ssh.execGit(remoteGitTarget.hostId, remoteGitTarget.root, args, options);
+          const withRemoteFs = <T>(fn: (fsImpl: ReturnType<typeof createRemoteWorkspaceFs>) => Promise<T>): Promise<T> =>
+            ssh.withSftp(remoteGitTarget.hostId, (sftp) => fn(createRemoteWorkspaceFs(sftp)));
+          const loadWorkspace = (includeRegistered = false) =>
+            withRemoteFs((fsImpl) => remoteGitWorkspace(runGit, remoteGitTarget.root, { includeRegistered, fs: fsImpl }));
+          try {
+            if (req.method === "GET") {
+              if (!action) {
+                return sendJson(res, 200, await loadWorkspace(scope === "projects"));
+              }
+              if (action === "diff") {
+                const sectionParam = url.searchParams.get("section");
+                const section = sectionParam === "staged" || sectionParam === "unstaged" ? sectionParam : "all";
+                const base = url.searchParams.get("base") || undefined;
+                const commit = url.searchParams.get("commit") || undefined;
+                const diff = await withRemoteFs((fsImpl) =>
+                  remoteGitDiff(
+                    runGit,
+                    url.searchParams.get("path") || "",
+                    { section, base, commit },
+                    { root: remoteGitTarget.root, fs: fsImpl }
+                  )
+                );
+                return sendJson(res, 200, { diff });
+              }
+              if (action === "refs") return sendJson(res, 200, await remoteGitRefs(runGit));
+              if (action === "compare") {
+                return sendJson(res, 200, await remoteGitCompare(runGit, url.searchParams.get("base") || ""));
+              }
+              if (action === "log") {
+                const limit = Number(url.searchParams.get("limit") || 50);
+                return sendJson(res, 200, { commits: await remoteGitLog(runGit, limit) });
+              }
+              if (action === "suggest-message") {
+                return sendJson(res, 200, { message: await remoteGitSuggestCommitMessage(runGit) });
+              }
+            } else if (req.method === "POST") {
+              const body = (await readJsonBody(req)) as Record<string, unknown> | null;
+              if (action === "stage") {
+                await remoteGitStage(runGit, Array.isArray(body?.paths) ? body.paths as string[] : undefined);
+                return sendJson(res, 200, await loadWorkspace());
+              }
+              if (action === "unstage") {
+                await remoteGitUnstage(runGit, Array.isArray(body?.paths) ? body.paths as string[] : undefined);
+                return sendJson(res, 200, await loadWorkspace());
+              }
+              if (action === "discard") {
+                await remoteGitDiscard(runGit, Array.isArray(body?.paths) ? body.paths as string[] : undefined);
+                return sendJson(res, 200, await loadWorkspace());
+              }
+              if (action === "commit") {
+                const result = await remoteGitCommit(runGit, {
+                  message: typeof body?.message === "string" ? body.message : "",
+                  stageAll: Boolean(body?.stageAll),
+                  amend: Boolean(body?.amend),
+                  push: Boolean(body?.push),
+                });
+                const workspace = await loadWorkspace();
+                return sendJson(res, 200, { ...result, workspace });
+              }
+              if (action === "sync") {
+                const syncAction = body?.action;
+                if (syncAction !== "push" && syncAction !== "pull" && syncAction !== "fetch") {
+                  throw new Error("不支持的 Git 同步操作");
+                }
+                const result = await remoteGitSync(runGit, syncAction);
+                const workspace = await loadWorkspace();
+                return sendJson(res, 200, { ...result, workspace });
+              }
+            }
+            return sendJson(res, 405, { error: "不支持的远程 Git 请求" });
+          } catch (error) {
+            return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法执行远程 Git 操作" });
+          }
         }
         try {
           if (req.method === "GET") {
@@ -1859,8 +2052,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           throw new Error("来源会话不可用");
         }
         const projectId = source?.projectId ?? input.projectId;
+        const projMeta = projectId
+          ? (db.prepare("SELECT root, host_id FROM projects WHERE id = ?").get(projectId) as
+              | { root?: string; host_id?: string | null }
+              | undefined)
+          : undefined;
+        if (projMeta?.host_id) {
+          return sendJson(res, 400, { error: "远程项目暂不支持创建 Bot 运行时会话" });
+        }
         const projectRoot = projectId && (!source || (input.worktree && "branch" in input.worktree))
-          ? localDirectory(db.prepare("SELECT root FROM projects WHERE id = ?").get(projectId)?.root)
+          ? localDirectory(projMeta?.root)
           : undefined;
         const base = source ? previewRoot(source) : projectRoot || bot.workspaceRoot ||
           settingsStore.getSettings().defaultWorkspaceRoot || getBotWorkspaceDir(botId, dataDir);
@@ -2279,6 +2480,24 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         } else {
           const channel = collabEngine.getChannel(id);
           if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (channel.hostId) {
+            if (!ssh.authorized(req)) {
+              return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程项目文件" });
+            }
+            try {
+              const result =
+                body && typeof body === "object" && Array.isArray((body as { paths?: unknown }).paths)
+                  ? await ssh.withSftp(channel.hostId, (sftp) =>
+                      applyRemoteFileTreeBatchAction(createRemoteWorkspaceFs(sftp), channel.workspaceRoot, body)
+                    )
+                  : await ssh.withSftp(channel.hostId, (sftp) =>
+                      applyRemoteFileTreeAction(createRemoteWorkspaceFs(sftp), channel.workspaceRoot, body)
+                    );
+              return sendJson(res, 200, result);
+            } catch (error) {
+              return sendJson(res, 400, { error: error instanceof Error ? error.message : "远程文件操作失败" });
+            }
+          }
           if (channel.type === "dm") {
             // The inspector's "会话工作区" tree is a real project folder, not the bot dir.
             if (!workspaceScope) return sendJson(res, 400, { error: "请指定会话工作区" });
@@ -2557,6 +2776,34 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = decodeURIComponent(chFilesMatch[1]);
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        if (channel.hostId) {
+          if (!ssh.authorized(req)) {
+            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程项目文件" });
+          }
+          const lazyDir = url.searchParams.get("dir") || "";
+          try {
+            const tree = await ssh.withSftp(channel.hostId, (sftp) =>
+              buildRemoteFileTree(createRemoteWorkspaceFs(sftp), channel.workspaceRoot, lazyDir)
+            );
+            if (lazyDir) {
+              const cleaned = lazyDir.replace(/^\/+/, "").replace(/\/+$/, "");
+              return sendJson(res, 200, { channelId, dir: channel.workspaceRoot, dirPath: cleaned, tree });
+            }
+            return sendJson(res, 200, {
+              channelId,
+              dir: channel.workspaceRoot,
+              workspaceDir: channel.workspaceRoot,
+              groupDir: getGroupDir(channelId, dataDir),
+              hostId: channel.hostId,
+              tree,
+              writable: true,
+            });
+          } catch (error) {
+            return sendJson(res, error instanceof SshError ? 409 : 400, {
+              error: error instanceof Error ? error.message : "无法读取远程目录",
+            });
+          }
+        }
         if (channel.type === "group") {
           collabEngine.ensureGroupScaffold(channelId);
         }
@@ -2588,6 +2835,36 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = decodeURIComponent(chFileRawMatch[1]);
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        if (channel.hostId) {
+          if (!ssh.authorized(req)) {
+            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程项目文件" });
+          }
+          const relPath = url.searchParams.get("path") || "";
+          const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
+          if (!remotePath) return sendJson(res, 400, { error: "Invalid file path" });
+          try {
+            const { stat, content } = await ssh.withSftp(channel.hostId, async (sftp) => {
+              const rfs = createRemoteWorkspaceFs(sftp);
+              await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
+              const st = await rfs.stat(remotePath);
+              if (st.isDirectory) throw new SshError("config", "Target path is a directory");
+              if (st.size > MAX_PREVIEW_FILE_BYTES) throw new SshError("config", "文件过大，暂不支持预览");
+              const buf = await rfs.readFile(remotePath);
+              return { stat: st, content: buf };
+            });
+            const format = documentFormat(remotePath);
+            const mime = getRawPreviewMime(remotePath) ?? (format ? documentMimes.get(format) ?? null : null);
+            res.statusCode = 200;
+            res.setHeader("Content-Type", mime ?? "application/octet-stream");
+            res.setHeader("Content-Length", String(content.byteLength || stat.size));
+            if (mime) res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(content);
+            return;
+          } catch (error) {
+            return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取远程文件" });
+          }
+        }
         const relPath = url.searchParams.get("path") || "";
         const workspaceFile = url.searchParams.get("scope") === "workspace";
         let fullPath: string | null = null;
@@ -2675,6 +2952,103 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const channelId = decodeURIComponent(chFileQueryMatch[1]);
         const channel = collabEngine.getChannel(channelId);
         if (!channel) return sendJson(res, 404, { error: "Channel not found" });
+        if (channel.hostId) {
+          if (!ssh.authorized(req)) {
+            return sendJson(res, 403, { error: "请通过本机桌面主窗口访问远程项目文件" });
+          }
+          const relPath = url.searchParams.get("path") || "";
+          const remotePath = resolveSafeRemotePath(channel.workspaceRoot, relPath);
+          if (!remotePath) return sendJson(res, 400, { error: "Invalid file path" });
+          if (req.method === "PUT") {
+            const body = await readJsonBody(req) as { content?: unknown; originalContent?: unknown } | null;
+            if (!body || typeof body.content !== "string") {
+              return sendJson(res, 400, { error: "缺少文件内容" });
+            }
+            if (getImageMime(remotePath) || getModel3dInfo(remotePath) || documentFormat(remotePath)) {
+              return sendJson(res, 403, { error: "该文件仅供预览" });
+            }
+            if (body.content.includes("\0") || Buffer.byteLength(body.content) > MAX_WORKSPACE_FILE_BYTES) {
+              return sendJson(res, 413, { error: "仅支持保存 12 MB 以内的文本文件" });
+            }
+            try {
+              const result = await ssh.withSftp(channel.hostId, async (sftp) => {
+                const rfs = createRemoteWorkspaceFs(sftp);
+                const lstat = await rfs.lstat(remotePath);
+                if (lstat.isSymbolicLink) throw new SshError("config", "无法直接修改符号链接");
+                if (lstat.isDirectory) throw new SshError("config", "Target path is a directory");
+                if (lstat.size > MAX_PREVIEW_FILE_BYTES) throw new SshError("config", "文件过大，暂不支持保存");
+                await assertRemoteParentWithinRoot(rfs, channel.workspaceRoot, remotePath);
+                const currentBuf = await rfs.readFile(remotePath);
+                if (!isUtf8(currentBuf)) throw new SshError("config", "仅支持编辑 UTF-8 文本文件");
+                if (typeof body.originalContent === "string" && currentBuf.toString("utf8") !== body.originalContent) {
+                  return { conflict: true as const };
+                }
+                await rfs.writeFile(remotePath, Buffer.from(body.content as string, "utf8"));
+                return { conflict: false as const };
+              });
+              if (result.conflict) {
+                return sendJson(res, 409, { error: "文件已在远程被修改，请重新加载后再保存" });
+              }
+              return sendJson(res, 200, { ok: true, path: relPath });
+            } catch (error) {
+              return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法保存远程文件" });
+            }
+          }
+          if (req.method !== "GET") {
+            return sendJson(res, 405, { error: "Method Not Allowed" });
+          }
+          try {
+            const imageMime = getImageMime(remotePath);
+            const model3d = getModel3dInfo(remotePath);
+            const format = documentFormat(remotePath);
+            const needBytes = Boolean(imageMime) || (!model3d && !format);
+            const { stat, content } = await ssh.withSftp(channel.hostId, async (sftp) => {
+              const rfs = createRemoteWorkspaceFs(sftp);
+              await assertRemotePathWithinRoot(rfs, channel.workspaceRoot, remotePath);
+              const st = await rfs.stat(remotePath);
+              if (st.isDirectory) throw new SshError("config", "Target path is a directory");
+              if (st.size > MAX_PREVIEW_FILE_BYTES) throw new SshError("config", "文件过大，暂不支持预览");
+              const buf = needBytes ? await rfs.readFile(remotePath) : Buffer.alloc(0);
+              return { stat: st, content: buf };
+            });
+            const baseResponse = {
+              path: relPath,
+              name: path.posix.basename(remotePath),
+              size: stat.size,
+              modifiedAt: new Date(stat.mtimeMs).toISOString(),
+              hostId: channel.hostId,
+            };
+            if (imageMime) {
+              return sendJson(res, 200, {
+                ...baseResponse,
+                readonly: true,
+                isImage: true,
+                dataUrl: `data:${imageMime};base64,${content.toString("base64")}`,
+                content: "",
+              });
+            }
+            if (model3d || format) {
+              return sendJson(res, 200, {
+                ...baseResponse,
+                readonly: true,
+                isImage: false,
+                ...(model3d ? { isModel3d: true, modelFormat: model3d.format } : { documentFormat: format }),
+                fileSize: stat.size,
+                rawUrl: `/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}`,
+                content: "",
+              });
+            }
+            const binary = !isUtf8(content);
+            return sendJson(res, 200, {
+              ...baseResponse,
+              content: binary ? "" : content.toString("utf8"),
+              readonly: binary,
+              binary,
+            });
+          } catch (error) {
+            return sendJson(res, 400, { error: error instanceof Error ? error.message : "无法读取远程文件" });
+          }
+        }
         if (channel.type === "group") {
           collabEngine.ensureGroupScaffold(channelId);
         }
@@ -2983,7 +3357,11 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               )
             );
           } catch (error) {
-            return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+            const status =
+              error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number"
+                ? error.statusCode
+                : 400;
+            return sendJson(res, status, { error: error instanceof Error ? error.message : String(error) });
           }
         }
         if (action === "dispatches" && req.method === "GET") {

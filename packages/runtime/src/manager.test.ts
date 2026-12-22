@@ -12,6 +12,7 @@ import {
   extractLoginUrl,
   resolveManifestPlatform,
   RuntimeManager,
+  selectInstallFailureHint,
   stripAnsi,
 } from "./manager.js";
 
@@ -613,5 +614,33 @@ describe("RuntimeManager registered CLI adapters", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("does not retry or show a VPN hint when the CLI reports `update already in progress`", async () => {
+    const result = await runInstallCommand({
+      command: "agy update",
+      file: process.execPath,
+      args: ["-e", "console.error('Error: update already in progress'); process.exit(1);"],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("第 1/2 次尝试");
+    expect(result.output).not.toContain("第 2/2 次尝试");
+
+    const lockHint = selectInstallFailureHint({
+      ok: false,
+      output: result.output,
+      versionStillBehind: false,
+      requiresProxyHint: "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
+    });
+    expect(lockHint).toContain("已有更新任务正在进行");
+    expect(lockHint).not.toContain("VPN");
+
+    const proxyHint = selectInstallFailureHint({
+      ok: false,
+      output: "network timeout",
+      versionStillBehind: false,
+      requiresProxyHint: "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
+    });
+    expect(proxyHint).toContain("VPN");
   });
 });
