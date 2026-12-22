@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { RemoteHostIdSchema, validRemoteCwd } from "@haoagent/shared";
 import type {
   TerminalAccessAuditEntry,
   TerminalAccessDecision,
@@ -36,7 +37,8 @@ interface PendingOperation {
   timer: NodeJS.Timeout;
 }
 
-function normalizePathKey(p: string): string {
+function normalizePathKey(p: string, hostId?: string): string {
+  if (hostId) return p.replace(/\/+$/, "") || "/";
   const trimmed = p.trim().replace(/[\\/]+$/, "");
   return process.platform === "win32" ? trimmed.replaceAll("\\", "/").toLowerCase() : trimmed;
 }
@@ -46,7 +48,7 @@ function normalizePathKey(p: string): string {
  *
  * Security invariants:
  * - Default deny: manual user terminals have zero Bot grants until explicitly authorized.
- * - Strict isolation: grants bind (terminalId, botId, channelId, workspaceRoot).
+ * - Strict isolation: grants bind (terminalId, botId, channelId, hostId, workspaceRoot).
  *   Cross-channel, cross-workspace, or cross-Bot requests are hard-rejected and never escalated.
  * - Ephemeral lifecycle: closing/unregistering a terminal immediately purges its grants and pending ops.
  * - No shell execution: Daemon never spawns shells here; only dispatches authorized ops to the desktop owner.
@@ -61,6 +63,14 @@ export class TerminalAuthStore {
 
   registerTerminal(descriptor: TerminalDescriptor): TerminalDescriptor {
     const existing = this.terminals.get(descriptor.id);
+    if (descriptor.shell === "ssh" ? !RemoteHostIdSchema.safeParse(descriptor.hostId).success ||
+      !validRemoteCwd(descriptor.cwd) || descriptor.isAgentCli : descriptor.hostId !== undefined) {
+      throw new Error("终端类型、主机或路径无效");
+    }
+    if (existing && (existing.hostId !== descriptor.hostId || (existing.hostId &&
+        normalizePathKey(existing.cwd, existing.hostId) !== normalizePathKey(descriptor.cwd, descriptor.hostId)))) {
+      throw new Error("终端 ID 不可跨主机或远程工作区复用");
+    }
     if (existing && existing.channelId !== descriptor.channelId) {
       throw new Error("终端 ID 已绑定到其他会话，禁止跨会话复用");
     }
@@ -156,6 +166,7 @@ export class TerminalAuthStore {
       terminalId: terminal.id,
       botId: params.botId,
       channelId: terminal.channelId,
+      hostId: terminal.hostId,
       workspaceRoot: terminal.cwd,
       permissions: cleanPerms,
       grantedBy: params.grantedBy,
@@ -214,7 +225,8 @@ export class TerminalAuthStore {
       const grant = this.grantsByTerminal.get(terminal.id)?.get(botId);
       if (!grant) continue;
       if (grant.channelId !== channelId) continue;
-      if (normalizePathKey(grant.workspaceRoot) !== normalizePathKey(terminal.cwd)) continue;
+      if (grant.hostId !== terminal.hostId ||
+          normalizePathKey(grant.workspaceRoot, grant.hostId) !== normalizePathKey(terminal.cwd, terminal.hostId)) continue;
       out.push({ terminal, permissions: { ...grant.permissions } });
     }
     return out;
@@ -259,6 +271,7 @@ export class TerminalAuthStore {
 
   checkAccess(params: {
     terminalId: string;
+    hostId?: string;
     botId: string;
     channelId: string;
     permission: TerminalPermission;
@@ -282,21 +295,27 @@ export class TerminalAuthStore {
         terminal,
       };
     }
-    // Hard isolation boundary: a Bot in channel A can NEVER access or request approval for a terminal in channel B
-    if (terminal.channelId !== params.channelId) {
+    const grant = this.grantsByTerminal.get(terminal.id)?.get(params.botId);
+    const pathKey = normalizePathKey(terminal.cwd, terminal.hostId);
+    // A caller-provided host ID is only an assertion. Authority must come from a desktop grant.
+    const mismatch = terminal.hostId !== params.hostId ||
+      (params.workspaceRoot !== undefined && normalizePathKey(params.workspaceRoot, terminal.hostId) !== pathKey) ||
+      (grant && (grant.hostId !== terminal.hostId || grant.channelId !== terminal.channelId ||
+        normalizePathKey(grant.workspaceRoot, grant.hostId) !== pathKey));
+    if (terminal.channelId !== params.channelId || mismatch) {
       this.recordAudit({
         terminalId: terminal.id,
         botId: params.botId,
         channelId: params.channelId,
         permission: params.permission,
         decision: "blocked_cross_scope",
-        reason: `拒绝跨会话访问（调用会话 ${params.channelId} ≠ 终端所属会话 ${terminal.channelId}）`,
+        reason: "拒绝跨会话、跨主机或跨工作区访问",
       });
       return {
         allowed: false,
         needsApproval: false,
         code: "cross_scope",
-        reason: "禁止跨会话/跨工作区访问其他终端",
+        reason: "禁止跨会话、跨主机或跨工作区访问其他终端",
         terminal,
       };
     }
@@ -322,19 +341,13 @@ export class TerminalAuthStore {
       };
     }
 
-    const grant = this.grantsByTerminal.get(terminal.id)?.get(params.botId);
-    if (
-      grant &&
-      grant.channelId === params.channelId &&
-      normalizePathKey(grant.workspaceRoot) === normalizePathKey(terminal.cwd) &&
-      grant.permissions[params.permission]
-    ) {
+    if (grant?.permissions[params.permission]) {
       return { allowed: true, terminal, grant };
     }
 
     return {
       allowed: false,
-      needsApproval: true,
+      needsApproval: !terminal.hostId || !!grant,
       code: "unauthorized",
       reason: `当前 Bot 未获得该终端的 ${params.permission} 权限（默认禁止访问用户手动终端）`,
       terminal,
@@ -344,6 +357,7 @@ export class TerminalAuthStore {
   dispatchOperation(
     params: {
       terminalId: string;
+      hostId?: string;
       botId: string;
       channelId: string;
       traceId: string;
@@ -357,9 +371,12 @@ export class TerminalAuthStore {
     if (!terminal || !terminal.alive) {
       return Promise.resolve({ ok: false, error: "目标终端未运行" });
     }
+    if (terminal.channelId !== params.channelId || terminal.hostId !== params.hostId)
+      return Promise.resolve({ ok: false, error: "终端主机或会话已变更" });
     const opId = `top_${crypto.randomBytes(6).toString("hex")}`;
     const op: TerminalBotOperationRequest = {
       opId,
+      hostId: terminal.hostId,
       terminalId: params.terminalId,
       botId: params.botId,
       channelId: params.channelId,

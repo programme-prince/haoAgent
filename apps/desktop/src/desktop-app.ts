@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, getDataDir } from "@haoagent/shared";
+import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, getDataDir, type SshDesktopAccess } from "@haoagent/shared";
 import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
@@ -25,6 +25,7 @@ const LEGACY_DEV_APP_USER_MODEL_ID = "com.haoagent.desktop.dev";
 const APP_USER_MODEL_ID = app.isPackaged ? "com.haoagent.desktop" : "com.haoagent.desktop.development";
 
 let daemonProc: ChildProcess | null = null;
+const sshAccess = new WeakMap<ChildProcess, SshDesktopAccess>();
 let mainWindow: BrowserWindow | null = null;
 let terminals: ReturnType<typeof registerTerminalBridge> | undefined;
 let sessionWindows: ReturnType<typeof registerSessionWindows> | undefined;
@@ -122,22 +123,26 @@ async function requestClose(win: BrowserWindow, action: "close" | "quit" | "rela
     let keepTerminalsAlive = false;
     if (activeWork !== false || count) {
       if (count > 0) {
+        const remoteCount = terminals?.remoteCount ?? 0;
+        const canKeepLocal = count > remoteCount;
+        const operation = action === "relaunch" ? "重启" : "关闭";
         const { response } = await dialog.showMessageBox(win, {
           type: "warning",
           message: `还有 ${count} 个终端正在运行`,
           detail: [
-            "选择「保留终端」可由独立 PTY 守护进程保持后台运行，下次打开 haoAgent 后自动重连；选择「结束终端」将立即终止全部 Shell。",
+            remoteCount > 0 && `其中 ${remoteCount} 个 SSH 终端将在${operation}时断开，无法在后台保留。`,
+            canKeepLocal && "本地终端可保留在后台，下次打开 haoAgent 后自动重连。",
             activeWork !== false && "关闭 haoAgent 将终止正在运行的聊天任务，下次打开后可点击「继续任务」。",
           ].filter(Boolean).join("\n"),
           buttons: [
             "继续运行",
-            action === "relaunch" ? "保留终端并重启" : "保留终端并关闭",
-            action === "relaunch" ? "结束终端并重启" : "结束终端并关闭",
+            ...(canKeepLocal ? [`保留${remoteCount ? "本地" : ""}终端并${operation}`] : []),
+            `结束终端并${operation}`,
           ],
           defaultId: 0, cancelId: 0, noLink: true,
         });
         if (response === 0 || win.isDestroyed()) return;
-        keepTerminalsAlive = response === 1;
+        keepTerminalsAlive = canKeepLocal && response === 1;
       } else {
         const { response } = await dialog.showMessageBox(win, {
           type: "warning",
@@ -271,21 +276,28 @@ async function startDaemonIfNeeded(): Promise<{ ready: Promise<void> }> {
     const done = () => {
       if (settled) return;
       settled = true;
-      proc.off("message", onMessage);
       proc.off("exit", done);
       resolve();
     };
     const onMessage = (msg: unknown) => {
-      if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "daemon_ready") {
-        done();
+      if (!msg || typeof msg !== "object") return;
+      const { type, port, sshDesktop } = msg as { type?: string; port?: number; sshDesktop?: SshDesktopAccess };
+      if (type !== "daemon_ready") return;
+      // A successful health probe may beat IPC. Keep listening until this child
+      // supplies its own capability; never obtain one from an external daemon.
+      proc.off("message", onMessage);
+      if (daemonProc === proc && port === DAEMON_PORT && sshDesktop &&
+          /^[0-9a-f]{64}$/.test(sshDesktop.control) && /^[0-9a-f]{64}$/.test(sshDesktop.pty)) {
+        sshAccess.set(proc, sshDesktop);
       }
+      done();
     };
     proc.on("message", onMessage);
     proc.once("exit", done);
     void (async () => {
       for (let i = 0; i < 120 && !settled; i++) {
         if (await isDaemonHealthy()) {
-          done();
+          if (!settled) setTimeout(done, 300).unref();
           return;
         }
         await new Promise((r) => setTimeout(r, 50));
@@ -456,6 +468,7 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
   sessionWindows = entryUrl.href === pathToFileURL(builtIndex).href
     ? registerSessionWindows(win, entryUrl.href, {
         daemon: daemonProc, baseUrl: DAEMON_URL, icon: APP_ICON, terminalHost,
+        sshDesktop: () => daemonProc?.connected ? sshAccess.get(daemonProc) : undefined,
         persistence: { stateDir: app.getPath("userData"), daemonPath: terminalDaemon },
       })
     : undefined;

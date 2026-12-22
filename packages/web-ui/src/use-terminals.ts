@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   DesktopTerminal,
+  RemoteHostSummary,
   TerminalActivitySnapshot,
   TerminalAgentId,
   TerminalAgentLaunch,
@@ -35,6 +36,7 @@ export type TerminalPaneAgent = TerminalAgentLaunch & {
 
 export type Pane = {
   id: string; channelId: string; cwd: string; shell: TerminalShell; title: string;
+  hostId?: string;
   status: "starting" | "running" | "exited";
   activity: TerminalActivitySnapshot;
   controlOwner: TerminalControlOwner;
@@ -164,7 +166,8 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
       selected,
       expanded,
       dockHeight,
-      groups: groups.map(g => ({
+      // Remote PTYs have no local history, lease, or restart-time reattachment.
+      groups: groups.filter(g => !g.panes.some(p => p.hostId)).map(g => ({
         id: g.id,
         root: g.root,
         channelId: g.channelId,
@@ -210,7 +213,8 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
     if (!active) return;
     const currentPane = active.panes.find(p => p.id === active.focus)!;
     const nextShell = currentPane.agent ? defaultShell : currentPane.shell;
-    const pane = { ...newPane(nextShell), cwd: currentPane.cwd || active.cwd };
+    const pane = { ...newPane(nextShell), cwd: currentPane.cwd || active.cwd,
+      ...(currentPane.hostId ? { hostId: currentPane.hostId, title: currentPane.title } : {}) };
     change(active.id, g => ({ ...g, layout: splitPane(g.layout, g.focus, pane.id, axis), focus: pane.id, panes: [...g.panes, pane] }));
   }
   function focus(id: string) {
@@ -250,8 +254,16 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
     });
   }
   function create(shell: TerminalShell = defaultShell, directory = cwd) {
-    if (!bridge || !channelId || !cwd) return;
+    if (!bridge || !channelId || !cwd || shell === "ssh") return;
     const pane = { ...newPane(shell), cwd: directory }, id = pane.id;
+    setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
+    select(id, !!expanded);
+  }
+  function createRemote(host: RemoteHostSummary, directory: string) {
+    if (!bridge || !channelId || !cwd || floating || child || host.state !== "connected") return;
+    const pane = { ...newPane("ssh"), cwd: directory, hostId: host.id,
+      title: "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port };
+    const id = pane.id;
     setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
     select(id, !!expanded);
   }
@@ -359,7 +371,7 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
   function inUse(path: string) {
     const normalize = (s: string) => bridge?.windows ? s.replaceAll("\\", "/").toLowerCase() : s;
     const root = normalize(path).replace(/\/+$/, "");
-    return tabs.some(t => t.status !== "exited" && (normalize(t.cwd) === root || normalize(t.cwd).startsWith(root + "/")));
+    return tabs.some(t => !t.panes.some(p => p.hostId) && t.status !== "exited" && (normalize(t.cwd) === root || normalize(t.cwd).startsWith(root + "/")));
   }
   function clearRecoveryHistory() {
     void bridge?.clearHistory().catch(() => {});
@@ -413,6 +425,6 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
     });
     setExpanded("");
   }
-  return { groups, receive, floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createAgent, select, toggle, close, update };
+  return { groups, receive, floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createRemote, createAgent, select, toggle, close, update };
 }
 export type TerminalState = ReturnType<typeof useTerminals>;

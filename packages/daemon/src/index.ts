@@ -80,7 +80,7 @@ if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
       console.log(`[haoAgent Daemon] WebSocket bus:   ws://${daemon.host}:${daemon.port}/ws`);
       if (process.connected && typeof process.send === "function") {
         try {
-          process.send({ type: "daemon_ready", port: daemon.port });
+          process.send({ type: "daemon_ready", port: daemon.port, sshDesktop: daemon.sshDesktop });
         } catch {
           // ignore if parent IPC channel already closed
         }

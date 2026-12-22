@@ -13,6 +13,7 @@ import type { Pane, TerminalState } from "../use-terminals.js";
 import type { ToolOutputState } from "../use-tool-outputs.js";
 import { formatByteCount, shortCommandTitle, stripAnsiForPreview, unwrapCommandLabel, type ToolOutputEntry } from "../tool-outputs.js";
 import type {
+  RemoteHostSummary,
   TerminalAgentId,
   TerminalBotOperationRequest,
   TerminalBotOperationResult,
@@ -451,7 +452,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       cursorBlink: true,
       disableStdin: true,
       reflowCursorLine: true,
-      ...(api.windows ? { windowsPty: { backend: "conpty" as const, buildNumber: 22621 } } : {}),
+      ...(api.windows && shell !== "ssh" ? { windowsPty: { backend: "conpty" as const, buildNumber: 22621 } } : {}),
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
@@ -466,8 +467,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     };
     instance.current = { term, search, fit, fitAndSync };
     term.open(node);
-    term.registerLinkProvider({ provideLinks: (row, done) => done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line))) });
+    if (!tab.hostId) term.registerLinkProvider({ provideLinks: (row, done) => done(fileLinks(term, row, cwd, (path, line) => currentOpen.current(path, line))) });
     const captureLocalSnapshot = () => {
+      if (tab.hostId) return;
       const raw = readTerminalBufferTail(term, 400);
       if (!raw) return;
       const bounded = boundTerminalSnapshot(raw);
@@ -508,6 +510,10 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       if (!image) return;
       e.preventDefault();
       e.stopPropagation();
+      if (tab.hostId) {
+        void alertDialog("SSH 终端暂不支持上传图片。", { title: "无法粘贴图片" });
+        return;
+      }
       if (!started || exited || disposed || controlOwnerRef.current === "agent") return;
       const reader = new FileReader();
       reader.onerror = () => void alertDialog("无法读取剪贴板图片，请重试", { title: "粘贴图片失败" });
@@ -551,17 +557,19 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       } else if (event.type === "ready") {
         term.options.disableStdin = controlOwnerRef.current === "agent";
         const next = tracker.onReady();
-        update(id, { status: "running", pid: event.pid, ...(next ? { activity: next } : {}) });
+        const pid = tab.hostId ? undefined : event.pid;
+        update(id, { status: "running", pid, ...(next ? { activity: next } : {}) });
         if (!state.floating) {
           void daemonApi.registerTerminal({
             id,
+            hostId: tab.hostId,
             channelId: tab.channelId,
             cwd,
             title: tab.title,
             shell,
             isAgentCli: Boolean(tab.agent),
             agentId: tab.agent?.agent,
-            pid: event.pid,
+            pid,
             alive: true,
             controlOwner: controlOwnerRef.current,
           }).catch(() => {});
@@ -572,7 +580,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         clearQuietTimer();
         term.options.disableStdin = true;
         const next = tracker.onExit(event.code, event.error);
-        const snap = boundTerminalSnapshot(readTerminalBufferTail(term, 400));
+        const snap = boundTerminalSnapshot(tab.hostId ? "" : readTerminalBufferTail(term, 400));
         update(id, {
           status: "exited",
           code: event.code,
@@ -581,7 +589,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
           controlOwner: "user",
           ...(snap.text ? { historySnapshot: snap.text, historyTruncated: snap.truncated } : {}),
         });
-        if (!state.floating) {
+        if (!state.floating && !tab.hostId) {
           void daemonApi.registerTerminal({
             id,
             channelId: tab.channelId,
@@ -603,8 +611,10 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       opRegistry.current.set(id, (op) => {
         if (disposed || exited || !started) return { ok: false, error: "终端未运行" };
         if (op.channelId !== tab.channelId) return { ok: false, error: "禁止跨会话操作终端" };
+        if (op.hostId !== tab.hostId) return { ok: false, error: "禁止跨主机操作终端" };
         if (op.permission === "read") {
-          return { ok: true, output: readTerminalBufferTail(term, op.maxLines ?? 80) };
+          const text = readTerminalBufferTail(term, op.maxLines ?? 80);
+          return { ok: true, output: tab.hostId ? boundTerminalSnapshot(text).text : text };
         }
         if (controlOwnerRef.current === "human_takeover") {
           return { ok: false, error: "终端当前处于人工接管状态，已阻止 Bot 自动写入或执行" };
@@ -713,7 +723,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
               binaryOverride: tab.agent.binaryOverride,
             }
           : undefined;
-        if (!disposed) await api.start({ id, channelId: tab.channelId, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch });
+        if (!disposed) await api.start({ id, channelId: tab.channelId, hostId: tab.hostId, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch });
       };
       void launch().catch(error => {
         exited = true;
@@ -808,6 +818,10 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     onDragOver={e => { e.preventDefault(); e.stopPropagation(); }}
     onDrop={e => {
       e.preventDefault(); e.stopPropagation();
+      if (tab.hostId) {
+        void alertDialog("SSH 终端暂不支持拖入本地文件。", { title: "无法插入本地路径" });
+        return;
+      }
       if (tab.status !== "running" || tab.controlOwner === "agent") return;
       const paths = e.dataTransfer.files.length ? Array.from(e.dataTransfer.files, f => window.__HAOAGENT_TERMINAL__!.filePath(f)) : parseDraggedFilePaths(e.dataTransfer);
       if (paths.length === 0) return;
@@ -821,7 +835,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     }}
     onFocusCapture={() => state.focus(tab.id)} onPointerDownCapture={() => state.focus(tab.id)}>
     {visible && state.active!.panes.length > 1 && <div className="term-pane-title">
-      <button title={`${tab.cwd} · PID ${tab.pid ?? "…"} · ${formatActivityTooltip(tab.activity)}`} onClick={() => instance.current?.term.focus()}>
+      <button title={`${tab.cwd} · ${tab.hostId ? tab.title : "PID " + (tab.pid ?? "…")} · ${formatActivityTooltip(tab.activity)}`} onClick={() => instance.current?.term.focus()}>
         <span className={`term-status-dot ${tab.activity.state}`} aria-hidden="true" /> {tab.title}
       </button>
       <button className="icon-btn" title="关闭窗格" onClick={() => state.closePane(tab.id)}><IconClose size={12} /></button>
@@ -980,7 +994,14 @@ const RESIZE_EDGES: Array<{ edge: ResizeEdge; label: string }> = [
   { edge: "se", label: "从右下角调整浮动终端大小" },
 ];
 
+interface RemoteTerminalActions {
+  remoteHosts?: RemoteHostSummary[];
+  onOpenRemoteTerminal?: (host: RemoteHostSummary) => void;
+  onManageHosts?: () => void;
+}
+
 function ShellPickerMenu({
+  remoteHosts, onOpenRemoteTerminal, onManageHosts,
   open,
   anchorRef,
   shells,
@@ -994,10 +1015,11 @@ function ShellPickerMenu({
   defaultShell: keyof typeof shellNames;
   onSelect: (shell: keyof typeof shellNames) => void;
   onClose: () => void;
-}) {
+} & RemoteTerminalActions) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [geom, setGeom] = useState<{ top?: number; bottom?: number; left: number } | null>(null);
-  const items = (Object.keys(shellNames) as (keyof typeof shellNames)[]).filter((k) => k !== "shell");
+  const [geom, setGeom] = useState<{ top?: number; bottom?: number; left: number; maxHeight: number } | null>(null);
+  const items = (Object.keys(shellNames) as (keyof typeof shellNames)[]).filter((k) =>
+    k !== "ssh" && (window.__HAOAGENT_TERMINAL__?.windows ? k !== "shell" : k === "shell"));
 
   useLayoutEffect(() => {
     if (!open || !anchorRef.current) return;
@@ -1010,10 +1032,10 @@ function ShellPickerMenu({
       const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
       const spaceBelow = window.innerHeight - rect.bottom - margin - 6;
       const spaceAbove = rect.top - margin - 6;
-      if (spaceBelow >= 176 || spaceBelow >= spaceAbove) {
-        setGeom({ top: rect.bottom + 6, left });
+      if (spaceBelow >= 340 || spaceBelow >= spaceAbove) {
+        setGeom({ top: rect.bottom + 6, left, maxHeight: spaceBelow });
       } else {
-        setGeom({ bottom: window.innerHeight - rect.top + 6, left });
+        setGeom({ bottom: window.innerHeight - rect.top + 6, left, maxHeight: spaceAbove });
       }
     };
     update();
@@ -1066,6 +1088,8 @@ function ShellPickerMenu({
       aria-label="选择 Shell 新建终端"
       style={{
         left: geom.left,
+        maxHeight: geom.maxHeight,
+        overflowY: "auto",
         ...(geom.top !== undefined ? { top: geom.top } : { bottom: geom.bottom }),
       }}
     >
@@ -1098,6 +1122,22 @@ function ShellPickerMenu({
           );
         })}
       </div>
+      {onManageHosts && <>
+        <div className="term-shell-menu-head">远程主机</div>
+        <div className="term-shell-menu-list">
+          {remoteHosts?.filter(host => host.state === "connected").map(host =>
+            <button type="button" role="menuitem" key={host.id} className="term-shell-menu-item"
+              title={host.username + "@" + host.host + ":" + host.port}
+              onClick={() => { onClose(); onOpenRemoteTerminal?.(host); }}>
+              <IconTerminal size={15} /><span className="term-shell-menu-name">{host.label}</span>
+              <span className="term-shell-menu-badge default">SSH</span>
+            </button>)}
+          <button type="button" role="menuitem" className="term-shell-menu-item"
+            onClick={() => { onClose(); onManageHosts(); }}>
+            <IconSettings size={15} />管理远程主机
+          </button>
+        </div>
+      </>}
     </div>,
     document.body
   );
@@ -1153,6 +1193,7 @@ function useTerminalModal(open: boolean, dismiss: () => void) {
 }
 
 export default function TerminalDock({
+  remoteHosts, onOpenRemoteTerminal, onManageHosts,
   state,
   aiOutputs,
   botNames,
@@ -1164,7 +1205,7 @@ export default function TerminalDock({
   prefs,
   openFile,
   insertDraft,
-}: DraftAction & {
+}: DraftAction & RemoteTerminalActions & {
   openFile: OpenTerminalFile;
   state: TerminalState;
   aiOutputs?: ToolOutputState;
@@ -1383,7 +1424,7 @@ export default function TerminalDock({
       {!state.floating && isExpanded && manualActive && local.length + aiLocal.length <= 1 ? (
         <div className="term-expanded-meta" title={`${manualActive.cwd}${manualActive.pid ? ` · PID ${manualActive.pid}` : ""} · ${formatActivityTooltip(manualActive.activity)}`}>
           <span className={`term-status-dot ${manualActive.activity.state}`} aria-hidden="true" />
-          <span className="term-expanded-cwd">{manualActive.cwd}</span>
+          <span className="term-expanded-cwd">{manualActive.panes.some(p => p.hostId) && manualActive.title + " · "}{manualActive.cwd}</span>
           {manualActive.pid && <span className="term-expanded-pid">PID {manualActive.pid}</span>}
         </div>
       ) : (
@@ -1442,7 +1483,7 @@ export default function TerminalDock({
           >
             <IconPlus size={14} />
           </button>
-          {window.__HAOAGENT_TERMINAL__?.windows && (
+          {(window.__HAOAGENT_TERMINAL__?.windows || onManageHosts) && (
             <>
               <span className="term-new-sep" aria-hidden="true" />
               <button
@@ -1458,6 +1499,9 @@ export default function TerminalDock({
                 <IconChevronDown size={11} />
               </button>
               <ShellPickerMenu
+                remoteHosts={remoteHosts}
+                onOpenRemoteTerminal={onOpenRemoteTerminal}
+                onManageHosts={onManageHosts}
                 open={shellMenuOpen}
                 anchorRef={shellTriggerRef}
                 shells={prefs.shells}
@@ -1520,7 +1564,7 @@ export default function TerminalDock({
         {panel === "settings" && <TerminalSettings prefs={prefs} onClearRecovery={state.clearRecoveryHistory} dismiss={dismiss} />}
         {panel === "agent" && <TerminalAgentLauncher
           context={agentContext}
-          defaultCwd={manualActive?.cwd || agentContext?.directoryPresets[0]?.path || ""}
+          defaultCwd={(manualActive?.panes.some(p => p.hostId) ? manualActive.root : manualActive?.cwd) || agentContext?.directoryPresets[0]?.path || ""}
           onLaunch={(options) => {
             aiOutputs?.select("");
             state.createAgent(options);

@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import type {
+  SshDesktopAccess,
   TerminalAction,
   TerminalAgentId,
   TerminalAttachResult,
@@ -23,6 +24,7 @@ import {
   validTerminalAgentLaunch,
 } from "./terminal-agent.js";
 import { TerminalDaemonClient } from "./terminal-daemon-client.js";
+import { openRemoteTerminal, remoteSocketUrl, remoteTerminalStart } from "./remote-terminal-host.js";
 
 export function gitBashPath(env = process.env) {
   const roots = [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Programs")];
@@ -62,7 +64,8 @@ export function projectCommandSpawn(command: string) {
 }
 
 export function validTerminalStart(value: TerminalStart) {
-  return !!value && typeof value.id === "string" && /^[a-f0-9-]{36}$/.test(value.id) && validSize(value) &&
+  if (value?.shell === "ssh") return !!remoteTerminalStart(value);
+  return !!value && value.hostId === undefined && typeof value.id === "string" && /^[a-f0-9-]{36}$/.test(value.id) && validSize(value) &&
     (process.platform === "win32" ? ["cmd", "powershell", "wsl", "git-bash"].includes(value.shell) : value.shell === "shell") &&
     typeof value.cwd === "string" && isAbsolute(value.cwd) && !value.cwd.includes("\0") &&
     (process.platform !== "win32" || /^[a-z]:[\\/]/i.test(value.cwd)) &&
@@ -116,6 +119,7 @@ export interface TerminalBridgePersistenceOptions {
 
 export interface RegisterTerminalBridgeOptions {
   persistence?: TerminalBridgePersistenceOptions;
+  ssh?: { baseUrl: string; access: () => SshDesktopAccess | undefined };
   canAccess?: (id: string, channelId?: string) => boolean;
 }
 
@@ -127,6 +131,15 @@ export function registerTerminalBridge(
 ) {
   const contents = win.webContents;
   const hosts = new Map<string, ChildProcess>();
+  const remote = new Map<string, ReturnType<typeof openRemoteTerminal>>();
+  const ssh = bridgeOptions?.ssh;
+  const sshUrl = ssh && entry.startsWith("file:") ? remoteSocketUrl(ssh.baseUrl) : undefined;
+  const stopRemote = () => {
+    // Never post an exit notification to a crashed renderer or its replacement.
+    const prior = [...remote.values()];
+    remote.clear();
+    for (const host of prior) host.action({ type: "stop" });
+  };
   const liveDaemonIds = new Set<string>();
   const pendingStarts = new Map<string, { cancelled: boolean }>();
   const trusted = (event: IpcMainEvent | IpcMainInvokeEvent) =>
@@ -169,6 +182,7 @@ export function registerTerminalBridge(
     host.once("exit", () => clearTimeout(timer));
   };
   const stopAll = async () => {
+    stopRemote();
     if (daemonClient) {
       liveDaemonIds.clear();
       await daemonClient.shutdownAll();
@@ -182,6 +196,17 @@ export function registerTerminalBridge(
   let detected: Promise<TerminalShell[]> | undefined;
   const shells = () => detected ??= detectShells();
   contents.ipc.handle("haoagent:terminal-shells", event => trusted(event) ? shells() : []);
+  contents.ipc.handle("haoagent:ssh-control", event =>
+    !closing && trusted(event) && sshUrl ? ssh?.access()?.control ?? null : null);
+  contents.ipc.handle("haoagent:ssh-identity-file", async event => {
+    if (closing || !trusted(event) || !sshUrl || !ssh?.access()) return null;
+    const { dialog } = await import("electron");
+    const result = await dialog.showOpenDialog(win, {
+      title: "选择 SSH 私钥文件", properties: ["openFile", "showHiddenFiles"],
+    });
+    if (closing || contents.isDestroyed() || !trusted(event) || result.canceled) return null;
+    return result.filePaths[0] ?? null;
+  });
   contents.ipc.handle("haoagent:terminal-agents", async (event, overrides?: Partial<Record<TerminalAgentId, string>>) => {
     if (!trusted(event)) return [];
     const safeOverrides: Partial<Record<TerminalAgentId, string>> = {};
@@ -209,7 +234,7 @@ export function registerTerminalBridge(
     }
   });
   contents.ipc.handle("haoagent:terminal-attach", async (event, id: string, cols: number, rows: number, channelId?: string): Promise<TerminalAttachResult> => {
-    if (closing || !trusted(event) || !daemonClient) return { found: false };
+    if (closing || !trusted(event) || !daemonClient || remote.has(id)) return { found: false };
     if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || !validSize({ cols, rows })) {
       return { found: false };
     }
@@ -251,10 +276,22 @@ export function registerTerminalBridge(
   contents.ipc.handle("haoagent:terminal-start", async (event, options: TerminalStart) => {
     if (closing || !trusted(event) || !validTerminalStart(options)) throw new Error("无法在此页面或目录启动终端");
     if (!allowed(options.id, options.channelId)) throw new Error("终端属于另一个窗口");
-    const activeCount = daemonClient ? liveDaemonIds.size : hosts.size;
+    const activeCount = (daemonClient ? liveDaemonIds.size : hosts.size) + remote.size;
     const alreadyExists = daemonClient ? liveDaemonIds.has(options.id) : hosts.has(options.id);
-    if (alreadyExists || pendingStarts.has(options.id) || activeCount + pendingStarts.size >= 16) {
+    if (alreadyExists || remote.has(options.id) || pendingStarts.has(options.id) || activeCount + pendingStarts.size >= 16) {
       throw new Error("请先关闭不再使用的终端（最多 16 个）");
+    }
+    if (options.shell === "ssh") {
+      const start = remoteTerminalStart(options);
+      const access = ssh?.access();
+      if (!start || !sshUrl || !access) throw new Error("请在启动后台服务的桌面主窗口打开远程终端");
+      const host = openRemoteTerminal(sshUrl, access.pty, start, message => {
+        if (remote.get(start.id) !== host) return;
+        if (message.type === "exit") remote.delete(start.id);
+        if (!closing) deliverToRenderer(start.id, message);
+      });
+      remote.set(start.id, host);
+      return;
     }
     if (!statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error("工作目录不存在，请重新选择工作区");
     const bash = !options.agentLaunch && options.shell === "git-bash" ? gitBashPath() : undefined;
@@ -309,6 +346,8 @@ export function registerTerminalBridge(
   });
   contents.ipc.on("haoagent:terminal-action", (event, id: string, action: TerminalAction) => {
     if (!trusted(event) || !validTerminalAction(action) || !allowed(id)) return;
+    const remoteHost = remote.get(id);
+    if (remoteHost) return remoteHost.action(action);
     if (action.type === "stop") {
       const pending = pendingStarts.get(id);
       if (pending) pending.cancelled = true;
@@ -323,27 +362,35 @@ export function registerTerminalBridge(
     if (action.type === "stop") stop(host);
     else host.send(action, () => {});
   });
-  // In persistent PTY daemon mode, renderer reloads and window closes detach cleanly
-  // so live shells survive and reattach; in direct-host mode, clean up hosts immediately.
+  // Only local PTYs support background persistence. Always release remote channels.
   contents.on("did-start-navigation", (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
+      stopRemote();
       if (daemonClient) void daemonClient.detach();
       else void stopAll();
     }
   });
   contents.on("render-process-gone", () => {
+    stopRemote();
     if (daemonClient) void daemonClient.detach();
     else void stopAll();
   });
   win.once("closed", () => {
+    stopRemote();
     if (daemonClient) void daemonClient.disconnectOnly();
     else void stopAll();
   });
   return {
-    get count() { return daemonClient ? liveDaemonIds.size : hosts.size; },
+    get count() { return (daemonClient ? liveDaemonIds.size : hosts.size) + remote.size; },
+    get remoteCount() { return remote.size; },
+    hasRemote(channelId: string) {
+      for (const host of remote.values()) if (host.channelId === channelId) return true;
+      return false;
+    },
     get daemonPid() { return daemonClient?.pid ?? 0; },
     detachAndKeepAlive() {
       closing = true;
+      stopRemote();
       if (daemonClient) return daemonClient.disconnectOnly();
       return stopAll();
     },

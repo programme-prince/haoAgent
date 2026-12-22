@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { BrowserWindow, shell } from "electron";
-import type { WindowEvent, WindowHandoff, WindowInventory, WindowWorkspace } from "@haoagent/shared";
+import type { SshDesktopAccess, WindowEvent, WindowHandoff, WindowInventory, WindowWorkspace } from "@haoagent/shared";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerTerminalBridge, type TerminalBridgePersistenceOptions } from "./terminal-bridge.js";
 
@@ -20,6 +20,7 @@ let sequence = 0;
 export function registerSessionWindows(main: BrowserWindow, entry: string, options: {
   daemon?: ChildProcess | null;
   baseUrl: string;
+  sshDesktop?: () => SshDesktopAccess | undefined;
   icon?: string;
   terminalHost?: string;
   persistence: TerminalBridgePersistenceOptions;
@@ -98,7 +99,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     respond({ cancel: !!id && owner(id) !== host });
   });
 
-  function bind(h: Host) {
+  function bind(h: Host): ReturnType<typeof registerTerminalBridge> {
     const { win, channelId } = h;
     const wc = win.webContents;
     const key = wc.id;
@@ -148,6 +149,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
         throw new Error("会话状态已变化，请重试");
       const existing = children.get(data.channelId);
       if (existing) return focus(existing.win);
+      if (terminals.hasRemote(data.channelId)) throw new Error("请先关闭此会话的 SSH 终端，再打开独立窗口");
       const child = new BrowserWindow({
         width: 1200, height: 820, minWidth: 850, minHeight: 590, show: false, icon: options.icon,
         autoHideMenuBar: true, title: "独立会话 · haoAgent",
@@ -202,6 +204,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     });
     return registerTerminalBridge(win, entry, options.terminalHost, {
       persistence: options.persistence,
+      ssh: h === primary && options.sshDesktop ? { baseUrl: options.baseUrl, access: options.sshDesktop } : undefined,
       canAccess(pane, scope) {
         if (h.released || owner(channelId) !== h) return false;
         const bound = panes.get(pane);

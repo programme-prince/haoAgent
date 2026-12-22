@@ -1,0 +1,127 @@
+import { z } from "zod";
+import type { TerminalBotOperationRequest } from "./terminal.js";
+
+export const RemoteHostIdSchema = z.string().regex(/^rh_[0-9a-f]{12}$/);
+export const RemoteHostAuthMethodSchema = z.enum(["agent", "key", "password", "keyboard-interactive"]);
+export type RemoteHostAuthMethod = z.infer<typeof RemoteHostAuthMethodSchema>;
+
+const field = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\x00-\x1f\x7f]+$/)
+  .refine(s => new TextEncoder().encode(s).length <= 1024, "字段不能超过 1024 字节");
+const hostname = field(512).refine(s => !/^[-!]|[\s/\\@*?]/.test(s), "主机地址或别名不合法");
+
+export function unsafeProxyCommand(value: string): boolean {
+  return /["%&|<>^\r\n\0]/.test(value);
+}
+
+/** Only non-secret settings belong here. Passwords and passphrases use an ephemeral, separate socket. */
+export const RemoteHostSchema = z.strictObject({
+  id: RemoteHostIdSchema,
+  label: field(200),
+  configHost: hostname.optional(),
+  host: hostname,
+  port: z.number().int().min(1).max(65535).default(22),
+  username: field(200),
+  authMethod: RemoteHostAuthMethodSchema.default("agent"),
+  identityFile: field(4096).optional(),
+  identityAgent: field(4096).optional(),
+  identitiesOnly: z.boolean().optional(),
+  proxyCommand: z.string().min(1).max(4096).refine(s => !unsafeProxyCommand(s), "ProxyCommand 含不支持的字符").optional(),
+  jumpHost: field(1024).optional(),
+  gssapiAuthentication: z.boolean().optional(),
+  rememberPassphrase: z.literal(false).default(false),
+  systemSshConnectionReuse: z.boolean().default(true),
+  remotePlatform: z.enum(["linux", "darwin", "win32"]).optional(),
+  source: z.enum(["manual", "ssh-config"]).default("manual"),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export const CreateRemoteHostInputSchema = RemoteHostSchema.omit({
+  id: true, createdAt: true, updatedAt: true, remotePlatform: true,
+});
+export const UpdateRemoteHostInputSchema = CreateRemoteHostInputSchema.partial().extend({
+  // Zod also applies object defaults to omitted optional properties. PATCH must not reset them.
+  port: RemoteHostSchema.shape.port.removeDefault().optional(),
+  authMethod: RemoteHostAuthMethodSchema.optional(),
+  rememberPassphrase: z.literal(false).optional(),
+  systemSshConnectionReuse: z.boolean().optional(),
+  source: RemoteHostSchema.shape.source.removeDefault().optional(),
+  configHost: hostname.nullish(),
+  identityFile: field(4096).nullish(),
+  identityAgent: field(4096).nullish(),
+  proxyCommand: RemoteHostSchema.shape.proxyCommand.nullable(),
+  jumpHost: field(1024).nullish(),
+});
+export type RemoteHost = z.infer<typeof RemoteHostSchema>;
+export type CreateRemoteHostInput = z.input<typeof CreateRemoteHostInputSchema>;
+export type UpdateRemoteHostInput = z.input<typeof UpdateRemoteHostInputSchema>;
+export type RemoteHostConnectionState = "disconnected" | "connecting" | "connected" |
+  "reconnecting" | "reconnection-failed" | "auth-failed" | "error";
+export interface RemoteHostSummary extends RemoteHost {
+  state: RemoteHostConnectionState;
+  error?: string;
+}
+export interface SshConfigHost extends CreateRemoteHostInput {
+  configHost: string;
+  warning?: string;
+}
+export type HostKeyDecision = "accept" | "accept-and-remember" | "reject";
+export interface CredentialRequest {
+  hostId: string;
+  kind: "password" | "passphrase" | "keyboard-interactive";
+  detail: string;
+  echo: boolean;
+}
+export interface HostKeyVerificationRequest {
+  hostId: string;
+  host: string;
+  port: number;
+  keyType: string;
+  fingerprint: string;
+}
+export type SshPrompt =
+  | ({ type: "ssh.credential_requested"; requestId: string } & CredentialRequest)
+  | ({ type: "ssh.host_key_verification_required"; requestId: string } & HostKeyVerificationRequest);
+
+export type SshControlEvent = SshPrompt
+  | { type: "ssh.authorized" }
+  | { type: "ssh.terminal_op_requested"; op: TerminalBotOperationRequest }
+  | { type: "ssh.request_closed"; hostId: string; requestId: string }
+  | { type: "ssh.hosts_changed" }
+  | { type: "ssh.ack"; id: string; error?: string };
+
+export const SshControlMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("ssh.credential"), id: z.string().uuid(), hostId: RemoteHostIdSchema,
+    requestId: z.string().uuid(), value: z.string().max(16384).nullable(),
+  }),
+  z.strictObject({
+    type: z.literal("ssh.host_key_decision"), id: z.string().uuid(), hostId: RemoteHostIdSchema,
+    requestId: z.string().uuid(), action: z.enum(["accept", "accept-and-remember", "reject"]),
+  }),
+  z.strictObject({
+    type: z.literal("ssh.set_credentials"), id: z.string().uuid(), hostId: RemoteHostIdSchema,
+    updatedAt: z.string().min(1),
+    password: z.string().max(16384).optional(), passphrase: z.string().max(16384).optional(),
+  }),
+]);
+export type SshControlMessage = z.infer<typeof SshControlMessageSchema>;
+
+/** Generated per daemon process and handed to its desktop parent over native IPC only. */
+export interface SshDesktopAccess { control: string; pty: string }
+
+const size = { cols: z.number().int().min(2).max(1000), rows: z.number().int().min(1).max(500) };
+export const SshPtyMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("start"), id: z.string().uuid(), channelId: z.string().min(1).max(512),
+    hostId: RemoteHostIdSchema, cwd: z.string().refine(validRemoteCwd), ...size,
+  }),
+  z.strictObject({ type: z.literal("input"), data: z.string().max(65536) }),
+  z.strictObject({ type: z.literal("resize"), ...size }),
+  z.strictObject({ type: z.literal("ack") }),
+  z.strictObject({ type: z.literal("stop") }),
+]);
+
+export function validRemoteCwd(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("/") && value.length <= 4096 &&
+    !/[\\\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value) && !value.split("/").includes("..");
+}

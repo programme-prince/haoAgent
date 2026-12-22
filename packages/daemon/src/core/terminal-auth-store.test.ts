@@ -3,6 +3,36 @@ import { DaemonEventBus } from "./event-bus.js";
 import { TerminalAuthStore } from "./terminal-auth-store.js";
 
 describe("TerminalAuthStore (T21)", () => {
+  it("binds remote grants to host and POSIX cwd on every OS and rejects re-registration", async () => {
+    const store = new TerminalAuthStore(new DaemonEventBus());
+    const hostId = "rh_aaaaaaaaaaaa";
+    const other = "rh_bbbbbbbbbbbb";
+    const ssh = { id: "remote-a", hostId, channelId: "demo", cwd: "/srv/Foo/", title: "Demo",
+      shell: "ssh" as const, alive: true, isAgentCli: false };
+    const request = { terminalId: ssh.id, hostId, botId: "bot", channelId: "demo", permission: "read" as const };
+    const denied = { allowed: false, needsApproval: false };
+    store.registerTerminal(ssh);
+    store.registerTerminal({ ...ssh, hostId: other, id: "remote-b" });
+    expect(store.checkAccess(request)).toMatchObject(denied);
+    const grant = store.setGrant({ ...request, permissions: { read: true, write: false, execute: false }, grantedBy: "user" });
+    expect(grant?.hostId).toBe(hostId);
+    expect(store.checkAccess({ ...request, workspaceRoot: "/srv/Foo" }).allowed).toBe(true);
+    expect(store.checkAccess({ ...request, workspaceRoot: "/srv/foo" })).toMatchObject(denied);
+    expect(store.checkAccess({ ...request, hostId: undefined })).toMatchObject(denied);
+    expect(store.checkAccess({ ...request, hostId: other })).toMatchObject(denied);
+    expect(store.checkAccess({ ...request, terminalId: "remote-b" })).toMatchObject(denied);
+    expect(store.checkAccess({ ...request, terminalId: "remote-b", hostId: other })).toMatchObject(denied);
+    expect(store.checkAccess({ ...request, permission: "write" })).toMatchObject({ needsApproval: true });
+    expect(store.listAuthorizedTerminals("bot", "demo").map(x => x.terminal.id)).toEqual([ssh.id]);
+    expect(() => store.registerTerminal({ ...ssh, hostId: other })).toThrow();
+    expect(() => store.registerTerminal({ ...ssh, cwd: "/srv/foo" })).toThrow();
+    expect(() => store.registerTerminal({ ...ssh, shell: "cmd" })).toThrow();
+    expect(() => store.registerTerminal({ ...ssh, cwd: "/tmp/../../etc" })).toThrow();
+    expect(() => store.registerTerminal({ ...ssh, isAgentCli: true })).toThrow();
+    expect((await store.dispatchOperation({ ...request, traceId: "t", hostId: other })).ok).toBe(false);
+    store.unregisterTerminal(ssh.id);
+    expect(store.listGrants(ssh.id)).toEqual([]);
+  });
   it("denies Bot access to manual terminals by default and separates read/write/execute permissions", () => {
     const bus = new DaemonEventBus();
     const store = new TerminalAuthStore(bus);

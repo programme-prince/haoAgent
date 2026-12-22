@@ -147,7 +147,11 @@ import { animateScrollTop, cancelScrollAnimation } from "./smooth-scroll.js";
 import { SessionPermissions } from "./components/SessionPermissions.js";
 import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { AppDialogHost } from "./components/AppDialogHost.js";
-import { confirmDialog } from "./app-dialog.js";
+import { confirmDialog, promptDialog } from "./app-dialog.js";
+import { validRemoteCwd, type RemoteHostSummary } from "@haoagent/shared";
+import { useRemoteHosts } from "./use-remote-hosts.js";
+import { SshHostKeyDialog } from "./components/SshHostKeyDialog.js";
+import { SshPassphraseDialog } from "./components/SshPassphraseDialog.js";
 import { ModelPicker } from "./components/ModelPicker.js";
 import { NotificationCenter } from "./components/NotificationCenter.js";
 import { SettingsPage, type SettingsTab } from "./components/SettingsPage.js";
@@ -745,6 +749,9 @@ export function App() {
   toolOutputsRef.current = toolOutputs;
   const [terminalGrants, setTerminalGrants] = useState<Record<string, TerminalGrantRecord[]>>({});
   const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
+  const remote = useRemoteHosts(op => {
+    if (op.hostId && ownsSession(op.channelId)) terminalOpHandlerRef.current?.(op);
+  });
   const handleTerminalGrantsChanged = useCallback((terminalId: string, grants: TerminalGrantRecord[]) => {
     setTerminalGrants((prev) => ({ ...prev, [terminalId]: grants }));
   }, []);
@@ -2342,7 +2349,7 @@ export function App() {
       if (ev.type === "terminal.grants_updated") {
         setTerminalGrants((prev) => ({ ...prev, [ev.terminalId]: ev.grants }));
       } else if (ev.type === "terminal.op_requested") {
-        if (ownsSession(ev.op.channelId)) terminalOpHandlerRef.current?.(ev.op);
+        if (!ev.op.hostId && ownsSession(ev.op.channelId)) terminalOpHandlerRef.current?.(ev.op);
       } else if (ev.type === "terminal.control_updated") {
         terminalsUpdateRef.current(ev.terminalId, { controlOwner: ev.controlOwner });
       } else if (ev.type === "browser.op_requested") {
@@ -4407,8 +4414,25 @@ export function App() {
   const canCreateTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId && activeTerminalDir);
   const terminalUnavailableHint = away ? "请在独立窗口新建终端" : !activeChannelId || !activeChannel ? "请先打开一个会话" : "当前会话缺少工作目录";
   const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
-    .filter((shell) => (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
+    .filter((shell) => shell !== "ssh" && (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
     .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
+  const openRemoteTerminal = async (host: RemoteHostSummary) => {
+    setShowNewSessionMenu(false);
+    if (!canCreateTerminal) return showToastMsg(terminalUnavailableHint);
+    const cwd = await promptDialog(
+      host.username + "@" + host.host + ":" + host.port + " · 请输入远程主机上的绝对目录。",
+      "/", { title: "打开 SSH 终端", confirmLabel: "打开终端", placeholder: "/home/user/project" }
+    );
+    if (cwd === null) return;
+    if (!validRemoteCwd(cwd)) return showToastMsg("请输入以 / 开头且不含 .. 路径段的远程目录");
+    if (!ownsSession(activeChannelId)) return showToastMsg("请在当前会话所属的窗口打开终端");
+    closeSettings();
+    setWorkspaceView("chat");
+    setActiveFileTabId("");
+    setActiveBrowserTabId("");
+    toolOutputs.select("");
+    terminals.createRemote(host, cwd);
+  };
   const createTerminalFromMenu = (shell: keyof typeof shellNames) => {
     if (!canCreateTerminal) return;
     setShowNewSessionMenu(false);
@@ -4449,7 +4473,7 @@ export function App() {
           dirty: openFileTabs.some(t => t.channelId === id && !!t.isDirty) };
       });
       if (openFileTabs.some(t => !t.channelId && t.isDirty)) rows.push({ channelId: "", cwd: "", dirty: true });
-      return [...rows, ...[...terminals.groups, ...floating.groups].flatMap(g => g.panes.filter(p => p.status !== "exited")
+      return [...rows, ...[...terminals.groups, ...floating.groups].flatMap(g => g.panes.filter(p => !p.hostId && p.status !== "exited")
         .map(p => ({ channelId: p.channelId, cwd: p.cwd, terminal: true, dirty: false })))];
     },
     snapshot: () => {
@@ -4768,6 +4792,11 @@ export function App() {
                         </button>
                       );
                     })}
+                    {remote.ready && <button className="new-session-shell-btn" type="button"
+                      onClick={() => { setShowNewSessionMenu(false); openSettings("hosts"); }}
+                      title="管理 SSH 主机或打开远程终端">
+                      <IconGlobe size={15} /><span className="new-session-shell-name">SSH</span>
+                    </button>}
                   </div>
                 </div>
               )}
@@ -5851,6 +5880,12 @@ export function App() {
               systemInfo={systemInfo}
               runtimes={runtimes}
               mcpServers={mcpServers}
+              remoteHosts={remote.hosts}
+              onRemoteHostsChange={remote.refresh}
+              remoteReady={remote.ready}
+              remoteError={remote.error}
+              onRemoteRetry={remote.retry}
+              onOpenRemoteTerminal={canCreateTerminal ? openRemoteTerminal : undefined}
               bots={bots}
               channels={channels}
               milestones={tokenMilestones}
@@ -7560,7 +7595,9 @@ export function App() {
               />
             );
           })}
-          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection} /></React.Suspense>}
+          {(terminals.tabs.length > 0 || toolOutputs.hasOpenTabs) && <React.Suspense fallback={null}><TerminalDock state={terminals} aiOutputs={toolOutputs} botNames={botNameMap} agentContext={workspaceAgentContext} channelBots={activeChannelBots} terminalGrants={terminalGrants} onGrantsChanged={handleTerminalGrantsChanged} terminalOpHandlerRef={terminalOpHandlerRef} prefs={terminalPrefs} openFile={openTerminalFile} insertDraft={insertTerminalSelection}
+            remoteHosts={remote.hosts} onOpenRemoteTerminal={openRemoteTerminal}
+            onManageHosts={remote.ready ? () => openSettings("hosts") : undefined} /></React.Suspense>}
         </main>
         <BrowserTabHost
           ref={browserHostRef}
@@ -8040,6 +8077,11 @@ export function App() {
         />
       )}
       <AppDialogHost />
+      {remote.prompt?.type === "ssh.host_key_verification_required" &&
+        <SshHostKeyDialog key={remote.prompt.requestId} request={remote.prompt} />}
+      {remote.prompt?.type === "ssh.credential_requested" &&
+        <SshPassphraseDialog key={remote.prompt.requestId} request={remote.prompt}
+          host={remote.hosts.find(h => h.id === remote.prompt?.hostId)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

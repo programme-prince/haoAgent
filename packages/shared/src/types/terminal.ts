@@ -1,4 +1,4 @@
-export type TerminalShell = "powershell" | "cmd" | "wsl" | "git-bash" | "shell";
+export type TerminalShell = "powershell" | "cmd" | "wsl" | "git-bash" | "shell" | "ssh";
 export type TerminalAgentId = "codex" | "claude" | "opencode" | "pi";
 export type TerminalAgentSessionMode = "new" | "resume";
 
@@ -75,6 +75,7 @@ export interface TerminalAgentLaunch {
 
 export type TerminalStart = {
   channelId?: string;
+  hostId?: string;
   id: string;
   cwd: string;
   shell: TerminalShell;
@@ -105,6 +106,7 @@ export type TerminalControlOwner = "user" | "agent" | "human_takeover";
 
 export interface TerminalDescriptor {
   id: string;
+  hostId?: string;
   channelId: string;
   cwd: string;
   title: string;
@@ -118,6 +120,7 @@ export interface TerminalDescriptor {
 
 export interface TerminalGrantRecord {
   id: string;
+  hostId?: string;
   terminalId: string;
   botId: string;
   channelId: string;
@@ -149,6 +152,7 @@ export interface TerminalAccessAuditEntry {
 
 export interface TerminalBotOperationRequest {
   opId: string;
+  hostId?: string;
   terminalId: string;
   botId: string;
   channelId: string;
@@ -199,6 +203,9 @@ export interface TerminalSessionListResult {
 
 export interface DesktopTerminal {
   windows: boolean;
+  /** Restricted to the main desktop document. No SSH key bytes cross this bridge. */
+  sshControl?(): Promise<string | null>;
+  chooseIdentityFile?(): Promise<string | null>;
   shells(): Promise<TerminalShell[]>;
   agents(overrides?: Partial<Record<TerminalAgentId, string>>): Promise<TerminalAgentInfo[]>;
   listSessions(): Promise<TerminalSessionListResult>;

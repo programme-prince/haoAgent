@@ -2,6 +2,7 @@ import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 import { UsagePanel } from "./UsagePanel.js";
 import { SubsessionRoutingSettings } from "./SubsessionRoutingSettings.js";
 import { AiAccountsPanel } from "./AiAccountsPanel.js";
+import { RemoteHostsSettings } from "./RemoteHostsSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cloneDefaultComposerAssist,
@@ -16,6 +17,7 @@ import {
   type CreateGlobalMcpInput,
   type DiscoveredMcpServer,
   type GlobalMcpServerRecord,
+  type RemoteHostSummary,
   type LocalSkillInfo,
   type MemoryItem,
   type NotificationKind,
@@ -44,6 +46,7 @@ import {
   IconEdit,
   IconExternalLink,
   IconFolder,
+  IconGlobe,
   IconLink,
   IconMoreHorizontal,
   IconPlug,
@@ -121,6 +124,7 @@ export type SettingsTab =
   | "accounts"
   | "routing"
   | "mcp"
+  | "hosts"
   | "bots"
   | "notifications"
   | "appearance"
@@ -133,6 +137,7 @@ export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
   accounts: "AI 账户",
   routing: "分会话与模型",
   mcp: "MCP 服务器",
+  hosts: "远程主机",
   bots: "Bots 设置",
   notifications: "通知",
   appearance: "外观",
@@ -325,6 +330,12 @@ export function SettingsPage(props: {
   systemInfo: SystemInfoResponse | null;
   runtimes: RuntimeHealthInfo[];
   mcpServers: GlobalMcpServerRecord[];
+  remoteHosts: RemoteHostSummary[];
+  onRemoteHostsChange: () => Promise<void>;
+  remoteReady: boolean;
+  remoteError?: string;
+  onRemoteRetry: () => void;
+  onOpenRemoteTerminal?: (host: RemoteHostSummary) => void;
   bots: BotConfig[];
   channels?: ChannelRecord[];
   milestones?: import("@haoagent/shared").TokenMilestonesResponse | null;
@@ -1519,6 +1530,14 @@ export function SettingsPage(props: {
             <span className="settings-nav-badge">{props.mcpServers.length + 1}</span>
           </button>
           <button
+            className={`settings-nav-item ${props.activeTab === "hosts" ? "active" : ""}`}
+            onClick={() => props.onTabChange("hosts")}
+          >
+            <IconGlobe size={15} />
+            <span>远程主机</span>
+            <span className="settings-nav-badge">{props.remoteHosts.length}</span>
+          </button>
+          <button
             className={`settings-nav-item ${props.activeTab === "bots" ? "active" : ""}`}
             onClick={() => props.onTabChange("bots")}
           >
@@ -1677,6 +1696,13 @@ export function SettingsPage(props: {
           )}
 
           {/* ── Tab 2: MCP 服务器 ── */}
+          {props.activeTab === "hosts" && (
+            <div className="settings-section">
+              <RemoteHostsSettings remoteHosts={props.remoteHosts} onRemoteHostsChange={props.onRemoteHostsChange}
+                ready={props.remoteReady} error={props.remoteError} onRetry={props.onRemoteRetry}
+                onOpenTerminal={props.onOpenRemoteTerminal} />
+            </div>
+          )}
           {props.activeTab === "mcp" && (
             <div className="settings-section">
               <div className="mcp-page-header">

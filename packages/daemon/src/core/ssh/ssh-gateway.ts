@@ -1,0 +1,253 @@
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
+import type { WebSocket } from "ws";
+import {
+  SshControlMessageSchema, SshPtyMessageSchema, type HostKeyDecision, type SshControlEvent,
+  type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
+} from "@haoagent/shared";
+import { RemoteHostStore } from "../remote-host-store.js";
+import { asSshError, cancelled, SshError } from "./ssh-errors.js";
+import type { SshPty } from "./ssh-pty.js";
+
+type Pending = {
+  prompt: SshPrompt;
+  answer: (value: string | null) => void;
+  cancel: () => void;
+};
+type SendJson = (res: ServerResponse, status: number, data: unknown) => void;
+type Binding = Pick<TerminalDescriptor, "id" | "channelId" | "hostId" | "cwd">;
+
+function matches(secret: string, input: unknown) {
+  if (typeof input !== "string" || input.length !== secret.length) return false;
+  const bytes = Buffer.from(input);
+  return bytes.length === secret.length && timingSafeEqual(Buffer.from(secret), bytes);
+}
+
+export function localRequest(req: IncomingMessage): boolean {
+  // Packaged Electron sends the literal file:// origin. All modes also require a per-launch capability.
+  return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "") &&
+    (!req.headers.origin || req.headers.origin === "null" || req.headers.origin === "file://");
+}
+
+async function body(req: IncomingMessage) {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 65536) throw new SshError("config", "主机配置过长");
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown; }
+  catch { throw new SshError("config", "主机配置格式不正确"); }
+}
+
+/** The generic event stream is public to local preview clients. Never put prompts, answers or PTY data there. */
+export class SshGateway {
+  readonly access: SshDesktopAccess = {
+    control: randomBytes(32).toString("hex"),
+    pty: randomBytes(32).toString("hex"),
+  };
+  private readonly store: RemoteHostStore;
+  private control?: WebSocket;
+  private readonly pending = new Map<string, Pending>();
+  private readonly bindings = new Map<string, Binding>();
+
+  constructor(db: DatabaseSync, dataDir: string, private readonly unregister: (id: string) => void, home?: string) {
+    this.store = new RemoteHostStore(db, dataDir, {
+      onStateChange: () => this.changed(),
+      onCredentialRequest: (request, signal) => this.ask({
+        ...request, type: "ssh.credential_requested", requestId: randomUUID(),
+      }, signal),
+      onHostKeyVerification: (request, signal) => this.ask({
+        ...request, type: "ssh.host_key_verification_required", requestId: randomUUID(),
+      }, signal) as Promise<HostKeyDecision>,
+    }, home);
+  }
+
+  authorized(req: IncomingMessage) {
+    return localRequest(req) && matches("Bearer " + this.access.control, req.headers.authorization);
+  }
+
+  bound(id: string) { return this.bindings.get(id); }
+
+  send(event: SshControlEvent) {
+    const ws = this.control;
+    if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
+  }
+
+  private changed() { this.send({ type: "ssh.hosts_changed" }); }
+
+  private ask(prompt: SshPrompt, signal: AbortSignal): Promise<string | null> {
+    const ws = this.control;
+    if (!ws || ws.readyState !== ws.OPEN || signal.aborted) return Promise.reject(cancelled());
+    const { requestId, hostId } = prompt;
+    return new Promise((resolve, reject) => {
+      const finish = (value: string | null, error?: SshError) => {
+        if (!this.pending.delete(requestId)) return;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        this.send({ type: "ssh.request_closed", hostId, requestId });
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const cancel = () => finish(null, cancelled());
+      const timer = setTimeout(cancel, 120_000);
+      this.pending.set(requestId, { prompt, answer: value => finish(value), cancel });
+      signal.addEventListener("abort", cancel, { once: true });
+      this.send(prompt);
+    });
+  }
+
+  private receiveControl(input: unknown) {
+    const parsed = SshControlMessageSchema.safeParse(input);
+    if (!parsed.success) throw new SshError("config", "认证响应格式不正确");
+    const msg = parsed.data;
+    const reply = (error?: string) => this.send({ type: "ssh.ack", id: msg.id, error });
+    try {
+      if (msg.type === "ssh.set_credentials") {
+        this.store.setCredentials(msg.hostId, msg.updatedAt, msg);
+      } else {
+        const pending = this.pending.get(msg.requestId);
+        if (!pending || pending.prompt.hostId !== msg.hostId) throw cancelled();
+        if (msg.type === "ssh.credential" && pending.prompt.type === "ssh.credential_requested") {
+          pending.answer(msg.value);
+        } else if (msg.type === "ssh.host_key_decision" && pending.prompt.type === "ssh.host_key_verification_required") {
+          pending.answer(msg.action);
+        } else throw cancelled();
+      }
+      reply();
+    } catch (error) { reply(asSshError(error).message); }
+  }
+
+  attach(ws: WebSocket, mode: "control" | "pty") {
+    const timer = setTimeout(() => ws.terminate(), 5_000);
+    ws.once("close", () => clearTimeout(timer));
+    ws.on("error", () => ws.terminate());
+    // The first frame contains a process-local capability, never a URL parameter or a Hub token.
+    ws.once("message", (raw, binary) => {
+      clearTimeout(timer);
+      if (binary || !matches(this.access[mode], raw.toString())) return ws.close(1008);
+      if (mode === "pty") {
+        this.attachPty(ws);
+      } else {
+        this.control?.terminate();
+        for (const entry of this.pending.values()) entry.cancel();
+        this.control = ws;
+        ws.on("message", (payload, isBinary) => {
+          if (this.control !== ws || isBinary) return ws.close(1008);
+          try { this.receiveControl(JSON.parse(payload.toString())); }
+          catch { ws.close(1008); }
+        });
+        ws.once("close", () => {
+          if (this.control !== ws) return;
+          this.control = undefined;
+          for (const entry of this.pending.values()) entry.cancel();
+        });
+      }
+      ws.send(JSON.stringify({ type: "ssh.authorized" }));
+    });
+  }
+
+  private attachPty(ws: WebSocket) {
+    let binding: Binding | undefined;
+    let pty: SshPty | undefined;
+    let closed = false;
+    const send = (event: TerminalEvent) => {
+      if (!closed && ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
+    };
+    const end = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(startTimer);
+      if (binding && this.bindings.get(binding.id) === binding) {
+        this.bindings.delete(binding.id);
+        this.unregister(binding.id);
+      }
+      pty?.kill();
+      ws.close();
+    };
+    const startTimer = setTimeout(end, 5_000);
+    ws.once("close", end);
+    ws.on("message", (raw, binary) => {
+      if (closed || binary) return end();
+      try {
+        const msg = SshPtyMessageSchema.parse(JSON.parse(raw.toString()));
+        if (msg.type === "stop") return end();
+        if (msg.type === "start") {
+          if (binding || this.bindings.has(msg.id)) return end();
+          clearTimeout(startTimer);
+          binding = { id: msg.id, hostId: msg.hostId, channelId: msg.channelId, cwd: msg.cwd };
+          this.bindings.set(msg.id, binding);
+          void this.store.openTerminal(msg.hostId, msg.cols, msg.rows).then(channel => {
+            if (closed) return channel.kill();
+            pty = channel;
+            channel.onExit(info => { send({ type: "exit", ...info }); end(); });
+            if (closed) return;
+            send({ type: "ready", pid: 0 });
+            channel.onData(data => send({ type: "output", data }));
+          }).catch(err => {
+            send({ type: "exit", code: -1, error: asSshError(err).message });
+            end();
+          });
+        } else if (!pty) end();
+        else if (msg.type === "input") pty.write(msg.data);
+        else if (msg.type === "resize") pty.resize(msg.cols, msg.rows);
+        else pty.ack();
+      } catch { end(); }
+    });
+  }
+
+  async handleHttp(req: IncomingMessage, res: ServerResponse, pathname: string, send: SendJson) {
+    res.setHeader("Cache-Control", "no-store");
+    if (!this.authorized(req)) return send(res, 403, { error: "请通过本机桌面主窗口管理远程主机" });
+    const route = pathname.slice("/api/v1/remote-hosts".length);
+    try {
+      if (route === "/ssh-config-hosts" && req.method === "GET")
+        return send(res, 200, { hosts: await this.store.config.list() });
+      if (!route && req.method === "GET") return send(res, 200, { hosts: this.store.list() });
+      if (!route && req.method === "POST") {
+        const host = this.store.create(await body(req));
+        this.changed();
+        return send(res, 201, { host });
+      }
+      const match = /^\/(rh_[0-9a-f]{12})(?:\/(connect|disconnect|state))?$/.exec(route);
+      if (match) {
+        const [, id, action] = match;
+        if (!action && req.method === "PATCH") {
+          const host = this.store.update(id, await body(req));
+          this.changed();
+          return send(res, 200, { host });
+        }
+        if (!action && req.method === "DELETE") {
+          this.store.delete(id);
+          this.changed();
+          return send(res, 200, { removed: true });
+        }
+        if (action === "state" && req.method === "GET") {
+          const { state, error } = this.store.state(id);
+          return send(res, 200, { state, error });
+        }
+        if (action === "connect" && req.method === "POST") {
+          if (!this.control || this.control.readyState !== this.control.OPEN)
+            return send(res, 409, { error: "认证窗口尚未就绪，请重试" });
+          return send(res, 200, { state: this.store.connect(id).state });
+        }
+        if (action === "disconnect" && req.method === "POST") {
+          this.store.disconnect(id);
+          this.changed();
+          return send(res, 200, { state: "disconnected" });
+        }
+      }
+      return send(res, 404, { error: "未找到远程主机操作" });
+    } catch (error) {
+      return send(res, 400, { error: error instanceof SshError ? error.message : "无法处理远程主机配置" });
+    }
+  }
+
+  dispose() {
+    this.store.dispose();
+    for (const entry of this.pending.values()) entry.cancel();
+    this.control?.terminate();
+  }
+}
