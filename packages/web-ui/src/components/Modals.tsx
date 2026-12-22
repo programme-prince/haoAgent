@@ -10,6 +10,10 @@ import type {
 import { IconCheck, IconClose, IconPlus, RuntimeBrandIcon } from "../icons.js";
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
 import { FormCombobox, FormSelect } from "./InspectorSelect.js";
+import {
+  buildBotReasoningEffortState,
+  reconcileBotReasoningEffortOnModelChange,
+} from "./bot-reasoning-effort.js";
 
 const RUNTIME_META: Record<
   RuntimeType,
@@ -77,6 +81,7 @@ export function CreateBotModal(props: {
   const [persona, setPersona] = useState("");
   const [runtimeType, setRuntimeType] = useState<RuntimeType>(defaultRt);
   const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState("");
   const [workspaceRoot, setWorkspaceRoot] = useState("");
   const [avatar, setAvatar] = useState("cat");
   const [isMaster, setIsMaster] = useState(!props.hasExistingBots);
@@ -86,6 +91,12 @@ export function CreateBotModal(props: {
 
   const healthMap = new Map(props.runtimes.map((r) => [r.type, r]));
   const selectedModels = healthMap.get(runtimeType)?.models ?? [];
+  const effortState = buildBotReasoningEffortState({
+    runtimeType,
+    models: selectedModels,
+    configuredModel: model,
+    configuredEffort: reasoningEffort || undefined,
+  });
   const selectableRuntimes: RuntimeType[] = props.developerMode
     ? ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp", "mock"]
     : ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp"];
@@ -112,6 +123,14 @@ export function CreateBotModal(props: {
     setSubmitting(true);
     setError("");
     try {
+      const runtimeConfig: CreateBotInput["runtimeConfig"] = {};
+      if (model.trim()) runtimeConfig.model = model.trim();
+      // Effort is already reconciled on model/runtime change (cleared or adapted
+      // for known models, preserved verbatim for custom ids); save it as-is and
+      // let the daemon resolve it for the chosen model.
+      if (reasoningEffort.trim()) {
+        runtimeConfig.reasoningEffort = reasoningEffort.trim();
+      }
       await props.onSubmit({
         id: cleanId,
         name: name.trim(),
@@ -121,7 +140,7 @@ export function CreateBotModal(props: {
           persona.trim() ||
           `你是「${name.trim()}」，职责是：${role.trim()}。请以清晰、务实、专业的风格完成任务并维护你的专属记忆。`,
         runtimeType,
-        runtimeConfig: model.trim() ? { model: model.trim() } : {},
+        runtimeConfig,
         workspaceRoot: workspaceRoot.trim(),
         approvalPolicy: props.defaultApprovalPolicy ?? "ask-all",
         sessionApprovalPolicy: null,
@@ -204,9 +223,17 @@ export function CreateBotModal(props: {
                     onClick={() => {
                       setRuntimeType(rt);
                       const nextModels = healthMap.get(rt)?.models ?? [];
-                      if (model && !nextModels.some((m) => m.id === model)) {
-                        setModel("");
+                      const nextModel = model && nextModels.some((m) => m.id === model) ? model : "";
+                      if (nextModel !== model) {
+                        setModel(nextModel);
                       }
+                      const nextEffort = reconcileBotReasoningEffortOnModelChange({
+                        runtimeType: rt,
+                        models: nextModels,
+                        nextModel,
+                        currentEffort: reasoningEffort || undefined,
+                      });
+                      setReasoningEffort(nextEffort ?? "");
                     }}
                   >
                     <div className="runtime-option-top">
@@ -231,19 +258,20 @@ export function CreateBotModal(props: {
 
           <div className="form-row-2">
             <div className="field">
-              <label>默认工作区目录（可选）</label>
-              <input
-                value={workspaceRoot}
-                onChange={(e) => setWorkspaceRoot(e.target.value)}
-                placeholder={`留空自动使用 ${props.botsDir || "~/.haoagent/bots"}\\${slugId || "haohao"}\\workspace`}
-              />
-            </div>
-            <div className="field">
               <label>选择模型（可选，留空沿用 CLI 默认）</label>
               <FormCombobox
                 ariaLabel="选择模型"
                 value={model}
-                onChange={setModel}
+                onChange={(nextModel) => {
+                  setModel(nextModel);
+                  const nextEffort = reconcileBotReasoningEffortOnModelChange({
+                    runtimeType,
+                    models: selectedModels,
+                    nextModel,
+                    currentEffort: reasoningEffort || undefined,
+                  });
+                  setReasoningEffort(nextEffort ?? "");
+                }}
                 placeholder="留空沿用 CLI 默认，或下拉选择 / 手动输入"
                 popoverTitle="选择预设模型（或直接输入模型 ID）"
                 popoverWidth={360}
@@ -255,6 +283,27 @@ export function CreateBotModal(props: {
                 }))}
               />
             </div>
+            <div className="field">
+              <label>思考强度（可选，留空沿用模型默认）</label>
+              <FormSelect
+                ariaLabel="选择默认思考强度"
+                value={reasoningEffort}
+                disabled={effortState.disabled}
+                popoverTitle="选择默认思考强度"
+                popoverWidth={300}
+                options={effortState.selectOptions}
+                onChange={setReasoningEffort}
+              />
+            </div>
+          </div>
+
+          <div className="field">
+            <label>默认工作区目录（可选）</label>
+            <input
+              value={workspaceRoot}
+              onChange={(e) => setWorkspaceRoot(e.target.value)}
+              placeholder={`留空自动使用 ${props.botsDir || "~/.haoagent/bots"}\\${slugId || "haohao"}\\workspace`}
+            />
           </div>
 
           <div className="field">

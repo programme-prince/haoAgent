@@ -78,6 +78,11 @@ import {
   InspectorSelectRow,
   type InspectorSelectOption,
 } from "./InspectorSelect.js";
+import {
+  buildBotReasoningEffortState,
+  formatBotReasoningEffortLabel,
+  reconcileBotReasoningEffortOnModelChange,
+} from "./bot-reasoning-effort.js";
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
 import { BackgroundFxLayer } from "../bgfx/BackgroundFxLayer.js";
 import { isPondBgMode, triggerHeartDance, useBgFxPrefs } from "../bgfx/prefs.js";
@@ -2000,6 +2005,45 @@ export function SettingsPage(props: {
             const configuredModelOption = configuredModel
               ? selectedRuntimeModels.find((m) => m.id === configuredModel)
               : undefined;
+            const effortState = buildBotReasoningEffortState({
+              runtimeType: selectedBot.runtimeType,
+              models: selectedRuntimeModels,
+              configuredModel,
+              configuredEffort: selectedBot.runtimeConfig.reasoningEffort,
+            });
+            const buildModelUpdatePatch = (rawModel: string) => {
+              const nextModel = rawModel.trim() || undefined;
+              const prevEffort = selectedBot.runtimeConfig.reasoningEffort;
+              const nextEffort = reconcileBotReasoningEffortOnModelChange({
+                runtimeType: selectedBot.runtimeType,
+                models: selectedRuntimeModels,
+                nextModel,
+                currentEffort: prevEffort,
+              });
+              const nextRuntimeConfig = {
+                ...selectedBot.runtimeConfig,
+                model: nextModel,
+                reasoningEffort: nextEffort,
+              };
+              const baseToast = nextModel
+                ? `默认模型已设为 ${nextModel}`
+                : "已恢复 CLI 默认模型";
+              let toast = baseToast;
+              if (prevEffort && nextEffort !== prevEffort) {
+                if (nextEffort) {
+                  const nextModelEfforts = buildBotReasoningEffortState({
+                    runtimeType: selectedBot.runtimeType,
+                    models: selectedRuntimeModels,
+                    configuredModel: nextModel,
+                    configuredEffort: nextEffort,
+                  }).effortOptions;
+                  toast = `${baseToast}（思考强度已适配为 ${formatBotReasoningEffortLabel(nextEffort, nextModelEfforts)}）`;
+                } else {
+                  toast = `${baseToast}（当前模型不支持调节思考强度，已恢复默认）`;
+                }
+              }
+              return { runtimeConfig: nextRuntimeConfig, toast };
+            };
 
             const modelChoices: InspectorSelectOption[] = [
               {
@@ -2211,17 +2255,10 @@ export function SettingsPage(props: {
                           label: "手动输入模型 ID...",
                           onClick: () => setEditingModel(true),
                         }}
-                        onChange={(val) =>
-                          void patchSelectedBot(
-                            {
-                              runtimeConfig: {
-                                ...selectedBot.runtimeConfig,
-                                model: val.trim() || undefined,
-                              },
-                            },
-                            val.trim() ? `默认模型已设为 ${val.trim()}` : "已恢复 CLI 默认模型"
-                          )
-                        }
+                        onChange={(val) => {
+                          const { runtimeConfig, toast } = buildModelUpdatePatch(val);
+                          void patchSelectedBot({ runtimeConfig }, toast);
+                        }}
                       />
                     ) : (
                       <button
@@ -2256,15 +2293,8 @@ export function SettingsPage(props: {
                             className="btn primary sm"
                             disabled={botSaving}
                             onClick={async () => {
-                              await patchSelectedBot(
-                                {
-                                  runtimeConfig: {
-                                    ...selectedBot.runtimeConfig,
-                                    model: botModel.trim() || undefined,
-                                  },
-                                },
-                                botModel.trim() ? "默认模型已保存" : "已恢复 CLI 默认模型"
-                              );
+                              const { runtimeConfig, toast } = buildModelUpdatePatch(botModel);
+                              await patchSelectedBot({ runtimeConfig }, toast);
                               setEditingModel(false);
                             }}
                           >
@@ -2283,6 +2313,31 @@ export function SettingsPage(props: {
                         </div>
                       </div>
                     )}
+
+                    <InspectorSelectRow
+                      icon={<IconBrain size={15} />}
+                      label="思考强度"
+                      value={effortState.configuredEffort ?? ""}
+                      displayValue={effortState.displayValue}
+                      options={effortState.selectOptions}
+                      popoverTitle="选择默认思考强度"
+                      popoverWidth={300}
+                      disabled={botSaving || effortState.disabled}
+                      onChange={(val) => {
+                        const nextEffort = val.trim() || undefined;
+                        void patchSelectedBot(
+                          {
+                            runtimeConfig: {
+                              ...selectedBot.runtimeConfig,
+                              reasoningEffort: nextEffort,
+                            },
+                          },
+                          nextEffort
+                            ? `默认思考强度已设为 ${formatBotReasoningEffortLabel(nextEffort, effortState.effortOptions)}`
+                            : "已恢复模型默认思考强度"
+                        );
+                      }}
+                    />
 
                     <InspectorSelectRow
                       icon={<IconShieldSafe size={15} />}
