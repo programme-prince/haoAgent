@@ -112,7 +112,9 @@ it("renders the settings header as a breadcrumb with a compact close control", a
     build: { write: false, rollupOptions: { input: entry } },
   });
   if (Array.isArray(output) || !("output" in output)) throw new Error("Expected a single browser bundle");
-  const bundle = output.output.find(chunk => chunk.type === "chunk" && chunk.isEntry);
+  // An explicit predicate keeps the chunk narrowing that TS infers from `type === "chunk"` alone.
+  const bundle = output.output.find((chunk): chunk is Extract<typeof chunk, { type: "chunk" }> =>
+    chunk.type === "chunk" && chunk.isEntry);
   if (!bundle) throw new Error("Missing browser bundle");
   const styles = await Promise.all(["tokens.css", "styles.css"].map(file => readFile(join(root, "src", file), "utf8")));
   const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css><div id=app style="width:1200px;height:700px;display:flex"></div><pre></pre><script type=module src=/app.js></script>';
