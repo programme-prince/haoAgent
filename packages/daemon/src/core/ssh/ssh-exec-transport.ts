@@ -62,8 +62,11 @@ export function sanitizeRemoteEnv(env?: Record<string, string | undefined>): Rec
   return out;
 }
 
+// SSH exec does not source interactive shell rc files, so common per-user
+// install locations (n/N_PREFIX, fnm, pnpm, yarn, volta, bun, ...) must be
+// added explicitly. N_PREFIX defaults to ~/.n for the `n` version manager.
 const REMOTE_PATH_PREAMBLE = [
-  'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.fnm/aliases/default/bin:$HOME/.bun/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
+  'export PATH="${N_PREFIX:-$HOME/.n}/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.volta/bin:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.fnm/aliases/default/bin:$HOME/.bun/bin:$HOME/.local/share/pnpm:$HOME/.yarn/bin:$HOME/.asdf/shims:$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$HOME/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
   'for _nvm_bin in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$_nvm_bin" ] && PATH="$_nvm_bin:$PATH"; done',
   'export PATH',
 ].join("; ");

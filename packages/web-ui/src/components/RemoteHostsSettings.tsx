@@ -8,7 +8,7 @@ import {
 import { api } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import { IconChevronRight, IconClose, IconEdit, IconFolder, IconGlobe, IconPlus, IconRefresh, IconTerminal, IconTrash } from "../icons.js";
-import { setSshCredentials } from "../use-remote-hosts.js";
+import { deployRemoteHostKey, setSshCredentials } from "../use-remote-hosts.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./remote-hosts.css";
 
@@ -52,7 +52,7 @@ function importWarning(row: SshConfigHost) {
 function HostEditor({ host, onClose, onSaved }: {
   host?: RemoteHostSummary;
   onClose: () => void;
-  onSaved: (notice: string) => void;
+  onSaved: (notice: string, tone?: "error" | "success") => void;
 }) {
   const [label, setLabel] = useState(host?.label ?? "");
   const [address, setAddress] = useState(host?.host ?? "");
@@ -69,8 +69,13 @@ function HostEditor({ host, onClose, onSaved }: {
   const [proxyCommand, setProxyCommand] = useState(host?.proxyCommand ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deployingKey, setDeployingKey] = useState(false);
+  const [keySource, setKeySource] = useState<"generate" | "existing">("generate");
+  const [deployKeyFile, setDeployKeyFile] = useState(host?.identityFile ?? "");
+  const [deployPassphrase, setDeployPassphrase] = useState("");
   const secret = useRef<HTMLInputElement>(null);
-  const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, busy);
+  const formBusy = busy || deployingKey;
+  const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, formBusy);
   const title = host ? "编辑主机" : "添加主机";
   const withIdentity = method === "key" || method === "agent";
   const needsFile = requiresIdentityFile(method, identitiesOnly);
@@ -84,6 +89,43 @@ function HostEditor({ host, onClose, onSaved }: {
       if (file) setIdentityFile(file);
     } catch {
       setError("无法选择私钥文件，请手动填写路径");
+    }
+  }
+
+  async function chooseDeployKeyFile() {
+    try {
+      const file = await window.__HAOAGENT_TERMINAL__?.chooseIdentityFile?.();
+      if (file) setDeployKeyFile(file);
+    } catch {
+      setError("无法选择私钥文件，请手动填写路径");
+    }
+  }
+
+  async function deployKey() {
+    if (!host || busy || deployingKey) return;
+    setError("");
+    const password = secret.current?.value ?? "";
+    if (!password) return setError("请先在上方填写登录密码，再配置密钥登录");
+    if (keySource === "existing" && !deployKeyFile.trim()) return setError("请选择或填写私钥文件路径");
+    setDeployingKey(true);
+    try {
+      const result = await deployRemoteHostKey(host.id, {
+        password,
+        keySource,
+        ...(keySource === "existing" ? {
+          identityFile: deployKeyFile.trim(),
+          ...(deployPassphrase ? { passphrase: deployPassphrase } : {}),
+        } : {}),
+      });
+      if (secret.current) secret.current.value = "";
+      setDeployPassphrase("");
+      onSaved(result.generated
+        ? `已为「${host.label}」生成并部署新密钥，主机已切换为密钥登录。私钥保存在 ${result.identityFile}`
+        : `已将公钥部署到「${host.label}」，主机已切换为密钥登录（私钥：${result.identityFile}）`, "success");
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setDeployingKey(false);
     }
   }
 
@@ -134,16 +176,16 @@ function HostEditor({ host, onClose, onSaved }: {
 
   return createPortal(
     <div className="modal-backdrop remote-editor-backdrop" onClick={e => {
-      if (!busy && e.target === e.currentTarget) onClose();
+      if (!formBusy && e.target === e.currentTarget) onClose();
     }}>
       <form ref={dialog} className="modal remote-editor" role="dialog" tabIndex={-1} aria-modal="true"
         aria-label={title} autoComplete="off" onSubmit={submit}>
         <header className="modal-header">
           <h3>{title}</h3>
-          <button type="button" className="icon-btn" aria-label="关闭" disabled={busy} onClick={onClose}><IconClose /></button>
+          <button type="button" className="icon-btn" aria-label="关闭" disabled={formBusy} onClick={onClose}><IconClose /></button>
         </header>
         <div className="modal-body">
-          <fieldset className="rh-fields" disabled={busy}>
+          <fieldset className="rh-fields" disabled={formBusy}>
             {host?.state === "connected" && <span className="rh-warning">更改连接地址或认证配置会断开这台主机上已打开的终端。</span>}
             <label className="rh-field">名称
               <input className="input" autoFocus required maxLength={200} placeholder="实验室服务器"
@@ -188,6 +230,44 @@ function HostEditor({ host, onClose, onSaved }: {
                 placeholder={host ? "留空则保持不变" : "留空则在连接时按需输入"} />
               <span className="rh-hint">仅用于本次连接，不写入磁盘。{host && "更换登录目标后需重新输入。"}</span>
             </label>}
+            {host && method === "password" && <div className="rh-deploy">
+              <div className="rh-deploy-header">
+                <strong>改用密钥登录</strong>
+                <span className="rh-hint">使用上方填写的登录密码把公钥写入远端 ~/.ssh/authorized_keys，成功后自动切换为密钥认证；密码不会保存。</span>
+              </div>
+              <div className="mode-segmented rh-key-source" role="group" aria-label="密钥来源">
+                <button type="button" aria-pressed={keySource === "generate"} className={keySource === "generate" ? "active" : ""}
+                  onClick={() => { setKeySource("generate"); setError(""); }}>生成新密钥</button>
+                <button type="button" aria-pressed={keySource === "existing"} className={keySource === "existing" ? "active" : ""}
+                  onClick={() => { setKeySource("existing"); setError(""); }}>使用已有私钥</button>
+              </div>
+              {keySource === "generate" ? (
+                <span className="rh-hint">将在本机 ~/.ssh 目录生成新的 ed25519 密钥对。</span>
+              ) : <>
+                <div className="rh-field">
+                  <label htmlFor="rh-deploy-key">私钥文件</label>
+                  <div className="rh-file">
+                    <input id="rh-deploy-key" className="input rh-code" maxLength={4096} spellCheck={false}
+                      placeholder="~/.ssh/id_ed25519" value={deployKeyFile}
+                      onChange={e => setDeployKeyFile(e.target.value)} />
+                    <button className="btn" type="button" onClick={chooseDeployKeyFile}
+                      disabled={!window.__HAOAGENT_TERMINAL__?.chooseIdentityFile}>
+                      <IconFolder />选择文件
+                    </button>
+                  </div>
+                </div>
+                <label className="rh-field">私钥口令（如有）
+                  <input type="password" className="input" autoComplete="new-password" maxLength={16384}
+                    value={deployPassphrase} onChange={e => setDeployPassphrase(e.target.value)} />
+                </label>
+              </>}
+              <button type="button" className="btn" disabled={formBusy} onClick={() => void deployKey()}>
+                {deployingKey ? "正在部署密钥…" : "用密码部署密钥并切换"}
+              </button>
+            </div>}
+            {!host && method === "password" && (
+              <span className="rh-hint">保存主机后，可在编辑主机中用登录密码一键配置密钥登录。</span>
+            )}
             {method === "keyboard-interactive" && <span className="rh-hint">连接时按主机提示输入验证码或其他认证信息。</span>}
             <details className="rh-advanced">
               <summary>高级设置<IconChevronRight /></summary>
@@ -232,8 +312,8 @@ function HostEditor({ host, onClose, onSaved }: {
         </div>
         {(error || proxyError) && <div role="alert" className="rh-error">{proxyError || error}</div>}
         <footer className="modal-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={busy || !!proxyError}>{busy ? "保存中…" : "保存主机"}</button>
+          <button type="button" className="btn" disabled={formBusy} onClick={onClose}>取消</button>
+          <button className="btn primary" disabled={formBusy || !!proxyError}>{busy ? "保存中…" : "保存主机"}</button>
         </footer>
       </form>
     </div>, document.body,
@@ -323,12 +403,12 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
 
 export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, error, onRetry, onOpenTerminal, onAddProject }: Props) {
   const [editor, setEditor] = useState<RemoteHostSummary | "new">();
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; tone: "error" | "success" }>({ text: "", tone: "error" });
   const [busyId, setBusyId] = useState("");
   useEffect(() => {
     if (!ready) {
       setEditor(undefined);
-      setNotice("");
+      setNotice({ text: "", tone: "error" });
     }
   }, [ready]);
 
@@ -339,22 +419,22 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
       { title: "删除远程主机", confirmLabel: "删除主机", danger: true },
     )) return;
     setBusyId(host.id);
-    setNotice("");
+    setNotice({ text: "", tone: "error" });
     try {
       if (operation === "delete") await api.deleteRemoteHost(host.id);
       else if (operation === "disconnect") await api.disconnectRemoteHost(host.id);
       else await api.connectRemoteHost(host.id);
       await onRemoteHostsChange();
-    } catch (err) { setNotice(message(err)); }
+    } catch (err) { setNotice({ text: message(err), tone: "error" }); }
     finally { setBusyId(""); }
   }
-  function saved(warning: string) {
+  function saved(warning: string, tone: "error" | "success" = "error") {
     setEditor(undefined);
-    setNotice(warning);
-    void onRemoteHostsChange().catch(() => setNotice("主机已保存，请刷新主机列表。"));
+    setNotice({ text: warning, tone });
+    void onRemoteHostsChange().catch(() => setNotice({ text: "主机已保存，请刷新主机列表。", tone: "error" }));
   }
   const add = <button type="button" className="btn primary" onClick={() => {
-    setNotice("");
+    setNotice({ text: "", tone: "error" });
     setEditor("new");
   }}><IconPlus size={14} />添加主机</button>;
   return <div className="remote-hosts">
@@ -370,7 +450,8 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
       <span role="status">{error || "正在连接桌面服务…"}</span>
       <button type="button" className="btn sm" onClick={onRetry}>重试</button>
     </div>}
-    {notice && <div role="alert" className="rh-error">{notice}</div>}
+    {notice.text && <div role={notice.tone === "success" ? "status" : "alert"}
+      className={notice.tone === "success" ? "rh-success" : "rh-error"}>{notice.text}</div>}
     {ready && <>
       {remoteHosts.length === 0 ? <div className="rh-empty">
         <span className="mcp-row-icon"><IconTerminal size={19} /></span>
@@ -401,7 +482,7 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
                 {connected ? "断开" : connecting ? "取消连接" : "连接"}
               </button>
               <button type="button" className="icon-btn" aria-label="编辑" title="编辑" disabled={!!busyId || connecting}
-                onClick={() => { setNotice(""); setEditor(host); }}><IconEdit /></button>
+                onClick={() => { setNotice({ text: "", tone: "error" }); setEditor(host); }}><IconEdit /></button>
               <button type="button" className="icon-btn rh-delete" aria-label="删除" title="删除" disabled={!!busyId}
                 onClick={() => action(host, "delete")}><IconTrash /></button>
             </div>

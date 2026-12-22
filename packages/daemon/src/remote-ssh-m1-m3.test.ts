@@ -132,6 +132,10 @@ describe("SSH Remote Projects M1-M3", () => {
         env: { HAOAGENT_HUB_TOKEN: "hb_123" },
       });
       expect(cmd).toContain("cd -- '/srv/my app' && exec env HAOAGENT_HUB_TOKEN='hb_123' 'codex' 'app-server' '--model' 'gpt-5'\\''s'");
+      // Non-interactive SSH never sources ~/.bashrc; user-level Node managers such as `n`
+      // (~/.n/bin) must be on PATH or remote CLI probes report them as not installed.
+      expect(cmd).toContain('${N_PREFIX:-$HOME/.n}/bin');
+      expect(cmd).toContain("$HOME/.local/share/fnm/aliases/default/bin");
       expect(() => buildRemoteSpawnCommand({ command: "C:\\bin\\claude.exe", args: [], cwd: "/srv/app" })).toThrow();
     });
 

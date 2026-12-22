@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SshControlEvent, TerminalEvent } from "@haoagent/shared";
@@ -105,6 +105,77 @@ describe("SSH desktop gateway", () => {
     await desktop.take("ssh.authorized");
     await expect(open("/ssh/control", "https://example.invalid")).rejects.toThrow();
   });
+
+  it("deploys a key using the login password and switches the host to key auth", async ({ onTestFinished }) => {
+    const keys = ssh2.utils.generateKeyPairSync("ed25519");
+    const password = randomUUID();
+    const execCommands: string[] = [];
+    const server = new ssh2.Server({ hostKeys: [keys.private] }, client => {
+      client.on("error", () => {});
+      client.on("authentication", auth => {
+        if (auth.method === "password" && auth.username === "test" && auth.password === password) auth.accept();
+        else auth.reject(["password"]);
+      });
+      client.on("ready", () => client.on("session", accept => {
+        const session = accept();
+        session.on("exec", (acceptExec, _reject, info) => {
+          execCommands.push(info.command);
+          const stream = acceptExec();
+          stream.exit(0);
+          stream.end();
+        });
+      }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing SSH fixture address");
+
+    const created = await request("remote-hosts", "POST", {
+      label: "deploy", host: "127.0.0.1", port: address.port, username: "test", authMethod: "password",
+    });
+    expect(created.status).toBe(201);
+    const hostId = ((await created.json()) as { host: { id: string } }).host.id;
+    const control = await authorized("control");
+    const ackFor = async (id: string) => {
+      await vi.waitFor(() => expect(control.frames.some(f => f.type === "ssh.ack" && f.id === id)).toBe(true), timeout);
+      const index = control.frames.findIndex(f => f.type === "ssh.ack" && f.id === id);
+      return control.frames.splice(index, 1)[0] as Extract<Frame, { type: "ssh.ack" }>;
+    };
+
+    const deployId = randomUUID();
+    control.send({ type: "ssh.deploy_key", id: deployId, hostId, password, keySource: "generate" });
+    const hostKeyPrompt = await control.take("ssh.host_key_verification_required");
+    const decisionId = randomUUID();
+    control.send({
+      type: "ssh.host_key_decision", id: decisionId, hostId,
+      requestId: hostKeyPrompt.requestId, action: "accept-and-remember",
+    });
+    expect((await ackFor(decisionId)).error).toBeUndefined();
+    const deployAck = await ackFor(deployId);
+    expect(deployAck.error).toBeUndefined();
+    expect(deployAck.result?.generated).toBe(true);
+    const identityFile = deployAck.result!.identityFile;
+    expect(identityFile.startsWith(join(dataDir, "home", ".ssh"))).toBe(true);
+    expect(existsSync(identityFile)).toBe(true);
+    expect(execCommands).toHaveLength(1);
+    expect(execCommands[0]).toContain("$HOME/.ssh/authorized_keys");
+    expect(execCommands[0]).toContain(deployAck.result!.publicKey.split(" ")[1]);
+
+    const hosts = await (await request("remote-hosts")).json() as { hosts: Array<Record<string, unknown>> };
+    const updated = hosts.hosts.find(host => host.id === hostId)!;
+    expect(updated.authMethod).toBe("key");
+    expect(updated.identityFile).toBe(identityFile);
+    expect(JSON.stringify(hosts)).not.toContain(password);
+
+    const before = readdirSync(join(dataDir, "home", ".ssh")).sort();
+    const badId = randomUUID();
+    control.send({ type: "ssh.deploy_key", id: badId, hostId, password: "wrong-password", keySource: "generate" });
+    const badAck = await ackFor(badId);
+    expect(badAck.error).toContain("登录密码");
+    expect(readdirSync(join(dataDir, "home", ".ssh")).sort()).toEqual(before);
+  }, 20000);
 
   it("keeps the HTTP and WebSocket control capability separate from PTY access", async () => {
     for (const token of ["", daemon.sshDesktop.pty]) {
