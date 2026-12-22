@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  HostKeyDecision, RemoteHost, RemoteHostSummary, SshControlEvent, SshControlMessage, SshPrompt, TerminalBotOperationRequest,
+  DeployRemoteKeyResult, HostKeyDecision, RemoteHost, RemoteHostSummary, SshControlEvent, SshControlMessage, SshPrompt, TerminalBotOperationRequest,
 } from "@haoagent/shared";
 import { api, getApiBase, sshControlAccess } from "./api.js";
 
 type NewMessage<T = SshControlMessage> = T extends SshControlMessage ? Omit<T, "id"> : never;
-type Submit = (msg: NewMessage) => Promise<void>;
+type Submit = (msg: NewMessage, timeoutMs?: number) => Promise<unknown>;
 let submit: Submit | undefined;
 
-function send(msg: NewMessage) {
+function send<T = void>(msg: NewMessage, timeoutMs?: number): Promise<T> {
   if (!submit) return Promise.reject(new Error("认证通道已关闭，请重新连接"));
-  return submit(msg);
+  return submit(msg, timeoutMs) as Promise<T>;
 }
 
 export function setSshCredentials(host: RemoteHost, credentials: { password?: string; passphrase?: string }) {
@@ -24,6 +24,13 @@ export function submitRemoteHostCredential(hostId: string, requestId: string, va
 }
 export function submitHostKeyDecision(hostId: string, requestId: string, action: HostKeyDecision) {
   return send({ type: "ssh.host_key_decision", hostId, requestId, action });
+}
+export function deployRemoteHostKey(
+  hostId: string,
+  input: { password: string; keySource: "generate" | "existing"; identityFile?: string; passphrase?: string },
+) {
+  // SSH handshake, optional host-key confirmation and remote command can take longer than control replies.
+  return send<DeployRemoteKeyResult>({ type: "ssh.deploy_key", hostId, ...input }, 180_000);
 }
 
 /** One owner in App. The prompts survive closing Settings, but never a socket change. */
@@ -53,16 +60,16 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
   useEffect(() => {
     let socket: WebSocket | undefined;
     let cancelled = false;
-    const waiting = new Map<string, (error?: string) => void>();
-    const post: Submit = (msg) => new Promise((resolve, reject) => {
+    const waiting = new Map<string, (error?: string, result?: unknown) => void>();
+    const post: Submit = (msg, timeoutMs = 10_000) => new Promise((resolve, reject) => {
       if (!socket || socket.readyState !== WebSocket.OPEN) return reject(new Error("认证通道已关闭"));
       const id = crypto.randomUUID();
-      const timer = window.setTimeout(() => finish("等待认证回复超时"), 10_000);
-      function finish(error?: string) {
+      const timer = window.setTimeout(() => finish("等待认证回复超时"), timeoutMs);
+      function finish(error?: string, result?: unknown) {
         waiting.delete(id);
         window.clearTimeout(timer);
         if (error) reject(new Error(error));
-        else resolve();
+        else resolve(result);
       }
       waiting.set(id, finish);
       try { socket.send(JSON.stringify({ ...msg, id })); }
@@ -107,7 +114,7 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
             setPrompts(prev => prev.filter(p => p.requestId !== event.requestId));
             break;
           case "ssh.ack":
-            waiting.get(event.id)?.(event.error);
+            waiting.get(event.id)?.(event.error, event.result);
             break;
           case "ssh.terminal_op_requested":
             operation.current(event.op);

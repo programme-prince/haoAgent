@@ -7,7 +7,7 @@ import { browseRemoteDirectory, createRemoteDirectory, createRemoteWorkspaceFs }
 import {
   RemoteGitCloneInputSchema, RemoteMkdirInputSchema,
   SshControlMessageSchema, SshPtyMessageSchema, type HostKeyDecision, type SshControlEvent,
-  type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
+  type SshControlMessage, type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
 } from "@haoagent/shared";
 import { RemoteHostStore } from "../remote-host-store.js";
 import type { ProcessTransport } from "@haoagent/runtime";
@@ -151,6 +151,10 @@ export class SshGateway {
     const parsed = SshControlMessageSchema.safeParse(input);
     if (!parsed.success) throw new SshError("config", "认证响应格式不正确");
     const msg = parsed.data;
+    if (msg.type === "ssh.deploy_key") {
+      void this.handleDeployKey(msg);
+      return;
+    }
     const reply = (error?: string) => this.send({ type: "ssh.ack", id: msg.id, error });
     try {
       if (msg.type === "ssh.set_credentials") {
@@ -166,6 +170,16 @@ export class SshGateway {
       }
       reply();
     } catch (error) { reply(asSshError(error).message); }
+  }
+
+  private async handleDeployKey(msg: Extract<SshControlMessage, { type: "ssh.deploy_key" }>) {
+    try {
+      const result = await this.store.deployKey(msg.hostId, msg);
+      this.changed();
+      this.send({ type: "ssh.ack", id: msg.id, result });
+    } catch (error) {
+      this.send({ type: "ssh.ack", id: msg.id, error: asSshError(error).message });
+    }
   }
 
   attach(ws: WebSocket, mode: "control" | "pty") {

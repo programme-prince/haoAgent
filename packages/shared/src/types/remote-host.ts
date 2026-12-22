@@ -85,12 +85,24 @@ export type SshPrompt =
   | ({ type: "ssh.credential_requested"; requestId: string } & CredentialRequest)
   | ({ type: "ssh.host_key_verification_required"; requestId: string } & HostKeyVerificationRequest);
 
+export interface DeployRemoteKeyResult {
+  host: RemoteHost;
+  identityFile: string;
+  publicKey: string;
+  generated: boolean;
+}
+
 export type SshControlEvent = SshPrompt
   | { type: "ssh.authorized" }
   | { type: "ssh.terminal_op_requested"; op: TerminalBotOperationRequest }
   | { type: "ssh.request_closed"; hostId: string; requestId: string }
   | { type: "ssh.hosts_changed" }
-  | { type: "ssh.ack"; id: string; error?: string };
+  | { type: "ssh.ack"; id: string; error?: string; result?: DeployRemoteKeyResult };
+
+const secret = z.string().max(16384).refine(
+  value => !value.includes("\0") && new TextEncoder().encode(value).length <= 16384,
+  "凭据格式不正确或超过 16 KB",
+);
 
 export const SshControlMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({
@@ -105,6 +117,13 @@ export const SshControlMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("ssh.set_credentials"), id: z.string().uuid(), hostId: RemoteHostIdSchema,
     updatedAt: z.string().min(1),
     password: z.string().max(16384).optional(), passphrase: z.string().max(16384).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("ssh.deploy_key"), id: z.string().uuid(), hostId: RemoteHostIdSchema,
+    password: secret.refine(value => value.length > 0, "请输入登录密码"),
+    keySource: z.enum(["generate", "existing"]),
+    identityFile: field(4096).optional(),
+    passphrase: secret.optional(),
   }),
 ]);
 export type SshControlMessage = z.infer<typeof SshControlMessageSchema>;

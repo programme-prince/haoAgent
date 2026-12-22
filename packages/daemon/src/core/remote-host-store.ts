@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import type { DatabaseSync } from "node:sqlite";
 import type { Client, SFTPWrapper } from "ssh2";
 import {
   CreateRemoteHostInputSchema, RemoteHostSchema, UpdateRemoteHostInputSchema,
-  type RemoteHost, type RemoteHostSummary,
+  type DeployRemoteKeyResult, type RemoteHost, type RemoteHostSummary,
 } from "@haoagent/shared";
 import { credentialValid, type SshCredentials } from "./ssh/ssh-auth.js";
 import { SshConfigResolver } from "./ssh/ssh-config-resolver.js";
@@ -23,6 +24,9 @@ import {
 } from "./ssh/ssh-exec-transport.js";
 import { openSshPty, type SshPty } from "./ssh/ssh-pty.js";
 import { buildTmuxAttachCommand, killRemoteTmuxSession, remoteTmuxSessionAlive, SshPtyLeaseStore } from "./ssh/ssh-pty-leases.js";
+import {
+  deployAuthorizedKey, generateIdentityKey, publicKeyFromIdentityFile, removeGeneratedKey,
+} from "./ssh/ssh-key-deploy.js";
 import type { ProcessTransport } from "@haoagent/runtime";
 import type { SshPtyLeaseRecord } from "@haoagent/shared";
 
@@ -55,10 +59,12 @@ export class RemoteHostStore {
   private readonly idleTimers = new Map<string, NodeJS.Timeout>();
   private readonly sessions = new Map<string, number>();
   private readonly sftpChannels = new Map<string, { client: Client; promise: Promise<SFTPWrapper> }>();
+  private readonly home: string;
 
   constructor(private readonly db: DatabaseSync, dataDir: string, private readonly callbacks: SshConnectionCallbacks, home?: string) {
-    this.config = new SshConfigResolver(home);
-    this.keys = new SshHostKeys(dataDir, home);
+    this.home = home ?? homedir();
+    this.config = new SshConfigResolver(this.home);
+    this.keys = new SshHostKeys(dataDir, this.home);
     this.leases = new SshPtyLeaseStore(dataDir);
   }
 
@@ -161,6 +167,98 @@ export class RemoteHostStore {
       const timer = setTimeout(() => this.release(id), 10 * 60_000);
       this.idleTimers.set(id, timer.unref());
     }
+  }
+
+  /**
+   * One-shot SSH connection authenticated with the supplied password to install a public key
+   * in the remote ~/.ssh/authorized_keys, then switches the host to key authentication.
+   * The password is never persisted.
+   */
+  async deployKey(
+    id: string,
+    input: { password: string; keySource: "generate" | "existing"; identityFile?: string; passphrase?: string },
+  ): Promise<DeployRemoteKeyResult> {
+    const host = this.find(id);
+    if (!input.password || !credentialValid(input.password)) invalid("登录密码格式不正确");
+    if (input.passphrase && !credentialValid(input.passphrase)) invalid("私钥口令格式不正确");
+    let material: { identityFile: string; publicKeyLine: string; publicKeyBlob: string; generated: boolean };
+    if (input.keySource === "generate") {
+      material = generateIdentityKey(this.home, host.label || host.host);
+    } else {
+      if (!input.identityFile) invalid("请选择私钥文件");
+      const publicKey = await publicKeyFromIdentityFile(input.identityFile, input.passphrase);
+      material = { identityFile: input.identityFile, ...publicKey, generated: false };
+    }
+    try {
+      await this.deployKeyWithPassword(host, input.password, material.publicKeyLine, material.publicKeyBlob);
+      const updated = this.update(id, { authMethod: "key", identityFile: material.identityFile });
+      if (input.passphrase) {
+        // Keep the passphrase only in the daemon's ephemeral connection cache for the next connect.
+        try { this.setCredentials(id, updated.updatedAt, { passphrase: input.passphrase }); } catch { /* optional */ }
+      }
+      return {
+        host: updated,
+        identityFile: material.identityFile,
+        publicKey: material.publicKeyLine,
+        generated: material.generated,
+      };
+    } catch (error) {
+      if (material.generated) removeGeneratedKey(material.identityFile);
+      throw error;
+    }
+  }
+
+  private deployKeyWithPassword(
+    host: RemoteHost,
+    password: string,
+    publicKeyLine: string,
+    publicKeyBlob: string,
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let connection: SshConnection | undefined;
+      const finish = (error?: unknown) => {
+        if (settled) return;
+        settled = true;
+        connection?.dispose();
+        if (error) reject(error);
+        else resolve();
+      };
+      const tempHost: RemoteHost = {
+        ...host, authMethod: "password", identityFile: undefined, identitiesOnly: false, agentForward: false,
+      };
+      try {
+        connection = new SshConnection(tempHost, {
+          ...this.callbacks,
+          onStateChange: (_hostId, state, error) => {
+            if (state === "connected") {
+              void (async () => {
+                try {
+                  const transport = connection!.connectedClient();
+                  await deployAuthorizedKey(transport.client, transport.signal, publicKeyLine, publicKeyBlob);
+                  finish();
+                } catch (cause) {
+                  finish(cause);
+                }
+              })();
+              return;
+            }
+            if (state === "auth-failed" || state === "error" || state === "reconnection-failed") {
+              finish(new SshError(state === "auth-failed" ? "auth" : "config", error || "无法使用登录密码连接远程主机"));
+            } else if (state === "disconnected") {
+              finish(new SshError("cancelled", "已取消密钥部署"));
+            }
+          },
+          onCredentialRequest: async () => {
+            throw new SshError("auth", "登录密码不正确，请检查密码后重试");
+          },
+        }, { config: this.config, keys: this.keys, reconnectDelays: [] });
+        connection.setCredentials({ password });
+        connection.connect();
+      } catch (error) {
+        finish(error);
+      }
+    });
   }
 
   connect(id: string) {

@@ -18,7 +18,7 @@ function expandHome(file: string) {
   return /^~[\\/]/.test(file) ? path.join(homedir(), file.slice(2)) : file;
 }
 
-async function readKeyFile(filename: string): Promise<Buffer> {
+export async function readKeyFile(filename: string): Promise<Buffer> {
   const file = expandHome(filename);
   if (!path.isAbsolute(file) || (process.platform === "win32" && !/^[a-z]:[\\/][^:]+$/i.test(file))) {
     throw new SshError("config", "请选择本机私钥文件的绝对路径");
