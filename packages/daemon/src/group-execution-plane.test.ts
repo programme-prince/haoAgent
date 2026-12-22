@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ApprovalRecord, BotDispatchDetail, ChannelRecord, ProjectRecord } from "@haoagent/shared";
+import type { ApprovalRecord, BotDispatchDetail, ChannelRecord, MessageRecord, ProjectRecord } from "@haoagent/shared";
 import {
   buildProjectDispatchPrompt,
   deriveSessionTitleFromPrompt,
@@ -285,6 +285,466 @@ describe("group execution plane integration", () => {
     engine.releaseWorkspaceDispatch(repoRoot, "dsp_a");
     engine.releaseWorkspaceDispatch(repoRoot, "dsp_c");
   });
+
+  async function waitForCondition(check: () => boolean, timeoutMs = 3000): Promise<void> {
+    const started = Date.now();
+    while (!check()) {
+      if (Date.now() - started > timeoutMs) throw new Error("waitForCondition timed out");
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+
+  function fakeLongReplySession(text: string) {
+    return {
+      id: "sess_long_reply",
+      externalSessionId: "ext_long_reply",
+      async *sendTurn() {
+        yield { type: "session_ready", externalSessionId: "ext_long_reply" };
+        yield { type: "text_delta", text };
+        yield { type: "turn_complete", stopReason: "end_turn", finalText: text };
+      },
+      async resolveApproval() {},
+      async cancelTurn() {},
+      async close() {},
+    };
+  }
+
+  function dispatchBlocksOf(messages: MessageRecord[], dispatchId: string) {
+    const result: Array<{ messageId: string; content: string; block: Record<string, unknown> }> = [];
+    for (const msg of messages) {
+      for (const block of msg.blocks ?? []) {
+        if (block.type === "bot_dispatch" && (block as { dispatchId?: string }).dispatchId === dispatchId) {
+          result.push({ messageId: msg.id, content: msg.content, block: block as unknown as Record<string, unknown> });
+        }
+      }
+    }
+    return result;
+  }
+
+  it("returns full raw text as reply_text for project waitReply=true while keeping the short group receipt", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "长文派活群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id],
+      projectId: project.id,
+    });
+    const longReply = [
+      "这是完整正文开头 " + "长内容".repeat(500),
+      GROUP_RESULT_START_MARKER,
+      "- **状态**：已完成",
+      "- **核心结论**：群回执只保留这段短摘要",
+      GROUP_RESULT_END_MARKER,
+      "完整正文结尾 END_OF_LONG_REPLY",
+    ].join("\n");
+    const spy = vi
+      .spyOn(daemon.runtimeManager, "createSession")
+      .mockImplementation(async () => fakeLongReplySession(longReply) as never);
+    try {
+      const res = await daemon.collabEngine.sendToBot(
+        { botId: master.id, channelId: group.id, traceId: "tr_long", hopDepth: 0, issuedAt: Date.now() },
+        {
+          targetBotId: coder.id,
+          message: "请输出完整长文审查结论",
+          waitReply: true,
+          notifyOnComplete: false,
+          timeoutSec: 30,
+        }
+      );
+      expect(res.session_mode).toBe("new_project_session");
+      const replyText = String(res.reply_text ?? "");
+      expect(replyText.length).toBeGreaterThan(1200);
+      expect(replyText).toContain("END_OF_LONG_REPLY");
+      expect(replyText).toContain("长内容".repeat(480));
+
+      const messages = daemon.collabEngine.listMessages(group.id, 100);
+      const receipt = messages.find(
+        (m) => m.senderType === "bot" && m.content.includes("群回执只保留这段短摘要")
+      );
+      expect(receipt).toBeTruthy();
+      expect(receipt!.content).not.toContain("END_OF_LONG_REPLY");
+      expect(receipt!.content.length).toBeLessThan(600);
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20_000);
+
+  it("rejects explicit and auto reuse of DMs from another group or with no source group", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const ctx = { botId: master.id, traceId: "tr_cross", hopDepth: 0, issuedAt: Date.now() };
+    const mkGroup = async (name: string) =>
+      (await apiReq<{ channel: ChannelRecord }>("channels", {
+        type: "group",
+        name,
+        masterBotId: master.id,
+        memberBotIds: [master.id, coder.id],
+        projectId: project.id,
+      })).channel;
+    const g1 = await mkGroup("来源群一");
+    const g2 = await mkGroup("来源群二");
+
+    const first = await daemon.collabEngine.sendToBot({ ...ctx, channelId: g1.id }, {
+      targetBotId: coder.id,
+      message: "在群一创建项目会话",
+      waitReply: true,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    const dmFromG1 = String(first.target_channel_id);
+    expect(dmFromG1).toBeTruthy();
+
+    await expect(
+      daemon.collabEngine.sendToBot({ ...ctx, channelId: g2.id }, {
+        targetBotId: coder.id,
+        message: "跨群误复用",
+        sessionMode: "reuse",
+        targetSessionId: dmFromG1,
+        waitReply: true,
+        notifyOnComplete: false,
+        timeoutSec: 30,
+      })
+    ).rejects.toThrow(/不属于当前群聊/);
+
+    const manualDm = daemon.collabEngine.createBotSession(
+      coder.id,
+      { runtimeType: "mock", projectId: project.id, name: "手工无来源会话" },
+      { workspaceRoot: repoRoot, projectId: project.id }
+    );
+    await expect(
+      daemon.collabEngine.sendToBot({ ...ctx, channelId: g1.id }, {
+        targetBotId: coder.id,
+        message: "复用无来源 DM",
+        sessionMode: "reuse",
+        targetSessionId: manualDm.id,
+        waitReply: true,
+        notifyOnComplete: false,
+        timeoutSec: 30,
+      })
+    ).rejects.toThrow(/不属于当前群聊/);
+
+    // Auto reuse by itemId must also validate sourceGroupId against stale dispatch rows.
+    const fromG2 = await daemon.collabEngine.sendToBot({ ...ctx, channelId: g2.id }, {
+      targetBotId: coder.id,
+      message: "在群二创建项目会话",
+      waitReply: true,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    const dmFromG2 = String(fromG2.target_channel_id);
+    const db = (daemon.collabEngine as unknown as { db: import("node:sqlite").DatabaseSync }).db;
+    db.prepare(
+      `INSERT INTO bot_dispatches
+         (id, channel_id, from_bot_id, started_at_ms, sent_json, callback_status, target_bot_id, target_channel_id, session_mode, workspace_root, item_id)
+       VALUES ('dsp_stale_cross', ?, ?, ?, ?, 'off', ?, ?, 'reused_project_session', ?, 'item_cross')`
+    ).run(g1.id, master.id, Date.now(), JSON.stringify({ targetBotId: coder.id }), coder.id, dmFromG2, repoRoot);
+    const autoRes = await daemon.collabEngine.sendToBot({ ...ctx, channelId: g1.id }, {
+      targetBotId: coder.id,
+      message: "按 itemId 自动复用不得跨群",
+      itemId: "item_cross",
+      sessionMode: "auto",
+      waitReply: true,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    expect(String(autoRes.target_channel_id)).not.toBe(dmFromG2);
+    expect(daemon.collabEngine.getChannel(String(autoRes.target_channel_id))?.sourceGroupId).toBe(g1.id);
+  }, 30_000);
+
+  it("settles cancellation once: one receipt, one terminal progress, lock held until stop then released", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "取消竞态群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id],
+      projectId: project.id,
+    });
+    const events: Array<{ dispatchId?: string; status?: string; type: string }> = [];
+    const bus = (daemon.collabEngine as unknown as { eventBus: import("./core/event-bus.js").DaemonEventBus }).eventBus;
+    const unsubscribe = bus.subscribe((env) => {
+      if (env.channelId !== group.id) return;
+      const ev = env.event as { type: string; dispatchId?: string; status?: string };
+      if (ev.type === "dispatch.progress") events.push(ev);
+    });
+    try {
+      const sent = await daemon.collabEngine.sendToBot(
+        { botId: master.id, channelId: group.id, traceId: "tr_cancel", hopDepth: 0, issuedAt: Date.now() },
+        {
+          targetBotId: coder.id,
+          message: "[SLOW_TURN] 请执行一个较长任务用于取消竞态验证",
+          expectedWrite: true,
+          waitReply: false,
+          notifyOnComplete: false,
+          timeoutSec: 30,
+        }
+      );
+      const dispatchId = String(sent.dispatch_id);
+      const targetChannelId = String(sent.target_channel_id);
+      const activeTurns = (daemon.collabEngine as unknown as { activeTurns: Map<string, { dispatchId?: string }> }).activeTurns;
+      await waitForCondition(() => [...activeTurns.values()].some((t) => t.dispatchId === dispatchId));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+
+      const cancelled = await daemon.collabEngine.cancelGroupDispatch(group.id, dispatchId);
+      expect(cancelled.cancelled).toBe(true);
+      await waitForCondition(() => ![...activeTurns.values()].some((t) => t.dispatchId === dispatchId));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      expect(daemon.collabEngine.isSessionBusy?.(targetChannelId)).toBeFalsy;
+      const dispatches = daemon.collabEngine.listChannelDispatches(group.id);
+      const row = dispatches.find((d) => d.id === dispatchId);
+      expect(row?.status).toBe("cancelled");
+
+      const terminalEvents = events.filter(
+        (e) => e.dispatchId === dispatchId && ["completed", "error", "timeout", "cancelled"].includes(String(e.status))
+      );
+      expect(terminalEvents).toHaveLength(1);
+      expect(terminalEvents[0].status).toBe("cancelled");
+
+      const groupMessages = daemon.collabEngine.listMessages(group.id, 100);
+      const receipts = dispatchBlocksOf(groupMessages, dispatchId).filter(
+        (item) => item.block.kind === "failed" || item.block.status === "cancelled"
+      );
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0].content).toContain("取消");
+
+      const secondCancel = await daemon.collabEngine.cancelGroupDispatch(group.id, dispatchId);
+      expect(secondCancel.cancelled).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(dispatchBlocksOf(daemon.collabEngine.listMessages(group.id, 100), dispatchId).filter(
+        (item) => item.block.kind === "failed" || item.block.status === "cancelled"
+      )).toHaveLength(1);
+      expect(events.filter(
+        (e) => e.dispatchId === dispatchId && ["completed", "error", "timeout", "cancelled"].includes(String(e.status))
+      )).toHaveLength(1);
+
+      const engine = daemon.collabEngine as unknown as {
+        acquireWorkspaceDispatch: (ws: string, entry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean }) => string | null;
+        releaseWorkspaceDispatch: (ws: string, dispatchId: string) => void;
+      };
+      const conflict = engine.acquireWorkspaceDispatch(repoRoot, {
+        dispatchId: "dsp_probe_after_cancel",
+        botId: coder.id,
+        targetChannelId: "probe",
+        expectedWrite: true,
+      });
+      expect(conflict).toBeNull();
+      engine.releaseWorkspaceDispatch(repoRoot, "dsp_probe_after_cancel");
+    } finally {
+      unsubscribe();
+    }
+  }, 20_000);
+
+  it("does not let cancelling an old dispatch abort a newer turn in the same project session", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "旧任务取消群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id],
+      projectId: project.id,
+    });
+    const ctx = { botId: master.id, channelId: group.id, traceId: "tr_old", hopDepth: 0, issuedAt: Date.now() };
+    const current = await daemon.collabEngine.sendToBot(ctx, {
+      targetBotId: coder.id,
+      message: "[SLOW_TURN] 新任务正在执行",
+      waitReply: false,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    const currentId = String(current.dispatch_id);
+    const targetChannelId = String(current.target_channel_id);
+    const activeTurns = (daemon.collabEngine as unknown as { activeTurns: Map<string, { dispatchId?: string }> }).activeTurns;
+    await waitForCondition(() => [...activeTurns.values()].some((t) => t.dispatchId === currentId));
+
+    const db = (daemon.collabEngine as unknown as { db: import("node:sqlite").DatabaseSync }).db;
+    db.prepare(
+      `INSERT INTO bot_dispatches
+         (id, channel_id, from_bot_id, started_at_ms, sent_json, callback_status, target_bot_id, target_channel_id, session_mode, workspace_root, expected_write)
+       VALUES ('dsp_old_cancelled', ?, ?, ?, ?, 'off', ?, ?, 'reused_project_session', ?, 1)`
+    ).run(
+      group.id,
+      master.id,
+      Date.now() - 60_000,
+      JSON.stringify({ type: "bot_dispatch", dispatchId: "dsp_old_cancelled", targetBotId: coder.id, targetChannelId, sessionMode: "reused_project_session", fromBotId: master.id, waitReply: false, status: "running", summary: "old" }),
+      coder.id,
+      targetChannelId,
+      repoRoot
+    );
+    const oldCancel = await daemon.collabEngine.cancelGroupDispatch(group.id, "dsp_old_cancelled");
+    expect(oldCancel.cancelled).toBe(true);
+    // The newer turn must still be running, then finish normally as completed.
+    expect([...activeTurns.values()].some((t) => t.dispatchId === currentId)).toBe(true);
+    await waitForCondition(() => ![...activeTurns.values()].some((t) => t.dispatchId === currentId), 5000);
+    await waitForCondition(
+      () => daemon.collabEngine.listChannelDispatches(group.id).find((d) => d.id === currentId)?.status === "completed",
+      3000
+    );
+    const currentRow = daemon.collabEngine.listChannelDispatches(group.id).find((d) => d.id === currentId);
+    expect(currentRow?.status).toBe("completed");
+  }, 20_000);
+
+  it("leaves no orphan session on lock conflict and releases the lock when a turn rejects", async () => {
+    const { master, coder, reviewer } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "锁与异常群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id, reviewer.id],
+      projectId: project.id,
+    });
+    const ctx = { botId: master.id, channelId: group.id, traceId: "tr_lock", hopDepth: 0, issuedAt: Date.now() };
+    const activeTurns = (daemon.collabEngine as unknown as { activeTurns: Map<string, { dispatchId?: string }> }).activeTurns;
+    const first = await daemon.collabEngine.sendToBot(ctx, {
+      targetBotId: coder.id,
+      message: "[SLOW_TURN] 占用写锁",
+      expectedWrite: true,
+      waitReply: false,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    const firstId = String(first.dispatch_id);
+    await waitForCondition(() => [...activeTurns.values()].some((t) => t.dispatchId === firstId));
+
+    const channelCount = daemon.collabEngine.listChannels(true).length;
+    await expect(
+      daemon.collabEngine.sendToBot({ ...ctx, traceId: "tr_conflict" }, {
+        targetBotId: reviewer.id,
+        message: "冲突的写任务",
+        expectedWrite: true,
+        waitReply: true,
+        notifyOnComplete: false,
+        timeoutSec: 30,
+      })
+    ).rejects.toThrow(/create_worktree/);
+    expect(daemon.collabEngine.listChannels(true).length).toBe(channelCount);
+    expect(
+      daemon.collabEngine
+        .listChannels(true)
+        .some((c) => c.type === "dm" && c.memberBotIds[0] === reviewer.id && c.sourceGroupId === group.id)
+    ).toBe(false);
+
+    await daemon.collabEngine.cancelGroupDispatch(group.id, firstId);
+    await waitForCondition(() => ![...activeTurns.values()].some((t) => t.dispatchId === firstId));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const spy = vi.spyOn(daemon.collabEngine, "runBotTurn").mockRejectedValueOnce(new Error("boom turn"));
+    try {
+      await expect(
+        daemon.collabEngine.sendToBot({ ...ctx, traceId: "tr_boom" }, {
+          targetBotId: coder.id,
+          message: "会抛出异常的任务",
+          expectedWrite: true,
+          waitReply: true,
+          notifyOnComplete: false,
+          timeoutSec: 30,
+        })
+      ).rejects.toThrow(/boom turn/);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    } finally {
+      spy.mockRestore();
+    }
+    const engine = daemon.collabEngine as unknown as {
+      acquireWorkspaceDispatch: (ws: string, entry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean }) => string | null;
+      releaseWorkspaceDispatch: (ws: string, dispatchId: string) => void;
+    };
+    const probe = engine.acquireWorkspaceDispatch(repoRoot, {
+      dispatchId: "dsp_probe_after_error",
+      botId: coder.id,
+      targetChannelId: "probe",
+      expectedWrite: true,
+    });
+    expect(probe).toBeNull();
+    engine.releaseWorkspaceDispatch(repoRoot, "dsp_probe_after_error");
+  }, 20_000);
+
+  it("syncs the same project message to the group idempotently and reports actual wake results", async () => {
+    const { master, coder } = seedBots();
+    const { project } = await apiReq<{ project: ProjectRecord }>("projects", { root: repoRoot });
+    const { channel: group } = await apiReq<{ channel: ChannelRecord }>("channels", {
+      type: "group",
+      name: "同步回群幂等群",
+      masterBotId: master.id,
+      memberBotIds: [master.id, coder.id],
+      projectId: project.id,
+    });
+    const ctx = { botId: master.id, channelId: group.id, traceId: "tr_sync", hopDepth: 0, issuedAt: Date.now() };
+    const first = await daemon.collabEngine.sendToBot(ctx, {
+      targetBotId: coder.id,
+      message: "项目任务一",
+      itemId: "item_sync",
+      waitReply: true,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    const dmId = String(first.target_channel_id);
+    const dmMessages = daemon.collabEngine.listMessages(dmId, 100);
+    const firstBotMsg = [...dmMessages].reverse().find((m) => m.senderType === "bot" && m.status === "done");
+    expect(firstBotMsg).toBeTruthy();
+
+    const sync1 = await daemon.collabEngine.syncSessionToGroup(dmId, {
+      wakeMaster: true,
+      messageId: firstBotMsg!.id,
+    });
+    expect(sync1.wokeMaster).toBe(true);
+    const syncMessages1 = daemon.collabEngine
+      .listMessages(group.id, 100)
+      .filter((m) => m.traceId === `sync_${firstBotMsg!.id}`);
+    expect(syncMessages1).toHaveLength(1);
+    expect(syncMessages1[0].id).toBe(sync1.receiptMessageId);
+    await waitForCondition(() => !daemon.collabEngine.listChannels().find((c) => c.id === group.id)?.session?.busy);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const sync2 = await daemon.collabEngine.syncSessionToGroup(dmId, {
+      wakeMaster: true,
+      messageId: firstBotMsg!.id,
+    });
+    expect(sync2.receiptMessageId).toBe(sync1.receiptMessageId);
+    expect(sync2.summary).toBe(sync1.summary);
+    expect(sync2.wokeMaster).toBe(false);
+    expect(
+      daemon.collabEngine.listMessages(group.id, 200).filter((m) => m.traceId === `sync_${firstBotMsg!.id}`)
+    ).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const wakeMessages = daemon.collabEngine
+      .listMessages(group.id, 200)
+      .filter((m) => m.traceId === `sync_wake_${sync1.receiptMessageId}`);
+    expect(wakeMessages.length).toBeLessThanOrEqual(1);
+
+    // Second message: a rejected wake must report false rather than fake success.
+    const second = await daemon.collabEngine.sendToBot({ ...ctx, traceId: "tr_sync2" }, {
+      targetBotId: coder.id,
+      message: "项目任务二",
+      itemId: "item_sync",
+      waitReply: true,
+      notifyOnComplete: false,
+      timeoutSec: 30,
+    });
+    const secondBotMsg = [...daemon.collabEngine.listMessages(String(second.target_channel_id), 100)]
+      .reverse()
+      .find((m) => m.senderType === "bot" && m.status === "done");
+    expect(secondBotMsg).toBeTruthy();
+    const wakeSpy = vi.spyOn(daemon.collabEngine, "runBotTurn").mockRejectedValueOnce(new Error("wake failed"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const sync3 = await daemon.collabEngine.syncSessionToGroup(dmId, {
+        wakeMaster: true,
+        messageId: secondBotMsg!.id,
+      });
+      expect(sync3.wokeMaster).toBe(false);
+      expect(
+        daemon.collabEngine.listMessages(group.id, 200).filter((m) => m.traceId === `sync_${secondBotMsg!.id}`)
+      ).toHaveLength(1);
+    } finally {
+      wakeSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  }, 30_000);
 
   it("bubbles pending approvals from dispatched project session to origin group", async () => {
     const { master, coder } = seedBots();
