@@ -1251,7 +1251,7 @@ export function App() {
       showToastMsg("该会话已不存在或已归档");
       return;
     }
-    if (target.type === "dm" && target.memberBotIds[0]) {
+    if (target.type === "dm" && !target.projectId && target.memberBotIds[0]) {
       expandBot(target.memberBotIds[0]);
     }
     const parentId = target.session?.parentSessionId;
@@ -5622,9 +5622,7 @@ export function App() {
                             )}
                             <div className="bot-avatar-wrap">
                               <BotAvatar value={bot.avatar} />
-                              {bot.status === "busy" || hasBusySubSession ? (
-                                <span className="bot-avatar-status activity-spinner" title="运行中" />
-                              ) : !showDmRoot && finishedChannels.has(dmId) ? (
+                              {!showDmRoot && finishedChannels.has(dmId) ? (
                                 <span className="bot-avatar-status session-unread-dot" title="有新的任务结果" />
                               ) : null}
                             </div>
@@ -5643,7 +5641,7 @@ export function App() {
                                     <span className="bot-row-name">{bot.name}</span>
                                     {!bot.enabled ? (
                                       <span className="bot-state-pill paused">已暂停</span>
-                                    ) : bot.status === "busy" ? (
+                                    ) : bot.status === "busy" || (isCollapsed && hasBusySubSession) ? (
                                       <span className="bot-state-pill busy">运行中</span>
                                     ) : null}
                                   </>

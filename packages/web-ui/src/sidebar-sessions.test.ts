@@ -179,7 +179,7 @@ describe("sidebar-sessions helpers", () => {
     expect(resolveProjectSessionGrouping({ sessionGrouping: "worktree" })).toBe("worktree");
   });
 
-  it("keeps single-bot project sessions flat while always showing bot avatars consistently", () => {
+  it("keeps single-bot project sessions flat and shows bot avatars only when not grouped by bot", () => {
     const root = "D:\\Desktop\\Agent\\haoAgent";
     const s1 = makeChannel({ id: "ch_p1", memberBotIds: ["haohao"], workspaceRoot: root });
     const s2 = makeChannel({ id: "ch_p2", memberBotIds: ["haohao"], workspaceRoot: `${root}\\` });
@@ -224,7 +224,7 @@ describe("sidebar-sessions helpers", () => {
       visibleRows: [a1, a1Sub, b1, a2],
     });
     expect(model.hasWorktrees).toBe(false);
-    expect(model.showBotAvatars).toBe(true);
+    expect(model.showBotAvatars).toBe(false);
     expect(model.hasMultipleBots).toBe(true);
     expect(model.botGroups.map((g) => ({ botId: g.botId, ids: g.rows.map((r) => r.id) }))).toEqual([
       { botId: "haohao", ids: ["ch_a1", "ch_a1_sub", "ch_a2"] },
@@ -263,7 +263,7 @@ describe("sidebar-sessions helpers", () => {
       visibleRows: [wtA, mainSessionA, mainSessionB, wtB],
     });
     expect(model.hasWorktrees).toBe(true);
-    expect(model.showBotAvatars).toBe(true);
+    expect(model.showBotAvatars).toBe(false);
     expect(model.hasMultipleBots).toBe(true);
     expect(model.groups.map((g) => ({
       label: g.label,

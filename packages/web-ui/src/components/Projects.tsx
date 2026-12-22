@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { BotConfig, ChannelRecord, CreateBotSessionInput, GitWorkspace, InteractiveRuntimeType, ProjectRecord } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconListTree, IconMoreHorizontal, IconPlus, IconSearch, IconSettings, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconListTree, IconMoreHorizontal, IconPlus, IconPrimarySession, IconSearch, IconSettings, IconSubSession, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
@@ -54,7 +54,7 @@ export function ProjectSidebar(props: {
   }, [active?.id]);
   useEffect(() => {
     const id = active?.projectId;
-    if (!id || !active) return;
+    if (!id || !active || active.type !== "dm") return;
     setOpen(true);
     setExpanded(prev => ({ ...prev, [id]: true }));
     const project = props.projects.find(p => p.id === id);
@@ -77,7 +77,7 @@ export function ProjectSidebar(props: {
       if (!prev[flatBotKey] && !prev[nestedBotKey]) return prev;
       return { ...prev, [flatBotKey]: false, [nestedBotKey]: false };
     });
-  }, [active?.id, active?.projectId, active?.workspaceRoot, active?.worktreeBranch, props.projects, props.channels]);
+  }, [active?.id, active?.type, active?.projectId, active?.workspaceRoot, active?.worktreeBranch, props.projects, props.channels]);
   const matches = (s: string) => s.toLowerCase().includes(query);
   const sessions = props.channels.filter(c => c.type === "dm" && c.projectId);
   const visibleProjects = props.projects.filter(p => showHidden || !p.preferences?.hidden);
@@ -111,6 +111,7 @@ export function ProjectSidebar(props: {
       c: ChannelRecord,
       indentLevel: 0 | 1 | 2,
       inWorktreeGroup: boolean,
+      inBotGroup: boolean,
       subsessionInfo?: {
         count: number;
         isOpen: boolean;
@@ -130,7 +131,11 @@ export function ProjectSidebar(props: {
         c.worktreeBranch,
         c.name,
       ].filter(Boolean);
-      const iconEl = (
+      const iconEl = inBotGroup ? (
+        <span className={`project-session-type-icon ${isChild ? "sub" : "primary"}`} aria-hidden="true">
+          {isChild ? <IconSubSession size={12.5} /> : <IconPrimarySession size={12.5} />}
+        </span>
+      ) : (
         <span className="project-session-avatar" title={bot?.name}>
           <BotAvatar value={bot?.avatar} size="xs" />
         </span>
@@ -228,6 +233,7 @@ export function ProjectSidebar(props: {
       c: ChannelRecord,
       indentLevel: 0 | 1 | 2,
       inWorktreeGroup: boolean,
+      inBotGroup: boolean,
       slice: {
         descendantIdsByRoot: Record<string, string[]>;
       },
@@ -251,6 +257,7 @@ export function ProjectSidebar(props: {
           c,
           indentLevel,
           inWorktreeGroup,
+          inBotGroup,
           subState
             ? {
                 count: childSessions.length,
@@ -285,6 +292,7 @@ export function ProjectSidebar(props: {
       sliceKey: string,
       indentLevel: 0 | 1 | 2,
       inWorktreeGroup: boolean,
+      inBotGroup: boolean,
     ) => {
       const showAll = Boolean(query || expandedSessionLists[sliceKey]);
       const slice = sliceVisibleProjectSessions({
@@ -295,7 +303,7 @@ export function ProjectSidebar(props: {
       const { visibleRoots, hiddenSessionCount, sessionListCanToggle } = slice;
       const moreIndentClass = indentLevel === 2 ? "in-nested-group" : indentLevel === 1 ? "in-group" : "";
       return <>
-        {visibleRoots.map(c => renderVisibleRoot(c, indentLevel, inWorktreeGroup, slice))}
+        {visibleRoots.map(c => renderVisibleRoot(c, indentLevel, inWorktreeGroup, inBotGroup, slice))}
         {sessionListCanToggle && (
           <button
             type="button"
@@ -321,14 +329,15 @@ export function ProjectSidebar(props: {
       const hasActiveInBotGroup = botGroup.rows.some(r => r.id === active?.id);
       const botGroupOpen = !collapsedBotGroups[botGroupKey] || !!query;
       const botGroupHasAttention = !botGroupOpen && botGroup.rows.some(r => props.attention.has(r.id));
+      const botGroupHasBusy = !botGroupOpen && botGroup.rows.some(r => Boolean(r.session?.busy));
       const rootCount = botGroup.rows.filter(
         r => !r.session?.parentSessionId || !botGroup.rows.some(p => p.id === r.session?.parentSessionId)
       ).length;
       return <div key={botGroupKey} className={`project-bot-group ${inWorktreeGroup ? "in-worktree" : ""}`}>
         <button
           type="button"
-          className={`project-bot-toggle ${inWorktreeGroup ? "in-worktree" : ""} ${!botGroupOpen && hasActiveInBotGroup ? "active" : ""}`}
-          title={`${botLabel}（${rootCount} 个会话）`}
+          className={`project-bot-toggle ${inWorktreeGroup ? "in-worktree" : ""} ${!botGroupOpen && hasActiveInBotGroup ? "active" : ""} ${botGroupHasBusy ? "is-busy" : ""}`}
+          title={`${botLabel}（${rootCount} 个会话）${botGroupHasBusy ? " · 运行中" : ""}`}
           aria-expanded={botGroupOpen}
           onClick={() => setCollapsedBotGroups(prev => ({ ...prev, [botGroupKey]: botGroupOpen }))}
         >
@@ -340,17 +349,20 @@ export function ProjectSidebar(props: {
           {botGroupHasAttention && <span className="session-unread-dot" />}
           <span className="project-worktree-count">{rootCount}</span>
         </button>
-        {botGroupOpen && renderSessionSlice(botGroup.rows, botGroupKey, inWorktreeGroup ? 2 : 1, inWorktreeGroup)}
+        {botGroupOpen && renderSessionSlice(botGroup.rows, botGroupKey, inWorktreeGroup ? 2 : 1, inWorktreeGroup, true)}
       </div>;
     });
     const sessionGrouping = resolveProjectSessionGrouping(project.preferences);
     const useWorktreeGrouping = sessionGrouping === "worktree" && groups.length > 0;
     const isRenamingProject = props.inlineRename?.kind === "project" && props.inlineRename.id === project.id;
+    const projectHasBusy = !shown && all.some(c => Boolean(c.session?.busy));
     return [<div key={project.id}>
-      <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""} ${isRenamingProject ? "is-renaming" : ""}`}>
+      <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""} ${projectHasBusy ? "is-busy" : ""} ${isRenamingProject ? "is-renaming" : ""}`}>
         {isRenamingProject ? (
           <div className="project-name">
-            <ProjectMark project={project} />
+            <span className="project-mark-wrap">
+              <ProjectMark project={project} />
+            </span>
             <InlineRenameInput
               initialValue={project.name}
               ariaLabel={`重命名项目 ${project.name}`}
@@ -361,8 +373,10 @@ export function ProjectSidebar(props: {
             />
           </div>
         ) : (
-          <button type="button" className="project-name" title={project.root} onClick={() => rows.length ? props.onOpen(rows[0].id) : create()}>
-            <ProjectMark project={project} />
+          <button type="button" className="project-name" title={projectHasBusy ? `${project.root}\n有会话运行中` : project.root} onClick={() => rows.length ? props.onOpen(rows[0].id) : create()}>
+            <span className="project-mark-wrap">
+              <ProjectMark project={project} />
+            </span>
             <span className="project-text">{project.name}</span>
             {project.preferences?.hidden && <small>已隐藏</small>}
           </button>
@@ -386,27 +400,30 @@ export function ProjectSidebar(props: {
         const hasActiveInGroup = group.rows.some(r => r.id === active?.id);
         const groupOpen = !collapsedWorktrees[groupKey] || !!query;
         const groupHasAttention = !groupOpen && group.rows.some(r => props.attention.has(r.id));
+        const groupHasBusy = !groupOpen && group.rows.some(r => Boolean(r.session?.busy));
         return <div key={groupKey} className="project-worktree-group">
-          <button type="button" className={`project-worktree-toggle ${!groupOpen && hasActiveInGroup ? "active" : ""}`}
-            title={`${group.label}\n${group.workspaceRoot}`}
+          <button type="button" className={`project-worktree-toggle ${!groupOpen && hasActiveInGroup ? "active" : ""} ${groupHasBusy ? "is-busy" : ""}`}
+            title={`${group.label}\n${group.workspaceRoot}${groupHasBusy ? "\n有会话运行中" : ""}`}
             aria-expanded={groupOpen}
             onClick={() => setCollapsedWorktrees(prev => ({ ...prev, [groupKey]: groupOpen }))}>
             <IconChevronRight size={11} className={`disclosure-chevron ${groupOpen ? "open" : ""}`} />
             {group.isWorktree ? <IconGitFork size={12} /> : <IconFolder size={12} />}
             <span className="project-text">{group.label}</span>
-            {groupHasAttention && <span className="session-unread-dot" />}
+            {groupHasAttention
+              ? <span className="session-unread-dot" />
+              : groupHasBusy && <span className="activity-spinner" title="运行中" aria-label="运行中" />}
             <span className="project-worktree-count">{group.rows.length}</span>
           </button>
           {groupOpen && (
             group.hasMultipleBots
               ? renderBotGroups(group.botGroups, groupKey, true)
-              : renderSessionSlice(group.rows, groupKey, 1, true)
+              : renderSessionSlice(group.rows, groupKey, 1, true, false)
           )}
         </div>;
       }) : (
         hasMultipleBots
           ? renderBotGroups(botGroups, project.id, false)
-          : renderSessionSlice(rows, project.id, 0, false)
+          : renderSessionSlice(rows, project.id, 0, false, false)
       ))}
     </div>];
   });

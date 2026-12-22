@@ -196,7 +196,8 @@ export function groupProjectRowsByBot(
 
 /**
  * Groups a project's visible sidebar sessions by workspace (main directory vs linked worktrees)
- * and categorizes sessions by owning Bot while always displaying Bot avatars consistently.
+ * and categorizes sessions by owning Bot. Single-bot lists keep Bot avatars on session rows,
+ * while multi-bot grouped lists omit duplicated avatars inside each Bot group.
  */
 export function buildProjectSidebarModel(params: {
   project: Pick<ProjectRecord, "root">;
@@ -213,7 +214,7 @@ export function buildProjectSidebarModel(params: {
 
   const botGroups = groupProjectRowsByBot(visibleRows);
   const hasMultipleBots = botGroups.length > 1;
-  const showBotAvatars = true;
+  const showBotAvatars = !hasMultipleBots;
 
   const groupMap = new Map<string, ProjectSessionGroup>();
   const orderedGroups: ProjectSessionGroup[] = [];
