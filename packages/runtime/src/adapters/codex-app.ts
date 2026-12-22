@@ -414,6 +414,7 @@ class CodexAppSession implements RuntimeSession {
     this.rpc = new StdioJsonRpcClient(binary, args, {
       cwd: options.cwd || process.cwd(),
       env: hubToken ? { ...options.runtimeConfig.env, HAOAGENT_HUB_TOKEN: hubToken } : options.runtimeConfig.env,
+      transport: options.transport,
     });
     this.externalSessionId = options.reviewOnly ? undefined : options.resumeExternalSessionId;
   }

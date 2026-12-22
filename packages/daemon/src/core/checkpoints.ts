@@ -84,6 +84,7 @@ export class Checkpoints {
 
   async begin(input: Input, cwd: string): Promise<Ticket | undefined> {
     const { channel, traceId, botId } = input;
+    if (channel.hostId) return;
     if (!channel.projectId && !channel.worktreeBranch) return;
     try {
       const turnId = this.userTurn(input);

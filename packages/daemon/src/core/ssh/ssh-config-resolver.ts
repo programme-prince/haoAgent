@@ -3,7 +3,7 @@ import { lstat, readFile, readdir } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { CreateRemoteHostInputSchema, type RemoteHost, type SshConfigHost } from "@haoagent/shared";
+import { CreateRemoteHostInputSchema, unsafeProxyCommand, type RemoteHost, type SshConfigHost } from "@haoagent/shared";
 import { SshError } from "./ssh-errors.js";
 import { sshPattern, type HostKeyOptions } from "./ssh-host-keys.js";
 
@@ -214,6 +214,8 @@ function resolveFields(nodes: Directive[], alias: string, home: string, override
   const file = (value: string) => localPath(expand(value), home, home);
   const identity = enabled(get("identityfile"));
   const agent = get("identityagent");
+  const rawProxyCmd = enabled(values.get("proxycommand")?.join(" "));
+  const safeProxyCmd = rawProxyCmd && !unsafeProxyCommand(rawProxyCmd) ? rawProxyCmd : undefined;
   const config: SshConfigHost = {
     configHost: alias, label: alias, host, port, username, source: "ssh-config",
     authMethod: identity ? "key" : "agent",
@@ -222,10 +224,14 @@ function resolveFields(nodes: Directive[], alias: string, home: string, override
       agent ? expand(agent).replace(/^~(?=[\\/])/, () => home) : undefined,
     identitiesOnly: affirmative(get("identitiesonly")),
     jumpHost: enabled(get("proxyjump")),
+    proxyCommand: safeProxyCmd,
     gssapiAuthentication: affirmative(get("gssapiauthentication")),
   };
-  if (config.jumpHost || config.gssapiAuthentication || enabled(values.get("proxycommand")?.join(" ")) || affirmative(get("proxyusefdpass")))
+  if (rawProxyCmd && !safeProxyCmd) {
+    warning = "ProxyCommand 含不支持的特殊字符，无法安全执行";
+  } else if (config.gssapiAuthentication || affirmative(get("proxyusefdpass"))) {
     warning = unsupported;
+  }
   if (enabled(get("knownhostscommand"))) warning = "当前不执行 KnownHostsCommand，请手动核对主机密钥配置";
   if (!CreateRemoteHostInputSchema.safeParse(config).success) throw configError("主机配置的地址、端口或路径格式无效");
   const strict = get("stricthostkeychecking");
@@ -284,7 +290,7 @@ export class SshConfigResolver {
   }
 
   async resolve(host: RemoteHost): Promise<{ host: RemoteHost } & HostKeyOptions> {
-    if (host.jumpHost || host.proxyCommand || host.gssapiAuthentication) throw configError(unsupported);
+    if (host.gssapiAuthentication) throw configError(unsupported);
     if (!host.configHost) return { host };
     const reader = new ConfigReader(this.home);
     const directives = await reader.read();
@@ -299,6 +305,8 @@ export class SshConfigResolver {
         identityFile: host.identityFile ?? config.identityFile,
         identityAgent: host.identityAgent ?? config.identityAgent,
         identitiesOnly: host.identitiesOnly ?? config.identitiesOnly,
+        jumpHost: host.jumpHost ?? config.jumpHost,
+        proxyCommand: host.proxyCommand ?? config.proxyCommand,
       },
     };
   }

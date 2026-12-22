@@ -253,12 +253,28 @@ export async function buildRemoteFileTree(
   return nodes;
 }
 
-export async function browseRemoteDirectory(fsImpl: WorkspaceFs, targetDir = "/"): Promise<{
+export async function browseRemoteDirectory(fsImpl: WorkspaceFs, targetDir = ""): Promise<{
   path: string;
+  home?: string;
   entries: Array<{ name: string; path: string; isDirectory: boolean }>;
 }> {
-  if (!validRemoteCwd(targetDir)) throw new SshError("config", "非法的远程目录路径");
-  const norm = targetDir === "/" ? "/" : targetDir.replace(/\/+$/, "");
+  let home: string | undefined;
+  try {
+    const resolvedHome = await fsImpl.realpath(".");
+    if (validRemoteCwd(resolvedHome)) {
+      home = resolvedHome === "/" ? "/" : resolvedHome.replace(/\/+$/, "");
+    }
+  } catch {
+    // Best-effort: fallback to "/" when SFTP server does not expose "." realpath.
+  }
+  const trimmed = targetDir.trim();
+  const effectiveDir = !trimmed || trimmed === "~"
+    ? (home || "/")
+    : trimmed.startsWith("~/") && home
+      ? `${home === "/" ? "" : home}${trimmed.slice(1)}`
+      : trimmed;
+  if (!validRemoteCwd(effectiveDir)) throw new SshError("config", "非法的远程目录路径");
+  const norm = effectiveDir === "/" ? "/" : effectiveDir.replace(/\/+$/, "");
   const st = await fsImpl.stat(norm);
   if (!st.isDirectory) throw new SshError("config", "指定路径不是目录");
   const entries = await fsImpl.readdir(norm);
@@ -270,7 +286,35 @@ export async function browseRemoteDirectory(fsImpl: WorkspaceFs, targetDir = "/"
       isDirectory: true,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-  return { path: norm, entries: result };
+  return { path: norm, ...(home ? { home } : {}), entries: result };
+}
+
+export async function createRemoteDirectory(
+  fsImpl: WorkspaceFs,
+  parentDir: string,
+  name: string
+): Promise<{ path: string }> {
+  if (!validRemoteCwd(parentDir)) throw new SshError("config", "非法的父目录路径");
+  const trimmed = name.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 160 ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(trimmed)
+  ) {
+    throw new SshError("config", "目录名称无效");
+  }
+  const normParent = parentDir === "/" ? "/" : parentDir.replace(/\/+$/, "");
+  const parentStat = await fsImpl.stat(normParent);
+  if (!parentStat.isDirectory) throw new SshError("config", "父路径不是目录");
+  const fullPath = normParent === "/" ? `/${trimmed}` : `${normParent}/${trimmed}`;
+  const existing = await remoteEntryExists(fsImpl, fullPath);
+  if (existing) throw new SshError("config", existing.isDirectory ? "目标目录已存在" : "存在同名文件");
+  await fsImpl.mkdir(fullPath);
+  return { path: fullPath };
 }
 
 function assertValidRemoteTreeRel(relative: unknown): string {

@@ -11,6 +11,8 @@ import type {
   RuntimeType,
 } from "@haoagent/shared";
 
+import type { ProcessTransport } from "./transport.js";
+
 export interface ReadContextUsageOptions {
   externalSessionId: string;
   cwd: string;
@@ -26,6 +28,9 @@ export interface StartSessionOptions {
   botName: string;
   channelId: string;
   cwd: string;
+  hostId?: string;
+  transport?: ProcessTransport;
+  disallowedTools?: string[];
   systemPrompt: string;
   mcpServers: McpServerConfig[];
   resumeExternalSessionId?: string;

@@ -37,6 +37,8 @@ export type TerminalPaneAgent = TerminalAgentLaunch & {
 export type Pane = {
   id: string; channelId: string; cwd: string; shell: TerminalShell; title: string;
   hostId?: string;
+  persist?: boolean;
+  leaseId?: string;
   status: "starting" | "running" | "exited";
   activity: TerminalActivitySnapshot;
   controlOwner: TerminalControlOwner;
@@ -66,7 +68,21 @@ const agentDisplayNames: Record<TerminalAgentId, string> = {
 export type Group = { root: string; id: string; channelId: string; cwd: string; layout: Layout; focus: string; panes: Pane[] };
 export type ShellTab = Group & Pick<Pane, "title" | "status" | "pid" | "activity">;
 
-export function useTerminals(channelId: string, cwd: string, enabled: boolean, defaultShell: TerminalShell, floating = false, onActivate?: () => void) {
+export interface RemoteTerminalContext {
+  hostId?: string;
+  host?: RemoteHostSummary;
+  onDisconnected?: (hostId: string, directory: string) => void;
+}
+
+export function useTerminals(
+  channelId: string,
+  cwd: string,
+  enabled: boolean,
+  defaultShell: TerminalShell,
+  floating = false,
+  onActivate?: () => void,
+  remoteContext?: RemoteTerminalContext
+) {
   const child = window.__HAOAGENT_WINDOW__?.channelId;
   const bridge = floating && child ? undefined : window.__HAOAGENT_TERMINAL__;
   const [groups, setTabs] = useState<Group[]>([]);
@@ -254,15 +270,32 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
     });
   }
   function create(shell: TerminalShell = defaultShell, directory = cwd) {
-    if (!bridge || !channelId || !cwd || shell === "ssh") return;
+    if (!bridge || !channelId) return;
+    if (remoteContext?.hostId) {
+      const targetDir = directory || cwd || "/";
+      if (remoteContext.host?.state === "connected") {
+        createRemote(remoteContext.host, targetDir);
+      } else {
+        remoteContext.onDisconnected?.(remoteContext.hostId, targetDir);
+      }
+      return;
+    }
+    if (!cwd || shell === "ssh") return;
     const pane = { ...newPane(shell), cwd: directory }, id = pane.id;
     setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
     select(id, !!expanded);
   }
-  function createRemote(host: RemoteHostSummary, directory: string) {
-    if (!bridge || !channelId || !cwd || floating || child || host.state !== "connected") return;
-    const pane = { ...newPane("ssh"), cwd: directory, hostId: host.id,
-      title: "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port };
+  function createRemote(host: RemoteHostSummary, directory: string, options?: { persist?: boolean; leaseId?: string }) {
+    if (!bridge || !channelId || floating || child || host.state !== "connected") return;
+    const persist = options?.persist ?? host.persistTerminals;
+    const pane: Pane = {
+      ...newPane("ssh"),
+      cwd: directory,
+      hostId: host.id,
+      ...(persist ? { persist: true } : {}),
+      ...(options?.leaseId ? { leaseId: options.leaseId } : {}),
+      title: "SSH · " + host.label + " · " + host.username + "@" + host.host + ":" + host.port,
+    };
     const id = pane.id;
     setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
     select(id, !!expanded);
@@ -425,6 +458,6 @@ export function useTerminals(channelId: string, cwd: string, enabled: boolean, d
     });
     setExpanded("");
   }
-  return { groups, receive, floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createRemote, createAgent, select, toggle, close, update };
+  return { groups, receive, floating, split, focus, resize, closePane, restartPane, clearRecoveryHistory, clearPaneHistory, dockHeight, setDockHeight, inUse, available, tabs, local, active, expanded, setExpanded, create, createRemote, createAgent, select, toggle, close, update, remoteHost: remoteContext?.host };
 }
 export type TerminalState = ReturnType<typeof useTerminals>;

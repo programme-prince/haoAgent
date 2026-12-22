@@ -805,6 +805,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }
   const hubMcpHandler = new HubMcpHandler(collabEngine);
   const ssh = new SshGateway(db, dataDir, id => collabEngine.getTerminalAuthStore().unregisterTerminal(id), options.sshHome);
+  collabEngine.setSshGateway(ssh);
 
   if (options.seedDefaults === true) {
     botRegistry.seedDefaultsIfEmpty();
@@ -1760,14 +1761,39 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/projects") {
         if (req.method === "GET") return sendJson(res, 200, { projects: listProjects() });
         if (req.method === "POST") {
-          const body = await readJsonBody(req) as { root?: unknown; hostId?: unknown };
+          const body = await readJsonBody(req) as { root?: unknown; hostId?: unknown; createIfMissing?: unknown };
           const hostId = typeof body.hostId === "string" && body.hostId.trim() ? body.hostId.trim() : null;
           if (hostId) {
             if (!ssh.authorized(req)) {
               return sendJson(res, 403, { error: "请通过本机桌面主窗口添加远程项目" });
             }
             const root = remoteProjectRoot(body.root);
-            const st = await ssh.withSftp(hostId, (sftp) => createRemoteWorkspaceFs(sftp).stat(root));
+            const createIfMissing = body.createIfMissing === true;
+            const st = await ssh.withSftp(hostId, async (sftp) => {
+              const rfs = createRemoteWorkspaceFs(sftp);
+              try {
+                return await rfs.stat(root);
+              } catch (err) {
+                if (createIfMissing && err instanceof Error && err.message.includes("不存在")) {
+                  // SFTP mkdir is not recursive: create missing parents segment by segment.
+                  const normRoot = root.replace(/\/+$/, "");
+                  const segments = normRoot.split("/").filter(Boolean);
+                  let acc = "";
+                  for (const seg of segments) {
+                    acc += `/${seg}`;
+                    try {
+                      const dirStat = await rfs.stat(acc);
+                      if (!dirStat.isDirectory) throw new Error(`远程路径不是目录: ${acc}`);
+                    } catch (statErr) {
+                      if (!(statErr instanceof Error && statErr.message.includes("不存在"))) throw statErr;
+                      await rfs.mkdir(acc);
+                    }
+                  }
+                  return await rfs.stat(root);
+                }
+                throw err;
+              }
+            });
             if (!st.isDirectory) return sendJson(res, 400, { error: "远程路径不是目录" });
             const existing = db
               .prepare("SELECT * FROM projects WHERE COALESCE(host_id, '') = ? AND root = ?")
@@ -2058,7 +2084,50 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               | undefined)
           : undefined;
         if (projMeta?.host_id) {
-          return sendJson(res, 400, { error: "远程项目暂不支持创建 Bot 运行时会话" });
+          if (!ssh.authorized(req)) {
+            return sendJson(res, 403, { error: "请通过本机桌面主窗口为远程项目创建会话" });
+          }
+          const hostId = projMeta.host_id;
+          const remoteRoot = remoteProjectRoot(projMeta.root);
+          let workspaceRoot = source?.workspaceRoot || remoteRoot;
+          let worktreeBranch = source?.worktreeBranch;
+          let createdWorktree = false;
+          if (input.worktree) {
+            if ("branch" in input.worktree) {
+              const created = await ssh.withSftp(hostId, (sftp) =>
+                remoteAddWorktree(
+                  (args, options) => ssh.execGit(hostId, remoteRoot, args, options),
+                  remoteRoot,
+                  input.worktree && "branch" in input.worktree ? input.worktree.branch : "",
+                  createRemoteWorkspaceFs(sftp)
+                )
+              );
+              workspaceRoot = created.path;
+              worktreeBranch = created.branch;
+              createdWorktree = true;
+            } else {
+              const existingTree = remoteProjectRoot(input.worktree.path);
+              const st = await ssh.withSftp(hostId, (sftp) => createRemoteWorkspaceFs(sftp).stat(existingTree));
+              if (!st.isDirectory) throw new Error("所选远程 Worktree 目录不存在");
+              workspaceRoot = existingTree;
+            }
+          } else {
+            const st = await ssh.withSftp(hostId, (sftp) => createRemoteWorkspaceFs(sftp).stat(workspaceRoot));
+            if (!st.isDirectory) throw new Error("远程项目目录不存在");
+          }
+          const binding = input.parentSessionId ? undefined : { projectId, workspaceRoot, worktreeBranch };
+          const existingEmpty = input.reuseEmpty && !createdWorktree
+            ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, binding)
+            : null;
+          const channel = existingEmpty ?? collabEngine.createBotSession(
+            botId,
+            createdWorktree ? { ...input, reuseEmpty: false } : input,
+            binding
+          );
+          return sendJson(res, existingEmpty ? 200 : 201, {
+            channel,
+            reused: Boolean(existingEmpty),
+          });
         }
         const projectRoot = projectId && (!source || (input.worktree && "branch" in input.worktree))
           ? localDirectory(projMeta?.root)

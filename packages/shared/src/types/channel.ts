@@ -14,6 +14,9 @@ import {
   type SubsessionProfile,
 } from "./subsession-routing.js";
 
+export const RemoteExecutionModeSchema = z.enum(["local-proxy", "remote-cli"]);
+export type RemoteExecutionMode = z.infer<typeof RemoteExecutionModeSchema>;
+
 export const CreateBotSessionInputSchema = z.object({
   projectId: z.string().min(1).optional(),
   sourceChannelId: z.string().min(1).optional(),
@@ -22,6 +25,7 @@ export const CreateBotSessionInputSchema = z.object({
     z.object({ path: z.string().min(1) }),
   ]).optional(),
   runtimeType: InteractiveRuntimeTypeSchema,
+  remoteExecutionMode: RemoteExecutionModeSchema.optional(),
   name: z.string().trim().min(1).max(80).optional(),
   parentSessionId: z.string().min(1).optional(),
   reuseEmpty: z.boolean().optional(),
@@ -41,6 +45,7 @@ export interface SubsessionProgress { taskId?: string; activity: string; created
 export const UpdateSessionPermissionsInputSchema = z.object({ approvalPolicy: ApprovalPolicySchema });
 export const UpdateSessionConfigInputSchema = z.object({
   runtimeType: InteractiveRuntimeTypeSchema.optional(),
+  remoteExecutionMode: RemoteExecutionModeSchema.nullable().optional(),
   model: z.string().trim().max(120).nullable().optional(),
   reasoningEffort: ReasoningEffortSchema.nullable().optional(),
   orchestrator: AntigravityOrchestratorSchema.nullable().optional(),
@@ -245,6 +250,7 @@ export interface ChannelRecord {
   /** Direct chats use the channel ID as the application session ID. */
   session?: {
     runtimeType: RuntimeType;
+    remoteExecutionMode?: RemoteExecutionMode;
     approvalPolicy: ApprovalPolicy;
     model?: string;
     reasoningEffort?: ReasoningEffort;

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 import { killProcessTree } from "../shared/process.js";
+import type { ProcessTransport, SpawnedTransportProcess } from "../transport.js";
 
 export interface JsonRpcRequestMessage {
   jsonrpc?: "2.0";
@@ -34,7 +35,8 @@ type ServerRequestHandler = (
  * 支持：Client->Server 请求、Server->Client 通知流、Server->Client 反向请求（如权限审批）
  */
 export class StdioJsonRpcClient {
-  private proc: ChildProcessWithoutNullStreams | null = null;
+  private proc: ChildProcessWithoutNullStreams | SpawnedTransportProcess | null = null;
+  private isRemoteTransport = false;
   private nextId = 1;
   private readonly pending = new Map<
     number | string,
@@ -48,17 +50,28 @@ export class StdioJsonRpcClient {
   constructor(
     private readonly command: string,
     private readonly args: string[],
-    private readonly options: { cwd: string; env?: Record<string, string> }
+    private readonly options: { cwd: string; env?: Record<string, string>; transport?: ProcessTransport }
   ) {}
 
   start(): void {
     if (this.proc) return;
-    this.proc = spawn(this.command, this.args, {
-      cwd: this.options.cwd,
-      env: { ...process.env, ...this.options.env },
-      shell: process.platform === "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    if (this.options.transport) {
+      this.isRemoteTransport = true;
+      this.proc = this.options.transport.spawn({
+        command: this.command,
+        args: this.args,
+        cwd: this.options.cwd,
+        env: this.options.env,
+      });
+    } else {
+      this.isRemoteTransport = false;
+      this.proc = spawn(this.command, this.args, {
+        cwd: this.options.cwd,
+        env: { ...process.env, ...this.options.env },
+        shell: process.platform === "win32",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    }
 
     const rl = readline.createInterface({ input: this.proc.stdout });
     rl.on("line", (line) => {
@@ -158,7 +171,11 @@ export class StdioJsonRpcClient {
     for (const request of this.pending.values()) request.reject(new Error("JSON-RPC client closed"));
     this.pending.clear();
     proc.stdin.end();
-    killProcessTree(proc);
+    if (this.isRemoteTransport) {
+      proc.kill("SIGTERM");
+    } else {
+      killProcessTree(proc as ChildProcessWithoutNullStreams);
+    }
   }
 
   private handleIncoming(msg: Record<string, unknown>): void {

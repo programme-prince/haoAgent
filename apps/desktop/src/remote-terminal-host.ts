@@ -64,10 +64,12 @@ export function openRemoteTerminal(
       } else if (state === "starting" && event.type === "ready") {
         state = "ready";
         clearTimeout(timer);
-        // POSIX single quotes keep paths literal, including whitespace and metacharacters.
-        // Leave a failed cd by exiting: never accept work in an unintended directory.
-        const cwd = "'" + start.cwd.replaceAll("'", "'\\''") + "'";
-        send(JSON.stringify({ type: "input", data: "cd -- " + cwd + " || exit\r" }));
+        if (!start.persist && !start.leaseId) {
+          // POSIX single quotes keep paths literal, including whitespace and metacharacters.
+          // Leave a failed cd by exiting: never accept work in an unintended directory.
+          const cwd = "'" + start.cwd.replaceAll("'", "'\\''") + "'";
+          send(JSON.stringify({ type: "input", data: "cd -- " + cwd + " || exit\r" }));
+        }
         if (pendingSize && state === "ready") send(JSON.stringify(pendingSize));
         if (state === "ready") deliver({ type: "ready", pid: 0 });
       } else if (state === "ready" && event.type === "output" && typeof event.data === "string") {

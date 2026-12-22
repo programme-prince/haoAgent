@@ -18,11 +18,13 @@ import {
   type RuntimeSession,
   type StartSessionOptions,
 } from "../interface.js";
+import type { SpawnedTransportProcess } from "../transport.js";
 
 class PiSession implements RuntimeSession {
   readonly id = `pi_${crypto.randomBytes(6).toString("hex")}`;
   externalSessionId?: string;
-  private activeChild: ChildProcess | null = null;
+  private activeChild: ChildProcess | SpawnedTransportProcess | null = null;
+  private usingRemoteTransport = false;
   private cancelled = false;
 
   constructor(private readonly options: StartSessionOptions) {
@@ -72,13 +74,26 @@ class PiSession implements RuntimeSession {
     let streaming = false;
 
     try {
-      const child = spawn(binary, args, {
-        cwd: this.options.cwd || process.cwd(),
-        env: { ...process.env, ...this.options.runtimeConfig.env },
-        shell: useShell,
-        windowsHide: true,
-        stdio: [isolated ? "pipe" : "ignore", "pipe", "pipe"],
-      });
+      const child = this.options.transport
+        ? (() => {
+            this.usingRemoteTransport = true;
+            return this.options.transport.spawn({
+              command: binary,
+              args,
+              cwd: this.options.cwd,
+              env: this.options.runtimeConfig.env,
+            });
+          })()
+        : (() => {
+            this.usingRemoteTransport = false;
+            return spawn(binary, args, {
+              cwd: this.options.cwd || process.cwd(),
+              env: { ...process.env, ...this.options.runtimeConfig.env },
+              shell: useShell,
+              windowsHide: true,
+              stdio: [isolated ? "pipe" : "ignore", "pipe", "pipe"],
+            });
+          })();
       this.activeChild = child;
       if (isolated && child.stdin) {
         child.stdin.on("error", () => {}); // Early CLI exit is reported via close/error.
@@ -226,7 +241,13 @@ class PiSession implements RuntimeSession {
 
   async cancelTurn(): Promise<void> {
     this.cancelled = true;
-    killChild(this.activeChild);
+    if (this.activeChild) {
+      if (this.usingRemoteTransport) {
+        (this.activeChild as SpawnedTransportProcess).kill("SIGTERM");
+      } else {
+        killChild(this.activeChild as ChildProcess);
+      }
+    }
     this.activeChild = null;
   }
 

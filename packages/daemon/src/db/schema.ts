@@ -260,6 +260,7 @@ CREATE INDEX IF NOT EXISTS idx_dispatch_unsettled ON bot_dispatches(id) WHERE te
 CREATE TABLE IF NOT EXISTS dm_session_settings (
     channel_id       TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
     runtime_type     TEXT,
+    remote_execution_mode TEXT,
     approval_policy  TEXT NOT NULL DEFAULT 'ask-all',
     model            TEXT,
     reasoning_effort TEXT,
@@ -310,6 +311,7 @@ CREATE TABLE IF NOT EXISTS remote_hosts (
     jump_host TEXT,
     gssapi_authentication INTEGER,
     agent_forward INTEGER,
+    persist_terminals INTEGER,
     system_ssh_connection_reuse INTEGER NOT NULL DEFAULT 1,
     remote_platform TEXT,
     source TEXT NOT NULL DEFAULT 'manual',
@@ -521,6 +523,13 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   const remoteHostCols = db.prepare("PRAGMA table_info(remote_hosts)").all();
   if (!remoteHostCols.some(column => column.name === "agent_forward")) {
     db.exec("ALTER TABLE remote_hosts ADD COLUMN agent_forward INTEGER");
+  }
+  if (!remoteHostCols.some(column => column.name === "persist_terminals")) {
+    db.exec("ALTER TABLE remote_hosts ADD COLUMN persist_terminals INTEGER");
+  }
+  const dmSettingsCols = db.prepare("PRAGMA table_info(dm_session_settings)").all();
+  if (!dmSettingsCols.some(column => column.name === "remote_execution_mode")) {
+    db.exec("ALTER TABLE dm_session_settings ADD COLUMN remote_execution_mode TEXT");
   }
   if (!channelCols.some(column => column.name === "parent_session_id")) {
     db.exec(`BEGIN IMMEDIATE;

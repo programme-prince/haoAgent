@@ -14,9 +14,8 @@ const palette = { teal: "青石", amber: "琥珀", rose: "玫红", green: "松�
 const colors = Object.keys(palette) as (keyof typeof palette)[];
 function defaultColor(id: string) { return colors[id.charCodeAt(0) % colors.length]; }
 export function ProjectMark({ project }: { project: ProjectRecord }) {
-  return <span aria-hidden="true" className="project-mark" data-color={project.preferences?.color ?? defaultColor(project.id)} title={project.hostId ? "远程主机项目" : undefined}>
+  return <span aria-hidden="true" className="project-mark" data-color={project.preferences?.color ?? defaultColor(project.id)} data-remote={project.hostId ? "true" : undefined} title={project.hostId ? "远程主机项目" : undefined}>
     {project.preferences?.initials?.trim() || initials(project.name)}
-    {project.hostId ? <span style={{ fontSize: 8, marginLeft: 1, opacity: 0.85 }}>●</span> : null}
   </span>;
 }
 
@@ -119,12 +118,12 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
           aria-pressed={(prefs.color ?? defaultColor(project.id)) === color} onClick={() => update({ color })}><IconCheck size={14} /></button>)}
           <button type="button" className="icon-btn" title="重置项目图标" aria-label="重置项目图标" onClick={() => update({ color: undefined, initials: undefined })}><IconRotateCcw /></button>
         </div>
-        {project.hostId ? (
+        {project.hostId && (
           <div className="field">
-            <label>远程项目</label>
+            <label>远程主机项目</label>
             <div className="project-defaults">
               <div className="project-location">
-                远程项目可在绑定群聊的文件/Git 面板中操作，或通过远程终端直接执行命令；Bot 运行时会话暂不支持。
+                支持直接在侧边栏创建远程 Bot 会话、远程 Worktree、文件/Git 面板操作，以及打开远程终端。
               </div>
               {onOpenRemoteTerminal && (
                 <button type="button" className="btn" disabled={busy} onClick={() => onOpenRemoteTerminal()}>
@@ -133,33 +132,30 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
               )}
             </div>
           </div>
-        ) : (
-          <>
-            <div className="field"><label>新会话默认值</label>
-              <div className="project-defaults">
-                <InspectorSelectRow label="Bot" icon={<IconBot />} value={prefs.botId ?? ""}
-                  displayValue={prefs.botId && !bots.some(b => b.id === prefs.botId) ? "不可用 · 自动选择" : undefined}
-                  options={[{ value: "", label: "自动选择" }, ...bots.map(b => ({ value: b.id, label: b.name, icon: <BotAvatar value={b.avatar} size="xs" /> }))]}
-                  onChange={botId => update({ botId: botId || undefined })} />
-                <InspectorSelectRow label="Agent" icon={<IconSparkles />} value={prefs.runtime ?? ""}
-                  displayValue={prefs.runtime && !runtimes.some(r => r.type === prefs.runtime) ? "不可用 · 跟随 Bot" : undefined}
-                  options={[{ value: "", label: "跟随 Bot" }, ...runtimes.map(r => ({ value: r.type, label: r.label, icon: <RuntimeBrandIcon type={r.type} /> }))]}
-                  onChange={value => update({ runtime: runtimes.find(r => r.type === value)?.type })} />
-                <InspectorSelectRow label="工作目录" icon={<IconFolder />} value={prefs.directory ?? "current"}
-                  options={[{ value: "current", label: "当前目录" }, { value: "new", label: "新建 Worktree", disabled: !git }]}
-                  onChange={value => update({ directory: value === "new" ? "new" : "current" })} />
-                <InspectorSelectRow label="会话分类" icon={<IconGitFork />} value={prefs.sessionGrouping ?? "bot"}
-                  displayValue={(prefs.sessionGrouping ?? "bot") === "worktree" ? "按 Worktree 分类" : "按 Bot 分类"}
-                  options={[
-                    { value: "bot", label: "按 Bot 分类（默认）", sublabel: "优先按所属 Bot 分组展示项目会话" },
-                    { value: "worktree", label: "按 Worktree 分类", sublabel: "按主目录与各 Worktree 分支分组展示项目会话" },
-                  ]}
-                  onChange={value => update({ sessionGrouping: value === "worktree" ? "worktree" : "bot" })} />
-              </div>
-            </div>
-            <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />
-          </>
         )}
+        <div className="field"><label>新会话默认值</label>
+          <div className="project-defaults">
+            <InspectorSelectRow label="Bot" icon={<IconBot />} value={prefs.botId ?? ""}
+              displayValue={prefs.botId && !bots.some(b => b.id === prefs.botId) ? "不可用 · 自动选择" : undefined}
+              options={[{ value: "", label: "自动选择" }, ...bots.map(b => ({ value: b.id, label: b.name, icon: <BotAvatar value={b.avatar} size="xs" /> }))]}
+              onChange={botId => update({ botId: botId || undefined })} />
+            <InspectorSelectRow label="Agent" icon={<IconSparkles />} value={prefs.runtime ?? ""}
+              displayValue={prefs.runtime && !runtimes.some(r => r.type === prefs.runtime) ? "不可用 · 跟随 Bot" : undefined}
+              options={[{ value: "", label: "跟随 Bot" }, ...runtimes.map(r => ({ value: r.type, label: r.label, icon: <RuntimeBrandIcon type={r.type} /> }))]}
+              onChange={value => update({ runtime: runtimes.find(r => r.type === value)?.type })} />
+            <InspectorSelectRow label="工作目录" icon={<IconFolder />} value={prefs.directory ?? "current"}
+              options={[{ value: "current", label: "当前目录" }, { value: "new", label: "新建 Worktree", disabled: !git }]}
+              onChange={value => update({ directory: value === "new" ? "new" : "current" })} />
+            <InspectorSelectRow label="会话分类" icon={<IconGitFork />} value={prefs.sessionGrouping ?? "bot"}
+              displayValue={(prefs.sessionGrouping ?? "bot") === "worktree" ? "按 Worktree 分类" : "按 Bot 分类"}
+              options={[
+                { value: "bot", label: "按 Bot 分类（默认）", sublabel: "优先按所属 Bot 分组展示项目会话" },
+                { value: "worktree", label: "按 Worktree 分类", sublabel: "按主目录与各 Worktree 分支分组展示项目会话" },
+              ]}
+              onChange={value => update({ sessionGrouping: value === "worktree" ? "worktree" : "bot" })} />
+          </div>
+        </div>
+        {!project.hostId && <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />}
         {git ? <details className="project-trees">
           <summary><IconGitFork /><span>仓库与工作树</span><small className="project-text">{git.branch} · {git.registeredWorktrees?.length ?? git.worktrees.length} 个工作树</small><IconChevronRight size={13} /></summary>
           {git.registeredWorktrees?.map(tree => <div key={tree.path} className="project-location project-worktree">

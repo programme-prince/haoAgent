@@ -338,6 +338,7 @@ export function SettingsPage(props: {
   remoteError?: string;
   onRemoteRetry: () => void;
   onOpenRemoteTerminal?: (host: RemoteHostSummary) => void;
+  onAddRemoteProject?: (host: RemoteHostSummary) => void;
   bots: BotConfig[];
   channels?: ChannelRecord[];
   milestones?: import("@haoagent/shared").TokenMilestonesResponse | null;
@@ -1668,7 +1669,7 @@ export function SettingsPage(props: {
             <div className="settings-section">
               <RemoteHostsSettings remoteHosts={props.remoteHosts} onRemoteHostsChange={props.onRemoteHostsChange}
                 ready={props.remoteReady} error={props.remoteError} onRetry={props.onRemoteRetry}
-                onOpenTerminal={props.onOpenRemoteTerminal} />
+                onOpenTerminal={props.onOpenRemoteTerminal} onAddProject={props.onAddRemoteProject} />
             </div>
           )}
           {props.activeTab === "mcp" && (

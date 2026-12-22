@@ -19,6 +19,7 @@ type Props = {
   error?: string;
   onRetry: () => void;
   onOpenTerminal?: (host: RemoteHostSummary) => void;
+  onAddProject?: (host: RemoteHostSummary) => void;
 };
 
 const methods: Record<RemoteHostAuthMethod, string> = {
@@ -63,6 +64,7 @@ function HostEditor({ host, onClose, onSaved }: {
   const [identityAgent, setIdentityAgent] = useState(host?.identityAgent ?? "");
   const [identitiesOnly, setIdentitiesOnly] = useState(host?.identitiesOnly);
   const [agentForward, setAgentForward] = useState(host?.agentForward);
+  const [persistTerminals, setPersistTerminals] = useState(host?.persistTerminals);
   const [jumpHost, setJumpHost] = useState(host?.jumpHost ?? "");
   const [proxyCommand, setProxyCommand] = useState(host?.proxyCommand ?? "");
   const [error, setError] = useState("");
@@ -73,8 +75,8 @@ function HostEditor({ host, onClose, onSaved }: {
   const withIdentity = method === "key" || method === "agent";
   const needsFile = requiresIdentityFile(method, identitiesOnly);
   const proxyError = unsafeProxyCommand(proxyCommand)
-    ? "ProxyCommand 含不支持的字符或换行，请清空后重试。"
-    : (jumpHost.trim() || proxyCommand.trim()) ? "当前仅支持直连，请清空跳板主机和 ProxyCommand。" : "";
+    ? "ProxyCommand 含不支持的字符或换行，请修改后重试。"
+    : "";
 
   async function chooseFile() {
     try {
@@ -93,7 +95,9 @@ function HostEditor({ host, onClose, onSaved }: {
       label, host: address, port: port ? Number(port) : 22, username, authMethod: method,
       identityFile: withIdentity ? identityFile.trim() || undefined : host?.identityFile,
       identityAgent: identityAgent.trim() || undefined,
-      configHost: configHost.trim() || undefined, identitiesOnly, agentForward,
+      configHost: configHost.trim() || undefined, identitiesOnly, agentForward, persistTerminals,
+      jumpHost: jumpHost.trim() || undefined,
+      proxyCommand: proxyCommand.trim() || undefined,
       source: host?.source ?? "manual", systemSshConnectionReuse: host?.systemSshConnectionReuse ?? true,
     };
     if (needsFile && !fields.identityFile) return setError("请选择私钥文件");
@@ -108,7 +112,7 @@ function HostEditor({ host, onClose, onSaved }: {
       if (host) {
         const patch: UpdateRemoteHostInput = {
           ...fields, identityFile: fields.identityFile ?? null, identityAgent: fields.identityAgent ?? null,
-          configHost: fields.configHost ?? null, jumpHost: null, proxyCommand: null,
+          configHost: fields.configHost ?? null, jumpHost: fields.jumpHost ?? null, proxyCommand: fields.proxyCommand ?? null,
         };
         saved = (await api.updateRemoteHost(host.id, patch)).host;
       } else saved = (await api.createRemoteHost(fields)).host;
@@ -204,13 +208,17 @@ function HostEditor({ host, onClose, onSaved }: {
                   <input type="checkbox" checked={!!agentForward} onChange={e => setAgentForward(e.target.checked)} />
                   转发 SSH Agent（用于远程 git push）
                 </label>
-                <div className="rh-hint">跳板、代理和连接复用需要系统 SSH，当前版本仅支持直连。</div>
+                <label className="rh-checkbox">
+                  <input type="checkbox" checked={!!persistTerminals} onChange={e => setPersistTerminals(e.target.checked)} />
+                  使用 tmux 保持远程终端存活（断线重连后可恢复会话）
+                </label>
+                <div className="rh-hint">支持通过跳板主机（ProxyJump）或 ProxyCommand 建立 SSH 隧道。</div>
                 <label className="rh-field">跳板主机
-                  <input className="input rh-code" spellCheck={false} maxLength={1024} placeholder="请留空"
+                  <input className="input rh-code" spellCheck={false} maxLength={1024} placeholder="例如 bastion 或 user@jump.example.com:22"
                     value={jumpHost} onChange={e => setJumpHost(e.target.value)} />
                 </label>
                 <label className="rh-field">ProxyCommand
-                  <textarea className="input rh-code" rows={1} spellCheck={false} maxLength={4096} placeholder="请留空"
+                  <textarea className="input rh-code" rows={1} spellCheck={false} maxLength={4096} placeholder="例如 ssh -W %h:%p bastion"
                     value={proxyCommand} aria-invalid={!!proxyError && !!proxyCommand}
                     onChange={e => setProxyCommand(e.target.value)} />
                 </label>
@@ -313,7 +321,7 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
   </section>;
 }
 
-export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, error, onRetry, onOpenTerminal }: Props) {
+export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, error, onRetry, onOpenTerminal, onAddProject }: Props) {
   const [editor, setEditor] = useState<RemoteHostSummary | "new">();
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState("");
@@ -367,7 +375,7 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
       {remoteHosts.length === 0 ? <div className="rh-empty">
         <span className="mcp-row-icon"><IconTerminal size={19} /></span>
         <strong>还没有远程主机</strong>
-        <span className="rh-hint">添加并连接主机后，就能在终端面板打开它的 Shell。</span>
+        <span className="rh-hint">添加并连接主机后，就能在侧边栏新建远程项目、运行远程 Agent 会话或打开远程终端。</span>
         {add}
       </div> : <section className="mcp-block mcp-server-stack" aria-label="已添加的主机">
         {remoteHosts.map(host => {
@@ -384,6 +392,8 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
               {host.error && <div role="status" className={connecting ? "rh-warning" : "rh-error"}>{host.error}</div>}
             </div>
             <div className="mcp-row-actions">
+              {onAddProject && <button type="button" className="btn sm" disabled={!!busyId}
+                onClick={() => onAddProject(host)}><IconFolder size={13} />添加项目</button>}
               {connected && onOpenTerminal && <button type="button" className="btn sm rh-open" disabled={!!busyId}
                 onClick={() => onOpenTerminal(host)}><IconTerminal />打开终端</button>}
               <button type="button" className="btn sm" disabled={!!busyId}
