@@ -23,6 +23,7 @@ import { killProcessTree } from "./shared/process.js";
 import {
   findInstalledBinary,
   findNpmPrefix,
+  isUpdateAlreadyInProgressOutput,
   npmInstallCommand,
   runInstallCommand,
   type InstallCommand,
@@ -58,6 +59,21 @@ const SCRIPT_INSTALLERS: Partial<
     requiresProxyHint: "请确认当前网络/代理（VPN）可正常访问 Google 服务后重试。",
   },
 };
+
+export function selectInstallFailureHint(params: {
+  ok: boolean;
+  output: string;
+  versionStillBehind: boolean;
+  requiresProxyHint?: string;
+}): string | undefined {
+  if (!params.ok && isUpdateAlreadyInProgressOutput(params.output)) {
+    return "检测到 CLI 自身已有更新任务正在进行（或上次更新异常中断留下了锁）。请稍候片刻重试，或在任务管理器中确认没有残留的更新进程。";
+  }
+  if ((!params.ok || params.versionStillBehind) && params.requiresProxyHint) {
+    return params.requiresProxyHint;
+  }
+  return undefined;
+}
 
 export function resolveManifestPlatform(
   platform: NodeJS.Platform = process.platform,
@@ -932,8 +948,14 @@ export class RuntimeManager {
       const sourceLabel = usesNpm ? "npm 最新版" : "官方最新版";
       diagnostics.push(`当前检测到的 CLI 仍为 ${runtime.version}（${afterPath || runtime.binaryPath || npm?.bin || type}），${sourceLabel}为 ${runtime.latestVersion}。`);
     }
-    if ((!result.ok || versionStillBehind) && script?.requiresProxyHint) {
-      diagnostics.push(script.requiresProxyHint);
+    const failureHint = selectInstallFailureHint({
+      ok: result.ok,
+      output: result.output,
+      versionStillBehind: Boolean(versionStillBehind),
+      requiresProxyHint: script?.requiresProxyHint,
+    });
+    if (failureHint) {
+      diagnostics.push(failureHint);
     }
     return {
       ok: result.ok && runtime.available && !pathChanged && !pathUnverified && !versionStillBehind,

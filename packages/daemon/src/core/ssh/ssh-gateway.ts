@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
+import type { SFTPWrapper } from "ssh2";
 import type { WebSocket } from "ws";
+import { browseRemoteDirectory, createRemoteWorkspaceFs } from "../workspace-fs.js";
 import {
   SshControlMessageSchema, SshPtyMessageSchema, type HostKeyDecision, type SshControlEvent,
   type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
@@ -70,6 +72,14 @@ export class SshGateway {
   }
 
   bound(id: string) { return this.bindings.get(id); }
+
+  withSftp<T>(hostId: string, fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+    return this.store.withSftp(hostId, fn);
+  }
+
+  execGit(hostId: string, cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }): Promise<string> {
+    return this.store.execGit(hostId, cwd, args, options);
+  }
 
   send(event: SshControlEvent) {
     const ws = this.control;
@@ -211,9 +221,17 @@ export class SshGateway {
         this.changed();
         return send(res, 201, { host });
       }
-      const match = /^\/(rh_[0-9a-f]{12})(?:\/(connect|disconnect|state))?$/.exec(route);
+      const match = /^\/(rh_[0-9a-f]{12})(?:\/(connect|disconnect|state|browse))?$/.exec(route);
       if (match) {
         const [, id, action] = match;
+        if (action === "browse" && req.method === "GET") {
+          const parsedUrl = new URL(req.url ?? pathname, "http://127.0.0.1");
+          const dir = parsedUrl.searchParams.get("path") || "/";
+          const result = await this.store.withSftp(id, (sftp) =>
+            browseRemoteDirectory(createRemoteWorkspaceFs(sftp), dir)
+          );
+          return send(res, 200, result);
+        }
         if (!action && req.method === "PATCH") {
           const host = this.store.update(id, await body(req));
           this.changed();

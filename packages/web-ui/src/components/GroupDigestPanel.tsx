@@ -14,10 +14,13 @@ function formatCompactTokens(n: number): string {
 export function GroupDigestPanel(props: {
   channelId: string;
   onToast?: (msg: string) => void;
+  onJumpToMessage?: (messageId: string) => void;
 }) {
-  const { channelId, onToast } = props;
+  const { channelId, onToast, onJumpToMessage } = props;
   const [digest, setDigest] = useState<GroupContextDigest | null>(null);
   const [archives, setArchives] = useState<GroupEpochArchive[]>([]);
+  const [archivesOpen, setArchivesOpen] = useState(false);
+  const [expandedArchiveId, setExpandedArchiveId] = useState<string | null>(null);
   const [usage, setUsage] = useState<RuntimeContextUsage | null>(null);
   const [draftMarkdown, setDraftMarkdown] = useState("");
   const [editing, setEditing] = useState(false);
@@ -51,10 +54,11 @@ export function GroupDigestPanel(props: {
       if (!detail?.digest || detail.channelId !== channelId) return;
       setDigest(detail.digest);
       if (!editing) setDraftMarkdown(detail.digest.digestMarkdown ?? "");
+      void load();
     };
     window.addEventListener("haoagent:group-digest-updated", onDigestUpdated);
     return () => window.removeEventListener("haoagent:group-digest-updated", onDigestUpdated);
-  }, [channelId, editing]);
+  }, [channelId, editing, load]);
 
   const tokens = usage?.tokens ?? 0;
   const windowLimit = usage?.window ?? 200_000;
@@ -176,8 +180,68 @@ export function GroupDigestPanel(props: {
       )}
 
       {archives.length > 0 && (
-        <div className="dispatch-capsule-section-label">
-          历史阶段归档（{archives.length}）
+        <div className="group-digest-archives">
+          <button
+            type="button"
+            className="dispatch-capsule-section-label group-digest-archives-toggle"
+            aria-expanded={archivesOpen}
+            onClick={() => setArchivesOpen((v) => !v)}
+            style={{ background: "none", border: 0, padding: 0, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, width: "100%", textAlign: "left" }}
+          >
+            <span>{archivesOpen ? "▾" : "▸"}</span>
+            <span>历史阶段归档（{archives.length}）</span>
+          </button>
+          {archivesOpen && (
+            <div className="group-digest-archive-list" style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+              {archives.map((item) => {
+                const isOpen = expandedArchiveId === item.id;
+                const reasonLabel =
+                  item.triggerReason === "auto_watermark"
+                    ? "自动"
+                    : item.triggerReason === "project_switch"
+                      ? "切换项目"
+                      : "手动";
+                return (
+                  <div
+                    key={item.id}
+                    className="group-digest-archive-item"
+                    style={{ border: "1px solid var(--border)", borderRadius: 6, padding: "6px 8px" }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setExpandedArchiveId(isOpen ? null : item.id)}
+                      style={{ background: "none", border: 0, padding: 0, width: "100%", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, textAlign: "left", color: "inherit", fontSize: 12 }}
+                    >
+                      <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        Epoch #{item.epoch} · {item.title}
+                      </span>
+                      <span style={{ fontSize: 11, opacity: 0.7, flexShrink: 0 }}>{reasonLabel}</span>
+                    </button>
+                    <div style={{ fontSize: 11, opacity: 0.65, marginTop: 2 }}>
+                      {item.createdAt ? new Date(item.createdAt).toLocaleString() : ""}
+                    </div>
+                    {isOpen && (
+                      <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6 }}>
+                        <div className="dispatch-capsule-prompt" style={{ margin: 0 }}>
+                          {item.summaryMarkdown || "（无摘要内容）"}
+                        </div>
+                        {item.dividerMessageId && onJumpToMessage && (
+                          <button
+                            type="button"
+                            className="btn xs"
+                            style={{ alignSelf: "flex-start" }}
+                            onClick={() => onJumpToMessage(item.dividerMessageId!)}
+                          >
+                            跳转分隔消息 ↗
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>

@@ -139,7 +139,7 @@ export async function sshControlAccess() {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/git(?:\/|$|\?))|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
     ? await sshControlAccess() : null;
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
@@ -220,9 +220,13 @@ export const api = {
   updateProjectRun: (input: ProjectRunRequest) => request<{ run: ProjectRun }>("/api/v1/project-runs", {
     method: "POST", body: JSON.stringify(input),
   }),
-  addProject: (root: string) => request<{ project: ProjectRecord }>("/api/v1/projects", {
-    method: "POST", body: JSON.stringify({ root }),
+  addProject: (root: string, hostId?: string) => request<{ project: ProjectRecord }>("/api/v1/projects", {
+    method: "POST", body: JSON.stringify(hostId ? { root, hostId } : { root }),
   }),
+  browseRemoteHost: (hostId: string, dir = "/") =>
+    request<{ path: string; entries: Array<{ name: string; path: string; isDirectory: boolean }> }>(
+      `/api/v1/remote-hosts/${encodeURIComponent(hostId)}/browse?path=${encodeURIComponent(dir)}`
+    ),
   updateProject: ({ id, name, preferences }: ProjectRecord) => request<{ project: ProjectRecord }>(`/api/v1/projects/${encodeURIComponent(id)}`, {
     method: "PATCH", body: JSON.stringify({ name, preferences }),
   }),
@@ -234,6 +238,10 @@ export const api = {
   removeProject: (id: string) => request<{ deleted: boolean }>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
   gitWorkspace: (scope: "channels" | "projects" | "bots", id: string) =>
     request<GitWorkspace>(`/api/v1/${scope}/${encodeURIComponent(id)}/git`),
+  addRemoteWorktree: (projectId: string, branch: string) =>
+    request<{ worktree: { path: string; branch: string } }>(`/api/v1/projects/${encodeURIComponent(projectId)}/git/worktrees/add`, {
+      method: "POST", body: JSON.stringify({ branch }),
+    }),
   removeWorktree: (projectId: string, path: string, missing: boolean) =>
     request<{ removed: boolean }>(`/api/v1/projects/${encodeURIComponent(projectId)}/git/worktrees/remove`, {
       method: "POST", body: JSON.stringify({ path, missing }),
@@ -810,6 +818,7 @@ export const api = {
       tree: BotFileNode[];
       /** DM 会话工作区是否允许在文件树中增删改。 */
       writable?: boolean;
+      hostId?: string;
     }>(`/api/v1/channels/${encodeURIComponent(channelId)}/files${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`),
   readChannelFile: (channelId: string, relPath: string, workspacePreview = false) =>
     request<{

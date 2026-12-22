@@ -176,12 +176,20 @@ async function runInstallAttempt(plan: InstallCommand, attempt: number) {
   };
 }
 
+export function isUpdateAlreadyInProgressOutput(output: string): boolean {
+  return /\bupdate already in progress\b/i.test(output);
+}
+
 export async function runInstallCommand(plan: InstallCommand): Promise<{ ok: boolean; output: string }> {
   const output = [plan.command];
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const result = await runInstallAttempt(plan, attempt);
     output.push(result.output);
     if (result.ok) return { ok: true, output: output.join("\n\n") };
+    // Avoid immediately retrying when the CLI itself reports an active update lock.
+    if (isUpdateAlreadyInProgressOutput(result.output)) {
+      return { ok: false, output: output.join("\n\n") };
+    }
   }
   return { ok: false, output: output.join("\n\n") };
 }

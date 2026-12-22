@@ -205,13 +205,13 @@ interface MeterProps {
   stats?: ChannelSessionStats | null;
   currency?: CostCurrency;
   onToggleCurrency?: () => void;
+  nativeContextEnabled?: boolean;
 }
 
 export function ContextMeter(props: MeterProps) {
-  const hasNativeContext = supportsRuntimeNativeContext(
-    props.runtimeType,
-    props.runtime?.capabilities
-  );
+  const hasNativeContext =
+    Boolean(props.nativeContextEnabled) ||
+    supportsRuntimeNativeContext(props.runtimeType, props.runtime?.capabilities);
   const { channelId, runtimeType } = props;
   const [nativeReading, setNativeReading] = useState<{
     channelId: string;
@@ -394,14 +394,19 @@ export function ContextMeter(props: MeterProps) {
         {hasSessionStats && stats && (
           <div className="ctx-tip-metrics">
             <div className="ctx-tip-metric">
-              <span className="ctx-tip-metric-label">总用时</span>
+              <span
+                className="ctx-tip-metric-label"
+                title="所有轮次耗时之和：含模型生成与工具执行，已扣除审批人工等待，不含排队等待"
+              >
+                总用时
+              </span>
               <span className="ctx-tip-metric-val">
                 {formatSessionDuration(liveDurationMs)}
               </span>
             </div>
             <div className="ctx-tip-metric">
-              <span className="ctx-tip-metric-label" title="首 token 平均响应时间 (TTFT)">
-                首 token 平均 (TTFT)
+              <span className="ctx-tip-metric-label" title="每步从开始请求到收到首个 token 的平均耗时 (TTFT)">
+                每步首 token (TTFT)
               </span>
               <span className="ctx-tip-metric-val">{formatTtft(stats.avgTtftMs)}</span>
             </div>

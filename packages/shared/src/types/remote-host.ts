@@ -28,6 +28,7 @@ export const RemoteHostSchema = z.strictObject({
   proxyCommand: z.string().min(1).max(4096).refine(s => !unsafeProxyCommand(s), "ProxyCommand 含不支持的字符").optional(),
   jumpHost: field(1024).optional(),
   gssapiAuthentication: z.boolean().optional(),
+  agentForward: z.boolean().optional(),
   rememberPassphrase: z.literal(false).default(false),
   systemSshConnectionReuse: z.boolean().default(true),
   remotePlatform: z.enum(["linux", "darwin", "win32"]).optional(),
@@ -124,4 +125,12 @@ export const SshPtyMessageSchema = z.discriminatedUnion("type", [
 export function validRemoteCwd(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("/") && value.length <= 4096 &&
     !/[\\\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value) && !value.split("/").includes("..");
+}
+
+/** Validates a POSIX remote project root directory (rejects "/" itself and normalizes trailing slashes). */
+export function remoteProjectRoot(value: unknown): string {
+  if (!validRemoteCwd(value)) throw new Error("请输入以 / 开头的有效远程 POSIX 目录路径");
+  const normalized = value.replace(/\/+$/, "");
+  if (!normalized || normalized === "/") throw new Error("远程项目目录不能是根目录 /");
+  return normalized;
 }

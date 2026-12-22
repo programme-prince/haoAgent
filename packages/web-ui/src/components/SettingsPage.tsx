@@ -27,6 +27,7 @@ import {
   type SystemInfoResponse,
 } from "@haoagent/shared";
 import { api, type RuntimeLoginMode, type RuntimeLoginResult } from "../api.js";
+import { useCliUpdates, type CliUpdatesController } from "../use-cli-updates.js";
 import {
   getBrowserNotificationPermission,
   isDesktopNotifyAvailable,
@@ -329,6 +330,7 @@ export function SettingsPage(props: {
   onClose: () => void;
   systemInfo: SystemInfoResponse | null;
   runtimes: RuntimeHealthInfo[];
+  cliUpdates?: CliUpdatesController;
   mcpServers: GlobalMcpServerRecord[];
   remoteHosts: RemoteHostSummary[];
   onRemoteHostsChange: () => Promise<void>;
@@ -516,14 +518,15 @@ export function SettingsPage(props: {
   }, []);
 
   // ── Runtimes state ──
+  const localCliUpdates = useCliUpdates({
+    runtimes: props.runtimes,
+    onRefresh: props.onRefresh,
+    onToast: props.onToast,
+  });
+  const cliUpdates = props.cliUpdates ?? localCliUpdates;
+  const busyRuntime = cliUpdates.busyRuntime;
+  const actionLogs = cliUpdates.actionLogs;
   const [binaryDrafts, setBinaryDrafts] = useState<Record<string, string>>({});
-  const [busyRuntime, setBusyRuntime] = useState<{
-    type: RuntimeType;
-    action: "install" | "update" | "login";
-  } | null>(null);
-  const [actionLogs, setActionLogs] = useState<
-    Record<string, { action: "install" | "update"; ok: boolean; text: string; visible: boolean }>
-  >({});
   const [openRuntimeMenu, setOpenRuntimeMenu] = useState<RuntimeType | null>(null);
   const [expandedPathRuntime, setExpandedPathRuntime] = useState<RuntimeType | null>(null);
   const [probing, setProbing] = useState(false);
@@ -745,42 +748,15 @@ export function SettingsPage(props: {
   };
 
   const handleRuntimeInstallOrUpdate = async (rt: RuntimeHealthInfo, action: "install" | "update") => {
-    setBusyRuntime({ type: rt.type, action });
     setOpenRuntimeMenu(null);
-    try {
-      const res =
-        action === "update" ? await api.updateRuntime(rt.type) : await api.installRuntime(rt.type);
-      setActionLogs((prev) => ({
-        ...prev,
-        [rt.type]: {
-          action,
-          ok: res.ok,
-          text: res.output || (res.ok ? "执行完成" : "执行失败"),
-          visible: !res.ok,
-        },
-      }));
-      await props.onRefresh(true);
-      const name = rt.displayName || rt.type;
-      if (res.ok) {
-        const ver = res.runtime.version ? ` (${formatShortVersion(res.runtime.version)})` : "";
-        props.onToast(action === "update" ? `${name} 更新完成${ver}` : `${name} 安装完成${ver}`);
-      } else {
-        props.onToast(`${name} ${action === "update" ? "更新" : "安装"}未完成，请查看执行日志`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setActionLogs((prev) => ({ ...prev, [rt.type]: { action, ok: false, text: msg, visible: true } }));
-      props.onToast(msg);
-    } finally {
-      setBusyRuntime(null);
-    }
+    await cliUpdates.runInstallOrUpdate(rt, action);
   };
 
   const handleRuntimeLogin = async (
     rt: RuntimeHealthInfo,
     mode: RuntimeLoginMode = "link"
   ) => {
-    setBusyRuntime({ type: rt.type, action: "login" });
+    if (!cliUpdates.beginLogin(rt.type)) return;
     setOpenRuntimeMenu(null);
     if (mode !== "terminal") {
       setLoginSessions((prev) => ({
@@ -836,7 +812,7 @@ export function SettingsPage(props: {
       }));
       props.onToast(msg);
     } finally {
-      setBusyRuntime(null);
+      cliUpdates.endLogin(rt.type);
     }
   };
 
@@ -1107,7 +1083,7 @@ export function SettingsPage(props: {
                   <button
                     type="button"
                     className="btn sm primary"
-                    disabled={busyRuntime !== null}
+                    disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeInstallOrUpdate(rt, "update")}
                   >
                     {isUpdating ? "更新中..." : "更新"}
@@ -1117,7 +1093,7 @@ export function SettingsPage(props: {
                   <button
                     type="button"
                     className="btn sm"
-                    disabled={busyRuntime !== null}
+                    disabled={cliUpdates.isBusy}
                     title={loginButtonTitle}
                     onClick={() =>
                       void handleRuntimeLogin(rt, preferTerminalLogin ? "terminal" : "link")
@@ -1134,7 +1110,7 @@ export function SettingsPage(props: {
                 <button
                   type="button"
                   className="btn sm primary"
-                  disabled={busyRuntime !== null}
+                  disabled={cliUpdates.isBusy}
                   onClick={() => void handleRuntimeInstallOrUpdate(rt, "install")}
                 >
                   {isInstalling ? "安装中..." : "安装"}
@@ -1170,10 +1146,7 @@ export function SettingsPage(props: {
                       className="row-dropdown-item"
                       onClick={() => {
                         setOpenRuntimeMenu(null);
-                        setActionLogs((prev) => ({
-                          ...prev,
-                          [rt.type]: { ...log, visible: !log.visible },
-                        }));
+                        cliUpdates.setActionLogVisible(rt.type, !log.visible);
                       }}
                     >
                       {log.visible ? "隐藏执行日志" : "查看执行日志"}
@@ -1183,7 +1156,7 @@ export function SettingsPage(props: {
                     <button
                       type="button"
                       className="row-dropdown-item"
-                      disabled={busyRuntime !== null}
+                      disabled={cliUpdates.isBusy}
                       title={loginButtonTitle}
                       onClick={() =>
                         void handleRuntimeLogin(rt, preferTerminalLogin ? "terminal" : "link")
@@ -1221,7 +1194,7 @@ export function SettingsPage(props: {
                     <button
                       type="button"
                       className="row-dropdown-item"
-                      disabled={busyRuntime !== null}
+                      disabled={cliUpdates.isBusy}
                       onClick={() => void handleRuntimeInstallOrUpdate(rt, "update")}
                     >
                       重新安装最新版
@@ -1347,7 +1320,7 @@ export function SettingsPage(props: {
                   <button
                     type="button"
                     className="btn-link"
-                    disabled={busyRuntime !== null}
+                    disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeLogin(rt, "link")}
                   >
                     重新获取链接
@@ -1356,7 +1329,7 @@ export function SettingsPage(props: {
                     <button
                       type="button"
                       className="btn-link"
-                      disabled={busyRuntime !== null}
+                      disabled={cliUpdates.isBusy}
                       onClick={() => void handleRuntimeLogin(rt, "device")}
                     >
                       改用设备码登录
@@ -1365,7 +1338,7 @@ export function SettingsPage(props: {
                   <button
                     type="button"
                     className="btn-link"
-                    disabled={busyRuntime !== null}
+                    disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeLogin(rt, "terminal")}
                   >
                     <IconTerminal size={11} /> 改用终端打开
@@ -1445,7 +1418,7 @@ export function SettingsPage(props: {
                   <button
                     type="button"
                     className="btn sm"
-                    disabled={busyRuntime !== null}
+                    disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeInstallOrUpdate(rt, log.action)}
                   >
                     {isUpdating || isInstalling ? "执行中..." : "重试"}
@@ -1455,12 +1428,7 @@ export function SettingsPage(props: {
                   type="button"
                   className="icon-btn"
                   aria-label="关闭执行日志"
-                  onClick={() =>
-                    setActionLogs((prev) => ({
-                      ...prev,
-                      [rt.type]: { ...log, visible: false },
-                    }))
-                  }
+                  onClick={() => cliUpdates.setActionLogVisible(rt.type, false)}
                 >
                   <IconClose size={12} />
                 </button>

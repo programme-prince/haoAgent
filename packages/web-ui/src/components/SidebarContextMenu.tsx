@@ -11,6 +11,7 @@ import {
   IconGitFork,
   IconListTree,
   IconPause,
+  IconPin,
   IconPlay,
   IconPlus,
   IconRefresh,
@@ -85,6 +86,7 @@ export function SidebarContextMenu(props: {
   onRestoreChannel: (channel: ChannelRecord) => void;
   mutedChannelIds?: string[];
   onToggleMuteChannel?: (channelId: string) => void;
+  onTogglePinChannel?: (channel: ChannelRecord) => void;
 }) {
   const { menu, onClose } = props;
   const menuRef = useRef<HTMLDivElement>(null);
@@ -235,6 +237,14 @@ export function SidebarContextMenu(props: {
     if (!channel.archived && (channel.session?.primary || isHomeSession)) {
       addChildActions(channel.memberBotIds[0], channel.id);
     }
+    if (!channel.archived && props.onTogglePinChannel) {
+      rows.push({
+        key: "toggle-pin-session",
+        label: channel.pinnedAt ? "取消置顶" : "置顶会话",
+        icon: <IconPin size={14} />,
+        onClick: () => props.onTogglePinChannel?.(channel),
+      });
+    }
     if (!isHomeSession && !channel.archived) {
       rows.push({
         key: "rename-session",
@@ -285,38 +295,61 @@ export function SidebarContextMenu(props: {
   } else {
     const { channel } = target;
     rows.push(
-      {
-        key: "rename-group",
-        label: "重命名群聊",
-        icon: <IconEdit size={14} />,
-        onClick: () => props.onRenameChannel(channel),
-      },
-      {
-        key: "copy-group-path",
-        label: "复制路径",
-        icon: <IconCopy size={14} />,
-        onClick: () => props.onCopyChannelPath(channel),
-      },
-      {
-        key: "reset-group",
-        label: "重置群聊上下文",
-        icon: <IconRefresh size={14} />,
-        onClick: () => props.onResetChannel(channel.id, channel.name),
-      },
-      ...(props.onToggleMuteChannel
+      ...(!channel.archived && props.onTogglePinChannel
         ? [
             {
-              key: "toggle-mute-group",
-              label: props.mutedChannelIds?.includes(channel.id) ? "取消静音通知" : "静音通知",
-              icon: props.mutedChannelIds?.includes(channel.id) ? (
-                <IconBell size={14} />
-              ) : (
-                <IconBellOff size={14} />
-              ),
-              onClick: () => props.onToggleMuteChannel?.(channel.id),
+              key: "toggle-pin-group",
+              label: channel.pinnedAt ? "取消置顶" : "置顶群聊",
+              icon: <IconPin size={14} />,
+              onClick: () => props.onTogglePinChannel?.(channel),
             },
           ]
         : []),
+      ...(!channel.archived
+        ? [
+            {
+              key: "rename-group",
+              label: "重命名群聊",
+              icon: <IconEdit size={14} />,
+              onClick: () => props.onRenameChannel(channel),
+            },
+            {
+              key: "copy-group-path",
+              label: "复制路径",
+              icon: <IconCopy size={14} />,
+              onClick: () => props.onCopyChannelPath(channel),
+            },
+            {
+              key: "reset-group",
+              label: "重置群聊上下文",
+              icon: <IconRefresh size={14} />,
+              onClick: () => props.onResetChannel(channel.id, channel.name),
+            },
+            ...(props.onToggleMuteChannel
+              ? [
+                  {
+                    key: "toggle-mute-group",
+                    label: props.mutedChannelIds?.includes(channel.id) ? "取消静音通知" : "静音通知",
+                    icon: props.mutedChannelIds?.includes(channel.id) ? (
+                      <IconBell size={14} />
+                    ) : (
+                      <IconBellOff size={14} />
+                    ),
+                    onClick: () => props.onToggleMuteChannel?.(channel.id),
+                  },
+                ]
+              : []),
+          ]
+        : []),
+      {
+        key: channel.archived ? "restore-group" : "archive-group",
+        label: channel.archived ? "恢复群聊" : "归档群聊",
+        icon: <IconFolder size={14} />,
+        onClick: () =>
+          channel.archived
+            ? props.onRestoreChannel(channel)
+            : props.onArchiveChannel(channel),
+      },
       { type: "divider", key: "div-1" },
       {
         key: "delete-group",

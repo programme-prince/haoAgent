@@ -314,7 +314,7 @@ export function Inspector(props: {
   const fileSourceRef = useRef(fileSource);
   fileSourceRef.current = fileSource;
   const fileRequest = useRef(0);
-  const [listedFiles, setListedFiles] = useState<{ source: string; tree: BotFileNode[]; dir: string; managed: string[] } | null>(null);
+  const [listedFiles, setListedFiles] = useState<{ source: string; tree: BotFileNode[]; dir: string; managed: string[]; remote?: boolean } | null>(null);
   const currentFiles = projectView ? props.project && { ...props.project, managed: [] as string[] } : listedFiles?.source === fileSource ? listedFiles : null;
   const fileTree = currentFiles?.tree ?? [];
   const fileDirPath = currentFiles?.dir ?? "";
@@ -467,7 +467,7 @@ export function Inspector(props: {
       const managed = "groupDir" in result
         ? result.groupDir === result.dir ? ["group.json", "transcript.jsonl"] : []
         : ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
-      setListedFiles({ source: fileSource, tree: result.tree, dir: result.dir, managed });
+      setListedFiles({ source: fileSource, tree: result.tree, dir: result.dir, managed, remote: "hostId" in result && Boolean(result.hostId) });
     } catch {
       if (fileRequest.current === requestId) setListedFiles(null);
     }
@@ -1315,7 +1315,11 @@ export function Inspector(props: {
                 onToast={props.onToast}
               />
 
-              <GroupDigestPanel channelId={props.activeChannel.id} onToast={props.onToast} />
+              <GroupDigestPanel
+                channelId={props.activeChannel.id}
+                onToast={props.onToast}
+                onJumpToMessage={props.onJumpToMessage}
+              />
 
               {/* Group Drill-Down Footer */}
               <div className="ins-home-footer">
@@ -1644,6 +1648,7 @@ export function Inspector(props: {
                 <div className="ins-files-head">
                   <span className="ins-files-root" title={fileDirPath || fileScopeLabel}>
                     {fileScopeLabel}
+                    {listedFiles?.remote && <small className="ins-files-remote" style={{ marginLeft: 6, fontSize: 10, opacity: 0.7 }} title="远程主机项目">远程</small>}
                   </span>
                   <div className="ins-files-actions">
                     {/* Scope / Expand switcher */}

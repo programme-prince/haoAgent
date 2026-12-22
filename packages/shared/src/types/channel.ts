@@ -100,6 +100,7 @@ export interface ProjectRecord {
   id: string;
   name: string;
   root: string;
+  hostId?: string | null;
   preferences?: ProjectPreferences;
 }
 
@@ -224,6 +225,7 @@ export interface GitWorkspace {
 
 export interface ChannelRecord {
   projectId?: string;
+  hostId?: string | null;
   worktreeBranch?: string;
   /** 若该 DM 主会话由某个群聊派发创建，则指向来源群聊 ID */
   sourceGroupId?: string;
@@ -261,6 +263,8 @@ export interface ChannelRecord {
   archived: boolean;
   /** ISO timestamp when the channel was archived; cleared on restore. */
   archivedAt?: string;
+  /** ISO timestamp when the channel was pinned in sidebar; null/undefined when unpinned. */
+  pinnedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -283,6 +287,7 @@ export const UpdateChannelInputSchema = z.object({
   projectId: z.string().min(1).nullable().optional(),
   workspaceRoot: z.string().optional(),
   maxHops: z.number().int().min(1).max(12).optional(),
+  pinned: z.boolean().optional(),
 });
 export type UpdateChannelInput = z.infer<typeof UpdateChannelInputSchema>;
 
@@ -377,6 +382,10 @@ export interface BotDispatchTimelineBlock {
   needsHumanInput?: boolean;
   /** 遵循防刷屏契约提取的精炼交付摘要 */
   resultSummary?: string;
+  /** 来源群聊 ID（用于项目主会话任务卡反向跳回群聊原消息） */
+  sourceGroupId?: string;
+  /** 群聊中派发消息 ID（配合 sourceGroupId 精准定位） */
+  originMessageId?: string;
   /** 同步回群聊的结果回执消息 ID */
   groupReceiptMessageId?: string;
   /** 完成后附带的轻量 Git 变更统计 */
