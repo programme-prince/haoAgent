@@ -197,12 +197,27 @@ class ClaudeCodeSession implements RuntimeSession {
       const reviewSettings = this.options.reviewOnly ? readClaudeReviewSettings() : undefined;
       const configuredModel =
         this.options.runtimeConfig.model?.trim() || reviewSettings?.model || undefined;
+      const isRemoteTransport = Boolean(this.options.transport);
       const options: Options = {
         cwd: this.options.cwd,
-        env: reviewSettings
-          ? { ...process.env, ...reviewSettings.env, ...this.options.runtimeConfig.env }
-          : { ...process.env, ...this.options.runtimeConfig.env },
+        env: isRemoteTransport
+          ? { ...(reviewSettings?.env ?? {}), ...(this.options.runtimeConfig.env ?? {}) }
+          : reviewSettings
+            ? { ...process.env, ...reviewSettings.env, ...this.options.runtimeConfig.env }
+            : { ...process.env, ...this.options.runtimeConfig.env },
         pathToClaudeCodeExecutable: this.binary,
+        ...(this.options.transport
+          ? {
+              spawnClaudeCodeProcess: (spawnOpts) =>
+                this.options.transport!.spawn({
+                  command: spawnOpts.command,
+                  args: spawnOpts.args,
+                  cwd: spawnOpts.cwd || this.options.cwd,
+                  env: spawnOpts.env,
+                  signal: spawnOpts.signal,
+                }),
+            }
+          : {}),
         abortController: this.controller,
         ...(this.externalSessionId ? { resume: this.externalSessionId } : {}),
         systemPrompt: { type: "preset", preset: "claude_code", append: this.options.systemPrompt },
@@ -217,6 +232,7 @@ class ClaudeCodeSession implements RuntimeSession {
         permissionPrompts: "host",
         canUseTool: pushApproval,
         includePartialMessages: true,
+        ...(this.options.disallowedTools?.length ? { disallowedTools: this.options.disallowedTools } : {}),
         mcpServers,
         ...(this.options.reviewOnly && {
           systemPrompt: this.options.systemPrompt,
@@ -231,7 +247,7 @@ class ClaudeCodeSession implements RuntimeSession {
           canUseTool: async () => ({ behavior: "deny" as const, message: "只读问答不允许调用工具" }),
         }),
       };
-      const baseline = this.externalSessionId
+      const baseline = this.externalSessionId && !isRemoteTransport
         ? await readClaudeBaseline(this.externalSessionId, this.options.cwd, options.env?.CLAUDE_CONFIG_DIR)
         : undefined;
       this.turnEnded = false;
@@ -906,6 +922,10 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
   }
 
   async createSession(options: StartSessionOptions): Promise<RuntimeSession> {
+    if (options.transport) {
+      const binary = options.runtimeConfig.binary?.trim() || "claude";
+      return new ClaudeCodeSession(options, binary);
+    }
     const binary = await resolveClaudeExecutable(options.runtimeConfig.binary || "claude");
     if (options.approvalPolicy === "auto-safe") {
       const support = await probeClaudeAutomatic(binary);

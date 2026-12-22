@@ -147,7 +147,7 @@ describe("M2 remote project P0", () => {
     });
     expect(addRes.status).toBe(403);
 
-    // Group can bind remote project; DM session cannot
+    // Group and DM sessions can both bind remote projects and inherit hostId
     const group = daemon.collabEngine.createChannel({
       type: "group",
       name: "远程项目群",
@@ -156,7 +156,20 @@ describe("M2 remote project P0", () => {
       memberBotIds: [bot.id],
     });
     expect(group.hostId).toBe(hostId);
-    expect(() => daemon.collabEngine.createBotSession(bot.id, { runtimeType: "mock", projectId: "rp2" })).toThrow(/远程项目/);
+    const dm = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "mock", projectId: "rp2" });
+    expect(dm.hostId).toBe(hostId);
+    expect(dm.workspaceRoot).toBe("/home/u/app");
+
+    // Creating a remote project Bot session via HTTP without desktop token -> 403
+    expect(
+      (
+        await fetch(`${daemon.baseUrl}/api/v1/bots/${bot.id}/sessions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ runtimeType: "claude-sdk", projectId: "rp2" }),
+        })
+      ).status
+    ).toBe(403);
 
     // Remote group files/file/raw without desktop token -> 403
     expect((await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/files`)).status).toBe(403);

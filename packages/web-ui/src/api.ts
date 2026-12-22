@@ -1,10 +1,12 @@
 import type { SideChat, SideChatAction } from "@haoagent/shared";
 import type {
   CreateRemoteHostInput,
+  RemoteBrowseResult,
   RemoteHost,
   RemoteHostConnectionState,
   RemoteHostSummary,
   SshConfigHost,
+  SshPtyLeaseRecord,
   UpdateRemoteHostInput,
   AiAccountLoginResult,
   AiAccountProvider,
@@ -139,7 +141,7 @@ export async function sshControlAccess() {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/git(?:\/|$|\?))|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/git(?:\/|$|\?))|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
     ? await sshControlAccess() : null;
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
@@ -220,12 +222,36 @@ export const api = {
   updateProjectRun: (input: ProjectRunRequest) => request<{ run: ProjectRun }>("/api/v1/project-runs", {
     method: "POST", body: JSON.stringify(input),
   }),
-  addProject: (root: string, hostId?: string) => request<{ project: ProjectRecord }>("/api/v1/projects", {
-    method: "POST", body: JSON.stringify(hostId ? { root, hostId } : { root }),
+  addProject: (root: string, hostId?: string, createIfMissing?: boolean) => request<{ project: ProjectRecord }>("/api/v1/projects", {
+    method: "POST", body: JSON.stringify(hostId ? { root, hostId, ...(createIfMissing ? { createIfMissing: true } : {}) } : { root }),
   }),
-  browseRemoteHost: (hostId: string, dir = "/") =>
-    request<{ path: string; entries: Array<{ name: string; path: string; isDirectory: boolean }> }>(
+  browseRemoteHost: (hostId: string, dir = "") =>
+    request<RemoteBrowseResult>(
       `/api/v1/remote-hosts/${encodeURIComponent(hostId)}/browse?path=${encodeURIComponent(dir)}`
+    ),
+  mkdirRemoteHost: (hostId: string, parentDir: string, name: string) =>
+    request<{ path: string }>(
+      `/api/v1/remote-hosts/${encodeURIComponent(hostId)}/mkdir`,
+      { method: "POST", body: JSON.stringify({ parentDir, name }) }
+    ),
+  gitCloneRemoteHost: (hostId: string, parentDir: string, url: string, name?: string) =>
+    request<{ path: string; name: string }>(
+      `/api/v1/remote-hosts/${encodeURIComponent(hostId)}/git-clone`,
+      { method: "POST", body: JSON.stringify({ parentDir, url, ...(name?.trim() ? { name: name.trim() } : {}) }) }
+    ),
+  listRemoteHostRuntimes: (hostId: string) =>
+    request<{
+      runtimes: RuntimeHealthInfo[];
+      capabilities: { platform: "linux" | "darwin" | "unknown"; hasGit: boolean; hasTmux: boolean; hasNode: boolean };
+    }>(`/api/v1/remote-hosts/${encodeURIComponent(hostId)}/runtimes`),
+  listRemoteHostLeases: (hostId: string) =>
+    request<{ leases: SshPtyLeaseRecord[] }>(
+      `/api/v1/remote-hosts/${encodeURIComponent(hostId)}/leases`
+    ),
+  terminateRemoteHostLease: (hostId: string, leaseId: string) =>
+    request<{ removed: boolean }>(
+      `/api/v1/remote-hosts/${encodeURIComponent(hostId)}/leases/${encodeURIComponent(leaseId)}`,
+      { method: "DELETE" }
     ),
   updateProject: ({ id, name, preferences }: ProjectRecord) => request<{ project: ProjectRecord }>(`/api/v1/projects/${encodeURIComponent(id)}`, {
     method: "PATCH", body: JSON.stringify({ name, preferences }),

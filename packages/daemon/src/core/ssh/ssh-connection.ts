@@ -6,6 +6,8 @@ import type { SshHostKeys } from "./ssh-host-keys.js";
 import type { SshConfigResolver } from "./ssh-config-resolver.js";
 import { createAuthHandler, type SshCredentials } from "./ssh-auth.js";
 import { asSshError, cancelled, SshError } from "./ssh-errors.js";
+import { createSshProxyStream } from "./ssh-proxy.js";
+import type { Duplex } from "node:stream";
 
 export interface SshConnectionCallbacks {
   onStateChange(hostId: string, state: RemoteHostConnectionState, error?: string): void;
@@ -26,6 +28,7 @@ const STABLE_MS = 60_000;
 /** One owner per host. An attempt owns its client, timers and all prompts, including rekeys. */
 export class SshConnection {
   private client?: Client;
+  private proxySock?: Duplex;
   private credentialAbortController?: AbortController;
   private generation = 0;
   private retryIndex = 0;
@@ -72,6 +75,9 @@ export class SshConnection {
     const client = this.client;
     this.client = undefined;
     client?.destroy();
+    const sock = this.proxySock;
+    this.proxySock = undefined;
+    sock?.destroy();
   }
 
   private clearSecrets() {
@@ -127,9 +133,16 @@ export class SshConnection {
       const resolved = await this.options.config.resolve(this.host);
       if (!current()) return;
       const { host } = resolved;
-      if (host.proxyCommand || host.jumpHost || host.gssapiAuthentication || process.env.HAOAGENT_SSH_FORCE_SYSTEM_TRANSPORT === "1")
-        throw new SshError("config", "当前仅支持直连，尚不支持跳板、代理或系统 SSH");
+      if (host.gssapiAuthentication || process.env.HAOAGENT_SSH_FORCE_SYSTEM_TRANSPORT === "1")
+        throw new SshError("config", "当前尚不支持 GSSAPI 或强制系统 SSH 传输模式");
       if (host.remotePlatform === "win32") throw new SshError("config", "远程终端仅支持 Linux 和 macOS");
+      const proxySock = (host.jumpHost || host.proxyCommand)
+        ? createSshProxyStream(host, signal)
+        : undefined;
+      if (proxySock) {
+        this.proxySock = proxySock;
+        proxySock.on("error", fail);
+      }
       const client = this.client = this.options.createClient?.() ?? new ssh2.Client();
       let ready = false;
       let timer: NodeJS.Timeout;
@@ -158,7 +171,8 @@ export class SshConnection {
       });
       arm();
       client.connect({
-        host: host.host, port: host.port, username: host.username,
+        ...(proxySock ? { sock: proxySock } : { host: host.host, port: host.port }),
+        username: host.username,
         readyTimeout: 0, keepaliveInterval: 15_000, keepaliveCountMax: 3, tryKeyboard: true,
         ...(host.agentForward ? { agentForward: true, agent: host.identityAgent || process.env.SSH_AUTH_SOCK } : {}),
         hostVerifier: (key: Buffer, verify: (accept: boolean) => void) => {

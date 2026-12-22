@@ -83,6 +83,8 @@ export type TerminalStart = {
   rows: number;
   projectCommand?: string;
   agentLaunch?: TerminalAgentLaunch;
+  persist?: boolean;
+  leaseId?: string;
 };
 export type TerminalAction =
   | { type: "input"; data: string }

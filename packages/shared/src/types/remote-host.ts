@@ -10,7 +10,8 @@ const field = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\x00-
 const hostname = field(512).refine(s => !/^[-!]|[\s/\\@*?]/.test(s), "主机地址或别名不合法");
 
 export function unsafeProxyCommand(value: string): boolean {
-  return /["%&|<>^\r\n\0]/.test(value);
+  // Reject shell metacharacters, quotes, newlines, NUL, and any '%' not part of an OpenSSH %h/%p/%r/%% token.
+  return /["&|<>^\r\n\0]|%(?![hpr%])/.test(value);
 }
 
 /** Only non-secret settings belong here. Passwords and passphrases use an ephemeral, separate socket. */
@@ -29,6 +30,7 @@ export const RemoteHostSchema = z.strictObject({
   jumpHost: field(1024).optional(),
   gssapiAuthentication: z.boolean().optional(),
   agentForward: z.boolean().optional(),
+  persistTerminals: z.boolean().optional(),
   rememberPassphrase: z.literal(false).default(false),
   systemSshConnectionReuse: z.boolean().default(true),
   remotePlatform: z.enum(["linux", "darwin", "win32"]).optional(),
@@ -114,13 +116,62 @@ const size = { cols: z.number().int().min(2).max(1000), rows: z.number().int().m
 export const SshPtyMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("start"), id: z.string().uuid(), channelId: z.string().min(1).max(512),
-    hostId: RemoteHostIdSchema, cwd: z.string().refine(validRemoteCwd), ...size,
+    hostId: RemoteHostIdSchema, cwd: z.string().refine(validRemoteCwd),
+    persist: z.boolean().optional(),
+    leaseId: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).optional(),
+    ...size,
   }),
   z.strictObject({ type: z.literal("input"), data: z.string().max(65536) }),
   z.strictObject({ type: z.literal("resize"), ...size }),
   z.strictObject({ type: z.literal("ack") }),
-  z.strictObject({ type: z.literal("stop") }),
+  z.strictObject({ type: z.literal("stop"), terminateLease: z.boolean().optional() }),
 ]);
+
+export interface RemoteBrowseEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+}
+
+export interface RemoteBrowseResult {
+  path: string;
+  home?: string;
+  entries: RemoteBrowseEntry[];
+}
+
+export const RemoteMkdirInputSchema = z.strictObject({
+  parentDir: z.string().refine(validRemoteCwd, "非法的父目录路径"),
+  name: z.string().trim().min(1).max(160).refine(
+    s => !s.includes("/") && !s.includes("\\") && s !== "." && s !== ".." && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(s),
+    "目录名称无效"
+  ),
+});
+
+export const RemoteGitCloneInputSchema = z.strictObject({
+  parentDir: z.string().refine(validRemoteCwd, "非法的目标父目录路径"),
+  url: z.string().trim().min(1).max(2048),
+  name: z.string().trim().min(1).max(160).refine(
+    s => !s.startsWith("-") && !s.includes("/") && !s.includes("\\") && s !== "." && s !== ".." && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(s),
+    "目录名称无效"
+  ).optional(),
+});
+
+export type SshPtyLeaseState = "attached" | "detached" | "expired" | "terminated";
+
+export interface SshPtyLeaseRecord {
+  leaseId: string;
+  hostId: string;
+  channelId: string;
+  cwd: string;
+  sessionName: string;
+  relayMode: "direct" | "tmux";
+  state: SshPtyLeaseState;
+  createdAt: string;
+  updatedAt: string;
+  lastAttachedAt?: string;
+  lastDetachedAt?: string;
+  supersededBy?: string;
+}
 
 export function validRemoteCwd(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("/") && value.length <= 4096 &&

@@ -3,12 +3,15 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import type { SFTPWrapper } from "ssh2";
 import type { WebSocket } from "ws";
-import { browseRemoteDirectory, createRemoteWorkspaceFs } from "../workspace-fs.js";
+import { browseRemoteDirectory, createRemoteDirectory, createRemoteWorkspaceFs } from "../workspace-fs.js";
 import {
+  RemoteGitCloneInputSchema, RemoteMkdirInputSchema,
   SshControlMessageSchema, SshPtyMessageSchema, type HostKeyDecision, type SshControlEvent,
   type SshDesktopAccess, type SshPrompt, type TerminalDescriptor, type TerminalEvent,
 } from "@haoagent/shared";
 import { RemoteHostStore } from "../remote-host-store.js";
+import type { ProcessTransport } from "@haoagent/runtime";
+import type { RemoteRuntimesProbeResult, RemoteShellExecResult, SshReverseHttpTunnel } from "./ssh-exec-transport.js";
 import { asSshError, cancelled, SshError } from "./ssh-errors.js";
 import type { SshPty } from "./ssh-pty.js";
 
@@ -79,6 +82,41 @@ export class SshGateway {
 
   execGit(hostId: string, cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number }): Promise<string> {
     return this.store.execGit(hostId, cwd, args, options);
+  }
+
+  createProcessTransport(hostId: string): ProcessTransport {
+    return this.store.createProcessTransport(hostId);
+  }
+
+  probeRuntimes(hostId: string): Promise<RemoteRuntimesProbeResult> {
+    return this.store.probeRuntimes(hostId);
+  }
+
+  openReverseTunnel(hostId: string, localPort: number): Promise<SshReverseHttpTunnel> {
+    return this.store.openReverseTunnel(hostId, localPort);
+  }
+
+  execCommand(
+    hostId: string,
+    cwd: string,
+    command: string,
+    options?: { timeoutMs?: number; maxBuffer?: number }
+  ): Promise<RemoteShellExecResult> {
+    return this.store.execCommand(hostId, cwd, command, options);
+  }
+
+  searchFiles(
+    hostId: string,
+    rootDir: string,
+    query: string,
+    subPath?: string,
+    maxResults?: number
+  ): Promise<{ matches: string[]; truncated: boolean }> {
+    return this.store.searchFiles(hostId, rootDir, query, subPath, maxResults);
+  }
+
+  getHostLabel(hostId: string): string {
+    return this.store.getHostLabel(hostId);
   }
 
   send(event: SshControlEvent) {
@@ -161,12 +199,13 @@ export class SshGateway {
 
   private attachPty(ws: WebSocket) {
     let binding: Binding | undefined;
+    let leaseId: string | undefined;
     let pty: SshPty | undefined;
     let closed = false;
     const send = (event: TerminalEvent) => {
       if (!closed && ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
     };
-    const end = () => {
+    const end = (terminateLease = false) => {
       if (closed) return;
       closed = true;
       clearTimeout(startTimer);
@@ -174,24 +213,33 @@ export class SshGateway {
         this.bindings.delete(binding.id);
         this.unregister(binding.id);
       }
+      if (terminateLease && binding?.hostId && leaseId) {
+        void this.store.terminateLease(binding.hostId, leaseId).catch(() => {});
+      }
       pty?.kill();
       ws.close();
     };
-    const startTimer = setTimeout(end, 5_000);
-    ws.once("close", end);
+    const startTimer = setTimeout(() => end(false), 5_000);
+    ws.once("close", () => end(false));
     ws.on("message", (raw, binary) => {
       if (closed || binary) return end();
       try {
         const msg = SshPtyMessageSchema.parse(JSON.parse(raw.toString()));
-        if (msg.type === "stop") return end();
+        if (msg.type === "stop") return end(Boolean(msg.terminateLease));
         if (msg.type === "start") {
           if (binding || this.bindings.has(msg.id)) return end();
           clearTimeout(startTimer);
           binding = { id: msg.id, hostId: msg.hostId, channelId: msg.channelId, cwd: msg.cwd };
           this.bindings.set(msg.id, binding);
-          void this.store.openTerminal(msg.hostId, msg.cols, msg.rows).then(channel => {
+          void this.store.openTerminal(msg.hostId, msg.cols, msg.rows, {
+            channelId: msg.channelId,
+            cwd: msg.cwd,
+            persist: msg.persist,
+            leaseId: msg.leaseId,
+          }).then(({ pty: channel, lease }) => {
             if (closed) return channel.kill();
             pty = channel;
+            leaseId = lease?.leaseId;
             channel.onExit(info => { send({ type: "exit", ...info }); end(); });
             if (closed) return;
             send({ type: "ready", pid: 0 });
@@ -221,16 +269,43 @@ export class SshGateway {
         this.changed();
         return send(res, 201, { host });
       }
-      const match = /^\/(rh_[0-9a-f]{12})(?:\/(connect|disconnect|state|browse))?$/.exec(route);
+      const leaseDeleteMatch = /^\/(rh_[0-9a-f]{12})\/leases\/([A-Za-z0-9_-]+)$/.exec(route);
+      if (leaseDeleteMatch && req.method === "DELETE") {
+        const [, id, leaseId] = leaseDeleteMatch;
+        const removed = await this.store.terminateLease(id, leaseId);
+        return send(res, 200, { removed });
+      }
+      const match = /^\/(rh_[0-9a-f]{12})(?:\/(connect|disconnect|state|browse|mkdir|git-clone|runtimes|leases))?$/.exec(route);
       if (match) {
         const [, id, action] = match;
+        if (action === "leases" && req.method === "GET") {
+          return send(res, 200, { leases: this.store.listLeases(id) });
+        }
+        if (action === "runtimes" && req.method === "GET") {
+          const result = await this.store.probeRuntimes(id);
+          return send(res, 200, result);
+        }
         if (action === "browse" && req.method === "GET") {
           const parsedUrl = new URL(req.url ?? pathname, "http://127.0.0.1");
-          const dir = parsedUrl.searchParams.get("path") || "/";
+          const dir = parsedUrl.searchParams.get("path") ?? "";
           const result = await this.store.withSftp(id, (sftp) =>
             browseRemoteDirectory(createRemoteWorkspaceFs(sftp), dir)
           );
           return send(res, 200, result);
+        }
+        if (action === "mkdir" && req.method === "POST") {
+          const parsed = RemoteMkdirInputSchema.safeParse(await body(req));
+          if (!parsed.success) return send(res, 400, { error: "目录参数无效" });
+          const created = await this.store.withSftp(id, (sftp) =>
+            createRemoteDirectory(createRemoteWorkspaceFs(sftp), parsed.data.parentDir, parsed.data.name)
+          );
+          return send(res, 201, created);
+        }
+        if (action === "git-clone" && req.method === "POST") {
+          const parsed = RemoteGitCloneInputSchema.safeParse(await body(req));
+          if (!parsed.success) return send(res, 400, { error: "克隆参数无效" });
+          const cloned = await this.store.gitClone(id, parsed.data.parentDir, parsed.data.url, parsed.data.name);
+          return send(res, 201, cloned);
         }
         if (!action && req.method === "PATCH") {
           const host = this.store.update(id, await body(req));

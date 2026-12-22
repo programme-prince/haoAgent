@@ -270,7 +270,97 @@ export interface HubBackendBridge {
       payload: import("@haoagent/shared").BrowserAgentOpPayload;
     }
   ): Promise<Record<string, unknown>>;
+  hasRemoteWorkspace?(ctx: HubCallerContext): boolean;
+  operateRemoteWorkspace?(
+    ctx: HubCallerContext,
+    op:
+      | { action: "list_files"; path?: string }
+      | { action: "read_file"; path: string; startLine?: number; endLine?: number }
+      | { action: "write_file"; path: string; content: string }
+      | { action: "edit_file"; path: string; target: string; replacement: string; replaceAll?: boolean }
+      | { action: "search_files"; query: string; path?: string; maxResults?: number }
+      | { action: "exec_command"; command: string; cwd?: string; reason?: string; timeoutSec?: number }
+  ): Promise<Record<string, unknown>>;
 }
+
+export const HUB_REMOTE_WORKSPACE_TOOLS = [
+  {
+    name: "remote_list_files",
+    description: "列出当前远程 SSH 项目工作区目录（或指定子目录）下的文件与子目录。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对于远程项目根目录的子目录路径，留空表示根目录" },
+      },
+    },
+  },
+  {
+    name: "remote_read_file",
+    description: "读取远程 SSH 项目工作区内的 UTF-8 文本文件内容，可选按 1-based 行范围截取。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对于远程项目根目录的文件路径" },
+        start_line: { type: "number", description: "起始行号（1-based，可选）" },
+        end_line: { type: "number", description: "结束行号（1-based，含，可选）" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "remote_write_file",
+    description: "在远程 SSH 项目工作区内写入或新建文件（若父目录不存在将自动在工作区内创建）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对于远程项目根目录的文件路径" },
+        content: { type: "string", description: "要写入的完整文本内容" },
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "remote_edit_file",
+    description: "在远程 SSH 项目工作区的已有文件中执行精确文本替换。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "相对于远程项目根目录的文件路径" },
+        target: { type: "string", description: "要被替换的原文片段（必须精确匹配）" },
+        replacement: { type: "string", description: "替换后的新文本" },
+        replace_all: { type: "boolean", default: false, description: "为 true 时替换全部匹配项" },
+      },
+      required: ["path", "target", "replacement"],
+    },
+  },
+  {
+    name: "remote_search_files",
+    description: "在远程 SSH 项目工作区内搜索文本（优先 rg，自动回退 grep）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "要搜索的字面量文本" },
+        path: { type: "string", description: "限定搜索的子目录或文件相对路径（可选）" },
+        max_results: { type: "number", description: "最多返回匹配行数（默认 50，上限 200）" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "remote_exec_command",
+    description: "在远程 SSH 主机的当前项目目录（或其子目录）中执行一条 Shell 命令（需经用户审批或全自动策略放行）。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "要在远程 POSIX Shell 中执行的命令" },
+        cwd: { type: "string", description: "相对于远程项目根目录的子目录（可选，默认项目根目录）" },
+        reason: { type: "string", description: "执行该命令的目的说明，便于用户审批" },
+        timeout_sec: { type: "number", description: "超时秒数（默认 30，上限 180）" },
+      },
+      required: ["command"],
+    },
+  },
+] as const;
 
 export const HUB_MCP_TOOLS = [
   {
@@ -1499,10 +1589,13 @@ export class HubMcpHandler {
     }
 
     if (req.method === "tools/list") {
+      const tools = this.bridge.hasRemoteWorkspace?.(ctx)
+        ? [...HUB_MCP_TOOLS, ...HUB_REMOTE_WORKSPACE_TOOLS]
+        : HUB_MCP_TOOLS;
       return {
         jsonrpc: "2.0",
         id,
-        result: { tools: HUB_MCP_TOOLS },
+        result: { tools },
       };
     }
 
@@ -2311,6 +2404,72 @@ export class HubMcpHandler {
           permission: "execute",
           data: command,
           reason,
+        });
+      }
+      case "remote_list_files": {
+        if (!this.bridge.operateRemoteWorkspace) throw new Error("当前环境未启用远程工作区服务");
+        return this.bridge.operateRemoteWorkspace(ctx, {
+          action: "list_files",
+          path: typeof args.path === "string" ? args.path : undefined,
+        });
+      }
+      case "remote_read_file": {
+        if (!this.bridge.operateRemoteWorkspace) throw new Error("当前环境未启用远程工作区服务");
+        const filePath = typeof args.path === "string" ? args.path.trim() : "";
+        if (!filePath) throw new Error("path is required");
+        return this.bridge.operateRemoteWorkspace(ctx, {
+          action: "read_file",
+          path: filePath,
+          startLine: typeof args.start_line === "number" ? args.start_line : undefined,
+          endLine: typeof args.end_line === "number" ? args.end_line : undefined,
+        });
+      }
+      case "remote_write_file": {
+        if (!this.bridge.operateRemoteWorkspace) throw new Error("当前环境未启用远程工作区服务");
+        const filePath = typeof args.path === "string" ? args.path.trim() : "";
+        const content = typeof args.content === "string" ? args.content : undefined;
+        if (!filePath || content === undefined) throw new Error("path and content are required");
+        return this.bridge.operateRemoteWorkspace(ctx, {
+          action: "write_file",
+          path: filePath,
+          content,
+        });
+      }
+      case "remote_edit_file": {
+        if (!this.bridge.operateRemoteWorkspace) throw new Error("当前环境未启用远程工作区服务");
+        const filePath = typeof args.path === "string" ? args.path.trim() : "";
+        const target = typeof args.target === "string" ? args.target : "";
+        const replacement = typeof args.replacement === "string" ? args.replacement : undefined;
+        if (!filePath || !target || replacement === undefined) throw new Error("path, target, and replacement are required");
+        return this.bridge.operateRemoteWorkspace(ctx, {
+          action: "edit_file",
+          path: filePath,
+          target,
+          replacement,
+          replaceAll: Boolean(args.replace_all),
+        });
+      }
+      case "remote_search_files": {
+        if (!this.bridge.operateRemoteWorkspace) throw new Error("当前环境未启用远程工作区服务");
+        const query = typeof args.query === "string" ? args.query : "";
+        if (!query) throw new Error("query is required");
+        return this.bridge.operateRemoteWorkspace(ctx, {
+          action: "search_files",
+          query,
+          path: typeof args.path === "string" ? args.path : undefined,
+          maxResults: typeof args.max_results === "number" ? args.max_results : undefined,
+        });
+      }
+      case "remote_exec_command": {
+        if (!this.bridge.operateRemoteWorkspace) throw new Error("当前环境未启用远程工作区服务");
+        const command = typeof args.command === "string" ? args.command.trim() : "";
+        if (!command) throw new Error("command is required");
+        return this.bridge.operateRemoteWorkspace(ctx, {
+          action: "exec_command",
+          command,
+          cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+          reason: typeof args.reason === "string" ? args.reason.trim() : undefined,
+          timeoutSec: typeof args.timeout_sec === "number" ? args.timeout_sec : undefined,
         });
       }
       case "browser_tabs": {

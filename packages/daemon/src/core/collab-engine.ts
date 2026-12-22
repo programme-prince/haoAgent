@@ -24,6 +24,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { containsDirectory, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
+import {
+  assertRemoteParentWithinRoot,
+  assertRemotePathWithinRoot,
+  buildRemoteFileTree,
+  createRemoteWorkspaceFs,
+  resolveSafeRemotePath,
+} from "./workspace-fs.js";
+import type { SshGateway } from "./ssh/ssh-gateway.js";
+import type { SshReverseHttpTunnel } from "./ssh/ssh-exec-transport.js";
+import type { ProcessTransport } from "@haoagent/runtime";
 import type { DatabaseSync } from "node:sqlite";
 import {
   CreateAutomationInputSchema,
@@ -50,6 +60,7 @@ import {
   SHARED_SYSTEM_PROMPT_BASE,
   USER_MEMORY_SCOPE,
   botMemoryScope,
+  validRemoteCwd,
   type AnswerWorkItemInput,
   type ApprovalPolicy,
   type CreateBotSessionInput,
@@ -499,9 +510,14 @@ export class CollabEngine implements HubBackendBridge {
   private readonly magpieUsage: MagpieUsageResolver;
   private readonly antigravityUsage: AntigravityTranscriptUsageResolver;
   private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
+  private sshGateway?: SshGateway;
 
   readonly sideChats: SideChats;
   readonly groupCompactor: GroupContextCompactor;
+
+  setSshGateway(ssh: SshGateway): void {
+    this.sshGateway = ssh;
+  }
 
   constructor(
     private readonly db: DatabaseSync,
@@ -748,12 +764,14 @@ export class CollabEngine implements HubBackendBridge {
           | undefined)
       : null;
     if (projectId && !project) throw new Error("项目已移除，请刷新");
-    if (project?.host_id) {
-      throw new Error("远程项目暂不支持创建 Bot 运行时会话，请打开远程终端或通过绑定群聊在右侧浏览/编辑文件");
-    }
+    const projectHostId = project?.host_id ?? parent?.hostId ?? null;
     const workspaceRoot = internalOptions?.workspaceRoot ?? (parent?.workspaceRoot || String(project?.root ?? "") ||
       bot.workspaceRoot || this.settingsStore?.getSettings().defaultWorkspaceRoot || "");
-    if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error("项目工作目录不存在");
+    if (projectHostId) {
+      if (!validRemoteCwd(workspaceRoot)) throw new Error("远程项目工作目录无效");
+    } else if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error("项目工作目录不存在");
+    }
     if (input.reuseEmpty) {
       const existing = this.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, { projectId, workspaceRoot });
       if (existing) return existing;
@@ -772,11 +790,12 @@ export class CollabEngine implements HubBackendBridge {
       });
       this.db
         .prepare(
-          "UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ?, source_group_id = ?, source_dispatch_id = ? WHERE id = ?"
+          "UPDATE channels SET parent_session_id = ?, project_id = ?, host_id = ?, worktree_branch = ?, source_group_id = ?, source_dispatch_id = ? WHERE id = ?"
         )
         .run(
           parent?.id ?? null,
           projectId ?? null,
+          projectHostId,
           parent?.worktreeBranch ?? internalOptions?.worktreeBranch ?? null,
           internalOptions?.sourceGroupId ?? null,
           internalOptions?.sourceDispatchId ?? null,
@@ -787,12 +806,15 @@ export class CollabEngine implements HubBackendBridge {
         internalOptions?.approvalPolicy ?? input.approvalPolicy ?? defaultPolicy;
       const effectiveModel = input.model?.trim() || null;
       const effectiveEffort = input.reasoningEffort ?? null;
+      const effectiveRemoteExecMode = projectHostId
+        ? (input.remoteExecutionMode ?? "local-proxy")
+        : null;
       this.db
         .prepare(
-          `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort)
-           VALUES (?, ?, COALESCE(?, 'ask-all'), ?, ?)`
+          `INSERT INTO dm_session_settings (channel_id, runtime_type, remote_execution_mode, approval_policy, model, reasoning_effort)
+           VALUES (?, ?, ?, COALESCE(?, 'ask-all'), ?, ?)`
         )
-        .run(channel.id, effectiveRuntimeType, effectivePolicy, effectiveModel, effectiveEffort);
+        .run(channel.id, effectiveRuntimeType, effectiveRemoteExecMode, effectivePolicy, effectiveModel, effectiveEffort);
       this.db.exec("COMMIT");
       const created = this.getChannel(channel.id)!;
       this.eventBus.emit(created.id, "channel-create", {
@@ -1026,10 +1048,11 @@ export class CollabEngine implements HubBackendBridge {
       throw new Error("当前会话正在运行，请等待或停止后再切换智能体引擎");
     }
     const existingRow = this.db
-      .prepare("SELECT runtime_type, approval_policy, model, reasoning_effort FROM dm_session_settings WHERE channel_id = ?")
+      .prepare("SELECT runtime_type, remote_execution_mode, approval_policy, model, reasoning_effort FROM dm_session_settings WHERE channel_id = ?")
       .get(channelId) as
       | {
           runtime_type: string | null;
+          remote_execution_mode: "local-proxy" | "remote-cli" | null;
           approval_policy: ApprovalPolicy;
           model: string | null;
           reasoning_effort: ReasoningEffort | null;
@@ -1057,6 +1080,12 @@ export class CollabEngine implements HubBackendBridge {
     const storedEffort = isOrchestrator || patch.reasoningEffort === null
       ? null
       : patch.reasoningEffort ?? (runtimeChanged ? null : existingRow?.reasoning_effort ?? null);
+    // Only remote-bound sessions carry an execution mode; null clears it back to the default.
+    const storedRemoteExecMode = channel.hostId
+      ? (patch.remoteExecutionMode !== undefined
+          ? (patch.remoteExecutionMode ?? "local-proxy")
+          : runtimeChanged ? "local-proxy" : existingRow?.remote_execution_mode ?? "local-proxy")
+      : null;
 
     this.db.exec("BEGIN");
     try {
@@ -1066,15 +1095,16 @@ export class CollabEngine implements HubBackendBridge {
           .run(channelId);
       }
       this.db.prepare(
-        `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort, orchestrator_json)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO dm_session_settings (channel_id, runtime_type, remote_execution_mode, approval_policy, model, reasoning_effort, orchestrator_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(channel_id) DO UPDATE SET
            runtime_type = excluded.runtime_type,
+           remote_execution_mode = excluded.remote_execution_mode,
            approval_policy = excluded.approval_policy,
            model = excluded.model,
            reasoning_effort = excluded.reasoning_effort,
            orchestrator_json = excluded.orchestrator_json`
-      ).run(channelId, storedRuntime, storedPolicy, storedModel, storedEffort, pair ? JSON.stringify(pair) : null);
+      ).run(channelId, storedRuntime, storedRemoteExecMode, storedPolicy, storedModel, storedEffort, pair ? JSON.stringify(pair) : null);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -1127,9 +1157,6 @@ export class CollabEngine implements HubBackendBridge {
         | undefined;
       if (!project) throw new Error(`项目不存在: ${requestedProjectId}`);
       if (project.host_id) {
-        if (input.type !== "group") {
-          throw new Error("远程项目暂不支持创建 Bot 运行时会话");
-        }
         resolvedHostId = project.host_id;
       } else if (!fs.statSync(project.root, { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`项目目录不存在: ${project.root}`);
@@ -1891,6 +1918,11 @@ export class CollabEngine implements HubBackendBridge {
     if (this.deliveryStopped) throw new Error("服务正在关闭");
     const channel = this.getChannel(channelId);
     if (!channel) throw new Error("会话不存在");
+    if (channel.hostId) {
+      // Remote workspaces resolve cwd on the SSH host; in-place revision spawns a local CLI
+      // which cannot open that path. Reject explicitly instead of failing mid-turn.
+      throw new Error("远程 SSH 会话暂不支持原位修订，请直接发送消息进行追问");
+    }
     this.assertWorkspaceAvailable(channel.workspaceRoot);
 
     if (this.isSessionBusy(channelId)) {
@@ -3239,8 +3271,15 @@ export class CollabEngine implements HubBackendBridge {
       : "";
 
     let cwd: string;
+    const isRemoteChannel = Boolean(params.channel.hostId);
     const explicitWorkspaceOverride = params.workspaceRoot?.trim() || undefined;
-    if (explicitWorkspaceOverride) {
+    if (isRemoteChannel) {
+      cwd = explicitWorkspaceOverride || existingSession?.cwd || params.channel.workspaceRoot;
+      if (!validRemoteCwd(cwd)) {
+        throw new Error(`无效的远程工作目录：${cwd}`);
+      }
+      this.assertWorkspaceAvailable(cwd);
+    } else if (explicitWorkspaceOverride) {
       cwd = explicitWorkspaceOverride;
       this.assertWorkspaceAvailable(cwd);
       if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
@@ -3497,6 +3536,12 @@ export class CollabEngine implements HubBackendBridge {
     };
     this.activeTurnBlockAppenders.set(turnKey, appender);
     let checkpoint: Awaited<ReturnType<Checkpoints["begin"]>>;
+    let remoteTunnel: SshReverseHttpTunnel | undefined;
+    let remoteTransport: ProcessTransport | undefined;
+    let effectiveMcpServers = mcpServers;
+    let sessionCwd = cwd;
+    let extraRemoteSystemPrompt = "";
+    let disallowedTools: string[] | undefined;
     let steerClosed = false;
     const closeSteerHandler = () => {
       steerClosed = true;
@@ -3507,9 +3552,70 @@ export class CollabEngine implements HubBackendBridge {
     try {
       signal.throwIfAborted();
       if (params.channel.hostId) {
-      throw new Error("远程项目暂不支持运行 Bot 会话，请在远程终端中操作");
-    }
-    if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        const hostId = params.channel.hostId;
+        const remoteExecMode = params.channel.session?.remoteExecutionMode ?? "local-proxy";
+        if (runtimeType !== "mock") {
+          if (!this.sshGateway) {
+            throw new Error("SSH 远程网关未就绪，无法启动远程会话");
+          }
+          const st = await this.sshGateway.withSftp(hostId, (sftp) =>
+            createRemoteWorkspaceFs(sftp).stat(cwd)
+          );
+          if (!st.isDirectory) {
+            throw new Error(`远程工作目录不存在：${cwd}`);
+          }
+          if (remoteExecMode === "remote-cli") {
+            remoteTransport = this.sshGateway.createProcessTransport(hostId);
+            // Reverse-forward local daemon HTTP port so remote CLI agents can call Hub MCP over 127.0.0.1.
+            try {
+              const parsedHub = new URL(this.getHubMcpUrl());
+              const localPort = Number(parsedHub.port) || (parsedHub.protocol === "https:" ? 443 : 80);
+              if (localPort > 0 && localPort <= 65535) {
+                remoteTunnel = await this.sshGateway.openReverseTunnel(hostId, localPort);
+              }
+            } catch {
+              // Remote sshd may disallow reverse TCP forwarding; continue without Hub MCP tunnel.
+            }
+            effectiveMcpServers = mcpServers
+              .filter((srv) => srv.transport === "http")
+              .flatMap((srv) => {
+                if (srv.name !== hubMcpServer.name) return [srv];
+                if (!remoteTunnel) {
+                  // Reverse forwarding unavailable (e.g. sshd AllowTcpForwarding off):
+                  // surface it instead of silently dropping Hub tools.
+                  extraRemoteSystemPrompt =
+                    `\n\n## 远程会话诊断（重要）\n` +
+                    `- 无法建立从远程主机到本机 Daemon 的反向隧道（远程 sshd 可能禁用了反向 TCP 转发）。\n` +
+                    `- 因此本轮 **\`haoagent-hub\` MCP 不可用**：你没有任何 Hub 工具（包括 remote_* 远程工作区工具）。\n` +
+                    `- 请如实告知用户该限制，不要尝试调用不存在的工具。`;
+                  return [];
+                }
+                return [{ ...srv, url: `http://127.0.0.1:${remoteTunnel.remotePort}/mcp` }];
+              });
+          } else {
+            // Local-proxy mode: run the user's local Agent CLI while routing all project file/shell operations
+            // to the remote SSH host via haoagent-hub MCP tools (remote_*).
+            const localScratch = this.dataDir ? getBotWorkspaceDir(bot.id, this.dataDir) : process.cwd();
+            if (this.dataDir) fs.mkdirSync(localScratch, { recursive: true });
+            sessionCwd = localScratch;
+            const hostLabel = this.sshGateway.getHostLabel(hostId);
+            extraRemoteSystemPrompt =
+              `\n\n## 远程 SSH 工作区代理模式（重要）\n` +
+              `- 当前项目位于远程 SSH 主机 **${hostLabel}**，远程工作目录为 \`${cwd}\`。\n` +
+              `- 你的 CLI 进程运行在用户本机，**严禁使用本机文件系统或本机 Shell 工具读写/执行项目代码**。\n` +
+              `- 请全部使用 \`haoagent-hub\` MCP 提供的远程工作区工具进行操作：\n` +
+              `  - \`remote_list_files\`：浏览远程目录结构\n` +
+              `  - \`remote_read_file\`：读取远程文件内容\n` +
+              `  - \`remote_write_file\` / \`remote_edit_file\`：新建或精确修改远程文件\n` +
+              `  - \`remote_search_files\`：在远程目录搜索代码\n` +
+              `  - \`remote_exec_command\`：在远程项目目录中执行 Shell 命令（受用户审批策略保护）\n` +
+              `- 所有工具的 \`path\` / \`cwd\` 均为相对于 \`${cwd}\` 的路径。`;
+            if (runtimeType === "claude-sdk") {
+              disallowedTools = ["Bash", "PowerShell", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit"];
+            }
+          }
+        }
+      } else if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`工作目录不存在，请检查项目或 Worktree：${cwd}`);
       }
       checkpoint = await this.checkpoints.begin(params, cwd);
@@ -3518,9 +3624,12 @@ export class CollabEngine implements HubBackendBridge {
         botId: bot.id,
         botName: bot.name,
         channelId: params.channel.id,
-        cwd,
-        systemPrompt: systemPrompt + mcpContext,
-        mcpServers,
+        cwd: sessionCwd,
+        ...(params.channel.hostId ? { hostId: params.channel.hostId } : {}),
+        ...(remoteTransport ? { transport: remoteTransport } : {}),
+        ...(disallowedTools ? { disallowedTools } : {}),
+        systemPrompt: systemPrompt + mcpContext + extraRemoteSystemPrompt,
+        mcpServers: effectiveMcpServers,
         resumeExternalSessionId: shouldReuseExistingSession ? existingSession?.external_session_id : undefined,
         runtimeConfig: effectiveRuntimeConfig,
         approvalPolicy: normalizeRuntimeApprovalPolicy(
@@ -3876,9 +3985,12 @@ export class CollabEngine implements HubBackendBridge {
                     botId: currentBotId,
                     botName: currentBotName,
                     channelId: params.channel.id,
-                    cwd,
-                    systemPrompt: systemPrompt + mcpContext,
-                    mcpServers,
+                    cwd: sessionCwd,
+                    ...(params.channel.hostId ? { hostId: params.channel.hostId } : {}),
+                    ...(remoteTransport ? { transport: remoteTransport } : {}),
+                    ...(disallowedTools ? { disallowedTools } : {}),
+                    systemPrompt: systemPrompt + mcpContext + extraRemoteSystemPrompt,
+                    mcpServers: effectiveMcpServers,
                     runtimeConfig: effectiveRuntimeConfig,
                     approvalPolicy: effectiveApprovalPolicy,
                   });
@@ -4370,6 +4482,7 @@ export class CollabEngine implements HubBackendBridge {
           await session.close().catch(() => {});
         }
       } finally {
+        remoteTunnel?.close();
         closeSteerHandler();
         this.activeTurnBlockAppenders.delete(turnKey);
       }
@@ -7804,6 +7917,205 @@ export class CollabEngine implements HubBackendBridge {
     };
   }
 
+  hasRemoteWorkspace(ctx: HubCallerContext): boolean {
+    const channel = this.getChannel(ctx.channelId);
+    return Boolean(channel?.hostId && channel.memberBotIds.includes(ctx.botId));
+  }
+
+  async operateRemoteWorkspace(
+    ctx: HubCallerContext,
+    op:
+      | { action: "list_files"; path?: string }
+      | { action: "read_file"; path: string; startLine?: number; endLine?: number }
+      | { action: "write_file"; path: string; content: string }
+      | { action: "edit_file"; path: string; target: string; replacement: string; replaceAll?: boolean }
+      | { action: "search_files"; query: string; path?: string; maxResults?: number }
+      | { action: "exec_command"; command: string; cwd?: string; reason?: string; timeoutSec?: number }
+  ): Promise<Record<string, unknown>> {
+    const channel = this.getChannel(ctx.channelId);
+    if (!channel || !channel.hostId || !channel.memberBotIds.includes(ctx.botId)) {
+      throw new Error("当前会话未绑定远程 SSH 工作区或无访问权限");
+    }
+    if (!this.sshGateway) {
+      throw new Error("SSH 远程网关未就绪");
+    }
+    const hostId = channel.hostId;
+    const rootDir = channel.workspaceRoot;
+    if (!validRemoteCwd(rootDir)) {
+      throw new Error("远程工作区根目录路径无效");
+    }
+    const bot = this.botRegistry.getBot(ctx.botId);
+    const runtimeType = channel.session?.runtimeType ?? bot?.runtimeType;
+    const policy = normalizeRuntimeApprovalPolicy(
+      channel.session?.approvalPolicy ?? this.resolveDefaultApprovalPolicy(bot, runtimeType),
+      runtimeType
+    );
+    const hostLabel = this.sshGateway.getHostLabel(hostId);
+
+    const requestOpApproval = async (
+      actionType: "file_write" | "command",
+      summary: string,
+      detail: Record<string, unknown>
+    ) => {
+      const { record, promise } = this.approvalHub.requestApproval({
+        traceId: ctx.traceId,
+        channelId: ctx.channelId,
+        botId: ctx.botId,
+        actionType,
+        summary,
+        detail,
+        timeoutSec: 180,
+      });
+      const res = await promise;
+      if (res.status !== "allowed") {
+        throw new Error(`用户未批准本次远程操作（${res.status}，审批单 ${record.id}）`);
+      }
+    };
+
+    if (op.action === "list_files") {
+      const rel = op.path?.trim().replace(/^\/+/, "").replace(/\/+$/, "") || "";
+      const dir = rel ? resolveSafeRemotePath(rootDir, rel) : rootDir;
+      if (!dir) throw new Error("目标路径超出远程工作区范围");
+      const nodes = await this.sshGateway.withSftp(hostId, async (sftp) => {
+        const rfs = createRemoteWorkspaceFs(sftp);
+        if (rel) await assertRemotePathWithinRoot(rfs, rootDir, dir);
+        return buildRemoteFileTree(rfs, rootDir, rel || undefined);
+      });
+      return { host: hostLabel, root: rootDir, path: rel || ".", entries: nodes };
+    }
+
+    if (op.action === "read_file") {
+      const target = resolveSafeRemotePath(rootDir, op.path);
+      if (!target) throw new Error("文件路径超出远程工作区范围");
+      const content = await this.sshGateway.withSftp(hostId, async (sftp) => {
+        const rfs = createRemoteWorkspaceFs(sftp);
+        await assertRemotePathWithinRoot(rfs, rootDir, target);
+        const st = await rfs.stat(target);
+        if (st.isDirectory) throw new Error("目标是目录，请使用 remote_list_files");
+        if (st.size > 512 * 1024) throw new Error(`远程文件过大（${st.size} 字节，上限 512 KB）`);
+        return (await rfs.readFile(target)).toString("utf8");
+      });
+      const lines = content.split(/\r?\n/);
+      const rawStart = Math.floor(op.startLine ?? 1);
+      if (!Number.isFinite(rawStart)) throw new Error("startLine 必须是数字");
+      const rawEnd = op.endLine === undefined ? undefined : Math.floor(op.endLine);
+      if (rawEnd !== undefined && (!Number.isFinite(rawEnd) || rawEnd < 1)) {
+        throw new Error(`endLine 必须是正整数，收到 ${op.endLine}`);
+      }
+      const start = Math.max(1, Math.min(rawStart, lines.length));
+      const end = Math.min(lines.length, rawEnd ?? Math.min(lines.length, start + 399));
+      if (start > end) throw new Error(`行范围无效：startLine ${start} 大于 endLine ${end}（文件共 ${lines.length} 行）`);
+      const sliced = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join("\n");
+      return {
+        path: op.path,
+        totalLines: lines.length,
+        startLine: start,
+        endLine: end,
+        truncated: end < lines.length,
+        content: sliced,
+      };
+    }
+
+    if (op.action === "write_file") {
+      const target = resolveSafeRemotePath(rootDir, op.path);
+      if (!target) throw new Error("文件路径超出远程工作区范围");
+      if (Buffer.byteLength(op.content, "utf8") > 1024 * 1024) {
+        throw new Error("写入内容过大（上限 1 MB）");
+      }
+      if (policy === "ask-all") {
+        await requestOpApproval("file_write", `写入远程文件 ${op.path}（${hostLabel}）`, {
+          hostId,
+          path: target,
+          bytes: Buffer.byteLength(op.content, "utf8"),
+        });
+      }
+      await this.sshGateway.withSftp(hostId, async (sftp) => {
+        const rfs = createRemoteWorkspaceFs(sftp);
+        // Ensure nested parent directories inside rootDir exist.
+        const parentRel = path.posix.dirname(op.path.replace(/^\/+/, ""));
+        if (parentRel && parentRel !== ".") {
+          let acc = rootDir === "/" ? "" : rootDir.replace(/\/+$/, "");
+          for (const seg of parentRel.split("/").filter(Boolean)) {
+            acc = `${acc}/${seg}`;
+            try {
+              const st = await rfs.lstat(acc);
+              if (!st.isDirectory) throw new Error(`父路径不是目录: ${acc}`);
+            } catch (err) {
+              if (err instanceof Error && err.message.includes("不存在")) {
+                await rfs.mkdir(acc);
+              } else {
+                throw err;
+              }
+            }
+          }
+        }
+        await assertRemoteParentWithinRoot(rfs, rootDir, target);
+        await rfs.writeFile(target, op.content);
+      });
+      return { ok: true, path: op.path, bytes: Buffer.byteLength(op.content, "utf8") };
+    }
+
+    if (op.action === "edit_file") {
+      const target = resolveSafeRemotePath(rootDir, op.path);
+      if (!target) throw new Error("文件路径超出远程工作区范围");
+      if (policy === "ask-all") {
+        await requestOpApproval("file_write", `编辑远程文件 ${op.path}（${hostLabel}）`, {
+          hostId,
+          path: target,
+          targetPreview: op.target.slice(0, 200),
+        });
+      }
+      const replacements = await this.sshGateway.withSftp(hostId, async (sftp) => {
+        const rfs = createRemoteWorkspaceFs(sftp);
+        await assertRemotePathWithinRoot(rfs, rootDir, target);
+        const raw = (await rfs.readFile(target)).toString("utf8");
+        if (!raw.includes(op.target)) {
+          throw new Error("未在远程文件中找到精确匹配的 target 片段");
+        }
+        let count = 0;
+        let updated: string;
+        if (op.replaceAll) {
+          const parts = raw.split(op.target);
+          count = parts.length - 1;
+          updated = parts.join(op.replacement);
+        } else {
+          const idx = raw.indexOf(op.target);
+          count = 1;
+          updated = raw.slice(0, idx) + op.replacement + raw.slice(idx + op.target.length);
+        }
+        await rfs.writeFile(target, updated);
+        return count;
+      });
+      return { ok: true, path: op.path, replacements };
+    }
+
+    if (op.action === "search_files") {
+      const subRel = op.path?.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+      if (subRel) {
+        const safeSub = resolveSafeRemotePath(rootDir, subRel);
+        if (!safeSub) throw new Error("搜索路径超出远程工作区范围");
+      }
+      const found = await this.sshGateway.searchFiles(hostId, rootDir, op.query, subRel || undefined, op.maxResults);
+      return { root: rootDir, query: op.query, ...found };
+    }
+
+    // exec_command
+    const subCwd = op.cwd?.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+    const execDir = subCwd ? resolveSafeRemotePath(rootDir, subCwd) : rootDir;
+    if (!execDir) throw new Error("命令执行目录超出远程工作区范围");
+    if (policy !== "full-auto") {
+      await requestOpApproval(
+        "command",
+        `远程执行命令（${hostLabel} · ${execDir}）：${op.command.slice(0, 120)}${op.reason ? ` — ${op.reason}` : ""}`,
+        { hostId, cwd: execDir, command: op.command, reason: op.reason ?? "" }
+      );
+    }
+    const result = await this.sshGateway.execCommand(hostId, execDir, op.command, {
+      timeoutMs: op.timeoutSec ? op.timeoutSec * 1000 : 30_000,
+    });
+    return { host: hostLabel, cwd: execDir, ...result };
+  }
+
   async operateAuthorizedTerminal(
     ctx: HubCallerContext,
     params: {
@@ -8331,11 +8643,12 @@ export class CollabEngine implements HubBackendBridge {
       .all(row.id) as Array<{ bot_id: string }>;
     const botId = memberRows[0]?.bot_id;
     const settings = row.type === "dm" && botId ? this.db.prepare(`
-      SELECT d.runtime_type, d.approval_policy, d.model, d.reasoning_effort, d.orchestrator_json, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, r.external_session_id AS saved_external_session_id, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json, b.session_approval_policy AS bot_session_approval_policy
+      SELECT d.runtime_type, d.remote_execution_mode, d.approval_policy, d.model, d.reasoning_effort, d.orchestrator_json, r.runtime_type AS saved_runtime, r.cwd AS saved_cwd, r.external_session_id AS saved_external_session_id, b.runtime_type AS bot_runtime, b.runtime_config_json AS bot_config_json, b.session_approval_policy AS bot_session_approval_policy
       FROM bots b LEFT JOIN dm_session_settings d ON d.channel_id = ?
       LEFT JOIN runtime_sessions r ON r.channel_id = ? AND r.bot_id = b.id AND r.status = 'active'
       WHERE b.id = ?`).get(row.id, row.id, botId) as {
         runtime_type: BotConfig["runtimeType"] | null;
+        remote_execution_mode: "local-proxy" | "remote-cli" | null;
         approval_policy: ApprovalPolicy | null;
         model: string | null;
         reasoning_effort: ReasoningEffort | null;
@@ -8385,6 +8698,7 @@ export class CollabEngine implements HubBackendBridge {
       ...(row.source_dispatch_id && { sourceDispatchId: row.source_dispatch_id }),
       ...(settings && effectiveRuntime && { session: {
         runtimeType: effectiveRuntime,
+        ...(row.host_id ? { remoteExecutionMode: settings.remote_execution_mode ?? "local-proxy" } : {}),
         approvalPolicy: normalizeRuntimeApprovalPolicy(
           settings.approval_policy ??
             this.resolveDefaultApprovalPolicy(
@@ -8412,7 +8726,7 @@ export class CollabEngine implements HubBackendBridge {
       worktreeBranch: row.worktree_branch ?? undefined,
       masterBotId: row.master_bot_id,
       memberBotIds: memberRows.map((m) => m.bot_id),
-      workspaceRoot: settings?.saved_cwd || row.workspace_root.trim() || (this.dataDir && row.type === "group"
+      workspaceRoot: (row.host_id ? row.workspace_root.trim() : settings?.saved_cwd || row.workspace_root.trim()) || (this.dataDir && row.type === "group"
         ? getGroupWorkspaceDir(row.id, this.dataDir) : this.dataDir && settings?.runtime_type && botId
           ? (row.parent_session_id ? getBotDir(botId, this.dataDir) : getBotWorkspaceDir(botId, this.dataDir)) : ""),
       maxHops: row.max_hops,

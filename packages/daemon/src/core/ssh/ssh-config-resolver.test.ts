@@ -77,7 +77,7 @@ describe("SSH config resolver", () => {
     await expect(resolver.resolve(host(input))).rejects.toMatchObject({ kind: "config" });
     expect(existsSync(file)).toBe(false);
   });
-  it.each(["ProxyCommand gateway %h %p", "ProxyJump via", "GSSAPIAuthentication yes", "ProxyUseFdpass yes", "KnownHostsCommand command"])(
+  it.each(["GSSAPIAuthentication yes", "ProxyUseFdpass yes", "KnownHostsCommand command", "ProxyCommand evil & cmd"])(
     "never falls back to a direct connection for %s", async option => {
       save("Host label\n HostName example.test\n " + option);
       const [row] = await resolver.list();
@@ -85,6 +85,19 @@ describe("SSH config resolver", () => {
       const { warning: _, ...input } = row;
       await expect(resolver.resolve(host(input))).rejects.toMatchObject({ kind: "config" });
     });
+  it("preserves ProxyJump and safe ProxyCommand through resolution instead of dropping to direct", async () => {
+    save("Host jumped\n HostName internal.test\n User dev\n ProxyJump bastion\nHost proxied\n HostName corp.test\n User dev\n ProxyCommand ssh -W %h:%p gateway");
+    const rows = await resolver.list();
+    expect(rows).toHaveLength(2);
+    expect(rows[0].warning).toBeUndefined();
+    expect(rows[0].jumpHost).toBe("bastion");
+    expect(rows[1].warning).toBeUndefined();
+    expect(rows[1].proxyCommand).toBe("ssh -W %h:%p gateway");
+    const resolvedJump = await resolver.resolve(host(rows[0]));
+    expect(resolvedJump.host.jumpHost).toBe("bastion");
+    const resolvedProxy = await resolver.resolve(host(rows[1]));
+    expect(resolvedProxy.host.proxyCommand).toBe("ssh -W %h:%p gateway");
+  });
   it("applies the alias trust options without replacing explicitly edited fields", async () => {
     save(["Host prod", " HostName internal.example", " Port 2202", " User config",
       " HostKeyAlias prod-trust", " StrictHostKeyChecking yes",

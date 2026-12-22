@@ -723,7 +723,11 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
               binaryOverride: tab.agent.binaryOverride,
             }
           : undefined;
-        if (!disposed) await api.start({ id, channelId: tab.channelId, hostId: tab.hostId, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch });
+        if (!disposed) await api.start({
+          id, channelId: tab.channelId, hostId: tab.hostId, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch,
+          ...(tab.persist ? { persist: true } : {}),
+          ...(tab.leaseId ? { leaseId: tab.leaseId } : {}),
+        });
       };
       void launch().catch(error => {
         exited = true;
@@ -1474,7 +1478,7 @@ export default function TerminalDock({
           <button
             type="button"
             className="term-new-btn"
-            title={`新建终端（默认 ${shellNames[prefs.value.shell]}）`}
+            title={state.remoteHost ? `新建远程终端（SSH · ${state.remoteHost.label}）` : `新建终端（默认 ${shellNames[prefs.value.shell]}）`}
             aria-label="新建终端"
             onClick={() => {
               aiOutputs?.select("");

@@ -42,6 +42,7 @@ class AcpSession implements RuntimeSession {
     this.rpc = new StdioJsonRpcClient(binary, args, {
       cwd: options.cwd || process.cwd(),
       env: options.runtimeConfig.env,
+      transport: options.transport,
     });
     this.externalSessionId = options.reviewOnly ? undefined : options.resumeExternalSessionId;
   }

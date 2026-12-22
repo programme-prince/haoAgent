@@ -88,7 +88,13 @@ export class SshPty implements PtyTransportHandle {
   }
 }
 
-export function openSshPty(client: Client, cols: number, rows: number, signal: AbortSignal): Promise<SshPty> {
+export function openSshPty(
+  client: Client,
+  cols: number,
+  rows: number,
+  signal: AbortSignal,
+  options?: { execCommand?: string }
+): Promise<SshPty> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(cancelled());
     let done = false;
@@ -103,9 +109,15 @@ export function openSshPty(client: Client, cols: number, rows: number, signal: A
       else resolve(new SshPty(channel, signal));
     }
     signal.addEventListener("abort", abort, { once: true });
+    const ptySpec = { term: "xterm-256color", cols, rows, width: 0, height: 0 };
     try {
-      client.shell({ term: "xterm-256color", cols, rows, width: 0, height: 0 },
-        (err, channel) => err ? finish() : finish(undefined, channel));
+      if (options?.execCommand) {
+        client.exec(options.execCommand, { pty: ptySpec },
+          (err, channel) => err ? finish() : finish(undefined, channel));
+      } else {
+        client.shell(ptySpec,
+          (err, channel) => err ? finish() : finish(undefined, channel));
+      }
     } catch {
       finish();
     }

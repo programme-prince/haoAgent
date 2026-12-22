@@ -750,9 +750,43 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   });
   const toolOutputsRef = useRef<ReturnType<typeof useToolOutputs> | null>(null);
+  const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
+  const remote = useRemoteHosts(op => {
+    if (op.hostId && ownsSession(op.channelId)) terminalOpHandlerRef.current?.(op);
+  });
+  const activeChannelRemoteHost = activeChannel?.hostId
+    ? remote.hosts.find((host) => host.id === activeChannel.hostId)
+    : undefined;
   const activeTerminalDir = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
-  const terminals = useTerminals(activeChannelId, activeTerminalDir,
-    !away && !showSettings && workspaceView === "chat", terminalPrefs.value.shell, false, () => toolOutputsRef.current?.select(""));
+  const terminals = useTerminals(
+    activeChannelId,
+    activeTerminalDir,
+    !away && !showSettings && workspaceView === "chat",
+    terminalPrefs.value.shell,
+    false,
+    () => toolOutputsRef.current?.select(""),
+    activeChannel?.hostId
+      ? {
+          hostId: activeChannel.hostId,
+          host: activeChannelRemoteHost,
+          onDisconnected: (hostId) => {
+            const target = remote.hosts.find((h) => h.id === hostId);
+            if (!target) {
+              showToastMsg("未找到该远程主机，请先在「设置 → 远程主机」检查配置");
+              return;
+            }
+            if (target.state === "connecting" || target.state === "reconnecting") {
+              showToastMsg(`正在连接远程主机「${target.label}」，请稍候…`);
+              return;
+            }
+            showToastMsg(`远程主机「${target.label}」未连接，正在自动连接…`);
+            void api.connectRemoteHost(hostId).then(() => remote.refresh()).catch((err) => {
+              showToastMsg(err instanceof Error ? err.message : String(err));
+            });
+          },
+        }
+      : undefined
+  );
   const terminalsSelectRef = useRef(terminals.select);
   terminalsSelectRef.current = terminals.select;
   const terminalsUpdateRef = useRef(terminals.update);
@@ -765,10 +799,6 @@ export function App() {
   );
   toolOutputsRef.current = toolOutputs;
   const [terminalGrants, setTerminalGrants] = useState<Record<string, TerminalGrantRecord[]>>({});
-  const terminalOpHandlerRef = useRef<((op: TerminalBotOperationRequest) => void) | null>(null);
-  const remote = useRemoteHosts(op => {
-    if (op.hostId && ownsSession(op.channelId)) terminalOpHandlerRef.current?.(op);
-  });
   const handleTerminalGrantsChanged = useCallback((terminalId: string, grants: TerminalGrantRecord[]) => {
     setTerminalGrants((prev) => ({ ...prev, [terminalId]: grants }));
   }, []);
@@ -3294,6 +3324,21 @@ export function App() {
       showToastMsg("附件正在上传，请稍候再发送");
       return;
     }
+    if (activeChannel?.hostId && activeChannelRemoteHost?.state !== "connected") {
+      if (!activeChannelRemoteHost) {
+        showToastMsg("未找到关联的远程主机，请先在「设置 → 远程主机」检查配置");
+        return;
+      }
+      if (activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting") {
+        showToastMsg(`正在连接远程主机「${activeChannelRemoteHost.label}」，连接成功后可再次发送`);
+        return;
+      }
+      showToastMsg(`远程主机「${activeChannelRemoteHost.label}」未连接，正在自动连接，连接成功后可再次发送`);
+      void connectRemoteHostById(activeChannelRemoteHost.id).catch((err) => {
+        showToastMsg(err instanceof Error ? err.message : String(err));
+      });
+      return;
+    }
     const mode: "normal" | "queue" | "steer" =
       explicitMode ?? (isStreaming ? "queue" : "normal");
     let references = "";
@@ -3835,7 +3880,7 @@ export function App() {
   const topOffers = offers.filter((offer) => offer.kind !== "draft_issue");
   const activeRuntime = activeChannel?.session?.runtimeType;
   const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
-    workspace?: Pick<CreateBotSessionInput, "projectId" | "worktree" | "sourceChannelId">) => {
+    workspace?: Pick<CreateBotSessionInput, "projectId" | "worktree" | "sourceChannelId" | "remoteExecutionMode">) => {
     setCreatingSession(true);
     try {
       const { channel, reused, initialization } = await api.createBotSession(botId, {
@@ -4489,13 +4534,19 @@ export function App() {
     activeChannel?.projectId || activeChannel?.worktreeBranch ? activeChannel : null;
   const terminalBridgeAvailable = Boolean(window.__HAOAGENT_TERMINAL__);
   const canCreateTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId && activeTerminalDir);
+  const canCreateRemoteTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId);
   const terminalUnavailableHint = away ? "请在独立窗口新建终端" : !activeChannelId || !activeChannel ? "请先打开一个会话" : "当前会话缺少工作目录";
+  const remoteTerminalUnavailableHint = away ? "请在独立窗口新建终端" : !activeChannelId || !activeChannel ? "请先打开一个会话窗口" : "当前环境不支持桌面终端";
   const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
     .filter((shell) => shell !== "ssh" && (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
     .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
+  const connectRemoteHostById = async (hostId: string) => {
+    await api.connectRemoteHost(hostId);
+    await remote.refresh();
+  };
   const openRemoteTerminal = async (host: RemoteHostSummary) => {
     setShowNewSessionMenu(false);
-    if (!canCreateTerminal) return showToastMsg(terminalUnavailableHint);
+    if (!canCreateRemoteTerminal) return showToastMsg(remoteTerminalUnavailableHint);
     const cwd = await promptDialog(
       host.username + "@" + host.host + ":" + host.port + " · 请输入远程主机上的绝对目录。",
       "/", { title: "打开 SSH 终端", confirmLabel: "打开终端", placeholder: "/home/user/project" }
@@ -4514,7 +4565,7 @@ export function App() {
     if (!project.hostId) return;
     const host = remote.hosts.find((item) => item.id === project.hostId);
     if (!host) return showToastMsg("未找到该远程主机，请先在设置中检查远程主机");
-    if (!canCreateTerminal) return showToastMsg(terminalUnavailableHint);
+    if (!canCreateRemoteTerminal) return showToastMsg(remoteTerminalUnavailableHint);
     if (!ownsSession(activeChannelId)) return showToastMsg("请在当前会话所属的窗口打开远程终端");
     let ready = host;
     if (host.state !== "connected") {
@@ -5890,13 +5941,16 @@ export function App() {
 
               <div className="sec-divider" />
               <ProjectSidebar projects={projects} channels={channels} bots={bots} query={q} active={activeChannel}
+                remoteHosts={remote.hosts}
                 attention={attentionChannelSet} inlineRename={inlineRename} renameSaving={renameSaving}
                 onOpen={openChannelTab} onNew={setWorkspaceTarget}
                 onMenu={(e, channel) => openSidebarContextMenu(e, { kind: "session", channel, bot: botMap.get(channel.memberBotIds[0]) })}
                 onStartRenameProject={project => setInlineRename({ kind: "project", id: project.id, initialValue: project.name })}
                 onCommitRename={(target, next) => void handleCommitInlineRename(target, next)}
                 onCancelRename={() => setInlineRename(null)}
-                onSettings={setProjectSettings} onOpenRemoteTerminal={openProjectRemoteTerminal} onSearch={setSearchScope} onRemove={removeProject}
+                onSettings={setProjectSettings} onOpenRemoteTerminal={openProjectRemoteTerminal}
+                onConnectRemoteHost={hostId => void connectRemoteHostById(hostId).catch(e => showToastMsg(String(e)))}
+                onSearch={setSearchScope} onRemove={removeProject}
                 onVisibility={project => void saveProject({ ...project, preferences: { ...project.preferences, hidden: !project.preferences?.hidden } })
                   .catch(e => showToastMsg(String(e)))} />
               {archivedChannels.length > 0 && (!q || filteredArchivedChannels.length > 0) && (
@@ -6046,7 +6100,11 @@ export function App() {
               remoteReady={remote.ready}
               remoteError={remote.error}
               onRemoteRetry={remote.retry}
-              onOpenRemoteTerminal={canCreateTerminal ? openRemoteTerminal : undefined}
+              onOpenRemoteTerminal={canCreateRemoteTerminal ? openRemoteTerminal : undefined}
+              onAddRemoteProject={(host) => {
+                closeSettings();
+                setWorkspaceTarget({ kind: "add", source: "remote", hostId: host.id });
+              }}
               bots={bots}
               channels={channels}
               milestones={tokenMilestones}
@@ -6139,50 +6197,6 @@ export function App() {
                   重试连接
                 </button>
               </div>
-            </div>
-          )}
-
-          {toolApprovals.length > 0 && (
-            <div className="approval-strip">
-              {toolApprovals.map((apr) => {
-                const b = botMap.get(apr.botId);
-                const opts = Array.isArray(apr.detail.options) ? (apr.detail.options as string[]) : [];
-                return (
-                  <div key={apr.id} className="approval-row">
-                    <div>
-                      <strong>{b?.name || apr.botId}</strong> 请求确认：{apr.summary}
-                    </div>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      {opts.length > 0 ? (
-                        opts.map((opt) => (
-                          <button
-                            key={opt}
-                            className="btn primary xs"
-                            onClick={() => void api.decideApproval(apr.id, "allow", opt)}
-                          >
-                            {opt}
-                          </button>
-                        ))
-                      ) : (
-                        <>
-                          <button
-                            className="btn primary xs"
-                            onClick={() => void api.decideApproval(apr.id, "allow")}
-                          >
-                            允许
-                          </button>
-                          <button
-                            className="btn danger xs"
-                            onClick={() => void api.decideApproval(apr.id, "deny")}
-                          >
-                            拒绝
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
             </div>
           )}
 
@@ -7271,6 +7285,93 @@ export function App() {
                     onOpenFullEditor={(draft) => setFeedback(draft)}
                   />
                 )}
+                {activeChannel?.hostId && activeChannelRemoteHost?.state !== "connected" && (
+                  <div className="composer-approval-stack" role="status" aria-live="polite">
+                    <div className="composer-remote-offline-card">
+                      <div className="composer-approval-text">
+                        <strong>
+                          {activeChannelRemoteHost ? `远程主机「${activeChannelRemoteHost.label}」` : "关联远程主机"}
+                          {activeChannelRemoteHost?.state === "connecting" || activeChannelRemoteHost?.state === "reconnecting"
+                            ? "正在连接…"
+                            : "尚未连接"}
+                        </strong>
+                        <span className="composer-remote-offline-sub">
+                          {activeChannelRemoteHost?.error
+                            ? activeChannelRemoteHost.error
+                            : "当前可查看历史消息，连接后即可发消息、操作文件或打开远程终端。"}
+                        </span>
+                      </div>
+                      <div className="composer-approval-actions">
+                        {activeChannelRemoteHost ? (
+                          <button
+                            type="button"
+                            className="btn primary xs"
+                            disabled={activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting"}
+                            onClick={() =>
+                              void connectRemoteHostById(activeChannelRemoteHost.id).catch((err) => {
+                                showToastMsg(err instanceof Error ? err.message : String(err));
+                              })
+                            }
+                          >
+                            {activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting"
+                              ? "连接中…"
+                              : "一键连接"}
+                          </button>
+                        ) : (
+                          <button type="button" className="btn xs" onClick={() => openSettings("hosts")}>
+                            主机设置
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {toolApprovals.length > 0 && (
+                  <div className="composer-approval-stack" role="region" aria-label="待确认操作">
+                    {toolApprovals.map((apr) => {
+                      const b = botMap.get(apr.botId);
+                      const opts = Array.isArray(apr.detail.options) ? (apr.detail.options as string[]) : [];
+                      return (
+                        <div key={apr.id} className="composer-approval-card">
+                          <div className="composer-approval-text">
+                            <strong>{b?.name || apr.botId}</strong> 请求确认：{apr.summary}
+                          </div>
+                          <div className="composer-approval-actions">
+                            {opts.length > 0 ? (
+                              opts.map((opt) => (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  className="btn primary xs"
+                                  onClick={() => void api.decideApproval(apr.id, "allow", opt)}
+                                >
+                                  {opt}
+                                </button>
+                              ))
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn primary xs"
+                                  onClick={() => void api.decideApproval(apr.id, "allow")}
+                                >
+                                  允许
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn danger xs"
+                                  onClick={() => void api.decideApproval(apr.id, "deny")}
+                                >
+                                  拒绝
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 {showScrollBottom && messages.length > 0 && (
                   <button
                     type="button"
@@ -8148,8 +8249,10 @@ export function App() {
         onOpenRemoteTerminal={projectSettings.hostId ? (directory) => { const target = projectSettings; setProjectSettings(null); void openProjectRemoteTerminal(target, directory); } : undefined}
         terminalInUse={path => terminals.inUse(path) || floating.inUse(path)}
         onSave={saveProject} onRemove={() => void removeProject(projectSettings)} onClose={() => setProjectSettings(null)} />}
-      {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind}
-        target={workspaceTarget} bots={enabledBots} projects={projects} onProject={project => setWorkspaceTarget({ kind: "project", project })}
+      {workspaceTarget && <WorkspaceDialog key={workspaceTarget.kind === "project" ? workspaceTarget.project.id : workspaceTarget.kind === "add" ? `add:${workspaceTarget.source ?? "local"}:${workspaceTarget.hostId ?? ""}` : workspaceTarget.kind}
+        target={workspaceTarget} bots={enabledBots} projects={projects} remoteHosts={remote.hosts}
+        onConnectRemoteHost={connectRemoteHostById}
+        onProject={project => setWorkspaceTarget({ kind: "project", project })}
         onOpenRemoteTerminal={openProjectRemoteTerminal}
         runtimes={sessionRuntimes} busy={creatingSession} onClose={() => setWorkspaceTarget(null)}
         onAdded={project => {

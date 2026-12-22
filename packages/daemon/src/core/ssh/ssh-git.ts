@@ -701,3 +701,131 @@ export async function remoteGitSync(run: RemoteGitRunner, action: "push" | "pull
   const output = await run(args, { timeoutMs: 60_000 });
   return { output: output.trim() };
 }
+
+export function validateRemoteGitUrl(rawUrl: string): string {
+  const url = rawUrl.trim();
+  if (!url || url.length > 2048) throw new SshError("config", "Git 仓库地址无效");
+  if (url.startsWith("-") || /[\s\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(url)) {
+    throw new SshError("config", "Git 仓库地址包含非法字符");
+  }
+  const allowed =
+    /^https?:\/\/[^/\s]+\/.+$/i.test(url) ||
+    /^ssh:\/\/[^/\s]+\/.+$/i.test(url) ||
+    /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s]+$/.test(url);
+  if (!allowed) {
+    throw new SshError("config", "仅支持 https://、http://、ssh:// 或 git@host:repo 格式的仓库地址");
+  }
+  return url;
+}
+
+export function deriveRepoFolderName(url: string, override?: string): string {
+  const candidate = override?.trim() || (() => {
+    const cleaned = url.replace(/\/+$/, "");
+    const tail = cleaned.split(/[/:]/).pop() ?? "";
+    return tail.replace(/\.git$/i, "");
+  })();
+  if (
+    !candidate ||
+    candidate.length > 160 ||
+    candidate.startsWith("-") ||
+    candidate === "." ||
+    candidate === ".." ||
+    candidate.includes("/") ||
+    candidate.includes("\\") ||
+    /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(candidate)
+  ) {
+    throw new SshError("config", "无法推导有效的项目目录名，请手动指定目录名称");
+  }
+  return candidate;
+}
+
+export function buildRemoteGitCloneCommand(
+  parentDir: string,
+  rawUrl: string,
+  folderNameOverride?: string
+): { command: string; path: string; name: string } {
+  if (!validRemoteCwd(parentDir)) throw new SshError("config", "非法的目标父目录路径");
+  const url = validateRemoteGitUrl(rawUrl);
+  const name = deriveRepoFolderName(url, folderNameOverride);
+  const normParent = parentDir === "/" ? "/" : parentDir.replace(/\/+$/, "");
+  const targetPath = normParent === "/" ? `/${name}` : `${normParent}/${name}`;
+  const fullArgs = ["-C", normParent, "clone", "--", url, targetPath];
+  return {
+    command: `GIT_TERMINAL_PROMPT=0 git ${fullArgs.map(quotePosixArg).join(" ")}`,
+    path: targetPath,
+    name,
+  };
+}
+
+export function execRemoteGitClone(
+  client: Client,
+  signal: AbortSignal,
+  parentDir: string,
+  rawUrl: string,
+  folderNameOverride?: string,
+  timeoutMs = 120_000
+): Promise<{ path: string; name: string }> {
+  const { command, path: targetPath, name } = buildRemoteGitCloneCommand(parentDir, rawUrl, folderNameOverride);
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new SshError("channel", "远程连接已断开"));
+    let settled = false;
+    let streamRef: ClientChannel | undefined;
+    const stderrChunks: Buffer[] = [];
+    let stderrBytes = 0;
+
+    const finish = (err?: SshError) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      if (err) {
+        try { streamRef?.close(); } catch { /* ignore */ }
+        reject(err);
+      } else {
+        resolve({ path: targetPath, name });
+      }
+    };
+
+    const onAbort = () => finish(new SshError("channel", "远程连接已断开"));
+    const timer = setTimeout(() => finish(new SshError("channel", "远程 Git 克隆超时")), timeoutMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      client.exec(command, (err, stream) => {
+        if (err || !stream) {
+          return finish(new SshError("channel", err?.message || "无法启动远程 Git 克隆"));
+        }
+        streamRef = stream;
+        let exitCode: number | null = null;
+        stream.resume();
+        stream.stderr.on("data", (chunk: Buffer) => {
+          stderrBytes += chunk.length;
+          if (stderrBytes <= 65_536) stderrChunks.push(chunk);
+        });
+        stream.once("exit", (code: number | null) => { exitCode = code; });
+        stream.once("error", () => finish(new SshError("channel", "远程 Git 克隆通道异常")));
+        stream.once("close", (code?: number | null) => {
+          const finalCode = exitCode ?? code ?? 0;
+          if (finalCode !== 0) {
+            const detail = Buffer.concat(stderrChunks).toString("utf8").trim();
+            return finish(new SshError("channel", detail || `Git 克隆失败 (退出码 ${finalCode})`));
+          }
+          finish();
+        });
+      });
+    } catch (error) {
+      finish(new SshError("channel", error instanceof Error ? error.message : "无法启动远程 Git 克隆"));
+    }
+  });
+}
+
+export async function remoteGitClone(
+  run: RemoteGitRunner,
+  parentDir: string,
+  rawUrl: string,
+  folderNameOverride?: string
+): Promise<{ path: string; name: string }> {
+  const { path: targetPath, name } = buildRemoteGitCloneCommand(parentDir, rawUrl, folderNameOverride);
+  await run(["clone", "--", validateRemoteGitUrl(rawUrl), targetPath], { timeoutMs: 120_000 });
+  return { path: targetPath, name };
+}

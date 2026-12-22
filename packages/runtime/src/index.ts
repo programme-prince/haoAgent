@@ -1,4 +1,5 @@
 export * from "./interface.js";
+export * from "./transport.js";
 export * from "./jsonrpc/stdio-client.js";
 export * from "./routing-gateway.js";
 export * from "./adapters/acp.js";
