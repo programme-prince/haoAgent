@@ -188,7 +188,9 @@ export function buildCodexCustomConfigToml(
       continue;
     }
     if (STALE_CODEX_TOP_LEVEL_KEYS_RE.test(line)) continue;
-    if (config.defaultModel && /^\s*model\s*=/.test(line)) continue;
+    // Always drop the old top-level model: an explicit cleared defaultModel must not
+    // leave a stale model id behind in config.toml.
+    if (/^\s*model\s*=/.test(line)) continue;
     if (!line.trim() && keptTopLevel.length === 0) continue;
     keptTopLevel.push(line);
   }
@@ -503,11 +505,15 @@ export async function testCustomApiConnection(
 ): Promise<AiCustomApiTestResult> {
   const candidates = buildModelsProbeCandidates(params.baseUrl);
   const primaryEndpoint = candidates[0];
-  const useAnthropicApiKey =
-    provider === "claude-sdk" && (params.claudeAuthMode ?? "auth-token") === "api-key";
   const isAnthropicStyle =
     provider === "claude-sdk" ||
     (provider === "opencode" && params.openCodeProtocol === "anthropic");
+  // Keep connection probes aligned with runtime auth: Claude API-key mode and OpenCode's
+  // Anthropic provider use x-api-key, Claude auth-token uses Authorization: Bearer.
+  const useApiKeyPrimary =
+    provider === "claude-sdk"
+      ? (params.claudeAuthMode ?? "auth-token") === "api-key"
+      : provider === "opencode" && params.openCodeProtocol === "anthropic";
 
   const makeHeaders = (useBearer: boolean): Record<string, string> => ({
     Accept: "application/json",
@@ -531,11 +537,11 @@ export async function testCustomApiConnection(
 
       let res = await fetchImpl(endpoint, {
         method: "GET",
-        headers: makeHeaders(isFallback ? true : !useAnthropicApiKey),
+        headers: makeHeaders(isFallback ? true : !useApiKeyPrimary),
         signal: controller.signal,
       });
       // When falling back to origin /v1/models with a Bearer header fails auth, try x-api-key too.
-      if (isFallback && (res.status === 401 || res.status === 403) && useAnthropicApiKey) {
+      if (isFallback && (res.status === 401 || res.status === 403) && isAnthropicStyle) {
         res = await fetchImpl(endpoint, {
           method: "GET",
           headers: makeHeaders(false),

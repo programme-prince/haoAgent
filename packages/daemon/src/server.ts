@@ -1431,7 +1431,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             eventBus.emit("*", "ai-accounts", {
               type: "accounts.updated",
               provider,
-              activeAccountId: finalizedAccount?.id ?? null,
+              activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
               reason: "login-completed",
             });
           } catch {
@@ -1507,7 +1507,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               eventBus.emit("*", "ai-accounts", {
                 type: "accounts.updated",
                 provider,
-                activeAccountId: prepared.account?.id ?? null,
+                activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
                 reason: "login-completed",
               });
             }
@@ -1527,7 +1527,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           eventBus.emit("*", "ai-accounts", {
             type: "accounts.updated",
             provider,
-            activeAccountId: parsed.accountId,
+            activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
             reason: "selected",
           });
           const snapshot = await aiAccountStore.getSnapshot();
@@ -1541,7 +1541,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           eventBus.emit("*", "ai-accounts", {
             type: "accounts.updated",
             provider,
-            activeAccountId: account.id,
+            activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
             reason: "imported",
           });
           const snapshot = await aiAccountStore.getSnapshot();
@@ -1586,7 +1586,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         eventBus.emit("*", "ai-accounts", {
           type: "accounts.updated",
           provider,
-          activeAccountId: parsed.selectAfterSave ? account.id : undefined,
+          activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
           reason: "custom-api-updated",
         });
         const snapshot = await aiAccountStore.getSnapshot();
@@ -1605,7 +1605,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         eventBus.emit("*", "ai-accounts", {
           type: "accounts.updated",
           provider,
-          activeAccountId: account.id,
+          activeAccountId: aiAccountStore.getActiveAccount(provider)?.id ?? null,
           reason: "custom-api-created",
         });
         const snapshot = await aiAccountStore.getSnapshot();

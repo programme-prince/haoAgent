@@ -799,8 +799,10 @@ export class AiAccountStore {
   }
 
   private clearStuckCodexBackfill(homeDir: string): void {
-    // Only reset stuck backfill DBs when no live Codex turn is using this provider.
-    if (this.activeRuntimeChecker?.("codex-app")) return;
+    // Only reset stuck backfill DBs when we can prove no live Codex turn is using this
+    // provider. Without a checker we cannot distinguish a live backfill, so leave it alone.
+    if (!this.activeRuntimeChecker) return;
+    if (this.activeRuntimeChecker("codex-app")) return;
     let entries: string[];
     try {
       entries = fs.readdirSync(homeDir);
@@ -1667,17 +1669,23 @@ export class AiAccountStore {
     }
     const baseUrl = normalizeCustomBaseUrl(input.baseUrl);
     const displayName = input.displayName.trim();
-    const defaultModel = input.defaultModel?.trim() || null;
+    // `undefined` on an update means "field not provided": preserve the stored model.
+    // An explicit null/empty string clears it.
+    const requestedDefaultModel =
+      input.defaultModel === undefined ? undefined : input.defaultModel?.trim() || null;
     const nowIso = new Date(this.now()).toISOString();
 
     let entry: PersistedAccountEntry;
     let existingStored: StoredCustomApiConfig | null = null;
+    const isNewAccount = !accountId;
+    let originalHomeDir: string | undefined;
     if (accountId) {
       const found = this.state.accounts[provider].find((a) => a.id === accountId);
       if (!found) throw new Error("未找到指定的 AI 账户");
       if (found.accountKind !== "custom-api") {
         throw new Error("该账户为官方登录账户，不能按第三方 API 配置编辑");
       }
+      originalHomeDir = found.homeDir;
       if (!found.homeDir) {
         found.homeDir = this.buildManagedHomePath(provider, found.id);
       }
@@ -1707,17 +1715,14 @@ export class AiAccountStore {
         createdAt: nowIso,
         updatedAt: nowIso,
       };
-      this.state.accounts[provider].push(entry);
     }
+
+    const defaultModel =
+      requestedDefaultModel !== undefined ? requestedDefaultModel : existingStored?.defaultModel ?? null;
 
     const incomingKey = input.apiKey?.trim() ?? "";
     const effectiveKey = incomingKey || existingStored?.apiKey || "";
     if (!effectiveKey) {
-      // Avoid leaving a stub account if creation failed validation
-      if (!accountId) {
-        const idx = this.state.accounts[provider].indexOf(entry);
-        if (idx >= 0) this.state.accounts[provider].splice(idx, 1);
-      }
       throw new Error("请填写 API Key");
     }
 
@@ -1747,14 +1752,30 @@ export class AiAccountStore {
     };
 
     const homeDir = entry.homeDir!;
-    if (provider === "codex-app") {
-      this.prepareCodexAccountHome(homeDir, { isCustomApi: true });
-    } else if (provider === "claude-sdk") {
-      this.prepareClaudeAccountHome(homeDir, { isCustomApi: true });
-    } else if (provider === "opencode") {
-      this.prepareOpenCodeAccountHome(homeDir);
+    try {
+      if (provider === "codex-app") {
+        this.prepareCodexAccountHome(homeDir, { isCustomApi: true });
+      } else if (provider === "claude-sdk") {
+        this.prepareClaudeAccountHome(homeDir, { isCustomApi: true });
+      } else if (provider === "opencode") {
+        this.prepareOpenCodeAccountHome(homeDir);
+      }
+      writeCustomApiAccountFiles(provider, homeDir, displayName, stored);
+    } catch (error) {
+      // Never leave a half-created account in memory when writing its files fails.
+      if (isNewAccount) {
+        try {
+          const containerDir = provider === "opencode" ? homeDir : path.dirname(homeDir);
+          this.assertOwnedAccountDir(containerDir);
+          fs.rmSync(containerDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup errors
+        }
+      } else if (originalHomeDir !== undefined && originalHomeDir !== entry.homeDir) {
+        entry.homeDir = originalHomeDir;
+      }
+      throw error;
     }
-    writeCustomApiAccountFiles(provider, homeDir, displayName, stored);
 
     entry.displayName = displayName;
     entry.accountKind = "custom-api";
@@ -1762,8 +1783,9 @@ export class AiAccountStore {
     entry.cooldownReason = null;
     entry.updatedAt = nowIso;
     this.refreshEnvIsolatedAccount(entry);
+    if (isNewAccount) this.state.accounts[provider].push(entry);
 
-    if (input.selectAfterSave || (!accountId && !this.state.activeAccountIds[provider])) {
+    if (input.selectAfterSave || (isNewAccount && !this.state.activeAccountIds[provider])) {
       this.state.activeAccountIds[provider] = entry.id;
       entry.lastUsedAt = nowIso;
     }

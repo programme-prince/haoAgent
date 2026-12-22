@@ -125,8 +125,13 @@ export async function fetchManagedCustomApiModels(
     const isAnthropicStyle =
       provider === "claude-sdk" ||
       (provider === "opencode" && parsed.openCodeProtocol === "anthropic");
-    const useAnthropicApiKey =
-      provider === "claude-sdk" && parsed.claudeAuthMode === "api-key";
+    // Match the runtime auth header: Claude ANTHROPIC_API_KEY and OpenCode's
+    // @ai-sdk/anthropic provider send x-api-key; Claude ANTHROPIC_AUTH_TOKEN and
+    // OpenAI-compatible relays send Authorization: Bearer.
+    const useApiKeyPrimary =
+      provider === "claude-sdk"
+        ? (parsed.claudeAuthMode ?? "auth-token") === "api-key"
+        : provider === "opencode" && parsed.openCodeProtocol === "anthropic";
     const makeHeaders = (useBearer: boolean): Record<string, string> => ({
       Accept: "application/json",
       ...(useBearer
@@ -142,10 +147,10 @@ export async function fetchManagedCustomApiModels(
         const isFallback = i > 0;
         let res = await fetchImpl(endpoint, {
           method: "GET",
-          headers: makeHeaders(isFallback ? true : !useAnthropicApiKey),
+          headers: makeHeaders(isFallback ? true : !useApiKeyPrimary),
           signal: controller.signal,
         });
-        if (isFallback && (res.status === 401 || res.status === 403) && useAnthropicApiKey) {
+        if (isFallback && (res.status === 401 || res.status === 403) && isAnthropicStyle) {
           res = await fetchImpl(endpoint, {
             method: "GET",
             headers: makeHeaders(false),

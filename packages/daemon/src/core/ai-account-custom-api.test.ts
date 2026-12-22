@@ -157,6 +157,68 @@ describe("ai-account-custom-api helpers", () => {
     expect(resFallback.endpoint).toBe("https://api.deepseek.com/v1/models");
     expect(resFallback.modelCount).toBe(2);
   });
+
+  it("matches runtime auth headers for OpenCode Anthropic and Claude auth-token probes", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const okFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seen.push((init?.headers ?? {}) as Record<string, string>);
+      return new Response(JSON.stringify({ data: [{ id: "claude-sonnet-4" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const openCodeRes = await testCustomApiConnection(
+      "opencode",
+      {
+        baseUrl: "https://anthropic-relay.example.com",
+        apiKey: "sk-ant-opencode",
+        openCodeProtocol: "anthropic",
+      },
+      okFetch
+    );
+    expect(openCodeRes.ok).toBe(true);
+    expect(seen[0]["x-api-key"]).toBe("sk-ant-opencode");
+    expect(seen[0]["anthropic-version"]).toBe("2023-06-01");
+    expect(seen[0].Authorization).toBeUndefined();
+
+    seen.length = 0;
+    const claudeRes = await testCustomApiConnection(
+      "claude-sdk",
+      {
+        baseUrl: "https://claude-relay.example.com",
+        apiKey: "sk-ant-token",
+        claudeAuthMode: "auth-token",
+      },
+      okFetch
+    );
+    expect(claudeRes.ok).toBe(true);
+    expect(seen[0].Authorization).toBe("Bearer sk-ant-token");
+    expect(seen[0]["x-api-key"]).toBeUndefined();
+  });
+
+  it("strips the stale top-level Codex model when the default model is cleared", () => {
+    const existing = ['model_provider = "haoagent_custom"', 'model = "gpt-5"', "", "[mcp_servers.demo]", 'command = "demo"'].join("\n");
+    const cleared = buildCodexCustomConfigToml(existing, {
+      baseUrl: "https://codex-relay.example.com/v1",
+      apiKey: "sk-codex",
+      defaultModel: null,
+      codexWireApi: "chat",
+    });
+    const topLevel = cleared.split("[")[0];
+    expect(topLevel).toContain('model_provider = "haoagent_custom"');
+    expect(topLevel).not.toMatch(/^\s*model\s*=/m);
+    expect(cleared).toContain("[mcp_servers.demo]");
+
+    const withModel = buildCodexCustomConfigToml(existing, {
+      baseUrl: "https://codex-relay.example.com/v1",
+      apiKey: "sk-codex",
+      defaultModel: "gpt-5-mini",
+      codexWireApi: "responses",
+    });
+    expect(withModel.split("[")[0]).toContain('model = "gpt-5-mini"');
+    expect(withModel.split("[")[0]).not.toContain('model = "gpt-5"');
+  });
 });
 
 describe("AiAccountStore custom API accounts", () => {
@@ -323,6 +385,11 @@ describe("AiAccountStore custom API accounts", () => {
       process.platform === "win32" ? "junction" : "dir"
     );
 
+    // Without a runtime checker we cannot prove the backfill is idle: keep the DB.
+    store.getLaunchEnvForRuntime("codex-app");
+    expect(fs.existsSync(dbPath)).toBe(true);
+    // With a checker confirming no live Codex turn, the stuck DB is cleared.
+    store.setActiveRuntimeChecker(() => false);
     store.getLaunchEnvForRuntime("codex-app");
     expect(fs.existsSync(path.join(accHome, "sessions"))).toBe(false);
     expect(fs.existsSync(dbPath)).toBe(false);
@@ -391,5 +458,71 @@ describe("AiAccountStore custom API accounts", () => {
     expect(cleanedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
     expect(cleanedEnv.ANTHROPIC_SMALL_FAST_MODEL).toBeUndefined();
     expect(cleanedEnv.ANTHROPIC_BASE_URL).toBe("https://api.deepseek.com/anthropic");
+  });
+
+  it("distinguishes omitted defaultModel from an explicit clear on custom API update", async () => {
+    const root = createTempDir();
+    const homeDir = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const store = new AiAccountStore({ dataDir, homeDir });
+    const created = await store.upsertCustomApiAccount("codex-app", {
+      displayName: "Codex Relay",
+      baseUrl: "https://codex-relay.example.com/v1",
+      apiKey: "sk-codex-secret",
+      defaultModel: "gpt-5",
+      codexWireApi: "chat",
+    });
+    const configPath = path.join(created.homeDir!, "config.toml");
+    expect(fs.readFileSync(configPath, "utf8")).toContain('model = "gpt-5"');
+
+    // PATCH without defaultModel preserves the stored model.
+    const preserved = await store.upsertCustomApiAccount(
+      "codex-app",
+      {
+        displayName: "Codex Relay Renamed",
+        baseUrl: "https://codex-relay.example.com/v1",
+        codexWireApi: "chat",
+      },
+      created.id
+    );
+    expect(preserved.displayName).toBe("Codex Relay Renamed");
+    expect(preserved.customApi?.defaultModel).toBe("gpt-5");
+    expect(fs.readFileSync(configPath, "utf8")).toContain('model = "gpt-5"');
+
+    // Explicit null clears the model from public config and config.toml.
+    const cleared = await store.upsertCustomApiAccount(
+      "codex-app",
+      {
+        displayName: "Codex Relay Renamed",
+        baseUrl: "https://codex-relay.example.com/v1",
+        defaultModel: null,
+        codexWireApi: "chat",
+      },
+      created.id
+    );
+    expect(cleared.customApi?.defaultModel).toBeNull();
+    const clearedToml = fs.readFileSync(configPath, "utf8");
+    expect(clearedToml.split("[")[0]).not.toMatch(/^\s*model\s*=/m);
+  });
+
+  it("does not leave an in-memory account when writing custom API files fails", async () => {
+    const root = createTempDir();
+    const homeDir = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    fs.mkdirSync(path.join(dataDir, "ai-accounts"), { recursive: true });
+    // Make the provider directory a file so creating the account home fails.
+    fs.writeFileSync(path.join(dataDir, "ai-accounts", "codex"), "blocked", "utf8");
+    const store = new AiAccountStore({ dataDir, homeDir });
+    await expect(
+      store.upsertCustomApiAccount("codex-app", {
+        displayName: "Broken Codex",
+        baseUrl: "https://codex-relay.example.com/v1",
+        apiKey: "sk-codex-secret",
+        defaultModel: "gpt-5",
+      })
+    ).rejects.toThrow();
+    const snapshot = await store.getSnapshot();
+    expect(snapshot.providers.find((p) => p.provider === "codex-app")?.accounts).toEqual([]);
+    expect(store.getActiveAccount("codex-app")).toBeNull();
   });
 });

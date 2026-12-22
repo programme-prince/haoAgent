@@ -2346,6 +2346,8 @@ export function App() {
         if (ev.reason === "auto-switch" || ev.reason === "selected") {
           void refreshRuntimes(false);
         }
+      } else if (ev.type === "group.digest.updated") {
+        window.dispatchEvent(new CustomEvent("haoagent:group-digest-updated", { detail: ev }));
       } else if (ev.type === "runtimes.updated") {
         void refreshRuntimes(false);
       } else if (

@@ -44,6 +44,18 @@ export function GroupDigestPanel(props: {
     void load();
   }, [load]);
 
+  // Reflect auto-compaction / other tabs' digest updates in real time.
+  useEffect(() => {
+    const onDigestUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ channelId?: string; digest?: GroupContextDigest }>).detail;
+      if (!detail?.digest || detail.channelId !== channelId) return;
+      setDigest(detail.digest);
+      if (!editing) setDraftMarkdown(detail.digest.digestMarkdown ?? "");
+    };
+    window.addEventListener("haoagent:group-digest-updated", onDigestUpdated);
+    return () => window.removeEventListener("haoagent:group-digest-updated", onDigestUpdated);
+  }, [channelId, editing]);
+
   const tokens = usage?.tokens ?? 0;
   const windowLimit = usage?.window ?? 200_000;
   const ratio = windowLimit > 0 ? Math.min(1, tokens / windowLimit) : 0;
