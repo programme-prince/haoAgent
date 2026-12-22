@@ -44,6 +44,44 @@ async function callHubMcp(baseUrl: string, token: string, name: string, args: Re
 }
 
 describe("Bot terminal authorization end-to-end (T21)", () => {
+  it("never escalates a remote host mismatch and rechecks revocation before delivery", async () => {
+    const dataDir = makeTempDir();
+    const daemon = await startDaemonServer({ port: 0, dataDir, dbPath: ":memory:", startAutomationScheduler: false });
+    daemons.push(daemon);
+    daemon.botRegistry.createBot({
+      id: "alpha", name: "Alpha", runtimeType: "mock", role: "dev", persona: "a", avatar: "",
+      runtimeConfig: {}, workspaceRoot: dataDir, isMaster: false, extraMcpServers: [], approvalPolicy: "full-auto",
+    });
+    const channelId = "ch_dm_alpha", hostId = "rh_0123456789ab";
+    const token = daemon.tokenRegistry.issue({ botId: "alpha", channelId, traceId: "a", hopDepth: 0 });
+    const ssh = { id: "remote", channelId, title: "demo@remote:22", hostId, shell: "ssh" as const,
+      cwd: "/srv/Foo", isAgentCli: false, alive: true };
+    const store = daemon.terminalAuthStore;
+    store.registerTerminal(ssh);
+    const unauth = await callHubMcp(daemon.baseUrl, token, "read_terminal_output", { terminal_id: ssh.id, host_id: hostId });
+    expect(unauth.data.authorized).toBe(false);
+    store.setGrant({ terminalId: ssh.id, botId: "alpha", grantedBy: "user", permissions: { read: true, write: false, execute: false } });
+    const list = await callHubMcp(daemon.baseUrl, token, "list_authorized_terminals", {});
+    expect(list.data.terminals).toMatchObject([{ host_id: hostId, cwd: ssh.cwd }]);
+    for (const host_id of ["rh_aaaaaaaaaaaa", undefined]) {
+      const op = await callHubMcp(daemon.baseUrl, token, "write_terminal_input", { terminal_id: ssh.id, host_id, data: "sample" });
+      expect(op.data.code).toBe("cross_scope");
+      expect(daemon.approvalHub.listPending()).toEqual([]);
+    }
+    const execute = callHubMcp(daemon.baseUrl, token, "execute_terminal_command", {
+      terminal_id: ssh.id, host_id: hostId, command: "pwd",
+    });
+    await new Promise(r => setTimeout(r, 100));
+    const [approval] = daemon.approvalHub.listPending();
+    expect(approval.detail.hostId).toBe(hostId);
+    const untrusted = await fetch(daemon.baseUrl + "/api/v1/approvals/" + approval.id + "/decide", {
+      method: "POST", body: JSON.stringify({ decision: "allow" }),
+    });
+    expect(untrusted.status).toBe(403);
+    store.revokeGrant(ssh.id, "alpha");
+    await daemon.approvalHub.decide(approval.id, "allow", "desktop", "允许一次");
+    expect((await execute).data.authorized).toBe(false);
+  });
   it("enforces default-deny, per-bot/per-channel isolation, ApprovalHub flow, grant/revoke, and desktop op delivery", async () => {
     const dataDir = makeTempDir();
     const wsAlpha = path.join(dataDir, "alpha");

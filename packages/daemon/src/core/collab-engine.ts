@@ -6453,6 +6453,7 @@ export class CollabEngine implements HubBackendBridge {
       bot_id: ctx.botId,
       terminals: authorized.map(({ terminal, permissions }) => ({
         terminal_id: terminal.id,
+        host_id: terminal.hostId,
         title: terminal.title,
         cwd: terminal.cwd,
         shell: terminal.shell,
@@ -6471,6 +6472,7 @@ export class CollabEngine implements HubBackendBridge {
     ctx: HubCallerContext,
     params: {
       terminalId: string;
+      hostId?: string;
       permission: "read" | "write" | "execute";
       data?: string;
       maxLines?: number;
@@ -6489,6 +6491,7 @@ export class CollabEngine implements HubBackendBridge {
 
     const check = this.terminalAuthStore.checkAccess({
       terminalId: params.terminalId,
+      hostId: params.hostId,
       botId: ctx.botId,
       channelId: ctx.channelId,
       permission: params.permission,
@@ -6516,6 +6519,7 @@ export class CollabEngine implements HubBackendBridge {
         detail: {
           terminalId: check.terminal.id,
           terminalTitle: check.terminal.title,
+          hostId: check.terminal.hostId,
           cwd: check.terminal.cwd,
           permission: params.permission,
           preview,
@@ -6547,11 +6551,13 @@ export class CollabEngine implements HubBackendBridge {
       // Re-check terminal liveness & takeover state after approval completes
       const postCheck = this.terminalAuthStore.checkAccess({
         terminalId: params.terminalId,
+        hostId: params.hostId,
+        workspaceRoot: check.terminal.cwd,
         botId: ctx.botId,
         channelId: ctx.channelId,
         permission: params.permission,
       });
-      if (!postCheck.allowed && postCheck.code !== "unauthorized") {
+      if (!postCheck.allowed && !postCheck.needsApproval) {
         return {
           ok: false,
           authorized: false,
@@ -6584,6 +6590,7 @@ export class CollabEngine implements HubBackendBridge {
 
     const opResult = await this.terminalAuthStore.dispatchOperation({
       terminalId: params.terminalId,
+      hostId: params.hostId,
       botId: ctx.botId,
       channelId: ctx.channelId,
       traceId: ctx.traceId,

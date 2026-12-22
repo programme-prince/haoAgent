@@ -138,7 +138,7 @@ function loadPersistedSnapshots(): void {
     };
     const now = Date.now();
     for (const rec of parsed.snapshots ?? []) {
-      if (!rec?.id || isSnapshotExpired(rec.exitedAt ?? rec.updatedAt, now, snapshotTtlMs)) continue;
+      if (!rec?.id || rec.shell === "ssh" || isSnapshotExpired(rec.exitedAt ?? rec.updatedAt, now, snapshotTtlMs)) continue;
       const buf = new BoundedTerminalBuffer();
       if (rec.snapshot) buf.append(rec.snapshot);
       sessions.set(rec.id, {
@@ -217,6 +217,7 @@ function scheduleIdleCheck(): void {
 }
 
 function startSession(options: DaemonStartPayload, socket: net.Socket): void {
+  if (options.shell === "ssh" || options.hostId !== undefined) throw new Error("本地 PTY 守护进程不接受远程终端");
   if (sessions.has(options.id) && sessions.get(options.id)!.status === "running") {
     throw new Error("终端 ID 已存在");
   }

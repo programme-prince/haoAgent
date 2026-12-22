@@ -291,6 +291,28 @@ CREATE TABLE IF NOT EXISTS gateway_bindings (
     UNIQUE (gateway_type, external_chat_id)
 );
 
+-- SSH credentials are connection-scoped. Keep only editable, non-secret fields here.
+CREATE TABLE IF NOT EXISTS remote_hosts (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    config_host TEXT,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 22,
+    username TEXT NOT NULL,
+    auth_method TEXT NOT NULL,
+    identity_file TEXT,
+    identity_agent TEXT,
+    identities_only INTEGER,
+    proxy_command TEXT,
+    jump_host TEXT,
+    gssapi_authentication INTEGER,
+    system_ssh_connection_reuse INTEGER NOT NULL DEFAULT 1,
+    remote_platform TEXT,
+    source TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS global_mcp_servers (
     id                  TEXT PRIMARY KEY,
     name                TEXT NOT NULL UNIQUE,

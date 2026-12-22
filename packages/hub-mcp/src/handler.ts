@@ -251,6 +251,7 @@ export interface HubBackendBridge {
     ctx: HubCallerContext,
     params: {
       terminalId: string;
+      hostId?: string;
       permission: "read" | "write" | "execute";
       data?: string;
       maxLines?: number;
@@ -1125,6 +1126,7 @@ export const HUB_MCP_TOOLS = [
       required: ["terminal_id"],
       properties: {
         terminal_id: { type: "string", description: "目标桌面终端 ID" },
+        host_id: { type: "string", description: "SSH 终端须传入授权列表返回的 host_id，本地终端省略" },
         max_lines: { type: "integer", default: 80, minimum: 1, maximum: 500 },
         reason: { type: "string", description: "申请读取该终端的原因（未预先授权时用于向用户展示审批说明）" },
       },
@@ -1139,6 +1141,7 @@ export const HUB_MCP_TOOLS = [
       required: ["terminal_id", "data"],
       properties: {
         terminal_id: { type: "string", description: "目标桌面终端 ID" },
+        host_id: { type: "string", description: "SSH 终端须传入授权列表返回的 host_id，本地终端省略" },
         data: { type: "string", description: "要写入的文本或按键数据" },
         reason: { type: "string", description: "写入原因（用于审批说明与审计记录）" },
       },
@@ -1153,6 +1156,7 @@ export const HUB_MCP_TOOLS = [
       required: ["terminal_id", "command"],
       properties: {
         terminal_id: { type: "string", description: "目标桌面终端 ID" },
+        host_id: { type: "string", description: "SSH 终端须传入授权列表返回的 host_id，本地终端省略" },
         command: { type: "string", description: "要执行的单行命令（不含换行）" },
         reason: { type: "string", description: "执行该命令的原因（用于审批说明与审计记录）" },
       },
@@ -2224,6 +2228,7 @@ export class HubMcpHandler {
         const reason = typeof args.reason === "string" ? args.reason.trim() : undefined;
         return this.bridge.operateAuthorizedTerminal(ctx, {
           terminalId,
+          hostId: typeof args.host_id === "string" ? args.host_id : undefined,
           permission: "read",
           maxLines,
           reason,
@@ -2239,6 +2244,7 @@ export class HubMcpHandler {
         const reason = typeof args.reason === "string" ? args.reason.trim() : undefined;
         return this.bridge.operateAuthorizedTerminal(ctx, {
           terminalId,
+          hostId: typeof args.host_id === "string" ? args.host_id : undefined,
           permission: "write",
           data,
           reason,
@@ -2255,6 +2261,7 @@ export class HubMcpHandler {
         const reason = typeof args.reason === "string" ? args.reason.trim() : undefined;
         return this.bridge.operateAuthorizedTerminal(ctx, {
           terminalId,
+          hostId: typeof args.host_id === "string" ? args.host_id : undefined,
           permission: "execute",
           data: command,
           reason,

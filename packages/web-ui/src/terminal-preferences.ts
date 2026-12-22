@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { TerminalShell } from "@haoagent/shared";
 
 export const shellNames: Record<TerminalShell, string> = {
-  powershell: "PowerShell", cmd: "CMD", wsl: "WSL", "git-bash": "Git Bash", shell: "Shell",
+  powershell: "PowerShell", cmd: "CMD", wsl: "WSL", "git-bash": "Git Bash", shell: "Shell", ssh: "SSH",
 };
 export const fonts = ["系统等宽", "Consolas", "Cascadia Mono", "Courier New", "JetBrains Mono"];
 export const defaultFont = "Cascadia Mono";

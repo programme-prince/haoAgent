@@ -131,6 +131,11 @@ if (process.isMainFrame && location.protocol === "file:") {
   }
   contextBridge.exposeInMainWorld("__HAOAGENT_TERMINAL__", {
     windows: process.platform === "win32",
+    sshControl: () => ipcRenderer.invoke("haoagent:ssh-control"),
+    chooseIdentityFile: async () => {
+      if (!navigator.userActivation.isActive) throw new Error("请点击按钮选择私钥文件");
+      return ipcRenderer.invoke("haoagent:ssh-identity-file");
+    },
     shells: () => ipcRenderer.invoke("haoagent:terminal-shells"),
     agents: overrides => ipcRenderer.invoke("haoagent:terminal-agents", overrides),
     listSessions: () => ipcRenderer.invoke("haoagent:terminal-list"),

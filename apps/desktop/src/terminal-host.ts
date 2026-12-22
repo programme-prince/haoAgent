@@ -33,7 +33,8 @@ type HostStartOptions = TerminalStart & {
   runAsNode?: boolean;
 };
 
-function start({ cwd, shell: kind, cols, rows, spawnFile, spawnArgs, runAsNode }: HostStartOptions) {
+function start({ cwd, shell: kind, hostId, cols, rows, spawnFile, spawnArgs, runAsNode }: HostStartOptions) {
+  if (kind === "ssh" || hostId !== undefined) throw new Error("本地终端宿主不接受远程终端");
   const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;
   for (const name of Object.keys(env)) {
     if (/^(ELECTRON_|HAOAGENT_|NODE_CHANNEL_|NODE_OPTIONS$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$)/i.test(name)) delete env[name];

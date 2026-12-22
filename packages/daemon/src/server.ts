@@ -1,4 +1,5 @@
 import { WindowOccupancy } from "./core/window-occupancy.js";
+import { localRequest, SshGateway } from "./core/ssh/ssh-gateway.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { isUtf8 } from "node:buffer";
@@ -233,6 +234,8 @@ export function enrichRuntimeHealthWithAccounts(
 }
 
 export interface DaemonServerOptions {
+  /** Allows isolated integration fixtures to supply their own read-only .ssh directory. */
+  sshHome?: string;
   windowOccupancy?: WindowProbeProvider;
   conversationEmbedder?: TurnEmbedder;
   antigravityBridge?: AntigravityCredentialBackend;
@@ -248,6 +251,7 @@ export interface DaemonServerOptions {
 }
 
 export interface DaemonInstance {
+  readonly sshDesktop: import("@haoagent/shared").SshDesktopAccess;
   readonly windowOccupancy: WindowOccupancy;
   readonly port: number;
   readonly host: string;
@@ -766,6 +770,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     automationEngine.start();
   }
   const hubMcpHandler = new HubMcpHandler(collabEngine);
+  const ssh = new SshGateway(db, dataDir, id => collabEngine.getTerminalAuthStore().unregisterTerminal(id), options.sshHome);
 
   if (options.seedDefaults === true) {
     botRegistry.seedDefaultsIfEmpty();
@@ -3131,14 +3136,31 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
+      if (pathname === "/api/v1/remote-hosts" || pathname.startsWith("/api/v1/remote-hosts/")) {
+        return await ssh.handleHttp(req, res, pathname, sendJson);
+      }
+
       // ── Desktop Terminal Authorization & Control API (No Shell Execution!) ──
+      const targetTerminal = pathname.match(/^\/api\/v1\/terminals\/([^/]+)/);
+      if (targetTerminal) {
+        const id = decodeURIComponent(targetTerminal[1]);
+        if ((ssh.bound(id) || collabEngine.getTerminalAuthStore().getTerminal(id)?.hostId) && !ssh.authorized(req))
+          return sendJson(res, 403, { error: "远程终端仅允许所属桌面窗口操作" });
+      }
       if (pathname === "/api/v1/terminals/register" && req.method === "POST") {
         const body = (await readJsonBody(req)) as Partial<TerminalDescriptor>;
         if (!body?.id || !body.channelId || !body.cwd || !body.title || !body.shell) {
           return sendJson(res, 400, { error: "id, channelId, cwd, title, shell are required" });
         }
+        const binding = ssh.bound(String(body.id));
+        if (body.shell === "ssh" || body.hostId !== undefined || binding || collabEngine.getTerminalAuthStore().getTerminal(String(body.id))?.hostId) {
+          if (!ssh.authorized(req) || !binding || binding.hostId !== body.hostId || binding.channelId !== body.channelId ||
+              binding.cwd !== body.cwd || body.shell !== "ssh" || body.isAgentCli || body.agentId)
+            return sendJson(res, 403, { error: "远程终端与桌面连接不匹配" });
+        }
         const terminal = collabEngine.getTerminalAuthStore().registerTerminal({
           id: String(body.id),
+          hostId: binding?.hostId,
           channelId: String(body.channelId),
           cwd: String(body.cwd),
           title: String(body.title),
@@ -3269,6 +3291,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const aprMatch = pathname.match(/^\/api\/v1\/approvals\/([^/]+)\/decide$/);
       if (aprMatch && req.method === "POST") {
         const approvalId = decodeURIComponent(aprMatch[1]);
+        const pending = approvalHub.listPending().find(approval => approval.id === approvalId);
+        if (pending?.actionType === "terminal_access" && pending.detail.hostId && !ssh.authorized(req))
+          return sendJson(res, 403, { error: "请在桌面主窗口审批远程终端操作" });
         const body = (await readJsonBody(req)) as {
           decision?: "allow" | "deny";
           answers?: Record<string, string>;
@@ -3318,7 +3343,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
 
   // ── WebSocket 实时事件总线 (/ws) ──
-  const wss = new WebSocketServer({ server, path: "/ws" });
+  const wss = new WebSocketServer({ noServer: true });
+  const sshSockets = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+  server.on("upgrade", (req, socket, head) => {
+    const pathname = req.url?.split("?")[0];
+    if (pathname === "/ws") {
+      wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
+    } else if ((pathname === "/ssh/control" || pathname === "/ssh/pty") && localRequest(req)) {
+      sshSockets.handleUpgrade(req, socket, head, ws => ssh.attach(ws, pathname === "/ssh/pty" ? "pty" : "control"));
+    } else socket.destroy();
+  });
   const wsSubs = new Map<WebSocket, Set<string>>();
 
   wss.on("connection", (ws, req) => {
@@ -3344,6 +3378,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
 
   const unsubscribeBus = eventBus.subscribe((envelope) => {
+    if (envelope.event.type === "terminal.op_requested" && envelope.event.op.hostId) {
+      ssh.send({ type: "ssh.terminal_op_requested", op: envelope.event.op });
+      return;
+    }
     const payload = JSON.stringify(envelope);
     for (const [ws, channels] of wsSubs) {
       if (ws.readyState !== ws.OPEN) continue;
@@ -3481,6 +3519,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     windowOccupancy,
     approvalHub,
     terminalAuthStore: collabEngine.getTerminalAuthStore(),
+    sshDesktop: ssh.access,
     browserControlStore: collabEngine.getBrowserControlStore(),
     workItemStore,
     offerHub,
@@ -3494,6 +3533,9 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       clearInterval(checkpointCleanup);
       if (walCheckpointTimer) clearInterval(walCheckpointTimer);
       pulls.close();
+      ssh.dispose();
+      for (const socket of sshSockets.clients) socket.terminate();
+      await new Promise<void>(resolve => sshSockets.close(() => resolve()));
       collabEngine.getTerminalAuthStore().clear();
       collabEngine.getBrowserControlStore().clear();
       automationEngine.stop();

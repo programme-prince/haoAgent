@@ -99,7 +99,11 @@ export function useSessionWindow(options: {
       const saves: Promise<void>[] = [];
       window.dispatchEvent(new CustomEvent("haoagent:flush-side", { detail: saves }));
       await Promise.all(saves);
-      const data = await pack(state.channel, state.snapshot());
+      const view = state.snapshot();
+      // Only the main desktop owns SSH sockets. A detached window cannot reattach them as local PTYs.
+      if (view.groups.some(group => group.panes.some(pane => pane.hostId)))
+        return state.error("请先关闭当前会话中的 SSH 终端，再弹出会话");
+      const data = await pack(state.channel, view);
       if (child) await host.release(data);
       else await host.open(data);
     } catch (error) { state.error(String(error)); }

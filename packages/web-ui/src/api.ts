@@ -1,5 +1,11 @@
 import type { SideChat, SideChatAction } from "@haoagent/shared";
 import type {
+  CreateRemoteHostInput,
+  RemoteHost,
+  RemoteHostConnectionState,
+  RemoteHostSummary,
+  SshConfigHost,
+  UpdateRemoteHostInput,
   AiAccountLoginResult,
   AiAccountProvider,
   AiAccountRecord,
@@ -123,11 +129,21 @@ export class ApiError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+export async function sshControlAccess() {
+  if (typeof window === "undefined" || !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(getApiBase()))
+    return null;
+  return await window.__HAOAGENT_TERMINAL__?.sshControl?.() ?? null;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
+    ? await sshControlAccess() : null;
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
+    ...(control ? { redirect: "error" } : {}),
     headers: {
       "Content-Type": "application/json",
+      ...(control ? { Authorization: "Bearer " + control } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -168,6 +184,19 @@ export interface RuntimeLoginResult {
 }
 
 export const api = {
+  listRemoteHosts: () => request<{ hosts: RemoteHostSummary[] }>("/api/v1/remote-hosts"),
+  listSshConfigHosts: () => request<{ hosts: SshConfigHost[] }>("/api/v1/remote-hosts/ssh-config-hosts"),
+  createRemoteHost: (input: CreateRemoteHostInput) => request<{ host: RemoteHost }>("/api/v1/remote-hosts", {
+    method: "POST", body: JSON.stringify(input),
+  }),
+  updateRemoteHost: (id: string, input: UpdateRemoteHostInput) =>
+    request<{ host: RemoteHost }>("/api/v1/remote-hosts/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(input) }),
+  deleteRemoteHost: (id: string) =>
+    request<{ removed: boolean }>("/api/v1/remote-hosts/" + encodeURIComponent(id), { method: "DELETE" }),
+  connectRemoteHost: (id: string) =>
+    request<{ state: RemoteHostConnectionState }>("/api/v1/remote-hosts/" + encodeURIComponent(id) + "/connect", { method: "POST" }),
+  disconnectRemoteHost: (id: string) =>
+    request<{ state: RemoteHostConnectionState }>("/api/v1/remote-hosts/" + encodeURIComponent(id) + "/disconnect", { method: "POST" }),
   githubIssue: (input: GitHubIssueAction) =>
     request<{ item: WorkItemRecord; duplicate: boolean }>("/api/v1/github-issue", {
       method: "POST", body: JSON.stringify(input),

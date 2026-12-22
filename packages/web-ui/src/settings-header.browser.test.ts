@@ -68,6 +68,10 @@ it("renders the settings header as a breadcrumb with a compact close control", a
             systemInfo: null,
             runtimes: [],
             mcpServers: [],
+            remoteHosts: [],
+            onRemoteHostsChange: async () => {},
+            remoteReady: false,
+            onRemoteRetry: noop,
             bots: [],
             channels: [],
             milestones: null,
@@ -96,6 +100,8 @@ it("renders the settings header as a breadcrumb with a compact close control", a
             closeSize: [Math.round(closeRect.width), Math.round(closeRect.height)],
             // No subtitle node remains in the header.
             hasSubtitle: Boolean(bar.querySelector(".settings-topbar-sub")),
+            hostsCount: Array.from(document.querySelectorAll(".settings-nav-item"))
+              .find(el => el.textContent.includes("远程主机"))?.querySelector(".settings-nav-badge")?.textContent,
             barHeight: Math.round(barRect.height),
             // The close button stays inside the bar.
             closeInsideBar: closeRect.right <= barRect.right && closeRect.left >= barRect.left,
@@ -106,7 +112,9 @@ it("renders the settings header as a breadcrumb with a compact close control", a
     build: { write: false, rollupOptions: { input: entry } },
   });
   if (Array.isArray(output) || !("output" in output)) throw new Error("Expected a single browser bundle");
-  const bundle = output.output.find(chunk => chunk.type === "chunk");
+  // An explicit predicate keeps the chunk narrowing that TS infers from `type === "chunk"` alone.
+  const bundle = output.output.find((chunk): chunk is Extract<typeof chunk, { type: "chunk" }> =>
+    chunk.type === "chunk" && chunk.isEntry);
   if (!bundle) throw new Error("Missing browser bundle");
   const styles = await Promise.all(["tokens.css", "styles.css"].map(file => readFile(join(root, "src", file), "utf8")));
   const html = '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css><div id=app style="width:1200px;height:700px;display:flex"></div><pre></pre><script type=module src=/app.js></script>';
@@ -148,7 +156,7 @@ it("renders the settings header as a breadcrumb with a compact close control", a
       }
     }
     const result = JSON.parse(stdout.match(resultElement)?.[1] ?? "null");
-    expect(result).toBeTruthy();
+    expect(result, `No settings header result on port ${address.port}: ${stdout.match(/<title>([^<]*)<\/title>/)?.[1] ?? "no title"}`).toBeTruthy();
 
     // Two ends pushed apart.
     expect(result.justify).toBe("space-between");
@@ -160,6 +168,7 @@ it("renders the settings header as a breadcrumb with a compact close control", a
 
     // The old subtitle that merely repeated the sidebar is gone.
     expect(result.hasSubtitle).toBe(false);
+    expect(result.hostsCount).toBe("0");
 
     // Close control is a compact square icon button, not a wide labelled button.
     expect(result.closeLabel).toBe("关闭设置");

@@ -1,0 +1,135 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  HostKeyDecision, RemoteHost, RemoteHostSummary, SshControlEvent, SshControlMessage, SshPrompt, TerminalBotOperationRequest,
+} from "@haoagent/shared";
+import { api, getApiBase, sshControlAccess } from "./api.js";
+
+type NewMessage<T = SshControlMessage> = T extends SshControlMessage ? Omit<T, "id"> : never;
+type Submit = (msg: NewMessage) => Promise<void>;
+let submit: Submit | undefined;
+
+function send(msg: NewMessage) {
+  if (!submit) return Promise.reject(new Error("认证通道已关闭，请重新连接"));
+  return submit(msg);
+}
+
+export function setSshCredentials(host: RemoteHost, credentials: { password?: string; passphrase?: string }) {
+  return send({
+    type: "ssh.set_credentials", hostId: host.id, updatedAt: host.updatedAt,
+    password: credentials.password, passphrase: credentials.passphrase,
+  });
+}
+export function submitRemoteHostCredential(hostId: string, requestId: string, value: string | null) {
+  return send({ type: "ssh.credential", hostId, requestId, value });
+}
+export function submitHostKeyDecision(hostId: string, requestId: string, action: HostKeyDecision) {
+  return send({ type: "ssh.host_key_decision", hostId, requestId, action });
+}
+
+/** One owner in App. The prompts survive closing Settings, but never a socket change. */
+export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationRequest) => void) {
+  const operation = useRef(onTerminalOperation);
+  operation.current = onTerminalOperation;
+  const [hosts, setHosts] = useState<RemoteHostSummary[]>([]);
+  const [prompts, setPrompts] = useState<SshPrompt[]>([]);
+  const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt(n => n + 1), []);
+  const version = useRef(0);
+  const refresh = useCallback(async () => {
+    const v = ++version.current;
+    try {
+      const list = await api.listRemoteHosts();
+      if (v === version.current) {
+        setHosts(list.hosts);
+        setError("");
+      }
+    } catch {
+      if (v === version.current) setError("无法读取远程主机，请重试");
+    }
+  }, []);
+
+  useEffect(() => {
+    let socket: WebSocket | undefined;
+    let cancelled = false;
+    const waiting = new Map<string, (error?: string) => void>();
+    const post: Submit = (msg) => new Promise((resolve, reject) => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) return reject(new Error("认证通道已关闭"));
+      const id = crypto.randomUUID();
+      const timer = window.setTimeout(() => finish("等待认证回复超时"), 10_000);
+      function finish(error?: string) {
+        waiting.delete(id);
+        window.clearTimeout(timer);
+        if (error) reject(new Error(error));
+        else resolve();
+      }
+      waiting.set(id, finish);
+      try { socket.send(JSON.stringify({ ...msg, id })); }
+      catch { finish("无法发送认证回复"); }
+    });
+    const reset = () => {
+      if (submit === post) submit = undefined;
+      for (const finish of waiting.values()) finish("认证通道已断开");
+      ++version.current;
+      setPrompts([]);
+      setReady(false);
+      setHosts([]);
+    };
+    reset();
+    const connect = async () => {
+      const control = await sshControlAccess();
+      if (cancelled) return;
+      if (!control) {
+        setError("请在启动后台服务的桌面主窗口使用远程主机。若刚更新，请完全退出并重新打开 haoAgent。");
+        return;
+      }
+      socket = new WebSocket(getApiBase().replace(/^http:/, "ws:") + "/ssh/control");
+      const ws = socket;
+      ws.onopen = () => { if (!cancelled) ws.send(control); };
+      ws.onmessage = ({ data }) => {
+        if (cancelled) return;
+        const event = JSON.parse(data) as SshControlEvent;
+        switch (event.type) {
+          case "ssh.authorized":
+            submit = post;
+            setReady(true);
+            void refresh();
+            break;
+          case "ssh.hosts_changed":
+            void refresh();
+            break;
+          case "ssh.credential_requested":
+          case "ssh.host_key_verification_required":
+            setPrompts(prev => [...prev, event]);
+            break;
+          case "ssh.request_closed":
+            setPrompts(prev => prev.filter(p => p.requestId !== event.requestId));
+            break;
+          case "ssh.ack":
+            waiting.get(event.id)?.(event.error);
+            break;
+          case "ssh.terminal_op_requested":
+            operation.current(event.op);
+            break;
+        }
+      };
+      ws.onclose = () => {
+        if (!cancelled) {
+          reset();
+          setError("认证通道已断开，请重新连接");
+        }
+      };
+    };
+    void connect().catch(() => { if (!cancelled) setError("无法打开认证通道，请重试"); });
+    return () => {
+      cancelled = true;
+      if (submit === post) submit = undefined;
+      ++version.current;
+      for (const finish of waiting.values()) finish("认证通道已关闭");
+      socket?.close();
+    };
+  }, [attempt, refresh]);
+
+  return { hosts, refresh, ready, retry, error, prompt: prompts[0] as SshPrompt | undefined };
+}

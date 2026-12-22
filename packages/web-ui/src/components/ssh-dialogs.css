@@ -1,0 +1,59 @@
+.modal-backdrop.ssh-dialog-layer {
+  z-index: 1200;
+  backdrop-filter: none;
+}
+
+.modal.ssh-dialog {
+  width: min(460px, 100%);
+  min-width: 0;
+  color: var(--color-primary);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: var(--shadow-modal);
+  outline: none;
+  animation: termSurfaceIn var(--motion-surface-enter-duration) var(--motion-surface-enter-easing);
+}
+
+.ssh-dialog .modal-header h3 {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-md);
+}
+
+.ssh-dialog :is(.modal-body, .modal-footer, label, p, code) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ssh-dialog p { margin: 0; line-height: var(--font-body-md-line-height); }
+.ssh-dialog [role="alert"] { color: var(--color-error); }
+.ssh-dialog .input { width: 100%; margin-top: var(--space-sm); }
+.ssh-dialog .modal-header, .ssh-dialog .modal-footer { flex-shrink: 0; }
+.ssh-dialog .modal-footer {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--color-border);
+  padding: var(--space-lg) var(--space-2xl);
+}
+.ssh-dialog .ssh-reject { margin-right: auto; }
+.ssh-dialog-endpoint, .ssh-fingerprint, .ssh-fingerprint code, .ssh-challenge {
+  font-family: var(--font-code-sm-family);
+  font-size: var(--font-code-sm-size);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ssh-dialog-endpoint { font-weight: 600; }
+.ssh-fingerprint {
+  padding: var(--space-lg);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+}
+.ssh-fingerprint span { color: var(--color-secondary); }
+.ssh-fingerprint code {
+  display: block;
+  margin-top: var(--space-xs);
+  line-height: var(--font-code-sm-line-height);
+  color: var(--color-primary);
+}
