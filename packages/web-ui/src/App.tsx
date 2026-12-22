@@ -72,6 +72,11 @@ import { shellNames, useTerminalPreferences } from "./terminal-preferences.js";
 import { chatAppearanceStyle, useChatAppearance } from "./chat-appearance.js";
 import type { TerminalAgentContext, TerminalAgentDirectoryPreset } from "./components/TerminalAgentLauncher.js";
 import { TerminalStatusBar, type BackgroundTaskStatusItem } from "./components/TerminalStatusBar.js";
+import {
+  CliUpdateStatusBar,
+  getUpdatableRuntimes,
+  summarizeCliUpdateCheck,
+} from "./components/CliUpdateStatusBar.js";
 import { shortCommandTitle } from "./tool-outputs.js";
 import { summarizeActivities } from "./terminal-status.js";
 import { useTerminals, type ShellTab } from "./use-terminals.js";
@@ -250,6 +255,7 @@ import {
   IconGlobe,
   IconGroup,
   IconHome,
+  IconImport,
   IconPaperclip,
   IconPlus,
   IconPrimarySession,
@@ -391,6 +397,7 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
     if (b.type === "tool") score += 20;
     else if (b.type === "subsession") score += 25;
     else if (b.type === "bot_dispatch") score += 25;
+    else if (b.type === "group_milestone") score += 25;
     else if (b.type === "steering") score += 25;
     else if (b.type === "plan" || b.type === "compaction") score += 20;
     else score += b.text.length;
@@ -637,6 +644,7 @@ export function App() {
     ? suggestContinuation(draft, messages) : "";
   const composerHistory = useMemo(() => collectComposerHistory(messages), [messages]);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [checkingCliUpdates, setCheckingCliUpdates] = useState(false);
   const [showNewSessionMenu, setShowNewSessionMenu] = useState(false);
   const [newSessionMenuPos, setNewSessionMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [pendingAttachments, setPendingAttachments] = useState<Record<string, PendingAttachment[]>>({});
@@ -686,6 +694,18 @@ export function App() {
     [bots]
   );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
+  const [dispatchProgressMap, setDispatchProgressMap] = useState<
+    Map<
+      string,
+      {
+        status: import("@haoagent/shared").BotDispatchStatus;
+        activity?: string;
+        pendingApprovals?: number;
+        needsHumanInput?: boolean;
+      }
+    >
+  >(() => new Map());
+  const [syncingToGroup, setSyncingToGroup] = useState(false);
   const away = !!activeChannelId && !ownsSession(activeChannelId);
   const activeChannel = activeChannelId ? channelMap.get(activeChannelId) ?? null : null;
   const resolveBotWorkspacePath = (bot: BotConfig) =>
@@ -2293,6 +2313,17 @@ export function App() {
         });
       } else if (ev.type === "queue.updated") {
         setChannelQueues((prev) => ({ ...prev, [env.channelId]: ev.queue }));
+      } else if (ev.type === "dispatch.progress") {
+        setDispatchProgressMap((prev) => {
+          const next = new Map(prev);
+          next.set(ev.dispatchId, {
+            status: ev.status,
+            activity: ev.activity,
+            pendingApprovals: ev.pendingApprovals,
+            needsHumanInput: ev.needsHumanInput,
+          });
+          return next;
+        });
       } else if (ev.type === "approval.requested") {
         setApprovals((prev) => [ev.approval, ...prev.filter((a) => a.id !== ev.approval.id)]);
       } else if (ev.type === "approval.resolved") {
@@ -2315,6 +2346,8 @@ export function App() {
         if (ev.reason === "auto-switch" || ev.reason === "selected") {
           void refreshRuntimes(false);
         }
+      } else if (ev.type === "group.digest.updated") {
+        window.dispatchEvent(new CustomEvent("haoagent:group-digest-updated", { detail: ev }));
       } else if (ev.type === "runtimes.updated") {
         void refreshRuntimes(false);
       } else if (
@@ -3223,6 +3256,25 @@ export function App() {
         [channelId]: (prev[channelId] ?? []).filter((entry) => entry.tempId !== tempId),
       }));
       setSteeringQueueId((curr) => (curr === item.id ? null : curr));
+    }
+  };
+
+  const handleCheckCliUpdates = async () => {
+    setShowUserMenu(false);
+    if (checkingCliUpdates) return;
+    setCheckingCliUpdates(true);
+    const reqSeq = ++refreshRuntimesSeqRef.current;
+    try {
+      const rRes = await api.getRuntimesHealth(true);
+      if (reqSeq === refreshRuntimesSeqRef.current) {
+        setRuntimes(rRes.runtimes);
+      }
+      const summary = summarizeCliUpdateCheck(rRes.runtimes);
+      showToastMsg(summary.message);
+    } catch {
+      showToastMsg("检查更新失败，无法连接 Daemon 或查询版本信息");
+    } finally {
+      setCheckingCliUpdates(false);
     }
   };
 
@@ -4458,6 +4510,7 @@ export function App() {
   const usageSummary = statusUsage.snapshot
     ? pickStatusUsageSummary(statusUsage.snapshot, availableRuntimes.map((r) => r.type))
     : null;
+  const updatableRuntimes = useMemo(() => getUpdatableRuntimes(runtimes), [runtimes]);
   const developerMode = systemInfo?.settings.developerMode ?? false;
   const sessionWindow = useSessionWindow({
     backupDirty,
@@ -5092,6 +5145,27 @@ export function App() {
                   </div>
                   <div className="user-menu-sep" />
                   <div className="user-menu-group">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="user-menu-item"
+                      disabled={checkingCliUpdates}
+                      onClick={() => void handleCheckCliUpdates()}
+                    >
+                      <span className="user-menu-icon" aria-hidden="true">
+                        {checkingCliUpdates ? (
+                          <IconRefresh size={14} className="cli-update-spin" />
+                        ) : (
+                          <IconImport size={14} />
+                        )}
+                      </span>
+                      <span className="user-menu-item-text">
+                        {checkingCliUpdates ? "正在检查更新…" : "检查更新"}
+                      </span>
+                      {!checkingCliUpdates && updatableRuntimes.length > 0 && (
+                        <span className="user-menu-badge">{updatableRuntimes.length}</span>
+                      )}
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -6406,6 +6480,52 @@ export function App() {
                     </div>
                   );
                 })()}
+              {activeChannel &&
+                activeChannel.type === "dm" &&
+                activeChannel.sourceGroupId &&
+                (() => {
+                  const sourceGroup = channelMap.get(activeChannel.sourceGroupId);
+                  const groupLabel =
+                    sourceGroup?.name || activeChannel.sourceGroupName || activeChannel.sourceGroupId;
+                  return (
+                    <div className="subsession-context-bar">
+                      <nav className="subsession-nav" aria-label="来源群聊导航">
+                        <button
+                          type="button"
+                          className="subsession-back-btn"
+                          title={`返回群聊「${groupLabel}」`}
+                          onClick={() => jumpToSession(activeChannel.sourceGroupId!)}
+                        >
+                          <IconChevronLeft size={13} className="subsession-back-arrow" />
+                          <span>返回群聊「{groupLabel}」</span>
+                        </button>
+                      </nav>
+                      <div className="subsession-context-meta">
+                        <span className="subsession-crumb-current">
+                          由主 Bot 派发{activeChannel.worktreeBranch ? ` · 分支 ${activeChannel.worktreeBranch}` : ""}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn xs"
+                          disabled={syncingToGroup}
+                          onClick={async () => {
+                            setSyncingToGroup(true);
+                            try {
+                              await api.syncSessionToGroup(activeChannel.id, { wakeMaster: true });
+                              showToastMsg(`已将最新结果同步回群聊「${groupLabel}」`);
+                            } catch (err) {
+                              showToastMsg(err instanceof Error ? err.message : "同步失败");
+                            } finally {
+                              setSyncingToGroup(false);
+                            }
+                          }}
+                        >
+                          {syncingToGroup ? "同步中…" : "将最新结果同步回群聊"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               <div ref={chatStageRef} className={`chat-stage ${chatFxVisualOn ? "bgfx-on" : ""}`}>
                 {chatOnlyFxActive && (
                   <BackgroundFxLayer
@@ -6583,6 +6703,34 @@ export function App() {
                         );
                       }
                       if (m.senderType === "system") {
+                        const milestoneBlock = m.blocks?.find(
+                          (b): b is import("@haoagent/shared").GroupMilestoneTimelineBlock =>
+                            b.type === "group_milestone"
+                        );
+                        if (milestoneBlock) {
+                          return (
+                            <div
+                              key={m.id}
+                              data-msg-id={m.id}
+                              className={`msg-row system-notice ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}
+                            >
+                              <div className="group-milestone-card">
+                                <div className="group-milestone-head">
+                                  <span className="group-milestone-badge">Epoch #{milestoneBlock.epoch}</span>
+                                  <span className="group-milestone-title">{milestoneBlock.title}</span>
+                                  <span className="group-milestone-meta">
+                                    归档 {milestoneBlock.archivedMessageCount} 条消息
+                                  </span>
+                                </div>
+                                {milestoneBlock.summary && (
+                                  <div className="group-milestone-summary">
+                                    <MarkdownContent content={milestoneBlock.summary} mentionTokens={mentionTokens} />
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
                         const parsedNotice = parseSystemSubsessionNotice(m, channelMap, activeChannel.id);
                         if (parsedNotice) {
                           return (
@@ -6711,7 +6859,43 @@ export function App() {
                                 hasAttachments={m.attachments.length > 0}
                                 mentionTokens={mentionTokens}
                                 channelMap={channelMap}
-                                onJumpToSession={jumpToSession}
+                                botMap={botMap}
+                                dispatchProgressMap={dispatchProgressMap}
+                                pendingApprovals={
+                                  activeChannel
+                                    ? approvals.filter(
+                                        (a) =>
+                                          a.originGroupChannelId === activeChannel.id ||
+                                          a.channelId === activeChannel.id
+                                      )
+                                    : undefined
+                                }
+                                onCancelDispatch={
+                                  activeChannel
+                                    ? async (dispatchId) => {
+                                        await api.cancelGroupDispatch(activeChannel.id, dispatchId);
+                                        showToastMsg("已取消派活任务");
+                                      }
+                                    : undefined
+                                }
+                                onDecideApproval={async (approvalId, decision, note) => {
+                                  await api.decideApproval(approvalId, decision, note);
+                                }}
+                                onReworkDispatch={(block) => {
+                                  const targetBot = botMap.get(block.targetBotId);
+                                  const name = targetBot?.name || block.targetBotId;
+                                  const hint = block.targetChannelId
+                                    ? `请让「${name}」在原会话（target_session_id="${block.targetChannelId}"）继续返工修改：`
+                                    : `请让「${name}」返工修改：`;
+                                  setDraft((prev) => (prev ? `${prev}\n${hint}` : hint));
+                                }}
+                                onJumpToSession={(sessionId, messageId) => {
+                                  if (messageId) {
+                                    void jumpToMessage(sessionId, messageId);
+                                  } else {
+                                    jumpToSession(sessionId);
+                                  }
+                                }}
                                 onJumpToMessage={(channelId, messageId) => void jumpToMessage(channelId, messageId)}
                                 connectionState={wsState}
                                 runtimeNotice={m.runtimeNotice}
@@ -7808,6 +7992,12 @@ export function App() {
           {developerMode && <span>Bots: {bots.length}</span>}
           {developerMode && <span>群聊: {channels.filter((c) => c.type === "group").length}</span>}
           {(developerMode || approvals.length > 0) && <span>待处理: {approvals.length}</span>}
+          <CliUpdateStatusBar
+            runtimes={runtimes}
+            onRefresh={refreshRuntimes}
+            onOpenSettings={() => openSettings("runtimes")}
+            onToast={showToastMsg}
+          />
         </div>
       </footer>
 

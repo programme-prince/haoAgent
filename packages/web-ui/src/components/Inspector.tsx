@@ -41,6 +41,7 @@ import { useIdleScrollbar } from "../use-idle-scrollbar.js";
 import { FileTreeActionDialog, FileTreeMenu, type FileTreeMenuTarget } from "./FileTreeMenu.js";
 import { FileTypeIcon, FolderIcon } from "./FileTypeIcon.js";
 import { GroupMembersModal } from "./GroupMembersModal.js";
+import { GroupDigestPanel } from "./GroupDigestPanel.js";
 import {
   compactPathLabel,
   InspectorAutomationsSubview,
@@ -1313,6 +1314,8 @@ export function Inspector(props: {
                 onReload={loadWorkItems}
                 onToast={props.onToast}
               />
+
+              <GroupDigestPanel channelId={props.activeChannel.id} onToast={props.onToast} />
 
               {/* Group Drill-Down Footer */}
               <div className="ins-home-footer">

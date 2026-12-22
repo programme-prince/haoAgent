@@ -1,6 +1,14 @@
 import { SideChats } from "./side-chat.js";
 import { deliverArtifactFile } from "./artifact-delivery.js";
 import {
+  buildProjectDispatchPrompt,
+  extractGroupResultSummary,
+  formatContextSummaryLine,
+  normalizeWorkspacePath,
+  readGitShortStat,
+} from "./group-execution-helpers.js";
+import { GroupContextCompactor } from "./group-context-compactor.js";
+import {
   RUNTIME_UNAVAILABLE_COOLDOWN_MS,
   buildAvailableRuntimesSummaryForListSubsessions,
   buildLeanSubsessionPromptContext,
@@ -60,6 +68,10 @@ import {
   type AttachmentRecord,
   type AutomationRecord,
   type BotConfig,
+  type BotDispatchDetail,
+  type BotDispatchGitSummary,
+  type BotDispatchSessionMode,
+  type BotDispatchStatus,
   type BotDispatchTimelineBlock,
   type ChannelRecord,
   type CloseWorkItemInput,
@@ -72,6 +84,11 @@ import {
   type DecideOfferInput,
   type ForgetMemoryInput,
   type GatewaySource,
+  type GroupContextDigest,
+  type GroupDigestDecision,
+  type GroupDigestMilestone,
+  type GroupEpochArchive,
+  type GroupMilestoneTimelineBlock,
   type GroupReplyInput,
   type InteractiveRuntimeType,
   type McpServerConfig,
@@ -151,6 +168,8 @@ interface ChannelRow {
   worktree_branch: string | null;
   project_id: string | null;
   parent_session_id: string | null;
+  source_group_id?: string | null;
+  source_dispatch_id?: string | null;
   id: string;
   type: ChannelRecord["type"];
   name: string;
@@ -351,7 +370,7 @@ function summarizeSubsessionText(raw: string, maxLen = 140): string {
   return picked.length > maxLen ? `${picked.slice(0, maxLen)}…` : picked;
 }
 
-type CollaborationBlock = SubsessionTimelineBlock | BotDispatchTimelineBlock;
+type CollaborationBlock = SubsessionTimelineBlock | BotDispatchTimelineBlock | GroupMilestoneTimelineBlock;
 
 const MAX_DISPATCH_CALLBACK_ATTEMPTS = 3;
 const DISPATCH_CALLBACK_BACKOFF_MS = 1000;
@@ -368,6 +387,18 @@ interface DispatchRow {
   from_bot_id: string;
   origin_message_id: string | null;
   target_message_id: string | null;
+  target_bot_id?: string;
+  target_channel_id?: string | null;
+  session_mode?: BotDispatchSessionMode;
+  workspace_root?: string;
+  worktree_branch?: string | null;
+  expected_write?: number;
+  task_title?: string;
+  prompt_text?: string;
+  result_summary?: string;
+  item_id?: string | null;
+  group_receipt_message_id?: string | null;
+  finished_at_ms?: number | null;
   started_at_ms: number;
   sent_json: string;
   terminal_json: string | null;
@@ -402,7 +433,7 @@ async function waitForCollaborationResult<T>(promise: Promise<T>, timeoutMs: num
 }
 
 export class CollabEngine implements HubBackendBridge {
-  private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController; cwd?: string }>();
+  private readonly activeTurns = new Map<string, { botId: string; channelId: string; controller: AbortController; cwd?: string; dispatchId?: string }>();
   private readonly removingWorktrees = new Set<string>();
   private readonly activeTurnBlockAppenders = new Map<string, TurnBlockAppender>();
   private readonly scheduledDispatchCallbacks = new Set<string>();
@@ -447,6 +478,13 @@ export class CollabEngine implements HubBackendBridge {
     }
   >();
   private readonly activeGroupReplies = new Map<string, { controller: AbortController; botIds: Set<string> }>();
+  private readonly activeWorkspaceDispatches = new Map<
+    string,
+    Set<{ dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean }>
+  >();
+  private readonly autoCompactingGroups = new Set<string>();
+  private readonly dispatchSettlementClaims = new Set<string>();
+  private readonly dispatchProgressThrottle = new Map<string, number>();
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
   private readonly toolOutputStore: ToolOutputStore;
@@ -461,6 +499,7 @@ export class CollabEngine implements HubBackendBridge {
   private readonly activeTurnTimers = new Map<string, Set<ActiveTurnTimerState>>();
 
   readonly sideChats: SideChats;
+  readonly groupCompactor: GroupContextCompactor;
 
   constructor(
     private readonly db: DatabaseSync,
@@ -505,6 +544,7 @@ export class CollabEngine implements HubBackendBridge {
     this.terminalAuthStore = new TerminalAuthStore(this.eventBus);
     this.browserControlStore = new BrowserControlStore(this.eventBus);
     this.sideChats = new SideChats(db, runtimeManager);
+    this.groupCompactor = new GroupContextCompactor(db, botRegistry, eventBus);
     this.projectRuns = new ProjectRuns(this.db, this);
     this.checkpoints = new Checkpoints(db, this, () => [
       ...[...this.activeTurns.values()].map(turn => ({ channelId: turn.channelId,
@@ -682,7 +722,15 @@ export class CollabEngine implements HubBackendBridge {
   createBotSession(
     botId: string,
     input: CreateBotSessionInput,
-    internalOptions?: { workspaceRoot?: string; approvalPolicy?: ApprovalPolicy; projectId?: string; worktreeBranch?: string }
+    internalOptions?: {
+      workspaceRoot?: string;
+      approvalPolicy?: ApprovalPolicy;
+      projectId?: string;
+      worktreeBranch?: string;
+      sourceGroupId?: string;
+      sourceDispatchId?: string;
+      runtimeType?: BotConfig["runtimeType"];
+    }
   ): ChannelRecord {
     const bot = this.botRegistry.getBot(botId);
     if (!bot?.enabled) throw new Error("Bot 不可用");
@@ -702,7 +750,8 @@ export class CollabEngine implements HubBackendBridge {
     }
     this.db.exec("BEGIN");
     try {
-      const label = RUNTIME_DISPLAY_LABELS[input.runtimeType] ?? input.runtimeType;
+      const effectiveRuntimeType = internalOptions?.runtimeType ?? input.runtimeType;
+      const label = RUNTIME_DISPLAY_LABELS[effectiveRuntimeType] ?? effectiveRuntimeType;
       const channel = this.createChannel({
         type: "dm",
         name: input.name ?? `${label} 新会话`,
@@ -711,9 +760,19 @@ export class CollabEngine implements HubBackendBridge {
         workspaceRoot,
         maxHops: 4,
       });
-      this.db.prepare("UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ? WHERE id = ?")
-        .run(parent?.id ?? null, projectId ?? null, parent?.worktreeBranch ?? internalOptions?.worktreeBranch ?? null, channel.id);
-      const defaultPolicy = this.resolveDefaultApprovalPolicy(bot, input.runtimeType);
+      this.db
+        .prepare(
+          "UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ?, source_group_id = ?, source_dispatch_id = ? WHERE id = ?"
+        )
+        .run(
+          parent?.id ?? null,
+          projectId ?? null,
+          parent?.worktreeBranch ?? internalOptions?.worktreeBranch ?? null,
+          internalOptions?.sourceGroupId ?? null,
+          internalOptions?.sourceDispatchId ?? null,
+          channel.id
+        );
+      const defaultPolicy = this.resolveDefaultApprovalPolicy(bot, effectiveRuntimeType);
       const effectivePolicy =
         internalOptions?.approvalPolicy ?? input.approvalPolicy ?? defaultPolicy;
       const effectiveModel = input.model?.trim() || null;
@@ -723,7 +782,7 @@ export class CollabEngine implements HubBackendBridge {
           `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort)
            VALUES (?, ?, COALESCE(?, 'ask-all'), ?, ?)`
         )
-        .run(channel.id, input.runtimeType, effectivePolicy, effectiveModel, effectiveEffort);
+        .run(channel.id, effectiveRuntimeType, effectivePolicy, effectiveModel, effectiveEffort);
       this.db.exec("COMMIT");
       const created = this.getChannel(channel.id)!;
       this.eventBus.emit(created.id, "channel-create", {
@@ -1531,8 +1590,166 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  async getGroupMasterContextUsage(groupChannelId: string) {
+    const channel = this.getChannel(groupChannelId);
+    if (!channel || channel.type !== "group") return null;
+    const masterBotId = channel.masterBotId ?? channel.memberBotIds[0];
+    if (!masterBotId) return null;
+    const bot = this.botRegistry.getBot(masterBotId);
+    const rt = bot?.runtimeType;
+    if (!rt || !supportsRuntimeNativeContext(rt, this.runtimeManager.getCapabilities(rt))) {
+      return null;
+    }
+    const row = this.db
+      .prepare(
+        `SELECT external_session_id, cwd, created_at, last_active_at FROM runtime_sessions
+         WHERE channel_id = ? AND bot_id = ? AND runtime_type = ? AND status = 'active'
+         ORDER BY last_active_at DESC LIMIT 1`
+      )
+      .get(groupChannelId, masterBotId, rt) as
+      | { external_session_id: string; cwd: string; created_at: string; last_active_at: string }
+      | undefined;
+    if (!row) return null;
+    return this.runtimeManager.readContextUsage(rt, {
+      externalSessionId: row.external_session_id,
+      cwd: row.cwd,
+      createdAt: row.created_at,
+      lastActiveAt: row.last_active_at,
+      env: bot?.runtimeConfig.env,
+    });
+  }
+
+  async getGroupDigestInfo(groupId: string): Promise<{
+    digest: GroupContextDigest | null;
+    archives: GroupEpochArchive[];
+    masterContextUsage: Awaited<ReturnType<CollabEngine["getGroupMasterContextUsage"]>>;
+  }> {
+    const channel = this.getChannel(groupId);
+    if (!channel || channel.type !== "group") {
+      throw new Error(`群聊不存在: ${groupId}`);
+    }
+    return {
+      digest: this.groupCompactor.getDigest(groupId),
+      archives: this.groupCompactor.listArchives(groupId),
+      masterContextUsage: await this.getGroupMasterContextUsage(groupId),
+    };
+  }
+
+  updateGroupDigest(
+    groupId: string,
+    patch: Partial<{
+      currentGoal: string;
+      decisions: GroupDigestDecision[];
+      milestones: GroupDigestMilestone[];
+      openQuestions: string[];
+      digestMarkdown: string;
+    }>
+  ): GroupContextDigest {
+    const channel = this.getChannel(groupId);
+    if (!channel || channel.type !== "group") {
+      throw new Error(`群聊不存在: ${groupId}`);
+    }
+    return this.groupCompactor.updateDigestByUser(groupId, patch);
+  }
+
+  async createGroupMilestone(
+    groupId: string,
+    title?: string
+  ): Promise<{ archive: GroupEpochArchive; digest: GroupContextDigest; dividerMessageId: string }> {
+    const channel = this.getChannel(groupId);
+    if (!channel || channel.type !== "group") {
+      throw new Error(`群聊不存在: ${groupId}`);
+    }
+    const { archive, digest, archivedMessageCount } = await this.groupCompactor.performEpochRollover(groupId, {
+      reason: "manual_milestone",
+      title,
+      masterBotId: channel.masterBotId ?? channel.memberBotIds[0] ?? null,
+    });
+    const dividerBlock: GroupMilestoneTimelineBlock = {
+      type: "group_milestone",
+      epochId: archive.id,
+      epoch: archive.epoch,
+      title: archive.title,
+      summary: archive.summaryMarkdown,
+      archivedMessageCount,
+      triggerReason: archive.triggerReason,
+      createdAt: archive.createdAt,
+    };
+    const dividerMsg = this.insertMessage(
+      {
+        channelId: groupId,
+        traceId: `milestone_${archive.id}`,
+        parentMessageId: null,
+        senderType: "system",
+        senderBotId: null,
+        targetBotId: null,
+        hopDepth: 0,
+        content: `**${archive.title}**（Epoch #${archive.epoch}，已归档 ${archivedMessageCount} 条消息）`,
+        thought: "",
+        toolCalls: [],
+        attachments: [],
+        status: "done",
+        sourceGateway: "api",
+      },
+      { publish: false }
+    );
+    this.appendStoredBlock(dividerMsg.id, dividerBlock);
+    this.publishMessage({ ...dividerMsg, blocks: [dividerBlock] });
+    this.db
+      .prepare("UPDATE group_epoch_archives SET divider_message_id = ? WHERE id = ?")
+      .run(dividerMsg.id, archive.id);
+    return {
+      archive: { ...archive, dividerMessageId: dividerMsg.id },
+      digest,
+      dividerMessageId: dividerMsg.id,
+    };
+  }
+
+  private scheduleGroupAutoCompaction(channelId: string): void {
+    if (this.deliveryStopped || this.autoCompactingGroups.has(channelId)) return;
+    const channel = this.getChannel(channelId);
+    if (!channel || channel.type !== "group" || channel.archived) return;
+    if (this.groupCompactor.hasPendingCompaction(channelId)) return;
+    let needed = false;
+    try {
+      needed = this.groupCompactor.shouldAutoCompact(channelId);
+    } catch {
+      return;
+    }
+    if (!needed) return;
+    this.autoCompactingGroups.add(channelId);
+    setImmediate(() => {
+      let succeeded = false;
+      void (async () => {
+        try {
+          if (this.deliveryStopped) return;
+          // Re-check inside the deferred task: another caller may have compacted meanwhile.
+          if (!this.groupCompactor.shouldAutoCompact(channelId)) return;
+          await this.groupCompactor.compactGroupChannel(channelId);
+          succeeded = true;
+        } catch (error) {
+          console.warn("Group auto compaction failed", error);
+        } finally {
+          this.autoCompactingGroups.delete(channelId);
+          if (succeeded && !this.deliveryStopped) {
+            try {
+              if (this.groupCompactor.shouldAutoCompact(channelId)) {
+                this.scheduleGroupAutoCompaction(channelId);
+              }
+            } catch {
+              // best-effort re-schedule only
+            }
+          }
+        }
+      })();
+    });
+  }
+
   async getChannelContextUsage(channelId: string) {
     const channel = this.getChannel(channelId);
+    if (channel?.type === "group") {
+      return this.getGroupMasterContextUsage(channelId);
+    }
     const rt = channel?.session?.runtimeType;
     if (!channel || !rt || !supportsRuntimeNativeContext(rt, this.runtimeManager.getCapabilities(rt))) {
       return null;
@@ -2737,7 +2954,7 @@ export class CollabEngine implements HubBackendBridge {
     const key = JSON.stringify([channel.id, params.botId]);
     if (this.activeTurns.has(key)) throw new Error("此代理在该会话已有活动轮次");
     const controller = new AbortController();
-    this.activeTurns.set(key, { botId: params.botId, channelId: channel.id, controller });
+    this.activeTurns.set(key, { botId: params.botId, channelId: channel.id, controller, dispatchId: params.dispatchId });
     this.botRegistry.setBusy(params.botId, true);
     this.emitTurnState(channel.id, params.botId, params.traceId, true);
     try {
@@ -2753,6 +2970,13 @@ export class CollabEngine implements HubBackendBridge {
       // The receipt handler schedules the next wake after a successful delivery.
       if (!params.traceId.startsWith("wake_task_")) this.scheduleTaskDelivery(channel.id);
       this.scheduleDispatchCallbacks(channel.id);
+      if (channel.type === "group") {
+        try {
+          this.scheduleGroupAutoCompaction(channel.id);
+        } catch {
+          // Auto compaction is best-effort and must never disturb the reply path.
+        }
+      }
     }
   }
 
@@ -3337,28 +3561,76 @@ export class CollabEngine implements HubBackendBridge {
       };
 
       if (!existingSession) {
-        const priorRows = this.db
-          .prepare(
-            `SELECT sender_type, sender_bot_id, content FROM (
-               SELECT id, sender_type, sender_bot_id, content
-               FROM messages
-               WHERE channel_id = ? AND id < ? AND status = 'done' AND content != ''
-                 AND ${CONTEXT_VISIBLE_RECEIPT}
-               ORDER BY id DESC LIMIT 20
-             ) ORDER BY id ASC`
-          )
-          .all(params.channel.id, cutoffId) as Array<{
-          sender_type: string;
-          sender_bot_id: string | null;
-          content: string;
-        }>;
+        const groupDigest =
+          params.channel.type === "group" ? this.groupCompactor.getDigest(params.channel.id) : null;
+        const priorRows =
+          groupDigest?.coveredUntilMessageId
+            ? (() => {
+                const afterRows = this.db
+                  .prepare(
+                    `SELECT id, sender_type, sender_bot_id, content FROM (
+                       SELECT id, sender_type, sender_bot_id, content
+                       FROM messages
+                       WHERE channel_id = ? AND id > ? AND id < ? AND status = 'done' AND content != ''
+                         AND ${CONTEXT_VISIBLE_RECEIPT}
+                       ORDER BY id DESC LIMIT 16
+                     ) ORDER BY id ASC`
+                  )
+                  .all(params.channel.id, groupDigest.coveredUntilMessageId, cutoffId) as Array<{
+                  id: string;
+                  sender_type: string;
+                  sender_bot_id: string | null;
+                  content: string;
+                }>;
+                if (afterRows.length >= 6) return afterRows;
+                return this.db
+                  .prepare(
+                    `SELECT id, sender_type, sender_bot_id, content FROM (
+                       SELECT id, sender_type, sender_bot_id, content
+                       FROM messages
+                       WHERE channel_id = ? AND id < ? AND status = 'done' AND content != ''
+                         AND ${CONTEXT_VISIBLE_RECEIPT}
+                       ORDER BY id DESC LIMIT 6
+                     ) ORDER BY id ASC`
+                  )
+                  .all(params.channel.id, cutoffId) as Array<{
+                  id: string;
+                  sender_type: string;
+                  sender_bot_id: string | null;
+                  content: string;
+                }>;
+              })()
+            : (this.db
+                .prepare(
+                  `SELECT sender_type, sender_bot_id, content FROM (
+                     SELECT id, sender_type, sender_bot_id, content
+                     FROM messages
+                     WHERE channel_id = ? AND id < ? AND status = 'done' AND content != ''
+                       AND ${CONTEXT_VISIBLE_RECEIPT}
+                     ORDER BY id DESC LIMIT 20
+                   ) ORDER BY id ASC`
+                )
+                .all(params.channel.id, cutoffId) as Array<{
+                sender_type: string;
+                sender_bot_id: string | null;
+                content: string;
+              }>);
         const lines = formatContextRows(priorRows, 10000, 1200);
+        const sections: string[] = [];
+        if (groupDigest?.digestMarkdown) {
+          sections.push(
+            `[群聊 L1 状态卡（Epoch #${groupDigest.epoch}）；如需查阅更早原话请调用 search_conversations(channel_id="${params.channel.id}") 或 read_channel_messages(channel_id="${params.channel.id}")]\n<<<\n${groupDigest.digestMarkdown}\n>>>`
+          );
+        }
         if (lines.length > 0) {
           const header =
             params.channel.type === "group"
               ? "[以下为当前群聊最近的对话上下文，请在此基础上继续响应最新消息]"
               : "[以下为本会话继承的历史对话上下文，请在此基础上继续响应用户最新消息]";
-          turnPrompt = `${header}\n<<<\n${lines.join("\n\n")}\n>>>\n\n${turnPrompt}`;
+          sections.push(`${header}\n<<<\n${lines.join("\n\n")}\n>>>`);
+        }
+        if (sections.length > 0) {
+          turnPrompt = `${sections.join("\n\n")}\n\n${turnPrompt}`;
         }
       } else if (params.channel.type === "group") {
         // 群聊增量上下文补齐：注入自该 Bot 上次发言以来群内新增的对话，避免遗漏中间讨论
@@ -3886,6 +4158,17 @@ export class CollabEngine implements HubBackendBridge {
             const label = typeof file === "string" ? `${merged.toolName} · ${path.basename(file)}` : merged.toolName;
             this.updateTaskActivity(params.traceId, params.channel.id, label);
           }
+          if (params.dispatchId && params.channel.sourceGroupId) {
+            const file =
+              merged.args.file_path ??
+              merged.args.path ??
+              merged.args.Path ??
+              merged.args.target_file ??
+              merged.args.TargetFile ??
+              merged.args.AbsolutePath;
+            const label = typeof file === "string" ? `${merged.toolName} · ${path.basename(file)}` : merged.toolName;
+            this.emitDispatchProgress(params.dispatchId, params.channel.id, bot.id, "running", label, false);
+          }
           toolCallsMap.set(merged.callId, merged);
           ensureToolTimelineBlock(blocks, merged.callId);
           syncLiveSnapshot("force");
@@ -4361,18 +4644,32 @@ export class CollabEngine implements HubBackendBridge {
     if (this.canSearchAllBots(bot)) {
       return null;
     }
+    const currentChannel = this.getChannel(ctx.channelId);
+    const sourceGroupId = currentChannel?.sourceGroupId;
     const all = this.listChannels(includeArchived);
     return all
-      .filter((ch) => ch.memberBotIds.includes(ctx.botId) || ch.id === ctx.channelId)
+      .filter(
+        (ch) =>
+          ch.memberBotIds.includes(ctx.botId) ||
+          ch.id === ctx.channelId ||
+          (sourceGroupId && ch.id === sourceGroupId)
+      )
       .map((ch) => ch.id);
   }
 
   async listAccessibleChannels(ctx: HubCallerContext): Promise<ChannelSummaryItem[]> {
     const bot = this.botRegistry.getBot(ctx.botId);
+    const currentChannel = this.getChannel(ctx.channelId);
+    const sourceGroupId = currentChannel?.sourceGroupId;
     const all = this.listChannels();
     const visible = this.canSearchAllBots(bot)
       ? all
-      : all.filter((ch) => ch.memberBotIds.includes(ctx.botId) || ch.id === ctx.channelId);
+      : all.filter(
+          (ch) =>
+            ch.memberBotIds.includes(ctx.botId) ||
+            ch.id === ctx.channelId ||
+            (sourceGroupId && ch.id === sourceGroupId)
+        );
 
     return visible.map((ch) => {
       const lastMsg = this.db
@@ -4399,7 +4696,13 @@ export class CollabEngine implements HubBackendBridge {
     const target = this.getChannel(channelId);
     if (!target) throw new Error(`频道不存在: ${channelId}`);
     const bot = this.botRegistry.getBot(ctx.botId);
-    if (!this.canSearchAllBots(bot) && !target.memberBotIds.includes(ctx.botId) && target.id !== ctx.channelId) {
+    const currentChannel = this.getChannel(ctx.channelId);
+    if (
+      !this.canSearchAllBots(bot) &&
+      !target.memberBotIds.includes(ctx.botId) &&
+      target.id !== ctx.channelId &&
+      currentChannel?.sourceGroupId !== target.id
+    ) {
       throw new Error(`无权读取未参与的频道: ${channelId}`);
     }
     const rawMessages = options?.aroundMessageId
@@ -4490,38 +4793,94 @@ export class CollabEngine implements HubBackendBridge {
     if (messageId && this.appendStoredBlock(messageId, block)) this.publishStoredBlock(messageId, block);
   }
 
+  private beginDispatchSettlement(dispatchId: string): boolean {
+    const row = this.db
+      .prepare("SELECT terminal_json FROM bot_dispatches WHERE id = ?")
+      .get(dispatchId) as { terminal_json: string | null } | undefined;
+    if (!row || row.terminal_json != null) return false;
+    if (this.dispatchSettlementClaims.has(dispatchId)) return false;
+    this.dispatchSettlementClaims.add(dispatchId);
+    return true;
+  }
+
+  private endDispatchSettlement(dispatchId: string): void {
+    this.dispatchSettlementClaims.delete(dispatchId);
+  }
+
   private settleBotDispatch(
     sent: BotDispatchTimelineBlock,
-    outcome: { status: "completed" | "error" | "timeout" | "cancelled"; text: string; durationMs?: number; targetMessageId?: string; channelId?: string }
-  ): void {
-    const { status, text, durationMs, targetMessageId, channelId: channelIdHint } = outcome;
+    outcome: {
+      status: "completed" | "error" | "timeout" | "cancelled";
+      text: string;
+      durationMs?: number;
+      targetMessageId?: string;
+      channelId?: string;
+      groupReceiptMessageId?: string;
+      gitSummary?: BotDispatchGitSummary;
+    }
+  ): boolean {
+    const {
+      status,
+      text,
+      durationMs,
+      targetMessageId,
+      channelId: channelIdHint,
+      groupReceiptMessageId,
+      gitSummary,
+    } = outcome;
     const terminal: BotDispatchTimelineBlock = {
       ...sent,
       kind: status === "completed" ? "reply" : "failed",
       status,
       summary: summarizeSubsessionText(text) || sent.summary,
+      ...(sent.sessionMode && sent.sessionMode !== "inline" ? { resultSummary: text } : {}),
+      ...(gitSummary ? { gitSummary } : {}),
       error: status === "completed" ? undefined : summarizeSubsessionText(text, 1000) || status,
       durationMs,
       targetMessageId,
+      ...(groupReceiptMessageId ? { groupReceiptMessageId } : {}),
     };
     const notify = !sent.waitReply && sent.notifyOnComplete;
     const callbackPayload = (() => {
       if (!notify) return "";
-      if (text.length <= MAX_DISPATCH_CALLBACK_CHARS) return text;
-      const hint = targetMessageId
-        ? `\n\n[回报内容已截断，完整内容请调用 read_channel_messages(channel_id="${channelIdHint ?? ""}", around_message_id="${targetMessageId}") 查看]`
-        : "\n\n[回报内容过长已截断]";
+      const refHint =
+        sent.targetChannelId && targetMessageId
+          ? `\n\n[完整执行过程位于项目主会话 channel_id="${sent.targetChannelId}", message_id="${targetMessageId}"，如需深挖请调用 read_channel_messages]`
+          : sent.targetChannelId
+            ? `\n\n[完整执行过程位于项目主会话 channel_id="${sent.targetChannelId}"]`
+            : "";
+      if (text.length <= MAX_DISPATCH_CALLBACK_CHARS) return `${text}${refHint}`;
+      const hint = sent.targetChannelId
+        ? refHint
+        : targetMessageId
+          ? `\n\n[回报内容已截断，完整内容请调用 read_channel_messages(channel_id="${channelIdHint ?? ""}", around_message_id="${targetMessageId}") 查看]`
+          : "\n\n[回报内容过长已截断]";
       return `${text.slice(0, MAX_DISPATCH_CALLBACK_CHARS)}${hint}`;
     })();
+    const finishedAtMs = Date.now();
     const settled = this.writeTimelineTransaction(() => {
-      const row = this.db.prepare(`UPDATE bot_dispatches SET terminal_json = ?, callback_text = ?, callback_status = ?
+      const row = this.db.prepare(`UPDATE bot_dispatches
+        SET terminal_json = ?, callback_text = ?, callback_status = ?, result_summary = ?,
+            target_message_id = COALESCE(?, target_message_id),
+            group_receipt_message_id = COALESCE(?, group_receipt_message_id),
+            finished_at_ms = ?
         WHERE id = ? AND terminal_json IS NULL RETURNING channel_id, origin_message_id`)
-        .get(JSON.stringify(terminal), callbackPayload, notify ? "pending" : "off", sent.dispatchId);
+        .get(
+          JSON.stringify(terminal),
+          callbackPayload,
+          notify ? "pending" : "off",
+          sent.sessionMode && sent.sessionMode !== "inline" ? text : "",
+          targetMessageId ?? null,
+          groupReceiptMessageId ?? null,
+          finishedAtMs,
+          sent.dispatchId
+        );
       if (typeof row?.origin_message_id === "string") this.appendStoredBlock(row.origin_message_id, terminal);
       return row;
     });
     if (typeof settled?.origin_message_id === "string") this.publishStoredBlock(settled.origin_message_id, terminal);
     if (notify && typeof settled?.channel_id === "string") this.scheduleDispatchCallbacks(settled.channel_id);
+    return Boolean(settled);
   }
 
   private scheduleDispatchCallbacks(channelId: string): void {
@@ -4567,17 +4926,19 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const activeUnsettledBySender = (senderBotId: string, originMessageIds: Set<string>): Array<{ id: string; targetBotId: string; sameBatch: boolean }> => {
-      const rows = this.db.prepare(`SELECT id, origin_message_id, sent_json FROM bot_dispatches
+      const rows = this.db.prepare(`SELECT id, origin_message_id, target_channel_id, sent_json FROM bot_dispatches
         WHERE channel_id = ? AND from_bot_id = ? AND terminal_json IS NULL`).all(channelId, senderBotId) as Array<{
         id: string;
         origin_message_id: string | null;
+        target_channel_id: string | null;
         sent_json: string;
       }>;
       const running: Array<{ id: string; targetBotId: string; sameBatch: boolean }> = [];
       for (const row of rows) {
         try {
           const parsed = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
-          if (!this.isBotBusyInChannel(channelId, parsed.targetBotId)) continue;
+          const runChannelId = row.target_channel_id || parsed.targetChannelId || channelId;
+          if (!this.isBotBusyInChannel(runChannelId, parsed.targetBotId)) continue;
           running.push({
             id: row.id,
             targetBotId: parsed.targetBotId,
@@ -4704,11 +5065,19 @@ export class CollabEngine implements HubBackendBridge {
         : undefined;
       const targetFinished = target?.status === "done" || target?.status === "error" || target?.status === "cancelled";
       const status = target?.status === "done" ? "completed" : target?.status === "error" ? "error" : "cancelled";
-      const text = targetFinished ? String(target.content) : "服务重启，Bot 委派执行中断";
+      const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
+      const rawText = targetFinished ? String(target.content) : "服务重启，Bot 委派执行中断";
+      const text =
+        targetFinished && sent.sessionMode && sent.sessionMode !== "inline"
+          ? extractGroupResultSummary(rawText) || rawText
+          : rawText;
       const finishedAt = targetFinished ? Date.parse(String(target.updated_at)) : NaN;
-      this.settleBotDispatch(JSON.parse(row.sent_json) as BotDispatchTimelineBlock, {
-        status, text, durationMs: Number.isFinite(finishedAt) ? Math.max(0, finishedAt - row.started_at_ms) : undefined,
+      this.settleBotDispatch(sent, {
+        status,
+        text,
+        durationMs: Number.isFinite(finishedAt) ? Math.max(0, finishedAt - row.started_at_ms) : undefined,
         targetMessageId: targetFinished ? row.target_message_id ?? undefined : undefined,
+        channelId: row.channel_id,
       });
     }
     this.db.exec(`UPDATE bot_dispatches SET callback_status = 'delivered', callback_text = '', callback_retry_at_ms = 0
@@ -4734,19 +5103,598 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  private emitDispatchProgress(
+    dispatchId: string,
+    targetChannelId: string,
+    targetBotId: string,
+    status: BotDispatchStatus,
+    activity?: string,
+    immediate = true
+  ): void {
+    const now = Date.now();
+    if (!immediate) {
+      const last = this.dispatchProgressThrottle.get(dispatchId) ?? 0;
+      if (now - last < 1500) return;
+    }
+    this.dispatchProgressThrottle.set(dispatchId, now);
+    const row = this.db
+      .prepare("SELECT channel_id, origin_message_id FROM bot_dispatches WHERE id = ? AND terminal_json IS NULL")
+      .get(dispatchId) as { channel_id: string; origin_message_id: string | null } | undefined;
+    if (!row) return;
+    this.eventBus.emit(row.channel_id, dispatchId, {
+      type: "dispatch.progress",
+      dispatchId,
+      originMessageId: row.origin_message_id ?? undefined,
+      targetChannelId,
+      targetBotId,
+      status,
+      ...(activity ? { activity } : {}),
+    });
+  }
+
+  private acquireWorkspaceDispatch(
+    workspaceRoot: string,
+    entry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean }
+  ): string | null {
+    const key = normalizeWorkspacePath(workspaceRoot);
+    if (!key) return null;
+    const set = this.activeWorkspaceDispatches.get(key) ?? new Set();
+    if (entry.expectedWrite) {
+      for (const existing of set) {
+        if (existing.expectedWrite) {
+          const ownerName = this.botRegistry.getBot(existing.botId)?.name ?? existing.botId;
+          return `工作目录 ${workspaceRoot} 正被「${ownerName}」执行写入任务（dispatch:${existing.dispatchId}）。为避免改动冲突，请先调用 create_worktree 创建独立 Worktree 后通过 workspace_root 派发，或若本次仅为只读调研/审查请传 expected_write=false。`;
+        }
+      }
+    }
+    set.add(entry);
+    this.activeWorkspaceDispatches.set(key, set);
+    return null;
+  }
+
+  private releaseWorkspaceDispatch(workspaceRoot: string, dispatchId: string): void {
+    const key = normalizeWorkspacePath(workspaceRoot);
+    if (!key) return;
+    const set = this.activeWorkspaceDispatches.get(key);
+    if (!set) return;
+    for (const item of set) {
+      if (item.dispatchId === dispatchId) set.delete(item);
+    }
+    if (set.size === 0) this.activeWorkspaceDispatches.delete(key);
+    this.dispatchProgressThrottle.delete(dispatchId);
+  }
+
+  private async detectWorktreeBranchForPath(projectRoot: string, targetPath: string): Promise<string | undefined> {
+    const normalizedTarget = normalizeWorkspacePath(targetPath);
+    if (!projectRoot || !normalizedTarget) return undefined;
+    try {
+      const { worktrees } = await listRegisteredWorktrees(projectRoot);
+      const hit = worktrees.find((wt) => normalizeWorkspacePath(wt.path) === normalizedTarget);
+      if (hit && !hit.main && hit.branch) return hit.branch;
+    } catch {
+      // ignore non-git directories
+    }
+    return undefined;
+  }
+
+  private resolveDispatchTargetSession(params: {
+    groupChannel: ChannelRecord;
+    targetBot: BotConfig;
+    dispatchId: string;
+    sessionMode: "auto" | "new" | "reuse";
+    targetSessionId?: string;
+    explicitWorkspaceRoot?: string;
+    effectiveWorkspaceRoot: string;
+    worktreeBranch?: string;
+    itemId?: string;
+    title: string;
+  }): { targetChannel: ChannelRecord; sessionMode: "new_project_session" | "reused_project_session"; reusedExistingSession: boolean; previousDispatchStartedAtMs?: number } {
+    const {
+      groupChannel,
+      targetBot,
+      dispatchId,
+      sessionMode,
+      targetSessionId,
+      explicitWorkspaceRoot,
+      effectiveWorkspaceRoot,
+      worktreeBranch,
+      itemId,
+      title,
+    } = params;
+    const normalizedTargetWs = normalizeWorkspacePath(effectiveWorkspaceRoot);
+    const normalizedGroupWs = normalizeWorkspacePath(groupChannel.workspaceRoot);
+
+    const validateReusable = (candidate: ChannelRecord | null, strict: boolean): boolean => {
+      if (!candidate || candidate.archived || candidate.type !== "dm") {
+        if (strict) throw new Error(`指定的目标会话不存在或已归档: ${targetSessionId}`);
+        return false;
+      }
+      if (!candidate.sourceGroupId || candidate.sourceGroupId !== groupChannel.id) {
+        if (strict) throw new Error(`目标会话「${candidate.name}」不属于当前群聊，不能复用`);
+        return false;
+      }
+      if (candidate.memberBotIds[0] !== targetBot.id) {
+        if (strict) throw new Error(`目标会话「${candidate.name}」不属于 Bot「${targetBot.name}」`);
+        return false;
+      }
+      if (candidate.projectId !== groupChannel.projectId) {
+        if (strict) throw new Error(`目标会话「${candidate.name}」不属于当前群绑定的项目`);
+        return false;
+      }
+      if (strict && explicitWorkspaceRoot && normalizeWorkspacePath(candidate.workspaceRoot) !== normalizedTargetWs) {
+        throw new Error(
+          `目标会话「${candidate.name}」的工作目录 (${candidate.workspaceRoot}) 与本次指定的目录 (${effectiveWorkspaceRoot}) 不一致，请传 session_mode="new" 新开会话`
+        );
+      }
+      if (normalizeWorkspacePath(candidate.workspaceRoot) !== normalizedTargetWs) {
+        return false;
+      }
+      if (this.activeTurns.has(JSON.stringify([candidate.id, targetBot.id])) || this.isSessionBusy(candidate.id)) {
+        if (strict) throw new Error(`目标会话「${candidate.name}」当前正在执行其他任务，请稍后再试或新开独立会话`);
+        return false;
+      }
+      return true;
+    };
+
+    const lastDispatchStartForChannel = (targetChId: string): number | undefined => {
+      const row = this.db
+        .prepare("SELECT started_at_ms FROM bot_dispatches WHERE channel_id = ? AND target_channel_id = ? ORDER BY started_at_ms DESC LIMIT 1")
+        .get(groupChannel.id, targetChId) as { started_at_ms?: number } | undefined;
+      return typeof row?.started_at_ms === "number" ? row.started_at_ms : undefined;
+    };
+
+    // 1. Explicit reuse
+    if (targetSessionId) {
+      const candidate = this.getChannel(targetSessionId);
+      validateReusable(candidate, true);
+      const hasActiveRuntime = Boolean(candidate!.session?.externalSessionId);
+      return {
+        targetChannel: candidate!,
+        sessionMode: "reused_project_session",
+        reusedExistingSession: hasActiveRuntime,
+        previousDispatchStartedAtMs: lastDispatchStartForChannel(candidate!.id),
+      };
+    }
+
+    // 2. Auto-reuse by item_id
+    if (sessionMode === "auto" && itemId) {
+      const row = this.db
+        .prepare(
+          `SELECT target_channel_id, started_at_ms FROM bot_dispatches
+           WHERE channel_id = ? AND target_bot_id = ? AND item_id = ? AND target_channel_id IS NOT NULL
+           ORDER BY started_at_ms DESC LIMIT 1`
+        )
+        .get(groupChannel.id, targetBot.id, itemId) as { target_channel_id: string; started_at_ms: number } | undefined;
+      if (row) {
+        const candidate = this.getChannel(row.target_channel_id);
+        if (validateReusable(candidate, false)) {
+          return {
+            targetChannel: candidate!,
+            sessionMode: "reused_project_session",
+            reusedExistingSession: Boolean(candidate!.session?.externalSessionId),
+            previousDispatchStartedAtMs: row.started_at_ms,
+          };
+        }
+      }
+    }
+
+    // 3. Reuse same worktree / same group idle session
+    const isIndependentWorktree = Boolean(worktreeBranch || (normalizedTargetWs && normalizedGroupWs && normalizedTargetWs !== normalizedGroupWs));
+    if (sessionMode === "reuse" || (sessionMode === "auto" && isIndependentWorktree)) {
+      const rows = this.db
+        .prepare(
+          `SELECT c.id FROM channels c
+           JOIN channel_members m ON m.channel_id = c.id
+           WHERE c.source_group_id = ? AND c.project_id = ? AND c.type = 'dm' AND c.archived = 0 AND m.bot_id = ?
+           ORDER BY c.updated_at DESC LIMIT 10`
+        )
+        .all(groupChannel.id, groupChannel.projectId ?? null, targetBot.id) as Array<{ id: string }>;
+      for (const r of rows) {
+        const candidate = this.getChannel(r.id);
+        if (validateReusable(candidate, false)) {
+          return {
+            targetChannel: candidate!,
+            sessionMode: "reused_project_session",
+            reusedExistingSession: Boolean(candidate!.session?.externalSessionId),
+            previousDispatchStartedAtMs: lastDispatchStartForChannel(candidate!.id),
+          };
+        }
+      }
+    }
+
+    // 4. Create a new project DM main session
+    const runtimeType: InteractiveRuntimeType = isInteractiveRuntimeType(targetBot.runtimeType)
+      ? targetBot.runtimeType
+      : "codex-app";
+    const created = this.createBotSession(
+      targetBot.id,
+      {
+        runtimeType,
+        projectId: groupChannel.projectId,
+        name: title,
+      },
+      {
+        workspaceRoot: effectiveWorkspaceRoot,
+        worktreeBranch,
+        projectId: groupChannel.projectId,
+        sourceGroupId: groupChannel.id,
+        sourceDispatchId: dispatchId,
+        runtimeType: targetBot.runtimeType,
+      }
+    );
+    return {
+      targetChannel: created,
+      sessionMode: "new_project_session",
+      reusedExistingSession: false,
+    };
+  }
+
+  private collectRecentGroupSnapshot(
+    groupId: string,
+    count: number,
+    afterMs?: number
+  ): { latestUserMessage?: string; recentMessages: string[]; digestMarkdown?: string } {
+    const latestUserRow = this.db
+      .prepare(
+        `SELECT content FROM messages
+         WHERE channel_id = ? AND sender_type = 'user' AND status = 'done' AND content != ''
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(groupId) as { content: string } | undefined;
+    const digestRow = this.db
+      .prepare("SELECT digest_markdown FROM group_context_digests WHERE channel_id = ?")
+      .get(groupId) as { digest_markdown?: string } | undefined;
+
+    if (count <= 0) {
+      return {
+        latestUserMessage: latestUserRow?.content,
+        recentMessages: [],
+        digestMarkdown: digestRow?.digest_markdown || undefined,
+      };
+    }
+
+    const afterIso = afterMs && Number.isFinite(afterMs) ? new Date(afterMs).toISOString() : undefined;
+    const rows = afterIso
+      ? (this.db
+          .prepare(
+            `SELECT sender_type, sender_bot_id, content FROM (
+               SELECT id, sender_type, sender_bot_id, content FROM messages
+               WHERE channel_id = ? AND created_at > ? AND status = 'done' AND content != ''
+                 AND ${CONTEXT_VISIBLE_RECEIPT}
+               ORDER BY id DESC LIMIT ?
+             ) ORDER BY id ASC`
+          )
+          .all(groupId, afterIso, count) as Array<{ sender_type: string; sender_bot_id: string | null; content: string }>)
+      : (this.db
+          .prepare(
+            `SELECT sender_type, sender_bot_id, content FROM (
+               SELECT id, sender_type, sender_bot_id, content FROM messages
+               WHERE channel_id = ? AND status = 'done' AND content != ''
+                 AND ${CONTEXT_VISIBLE_RECEIPT}
+               ORDER BY id DESC LIMIT ?
+             ) ORDER BY id ASC`
+          )
+          .all(groupId, count) as Array<{ sender_type: string; sender_bot_id: string | null; content: string }>);
+
+    const recentMessages = rows.map((r) => {
+      const label =
+        r.sender_type === "user"
+          ? "用户"
+          : r.sender_type === "system"
+            ? "系统"
+            : this.botRegistry.getBot(r.sender_bot_id || "")?.name || r.sender_bot_id || "Bot";
+      return formatContextSummaryLine(label, r.content, 500);
+    });
+    return {
+      latestUserMessage: latestUserRow?.content,
+      recentMessages,
+      digestMarkdown: digestRow?.digest_markdown || undefined,
+    };
+  }
+
+  listChannelDispatches(groupId: string, limit = 50): BotDispatchDetail[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit) || 50));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM bot_dispatches
+         WHERE channel_id = ?
+         ORDER BY started_at_ms DESC LIMIT ?`
+      )
+      .all(groupId, safeLimit) as unknown as DispatchRow[];
+    return rows.map((row) => {
+      const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
+      const terminal = row.terminal_json ? (JSON.parse(row.terminal_json) as BotDispatchTimelineBlock) : undefined;
+      const targetChannelId = row.target_channel_id ?? sent.targetChannelId ?? null;
+      const targetChannel = targetChannelId ? this.getChannel(targetChannelId) : null;
+      const pendingApprovalsRows = targetChannelId
+        ? (this.db
+            .prepare("SELECT action_type, detail_json FROM approvals WHERE channel_id = ? AND status = 'pending'")
+            .all(targetChannelId) as Array<{ action_type: string; detail_json: string }>)
+        : [];
+      const needsHumanInput = pendingApprovalsRows.some((r) => {
+        if (r.action_type === "human_input") return true;
+        try {
+          return (JSON.parse(r.detail_json) as { toolName?: string }).toolName === "AskUserQuestion";
+        } catch {
+          return false;
+        }
+      });
+      const isRunning = !terminal;
+      const status: BotDispatchStatus = terminal?.status
+        ? terminal.status
+        : pendingApprovalsRows.length > 0
+          ? "waiting_approval"
+          : isRunning
+            ? "running"
+            : "dispatched";
+      return {
+        id: row.id,
+        channelId: row.channel_id,
+        fromBotId: row.from_bot_id,
+        targetBotId: row.target_bot_id || sent.targetBotId,
+        originMessageId: row.origin_message_id,
+        targetMessageId: row.target_message_id ?? terminal?.targetMessageId ?? null,
+        targetChannelId,
+        targetChannelName: targetChannel?.name ?? sent.targetChannelName,
+        sessionMode: row.session_mode ?? sent.sessionMode ?? "inline",
+        workspaceRoot: row.workspace_root || sent.workspaceRoot || "",
+        worktreeBranch: row.worktree_branch ?? sent.worktreeBranch,
+        expectedWrite: row.expected_write !== 0,
+        taskTitle: row.task_title || sent.title || sent.summary || "",
+        promptText: row.prompt_text || sent.promptPreview || sent.summary || "",
+        resultSummary: row.result_summary || terminal?.resultSummary || terminal?.summary || "",
+        itemId: row.item_id ?? sent.itemId,
+        groupReceiptMessageId: row.group_receipt_message_id ?? terminal?.groupReceiptMessageId,
+        status,
+        pendingApprovals: pendingApprovalsRows.length,
+        needsHumanInput,
+        gitSummary: terminal?.gitSummary,
+        error: terminal?.error,
+        startedAtMs: row.started_at_ms,
+        finishedAtMs: row.finished_at_ms ?? undefined,
+        durationMs: terminal?.durationMs ?? (row.finished_at_ms ? Math.max(0, row.finished_at_ms - row.started_at_ms) : undefined),
+      };
+    });
+  }
+
+  async cancelGroupDispatch(groupId: string, dispatchId: string): Promise<{ cancelled: boolean }> {
+    const row = this.db
+      .prepare("SELECT * FROM bot_dispatches WHERE id = ? AND channel_id = ?")
+      .get(dispatchId, groupId) as DispatchRow | undefined;
+    if (!row) throw new Error("未找到对应的派活记录");
+    if (row.terminal_json != null) return { cancelled: false };
+    if (!this.beginDispatchSettlement(dispatchId)) return { cancelled: false };
+    try {
+      const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
+      const runChannelId = row.target_channel_id || sent.targetChannelId || groupId;
+      const targetBotId = row.target_bot_id || sent.targetBotId;
+      // Only stop the turn that actually belongs to this dispatch. A late cancel of an
+      // old dispatch must never abort a newer turn that reuses the same project session.
+      const matchingTurns = [...this.activeTurns.values()].filter((turn) => turn.dispatchId === dispatchId);
+      if (matchingTurns.length > 0) {
+        if (row.target_channel_id || sent.targetChannelId) {
+          await this.cancelChannel(runChannelId, { drainQueue: false });
+        } else {
+          for (const turn of matchingTurns) turn.controller.abort();
+        }
+      }
+
+      const cancelText = "用户已从群聊取消该派活任务";
+      const durationMs = Math.max(0, Date.now() - row.started_at_ms);
+      let groupReceiptMessageId: string | undefined;
+      if (sent.sessionMode && sent.sessionMode !== "inline") {
+        const groupChannel = this.getChannel(groupId);
+        if (groupChannel && groupChannel.type === "group" && !groupChannel.archived) {
+          const originRow = row.origin_message_id
+            ? (this.db
+                .prepare("SELECT trace_id, hop_depth FROM messages WHERE id = ? AND channel_id = ?")
+                .get(row.origin_message_id, groupId) as { trace_id: string; hop_depth: number } | undefined)
+            : undefined;
+          const receiptMsg = this.insertMessage(
+            {
+              channelId: groupId,
+              traceId: originRow?.trace_id ?? `cancel_${dispatchId}`,
+              parentMessageId: row.origin_message_id,
+              senderType: "bot",
+              senderBotId: targetBotId,
+              targetBotId: row.from_bot_id,
+              hopDepth: typeof originRow?.hop_depth === "number" ? originRow.hop_depth + 1 : 1,
+              content: cancelText,
+              thought: "",
+              toolCalls: [],
+              attachments: [],
+              status: "cancelled",
+              sourceGateway: "api",
+            },
+            { publish: false }
+          );
+          groupReceiptMessageId = receiptMsg.id;
+          const receiptRef: BotDispatchTimelineBlock = {
+            ...sent,
+            kind: "failed",
+            status: "cancelled",
+            summary: cancelText,
+            resultSummary: cancelText,
+            targetMessageId: row.target_message_id ?? undefined,
+            groupReceiptMessageId,
+            durationMs,
+          };
+          this.appendStoredBlock(receiptMsg.id, receiptRef);
+          this.publishMessage({ ...receiptMsg, blocks: [receiptRef] });
+        }
+      }
+
+      this.settleBotDispatch(sent, {
+        status: "cancelled",
+        text: cancelText,
+        durationMs,
+        channelId: groupId,
+        groupReceiptMessageId,
+      });
+      this.eventBus.emit(groupId, dispatchId, {
+        type: "dispatch.progress",
+        dispatchId,
+        originMessageId: row.origin_message_id ?? undefined,
+        targetChannelId: runChannelId,
+        targetBotId,
+        status: "cancelled",
+        activity: "已取消",
+        pendingApprovals: 0,
+        needsHumanInput: false,
+      });
+      return { cancelled: true };
+    } finally {
+      this.endDispatchSettlement(dispatchId);
+    }
+  }
+
+  async syncSessionToGroup(
+    sessionId: string,
+    options?: { wakeMaster?: boolean; messageId?: string }
+  ): Promise<{ groupId: string; receiptMessageId: string; summary: string; wokeMaster: boolean }> {
+    const session = this.getChannel(sessionId);
+    if (!session || session.type !== "dm") throw new Error("只能从项目主会话同步结果回群聊");
+    if (!session.sourceGroupId) throw new Error("当前会话不是由群聊派发创建的");
+    const group = this.getChannel(session.sourceGroupId);
+    if (!group || group.archived) throw new Error("来源群聊不存在或已归档");
+
+    const botId = session.memberBotIds[0];
+    const bot = this.botRegistry.getBot(botId);
+    const botMsg = options?.messageId
+      ? (this.db
+          .prepare("SELECT id, content, trace_id FROM messages WHERE id = ? AND channel_id = ? AND sender_type = 'bot' AND status = 'done'")
+          .get(options.messageId, sessionId) as { id: string; content: string; trace_id: string } | undefined)
+      : (this.db
+          .prepare("SELECT id, content, trace_id FROM messages WHERE channel_id = ? AND sender_type = 'bot' AND status = 'done' AND content != '' ORDER BY id DESC LIMIT 1")
+          .get(sessionId) as { id: string; content: string; trace_id: string } | undefined);
+    if (!botMsg || !botMsg.content.trim()) {
+      throw new Error("当前会话中暂无可同步的 Bot 完成回复");
+    }
+
+    const summary = extractGroupResultSummary(botMsg.content);
+    const syncTraceId = `sync_${botMsg.id}`;
+    // Same project-session message syncs to the group at most once (idempotent, no re-wake).
+    const existingReceipt = this.db
+      .prepare("SELECT id, content, blocks_json FROM messages WHERE channel_id = ? AND trace_id = ? ORDER BY id ASC LIMIT 1")
+      .get(group.id, syncTraceId) as { id: string; content: string; blocks_json: string | null } | undefined;
+    if (existingReceipt) {
+      let existingSummary = existingReceipt.content || summary;
+      try {
+        const blocks = JSON.parse(existingReceipt.blocks_json || "[]") as Array<{ type?: string; resultSummary?: string }>;
+        const receiptBlock = Array.isArray(blocks)
+          ? blocks.find((b) => b && b.type === "bot_dispatch" && typeof b.resultSummary === "string")
+          : undefined;
+        if (receiptBlock?.resultSummary) existingSummary = receiptBlock.resultSummary;
+      } catch {
+        // keep stored message content
+      }
+      return {
+        groupId: group.id,
+        receiptMessageId: existingReceipt.id,
+        summary: existingSummary,
+        wokeMaster: false,
+      };
+    }
+
+    const receiptRef: BotDispatchTimelineBlock = {
+      type: "bot_dispatch",
+      kind: "reply",
+      dispatchId: session.sourceDispatchId || makeSortableId("sync"),
+      fromBotId: group.masterBotId || botId,
+      targetBotId: botId,
+      waitReply: false,
+      status: "completed",
+      title: session.name,
+      summary: summarizeSubsessionText(summary),
+      resultSummary: summary,
+      targetChannelId: session.id,
+      targetChannelName: session.name,
+      targetMessageId: botMsg.id,
+      sessionMode: "reused_project_session",
+      workspaceRoot: session.workspaceRoot,
+      worktreeBranch: session.worktreeBranch,
+    };
+    const receiptMsg = this.insertMessage(
+      {
+        channelId: group.id,
+        traceId: syncTraceId,
+        parentMessageId: null,
+        senderType: "bot",
+        senderBotId: botId,
+        targetBotId: group.masterBotId ?? null,
+        hopDepth: 0,
+        content: summary,
+        thought: "",
+        toolCalls: [],
+        attachments: [],
+        status: "done",
+        sourceGateway: "api",
+      },
+      { publish: false }
+    );
+    receiptRef.groupReceiptMessageId = receiptMsg.id;
+    this.appendStoredBlock(receiptMsg.id, receiptRef);
+    this.publishMessage({ ...receiptMsg, blocks: [receiptRef] });
+
+    let wokeMaster = false;
+    const masterId = group.masterBotId;
+    if (options?.wakeMaster && masterId && masterId !== botId && !this.isSessionBusy(group.id)) {
+      const wakePrompt = `[执行会话人工同步] 「${bot?.name || botId}」在项目主会话「${session.name}」（channel_id="${session.id}", message_id="${botMsg.id}"）中更新了最新结果，已由用户手动同步回本群。\n最新摘要：\n<<<\n${summary}\n>>>\n请按需验收或继续推进；若无需打扰用户，仅回复 ${NO_REPLY_TOKEN}。`;
+      const masterKey = JSON.stringify([group.id, masterId]);
+      const wakeState: { value: "pending" | "fulfilled" | "rejected" } = { value: "pending" };
+      const wakePromise = this.runBotTurn({
+        botId: masterId,
+        channel: group,
+        traceId: `sync_wake_${receiptMsg.id}`,
+        hopDepth: 0,
+        prompt: wakePrompt,
+        parentMessageId: receiptMsg.id,
+        sourceGateway: "api",
+      });
+      wakePromise.then(
+        () => {
+          wakeState.value = "fulfilled";
+        },
+        (err) => {
+          wakeState.value = "rejected";
+          console.error("Failed to wake group master after sync-to-group", err);
+        }
+      );
+      // Give synchronous validation failures a chance to surface before reporting success,
+      // without blocking the HTTP response on the whole master turn.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      wokeMaster =
+        wakeState.value !== "rejected" &&
+        (wakeState.value === "fulfilled" || this.activeTurns.has(masterKey));
+    }
+
+    return { groupId: group.id, receiptMessageId: receiptMsg.id, summary, wokeMaster };
+  }
+
   async sendToBot(
     ctx: HubCallerContext,
     params: {
       targetBotId: string;
       message: string;
+      title?: string;
+      sessionMode?: "auto" | "new" | "reuse";
+      targetSessionId?: string;
+      includeRecentMessages?: number;
+      expectedWrite?: boolean;
       waitReply: boolean;
       notifyOnComplete: boolean;
       timeoutSec: number;
-      mirrorToChannel: boolean;
+      mirrorToChannel?: boolean;
       itemId?: string;
       workspaceRoot?: string;
     }
   ): Promise<Record<string, unknown>> {
+    const preChannel = this.getChannel(ctx.channelId);
+    const useProjectSessionMode = Boolean(preChannel && preChannel.type === "group" && preChannel.projectId);
+    const mirrorToChannel = params.mirrorToChannel ?? !useProjectSessionMode;
+    const expectedWrite = params.expectedWrite !== false;
+    const sessionModeReq = params.sessionMode ?? "auto";
+
     const sent: BotDispatchTimelineBlock = {
       type: "bot_dispatch",
       kind: "sent",
@@ -4755,10 +5703,11 @@ export class CollabEngine implements HubBackendBridge {
       targetBotId: params.targetBotId,
       waitReply: params.waitReply,
       notifyOnComplete: params.notifyOnComplete,
-      mirrorToChannel: params.mirrorToChannel,
+      mirrorToChannel,
       status: "dispatched",
       summary: summarizeSubsessionText(params.message),
       itemId: params.itemId,
+      sessionMode: useProjectSessionMode ? "new_project_session" : "inline",
     };
     const fail = (error: string): never => {
       this.recordTurnBlock(ctx, { ...sent, kind: "failed", status: "error", error });
@@ -4766,102 +5715,368 @@ export class CollabEngine implements HubBackendBridge {
     };
 
     if (params.targetBotId === ctx.botId) fail("不能给自己发送委派消息");
-    const channel = this.getChannel(ctx.channelId) ?? fail(`Channel not found: ${ctx.channelId}`);
+    const channel = preChannel ?? fail(`Channel not found: ${ctx.channelId}`);
     const nextHop = ctx.hopDepth + 1;
     if (nextHop > channel.maxHops) fail(`委派深度超限 (${nextHop} > ${channel.maxHops})，请直接向用户汇总当前结果`);
     const sender = this.botRegistry.getBot(ctx.botId);
     const target = this.botRegistry.getBot(params.targetBotId);
     if (!target?.enabled) return fail(`目标 Bot 不存在或未启用: ${params.targetBotId}`);
-    if (this.activeGroupReplies.get(channel.id)?.botIds.has(target.id)) {
-      fail(`目标 Bot「${target.name}」已安排在本轮群聊回复中`);
-    }
-    if (this.activeTurns.has(JSON.stringify([channel.id, target.id]))) {
-      fail(`目标 Bot「${target.name}」在当前会话已有活动轮次（若对方正在等待你的回复，直接输出回复正文即可，无需再调用 send_to_bot 回发）`);
-    }
-    const workspaceRoot = params.workspaceRoot?.trim() || undefined;
-    if (workspaceRoot) {
-      const complete = process.platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\)/i.test(workspaceRoot) : path.isAbsolute(workspaceRoot);
-      const exists = complete && path.isAbsolute(workspaceRoot) && Boolean(fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory());
-      if (!exists) fail(`指定的工作目录必须是存在的绝对路径: ${workspaceRoot}`);
-      this.assertWorkspaceAvailable(workspaceRoot);
+
+    const explicitWorkspaceRoot = params.workspaceRoot?.trim() || undefined;
+    const effectiveWorkspaceRoot = useProjectSessionMode
+      ? explicitWorkspaceRoot || channel.workspaceRoot
+      : explicitWorkspaceRoot || "";
+    if (explicitWorkspaceRoot) {
+      const complete =
+        process.platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\)/i.test(explicitWorkspaceRoot) : path.isAbsolute(explicitWorkspaceRoot);
+      const exists =
+        complete && path.isAbsolute(explicitWorkspaceRoot) && Boolean(fs.statSync(explicitWorkspaceRoot, { throwIfNoEntry: false })?.isDirectory());
+      if (!exists) fail(`指定的工作目录必须是存在的绝对路径: ${explicitWorkspaceRoot}`);
+      this.assertWorkspaceAvailable(explicitWorkspaceRoot);
+    } else if (useProjectSessionMode && effectiveWorkspaceRoot) {
+      this.assertWorkspaceAvailable(effectiveWorkspaceRoot);
     }
 
     const dispatchId = sent.dispatchId;
-    if (params.itemId && this.workItemStore) this.workItemStore.linkDispatch(params.itemId, dispatchId);
+    let executionChannel: ChannelRecord = channel;
+    let actualSessionMode: BotDispatchSessionMode = "inline";
+    let reusedExistingSession = false;
+    let previousDispatchStartedAtMs: number | undefined;
+    let worktreeBranch: string | undefined;
+    let taskTitle = params.title?.trim() || "";
+    let workspaceLockHeld = false;
+    let lockEntry: { dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean } | null = null;
+    let createdProjectSessionId: string | undefined;
+    const releaseWorkspaceLock = () => {
+      if (workspaceLockHeld) {
+        workspaceLockHeld = false;
+        this.releaseWorkspaceDispatch(effectiveWorkspaceRoot, dispatchId);
+      }
+    };
+    const cleanupCreatedSession = () => {
+      if (!createdProjectSessionId) return;
+      const id = createdProjectSessionId;
+      createdProjectSessionId = undefined;
+      try {
+        this.discardEmptyBotSession(id);
+      } catch {
+        // best-effort cleanup of an empty session created by a failed dispatch
+      }
+    };
+
+    if (useProjectSessionMode) {
+      if (this.activeGroupReplies.get(channel.id)?.botIds.has(target.id)) {
+        fail(`目标 Bot「${target.name}」已安排在本轮群聊回复中`);
+      }
+      worktreeBranch = await this.detectWorktreeBranchForPath(channel.workspaceRoot, effectiveWorkspaceRoot);
+      taskTitle = taskTitle || deriveSessionTitleFromPrompt(params.message) || `${target.name} · 协作任务`;
+      // Claim the workspace lock before reusing/creating a session so a conflict can never
+      // leave an orphan project DM behind.
+      if (effectiveWorkspaceRoot) {
+        lockEntry = { dispatchId, botId: target.id, targetChannelId: "", expectedWrite };
+        const lockConflict = this.acquireWorkspaceDispatch(effectiveWorkspaceRoot, lockEntry);
+        if (lockConflict) {
+          return fail(lockConflict);
+        }
+        workspaceLockHeld = true;
+      }
+      let resolved;
+      try {
+        resolved = this.resolveDispatchTargetSession({
+          groupChannel: channel,
+          targetBot: target,
+          dispatchId,
+          sessionMode: sessionModeReq,
+          targetSessionId: params.targetSessionId,
+          explicitWorkspaceRoot,
+          effectiveWorkspaceRoot,
+          worktreeBranch,
+          itemId: params.itemId,
+          title: taskTitle,
+        });
+      } catch (err) {
+        releaseWorkspaceLock();
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+      executionChannel = resolved.targetChannel;
+      actualSessionMode = resolved.sessionMode;
+      reusedExistingSession = resolved.reusedExistingSession;
+      previousDispatchStartedAtMs = resolved.previousDispatchStartedAtMs;
+      if (lockEntry) lockEntry.targetChannelId = executionChannel.id;
+      if (resolved.sessionMode === "new_project_session") createdProjectSessionId = executionChannel.id;
+
+      sent.title = taskTitle;
+      sent.promptPreview = params.message.slice(0, 2000);
+      sent.targetChannelId = executionChannel.id;
+      sent.targetChannelName = executionChannel.name;
+      sent.sessionMode = actualSessionMode;
+      sent.workspaceRoot = effectiveWorkspaceRoot;
+      sent.worktreeBranch = worktreeBranch;
+      sent.status = "running";
+    } else {
+      if (this.activeGroupReplies.get(channel.id)?.botIds.has(target.id)) {
+        fail(`目标 Bot「${target.name}」已安排在本轮群聊回复中`);
+      }
+      if (this.activeTurns.has(JSON.stringify([channel.id, target.id]))) {
+        fail(`目标 Bot「${target.name}」在当前会话已有活动轮次（若对方正在等待你的回复，直接输出回复正文即可，无需再调用 send_to_bot 回发）`);
+      }
+    }
 
     const appender = this.getTurnBlockAppender(ctx);
     const startTime = Date.now();
-    const { dispatchMsg, originMessageId } = this.writeTimelineTransaction(() => {
-      const dispatchMsg = params.mirrorToChannel ? this.insertMessage({
-        channelId: channel.id,
-        traceId: ctx.traceId,
-        parentMessageId: null,
-        senderType: "bot",
-        senderBotId: ctx.botId,
-        targetBotId: target.id,
-        hopDepth: ctx.hopDepth,
-        content: `**@${target.name}** ${params.message}`,
-        thought: "",
-        toolCalls: [],
-        attachments: [],
-        status: "done",
-        sourceGateway: "api",
-      }, { publish: false }) : undefined;
-      sent.targetMessageId = dispatchMsg?.id;
-      const originMessageId = appender?.messageId() ?? dispatchMsg?.id ?? null;
-      this.db.prepare(`INSERT INTO bot_dispatches
-        (id, channel_id, from_bot_id, origin_message_id, started_at_ms, sent_json, callback_status)
-        VALUES (?, ?, ?, ?, ?, ?, 'off')`)
-        .run(dispatchId, channel.id, ctx.botId, originMessageId, startTime, JSON.stringify(sent));
-      if (originMessageId) this.appendStoredBlock(originMessageId, sent);
-      return { dispatchMsg, originMessageId };
-    });
-    if (dispatchMsg) this.publishMessage(dispatchMsg.id === originMessageId ? { ...dispatchMsg, blocks: [sent] } : dispatchMsg);
-    if (originMessageId && originMessageId !== dispatchMsg?.id) this.publishStoredBlock(originMessageId, sent);
+    let dispatchMsg: MessageRecord | undefined;
+    let originMessageId: string | null = null;
+    let promptForTarget: string;
+    let runPromise: Promise<BotTurnResult>;
+    try {
+      if (params.itemId && this.workItemStore) this.workItemStore.linkDispatch(params.itemId, dispatchId);
+      const created = this.writeTimelineTransaction(() => {
+        const dispatchMsg = mirrorToChannel ? this.insertMessage({
+          channelId: channel.id,
+          traceId: ctx.traceId,
+          parentMessageId: null,
+          senderType: "bot",
+          senderBotId: ctx.botId,
+          targetBotId: target.id,
+          hopDepth: ctx.hopDepth,
+          content: `**@${target.name}** ${params.message}`,
+          thought: "",
+          toolCalls: [],
+          attachments: [],
+          status: "done",
+          sourceGateway: "api",
+        }, { publish: false }) : undefined;
+        if (!useProjectSessionMode) {
+          sent.targetMessageId = dispatchMsg?.id;
+        }
+        const originMessageId = appender?.messageId() ?? dispatchMsg?.id ?? null;
+        this.db.prepare(`INSERT INTO bot_dispatches
+          (id, channel_id, from_bot_id, origin_message_id, started_at_ms, sent_json, callback_status,
+           target_bot_id, target_channel_id, session_mode, workspace_root, worktree_branch, expected_write,
+           task_title, prompt_text, item_id)
+          VALUES (?, ?, ?, ?, ?, ?, 'off', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(
+            dispatchId,
+            channel.id,
+            ctx.botId,
+            originMessageId,
+            startTime,
+            JSON.stringify(sent),
+            target.id,
+            useProjectSessionMode ? executionChannel.id : null,
+            actualSessionMode,
+            effectiveWorkspaceRoot,
+            worktreeBranch ?? null,
+            expectedWrite ? 1 : 0,
+            taskTitle,
+            params.message,
+            params.itemId ?? null
+          );
+        if (originMessageId) this.appendStoredBlock(originMessageId, sent);
+        return { dispatchMsg, originMessageId };
+      });
+      dispatchMsg = created.dispatchMsg;
+      originMessageId = created.originMessageId;
+      if (dispatchMsg) this.publishMessage(dispatchMsg.id === originMessageId ? { ...dispatchMsg, blocks: [sent] } : dispatchMsg);
+      if (originMessageId && originMessageId !== dispatchMsg?.id) this.publishStoredBlock(originMessageId, sent);
 
-    const itemHint = params.itemId ? `\n（关联工作项 ID: ${params.itemId}）` : "";
-    const workspaceHint = workspaceRoot ? `\n（本次任务指定工作目录: ${workspaceRoot}，请在该目录下完成读写与验证，避免修改主目录）` : "";
-    const replyInstruction = params.waitReply
-      ? "\n\n（重要：对方正在同步等待你的回复，你的最终输出正文会自动作为 reply_text 返回给对方。请直接回答对方的问题本身，不要再调用 send_to_bot 反向发消息给调用方。）"
-      : "\n\n（说明：这是一条异步协作消息，请直接输出回复正文即可，不要再调用 send_to_bot 反向发消息给调用方。）";
-    const promptForTarget = `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}${workspaceHint}：\n\n${params.message}${replyInstruction}`;
-    const runPromise = this.runBotTurn({
-      botId: target.id,
-      channel,
-      traceId: ctx.traceId,
-      hopDepth: nextHop,
-      prompt: promptForTarget,
-      parentMessageId: dispatchMsg?.id ?? null,
-      dispatchId,
-      workspaceRoot,
+      if (useProjectSessionMode) {
+        const recentCount = params.includeRecentMessages ?? 6;
+        const snapshot = this.collectRecentGroupSnapshot(
+          channel.id,
+          recentCount,
+          reusedExistingSession ? previousDispatchStartedAtMs : undefined
+        );
+        promptForTarget = buildProjectDispatchPrompt({
+          groupId: channel.id,
+          groupName: channel.name,
+          dispatchId,
+          senderName: sender?.name || ctx.botId,
+          workspaceRoot: effectiveWorkspaceRoot,
+          worktreeBranch,
+          itemId: params.itemId,
+          expectedWrite,
+          message: params.message,
+          latestUserMessage: snapshot.latestUserMessage,
+          digestMarkdown: snapshot.digestMarkdown,
+          recentMessages: snapshot.recentMessages,
+          reusedExistingSession,
+        });
+        this.emitDispatchProgress(dispatchId, executionChannel.id, target.id, "running", "已派发，正在启动…", true);
+      } else {
+        const itemHint = params.itemId ? `\n（关联工作项 ID: ${params.itemId}）` : "";
+        const workspaceHint = explicitWorkspaceRoot ? `\n（本次任务指定工作目录: ${explicitWorkspaceRoot}，请在该目录下完成读写与验证，避免修改主目录）` : "";
+        const replyInstruction = params.waitReply
+          ? "\n\n（重要：对方正在同步等待你的回复，你的最终输出正文会自动作为 reply_text 返回给对方。请直接回答对方的问题本身，不要再调用 send_to_bot 反向发消息给调用方。）"
+          : "\n\n（说明：这是一条异步协作消息，请直接输出回复正文即可，不要再调用 send_to_bot 反向发消息给调用方。）";
+        promptForTarget = `来自协作伙伴「${sender?.name || ctx.botId}」的委派任务（dispatch:${dispatchId}）${itemHint}${workspaceHint}：\n\n${params.message}${replyInstruction}`;
+      }
+
+      runPromise = this.runBotTurn({
+        botId: target.id,
+        channel: executionChannel,
+        traceId: useProjectSessionMode ? `dsp_${dispatchId}` : ctx.traceId,
+        hopDepth: nextHop,
+        prompt: promptForTarget,
+        parentMessageId: useProjectSessionMode ? null : (dispatchMsg?.id ?? null),
+        dispatchId,
+        workspaceRoot: useProjectSessionMode ? effectiveWorkspaceRoot : explicitWorkspaceRoot,
+      });
+    } catch (error) {
+      releaseWorkspaceLock();
+      cleanupCreatedSession();
+      throw error;
+    }
+
+    // Hold the workspace lock until the underlying turn actually settles (including
+    // cancellation and waitReply timeouts), and always release it on rejection too.
+    void runPromise.then(releaseWorkspaceLock, () => {
+      releaseWorkspaceLock();
+      cleanupCreatedSession();
     });
-    const settleResult = (result: BotTurnResult): number => {
+
+    const finalizeProjectResult = async (result: BotTurnResult): Promise<{ durationMs: number; summaryText: string; fullText: string }> => {
       const durationMs = Math.max(0, Date.now() - startTime);
-      this.settleBotDispatch(sent, {
-        status: result.message.status === "done" ? "completed" : result.message.status === "cancelled" ? "cancelled" : "error",
-        text: result.finalText || (result.message.status === "done" ? "" : result.message.status),
-        durationMs,
-        targetMessageId: result.suppressed ? undefined : result.message.id,
-        channelId: channel.id,
-      });
-      return durationMs;
+      const status: BotDispatchTimelineBlock["status"] =
+        result.message.status === "done" ? "completed" : result.message.status === "cancelled" ? "cancelled" : "error";
+      const rawText = result.finalText || (result.message.status === "done" ? "" : result.message.status);
+      const fullText = rawText;
+
+      if (useProjectSessionMode) {
+        const summaryText = status === "completed" ? (extractGroupResultSummary(rawText) || rawText) : rawText;
+        const gitSummary =
+          status === "completed" && expectedWrite && effectiveWorkspaceRoot
+            ? await readGitShortStat(effectiveWorkspaceRoot)
+            : undefined;
+        // Cancel may have already settled while we awaited git summary; only the claim
+        // winner writes the receipt, terminal state and progress event.
+        if (!this.beginDispatchSettlement(dispatchId)) {
+          return { durationMs, summaryText, fullText };
+        }
+        try {
+          let groupReceiptMessageId: string | undefined;
+          if (!result.suppressed && summaryText.trim()) {
+            const receiptMsg = this.insertMessage(
+              {
+                channelId: channel.id,
+                traceId: ctx.traceId,
+                parentMessageId: originMessageId,
+                senderType: "bot",
+                senderBotId: target.id,
+                targetBotId: ctx.botId,
+                hopDepth: nextHop,
+                content: summaryText,
+                thought: "",
+                toolCalls: [],
+                attachments: [],
+                status: status === "completed" ? "done" : status === "cancelled" ? "cancelled" : "error",
+                sourceGateway: "api",
+              },
+              { publish: false }
+            );
+            groupReceiptMessageId = receiptMsg.id;
+            const receiptRef: BotDispatchTimelineBlock = {
+              ...sent,
+              kind: status === "completed" ? "reply" : "failed",
+              status,
+              summary: summarizeSubsessionText(summaryText),
+              resultSummary: summaryText,
+              targetMessageId: result.message.id,
+              groupReceiptMessageId,
+              gitSummary,
+              durationMs,
+            };
+            this.appendStoredBlock(receiptMsg.id, receiptRef);
+            this.publishMessage({ ...receiptMsg, blocks: [receiptRef] });
+          }
+          this.settleBotDispatch(sent, {
+            status,
+            text: summaryText,
+            durationMs,
+            targetMessageId: result.suppressed ? undefined : result.message.id,
+            channelId: channel.id,
+            groupReceiptMessageId,
+            gitSummary,
+          });
+          this.eventBus.emit(channel.id, dispatchId, {
+            type: "dispatch.progress",
+            dispatchId,
+            originMessageId: originMessageId ?? undefined,
+            targetChannelId: executionChannel.id,
+            targetBotId: target.id,
+            status,
+            pendingApprovals: 0,
+            needsHumanInput: false,
+          });
+        } finally {
+          this.endDispatchSettlement(dispatchId);
+        }
+        return { durationMs, summaryText, fullText };
+      }
+
+      if (this.beginDispatchSettlement(dispatchId)) {
+        try {
+          this.settleBotDispatch(sent, {
+            status,
+            text: rawText,
+            durationMs,
+            targetMessageId: result.suppressed ? undefined : result.message.id,
+            channelId: channel.id,
+          });
+        } finally {
+          this.endDispatchSettlement(dispatchId);
+        }
+      }
+      return { durationMs, summaryText: rawText, fullText: rawText };
     };
+
     const settleError = (error: unknown): void => {
-      this.settleBotDispatch(sent, {
-        status: error instanceof CollaborationWaitTimeout ? "timeout" : "error",
-        text: error instanceof Error ? error.message : String(error),
-        durationMs: Math.max(0, Date.now() - startTime),
-        channelId: channel.id,
-      });
+      const status = error instanceof CollaborationWaitTimeout ? "timeout" : "error";
+      const errText = error instanceof Error ? error.message : String(error);
+      if (!this.beginDispatchSettlement(dispatchId)) return;
+      try {
+        this.settleBotDispatch(sent, {
+          status,
+          text: errText,
+          durationMs: Math.max(0, Date.now() - startTime),
+          channelId: channel.id,
+        });
+        if (useProjectSessionMode) {
+          this.eventBus.emit(channel.id, dispatchId, {
+            type: "dispatch.progress",
+            dispatchId,
+            originMessageId: originMessageId ?? undefined,
+            targetChannelId: executionChannel.id,
+            targetBotId: target.id,
+            status,
+            pendingApprovals: 0,
+            needsHumanInput: false,
+          });
+        }
+      } finally {
+        this.endDispatchSettlement(dispatchId);
+      }
     };
 
     if (!params.waitReply) {
-      void runPromise.then(settleResult, settleError).catch((error) => console.error("Failed to persist Bot dispatch outcome", error));
+      void runPromise
+        .then((res) => finalizeProjectResult(res), settleError)
+        .catch((error) => console.error("Failed to persist Bot dispatch outcome", error));
       return {
         status: "dispatched",
         dispatch_id: dispatchId,
         target_bot_id: target.id,
-        message_id: dispatchMsg?.id ?? null,
+        ...(useProjectSessionMode
+          ? {
+              target_channel_id: executionChannel.id,
+              target_channel_name: executionChannel.name,
+              session_mode: actualSessionMode,
+              workspace_root: effectiveWorkspaceRoot,
+              ...(worktreeBranch ? { worktree_branch: worktreeBranch } : {}),
+            }
+          : {
+              message_id: dispatchMsg?.id ?? null,
+            }),
         will_notify: params.notifyOnComplete,
       };
     }
@@ -4874,13 +6089,24 @@ export class CollabEngine implements HubBackendBridge {
       settleError(error);
       throw error;
     }
-    const durationMs = settleResult(result);
+    const { durationMs, summaryText, fullText } = await finalizeProjectResult(result);
     return {
       status: result.message.status === "done" ? "completed" : result.message.status,
       dispatch_id: dispatchId,
       target_bot_id: target.id,
+      ...(useProjectSessionMode
+        ? {
+            target_channel_id: executionChannel.id,
+            target_channel_name: executionChannel.name,
+            session_mode: actualSessionMode,
+            workspace_root: effectiveWorkspaceRoot,
+            ...(worktreeBranch ? { worktree_branch: worktreeBranch } : {}),
+          }
+        : {}),
       message_id: result.message.id,
-      reply_text: result.finalText,
+      // Project sessions receive the complete final text; the short summary is only
+      // used for the group receipt / async callback payload.
+      reply_text: useProjectSessionMode ? fullText : summaryText,
       duration_ms: durationMs,
     };
   }
@@ -6776,7 +8002,13 @@ export class CollabEngine implements HubBackendBridge {
         ? `- 绑定项目: ${boundProject.name} (\`${boundProject.root}\`)\n`
         : "";
       const coordHint = isGroupCoordinator
-        ? `\n- 统筹能力: 你是本群主控协调者。可直接调用 \`update_bot\` 调整群成员的角色（\`role\`）和人设（\`persona\`，直接生效无需确认）；需要隔离开发时，自己或让开发 Bot 调用 \`create_worktree\` 新建独立 Worktree，并用 \`send_to_bot(wait_reply=false, workspace_root=...)\` 派活，同批任务全部完成后会自动合并回调唤醒你。`
+        ? boundProject
+          ? `\n- 统筹能力（控制面 / 执行面分离模式）: 你是本群的轻量化总控协调者，负责需求澄清、任务拆解、Worktree 隔离规划、派活、验收与汇总。**不要直接在群聊中执行重度编码、大范围文件扫描或耗时测试**，请通过 \`send_to_bot\` 委派给成员 Bot 的左侧项目主会话执行。\n` +
+            `  - 新独立任务或新 Worktree：传 \`wait_reply=false\`、\`session_mode="auto"\`（或 \`"new"\`）及简洁 \`title\`。\n` +
+            `  - 返工、补充要求或 Review 修复：务必传入原 \`target_session_id\`（或相同 \`item_id\`）复用会话，避免在侧边栏制造碎片会话。\n` +
+            `  - 并行写入型任务：先调用 \`create_worktree\` 分配独立目录并通过 \`workspace_root\` 派发；纯只读调研/审查传 \`expected_write=false\`。\n` +
+            `  - 调整成员职责时可直接调用 \`update_bot\` 更新角色（\`role\`）和人设（\`persona\`）。`
+          : `\n- 统筹能力: 你是本群主控协调者。可直接调用 \`update_bot\` 调整群成员的角色（\`role\`）和人设（\`persona\`，直接生效无需确认）；需要隔离开发时，自己或让开发 Bot 调用 \`create_worktree\` 新建独立 Worktree，并用 \`send_to_bot(wait_reply=false, workspace_root=...)\` 派活，同批任务全部完成后会自动合并回调唤醒你。`
         : `\n- 协作能力: 涉及代码改动或隔离验证时，可调用 \`create_worktree\` / \`list_worktrees\` / \`remove_worktree\` 在项目内管理独立 Worktree。`;
       parts.push(
         `## 当前协作群聊上下文\n- 频道: ${channel.name} (\`${channel.id}\`)\n${projectLine}- 当前协作深度: ${hopDepth} / ${channel.maxHops}\n- 频道成员:\n${members.join("\n")}${coordHint}`
@@ -7031,10 +8263,16 @@ export class CollabEngine implements HubBackendBridge {
         // Keep a legacy session usable if its optional override cannot be decoded.
       }
     }
+    const sourceGroupName = row.source_group_id
+      ? ((this.db.prepare("SELECT name FROM channels WHERE id = ?").get(row.source_group_id) as { name?: string } | undefined)?.name ?? undefined)
+      : undefined;
     return {
       id: row.id,
       type: row.type,
       ...(row.type === "group" && { busy: this.isSessionBusy(row.id) }),
+      ...(row.source_group_id && { sourceGroupId: row.source_group_id }),
+      ...(sourceGroupName && { sourceGroupName }),
+      ...(row.source_dispatch_id && { sourceDispatchId: row.source_dispatch_id }),
       ...(settings && effectiveRuntime && { session: {
         runtimeType: effectiveRuntime,
         approvalPolicy: normalizeRuntimeApprovalPolicy(

@@ -31,6 +31,14 @@ import { resolveChatFile, toolFilePaths, type ChatFiles } from "../chat-files.js
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { fileChangeRows, fileChanges, type FileChange } from "../file-changes.js";
 import { SubsessionCard } from "./SubsessionCard.js";
+import { BotDispatchCapsule } from "./BotDispatchCapsule.js";
+import type {
+  ApprovalRecord,
+  BotConfig,
+  BotDispatchStatus,
+  BotDispatchTimelineBlock,
+  GroupMilestoneTimelineBlock,
+} from "@haoagent/shared";
 import { ThoughtBody } from "./ThoughtTranslation.js";
 import { formatByteCount, formatInlineOutputPreview, type ToolOutputEntry } from "../tool-outputs.js";
 import { isToolImagePath, resolveToolImage, type ToolImageRoots, type ToolImageTarget } from "../tool-image.js";
@@ -97,7 +105,9 @@ type TimelineItem =
   | { kind: "thought"; key: string; text: string }
   | { kind: "text"; key: string; text: string }
   | { kind: "tool"; key: string; step: ResolvedToolStep }
-  | { kind: "subsession"; key: string; block: SubsessionTimelineBlock };
+  | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
+  | { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock }
+  | { kind: "group_milestone"; key: string; block: GroupMilestoneTimelineBlock };
 
 type ProcessEntry =
   | { kind: "thought"; key: string; text: string }
@@ -108,7 +118,9 @@ type TimelineSegment =
   | SteeringItem
   | { kind: "process"; key: string; entries: ProcessEntry[] }
   | { kind: "text"; key: string; text: string }
-  | { kind: "subsession"; key: string; block: SubsessionTimelineBlock };
+  | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
+  | { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock }
+  | { kind: "group_milestone"; key: string; block: GroupMilestoneTimelineBlock };
 
 function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineBlock | null {
   const shortName = (tc.toolName || "").replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "").toLowerCase();
@@ -815,7 +827,16 @@ export function MessageTimeline(props: {
   hasAttachments?: boolean;
   mentionTokens: string[];
   channelMap?: Map<string, ChannelRecord>;
-  onJumpToSession?: (sessionId: string) => void;
+  botMap?: Map<string, BotConfig>;
+  dispatchProgressMap?: Map<
+    string,
+    { status: BotDispatchStatus; activity?: string; pendingApprovals?: number; needsHumanInput?: boolean }
+  >;
+  pendingApprovals?: ApprovalRecord[];
+  onCancelDispatch?: (dispatchId: string) => void | Promise<void>;
+  onDecideApproval?: (approvalId: string, decision: "allow" | "deny", note?: string) => void | Promise<void>;
+  onReworkDispatch?: (block: BotDispatchTimelineBlock) => void;
+  onJumpToSession?: (sessionId: string, messageId?: string) => void;
   onJumpToMessage?: (channelId: string, messageId: string) => void;
   connectionState?: WsConnectionState;
   runtimeNotice?: string;
@@ -924,6 +945,18 @@ export function MessageTimeline(props: {
           result.push({
             kind: "subsession",
             key: `b-sub-${block.taskId || block.sessionId}-${idx}`,
+            block,
+          });
+        } else if (block.type === "bot_dispatch") {
+          result.push({
+            kind: "bot_dispatch",
+            key: `b-dsp-${block.dispatchId}-${block.kind}-${idx}`,
+            block,
+          });
+        } else if (block.type === "group_milestone") {
+          result.push({
+            kind: "group_milestone",
+            key: `b-ms-${block.epochId}-${idx}`,
             block,
           });
         }
@@ -1521,6 +1554,47 @@ export function MessageTimeline(props: {
             );
           }
 
+          if (seg.kind === "bot_dispatch") {
+            const matchedApprovals = (props.pendingApprovals ?? []).filter(
+              (a) => a.dispatchId === seg.block.dispatchId
+            );
+            return (
+              <div key={seg.key} className="dispatch-capsule-inline">
+                <BotDispatchCapsule
+                  block={seg.block}
+                  targetBot={props.botMap?.get(seg.block.targetBotId)}
+                  targetChannel={seg.block.targetChannelId ? props.channelMap?.get(seg.block.targetChannelId) : undefined}
+                  liveProgress={props.dispatchProgressMap?.get(seg.block.dispatchId)}
+                  pendingApprovals={matchedApprovals}
+                  mentionTokens={props.mentionTokens}
+                  onJumpToSession={props.onJumpToSession}
+                  onCancelDispatch={props.onCancelDispatch}
+                  onDecideApproval={props.onDecideApproval}
+                  onRework={props.onReworkDispatch}
+                />
+              </div>
+            );
+          }
+
+          if (seg.kind === "group_milestone") {
+            return (
+              <div key={seg.key} className="group-milestone-card">
+                <div className="group-milestone-head">
+                  <span className="group-milestone-badge">Epoch #{seg.block.epoch}</span>
+                  <span className="group-milestone-title">{seg.block.title}</span>
+                  <span className="group-milestone-meta">
+                    归档 {seg.block.archivedMessageCount} 条消息
+                  </span>
+                </div>
+                {seg.block.summary && (
+                  <div className="group-milestone-summary">
+                    <MarkdownContent content={seg.block.summary} mentionTokens={props.mentionTokens} />
+                  </div>
+                )}
+              </div>
+            );
+          }
+
           return (
             <div key={seg.key} className="msg-bot-text timeline-text-step">
               <MarkdownContent content={seg.text} mentionTokens={props.mentionTokens} files={files} />
@@ -1547,9 +1621,26 @@ export function MessageTimeline(props: {
     (item): item is { kind: "subsession"; key: string; block: SubsessionTimelineBlock } =>
       item.kind === "subsession"
   );
+  const pinnedDispatches = (() => {
+    const allDispatches = items.filter(
+      (item): item is { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock } =>
+        item.kind === "bot_dispatch" && Boolean(item.block.targetChannelId)
+    );
+    // Deduplicate by dispatchId keeping the latest block (e.g. reply/failed supersedes sent)
+    const latestById = new Map<string, { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock }>();
+    for (const d of allDispatches) {
+      const prev = latestById.get(d.block.dispatchId);
+      latestById.set(d.block.dispatchId, prev ? { ...d, block: { ...prev.block, ...d.block } } : d);
+    }
+    return [...latestById.values()];
+  })();
   type CompletedProcessItem = Exclude<
     TimelineItem,
-    CompactionItem | SteeringItem | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
+    | CompactionItem
+    | SteeringItem
+    | { kind: "subsession"; key: string; block: SubsessionTimelineBlock }
+    | { kind: "bot_dispatch"; key: string; block: BotDispatchTimelineBlock }
+    | { kind: "group_milestone"; key: string; block: GroupMilestoneTimelineBlock }
   >;
   type CompletedSegment =
     | CompactionItem
@@ -1569,7 +1660,7 @@ export function MessageTimeline(props: {
     }
   };
   for (const item of rawProcessItems) {
-    if (item.kind === "subsession") continue;
+    if (item.kind === "subsession" || item.kind === "bot_dispatch" || item.kind === "group_milestone") continue;
     if (item.kind === "compaction" || item.kind === "steering") {
       flushCompletedChunk();
       completedSegments.push(item);
@@ -1593,7 +1684,7 @@ export function MessageTimeline(props: {
   const replyItems = finalItems.filter((item) => item.kind !== "compaction" && item.kind !== "steering");
 
   const hasResult =
-    replyItems.length > 0 || pinnedSubsessions.length > 0 || Boolean(props.hasAttachments);
+    replyItems.length > 0 || pinnedSubsessions.length > 0 || pinnedDispatches.length > 0 || Boolean(props.hasAttachments);
   const outcome =
     props.status === "error"
       ? { tone: "err", label: "执行失败" }
@@ -1686,6 +1777,31 @@ export function MessageTimeline(props: {
         </div>
       )}
 
+      {pinnedDispatches.length > 0 && (
+        <div className="dispatch-capsule-list">
+          {pinnedDispatches.map((item) => {
+            const matchedApprovals = (props.pendingApprovals ?? []).filter(
+              (a) => a.dispatchId === item.block.dispatchId
+            );
+            return (
+              <BotDispatchCapsule
+                key={item.key}
+                block={item.block}
+                targetBot={props.botMap?.get(item.block.targetBotId)}
+                targetChannel={item.block.targetChannelId ? props.channelMap?.get(item.block.targetChannelId) : undefined}
+                liveProgress={props.dispatchProgressMap?.get(item.block.dispatchId)}
+                pendingApprovals={matchedApprovals}
+                mentionTokens={props.mentionTokens}
+                onJumpToSession={props.onJumpToSession}
+                onCancelDispatch={props.onCancelDispatch}
+                onDecideApproval={props.onDecideApproval}
+                onRework={props.onReworkDispatch}
+              />
+            );
+          })}
+        </div>
+      )}
+
       {finalItems.length > 0 && (
         <>
           {finalItems.map((item) => {
@@ -1717,6 +1833,48 @@ export function MessageTimeline(props: {
                     mentionTokens={props.mentionTokens}
                     onJumpToSession={props.onJumpToSession}
                   />
+                </div>
+              );
+            }
+            if (item.kind === "bot_dispatch") {
+              if (pinnedDispatches.some((d) => d.block.dispatchId === item.block.dispatchId)) {
+                return null;
+              }
+              const matchedApprovals = (props.pendingApprovals ?? []).filter(
+                (a) => a.dispatchId === item.block.dispatchId
+              );
+              return (
+                <div key={item.key} className="dispatch-capsule-inline">
+                  <BotDispatchCapsule
+                    block={item.block}
+                    targetBot={props.botMap?.get(item.block.targetBotId)}
+                    targetChannel={item.block.targetChannelId ? props.channelMap?.get(item.block.targetChannelId) : undefined}
+                    liveProgress={props.dispatchProgressMap?.get(item.block.dispatchId)}
+                    pendingApprovals={matchedApprovals}
+                    mentionTokens={props.mentionTokens}
+                    onJumpToSession={props.onJumpToSession}
+                    onCancelDispatch={props.onCancelDispatch}
+                    onDecideApproval={props.onDecideApproval}
+                    onRework={props.onReworkDispatch}
+                  />
+                </div>
+              );
+            }
+            if (item.kind === "group_milestone") {
+              return (
+                <div key={item.key} className="group-milestone-card">
+                  <div className="group-milestone-head">
+                    <span className="group-milestone-badge">Epoch #{item.block.epoch}</span>
+                    <span className="group-milestone-title">{item.block.title}</span>
+                    <span className="group-milestone-meta">
+                      归档 {item.block.archivedMessageCount} 条消息
+                    </span>
+                  </div>
+                  {item.block.summary && (
+                    <div className="group-milestone-summary">
+                      <MarkdownContent content={item.block.summary} mentionTokens={props.mentionTokens} />
+                    </div>
+                  )}
                 </div>
               );
             }

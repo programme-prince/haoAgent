@@ -10,6 +10,10 @@ import type {
 } from "../interface.js";
 import { probeCliBinary } from "../shared/process.js";
 import { discoverOpenCodeModels } from "./opencode/catalog.js";
+import {
+  fetchManagedCustomApiModels,
+  resolveOpenCodeAccountDirFromEnv,
+} from "../shared/custom-api-models.js";
 import { OpenCodeServerSession } from "./opencode/session.js";
 
 export * from "./opencode/catalog.js";
@@ -41,10 +45,12 @@ export class OpenCodeAdapter implements AgentRuntimeAdapter {
 
     try {
       const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
-      const [models, rawAuth] = await Promise.all([
-        discoverOpenCodeModels(bin),
+      const customAccountDir = resolveOpenCodeAccountDirFromEnv(env);
+      const [customModels, rawAuth] = await Promise.all([
+        fetchManagedCustomApiModels("opencode", customAccountDir),
         probeOpenCodeAuthStatus(bin, probeEnv),
       ]);
+      const models = customModels ?? (await discoverOpenCodeModels(bin));
       const hasBuiltInFreeModels = models.some((m) => m.id.startsWith("opencode/"));
       let auth = rawAuth;
       if (hasBuiltInFreeModels) {

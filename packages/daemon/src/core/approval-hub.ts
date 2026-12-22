@@ -58,11 +58,14 @@ export class ApprovalHub {
   }): { record: ApprovalRecord; promise: Promise<ApprovalResolution> } {
     const id = params.id || `apr_${crypto.randomBytes(6).toString("hex")}`;
     const now = new Date().toISOString();
+    const dispatchCtx = this.resolveActiveDispatchContext(params.channelId);
     const record: ApprovalRecord = {
       id,
       traceId: params.traceId,
       channelId: params.channelId,
       botId: params.botId,
+      ...(dispatchCtx.originGroupChannelId ? { originGroupChannelId: dispatchCtx.originGroupChannelId } : {}),
+      ...(dispatchCtx.dispatchId ? { dispatchId: dispatchCtx.dispatchId } : {}),
       actionType: params.actionType,
       summary: params.summary,
       detail: params.detail ?? {},
@@ -110,6 +113,21 @@ export class ApprovalHub {
       });
       params.signal?.addEventListener("abort", onAbort, { once: true });
       this.bus.emit(record.channelId, record.traceId, { type: "approval.requested", approval: record });
+      if (dispatchCtx.originGroupChannelId && dispatchCtx.dispatchId) {
+        const pendingInfo = this.countPendingApprovalsForChannel(record.channelId);
+        this.bus.emit(dispatchCtx.originGroupChannelId, record.traceId, { type: "approval.requested", approval: record });
+        this.bus.emit(dispatchCtx.originGroupChannelId, record.traceId, {
+          type: "dispatch.progress",
+          dispatchId: dispatchCtx.dispatchId,
+          originMessageId: dispatchCtx.originMessageId,
+          targetChannelId: record.channelId,
+          targetBotId: dispatchCtx.targetBotId || record.botId,
+          status: "waiting_approval",
+          activity: pendingInfo.needsHumanInput ? "等待回答提问" : `等待审批 (${pendingInfo.count})`,
+          pendingApprovals: pendingInfo.count,
+          needsHumanInput: pendingInfo.needsHumanInput,
+        });
+      }
       if (params.signal?.aborted) onAbort();
     });
 
@@ -157,6 +175,54 @@ export class ApprovalHub {
     return this.rowToRecord(updated);
   }
 
+  private resolveActiveDispatchContext(channelId: string): {
+    originGroupChannelId?: string;
+    dispatchId?: string;
+    originMessageId?: string;
+    targetBotId?: string;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT id, channel_id, origin_message_id, target_bot_id
+         FROM bot_dispatches
+         WHERE target_channel_id = ? AND terminal_json IS NULL
+         ORDER BY started_at_ms DESC LIMIT 1`
+      )
+      .get(channelId) as
+      | { id: string; channel_id: string; origin_message_id: string | null; target_bot_id: string }
+      | undefined;
+    if (!row) return {};
+    return {
+      originGroupChannelId: row.channel_id,
+      dispatchId: row.id,
+      originMessageId: row.origin_message_id ?? undefined,
+      targetBotId: row.target_bot_id || undefined,
+    };
+  }
+
+  private countPendingApprovalsForChannel(channelId: string): { count: number; needsHumanInput: boolean } {
+    const rows = this.db
+      .prepare("SELECT action_type, detail_json FROM approvals WHERE channel_id = ? AND status = 'pending'")
+      .all(channelId) as Array<{ action_type: string; detail_json: string }>;
+    let needsHumanInput = false;
+    for (const r of rows) {
+      if (r.action_type === "human_input") {
+        needsHumanInput = true;
+        break;
+      }
+      try {
+        const parsed = JSON.parse(r.detail_json) as { toolName?: string };
+        if (parsed.toolName === "AskUserQuestion") {
+          needsHumanInput = true;
+          break;
+        }
+      } catch {
+        // ignore malformed json
+      }
+    }
+    return { count: rows.length, needsHumanInput };
+  }
+
   private finishApproval(approvalId: string, waiter: ApprovalWaiter, resolution: ApprovalResolution): void {
     this.waiters.delete(approvalId);
     this.markResolved(approvalId, resolution.status, resolution.decidedBy, resolution.decisionNote);
@@ -196,10 +262,38 @@ export class ApprovalHub {
         decidedBy,
         decisionNote,
       });
+      const dispatchCtx = this.resolveActiveDispatchContext(row.channel_id);
+      if (dispatchCtx.originGroupChannelId && dispatchCtx.dispatchId) {
+        const pendingInfo = this.countPendingApprovalsForChannel(row.channel_id);
+        this.bus.emit(dispatchCtx.originGroupChannelId, row.trace_id, {
+          type: "approval.resolved",
+          approvalId,
+          status,
+          decidedBy,
+          decisionNote,
+        });
+        this.bus.emit(dispatchCtx.originGroupChannelId, row.trace_id, {
+          type: "dispatch.progress",
+          dispatchId: dispatchCtx.dispatchId,
+          originMessageId: dispatchCtx.originMessageId,
+          targetChannelId: row.channel_id,
+          targetBotId: dispatchCtx.targetBotId || "",
+          status: pendingInfo.count > 0 ? "waiting_approval" : "running",
+          activity:
+            pendingInfo.count > 0
+              ? pendingInfo.needsHumanInput
+                ? "等待回答提问"
+                : `等待审批 (${pendingInfo.count})`
+              : "审批已处理，继续执行",
+          pendingApprovals: pendingInfo.count,
+          needsHumanInput: pendingInfo.needsHumanInput,
+        });
+      }
     }
   }
 
   private rowToRecord(row: ApprovalRow): ApprovalRecord {
+    const dispatchCtx = row.status === "pending" ? this.resolveActiveDispatchContext(row.channel_id) : {};
     let detail: Record<string, unknown> = {};
     try {
       detail = JSON.parse(row.detail_json) as Record<string, unknown>;
@@ -211,6 +305,8 @@ export class ApprovalHub {
       traceId: row.trace_id,
       channelId: row.channel_id,
       botId: row.bot_id,
+      ...(dispatchCtx.originGroupChannelId ? { originGroupChannelId: dispatchCtx.originGroupChannelId } : {}),
+      ...(dispatchCtx.dispatchId ? { dispatchId: dispatchCtx.dispatchId } : {}),
       actionType: row.action_type,
       summary: row.summary,
       detail,

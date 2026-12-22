@@ -33,6 +33,9 @@ export interface ApprovalRecord {
   traceId: string;
   channelId: string;
   botId: string;
+  /** 若该审批发生在群聊派发的项目主会话中，记录冒泡目标群聊与派活 ID */
+  originGroupChannelId?: string;
+  dispatchId?: string;
   actionType: ApprovalActionType;
   summary: string;
   detail: Record<string, unknown>;
@@ -221,6 +224,22 @@ export type WsServerEvent =
   | { type: "channel.created"; channel: ChannelRecord }
   | { type: "channel.updated"; channel: ChannelRecord }
   | { type: "channel.stats_updated"; stats: import("./channel.js").ChannelSessionStats }
+  | {
+      type: "dispatch.progress";
+      dispatchId: string;
+      originMessageId?: string;
+      targetChannelId: string;
+      targetBotId: string;
+      status: import("./channel.js").BotDispatchStatus;
+      activity?: string;
+      pendingApprovals?: number;
+      needsHumanInput?: boolean;
+    }
+  | {
+      type: "group.digest.updated";
+      channelId: string;
+      digest: import("./channel.js").GroupContextDigest;
+    }
   | { type: "queue.updated"; queue: QueuedMessageRecord[] }
   | { type: "approval.requested"; approval: ApprovalRecord }
   | { type: "approval.resolved"; approvalId: string; status: ApprovalStatus; decidedBy: string; decisionNote?: string }

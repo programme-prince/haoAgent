@@ -490,6 +490,14 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       ) WHERE child.type = 'dm';
       COMMIT;`);
   }
+  if (!channelCols.some(column => column.name === "source_group_id")) {
+    db.exec("ALTER TABLE channels ADD COLUMN source_group_id TEXT REFERENCES channels(id) ON DELETE SET NULL");
+  }
+  if (!channelCols.some(column => column.name === "source_dispatch_id")) {
+    db.exec("ALTER TABLE channels ADD COLUMN source_dispatch_id TEXT");
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_channels_source_group
+    ON channels(source_group_id) WHERE source_group_id IS NOT NULL;`);
   // Safe incremental migration for existing dm_session_settings tables
   const sessionCols = (
     db.prepare("PRAGMA table_info(dm_session_settings)").all() as Array<{ name: string }>
@@ -595,16 +603,30 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       DELETE FROM conversation_turn_embeddings WHERE message_id = OLD.id;
     END;`);
   const dispatchCols = db.prepare("PRAGMA table_info(bot_dispatches)").all();
-  if (!dispatchCols.some(({ name }) => name === "callback_attempts") ||
-      !dispatchCols.some(({ name }) => name === "callback_retry_at_ms")) {
+  const dispatchNewCols: Array<[string, string]> = [
+    ["callback_attempts", "INTEGER NOT NULL DEFAULT 0"],
+    ["callback_retry_at_ms", "INTEGER NOT NULL DEFAULT 0"],
+    ["target_bot_id", "TEXT NOT NULL DEFAULT ''"],
+    ["target_channel_id", "TEXT REFERENCES channels(id) ON DELETE SET NULL"],
+    ["session_mode", "TEXT NOT NULL DEFAULT 'inline'"],
+    ["workspace_root", "TEXT NOT NULL DEFAULT ''"],
+    ["worktree_branch", "TEXT"],
+    ["expected_write", "INTEGER NOT NULL DEFAULT 1"],
+    ["task_title", "TEXT NOT NULL DEFAULT ''"],
+    ["prompt_text", "TEXT NOT NULL DEFAULT ''"],
+    ["result_summary", "TEXT NOT NULL DEFAULT ''"],
+    ["item_id", "TEXT"],
+    ["group_receipt_message_id", "TEXT REFERENCES messages(id) ON DELETE SET NULL"],
+    ["finished_at_ms", "INTEGER"],
+  ];
+  if (dispatchNewCols.some(([name]) => !dispatchCols.some((c) => c.name === name))) {
     db.exec("BEGIN IMMEDIATE");
     try {
       const columns = db.prepare("PRAGMA table_info(bot_dispatches)").all();
-      if (!columns.some(({ name }) => name === "callback_attempts")) {
-        db.exec("ALTER TABLE bot_dispatches ADD COLUMN callback_attempts INTEGER NOT NULL DEFAULT 0");
-      }
-      if (!columns.some(({ name }) => name === "callback_retry_at_ms")) {
-        db.exec("ALTER TABLE bot_dispatches ADD COLUMN callback_retry_at_ms INTEGER NOT NULL DEFAULT 0");
+      for (const [colName, colDef] of dispatchNewCols) {
+        if (!columns.some(({ name }) => name === colName)) {
+          db.exec(`ALTER TABLE bot_dispatches ADD COLUMN ${colName} ${colDef}`);
+        }
       }
       db.exec("COMMIT");
     } catch (error) {
@@ -612,6 +634,41 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
       throw error;
     }
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_dispatch_target_channel
+      ON bot_dispatches(target_channel_id) WHERE target_channel_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_dispatch_item_reuse
+      ON bot_dispatches(channel_id, target_bot_id, item_id, started_at_ms DESC)
+      WHERE item_id IS NOT NULL AND target_channel_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_dispatch_group_bot_ws
+      ON bot_dispatches(channel_id, target_bot_id, workspace_root, started_at_ms DESC)
+      WHERE target_channel_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS group_context_digests (
+      channel_id                TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+      epoch                     INTEGER NOT NULL DEFAULT 1,
+      digest_json               TEXT NOT NULL DEFAULT '{}',
+      digest_markdown           TEXT NOT NULL DEFAULT '',
+      covered_until_message_id  TEXT,
+      covered_message_count     INTEGER NOT NULL DEFAULT 0,
+      token_estimate            INTEGER NOT NULL DEFAULT 0,
+      updated_by                TEXT NOT NULL DEFAULT 'system',
+      updated_at                TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS group_epoch_archives (
+      id                 TEXT PRIMARY KEY,
+      channel_id         TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+      epoch              INTEGER NOT NULL,
+      title              TEXT NOT NULL,
+      summary_markdown   TEXT NOT NULL,
+      from_message_id    TEXT,
+      to_message_id      TEXT,
+      divider_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+      trigger_reason     TEXT NOT NULL,
+      created_at         TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_group_epoch_channel
+      ON group_epoch_archives(channel_id, epoch DESC);
+  `);
   const usageCols = (
     db.prepare("PRAGMA table_info(token_usage)").all() as Array<{ name: string }>
   ).map((c) => c.name);

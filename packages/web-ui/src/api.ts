@@ -9,6 +9,7 @@ import type {
   AiAccountLoginResult,
   AiAccountProvider,
   AiAccountRecord,
+  AiCustomApiTestResult,
   AiAccountsSnapshot,
   AppSettings,
   ApprovalRecord,
@@ -77,7 +78,9 @@ import type {
   TerminalGrantRecord,
   TerminalPermissionSet,
   ToolOutputSnapshot,
+  TestCustomApiConnectionInput,
   UpdateAiAccountInput,
+  UpsertCustomApiAccountInput,
   UpdateAiAccountsSettingsInput,
   UpdateAppSettingsInput,
   UpdateAutomationInput,
@@ -405,6 +408,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ accountIds }),
     }),
+  createCustomApiAccount: (provider: AiAccountProvider, input: UpsertCustomApiAccountInput) =>
+    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    ),
+  updateCustomApiAccount: (
+    provider: AiAccountProvider,
+    accountId: string,
+    input: UpsertCustomApiAccountInput
+  ) =>
+    request<{ account: AiAccountRecord; snapshot: AiAccountsSnapshot }>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api/${encodeURIComponent(accountId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      }
+    ),
+  testCustomApiConnection: (provider: AiAccountProvider, input: TestCustomApiConnectionInput) =>
+    request<AiCustomApiTestResult>(
+      `/api/v1/ai-accounts/${encodeURIComponent(provider)}/custom-api/test`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    ),
   removeAiAccount: (provider: AiAccountProvider, accountId: string) =>
     request<{ deleted: boolean; snapshot: AiAccountsSnapshot }>(
       `/api/v1/ai-accounts/${encodeURIComponent(provider)}/${encodeURIComponent(accountId)}`,
@@ -814,6 +845,49 @@ export const api = {
     ),
   getClaudeContext: (channelId: string) =>
     request<{ usage: ClaudeContextUsage | null }>(`/api/v1/channels/${encodeURIComponent(channelId)}/context-usage`),
+  listChannelDispatches: (groupId: string, limit = 50) =>
+    request<{ dispatches: import("@haoagent/shared").BotDispatchDetail[] }>(
+      `/api/v1/channels/${encodeURIComponent(groupId)}/dispatches?limit=${limit}`
+    ),
+  cancelGroupDispatch: (groupId: string, dispatchId: string) =>
+    request<{ cancelled: boolean }>(
+      `/api/v1/channels/${encodeURIComponent(groupId)}/dispatches/${encodeURIComponent(dispatchId)}/cancel`,
+      { method: "POST" }
+    ),
+  syncSessionToGroup: (sessionId: string, options?: { wakeMaster?: boolean; messageId?: string }) =>
+    request<{ groupId: string; receiptMessageId: string; summary: string; wokeMaster: boolean }>(
+      `/api/v1/channels/${encodeURIComponent(sessionId)}/sync-to-group`,
+      { method: "POST", body: JSON.stringify(options ?? {}) }
+    ),
+  getGroupDigest: (groupId: string) =>
+    request<{
+      digest: import("@haoagent/shared").GroupContextDigest | null;
+      archives: import("@haoagent/shared").GroupEpochArchive[];
+      masterContextUsage: ClaudeContextUsage | null;
+    }>(`/api/v1/channels/${encodeURIComponent(groupId)}/digest`),
+  updateGroupDigest: (
+    groupId: string,
+    patch: Partial<{
+      currentGoal: string;
+      decisions: import("@haoagent/shared").GroupDigestDecision[];
+      milestones: import("@haoagent/shared").GroupDigestMilestone[];
+      openQuestions: string[];
+      digestMarkdown: string;
+    }>
+  ) =>
+    request<{ digest: import("@haoagent/shared").GroupContextDigest }>(
+      `/api/v1/channels/${encodeURIComponent(groupId)}/digest`,
+      { method: "PATCH", body: JSON.stringify(patch) }
+    ),
+  createGroupMilestone: (groupId: string, title?: string) =>
+    request<{
+      archive: import("@haoagent/shared").GroupEpochArchive;
+      digest: import("@haoagent/shared").GroupContextDigest;
+      dividerMessageId: string;
+    }>(`/api/v1/channels/${encodeURIComponent(groupId)}/milestone`, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    }),
   listMessages: (channelId: string, limit = 100) =>
     request<{ messages: MessageRecord[] }>(`/api/v1/channels/${encodeURIComponent(channelId)}/messages?includeGroupReplies=1&limit=${limit}`),
   sendMessage: (

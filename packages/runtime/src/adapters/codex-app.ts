@@ -29,6 +29,7 @@ import {
   type StreamedCommandOutputState,
 } from "../shared/command-output.js";
 import { probeCliBinary } from "../shared/process.js";
+import { fetchManagedCustomApiModels } from "../shared/custom-api-models.js";
 import {
   AsyncEventQueue,
   type AgentRuntimeAdapter,
@@ -249,11 +250,29 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
+/**
+ * When a managed Codex account is configured as a third-party API relay (`custom-api.json`),
+ * query that relay's `/models` endpoint directly instead of falling back to Codex CLI's
+ * built-in GPT presets.
+ */
+export async function fetchCodexCustomApiModels(
+  codexHomeDir: string,
+  configDefaultModel?: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<RuntimeModelOption[] | null> {
+  return fetchManagedCustomApiModels("codex-app", codexHomeDir, {
+    fallbackDefaultModel: configDefaultModel,
+    fetchImpl,
+  });
+}
+
 async function fetchCodexLiveModels(bin: string, env?: Record<string, string>): Promise<RuntimeModelOption[]> {
   // Probe the account actually in use: a managed account overrides CODEX_HOME, so reading
   // ~/.codex here would report the system default's model/provider instead of the active one.
   const codexHomeDir = env?.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
   const { defaultModel, defaultEffort, catalogPath, providerBaseUrl } = readCodexConfigInfo(codexHomeDir);
+  const customModels = await fetchCodexCustomApiModels(codexHomeDir, defaultModel);
+  if (customModels !== null) return customModels;
   // Only `group/*` ids need the router's name, and probing a remote base URL can
   // take a second, so keep the lookup lazy and shared across all ids.
   let gatewayLabel: Promise<string> | undefined;

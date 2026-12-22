@@ -2,21 +2,38 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import {
   AI_ACCOUNT_PROVIDERS,
   type AiAccountAuthState,
+  type AiAccountKind,
   type AiAccountProvider,
   type AiAccountQuotaSnapshot,
   type AiAccountRecord,
   type AiAccountsSnapshot,
+  type AiCustomApiPublicConfig,
+  type AiCustomApiTestResult,
   type AiNativeCurrentAccountInfo,
   type AiProviderAccountGroup,
   type AiSystemDefaultAccountStatus,
   type RuntimeType,
+  type TestCustomApiConnectionInput,
   type UpdateAiAccountInput,
   type UpdateAiAccountsSettingsInput,
+  type UpsertCustomApiAccountInput,
 } from "@haoagent/shared";
+import {
+  buildCustomApiLaunchEnv,
+  extractBaseUrlHost,
+  normalizeCustomBaseUrl,
+  readStoredCustomApiConfig,
+  sanitizeClaudeCustomSettingsIfNeeded,
+  sanitizeCodexCustomConfigIfNeeded,
+  testCustomApiConnection,
+  toPublicCustomApiConfig,
+  writeCustomApiAccountFiles,
+  type StoredCustomApiConfig,
+} from "./ai-account-custom-api.js";
 import {
   NativeAntigravityCredentialBridge,
   parseAntigravityCredential,
@@ -38,6 +55,8 @@ import {
 interface PersistedAccountEntry {
   id: string;
   provider: AiAccountProvider;
+  accountKind?: AiAccountKind;
+  customApi?: AiCustomApiPublicConfig | null;
   displayName: string | null;
   email: string | null;
   providerAccountId: string | null;
@@ -121,21 +140,24 @@ const PROVIDER_META: Record<
     isolationMode: "env-home" | "native-vault";
     supportsDeviceLogin?: boolean;
     supportsTerminalLogin?: boolean;
+    supportsCustomApi?: boolean;
   }
 > = {
   "codex-app": {
     displayName: "OpenAI Codex",
-    subtitle: "通过隔离 CODEX_HOME 同时登录多个 OpenAI / ChatGPT 账号，共享 skills 与配置，一键切换",
+    subtitle: "通过隔离 CODEX_HOME 同时登录多个 OpenAI / ChatGPT 账号或接入第三方中转 API，共享 skills 与配置",
     isolationMode: "env-home",
     supportsDeviceLogin: true,
     supportsTerminalLogin: true,
+    supportsCustomApi: true,
   },
   "claude-sdk": {
     displayName: "Claude Code",
-    subtitle: "通过隔离 CLAUDE_CONFIG_DIR 同时登录多个 Anthropic 账号，共享 skills/plugins 与设置",
+    subtitle: "通过隔离 CLAUDE_CONFIG_DIR 同时登录多个 Anthropic 账号或接入第三方中转 API，共享 skills/plugins 与设置",
     isolationMode: "env-home",
     supportsDeviceLogin: false,
     supportsTerminalLogin: true,
+    supportsCustomApi: true,
   },
   antigravity: {
     displayName: "Antigravity (Google / Gemini)",
@@ -143,13 +165,15 @@ const PROVIDER_META: Record<
     isolationMode: "native-vault",
     supportsDeviceLogin: false,
     supportsTerminalLogin: true,
+    supportsCustomApi: false,
   },
   opencode: {
     displayName: "OpenCode",
-    subtitle: "通过隔离 XDG_DATA_HOME 同时管理多套 OpenCode 供应商凭证配置",
+    subtitle: "通过隔离 XDG 目录同时管理多套 OpenCode 供应商凭证或第三方兼容 API 配置",
     isolationMode: "env-home",
     supportsDeviceLogin: false,
     supportsTerminalLogin: true,
+    supportsCustomApi: true,
   },
 };
 
@@ -658,6 +682,11 @@ export class AiAccountStore {
           .map((item) => ({
             id: typeof item.id === "string" ? item.id : `acc_${crypto.randomBytes(6).toString("hex")}`,
             provider,
+            accountKind: item.accountKind === "custom-api" ? "custom-api" : "oauth",
+            customApi:
+              item.customApi && typeof item.customApi === "object"
+                ? (item.customApi as AiCustomApiPublicConfig)
+                : null,
             displayName: typeof item.displayName === "string" ? item.displayName : null,
             email: typeof item.email === "string" ? item.email : null,
             providerAccountId: typeof item.providerAccountId === "string" ? item.providerAccountId : null,
@@ -769,32 +798,95 @@ export class AiAccountStore {
     }
   }
 
-  private prepareCodexAccountHome(homeDir: string): void {
+  private clearStuckCodexBackfill(homeDir: string): void {
+    // Only reset stuck backfill DBs when we can prove no live Codex turn is using this
+    // provider. Without a checker we cannot distinguish a live backfill, so leave it alone.
+    if (!this.activeRuntimeChecker) return;
+    if (this.activeRuntimeChecker("codex-app")) return;
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(homeDir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      if (!/^state_\d+\.sqlite$/i.test(name)) continue;
+      const dbPath = path.join(homeDir, name);
+      let isStuck = false;
+      let db: DatabaseSync | null = null;
+      try {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        const row = db
+          .prepare("SELECT status FROM backfill_state WHERE status = 'running' LIMIT 1")
+          .get() as { status?: string } | undefined;
+        isStuck = row?.status === "running";
+      } catch {
+        // Table may not exist yet or file may be busy; leave it alone.
+      } finally {
+        try {
+          db?.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+      if (!isStuck) continue;
+      for (const suffix of ["", "-wal", "-shm"]) {
+        try {
+          const target = `${dbPath}${suffix}`;
+          if (fs.existsSync(target)) fs.unlinkSync(target);
+        } catch {
+          // ignore if locked
+        }
+      }
+    }
+  }
+
+  private prepareCodexAccountHome(homeDir: string, options?: { isCustomApi?: boolean }): void {
     this.assertOwnedAccountDir(homeDir);
     fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
     const sysHome = this.getSystemCodexHome();
-    copyFileIfAbsent(path.join(sysHome, "config.toml"), path.join(homeDir, "config.toml"));
+    const customConfig = readStoredCustomApiConfig(homeDir);
+    const isCustomApi = options?.isCustomApi ?? Boolean(customConfig);
+    // Do not copy system config.toml into custom-API accounts: it often carries another
+    // relay's model_catalog_json, reasoning effort, or model_providers.* overrides.
+    if (!isCustomApi) {
+      copyFileIfAbsent(path.join(sysHome, "config.toml"), path.join(homeDir, "config.toml"));
+    }
     for (const dirName of CODEX_SHARED_DIRS) {
       ensureDirLink(path.join(sysHome, dirName), path.join(homeDir, dirName));
     }
     for (const dirName of CODEX_HISTORY_DIRS) {
       const dest = path.join(homeDir, dirName);
-      if (this.state.shareCodexHistory) {
+      // Do not symlink system sessions into custom-API accounts: indexing hundreds of
+      // unrelated sessions on first boot triggers Codex SQLite backfill timeouts.
+      if (this.state.shareCodexHistory && !isCustomApi) {
         ensureDirLink(path.join(sysHome, dirName), dest);
       } else {
         removeDirLinkIfSymlink(dest);
       }
     }
+    if (isCustomApi) {
+      if (customConfig) sanitizeCodexCustomConfigIfNeeded(homeDir, customConfig);
+      this.clearStuckCodexBackfill(homeDir);
+    }
   }
 
-  private prepareClaudeAccountHome(homeDir: string): void {
+  private prepareClaudeAccountHome(homeDir: string, options?: { isCustomApi?: boolean }): void {
     this.assertOwnedAccountDir(homeDir);
     fs.mkdirSync(homeDir, { recursive: true, mode: 0o700 });
     const sysDir = this.getSystemClaudeConfigDir();
     for (const dirName of CLAUDE_SHARED_DIRS) {
       ensureDirLink(path.join(sysDir, dirName), path.join(homeDir, dirName));
     }
-    copyFileIfAbsent(path.join(sysDir, "settings.json"), path.join(homeDir, "settings.json"));
+    const customConfig = readStoredCustomApiConfig(homeDir);
+    const isCustomApi = options?.isCustomApi ?? Boolean(customConfig);
+    // Do not copy system settings.json into custom-API accounts: it may contain another
+    // relay's env, model, modelPicker, or effortLevel overrides.
+    if (!isCustomApi) {
+      copyFileIfAbsent(path.join(sysDir, "settings.json"), path.join(homeDir, "settings.json"));
+    } else if (customConfig) {
+      sanitizeClaudeCustomSettingsIfNeeded(homeDir, customConfig);
+    }
     copyFileIfAbsent(path.join(sysDir, "CLAUDE.md"), path.join(homeDir, "CLAUDE.md"));
   }
 
@@ -806,6 +898,25 @@ export class AiAccountStore {
 
   private refreshEnvIsolatedAccount(account: PersistedAccountEntry): void {
     if (!account.homeDir) return;
+    if (account.accountKind === "custom-api") {
+      const stored = readStoredCustomApiConfig(account.homeDir);
+      if (stored) {
+        const host = extractBaseUrlHost(stored.baseUrl);
+        account.authState = stored.apiKey ? "configured" : "unauthenticated";
+        account.planLabel = "自定义接口";
+        account.authMethod = "custom-api";
+        account.authDetail = stored.defaultModel
+          ? `${host} · ${stored.defaultModel}`
+          : host;
+        account.customApi = toPublicCustomApiConfig(account.provider, stored);
+      } else {
+        account.authState = "unauthenticated";
+        account.planLabel = "自定义接口";
+        account.authMethod = "custom-api";
+        account.authDetail = "未找到第三方 API 配置";
+      }
+      return;
+    }
     if (account.provider === "codex-app") {
       const parsed = parseCodexAuthFile(path.join(account.homeDir, "auth.json"));
       account.authState = parsed.authState;
@@ -1004,14 +1115,20 @@ export class AiAccountStore {
   getEnvForAccount(provider: AiAccountProvider, homeDir: string): Record<string, string> {
     if (provider === "codex-app") {
       this.prepareCodexAccountHome(homeDir);
+      const custom = readStoredCustomApiConfig(homeDir);
+      if (custom) return buildCustomApiLaunchEnv(provider, homeDir, custom);
       return { CODEX_HOME: homeDir };
     }
     if (provider === "claude-sdk") {
       this.prepareClaudeAccountHome(homeDir);
+      const custom = readStoredCustomApiConfig(homeDir);
+      if (custom) return buildCustomApiLaunchEnv(provider, homeDir, custom);
       return { CLAUDE_CONFIG_DIR: homeDir };
     }
     if (provider === "opencode") {
       this.prepareOpenCodeAccountHome(homeDir);
+      const custom = readStoredCustomApiConfig(homeDir);
+      if (custom) return buildCustomApiLaunchEnv(provider, homeDir, custom);
       return {
         XDG_DATA_HOME: path.join(homeDir, "data"),
         XDG_STATE_HOME: path.join(homeDir, "state"),
@@ -1157,6 +1274,7 @@ export class AiAccountStore {
         todayTokens: todayTokens.get(provider) ?? 0,
         supportsDeviceLogin: meta.supportsDeviceLogin,
         supportsTerminalLogin: meta.supportsTerminalLogin,
+        supportsCustomApi: meta.supportsCustomApi,
       };
     });
 
@@ -1539,6 +1657,181 @@ export class AiAccountStore {
     this.state.activeAccountIds.opencode = id;
     this.saveState();
     return { ...entry };
+  }
+
+  async upsertCustomApiAccount(
+    provider: AiAccountProvider,
+    input: UpsertCustomApiAccountInput,
+    accountId?: string
+  ): Promise<AiAccountRecord> {
+    if (!PROVIDER_META[provider].supportsCustomApi) {
+      throw new Error(`${PROVIDER_META[provider].displayName} 暂不支持第三方 API 接入`);
+    }
+    const baseUrl = normalizeCustomBaseUrl(input.baseUrl);
+    const displayName = input.displayName.trim();
+    // `undefined` on an update means "field not provided": preserve the stored model.
+    // An explicit null/empty string clears it.
+    const requestedDefaultModel =
+      input.defaultModel === undefined ? undefined : input.defaultModel?.trim() || null;
+    const nowIso = new Date(this.now()).toISOString();
+
+    let entry: PersistedAccountEntry;
+    let existingStored: StoredCustomApiConfig | null = null;
+    const isNewAccount = !accountId;
+    let originalHomeDir: string | undefined;
+    if (accountId) {
+      const found = this.state.accounts[provider].find((a) => a.id === accountId);
+      if (!found) throw new Error("未找到指定的 AI 账户");
+      if (found.accountKind !== "custom-api") {
+        throw new Error("该账户为官方登录账户，不能按第三方 API 配置编辑");
+      }
+      originalHomeDir = found.homeDir;
+      if (!found.homeDir) {
+        found.homeDir = this.buildManagedHomePath(provider, found.id);
+      }
+      entry = found;
+      existingStored = readStoredCustomApiConfig(found.homeDir);
+    } else {
+      const id = `acc_${crypto.randomBytes(6).toString("hex")}`;
+      const homeDir = this.buildManagedHomePath(provider, id);
+      entry = {
+        id,
+        provider,
+        accountKind: "custom-api",
+        customApi: null,
+        displayName,
+        email: null,
+        providerAccountId: null,
+        planLabel: "自定义接口",
+        authState: "configured",
+        authMethod: "custom-api",
+        authDetail: null,
+        homeDir,
+        paused: false,
+        cooldownUntil: null,
+        cooldownReason: null,
+        quota: null,
+        lastUsedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    }
+
+    const defaultModel =
+      requestedDefaultModel !== undefined ? requestedDefaultModel : existingStored?.defaultModel ?? null;
+
+    const incomingKey = input.apiKey?.trim() ?? "";
+    const effectiveKey = incomingKey || existingStored?.apiKey || "";
+    if (!effectiveKey) {
+      throw new Error("请填写 API Key");
+    }
+
+    const stored: StoredCustomApiConfig = {
+      baseUrl,
+      apiKey: effectiveKey,
+      defaultModel,
+      ...(provider === "claude-sdk"
+        ? { claudeAuthMode: input.claudeAuthMode ?? existingStored?.claudeAuthMode ?? "auth-token" }
+        : {}),
+      ...(provider === "codex-app"
+        ? { codexWireApi: input.codexWireApi ?? existingStored?.codexWireApi ?? "responses" }
+        : {}),
+      ...(provider === "opencode"
+        ? {
+            openCodeProtocol:
+              input.openCodeProtocol ?? existingStored?.openCodeProtocol ?? "openai",
+            models: Array.from(
+              new Set(
+                (input.models ?? existingStored?.models ?? [])
+                  .map((m) => m.trim())
+                  .filter(Boolean)
+              )
+            ),
+          }
+        : {}),
+    };
+
+    const homeDir = entry.homeDir!;
+    try {
+      if (provider === "codex-app") {
+        this.prepareCodexAccountHome(homeDir, { isCustomApi: true });
+      } else if (provider === "claude-sdk") {
+        this.prepareClaudeAccountHome(homeDir, { isCustomApi: true });
+      } else if (provider === "opencode") {
+        this.prepareOpenCodeAccountHome(homeDir);
+      }
+      writeCustomApiAccountFiles(provider, homeDir, displayName, stored);
+    } catch (error) {
+      // Never leave a half-created account in memory when writing its files fails.
+      if (isNewAccount) {
+        try {
+          const containerDir = provider === "opencode" ? homeDir : path.dirname(homeDir);
+          this.assertOwnedAccountDir(containerDir);
+          fs.rmSync(containerDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup errors
+        }
+      } else if (originalHomeDir !== undefined && originalHomeDir !== entry.homeDir) {
+        entry.homeDir = originalHomeDir;
+      }
+      throw error;
+    }
+
+    entry.displayName = displayName;
+    entry.accountKind = "custom-api";
+    entry.cooldownUntil = null;
+    entry.cooldownReason = null;
+    entry.updatedAt = nowIso;
+    this.refreshEnvIsolatedAccount(entry);
+    if (isNewAccount) this.state.accounts[provider].push(entry);
+
+    if (input.selectAfterSave || (isNewAccount && !this.state.activeAccountIds[provider])) {
+      this.state.activeAccountIds[provider] = entry.id;
+      entry.lastUsedAt = nowIso;
+    }
+
+    this.saveState();
+    return { ...entry };
+  }
+
+  async testCustomApiAccountConnection(
+    provider: AiAccountProvider,
+    input: TestCustomApiConnectionInput
+  ): Promise<AiCustomApiTestResult> {
+    if (!PROVIDER_META[provider].supportsCustomApi) {
+      throw new Error(`${PROVIDER_META[provider].displayName} 暂不支持第三方 API 接入`);
+    }
+    let stored: StoredCustomApiConfig | null = null;
+    if (input.accountId) {
+      const account = this.state.accounts[provider].find((a) => a.id === input.accountId);
+      if (account?.homeDir && account.accountKind === "custom-api") {
+        stored = readStoredCustomApiConfig(account.homeDir);
+      }
+    }
+    const baseUrl = input.baseUrl?.trim() || stored?.baseUrl || "";
+    const apiKey = input.apiKey?.trim() || stored?.apiKey || "";
+    if (!baseUrl) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        endpoint: "",
+        message: "请先填写 Base URL",
+      };
+    }
+    if (!apiKey) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        endpoint: "",
+        message: "请先填写 API Key",
+      };
+    }
+    return testCustomApiConnection(provider, {
+      baseUrl,
+      apiKey,
+      claudeAuthMode: input.claudeAuthMode ?? stored?.claudeAuthMode,
+      openCodeProtocol: input.openCodeProtocol ?? stored?.openCodeProtocol,
+    });
   }
 
   async selectAccount(
