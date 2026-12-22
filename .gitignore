@@ -17,3 +17,6 @@ coverage/
 
 # local docs (not published)
 /docs/
+
+# local reports
+/reports/

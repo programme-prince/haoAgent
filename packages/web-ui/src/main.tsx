@@ -5,6 +5,7 @@ import { App } from "./App.js";
 import { migrateAskSessions } from "./components/ask-session.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { WORKSPACE_TABS_STORAGE_KEY } from "./tab-utils.js";
+import { initThemeAccent } from "./theme-accent.js";
 import "@fontsource-variable/noto-sans-sc/wght.css";
 import "./fonts.css";
 import "./tokens.css";
@@ -33,6 +34,7 @@ function clearPersistedFileTabsAndReload(): void {
   window.location.reload();
 }
 
+initThemeAccent();
 migrateAskSessions();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

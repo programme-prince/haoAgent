@@ -62,7 +62,7 @@
   transform: translateX(-50%);
   border-radius: var(--radius-full);
   background:
-    radial-gradient(circle at 50% 48%, var(--badge-aura-1, rgba(217, 119, 87, 0.24)) 0%, transparent 64%),
+    radial-gradient(circle at 50% 48%, var(--badge-aura-1, rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.24)) 0%, transparent 64%),
     radial-gradient(circle at 28% 34%, var(--badge-aura-2, rgba(148, 197, 206, 0.2)) 0%, transparent 58%);
   filter: blur(22px);
   pointer-events: none;
@@ -568,7 +568,7 @@
   height: 76px;
   transform: translateX(-50%);
   border-radius: var(--radius-full);
-  background: radial-gradient(circle, var(--wall-aura, rgba(217, 119, 87, 0.16)) 0%, transparent 72%);
+  background: radial-gradient(circle, var(--wall-aura, rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.16)) 0%, transparent 72%);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-state-change-duration) var(--motion-state-change-easing);
@@ -598,12 +598,12 @@
   left: 50%;
   transform: translateX(-50%);
   pointer-events: none;
-  filter: drop-shadow(0 0 4px rgba(217, 119, 87, 0.28));
+  filter: drop-shadow(0 0 4px rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.28));
 }
 
 .token-wall-card.is-next {
   border-style: dashed;
-  border-color: rgba(217, 119, 87, 0.35);
+  border-color: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.35);
   background: rgba(255, 255, 255, 0.78);
 }
 
@@ -750,7 +750,7 @@
 }
 
 .token-compact-pill.is-unlocked {
-  border-color: rgba(217, 119, 87, 0.25);
+  border-color: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.25);
   background: var(--color-accent-soft);
   color: var(--color-primary);
 }

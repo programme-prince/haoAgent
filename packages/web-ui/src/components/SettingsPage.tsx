@@ -108,6 +108,7 @@ import {
   THOUGHT_TRANSLATION_PROVIDERS,
   useThoughtTranslationPrefs,
 } from "./ThoughtTranslation.js";
+import { ThemeAccentSettings } from "./ThemeAccentSettings.js";
 
 export type SettingsTab =
   | "usage"
@@ -3147,11 +3148,13 @@ export function SettingsPage(props: {
               <div className="settings-section-head">
                 <div>
                   <h3>外观</h3>
-                  <p>自定义聊天字体与排版、背景动效与思考自动翻译默认设置，偏好仅保存在本机。</p>
+                  <p>自定义全局主题色、聊天字体与排版、背景动效与思考自动翻译默认设置，偏好仅保存在本机。</p>
                 </div>
               </div>
 
-              <div className="cli-group-header">
+              <ThemeAccentSettings />
+
+              <div className="cli-group-header" style={{ marginTop: 24 }}>
                 <div className="cli-group-title-wrap">
                   <h4>聊天外观</h4>
                   <span className="status-pill muted">仅影响聊天与输入框</span>

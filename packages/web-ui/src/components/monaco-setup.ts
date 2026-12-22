@@ -76,10 +76,47 @@ import "monaco-editor/languages/definitions/xml/register.js";
 import "monaco-editor/languages/definitions/yaml/register.js";
 
 import { loader } from "@monaco-editor/react";
+import {
+  deriveThemeAccentTokens,
+  readThemeAccent,
+  subscribeThemeAccent,
+} from "../theme-accent.js";
 
 export const HAOAGENT_MONACO_THEME = "haoagent-vs-light";
 
 let configured = false;
+let themeSubscribed = false;
+
+function applyMonacoAccentTheme(accentHex: string): void {
+  // Inherit VS Code / Orca's built-in `vs` syntax palette while harmonizing chrome with DESIGN.md.
+  monaco.editor.defineTheme(HAOAGENT_MONACO_THEME, {
+    base: "vs",
+    inherit: true,
+    rules: [],
+    colors: {
+      "editor.background": "#ffffff",
+      "editor.foreground": "#161616",
+      "editorGutter.background": "#ffffff",
+      "editor.lineHighlightBackground": "#f7f5f4",
+      "editor.lineHighlightBorder": "#00000000",
+      "editorLineNumber.foreground": "#91888b",
+      "editorLineNumber.activeForeground": accentHex,
+      "editorCursor.foreground": "#161616",
+      "editor.selectionBackground": "#3366d030",
+      "editor.inactiveSelectionBackground": "#3366d018",
+      "editorIndentGuide.background1": "#eae7e5",
+      "editorIndentGuide.activeBackground1": "#cfc9c6",
+      "editorWidget.background": "#ffffff",
+      "editorWidget.border": "#dedad8",
+      "input.background": "#ffffff",
+      "input.border": "#dedad8",
+      "focusBorder": accentHex,
+      "scrollbarSlider.background": "#1414131c",
+      "scrollbarSlider.hoverBackground": "#14141333",
+      "scrollbarSlider.activeBackground": "#1414134d",
+    },
+  });
+}
 
 export function ensureMonacoConfigured(): typeof monaco {
   if (configured) return monaco;
@@ -169,34 +206,14 @@ export function ensureMonacoConfigured(): typeof monaco {
     trailingCommas: "ignore",
   });
 
-  // Inherit VS Code / Orca's built-in `vs` syntax palette while harmonizing chrome with DESIGN.md.
-  monaco.editor.defineTheme(HAOAGENT_MONACO_THEME, {
-    base: "vs",
-    inherit: true,
-    rules: [],
-    colors: {
-      "editor.background": "#ffffff",
-      "editor.foreground": "#161616",
-      "editorGutter.background": "#ffffff",
-      "editor.lineHighlightBackground": "#f7f5f4",
-      "editor.lineHighlightBorder": "#00000000",
-      "editorLineNumber.foreground": "#91888b",
-      "editorLineNumber.activeForeground": "#b55233",
-      "editorCursor.foreground": "#161616",
-      "editor.selectionBackground": "#3366d030",
-      "editor.inactiveSelectionBackground": "#3366d018",
-      "editorIndentGuide.background1": "#eae7e5",
-      "editorIndentGuide.activeBackground1": "#cfc9c6",
-      "editorWidget.background": "#ffffff",
-      "editorWidget.border": "#dedad8",
-      "input.background": "#ffffff",
-      "input.border": "#dedad8",
-      "focusBorder": "#b55233",
-      "scrollbarSlider.background": "#1414131c",
-      "scrollbarSlider.hoverBackground": "#14141333",
-      "scrollbarSlider.activeBackground": "#1414134d",
-    },
-  });
+  applyMonacoAccentTheme(deriveThemeAccentTokens(readThemeAccent().color).accent);
+  if (!themeSubscribed) {
+    themeSubscribed = true;
+    subscribeThemeAccent(() => {
+      applyMonacoAccentTheme(deriveThemeAccentTokens(readThemeAccent().color).accent);
+      monaco.editor.setTheme(HAOAGENT_MONACO_THEME);
+    });
+  }
 
   return monaco;
 }

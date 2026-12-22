@@ -16,6 +16,8 @@
   --ct-terracotta-hover: #c46343;
   --ct-terracotta-active: rgba(246, 136, 98, 0.26);
   --ct-terracotta-tint: #f6ded7;
+  --ct-terracotta-rgb: 217, 119, 87;
+  --ct-on-terracotta: #ffffff;
   --ct-ink-3: #91888b;
   --ct-ink-4: #b2acae;
   --ct-bubble: #f4f2f3;
@@ -385,7 +387,7 @@ body,
 .avatar.group {
   background: var(--ct-terracotta-tint);
   color: var(--color-accent);
-  border: 1px solid rgba(217, 119, 87, 0.28);
+  border: 1px solid rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.28);
 }
 
 .avatar.group-avatar {
@@ -394,7 +396,7 @@ body,
 
 .new-session-rt-btn:hover {
   background: var(--ct-terracotta-tint);
-  border-color: rgba(217, 119, 87, 0.42);
+  border-color: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.42);
   color: var(--color-accent-hover);
 }
 
@@ -412,8 +414,8 @@ body,
   width: 56px;
   height: 56px;
   border-radius: var(--radius-xl);
-  background: linear-gradient(155deg, #d97757 0%, #c46343 100%);
-  box-shadow: 0 8px 24px -6px rgba(217, 119, 87, 0.38), 0 2px 6px rgba(20, 20, 19, 0.08);
+  background: linear-gradient(155deg, var(--ct-terracotta) 0%, var(--ct-terracotta-hover) 100%);
+  box-shadow: 0 8px 24px -6px rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.38), 0 2px 6px rgba(20, 20, 19, 0.08);
 }
 
 .empty-brand-title {
@@ -699,7 +701,7 @@ body,
   border-radius: var(--radius-control);
   border: 1px solid transparent;
   background: var(--ct-terracotta);
-  color: #ffffff;
+  color: var(--ct-on-terracotta, #ffffff);
   transition: background var(--ct-motion-feedback) var(--ct-ease-settle),
     border-color var(--ct-motion-feedback) var(--ct-ease-settle),
     color var(--ct-motion-feedback) var(--ct-ease-settle),
@@ -754,7 +756,7 @@ body,
 
 .runtime-chip.active {
   background: var(--ct-terracotta-tint);
-  border-color: rgba(217, 119, 87, 0.28);
+  border-color: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.28);
   color: var(--color-accent-hover);
 }
 
@@ -833,7 +835,7 @@ body,
 
 .model-item.active {
   background: var(--ct-terracotta-tint);
-  border-color: rgba(217, 119, 87, 0.25);
+  border-color: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.25);
   color: var(--text);
 }
 

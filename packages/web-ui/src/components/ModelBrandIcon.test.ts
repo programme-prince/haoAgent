@@ -136,3 +136,58 @@ it("renders the Trae, OpenCode and Agnes marks", () => {
   expect(opencode).toContain("#000000");
   expect(agnes).toContain("#3248AF");
 });
+
+it("resolves and renders Hunyuan, Space Bunny and WorkBuddy marks", () => {
+  // Family marks beat the serving platform (WorkBuddy).
+  expect(
+    resolveModelBrand({ modelId: "workbuddy/hy4-flash", modelLabel: "Hy4 flash (FREE)", providerId: "workbuddy", providerLabel: "workbuddy" })
+  ).toBe("hunyuan");
+  expect(
+    resolveModelBrand({ modelId: "tencent/hunyuan-turbo", modelLabel: "Hunyuan Turbo" })
+  ).toBe("hunyuan");
+  expect(
+    resolveModelBrand({ modelId: "workbuddy/space-bunny", modelLabel: "Space Bunny", providerId: "workbuddy", providerLabel: "workbuddy" })
+  ).toBe("spacebunny");
+  expect(
+    resolveModelBrand({ modelId: "stealth/space-bunny-alpha", modelLabel: "Space Bunny Alpha" })
+  ).toBe("spacebunny");
+  expect(
+    resolveModelBrand({ modelId: "workbuddy/deepseek-v4.1-flash", modelLabel: "DeepSeek V4.1 Flash", providerId: "workbuddy", providerLabel: "workbuddy" })
+  ).toBe("deepseek");
+  expect(
+    resolveModelBrand({ modelId: "workbuddy/minimax-m4-highspeed", modelLabel: "MiniMax-M4-Highspeed", providerId: "workbuddy", providerLabel: "workbuddy" })
+  ).toBe("minimax");
+  // Unknown models under WorkBuddy fall back to the WorkBuddy platform mark.
+  expect(
+    resolveModelBrand({ modelId: "workbuddy/custom-preview", modelLabel: "Custom Preview", providerId: "workbuddy", providerLabel: "workbuddy" })
+  ).toBe("workbuddy");
+  // Avoid false-positive matches on "hy" substrings or user-named routing groups.
+  expect(
+    resolveModelBrand({ modelId: "hyperbolic/llama-3", modelLabel: "Llama 3" })
+  ).toBe("meta");
+  expect(
+    resolveModelBrand({ modelId: "local/hybrid-router", modelLabel: "Hybrid Router" })
+  ).toBe("generic");
+  expect(
+    resolveModelBrand({ modelId: "group/workbuddy", modelLabel: "WorkBuddy", providerId: "group", providerLabel: "Routing group" })
+  ).toBe("generic");
+
+  const hunyuan = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, { modelId: "workbuddy/hy4-flash", modelLabel: "Hy4 flash (FREE)", providerId: "workbuddy", providerLabel: "workbuddy" })
+  );
+  const spacebunny = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, { modelId: "workbuddy/space-bunny", modelLabel: "Space Bunny", providerId: "workbuddy", providerLabel: "workbuddy" })
+  );
+  const workbuddy = renderToStaticMarkup(
+    React.createElement(ModelBrandIcon, { modelId: "workbuddy/custom-preview", modelLabel: "Custom Preview", providerId: "workbuddy", providerLabel: "workbuddy" })
+  );
+  expect(hunyuan).toContain("#0055E9");
+  expect(hunyuan).toContain("#00BCFF");
+  expect(hunyuan).not.toContain("ag-brand-mono");
+  expect(spacebunny).toContain("#1E1B4B");
+  expect(spacebunny).toContain("#67E8F9");
+  expect(spacebunny).not.toContain("ag-brand-mono");
+  expect(workbuddy).toContain("#0ec8a9");
+  expect(workbuddy).toContain("#01c886");
+  expect(workbuddy).not.toContain("ag-brand-mono");
+});
