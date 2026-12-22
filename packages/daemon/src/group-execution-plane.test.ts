@@ -493,7 +493,7 @@ describe("group execution plane integration", () => {
       await waitForCondition(() => ![...activeTurns.values()].some((t) => t.dispatchId === dispatchId));
       await new Promise((resolve) => setTimeout(resolve, 80));
 
-      expect(daemon.collabEngine.isSessionBusy?.(targetChannelId)).toBeFalsy;
+      expect(daemon.collabEngine["isSessionBusy"](targetChannelId)).toBe(false);
       const dispatches = daemon.collabEngine.listChannelDispatches(group.id);
       const row = dispatches.find((d) => d.id === dispatchId);
       expect(row?.status).toBe("cancelled");
