@@ -2954,11 +2954,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
         }
         if (action === "digest" && req.method === "PATCH") {
-          const body = (await readJsonBody(req).catch(() => ({}))) as Parameters<
-            typeof collabEngine.updateGroupDigest
-          >[1];
+          let body: unknown;
           try {
-            return sendJson(res, 200, { digest: collabEngine.updateGroupDigest(channelId, body) });
+            body = await readJsonBody(req);
+          } catch {
+            return sendJson(res, 400, { error: "请求体不是有效的 JSON" });
+          }
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return sendJson(res, 400, { error: "状态卡更新内容必须是 JSON 对象" });
+          }
+          try {
+            return sendJson(res, 200, { digest: collabEngine.updateGroupDigest(channelId, body as Parameters<
+              typeof collabEngine.updateGroupDigest
+            >[1]) });
           } catch (error) {
             return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
           }

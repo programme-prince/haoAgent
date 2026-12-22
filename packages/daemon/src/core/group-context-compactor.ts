@@ -105,18 +105,131 @@ export function formatDigestMarkdown(payload: DigestPayload): string {
     : combined;
 }
 
+function normalizeDecision(raw: unknown): GroupDigestDecision | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+  if (!summary) return null;
+  return {
+    summary,
+    ...(typeof rec.messageId === "string" && rec.messageId.trim() ? { messageId: rec.messageId.trim() } : {}),
+    ...(typeof rec.decidedAt === "string" && rec.decidedAt.trim() ? { decidedAt: rec.decidedAt.trim() } : {}),
+  };
+}
+
+function normalizeMilestone(raw: unknown): GroupDigestMilestone | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const title = typeof rec.title === "string" ? rec.title.trim() : "";
+  if (!title) return null;
+  return {
+    title,
+    outcome: typeof rec.outcome === "string" ? rec.outcome.trim() : "",
+    ...(typeof rec.botId === "string" && rec.botId.trim() ? { botId: rec.botId.trim() } : {}),
+    ...(typeof rec.sessionId === "string" && rec.sessionId.trim() ? { sessionId: rec.sessionId.trim() } : {}),
+    ...(typeof rec.branch === "string" && rec.branch.trim() ? { branch: rec.branch.trim() } : {}),
+  };
+}
+
+function normalizeOpenQuestion(raw: unknown): string | null {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function emptyDigestPayload(): DigestPayload {
+  return { currentGoal: "", decisions: [], milestones: [], openQuestions: [] };
+}
+
 function safeParsePayload(raw: string): DigestPayload {
   try {
-    const parsed = JSON.parse(raw) as Partial<DigestPayload>;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return emptyDigestPayload();
+    const rec = parsed as Record<string, unknown>;
     return {
-      currentGoal: typeof parsed.currentGoal === "string" ? parsed.currentGoal : "",
-      decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [],
-      milestones: Array.isArray(parsed.milestones) ? parsed.milestones : [],
-      openQuestions: Array.isArray(parsed.openQuestions) ? parsed.openQuestions : [],
+      currentGoal: typeof rec.currentGoal === "string" ? rec.currentGoal : "",
+      decisions: Array.isArray(rec.decisions)
+        ? rec.decisions.map(normalizeDecision).filter((item): item is GroupDigestDecision => item !== null)
+        : [],
+      milestones: Array.isArray(rec.milestones)
+        ? rec.milestones.map(normalizeMilestone).filter((item): item is GroupDigestMilestone => item !== null)
+        : [],
+      openQuestions: Array.isArray(rec.openQuestions)
+        ? rec.openQuestions.map(normalizeOpenQuestion).filter((item): item is string => item !== null)
+        : [],
     };
   } catch {
-    return { currentGoal: "", decisions: [], milestones: [], openQuestions: [] };
+    return emptyDigestPayload();
   }
+}
+
+type DigestPatchInput = Partial<{
+  currentGoal: string;
+  decisions: GroupDigestDecision[];
+  milestones: GroupDigestMilestone[];
+  openQuestions: string[];
+  digestMarkdown: string;
+}>;
+
+/**
+ * Validate a user digest PATCH before it can touch storage. Empty bodies, wrong field
+ * types and malformed list items are rejected so an invalid PATCH never locks or wipes
+ * a good status card.
+ */
+export function validateDigestPatch(rawPatch: unknown): DigestPatchInput {
+  if (!rawPatch || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
+    throw new Error("状态卡更新内容必须是 JSON 对象");
+  }
+  const rec = rawPatch as Record<string, unknown>;
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(rec, key);
+  const patch: DigestPatchInput = {};
+  let fields = 0;
+
+  if (has("currentGoal")) {
+    if (typeof rec.currentGoal !== "string") throw new Error("currentGoal 必须是字符串");
+    patch.currentGoal = rec.currentGoal;
+    fields++;
+  }
+  if (has("digestMarkdown")) {
+    if (typeof rec.digestMarkdown !== "string" || !rec.digestMarkdown.trim()) {
+      throw new Error("状态卡 Markdown 内容不能为空");
+    }
+    patch.digestMarkdown = rec.digestMarkdown;
+    fields++;
+  }
+  if (has("decisions")) {
+    if (!Array.isArray(rec.decisions)) throw new Error("decisions 必须是数组");
+    const normalized: GroupDigestDecision[] = [];
+    for (const item of rec.decisions) {
+      const value = normalizeDecision(item);
+      if (!value) throw new Error("decisions 包含非法条目");
+      normalized.push(value);
+    }
+    patch.decisions = normalized;
+    fields++;
+  }
+  if (has("milestones")) {
+    if (!Array.isArray(rec.milestones)) throw new Error("milestones 必须是数组");
+    const normalized: GroupDigestMilestone[] = [];
+    for (const item of rec.milestones) {
+      const value = normalizeMilestone(item);
+      if (!value) throw new Error("milestones 包含非法条目");
+      normalized.push(value);
+    }
+    patch.milestones = normalized;
+    fields++;
+  }
+  if (has("openQuestions")) {
+    if (!Array.isArray(rec.openQuestions)) throw new Error("openQuestions 必须是数组");
+    const normalized: string[] = [];
+    for (const item of rec.openQuestions) {
+      const value = normalizeOpenQuestion(item);
+      if (!value) throw new Error("openQuestions 包含非法条目");
+      normalized.push(value);
+    }
+    patch.openQuestions = normalized;
+    fields++;
+  }
+  if (fields === 0) throw new Error("状态卡更新内容不能为空");
+  return patch;
 }
 
 export function buildDeterministicFallbackDigest(
@@ -172,12 +285,18 @@ export function buildDeterministicFallbackDigest(
 }
 
 export class GroupContextCompactor {
+  private readonly compactionChains = new Map<string, Promise<GroupContextDigest | null>>();
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly botRegistry: BotRegistry,
     private readonly eventBus: DaemonEventBus,
     private summarizer?: GroupDigestSummarizer
   ) {}
+
+  hasPendingCompaction(channelId: string): boolean {
+    return this.compactionChains.has(channelId);
+  }
 
   setSummarizer(fn: GroupDigestSummarizer | undefined): void {
     this.summarizer = fn;
@@ -221,13 +340,43 @@ export class GroupContextCompactor {
     channelId: string,
     options?: { keepTail?: number; force?: boolean }
   ): Promise<GroupContextDigest | null> {
+    // Serialize compactions per channel so an auto-compaction cannot clobber a manual
+    // PATCH (or another compaction) that ran while its summarizer was awaiting.
+    const previous = this.compactionChains.get(channelId) ?? Promise.resolve(null);
+    const next = previous
+      .catch(() => null)
+      .then(() => this.compactGroupChannelOnce(channelId, options));
+    let tracked: Promise<GroupContextDigest | null>;
+    const cleanup = () => {
+      if (this.compactionChains.get(channelId) === tracked) {
+        this.compactionChains.delete(channelId);
+      }
+    };
+    tracked = next.then(
+      (result) => {
+        cleanup();
+        return result;
+      },
+      (error) => {
+        cleanup();
+        throw error;
+      }
+    );
+    this.compactionChains.set(channelId, tracked);
+    return tracked;
+  }
+
+  private async compactGroupChannelOnce(
+    channelId: string,
+    options?: { keepTail?: number; force?: boolean }
+  ): Promise<GroupContextDigest | null> {
     const keepTail = Math.max(0, options?.keepTail ?? DEFAULT_TAIL_MESSAGES);
     const existingRow = this.db
       .prepare("SELECT * FROM group_context_digests WHERE channel_id = ?")
       .get(channelId) as DigestRow | undefined;
     const existingPayload = existingRow
       ? safeParsePayload(existingRow.digest_json)
-      : { currentGoal: "", decisions: [], milestones: [], openQuestions: [] };
+      : emptyDigestPayload();
 
     const pendingRows = this.listDoneMessagesAfter(channelId, existingRow?.covered_until_message_id ?? null);
     const archivable = pendingRows.length > keepTail ? pendingRows.slice(0, pendingRows.length - keepTail) : [];
@@ -235,64 +384,70 @@ export class GroupContextCompactor {
       return existingRow ? this.rowToDigest(existingRow) : null;
     }
 
-    const userLocked = existingRow?.updated_by === "user" && !options?.force;
+    // A manual edit locks the card: neither auto-compaction nor a forced milestone
+    // rollover may overwrite the user's Markdown/payload.
+    const userLocked = existingRow?.updated_by === "user";
     let nextPayload: DigestPayload = existingPayload;
-    if (archivable.length > 0) {
+    if (archivable.length > 0 && !userLocked) {
       if (this.summarizer) {
         try {
           const summarized = await this.summarizer({ existing: existingPayload, messages: archivable });
           if (summarized) {
             nextPayload = {
-              currentGoal: userLocked
-                ? existingPayload.currentGoal
-                : typeof summarized.currentGoal === "string"
+              currentGoal:
+                typeof summarized.currentGoal === "string"
                   ? summarized.currentGoal
                   : existingPayload.currentGoal,
-              decisions: userLocked
-                ? existingPayload.decisions
-                : Array.isArray(summarized.decisions)
-                  ? summarized.decisions
-                  : existingPayload.decisions,
+              decisions: Array.isArray(summarized.decisions)
+                ? summarized.decisions.map(normalizeDecision).filter((d): d is GroupDigestDecision => d !== null)
+                : existingPayload.decisions,
               milestones: Array.isArray(summarized.milestones)
-                ? summarized.milestones
+                ? summarized.milestones.map(normalizeMilestone).filter((m): m is GroupDigestMilestone => m !== null)
                 : existingPayload.milestones,
-              openQuestions: userLocked
-                ? existingPayload.openQuestions
-                : Array.isArray(summarized.openQuestions)
-                  ? summarized.openQuestions
-                  : existingPayload.openQuestions,
+              openQuestions: Array.isArray(summarized.openQuestions)
+                ? summarized.openQuestions.map(normalizeOpenQuestion).filter((q): q is string => q !== null)
+                : existingPayload.openQuestions,
             };
           } else {
-            const fallback = buildDeterministicFallbackDigest(existingPayload, archivable);
-            nextPayload = userLocked
-              ? { ...existingPayload, milestones: fallback.milestones }
-              : fallback;
+            nextPayload = buildDeterministicFallbackDigest(existingPayload, archivable);
           }
         } catch {
-          const fallback = buildDeterministicFallbackDigest(existingPayload, archivable);
-          nextPayload = userLocked
-            ? { ...existingPayload, milestones: fallback.milestones }
-            : fallback;
+          nextPayload = buildDeterministicFallbackDigest(existingPayload, archivable);
         }
       } else {
-        const fallback = buildDeterministicFallbackDigest(existingPayload, archivable);
-        nextPayload = userLocked
-          ? { ...existingPayload, milestones: fallback.milestones }
-          : fallback;
+        nextPayload = buildDeterministicFallbackDigest(existingPayload, archivable);
       }
     }
 
-    const markdown =
-      userLocked && existingRow?.digest_markdown
-        ? existingRow.digest_markdown
-        : formatDigestMarkdown(nextPayload);
-    const coveredUntil =
-      archivable.length > 0
-        ? archivable[archivable.length - 1].id
-        : existingRow?.covered_until_message_id ?? null;
-    const coveredCount = (existingRow?.covered_message_count ?? 0) + archivable.length;
-    const epoch = existingRow?.epoch ?? 1;
-    const updatedBy: "system" | "user" = userLocked ? "user" : "system";
+    // Re-read after the async summarizer: a user PATCH may have landed while awaiting.
+    const latestRow = this.db
+      .prepare("SELECT * FROM group_context_digests WHERE channel_id = ?")
+      .get(channelId) as DigestRow | undefined;
+    const latestLocked = latestRow?.updated_by === "user" || userLocked;
+    const lockedRow = latestRow?.updated_by === "user" ? latestRow : existingRow?.updated_by === "user" ? existingRow : undefined;
+    let finalPayload: DigestPayload;
+    let markdown: string;
+    let updatedBy: "system" | "user";
+    if (latestLocked && lockedRow) {
+      finalPayload = safeParsePayload(lockedRow.digest_json);
+      markdown = typeof lockedRow.digest_markdown === "string" ? lockedRow.digest_markdown : "";
+      updatedBy = "user";
+    } else {
+      finalPayload = nextPayload;
+      markdown = formatDigestMarkdown(nextPayload);
+      updatedBy = "system";
+    }
+
+    const baseRow = latestRow ?? existingRow;
+    let coveredUntil = baseRow?.covered_until_message_id ?? null;
+    let newlyCovered = archivable.length;
+    if (coveredUntil && archivable.length > 0 && coveredUntil >= archivable[archivable.length - 1].id) {
+      // The base row already advanced past this batch (e.g. an overlapping run); keep its watermark.
+      newlyCovered = 0;
+    }
+    if (newlyCovered > 0) coveredUntil = archivable[archivable.length - 1].id;
+    const coveredCount = (baseRow?.covered_message_count ?? 0) + newlyCovered;
+    const epoch = baseRow?.epoch ?? 1;
     const now = new Date().toISOString();
     const tokenEstimate = estimateDigestTokens(markdown);
 
@@ -314,7 +469,7 @@ export class GroupContextCompactor {
       .run(
         channelId,
         epoch,
-        JSON.stringify(nextPayload),
+        JSON.stringify(finalPayload),
         markdown,
         coveredUntil,
         coveredCount,
@@ -332,33 +487,26 @@ export class GroupContextCompactor {
     return saved;
   }
 
-  updateDigestByUser(
-    channelId: string,
-    patch: Partial<{
-      currentGoal: string;
-      decisions: GroupDigestDecision[];
-      milestones: GroupDigestMilestone[];
-      openQuestions: string[];
-      digestMarkdown: string;
-    }>
-  ): GroupContextDigest {
+  updateDigestByUser(channelId: string, patch: DigestPatchInput): GroupContextDigest {
+    const validated = validateDigestPatch(patch);
     const existingRow = this.db
       .prepare("SELECT * FROM group_context_digests WHERE channel_id = ?")
       .get(channelId) as DigestRow | undefined;
     const basePayload = existingRow
       ? safeParsePayload(existingRow.digest_json)
-      : { currentGoal: "", decisions: [], milestones: [], openQuestions: [] };
+      : emptyDigestPayload();
 
     const nextPayload: DigestPayload = {
-      currentGoal: typeof patch.currentGoal === "string" ? patch.currentGoal : basePayload.currentGoal,
-      decisions: Array.isArray(patch.decisions) ? patch.decisions : basePayload.decisions,
-      milestones: Array.isArray(patch.milestones) ? patch.milestones : basePayload.milestones,
-      openQuestions: Array.isArray(patch.openQuestions) ? patch.openQuestions : basePayload.openQuestions,
+      currentGoal: validated.currentGoal !== undefined ? validated.currentGoal : basePayload.currentGoal,
+      decisions: validated.decisions !== undefined ? validated.decisions : basePayload.decisions,
+      milestones: validated.milestones !== undefined ? validated.milestones : basePayload.milestones,
+      openQuestions: validated.openQuestions !== undefined ? validated.openQuestions : basePayload.openQuestions,
     };
     const markdown =
-      typeof patch.digestMarkdown === "string"
-        ? patch.digestMarkdown.trim().slice(0, MAX_DIGEST_MARKDOWN_CHARS)
+      validated.digestMarkdown !== undefined
+        ? validated.digestMarkdown.trim().slice(0, MAX_DIGEST_MARKDOWN_CHARS)
         : formatDigestMarkdown(nextPayload);
+    if (!markdown.trim()) throw new Error("状态卡内容不能为空");
     const now = new Date().toISOString();
     const epoch = existingRow?.epoch ?? 1;
     const coveredUntil = existingRow?.covered_until_message_id ?? null;
@@ -513,19 +661,27 @@ export class GroupContextCompactor {
 
   private rowToDigest(row: DigestRow): GroupContextDigest {
     const payload = safeParsePayload(row.digest_json);
+    const markdown = typeof row.digest_markdown === "string" ? row.digest_markdown : "";
+    const epoch = Number.isFinite(Number(row.epoch)) && Number(row.epoch) > 0 ? Number(row.epoch) : 1;
+    const coveredMessageCount = Number.isFinite(Number(row.covered_message_count))
+      ? Math.max(0, Number(row.covered_message_count))
+      : 0;
+    const tokenEstimate = Number.isFinite(Number(row.token_estimate))
+      ? Math.max(0, Number(row.token_estimate))
+      : estimateDigestTokens(markdown);
     return {
       channelId: row.channel_id,
-      epoch: row.epoch,
+      epoch,
       currentGoal: payload.currentGoal,
       decisions: payload.decisions,
       milestones: payload.milestones,
       openQuestions: payload.openQuestions,
-      digestMarkdown: row.digest_markdown,
-      coveredUntilMessageId: row.covered_until_message_id,
-      coveredMessageCount: row.covered_message_count,
-      tokenEstimate: row.token_estimate,
-      updatedBy: row.updated_by,
-      updatedAt: row.updated_at,
+      digestMarkdown: markdown,
+      coveredUntilMessageId: typeof row.covered_until_message_id === "string" ? row.covered_until_message_id : null,
+      coveredMessageCount,
+      tokenEstimate,
+      updatedBy: row.updated_by === "user" ? "user" : "system",
+      updatedAt: typeof row.updated_at === "string" ? row.updated_at : "",
     };
   }
 }

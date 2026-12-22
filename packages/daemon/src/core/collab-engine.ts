@@ -482,6 +482,8 @@ export class CollabEngine implements HubBackendBridge {
     string,
     Set<{ dispatchId: string; botId: string; targetChannelId: string; expectedWrite: boolean }>
   >();
+  private readonly autoCompactingGroups = new Set<string>();
+  private readonly dispatchSettlementClaims = new Set<string>();
   private readonly dispatchProgressThrottle = new Map<string, number>();
   private readonly traceTurnCounts = new Map<string, number>();
   private readonly lastSeenFileHashes = new Map<string, { soul: string; memory: string }>();
@@ -1701,6 +1703,46 @@ export class CollabEngine implements HubBackendBridge {
       digest,
       dividerMessageId: dividerMsg.id,
     };
+  }
+
+  private scheduleGroupAutoCompaction(channelId: string): void {
+    if (this.deliveryStopped || this.autoCompactingGroups.has(channelId)) return;
+    const channel = this.getChannel(channelId);
+    if (!channel || channel.type !== "group" || channel.archived) return;
+    if (this.groupCompactor.hasPendingCompaction(channelId)) return;
+    let needed = false;
+    try {
+      needed = this.groupCompactor.shouldAutoCompact(channelId);
+    } catch {
+      return;
+    }
+    if (!needed) return;
+    this.autoCompactingGroups.add(channelId);
+    setImmediate(() => {
+      let succeeded = false;
+      void (async () => {
+        try {
+          if (this.deliveryStopped) return;
+          // Re-check inside the deferred task: another caller may have compacted meanwhile.
+          if (!this.groupCompactor.shouldAutoCompact(channelId)) return;
+          await this.groupCompactor.compactGroupChannel(channelId);
+          succeeded = true;
+        } catch (error) {
+          console.warn("Group auto compaction failed", error);
+        } finally {
+          this.autoCompactingGroups.delete(channelId);
+          if (succeeded && !this.deliveryStopped) {
+            try {
+              if (this.groupCompactor.shouldAutoCompact(channelId)) {
+                this.scheduleGroupAutoCompaction(channelId);
+              }
+            } catch {
+              // best-effort re-schedule only
+            }
+          }
+        }
+      })();
+    });
   }
 
   async getChannelContextUsage(channelId: string) {
@@ -2928,6 +2970,13 @@ export class CollabEngine implements HubBackendBridge {
       // The receipt handler schedules the next wake after a successful delivery.
       if (!params.traceId.startsWith("wake_task_")) this.scheduleTaskDelivery(channel.id);
       this.scheduleDispatchCallbacks(channel.id);
+      if (channel.type === "group") {
+        try {
+          this.scheduleGroupAutoCompaction(channel.id);
+        } catch {
+          // Auto compaction is best-effort and must never disturb the reply path.
+        }
+      }
     }
   }
 
