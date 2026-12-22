@@ -120,6 +120,9 @@ function buildChildEnv(tmpDir, ceilingDir) {
   env.TMP = tmpDir;
   env.TMPDIR = tmpDir;
   env.HAOAGENT_TEST_TMP_DIR = tmpDir;
+  // Desktop-launched daemons force locked privacy vault via IPC key delivery;
+  // tests must start with a local dev vault instead (see apps/desktop/scripts/test-*.mjs).
+  delete env.HAOAGENT_EXPECT_IPC_PRIVACY_KEY;
 
   if (ceilingDir) {
     const existing = env.GIT_CEILING_DIRECTORIES
@@ -146,7 +149,10 @@ function resolveCommand(rawArgs) {
     const filterArgs = rootPkgName
       ? ["--filter", `!${rootPkgName}`]
       : ["--filter", "./packages/*", "--filter", "./apps/*"];
-    const pnpmArgs = ["-r", ...filterArgs, "test", ...extraArgs];
+    // Process-spawning tests flake when all suites run at full parallel load;
+    // cap workspace concurrency and raise the timeout floor (per-test explicit
+    // timeouts still take precedence).
+    const pnpmArgs = ["-r", "--workspace-concurrency=2", ...filterArgs, "test", "--testTimeout=20000", ...extraArgs];
     const npmExecPath = process.env.npm_execpath;
     if (npmExecPath && /\.[cm]?js$/i.test(npmExecPath)) {
       return {

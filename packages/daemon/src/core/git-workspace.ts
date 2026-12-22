@@ -66,6 +66,15 @@ async function registeredWorktrees(root: string): Promise<RegisteredWorktree[]> 
   });
 }
 
+export async function listRegisteredWorktrees(directory: string): Promise<{
+  root: string;
+  prefix: string;
+  worktrees: RegisteredWorktree[];
+}> {
+  const { root, prefix } = await repository(directory);
+  return { root, prefix, worktrees: await registeredWorktrees(root) };
+}
+
 function availableWorktrees(trees: RegisteredWorktree[], prefix: string): GitWorkspace["worktrees"] {
   return trees.flatMap(tree => {
     const directory = path.join(tree.path, prefix);

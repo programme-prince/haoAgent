@@ -19,6 +19,7 @@ import {
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconRefresh, IconSearch, IconSparkles, RuntimeBrandIcon } from "../icons.js";
+import { FormSelect } from "./InspectorSelect.js";
 
 const INTERACTIVE_RUNTIMES: readonly InteractiveRuntimeType[] = [
   "codex-app",
@@ -381,29 +382,30 @@ export function SubsessionRoutingSettings(props: {
               防止主会话并发派活时过度消耗高阶推理额度；超出上限的请求会自动降档并标注提示。
             </p>
           </div>
-          <select
+          <FormSelect
             className="routing-select"
-            aria-label="分会话最高思考强度上限"
+            size="sm"
+            ariaLabel="分会话最高思考强度上限"
             disabled={saving}
             value={routing.maxReasoningEffort ?? ""}
-            onChange={(e) => {
-              const val = (e.target.value || null) as ReasoningEffort | null;
+            popoverTitle="分会话最高思考强度上限"
+            popoverWidth={240}
+            align="right"
+            options={[
+              { value: "", label: "不限制" },
+              ...CEILING_EFFORT_OPTIONS.map((effort) => {
+                const meta = getReasoningEffortMeta(effort);
+                return { value: effort, label: effort, sublabel: meta.desc };
+              }),
+            ]}
+            onChange={(rawVal) => {
+              const val = (rawVal || null) as ReasoningEffort | null;
               void saveRoutingPatch(
                 { maxReasoningEffort: val },
                 val ? `分会话最高思考强度已限制为 ${val}` : "已取消分会话思考强度上限"
               );
             }}
-          >
-            <option value="">不限制</option>
-            {CEILING_EFFORT_OPTIONS.map((effort) => {
-              const meta = getReasoningEffortMeta(effort);
-              return (
-                <option key={effort} value={effort}>
-                  {effort}（{meta.desc}）
-                </option>
-              );
-            })}
-          </select>
+          />
         </div>
 
         <div className="routing-divider" />
@@ -713,15 +715,28 @@ export function SubsessionRoutingSettings(props: {
                 </div>
 
                 <div className="routing-preset-controls">
-                  <select
+                  <FormSelect
                     className="routing-select"
-                    aria-label={`${meta.title} 引擎`}
+                    size="sm"
+                    ariaLabel={`${meta.title} 引擎`}
                     disabled={saving}
                     value={current.runtimeType ?? ""}
-                    onChange={(e) => {
-                      const nextRt = (e.target.value || undefined) as
-                        | InteractiveRuntimeType
-                        | undefined;
+                    popoverTitle={`${meta.title} · 选择引擎`}
+                    popoverWidth={240}
+                    options={[
+                      { value: "", label: "不固定引擎（动态选择）" },
+                      ...INTERACTIVE_RUNTIMES.map((rt) => {
+                        const info = interactiveRuntimes.find((r) => r.type === rt);
+                        return {
+                          value: rt,
+                          label: RUNTIME_LABELS[rt],
+                          badge: info?.available ? undefined : "未就绪",
+                          icon: <RuntimeBrandIcon type={rt} size={13} />,
+                        };
+                      }),
+                    ]}
+                    onChange={(rawRt) => {
+                      const nextRt = (rawRt || undefined) as InteractiveRuntimeType | undefined;
                       const keepModel =
                         !nextRt ||
                         !current.model ||
@@ -739,86 +754,84 @@ export function SubsessionRoutingSettings(props: {
                         `已更新 ${key} 档位引擎`
                       );
                     }}
-                  >
-                    <option value="">不固定引擎（动态选择）</option>
-                    {INTERACTIVE_RUNTIMES.map((rt) => {
-                      const info = interactiveRuntimes.find((r) => r.type === rt);
-                      const availTag = info?.available ? "" : "（未就绪）";
-                      return (
-                        <option key={rt} value={rt}>
-                          {RUNTIME_LABELS[rt]}
-                          {availTag}
-                        </option>
-                      );
-                    })}
-                  </select>
+                  />
 
-                  <select
+                  <FormSelect
                     className="routing-select model"
-                    aria-label={`${meta.title} 模型`}
+                    size="sm"
+                    ariaLabel={`${meta.title} 模型`}
                     disabled={saving}
                     value={current.model ?? ""}
-                    onChange={(e) => {
-                      const nextModel = e.target.value || undefined;
+                    popoverTitle={`${meta.title} · 选择模型`}
+                    popoverWidth={320}
+                    searchable
+                    searchPlaceholder="搜索模型名称或 ID..."
+                    options={[
+                      { value: "", label: "不固定模型（动态选择）" },
+                      ...(hasCustomModel && current.model
+                        ? [{ value: current.model, label: current.model, badge: "自定义" }]
+                        : []),
+                      ...runtimeModels.map((m) => {
+                        const rtPrefix =
+                          "_rt" in m ? `${RUNTIME_LABELS[m._rt as InteractiveRuntimeType]} · ` : "";
+                        return {
+                          key: `${"_rt" in m ? m._rt : selectedRuntime}:${m.id}`,
+                          value: m.id,
+                          label: `${rtPrefix}${m.label}`,
+                          sublabel: m.id,
+                        };
+                      }),
+                    ]}
+                    onChange={(rawModel) => {
+                      const nextModel = rawModel || undefined;
                       void updatePreset(
                         key,
                         { ...current, model: nextModel },
                         `已更新 ${key} 档位模型`
                       );
                     }}
-                  >
-                    <option value="">不固定模型（动态选择）</option>
-                    {hasCustomModel && current.model && (
-                      <option value={current.model}>{current.model}（自定义）</option>
-                    )}
-                    {runtimeModels.map((m) => {
-                      const rtPrefix =
-                        "_rt" in m ? `${RUNTIME_LABELS[m._rt as InteractiveRuntimeType]} · ` : "";
-                      return (
-                        <option key={`${"_rt" in m ? m._rt : selectedRuntime}:${m.id}`} value={m.id}>
-                          {rtPrefix}
-                          {m.label} ({m.id})
-                        </option>
-                      );
-                    })}
-                  </select>
+                  />
 
-                  <select
+                  <FormSelect
                     className="routing-select effort"
-                    aria-label={`${meta.title} 思考强度`}
+                    size="sm"
+                    ariaLabel={`${meta.title} 思考强度`}
                     disabled={saving || effortDisabled}
                     value={effortDisabled ? "" : current.reasoningEffort ?? ""}
-                    onChange={(e) => {
-                      const nextEff = (e.target.value || undefined) as ReasoningEffort | undefined;
+                    popoverTitle={`${meta.title} · 思考强度`}
+                    popoverWidth={240}
+                    align="right"
+                    options={[
+                      {
+                        value: "",
+                        label: effortDisabled
+                          ? "当前模型不支持调节思考"
+                          : `默认 (${SUBSESSION_PROFILE_DEFAULT_EFFORTS[key]})`,
+                      },
+                      ...(hasCustomEffort && current.reasoningEffort
+                        ? [{ value: current.reasoningEffort, label: current.reasoningEffort, badge: "当前已存" }]
+                        : []),
+                      ...presetEffortOptions.map((opt, idx) => {
+                        const effMeta = getReasoningEffortMeta(opt.id, opt, {
+                          index: idx,
+                          total: presetEffortOptions.length,
+                        });
+                        return {
+                          value: opt.id,
+                          label: opt.id,
+                          sublabel: effMeta.desc,
+                        };
+                      }),
+                    ]}
+                    onChange={(rawEff) => {
+                      const nextEff = (rawEff || undefined) as ReasoningEffort | undefined;
                       void updatePreset(
                         key,
                         { ...current, reasoningEffort: nextEff },
                         `已更新 ${key} 档位思考强度`
                       );
                     }}
-                  >
-                    <option value="">
-                      {effortDisabled
-                        ? "当前模型不支持调节思考"
-                        : `默认 (${SUBSESSION_PROFILE_DEFAULT_EFFORTS[key]})`}
-                    </option>
-                    {hasCustomEffort && current.reasoningEffort && (
-                      <option value={current.reasoningEffort}>
-                        {current.reasoningEffort}（当前已存）
-                      </option>
-                    )}
-                    {presetEffortOptions.map((opt, idx) => {
-                      const effMeta = getReasoningEffortMeta(opt.id, opt, {
-                        index: idx,
-                        total: presetEffortOptions.length,
-                      });
-                      return (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.id}（{effMeta.desc}）
-                        </option>
-                      );
-                    })}
-                  </select>
+                  />
 
                   {hasAny && (
                     <button

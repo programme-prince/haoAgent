@@ -3,11 +3,13 @@ import type {
   BotConfig,
   CreateBotInput,
   CreateChannelInput,
+  ProjectRecord,
   RuntimeHealthInfo,
   RuntimeType,
 } from "@haoagent/shared";
 import { IconCheck, IconClose, IconPlus, RuntimeBrandIcon } from "../icons.js";
 import { AvatarPicker, BotAvatar } from "./BotAvatar.js";
+import { FormCombobox, FormSelect } from "./InspectorSelect.js";
 
 const RUNTIME_META: Record<
   RuntimeType,
@@ -238,19 +240,20 @@ export function CreateBotModal(props: {
             </div>
             <div className="field">
               <label>选择模型（可选，留空沿用 CLI 默认）</label>
-              <input
-                list="create-bot-model-list"
+              <FormCombobox
+                ariaLabel="选择模型"
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
+                onChange={setModel}
                 placeholder="留空沿用 CLI 默认，或下拉选择 / 手动输入"
+                popoverTitle="选择预设模型（或直接输入模型 ID）"
+                popoverWidth={360}
+                options={selectedModels.map((m) => ({
+                  value: m.id,
+                  label: m.label || m.id,
+                  sublabel: m.label && m.label !== m.id ? m.id : m.description,
+                  keywords: `${m.id} ${m.label} ${m.description ?? ""}`,
+                }))}
               />
-              <datalist id="create-bot-model-list">
-                {selectedModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </datalist>
             </div>
           </div>
 
@@ -303,11 +306,13 @@ export function CreateBotModal(props: {
 
 export function CreateGroupModal(props: {
   bots: BotConfig[];
+  projects?: ProjectRecord[];
   onClose: () => void;
   onJumpCreateBot: () => void;
   onSubmit: (input: CreateChannelInput) => Promise<void>;
 }) {
   const [name, setName] = useState("");
+  const [projectId, setProjectId] = useState("");
   const [workspaceRoot, setWorkspaceRoot] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     props.bots.slice(0, 3).map((b) => b.id)
@@ -317,6 +322,7 @@ export function CreateGroupModal(props: {
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const selectedProject = props.projects?.find((p) => p.id === projectId);
 
   const toggleBot = (botId: string) => {
     setSelectedIds((prev) => {
@@ -341,7 +347,8 @@ export function CreateGroupModal(props: {
         name: name.trim(),
         memberBotIds: selectedIds,
         masterBotId: masterBotId || selectedIds[0],
-        workspaceRoot: workspaceRoot.trim(),
+        projectId: projectId || null,
+        workspaceRoot: selectedProject ? selectedProject.root : workspaceRoot.trim(),
         maxHops: 4,
       });
       props.onClose();
@@ -379,6 +386,35 @@ export function CreateGroupModal(props: {
               />
             </div>
             <div className="field">
+              <label>绑定项目（可选）</label>
+              <FormSelect
+                ariaLabel="绑定项目"
+                value={projectId}
+                popoverTitle="选择要绑定的项目"
+                popoverWidth={320}
+                options={[
+                  {
+                    value: "",
+                    label: "不绑定项目",
+                    sublabel: "使用群专属或自定义目录",
+                  },
+                  ...(props.projects ?? []).map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                    sublabel: p.root,
+                  })),
+                ]}
+                onChange={(nextId) => {
+                  setProjectId(nextId);
+                  const matched = props.projects?.find((p) => p.id === nextId);
+                  if (matched) setWorkspaceRoot(matched.root);
+                }}
+              />
+            </div>
+          </div>
+
+          {!selectedProject && (
+            <div className="field">
               <label>共享工作区目录（可选）</label>
               <input
                 value={workspaceRoot}
@@ -386,7 +422,7 @@ export function CreateGroupModal(props: {
                 placeholder="留空自动创建该群专属共享工作区 (~/.haoagent/groups/<群ID>/workspace)"
               />
             </div>
-          </div>
+          )}
 
           <div className="field">
             <label>选择拉入群聊的 Bots（已选 {selectedIds.length} 个）</label>
@@ -433,17 +469,24 @@ export function CreateGroupModal(props: {
           {selectedIds.length > 0 && (
             <div className="field">
               <label>群聊默认主 Bot（发消息未 @ 时由它统筹分工）</label>
-              <select value={masterBotId} onChange={(e) => setMasterBotId(e.target.value)}>
-                {selectedIds.map((id) => {
-                  const b = props.bots.find((x) => x.id === id);
-                  if (!b) return null;
-                  return (
-                    <option key={id} value={id}>
-                      {b.name} ({b.runtimeType})
-                    </option>
-                  );
-                })}
-              </select>
+              <FormSelect
+                ariaLabel="群聊默认主 Bot"
+                showIcon
+                value={masterBotId}
+                popoverTitle="选择群聊默认主 Bot"
+                popoverWidth={300}
+                options={selectedIds
+                  .map((id) => props.bots.find((x) => x.id === id))
+                  .filter((b): b is BotConfig => Boolean(b))
+                  .map((b) => ({
+                    value: b.id,
+                    label: b.name,
+                    sublabel: b.role || `@${b.id}`,
+                    badge: b.runtimeType,
+                    icon: <BotAvatar value={b.avatar} size="xs" />,
+                  }))}
+                onChange={setMasterBotId}
+              />
             </div>
           )}
 

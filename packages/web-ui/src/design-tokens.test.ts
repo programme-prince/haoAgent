@@ -8,9 +8,11 @@ import {
   parseCssAlpha,
   scanCssSource,
   scanIconButtonSource,
+  scanNativeSelectSource,
   validateCssDesign,
   validateDesignMd,
   validateIconButtonLabels,
+  validateNoNativeSelects,
 } from "../../../scripts/design-tokens.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -240,5 +242,36 @@ describe("DESIGN.md token sync & guardrails", () => {
     expect(validateIconButtonLabels(dir).errors).toEqual([
       "Unlabeled icon-btn in Modal.v1-rc.1.tsx:4 (add title or aria-label)",
     ]);
+  });
+
+  it("blocks native <select> and <datalist> elements while ignoring comments", () => {
+    const cleanTsx = `
+      /** Replaces native <select> and <datalist> */
+      // <select> in line comment
+      export function Clean() {
+        return <FormSelect value="a" options={[]} onChange={() => {}} />;
+      }
+    `;
+    expect(scanNativeSelectSource(cleanTsx, "Clean.tsx")).toEqual([]);
+
+    const dirtyTsx = `
+      export function Dirty() {
+        return (
+          <div>
+            <select value="a" onChange={() => {}}><option value="a">A</option></select>
+            <datalist id="m"><option value="x" /></datalist>
+          </div>
+        );
+      }
+    `;
+    expect(scanNativeSelectSource(dirtyTsx, "Dirty.tsx")).toEqual([
+      "Forbidden native <select> in Dirty.tsx:5 (use FormSelect / FormCombobox / InspectorSelectRow / InspectorCompactSelect)",
+      "Forbidden native <datalist> in Dirty.tsx:6 (use FormSelect / FormCombobox / InspectorSelectRow / InspectorCompactSelect)",
+    ]);
+
+    const dir = makeTempDir("hao-select-guard-");
+    fs.writeFileSync(path.join(dir, "Form.tsx"), dirtyTsx);
+    fs.writeFileSync(path.join(dir, "Form.test.tsx"), dirtyTsx);
+    expect(validateNoNativeSelects(dir).errors).toHaveLength(2);
   });
 });

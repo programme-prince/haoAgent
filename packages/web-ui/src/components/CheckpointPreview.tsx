@@ -3,6 +3,7 @@ import type { CheckpointPreview, CheckpointSummary, DiskChange, DiskSummary } fr
 import { RecoveryConfirm, RecoveryResult } from "./RecoveryActions.js";
 import { api } from "../api.js";
 import { IconClose } from "../icons.js";
+import { FormSelect } from "./InspectorSelect.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import { createPortal } from "react-dom";
 import "./checkpoint-preview.css";
@@ -107,9 +108,22 @@ function PreviewDialog({ turnId, channelId, turnLabel, dirty, terminal, onFork, 
         <strong>{turnLabel}</strong>
         <div>预览只读取磁盘。变化可能来自 Shell 或其他会话。仅在确认后写入文件。</div>
         {writeError && <div className="review-warning" role="alert">{writeError}</div>}
-        {!!records?.length && <select disabled={busy || confirming} aria-label="选择检查点" value={selected || records[0].id} onChange={e => { setPreview(undefined); setWriteError(""); setSelected(e.target.value); }}>
-          {records.map(r => <option key={r.id} value={r.id}>第 {r.attempt} 次 · {r.botId} · {states[r.status]} · {new Date(r.startedAt).toLocaleString()}</option>)}
-        </select>}
+        {!!records?.length && (
+          <FormSelect
+            size="sm"
+            disabled={busy || confirming}
+            ariaLabel="选择检查点"
+            value={selected || records[0].id}
+            popoverTitle="选择磁盘检查点"
+            popoverWidth={360}
+            options={records.map(r => ({
+              value: r.id,
+              label: `第 ${r.attempt} 次 · ${r.botId} · ${states[r.status]}`,
+              sublabel: new Date(r.startedAt).toLocaleString(),
+            }))}
+            onChange={(val) => { setPreview(undefined); setWriteError(""); setSelected(val); }}
+          />
+        )}
         {error ? <div className="project-error" role="alert">{error}</div> : records?.length === 0 ?
           <div className="checkpoint-notice">本轮没有可用快照，可能未采集或已过期。仍可查看审查页的工具记录。</div>
           : !preview ? <div>正在读取磁盘版本…</div> : <>

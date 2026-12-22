@@ -13,6 +13,7 @@ import {
   IconSearch,
   IconWrench,
 } from "../icons.js";
+import { FormSelect } from "./InspectorSelect.js";
 
 export type McpCatalogCategory = "all" | "coding" | "monitoring" | "docs" | "more" | "custom";
 
@@ -660,13 +661,16 @@ export function CustomMcpModal(props: {
                     </div>
                     <div className="field">
                       <label>传输协议 *</label>
-                      <select
+                      <FormSelect
+                        ariaLabel="传输协议"
                         value={transport}
-                        onChange={(e) => setTransport(e.target.value as "stdio" | "http")}
-                      >
-                        <option value="stdio">Stdio（本地子进程命令）</option>
-                        <option value="http">HTTP / Streamable HTTP</option>
-                      </select>
+                        popoverTitle="选择 MCP 传输协议"
+                        options={[
+                          { value: "stdio", label: "Stdio", sublabel: "本地子进程命令" },
+                          { value: "http", label: "HTTP", sublabel: "HTTP / Streamable HTTP" },
+                        ]}
+                        onChange={(val) => setTransport(val as "stdio" | "http")}
+                      />
                     </div>
                   </div>
 

@@ -1,4 +1,10 @@
-import type { ChannelRecord, ProjectRecord } from "@haoagent/shared";
+import type { ChannelRecord, ProjectPreferences, ProjectRecord } from "@haoagent/shared";
+
+export function resolveProjectSessionGrouping(
+  preferences?: Pick<ProjectPreferences, "sessionGrouping">
+): "bot" | "worktree" {
+  return preferences?.sessionGrouping === "worktree" ? "worktree" : "bot";
+}
 
 export function isBotPrimarySession(channel: ChannelRecord, botId: string): boolean {
   if (channel.type !== "dm" || channel.memberBotIds[0] !== botId) return false;

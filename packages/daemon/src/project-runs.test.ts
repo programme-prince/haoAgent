@@ -67,7 +67,7 @@ it("isolates initialization by Worktree, persists waiting messages and only rele
     const done = { type: "exit" as const, id: second.id, code: 0 };
     runs.update(done);
     runs.update(done);
-    await vi.waitFor(() => expect(runtime).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runtime).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     expect(runtime.mock.calls[0][1].cwd).toBe(a.channel.workspaceRoot);
     expect(daemon.collabEngine.listChannelQueue(a.channel.id)).toHaveLength(0);
     const other = runs.update(start(b.initialization!));

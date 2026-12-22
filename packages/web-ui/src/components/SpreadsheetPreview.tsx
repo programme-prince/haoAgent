@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import SheetWorker from "./sheet.worker.ts?worker&inline";
 import type { SheetPage, SheetRequest } from "./sheet-page.js";
+import { FormSelect } from "./InspectorSelect.js";
 
 export default function SpreadsheetPreview({ bytes }: { bytes: ArrayBuffer }) {
   const worker = useRef<Worker | null>(null);
@@ -20,9 +21,16 @@ export default function SpreadsheetPreview({ bytes }: { bytes: ArrayBuffer }) {
   const show = (sheet: number, row: number, col: number) => worker.current?.postMessage({ sheet, row, col } satisfies SheetRequest);
   return <>
     <div className="doc-controls">
-      <select aria-label="工作表" value={sheet} onChange={e => show(Number(e.target.value), 0, 0)}>
-        {names.map((name, i) => <option key={name} value={i}>{name}</option>)}
-      </select>
+      <FormSelect
+        size="sm"
+        className="doc-sheet-select"
+        ariaLabel="工作表"
+        value={String(sheet)}
+        popoverTitle="切换工作表"
+        popoverWidth={220}
+        options={names.map((name, i) => ({ value: String(i), label: name }))}
+        onChange={(val) => show(Number(val), 0, 0)}
+      />
       <span>{rows} 行 × {cols} 列</span>
       {rows > rowStep && <>
         <button disabled={!row} onClick={() => show(sheet, row - rowStep, col)}>上一页</button>

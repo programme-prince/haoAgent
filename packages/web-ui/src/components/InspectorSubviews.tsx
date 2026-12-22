@@ -11,6 +11,7 @@ import {
   type AutomationTriggerType,
   type BotConfig,
   type ChannelRecord,
+  type ProjectRecord,
   type ReasoningEffort,
   type RuntimeHealthInfo,
   type RuntimeType,
@@ -520,6 +521,8 @@ export function InspectorWorkItemsSection(props: {
 
 export function InspectorMemorySubview(props: {
   bot: BotConfig | null;
+  bots?: BotConfig[];
+  onSelectBot?: (botId: string) => void;
   channelId?: string | null;
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
@@ -528,6 +531,8 @@ export function InspectorMemorySubview(props: {
     <div className="ins-subview-body mem-subview-wrap">
       <MemoryPanel
         bot={props.bot}
+        bots={props.bots}
+        onSelectBot={props.onSelectBot}
         channelId={props.channelId}
         onChanged={() => void props.onReload()}
         onToast={props.onToast}
@@ -1385,6 +1390,7 @@ export function InspectorBotSettingsSubview(props: {
 export function InspectorGroupSettingsSubview(props: {
   channel: ChannelRecord;
   bots: BotConfig[];
+  projects?: ProjectRecord[];
   systemInfo: SystemInfoResponse | null;
   onRefresh: () => Promise<void>;
   onOpenManageMembers: () => void;
@@ -1547,53 +1553,105 @@ export function InspectorGroupSettingsSubview(props: {
             }
           />
 
-          <button
-            type="button"
-            className="ins-group-row"
-            onClick={() => setEditingWorkspace((v) => !v)}
-          >
-            <span className="ins-group-row-icon">
-              <IconFolder size={14} />
-            </span>
-            <span className="ins-group-row-label">共享工作区</span>
-            <span className="ins-row-value mono" title={effectiveWorkspace}>
-              {compactPathLabel(effectiveWorkspace)}
-            </span>
-            <IconChevronRight size={13} className="ins-row-chevron" />
-          </button>
+          <InspectorSelectRow
+            icon={<IconFolder size={14} />}
+            label="绑定项目"
+            value={props.channel.projectId ?? ""}
+            displayValue={
+              props.projects?.find((p) => p.id === props.channel.projectId)?.name || "未绑定"
+            }
+            options={[
+              {
+                value: "",
+                label: "未绑定项目",
+                sublabel: "使用群专属工作区或自定义目录",
+              },
+              ...(props.projects ?? []).map((p) => ({
+                value: p.id,
+                label: p.name,
+                sublabel: p.root,
+              })),
+            ]}
+            popoverTitle="选择要绑定的项目"
+            popoverWidth={268}
+            disabled={saving}
+            onChange={(val) =>
+              void patchChannel(
+                { projectId: val || null },
+                val ? "已绑定项目并重置群会话工作区" : "已解绑项目并重置群会话工作区"
+              )
+            }
+          />
 
-          {editingWorkspace && (
-            <div className="ins-group-inline-edit">
-              <input
-                className="ins-inline-input sm mono"
-                placeholder="留空自动使用群专属工作区"
-                value={workspaceDraft}
-                onChange={(e) => setWorkspaceDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    void patchChannel(
-                      { workspaceRoot: workspaceDraft.trim() },
-                      "群共享工作区已更新"
-                    );
-                    setEditingWorkspace(false);
-                  }
-                }}
-              />
+          <InspectorSelectRow
+            icon={<IconGroup size={14} />}
+            label="最大协作跳数"
+            value={String(props.channel.maxHops)}
+            displayValue={`${props.channel.maxHops} 跳`}
+            options={[4, 6, 8, 12].map((hops) => ({
+              value: String(hops),
+              label: `${hops} 跳`,
+              sublabel: hops === 4 ? "默认深度，适合常规分工" : hops >= 8 ? "适合多阶段复杂接力与审查返工" : "适合中等链路协作",
+            }))}
+            popoverTitle="最大协作跳数"
+            popoverWidth={236}
+            disabled={saving}
+            onChange={(val) =>
+              void patchChannel({ maxHops: Number(val) }, `最大协作跳数已设为 ${val}`)
+            }
+          />
+
+          {!props.channel.projectId && (
+            <>
               <button
                 type="button"
-                className="ins-dark-btn xs"
-                disabled={saving}
-                onClick={() => {
-                  void patchChannel(
-                    { workspaceRoot: workspaceDraft.trim() },
-                    "群共享工作区已更新"
-                  );
-                  setEditingWorkspace(false);
-                }}
+                className="ins-group-row"
+                onClick={() => setEditingWorkspace((v) => !v)}
               >
-                保存
+                <span className="ins-group-row-icon">
+                  <IconFolder size={14} />
+                </span>
+                <span className="ins-group-row-label">共享工作区</span>
+                <span className="ins-row-value mono" title={effectiveWorkspace}>
+                  {compactPathLabel(effectiveWorkspace)}
+                </span>
+                <IconChevronRight size={13} className="ins-row-chevron" />
               </button>
-            </div>
+
+              {editingWorkspace && (
+                <div className="ins-group-inline-edit">
+                  <input
+                    className="ins-inline-input sm mono"
+                    placeholder="留空自动使用群专属工作区"
+                    value={workspaceDraft}
+                    onChange={(e) => setWorkspaceDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        void patchChannel(
+                          { workspaceRoot: workspaceDraft.trim() },
+                          "群共享工作区已更新"
+                        );
+                        setEditingWorkspace(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="ins-dark-btn xs"
+                    disabled={saving}
+                    onClick={() => {
+                      void patchChannel(
+                        { workspaceRoot: workspaceDraft.trim() },
+                        "群共享工作区已更新"
+                      );
+                      setEditingWorkspace(false);
+                    }}
+                  >
+                    保存
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

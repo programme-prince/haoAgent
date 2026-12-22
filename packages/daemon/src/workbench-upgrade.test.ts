@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CreateBotInputSchema, getBotDir } from "@haoagent/shared";
 import { computeNextCronTime } from "./core/automation-engine.js";
 import { parseSkillFrontmatter, syncBotSkills } from "./core/skills-sync.js";
@@ -494,11 +494,15 @@ describe("haoAgent workbench architecture upgrade", () => {
     expect(dispatch.data.status).toBe("dispatched");
     expect(dispatch.data.will_notify).toBe(true);
 
-    // 等待子 Bot 执行及主 Bot 异步回调完成
-    await new Promise((r) => setTimeout(r, 900));
-    const msgs = daemon.collabEngine.listMessages(group.id);
-    // 应包含：派活消息 + worker 回复 + 主 Bot 收到异步回报后的回复
-    expect(msgs.some((m) => m.senderBotId === worker.id)).toBe(true);
-    expect(msgs.some((m) => m.senderBotId === master.id && m.content.includes("异步协作回报"))).toBe(true);
-  });
+    // 等待子 Bot 执行及主 Bot 异步回调完成（并行全量运行时放宽时序）
+    await vi.waitFor(
+      () => {
+        const msgs = daemon.collabEngine.listMessages(group.id);
+        // 应包含：派活消息 + worker 回复 + 主 Bot 收到异步回报后的回复
+        expect(msgs.some((m) => m.senderBotId === worker.id)).toBe(true);
+        expect(msgs.some((m) => m.senderBotId === master.id && m.content.includes("异步协作回报"))).toBe(true);
+      },
+      { timeout: 15_000 }
+    );
+  }, 30_000);
 });

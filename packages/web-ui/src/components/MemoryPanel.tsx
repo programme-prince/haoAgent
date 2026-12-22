@@ -13,6 +13,8 @@ import {
   type MemorySnapshotResponse,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { BotAvatar } from "./BotAvatar.js";
+import { FormSelect } from "./InspectorSelect.js";
 import {
   IconArrowDown,
   IconCheckSquare,
@@ -170,13 +172,22 @@ type ActiveModal =
 
 export function MemoryPanel(props: {
   bot?: BotConfig | null;
+  bots?: BotConfig[];
+  onSelectBot?: (botId: string) => void;
   channelId?: string | null;
   onChanged?: () => void;
   onToast: (msg: string) => void;
 }) {
   const [scopeMode, setScopeMode] = useState<"user" | "bot">("user");
+  const selectableBots = props.bots && props.bots.length > 0 ? props.bots : props.bot ? [props.bot] : [];
+  const isMultiBot = selectableBots.length > 1;
+  const activeBot =
+    (props.bot && selectableBots.find((b) => b.id === props.bot!.id)) ??
+    props.bot ??
+    selectableBots[0] ??
+    null;
   const activeScope =
-    scopeMode === "bot" && props.bot ? botMemoryScope(props.bot.id) : USER_MEMORY_SCOPE;
+    scopeMode === "bot" && activeBot ? botMemoryScope(activeBot.id) : USER_MEMORY_SCOPE;
 
   const [snapshot, setSnapshot] = useState<MemorySnapshotResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1135,27 +1146,48 @@ export function MemoryPanel(props: {
         </div>
 
         {/* Dual-Scope Switcher (defaults to 全局个人记忆) */}
-        {props.bot && (
-          <div className="mem-scope-bar" role="tablist" aria-label="记忆作用域">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scopeMode === "user"}
-              className={`mem-scope-tab ${scopeMode === "user" ? "active" : ""}`}
-              onClick={() => setScopeMode("user")}
-            >
-              全局个人记忆
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scopeMode === "bot"}
-              className={`mem-scope-tab ${scopeMode === "bot" ? "active" : ""}`}
-              onClick={() => setScopeMode("bot")}
-            >
-              {props.bot.name} 专属
-            </button>
-          </div>
+        {activeBot && (
+          <>
+            <div className="mem-scope-bar" role="tablist" aria-label="记忆作用域">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scopeMode === "user"}
+                className={`mem-scope-tab ${scopeMode === "user" ? "active" : ""}`}
+                onClick={() => setScopeMode("user")}
+              >
+                全局个人记忆
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scopeMode === "bot"}
+                className={`mem-scope-tab ${scopeMode === "bot" ? "active" : ""}`}
+                onClick={() => setScopeMode("bot")}
+              >
+                {isMultiBot ? "Bot 专属记忆" : `${activeBot.name} 专属`}
+              </button>
+            </div>
+            {isMultiBot && scopeMode === "bot" && (
+              <div className="mem-bot-picker">
+                <FormSelect
+                  size="sm"
+                  showIcon
+                  ariaLabel="切换查看成员 Bot 专属记忆"
+                  value={activeBot.id}
+                  popoverTitle="选择要查看专属记忆的 Bot"
+                  popoverWidth={240}
+                  options={selectableBots.map((b) => ({
+                    value: b.id,
+                    label: b.name,
+                    sublabel: b.role || `@${b.id}`,
+                    icon: <BotAvatar value={b.avatar} size="xs" />,
+                  }))}
+                  onChange={(id) => props.onSelectBot?.(id)}
+                />
+              </div>
+            )}
+          </>
         )}
 
         {/* Contextual Bar — shown only in multi-select or history view */}
@@ -1899,19 +1931,19 @@ export function MemoryPanel(props: {
                     placeholder="输入一条简明、独立的事实或偏好…"
                   />
                 </label>
-                <label className="mem-field">
+                <div className="mem-field">
                   <span>分类</span>
-                  <select
+                  <FormSelect
+                    ariaLabel="记忆分类"
                     value={formCategory}
-                    onChange={(e) => setFormCategory(e.target.value as MemoryCategory)}
-                  >
-                    {FACT_CATEGORY_ORDER.map((c) => (
-                      <option key={c} value={c}>
-                        {CATEGORY_LABELS[c]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    popoverTitle="选择记忆分类"
+                    options={FACT_CATEGORY_ORDER.map((c) => ({
+                      value: c,
+                      label: CATEGORY_LABELS[c],
+                    }))}
+                    onChange={(val) => setFormCategory(val as MemoryCategory)}
+                  />
+                </div>
                 {!formSaveDirect && (
                   <>
                     <label className="mem-field">
@@ -1983,19 +2015,19 @@ export function MemoryPanel(props: {
                     placeholder="输入敏感内容，如：手机号 138-xxxx-xxxx"
                   />
                 </label>
-                <label className="mem-field">
+                <div className="mem-field">
                   <span>原属分类（移出隐私时恢复）</span>
-                  <select
+                  <FormSelect
+                    ariaLabel="原属分类"
                     value={formCategory}
-                    onChange={(e) => setFormCategory(e.target.value as MemoryCategory)}
-                  >
-                    {FACT_CATEGORY_ORDER.map((c) => (
-                      <option key={c} value={c}>
-                        {CATEGORY_LABELS[c]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    popoverTitle="选择原属分类"
+                    options={FACT_CATEGORY_ORDER.map((c) => ({
+                      value: c,
+                      label: CATEGORY_LABELS[c],
+                    }))}
+                    onChange={(val) => setFormCategory(val as MemoryCategory)}
+                  />
+                </div>
                 <div className="mem-dialog-actions">
                   <button
                     type="button"
@@ -2071,19 +2103,19 @@ export function MemoryPanel(props: {
                     onChange={(e) => setFormText(e.target.value)}
                   />
                 </label>
-                <label className="mem-field">
+                <div className="mem-field">
                   <span>分类</span>
-                  <select
+                  <FormSelect
+                    ariaLabel="记忆分类"
                     value={formCategory}
-                    onChange={(e) => setFormCategory(e.target.value as MemoryCategory)}
-                  >
-                    {FACT_CATEGORY_ORDER.map((c) => (
-                      <option key={c} value={c}>
-                        {CATEGORY_LABELS[c]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    popoverTitle="选择记忆分类"
+                    options={FACT_CATEGORY_ORDER.map((c) => ({
+                      value: c,
+                      label: CATEGORY_LABELS[c],
+                    }))}
+                    onChange={(val) => setFormCategory(val as MemoryCategory)}
+                  />
+                </div>
                 <div className="mem-dialog-actions">
                   <button
                     type="button"

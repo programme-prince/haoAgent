@@ -3,6 +3,7 @@ import {
   getReasoningEffortMeta, isAntigravityOrchestrator,
   type AntigravityOrchestrator, type RuntimeModelOption,
 } from "@haoagent/shared";
+import { FormSelect } from "./InspectorSelect.js";
 
 type Role = keyof AntigravityOrchestrator;
 const roles = ["planner", "executor"] as const;
@@ -99,11 +100,16 @@ export function OrchestratorPicker({ options, entry, saved, apply }: {
         return (
           <div className="ag-orchestrator-role" key={role}>
             <span>{labels[role]}</span>
-            <select aria-label={labels[role]} value={current?.id ?? ""} disabled={pending}
-              onChange={e => update(defaultId(models.find(m => m.id === e.target.value)))}>
-              {!current && <option value="" disabled>{pair[role] ? "已选模型不可用" : "暂无可用模型"}</option>}
-              {models.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
+            <FormSelect
+              size="sm"
+              ariaLabel={labels[role]}
+              value={current?.id ?? ""}
+              displayValue={!current ? (pair[role] ? "已选模型不可用" : "暂无可用模型") : undefined}
+              disabled={pending}
+              popoverTitle={labels[role]}
+              options={models.map(m => ({ value: m.id, label: m.label, sublabel: m.label !== m.id ? m.id : undefined }))}
+              onChange={val => update(defaultId(models.find(m => m.id === val)))}
+            />
             {efforts.length > 0 && (
               <div className="ag-orchestrator-efforts" role="group" aria-label={labels[role] + "思考强度"}>
                 {efforts.map(v => (

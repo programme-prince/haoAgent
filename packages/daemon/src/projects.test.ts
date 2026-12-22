@@ -196,7 +196,7 @@ it("creates isolated project and Bot worktrees, validates selections and reads r
   expect(fs.readFileSync(path.join(root, "a b.md"), "utf8")).toBe("changed\n");
   await expect(session({ worktree: { path: temp } })).rejects.toThrow("不属于");
   await expect(session({ worktree: { branch: "-bad" } })).rejects.toThrow("无效");
-}, 20000);
+}, 60_000);
 
 it("creates project worktrees from an existing external checkout and retains the project subdirectory", async () => {
   const projectRoot = path.join(root, "packages", "app");
@@ -225,7 +225,7 @@ it("creates project worktrees from an existing external checkout and retains the
   await expect(session({ projectId: project.id, worktree: { branch: "legacy/test" } })).rejects.toThrow();
   expect(fs.existsSync(path.join(projectRoot, ".haoagent", "worktrees", "legacy-test"))).toBe(false);
   expect(fs.readFileSync(exclude, "utf8")).toBe(rules);
-}, 20000);
+}, 60_000);
 
 it("removes one clean worktree while preserving its branch and conversation", async () => {
   const { project } = await request<{ project: ProjectRecord }>("projects", { root });

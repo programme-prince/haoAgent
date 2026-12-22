@@ -49,3 +49,5 @@ export declare function validateCssDesign(
 ): ValidationErrors;
 export declare function scanIconButtonSource(tsxText: string, relPath?: string): string[];
 export declare function validateIconButtonLabels(webUiSrcDir?: string): ValidationErrors;
+export declare function scanNativeSelectSource(tsxText: string, relPath?: string): string[];
+export declare function validateNoNativeSelects(webUiSrcDir?: string): ValidationErrors;

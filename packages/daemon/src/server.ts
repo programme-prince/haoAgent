@@ -2975,7 +2975,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       }
       if (pullMatch && req.method === "POST") {
         const channelId = decodeURIComponent(pullMatch[1]);
-        if (collabEngine.getChannel(channelId)?.type !== "dm") return sendJson(res, 404, { error: "会话不存在" });
+        const pullChannel = collabEngine.getChannel(channelId);
+        if (!pullChannel || (pullChannel.type !== "dm" && !pullChannel.projectId)) {
+          return sendJson(res, 404, { error: "会话不存在" });
+        }
         const body = await readJsonBody(req) as Record<string, unknown>;
         const { action, url, enabled } = body;
         if (action === "refresh") return sendJson(res, 200, await pulls.action(channelId, { action }));

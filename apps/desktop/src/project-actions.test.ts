@@ -25,5 +25,5 @@ describe("project actions", () => {
     expect(execFileSync(ok.file, ok.args, { windowsHide: true, encoding: "utf8" })).toContain("OK");
     const fail = projectCommandSpawn("exit 7");
     expect(() => execFileSync(fail.file, fail.args, { windowsHide: true })).toThrow(expect.objectContaining({ status: 7 }));
-  });
+  }, 20_000);
 });

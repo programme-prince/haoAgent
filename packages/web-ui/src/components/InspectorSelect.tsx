@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { IconCheck, IconChevronDown, IconChevronRight, IconSearch } from "../icons.js";
 
 export interface InspectorSelectOption {
+  key?: string;
   value: string;
   label: string;
   sublabel?: string;
@@ -24,10 +25,13 @@ function useAnchoredPopover(
   open: boolean,
   anchorRef: React.RefObject<HTMLElement | null>,
   desiredWidth: number,
-  onClose: () => void
+  align: "left" | "right",
+  onClose: () => void,
+  options?: { restoreFocusOnClose?: boolean }
 ) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [geom, setGeom] = useState<PopoverGeometry | null>(null);
+  const restoreFocusOnClose = options?.restoreFocusOnClose ?? true;
 
   useLayoutEffect(() => {
     if (!open || !anchorRef.current) return;
@@ -37,7 +41,7 @@ function useAnchoredPopover(
       const rect = anchor.getBoundingClientRect();
       const margin = 10;
       const width = Math.min(Math.max(desiredWidth, rect.width), window.innerWidth - margin * 2);
-      const rawLeft = rect.right - width;
+      const rawLeft = align === "left" ? rect.left : rect.right - width;
       const left = Math.max(margin, Math.min(rawLeft, window.innerWidth - width - margin));
 
       const spaceBelow = window.innerHeight - rect.bottom - margin - 4;
@@ -58,7 +62,7 @@ function useAnchoredPopover(
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [open, anchorRef, desiredWidth]);
+  }, [open, anchorRef, desiredWidth, align]);
 
   useEffect(() => {
     if (!open) return;
@@ -77,19 +81,19 @@ function useAnchoredPopover(
       if (e.isComposing) return;
       if (e.key === "Escape") {
         e.stopPropagation();
-        anchorRef.current?.focus();
+        if (restoreFocusOnClose) anchorRef.current?.focus();
         onClose();
       } else if (e.key === "Tab") {
-        anchorRef.current?.focus();
+        if (restoreFocusOnClose) anchorRef.current?.focus();
         onClose();
       } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-        const options = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=option]:enabled") ?? []);
-        if (!options.length) return;
+        const optionNodes = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>("[role=option]:enabled") ?? []);
+        if (!optionNodes.length) return;
         e.stopPropagation();
         e.preventDefault();
-        const index = options.indexOf(document.activeElement as HTMLButtonElement);
-        const next = index < 0 ? (e.key === "ArrowDown" ? 0 : options.length - 1) : (index + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
-        options[next].focus();
+        const index = optionNodes.indexOf(document.activeElement as HTMLButtonElement);
+        const next = index < 0 ? (e.key === "ArrowDown" ? 0 : optionNodes.length - 1) : (index + (e.key === "ArrowDown" ? 1 : -1) + optionNodes.length) % optionNodes.length;
+        optionNodes[next].focus();
       }
     };
     document.addEventListener("mousedown", onMouseDown, true);
@@ -98,7 +102,7 @@ function useAnchoredPopover(
       document.removeEventListener("mousedown", onMouseDown, true);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open, anchorRef, onClose]);
+  }, [open, anchorRef, onClose, restoreFocusOnClose]);
 
   return { menuRef, geom };
 }
@@ -112,19 +116,26 @@ function PopoverMenu(props: {
   options: InspectorSelectOption[];
   searchable?: boolean;
   searchPlaceholder?: string;
+  externalQuery?: string;
+  emptyText?: string;
   width?: number;
+  align?: "left" | "right";
+  restoreFocusOnClose?: boolean;
   footerAction?: { label: string; onClick: () => void };
   onSelect: (value: string) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const showSearch = props.searchable ?? props.options.length >= 7;
+  const usingExternalQuery = props.externalQuery !== undefined;
+  const showSearch = !usingExternalQuery && (props.searchable ?? props.options.length >= 7);
   const { menuRef, geom } = useAnchoredPopover(
     props.open,
     props.anchorRef,
     props.width ?? 268,
-    props.onClose
+    props.align ?? "right",
+    props.onClose,
+    { restoreFocusOnClose: props.restoreFocusOnClose }
   );
 
   useEffect(() => {
@@ -137,16 +148,19 @@ function PopoverMenu(props: {
     }
   }, [props.open, showSearch]);
 
+  const effectiveQuery = usingExternalQuery ? props.externalQuery! : query;
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = effectiveQuery.trim().toLowerCase();
     if (!q) return props.options;
     return props.options.filter((opt) => {
       const hay = `${opt.label} ${opt.sublabel ?? ""} ${opt.badge ?? ""} ${opt.keywords ?? ""} ${opt.value}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [props.options, query]);
+  }, [props.options, effectiveQuery]);
 
   if (!props.open || !geom) return null;
+
+  const portalRoot = props.anchorRef.current?.closest("dialog") ?? document.body;
 
   return createPortal(
     <div
@@ -180,21 +194,24 @@ function PopoverMenu(props: {
 
       <div className="ins-pop-list">
         {filtered.length === 0 ? (
-          <div className="ins-pop-empty">无匹配项</div>
+          <div className="ins-pop-empty">{props.emptyText || "无匹配项"}</div>
         ) : (
           filtered.map((opt) => {
             const selected = opt.value === props.value;
             return (
               <button
-                key={opt.value}
+                key={opt.key ?? opt.value}
                 type="button"
                 role="option"
                 aria-selected={selected}
                 disabled={opt.disabled}
                 className={`ins-pop-option ${selected ? "selected" : ""}`}
                 title={opt.sublabel ? `${opt.label} · ${opt.sublabel}` : opt.label}
+                onMouseDown={(e) => {
+                  if (props.restoreFocusOnClose === false) e.preventDefault();
+                }}
                 onClick={() => {
-                  props.anchorRef.current?.focus();
+                  if (props.restoreFocusOnClose !== false) props.anchorRef.current?.focus();
                   props.onSelect(opt.value);
                   props.onClose();
                 }}
@@ -235,7 +252,7 @@ function PopoverMenu(props: {
         </div>
       )}
     </div>,
-    document.body
+    portalRoot
   );
 }
 
@@ -354,5 +371,175 @@ export function InspectorCompactSelect(props: {
         onClose={() => setOpen(false)}
       />
     </>
+  );
+}
+
+/** Standard form/toolbar dropdown replacing native <select> */
+export function FormSelect(props: {
+  id?: string;
+  className?: string;
+  size?: "md" | "sm";
+  ariaLabel?: string;
+  value: string;
+  placeholder?: string;
+  displayValue?: string;
+  showIcon?: boolean;
+  options: InspectorSelectOption[];
+  disabled?: boolean;
+  popoverTitle?: string;
+  popoverWidth?: number;
+  align?: "left" | "right";
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  onChange: (value: string) => void;
+}) {
+  const listboxId = React.useId();
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const selected = props.options.find((o) => o.value === props.value);
+  const shownText = props.displayValue ?? selected?.label ?? props.placeholder ?? props.value;
+  const isPlaceholder = !selected && !props.displayValue && Boolean(props.placeholder);
+  const sizeClass = props.size === "sm" ? "is-sm" : "";
+
+  return (
+    <>
+      <button
+        id={props.id}
+        ref={triggerRef}
+        type="button"
+        disabled={props.disabled}
+        aria-haspopup="listbox"
+        aria-controls={open ? listboxId : undefined}
+        aria-expanded={open}
+        aria-label={props.ariaLabel}
+        title={shownText}
+        className={`ui-form-select ${sizeClass} ${open ? "is-open" : ""} ${isPlaceholder ? "is-placeholder" : ""} ${props.className ?? ""}`.trim()}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {props.showIcon && selected?.icon && (
+          <span className="ui-form-select-icon" aria-hidden="true">
+            {selected.icon}
+          </span>
+        )}
+        <span className="ui-form-select-text">{shownText}</span>
+        <IconChevronDown size={13} className={`ins-compact-select-chevron ${open ? "open" : ""}`} />
+      </button>
+
+      <PopoverMenu
+        id={listboxId}
+        open={open}
+        anchorRef={triggerRef}
+        title={props.popoverTitle}
+        value={props.value}
+        options={props.options}
+        width={props.popoverWidth ?? 240}
+        align={props.align ?? "left"}
+        searchable={props.searchable}
+        searchPlaceholder={props.searchPlaceholder}
+        onSelect={props.onChange}
+        onClose={() => setOpen(false)}
+      />
+    </>
+  );
+}
+
+/** Editable combobox with custom popover suggestions replacing native <datalist> */
+export function FormCombobox(props: {
+  id?: string;
+  className?: string;
+  ariaLabel?: string;
+  value: string;
+  placeholder?: string;
+  options: InspectorSelectOption[];
+  disabled?: boolean;
+  popoverTitle?: string;
+  popoverWidth?: number;
+  emptyText?: string;
+  onChange: (value: string) => void;
+}) {
+  const listboxId = React.useId();
+  const [open, setOpen] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  return (
+    <div
+      ref={wrapRef}
+      className={`ui-combobox ${open ? "is-open" : ""} ${props.className ?? ""}`.trim()}
+    >
+      <input
+        id={props.id}
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-label={props.ariaLabel}
+        disabled={props.disabled}
+        value={props.value}
+        placeholder={props.placeholder}
+        className="ui-combobox-input"
+        onFocus={() => {
+          setFilterQuery("");
+          setOpen(true);
+        }}
+        onChange={(e) => {
+          const next = e.target.value;
+          props.onChange(next);
+          setFilterQuery(next);
+          if (!open) setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" && !open) {
+            e.preventDefault();
+            setFilterQuery("");
+            setOpen(true);
+          } else if (e.key === "Escape" && open) {
+            e.stopPropagation();
+            setOpen(false);
+          }
+        }}
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        disabled={props.disabled}
+        aria-label={open ? "收起候选项" : "展开候选项"}
+        className="ui-combobox-toggle"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          if (open) {
+            setOpen(false);
+          } else {
+            setFilterQuery("");
+            setOpen(true);
+            inputRef.current?.focus();
+          }
+        }}
+      >
+        <IconChevronDown size={13} className={`ins-compact-select-chevron ${open ? "open" : ""}`} />
+      </button>
+
+      <PopoverMenu
+        id={listboxId}
+        open={open}
+        anchorRef={wrapRef}
+        title={props.popoverTitle}
+        value={props.value}
+        options={props.options}
+        externalQuery={filterQuery}
+        emptyText={props.emptyText ?? "无预设匹配，可直接按输入值提交"}
+        width={props.popoverWidth ?? 320}
+        align="left"
+        restoreFocusOnClose={false}
+        onSelect={(val) => {
+          props.onChange(val);
+          setFilterQuery("");
+        }}
+        onClose={() => setOpen(false)}
+      />
+    </div>
   );
 }

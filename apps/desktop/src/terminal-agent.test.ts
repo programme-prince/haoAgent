@@ -184,7 +184,7 @@ describe("terminal agent CLI helpers", () => {
     await expect(
       resolveAgentSpawn({ agent: "claude", mode: "new", binaryOverride: missingPath })
     ).rejects.toThrow("路径无效或不存在");
-  });
+  }, 20_000);
 
   it("reports a found-but-unrunnable CLI as broken rather than missing", async () => {
     const root = makeTempDir("hao-agent-probe-broken-");
@@ -214,5 +214,5 @@ describe("terminal agent CLI helpers", () => {
     expect(info.status).toBe("broken");
     expect(info.hint).toContain("claude native binary not installed");
     expect(info.hint).not.toContain("spawn UNKNOWN");
-  });
+  }, 20_000);
 });

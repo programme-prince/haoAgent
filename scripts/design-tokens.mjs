@@ -592,6 +592,42 @@ export function validateIconButtonLabels(webUiSrcDir = WEB_UI_SRC_DIR) {
   return { errors };
 }
 
+/**
+ * Guard against native HTML <select> and <datalist> elements in Web UI TSX.
+ * Native dropdowns break DESIGN.md popover consistency on Windows/Electron;
+ * use FormSelect / FormCombobox / InspectorSelectRow / InspectorCompactSelect instead.
+ */
+export function scanNativeSelectSource(tsxText, relPath = "component.tsx") {
+  const errors = [];
+  const rawLines = tsxText.replace(/\r\n/g, "\n").split("\n");
+  const stripped = tsxText
+    .replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "))
+    .replace(/(^|[^:])\/\/[^\n]*/g, (match, prefix) => `${prefix}${" ".repeat(match.length - prefix.length)}`);
+  const re = /<(select|datalist)(?=[\s/>])/g;
+  let m;
+  while ((m = re.exec(stripped)) !== null) {
+    const lineIndex = stripped.slice(0, m.index).split("\n").length - 1;
+    if (hasGuardIgnoreComment(rawLines, lineIndex)) continue;
+    errors.push(
+      `Forbidden native <${m[1]}> in ${relPath}:${lineIndex + 1} (use FormSelect / FormCombobox / InspectorSelectRow / InspectorCompactSelect)`
+    );
+  }
+  return errors;
+}
+
+export function validateNoNativeSelects(webUiSrcDir = WEB_UI_SRC_DIR) {
+  const errors = [];
+  const tsxFiles = walkFilesByExt(webUiSrcDir, ".tsx")
+    .filter((f) => !f.endsWith(".test.tsx"))
+    .sort();
+  for (const filePath of tsxFiles) {
+    const rel = path.relative(webUiSrcDir, filePath).replace(/\\/g, "/");
+    const content = fs.readFileSync(filePath, "utf8");
+    errors.push(...scanNativeSelectSource(content, rel));
+  }
+  return { errors };
+}
+
 export function renderTokensCss(tokens) {
   const lines = [
     "/* AUTO-GENERATED FROM DESIGN.md — DO NOT EDIT DIRECTLY. */",
@@ -684,12 +720,13 @@ function main() {
     }
     const cssCheck = validateCssDesign(WEB_UI_SRC_DIR);
     const a11yCheck = validateIconButtonLabels(WEB_UI_SRC_DIR);
-    const guardErrors = [...cssCheck.errors, ...a11yCheck.errors];
+    const nativeSelectCheck = validateNoNativeSelects(WEB_UI_SRC_DIR);
+    const guardErrors = [...cssCheck.errors, ...a11yCheck.errors, ...nativeSelectCheck.errors];
     if (guardErrors.length > 0) {
       for (const e of guardErrors) console.error(`[design-tokens] ERROR: ${e}`);
       process.exit(1);
     }
-    console.log(`[design-tokens] OK: DESIGN.md valid (${warnings.length} warnings), tokens.css in sync, CSS & a11y guards passed`);
+    console.log(`[design-tokens] OK: DESIGN.md valid (${warnings.length} warnings), tokens.css in sync, CSS, a11y & custom-select guards passed`);
     return;
   }
 

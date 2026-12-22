@@ -1783,7 +1783,7 @@ describe("haoAgent Daemon end-to-end", () => {
   }
 
   it("limits parallel group replies, preserves their slots, and cancels pending Bots with the round", async () => {
-    const { group, ids, engine } = createReplyTestGroup(5);
+    const { group, ids, engine } = createReplyTestGroup(8);
     const started = new Map<string, () => void>();
     const mock = vi.spyOn(daemon.runtimeManager, "createSession").mockImplementation(async (_runtime, options) => {
       let release!: () => void;
@@ -1802,18 +1802,18 @@ describe("haoAgent Daemon end-to-end", () => {
     try {
       const { userMessage } = await engine.handleUserMessage(group.id, { content: `${ids.map((id) => `@${id}`).join(" ")} 各自回答` });
       const replies = () => engine.listMessages(group.id).filter((message) => message.parentMessageId === userMessage!.id);
-      await vi.waitFor(() => expect(started.size).toBe(3));
+      await vi.waitFor(() => expect(started.size).toBe(6));
       const slotIds = replies().map((message) => message.id);
-      expect(replies().map((message) => message.status)).toEqual(["streaming", "streaming", "streaming", "queued", "queued"]);
+      expect(replies().map((message) => message.status)).toEqual(["streaming", "streaming", "streaming", "streaming", "streaming", "streaming", "queued", "queued"]);
       started.get(ids[1])!();
-      await vi.waitFor(() => expect(started.has(ids[3])).toBe(true));
+      await vi.waitFor(() => expect(started.has(ids[6])).toBe(true));
       expect(replies()[1]).toMatchObject({ status: "done", content: `回复 ${ids[1]}` });
-      expect(started.has(ids[4])).toBe(false);
+      expect(started.has(ids[7])).toBe(false);
 
       await engine.cancelChannel(group.id);
       expect(replies().map((message) => message.id)).toEqual(slotIds);
-      expect(replies().map((message) => message.status)).toEqual(["cancelled", "done", "cancelled", "cancelled", "cancelled"]);
-      expect(started.has(ids[4])).toBe(false);
+      expect(replies().map((message) => message.status)).toEqual(["cancelled", "done", "cancelled", "cancelled", "cancelled", "cancelled", "cancelled", "cancelled"]);
+      expect(started.has(ids[7])).toBe(false);
       const history = await fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/messages?limit=2&includeGroupReplies=1`);
       expect((await history.json()).messages.map((message: { id: string }) => message.id))
         .toEqual([userMessage!.id, ...slotIds]);

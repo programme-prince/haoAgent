@@ -14,6 +14,7 @@ import { ReviewGuide, revealAnchor } from "./ReviewGuide.js";
 import type { MessageRecord } from "@haoagent/shared";
 import { reviewKey, reviewVersion, useReviewProgress } from "../review-progress.js";
 import { CheckpointButton } from "./CheckpointPreview.js";
+import { FormSelect } from "./InspectorSelect.js";
 import { ReviewRead } from "./ReviewRead.js";
 import { api } from "../api.js";
 import { collectSessionChanges, reviewCoverage, reviewTurns, type SessionFileChange } from "../session-changes.js";
@@ -154,13 +155,23 @@ export function SessionReview({ checkpoints, onFork, onRecovered, dirty, termina
     onAnnotate={onAnnotate} scopeLabel={scope === "all" ? "本次会话" : scope === "latest" ? "本轮记录" : "指定轮记录"}
     controls={<>
       <div className="review-controls">
-        <select aria-label="审查范围" value={scope} onChange={e => setScope(e.target.value)}>
-          <option value="all">整场会话</option>
-          <option value="latest" disabled={!turns.length}>本轮</option>
-          {turns.map(({ user }, i) => <option key={user.id} value={user.id}>
-            第 {i + 1} 轮 · {user.content.trim().slice(0, 42) || "附件消息"}
-          </option>)}
-        </select>
+        <FormSelect
+          size="sm"
+          className="review-scope-select"
+          ariaLabel="审查范围"
+          value={scope}
+          popoverTitle="选择审查范围"
+          popoverWidth={320}
+          options={[
+            { value: "all", label: "整场会话" },
+            { value: "latest", label: "本轮", disabled: !turns.length },
+            ...turns.map(({ user }, i) => ({
+              value: user.id,
+              label: `第 ${i + 1} 轮 · ${user.content.trim().slice(0, 42) || "附件消息"}`,
+            })),
+          ]}
+          onChange={setScope}
+        />
         <button type="button" className="btn xs" onClick={onNet}>磁盘净变化 · HEAD</button>
         {selected && <CheckpointButton key={selected.user.id} channelId={channelId} turnId={selected.user.id} dirty={dirty}
           turnLabel={`第 ${turns.indexOf(selected) + 1} 轮 · ${selected.user.content.trim().slice(0, 64) || "附件消息"}`}

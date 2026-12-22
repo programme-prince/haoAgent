@@ -26,10 +26,17 @@ describe("resolveInspectorTab", () => {
       .toBe("git");
   });
 
-  it("群聊没有 Git/PR tab，回退到主页", () => {
+  it("未绑定项目的群聊没有 Git/PR tab，回退到主页", () => {
     expect(resolveInspectorTab("git", { isDm: false, projectSession: false, homeRequested: false }))
       .toBe("overview");
     expect(resolveInspectorTab("pr", { isDm: false, projectSession: false, homeRequested: false }))
       .toBe("overview");
+  });
+
+  it("绑定项目的群聊支持 Git 与 PR tab", () => {
+    expect(resolveInspectorTab("git", { isDm: false, projectSession: true, homeRequested: false }))
+      .toBe("git");
+    expect(resolveInspectorTab("pr", { isDm: false, projectSession: true, homeRequested: false }))
+      .toBe("pr");
   });
 });

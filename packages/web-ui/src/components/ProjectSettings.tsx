@@ -105,6 +105,13 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
             <InspectorSelectRow label="工作目录" icon={<IconFolder />} value={prefs.directory ?? "current"}
               options={[{ value: "current", label: "当前目录" }, { value: "new", label: "新建 Worktree", disabled: !git }]}
               onChange={value => update({ directory: value === "new" ? "new" : "current" })} />
+            <InspectorSelectRow label="会话分类" icon={<IconGitFork />} value={prefs.sessionGrouping ?? "bot"}
+              displayValue={(prefs.sessionGrouping ?? "bot") === "worktree" ? "按 Worktree 分类" : "按 Bot 分类"}
+              options={[
+                { value: "bot", label: "按 Bot 分类（默认）", sublabel: "优先按所属 Bot 分组展示项目会话" },
+                { value: "worktree", label: "按 Worktree 分类", sublabel: "按主目录与各 Worktree 分支分组展示项目会话" },
+              ]}
+              onChange={value => update({ sessionGrouping: value === "worktree" ? "worktree" : "bot" })} />
           </div>
         </div>
         <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />

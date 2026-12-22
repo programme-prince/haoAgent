@@ -6,6 +6,7 @@ import {
   isBotPrimarySession,
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
+  resolveProjectSessionGrouping,
   resolveRootSubsessionState,
   sliceVisibleBotSessions,
   sliceVisibleProjectSessions,
@@ -169,6 +170,13 @@ describe("sidebar-sessions helpers", () => {
       queryActive: true,
     });
     expect(searching.sessionListCanToggle).toBe(false);
+  });
+
+  it("defaults project session grouping to bot and respects explicit worktree setting", () => {
+    expect(resolveProjectSessionGrouping(undefined)).toBe("bot");
+    expect(resolveProjectSessionGrouping({})).toBe("bot");
+    expect(resolveProjectSessionGrouping({ sessionGrouping: "bot" })).toBe("bot");
+    expect(resolveProjectSessionGrouping({ sessionGrouping: "worktree" })).toBe("worktree");
   });
 
   it("keeps single-bot project sessions flat while always showing bot avatars consistently", () => {

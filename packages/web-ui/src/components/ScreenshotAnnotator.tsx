@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { IconCheck, IconClose, IconCopy } from "../icons.js";
 import { promptDialog } from "../app-dialog.js";
+import { FormSelect } from "./InspectorSelect.js";
 
 type DrawTool = "rect" | "arrow" | "pen" | "text";
 
@@ -270,16 +271,20 @@ export function ScreenshotAnnotator(props: {
               ))}
             </div>
             <span className="browser-annotator-sep" aria-hidden="true" />
-            <select
+            <FormSelect
+              size="sm"
               className="browser-annotator-width"
-              aria-label="线条粗细"
-              value={strokeWidth}
-              onChange={(e) => setStrokeWidth(Number(e.target.value))}
-            >
-              <option value={2}>细</option>
-              <option value={3}>中</option>
-              <option value={5}>粗</option>
-            </select>
+              ariaLabel="线条粗细"
+              value={String(strokeWidth)}
+              popoverTitle="线条粗细"
+              popoverWidth={128}
+              options={[
+                { value: "2", label: "细" },
+                { value: "3", label: "中" },
+                { value: "5", label: "粗" },
+              ]}
+              onChange={(val) => setStrokeWidth(Number(val))}
+            />
             <button
               type="button"
               className="browser-annotator-tool-btn"

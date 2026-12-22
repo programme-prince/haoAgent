@@ -16,6 +16,7 @@ import {
 } from "@haoagent/shared";
 import { api } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
+import { FormSelect } from "./InspectorSelect.js";
 import "./automations.css";
 
 const RUNTIME_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
@@ -274,105 +275,119 @@ export function AutomationsPanel(props: {
           />
 
           <div className="auto-form-row">
-            <select
-                      className="input"
-              aria-label="选择执行智能体"
+            <FormSelect
+              size="sm"
+              ariaLabel="选择执行智能体"
               value={selectedBotId}
-              onChange={(e) => {
-                setSelectedBotId(e.target.value);
+              popoverTitle="选择执行智能体"
+              options={(enabledBots.length > 0 ? enabledBots : props.bots).map((b) => ({
+                value: b.id,
+                label: `智能体：${b.name}`,
+                sublabel: b.role || `@${b.id}`,
+              }))}
+              onChange={(val) => {
+                setSelectedBotId(val);
                 setSelectedRuntime("");
                 setSelectedModel("");
                 setSelectedEffort("");
               }}
-            >
-              {(enabledBots.length > 0 ? enabledBots : props.bots).map((b) => (
-                <option key={b.id} value={b.id}>
-                  智能体：{b.name}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-                      className="input"
-              aria-label="选择执行运行时"
+            <FormSelect
+              size="sm"
+              ariaLabel="选择执行运行时"
               value={selectedRuntime}
-              onChange={(e) => {
-                setSelectedRuntime(e.target.value);
+              popoverTitle="选择执行运行时"
+              options={[
+                {
+                  value: "",
+                  label: `运行时：跟随 Bot 默认（${getRuntimeLabel(selectedBot?.runtimeType)}）`,
+                },
+                ...INTERACTIVE_RUNTIMES.map((rt) => ({
+                  value: rt,
+                  label: getRuntimeLabel(rt),
+                })),
+              ]}
+              onChange={(val) => {
+                setSelectedRuntime(val);
                 setSelectedModel("");
                 setSelectedEffort("");
               }}
-            >
-              <option value="">
-                运行时：跟随 Bot 默认（{getRuntimeLabel(selectedBot?.runtimeType)}）
-              </option>
-              {INTERACTIVE_RUNTIMES.map((rt) => (
-                <option key={rt} value={rt}>
-                  {getRuntimeLabel(rt)}
-                </option>
-              ))}
-            </select>
+            />
           </div>
 
           <div className="auto-form-row">
-            <select
-                      className="input"
-              aria-label="选择执行模型"
+            <FormSelect
+              size="sm"
+              ariaLabel="选择执行模型"
               value={selectedModel}
-              onChange={(e) => {
-                setSelectedModel(e.target.value);
+              popoverTitle="选择执行模型"
+              popoverWidth={300}
+              options={[
+                { value: "", label: "模型：跟随运行时默认" },
+                ...availableModels.map((m) => ({
+                  value: m.id,
+                  label: m.label || m.id,
+                  sublabel: m.label && m.label !== m.id ? m.id : undefined,
+                })),
+              ]}
+              onChange={(val) => {
+                setSelectedModel(val);
                 setSelectedEffort("");
               }}
-            >
-              <option value="">模型：跟随运行时默认</option>
-              {availableModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label || m.id}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-                      className="input"
-              aria-label="选择思考强度"
+            <FormSelect
+              size="sm"
+              ariaLabel="选择思考强度"
               disabled={availableEffortOptions.length === 0}
               value={availableEffortOptions.length === 0 ? "" : selectedEffort}
-              onChange={(e) => setSelectedEffort(e.target.value)}
-            >
-              <option value="">
-                {availableEffortOptions.length === 0 ? "当前模型不支持调节思考" : "思考强度：默认"}
-              </option>
-              {availableEffortOptions.map((opt, idx) => {
-                const meta = getReasoningEffortMeta(opt.id, opt, {
-                  index: idx,
-                  total: availableEffortOptions.length,
-                });
-                return (
-                  <option key={opt.id} value={opt.id}>
-                    {meta.desc ? `${meta.label} · ${meta.desc}` : meta.label}
-                  </option>
-                );
-              })}
-            </select>
+              popoverTitle="选择思考强度"
+              options={[
+                {
+                  value: "",
+                  label: availableEffortOptions.length === 0 ? "当前模型不支持调节思考" : "思考强度：默认",
+                },
+                ...availableEffortOptions.map((opt, idx) => {
+                  const meta = getReasoningEffortMeta(opt.id, opt, {
+                    index: idx,
+                    total: availableEffortOptions.length,
+                  });
+                  return {
+                    value: opt.id,
+                    label: meta.label,
+                    sublabel: meta.desc || undefined,
+                  };
+                }),
+              ]}
+              onChange={setSelectedEffort}
+            />
           </div>
 
           <div className="auto-form-row">
-            <select
-                      className="input"
+            <FormSelect
+              size="sm"
+              ariaLabel="触发方式"
               value={triggerType}
-              onChange={(e) => setTriggerType(e.target.value as AutomationTriggerType)}
-            >
-              <option value="interval">固定间隔</option>
-              <option value="cron">Cron 定时</option>
-              <option value="once">一次性提醒</option>
-            </select>
-            <select
-                      className="input"
+              popoverTitle="选择触发方式"
+              options={[
+                { value: "interval", label: "固定间隔" },
+                { value: "cron", label: "Cron 定时" },
+                { value: "once", label: "一次性提醒" },
+              ]}
+              onChange={(val) => setTriggerType(val as AutomationTriggerType)}
+            />
+            <FormSelect
+              size="sm"
+              ariaLabel="执行模式"
               value={mode}
-              onChange={(e) => setMode(e.target.value as AutomationMode)}
-            >
-              <option value="standard">标准模式</option>
-              <option value="look_around">只读巡检</option>
-            </select>
+              popoverTitle="选择执行模式"
+              options={[
+                { value: "standard", label: "标准模式" },
+                { value: "look_around", label: "只读巡检" },
+              ]}
+              onChange={(val) => setMode(val as AutomationMode)}
+            />
           </div>
 
           {triggerType === "interval" && (

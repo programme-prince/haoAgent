@@ -9,6 +9,7 @@ import {
   type GlobalMcpServerRecord,
   type LocalSkillInfo,
   type MessageRecord,
+  type ProjectRecord,
   type RuntimeHealthInfo,
   type SystemInfoResponse,
   type WorkItemRecord,
@@ -88,8 +89,9 @@ export function resolveInspectorTab(
   ctx: { isDm: boolean; projectSession: boolean; homeRequested: boolean },
 ): InspectorTab {
   const fallback: InspectorTab = ctx.projectSession ? "files" : "overview";
+  const hasGitTabs = ctx.isDm || ctx.projectSession;
   const requested: InspectorTab =
-    !ctx.isDm && (activeTab === "git" || activeTab === "pr") ? fallback : activeTab;
+    !hasGitTabs && (activeTab === "git" || activeTab === "pr") ? fallback : activeTab;
   return ctx.projectSession && requested === "overview" && !ctx.homeRequested ? "files" : requested;
 }
 type InspectorSubview = null | "settings" | "memory" | "automations";
@@ -250,6 +252,7 @@ export function Inspector(props: {
   onWorktree: (channel: ChannelRecord) => void;
   channels: ChannelRecord[];
   bots: BotConfig[];
+  projects?: ProjectRecord[];
   runtimes: RuntimeHealthInfo[];
   mcpServers: GlobalMcpServerRecord[];
   systemInfo: SystemInfoResponse | null;
@@ -369,6 +372,7 @@ export function Inspector(props: {
   const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
   const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
   const projectSession = Boolean(props.activeChannel?.projectId);
+  const gitChannel = dm ?? (projectSession ? props.activeChannel : null);
   // 记录用户在哪个会话里显式点过「主页」；切换会话后重置，项目会话重新默认到「文件」。
   const [homeRequestedChannelId, setHomeRequestedChannelId] = useState<string | null>(null);
   useEffect(() => {
@@ -728,7 +732,8 @@ export function Inspector(props: {
       const isExpanded = Boolean(fileFilter.trim()) || Boolean(expandedDirs[node.path]);
       const isActive = !isDir && props.activeFilePath === node.path;
       const isSelected = selection.selected.has(node.path);
-      const mark = projectView ? git.marks.get(node.path) : undefined;
+      const showGitMarks = projectView || Boolean(groupFileChannel?.projectId);
+      const mark = showGitMarks ? git.marks.get(node.path) : undefined;
       const editable = !filesReadOnly && !isManagedNode(node);
       const rowStyle = { paddingLeft: 6 + depth * 14 };
       return (
@@ -955,7 +960,7 @@ export function Inspector(props: {
           </button>
         </div>
       ) : (
-        <div className={`ins-topbar ${dm ? "with-git" : ""}`}>
+        <div className={`ins-topbar ${gitChannel ? "with-git" : ""}`}>
           <div className="ins-tab-strip" role="tablist">
             <button
               type="button"
@@ -1002,7 +1007,7 @@ export function Inspector(props: {
               <IconTimeline size={14} />
               <span>时间线</span>
             </button>
-            {isGroup && (
+            {isGroup && !projectSession && (
               <button
                 type="button"
                 role="tab"
@@ -1018,7 +1023,7 @@ export function Inspector(props: {
                 <span>文件</span>
               </button>
             )}
-            {dm && <>
+            {gitChannel && <>
               <button role="tab" aria-label="Git 更改" title="Git 更改" aria-selected={effectiveTab === "git"}
                 className={`ins-pill-tab ${effectiveTab === "git" ? "active" : ""}`} onClick={() => props.onTabChange("git")}>
                 <IconGitFork size={15} /><span>Git</span>
@@ -1039,6 +1044,7 @@ export function Inspector(props: {
           <InspectorGroupSettingsSubview
             channel={props.activeChannel}
             bots={props.bots}
+            projects={props.projects}
             systemInfo={props.systemInfo}
             onRefresh={props.onRefresh}
             onOpenManageMembers={() => setShowMembersModal(true)}
@@ -1069,6 +1075,14 @@ export function Inspector(props: {
         ) : subview === "memory" ? (
           <InspectorMemorySubview
             bot={bot}
+            bots={
+              isGroup && props.activeChannel
+                ? props.activeChannel.memberBotIds
+                    .map((id) => botMap.get(id))
+                    .filter((b): b is BotConfig => Boolean(b))
+                : undefined
+            }
+            onSelectBot={setInspectedBotId}
             channelId={props.activeChannel?.id ?? null}
             onReload={loadMemory}
             onToast={props.onToast}
@@ -1091,16 +1105,16 @@ export function Inspector(props: {
             onReload={loadAutomations}
             onToast={props.onToast}
           />
-        ) : dm && (effectiveTab === "git" || effectiveTab === "pr") ? (
+        ) : gitChannel && (effectiveTab === "git" || effectiveTab === "pr") ? (
           <GitPanel
-            key={dm.id}
+            key={gitChannel.id}
             data={git}
-            channelId={dm.id}
+            channelId={gitChannel.id}
             pr={effectiveTab === "pr"}
             onAnalyzePull={props.onAnalyzePull}
-            onWorktree={() => props.onWorktree(dm)}
-            onFile={(file) => props.onOpenChannelFile?.(dm, file, true, "workspace")}
-            onOpenChanges={(opts) => props.onOpenGitChanges?.(dm, opts)}
+            onWorktree={() => props.onWorktree(gitChannel)}
+            onFile={(file) => props.onOpenChannelFile?.(gitChannel, file, true, "workspace")}
+            onOpenChanges={(opts) => props.onOpenGitChanges?.(gitChannel, opts)}
             onToast={props.onToast}
           />
         ) : effectiveTab === "overview" ? (

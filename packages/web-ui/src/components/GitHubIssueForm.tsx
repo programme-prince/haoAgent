@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { BotConfig, ChannelRecord, WorkItemRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconGithub } from "../icons.js";
+import { FormSelect } from "./InspectorSelect.js";
 import "./work-items.css";
 
 export function GitHubIssueForm(props: {
@@ -56,22 +57,34 @@ export function GitHubIssueForm(props: {
       <input className="input" aria-label="Issue 链接" value={url} placeholder="https://github.com/owner/repo/issues/123"
         onChange={e => setUrl(e.target.value)} />
       <div className="wi-import-grid">
-        <label className="wi-import-field">处理方式
-          <span className="wi-select">
-            <select className="input" value={target} onChange={e => setTarget(e.target.value)}>
-              <option value="">新建工作项</option>
-              {candidates.map(i => <option key={i.id} value={i.id}>关联 · {i.title}</option>)}
-            </select>
-          </span>
-        </label>
+        <div className="wi-import-field">处理方式
+          <FormSelect
+            size="sm"
+            ariaLabel="处理方式"
+            value={target}
+            popoverTitle="选择处理方式"
+            options={[
+              { value: "", label: "新建工作项" },
+              ...candidates.map(i => ({ value: i.id, label: `关联 · ${i.title}` })),
+            ]}
+            onChange={setTarget}
+          />
+        </div>
         {target ? <p className="wi-import-note wi-import-field-wide">保留原工作项的负责人和验收条件。</p> : <>
-          <label className="wi-import-field">负责人
-            <span className="wi-select">
-              <select className="input" value={owner} onChange={e => setOwner(e.target.value)}>
-                {channel.memberBotIds.map(id => <option key={id} value={id}>{props.bots.find(b => b.id === id)?.name ?? id}</option>)}
-              </select>
-            </span>
-          </label>
+          <div className="wi-import-field">负责人
+            <FormSelect
+              size="sm"
+              ariaLabel="负责人"
+              value={owner}
+              popoverTitle="选择负责人"
+              options={channel.memberBotIds.map(id => ({
+                value: id,
+                label: props.bots.find(b => b.id === id)?.name ?? id,
+                sublabel: `@${id}`,
+              }))}
+              onChange={setOwner}
+            />
+          </div>
           <label className="wi-import-field wi-import-field-wide">验收条件
             <input className="input" aria-label="Issue 验收条件" placeholder="填写本地验收条件" maxLength={500}
               value={done} onChange={e => setDone(e.target.value)} />

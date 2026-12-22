@@ -5,7 +5,7 @@ import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, 
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
-import { InspectorCompactSelect } from "./InspectorSelect.js";
+import { FormSelect, InspectorCompactSelect } from "./InspectorSelect.js";
 import { BotAvatar } from "./BotAvatar.js";
 import { ProjectMark, type RuntimeChoice } from "./ProjectSettings.js";
 import { SubsessionLogoStrip } from "./SubsessionLogoStrip.js";
@@ -14,6 +14,7 @@ import {
   buildProjectSidebarModel,
   formatSubsessionToggleTitle,
   getProjectWorktreeGroupKey,
+  resolveProjectSessionGrouping,
   resolveRootSubsessionState,
   sliceVisibleProjectSessions,
   type ProjectBotSessionGroup,
@@ -78,7 +79,7 @@ export function ProjectSidebar(props: {
     });
   }, [active?.id, active?.projectId, active?.workspaceRoot, active?.worktreeBranch, props.projects, props.channels]);
   const matches = (s: string) => s.toLowerCase().includes(query);
-  const sessions = props.channels.filter(c => c.projectId);
+  const sessions = props.channels.filter(c => c.type === "dm" && c.projectId);
   const visibleProjects = props.projects.filter(p => showHidden || !p.preferences?.hidden);
   if (sort) visibleProjects.sort((a, b) => a.name.localeCompare(b.name));
   const anyExpanded = visibleProjects.some(p => expanded[p.id]);
@@ -342,6 +343,8 @@ export function ProjectSidebar(props: {
         {botGroupOpen && renderSessionSlice(botGroup.rows, botGroupKey, inWorktreeGroup ? 2 : 1, inWorktreeGroup)}
       </div>;
     });
+    const sessionGrouping = resolveProjectSessionGrouping(project.preferences);
+    const useWorktreeGrouping = sessionGrouping === "worktree" && groups.length > 0;
     const isRenamingProject = props.inlineRename?.kind === "project" && props.inlineRename.id === project.id;
     return [<div key={project.id}>
       <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""} ${isRenamingProject ? "is-renaming" : ""}`}>
@@ -378,7 +381,7 @@ export function ProjectSidebar(props: {
         ]} />
         <button type="button" className="sec-add-btn project-action" title={`为 ${project.name} 新建会话`} aria-label={`为 ${project.name} 新建会话`} onClick={create}><IconPlus /></button>
       </div>
-      {shown && (hasWorktrees ? groups.map(group => {
+      {shown && (useWorktreeGrouping ? groups.map(group => {
         const groupKey = `${project.id}:${group.key}`;
         const hasActiveInGroup = group.rows.some(r => r.id === active?.id);
         const groupOpen = !collapsedWorktrees[groupKey] || !!query;
@@ -442,8 +445,13 @@ export function WorkspaceDialog(props: {
   const choose = (window as Window & { __HAOAGENT_CHOOSE_PROJECT__?: () => Promise<string | null> }).__HAOAGENT_CHOOSE_PROJECT__;
   const [root, setRoot] = useState("");
   const defaults = target.kind === "project" ? target.project.preferences : undefined;
-  const [botId, setBotId] = useState(target.kind === "bot" ? target.bot.id : target.kind === "channel" ? target.channel.memberBotIds[0] :
-    (bots.find(b => b.id === defaults?.botId) ?? bots[0])?.id);
+  const [botId, setBotId] = useState(
+    target.kind === "bot"
+      ? target.bot.id
+      : target.kind === "channel"
+        ? (target.channel.masterBotId ?? target.channel.memberBotIds[0])
+        : (bots.find(b => b.id === defaults?.botId) ?? bots[0])?.id
+  );
   const [selectedProject, setSelectedProject] = useState("");
   const [selectedRuntime, setSelectedRuntime] = useState<string>(runtimes.find(r => r.type === defaults?.runtime)?.type ?? "");
   const bot = bots.find(b => b.id === botId);
@@ -546,10 +554,18 @@ export function WorkspaceDialog(props: {
             <input id="project-branch" autoFocus maxLength={160} value={branch} required placeholder="feature/…" onChange={e => setBranch(e.target.value)} /></div>}
           {mode === "new" && git && !!actions.length && <div className="field">
             <label htmlFor="project-initialization">启动 Bot 前初始化</label>
-            <select id="project-initialization" value={selectedAction?.id ?? ""} onChange={e => setInitialization(e.target.value)}>
-              <option value="">不运行初始化</option>
-              {actions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+            <FormSelect
+              id="project-initialization"
+              ariaLabel="启动 Bot 前初始化"
+              value={selectedAction?.id ?? ""}
+              popoverTitle="选择初始化脚本"
+              popoverWidth={280}
+              options={[
+                { value: "", label: "不运行初始化" },
+                ...actions.map(item => ({ value: item.id, label: item.name, sublabel: item.command })),
+              ]}
+              onChange={setInitialization}
+            />
             {selectedAction && <div className="project-location">{selectedAction.command}<div>创建后确认实际目录与命令，消息将等待初始化完成。</div></div>}
           </div>}
           {gitError && <div className="project-location">{gitError}</div>}

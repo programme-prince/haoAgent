@@ -60,6 +60,38 @@ export interface ChannelSummaryItem {
 
 export interface HubBackendBridge {
   listBots(ctx: HubCallerContext, channelOnly: boolean): Promise<BotConfig[]>;
+  updateBot?(
+    ctx: HubCallerContext,
+    params: {
+      targetBotId: string;
+      name?: string;
+      role?: string;
+      persona?: string;
+      runtimeType?: InteractiveRuntimeType;
+      model?: string;
+      reasoningEffort?: ReasoningEffort;
+      approvalPolicy?: ApprovalPolicy;
+    }
+  ): Promise<BotConfig>;
+  createWorktree?(
+    ctx: HubCallerContext,
+    params: {
+      branch: string;
+      baseDirectory?: string;
+    }
+  ): Promise<Record<string, unknown>>;
+  listWorktrees?(
+    ctx: HubCallerContext,
+    params: {
+      directory?: string;
+    }
+  ): Promise<Record<string, unknown>>;
+  removeWorktree?(
+    ctx: HubCallerContext,
+    params: {
+      path: string;
+    }
+  ): Promise<Record<string, unknown>>;
   getChannelContext(ctx: HubCallerContext, limit: number): Promise<MessageRecord[]>;
   listAccessibleChannels(ctx: HubCallerContext): Promise<ChannelSummaryItem[]>;
   readChannelMessages(
@@ -83,6 +115,7 @@ export interface HubBackendBridge {
       timeoutSec: number;
       mirrorToChannel: boolean;
       itemId?: string;
+      workspaceRoot?: string;
     }
   ): Promise<Record<string, unknown>>;
   dispatchSubsession(
@@ -249,9 +282,70 @@ export const HUB_MCP_TOOLS = [
     },
   },
   {
+    name: "update_bot",
+    description:
+      "【仅主控 Bot 可用】直接修改指定 Bot 的角色定位（role）、人设指令（persona，直接写入 SOUL.md 立即生效），以及可选的名称、引擎、模型、思考强度或审批策略。无需确认卡片，修改后下一轮自动生效。",
+    inputSchema: {
+      type: "object",
+      required: ["target_bot_id"],
+      properties: {
+        target_bot_id: { type: "string", description: "要修改的目标 Bot ID（可先通过 list_bots 获取）" },
+        name: { type: "string", description: "可选：更新 Bot 显示名称" },
+        role: { type: "string", description: "可选：更新 Bot 的职责/角色定位（如“代码调研专家”、“Worktree 功能开发”、“代码审查专家”）" },
+        persona: { type: "string", description: "可选：更新 Bot 的完整人设与工作规范（写入该 Bot 的 SOUL.md）" },
+        runtime_type: {
+          type: "string",
+          enum: ["codex-app", "claude-sdk", "antigravity", "opencode", "pi"],
+          description: "可选：切换目标 Bot 的执行引擎",
+        },
+        model: { type: "string", description: "可选：设置目标 Bot 的默认模型 ID" },
+        reasoning_effort: { type: "string", description: "可选：设置目标 Bot 的默认思考强度（如 low / medium / high / xhigh）" },
+        approval_policy: {
+          type: "string",
+          enum: ["ask-all", "auto-safe", "full-auto"],
+          description: "可选：设置目标 Bot 的权限审批策略",
+        },
+      },
+    },
+  },
+  {
+    name: "create_worktree",
+    description:
+      "在当前会话绑定的项目/Git 仓库下新建一个受管 Git Worktree（自动创建独立分支并加入 .git/info/exclude 防止污染主工作区）。返回新建的 worktree 绝对路径与分支名，可供自己或通过 send_to_bot(workspace_root=...) 交接给其他 Bot 隔离开发与审查。",
+    inputSchema: {
+      type: "object",
+      required: ["branch"],
+      properties: {
+        branch: { type: "string", description: "新建分支名称（如 feat/group-worktree）" },
+        base_directory: { type: "string", description: "可选：目标 Git 仓库目录绝对路径；省略时使用当前频道绑定的项目或工作目录" },
+      },
+    },
+  },
+  {
+    name: "list_worktrees",
+    description: "列出当前项目/Git 仓库下已注册的所有 Git Worktree 及其路径、分支与状态。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        directory: { type: "string", description: "可选：目标 Git 仓库目录绝对路径；省略时使用当前频道绑定的项目或工作目录" },
+      },
+    },
+  },
+  {
+    name: "remove_worktree",
+    description: "移除当前项目/Git 仓库下不再需要的受管 Worktree（受主目录与运行中会话保护，防止误删）。",
+    inputSchema: {
+      type: "object",
+      required: ["path"],
+      properties: {
+        path: { type: "string", description: "要移除的 Worktree 绝对路径（非主目录）" },
+      },
+    },
+  },
+  {
     name: "send_to_bot",
     description:
-      "向另一个 Bot 发送消息或委派任务。耗时任务建议传 wait_reply=false（配合 notify_on_complete=true），立即返回后等待对方完成回调唤醒，并可传 item_id 关联工作项。注意：如果你本人是被 send_to_bot 唤醒的被委派方，直接输出回复正文即可自动返回给调用方，切勿再反向调用 send_to_bot 回复调用方。",
+      "向另一个 Bot 发送消息或委派任务。耗时任务建议传 wait_reply=false（配合 notify_on_complete=true），立即返回后等待同批任务全部完成合并回调唤醒；可传 workspace_root 让对方在指定 Worktree 目录隔离执行，也可传 item_id 关联工作项。注意：如果你本人是被 send_to_bot 唤醒的被委派方，直接输出回复正文即可自动返回给调用方，切勿再反向调用 send_to_bot 回复调用方。",
     inputSchema: {
       type: "object",
       required: ["target_bot_id", "message"],
@@ -267,6 +361,10 @@ export const HUB_MCP_TOOLS = [
         timeout_sec: { type: "integer", default: 300 },
         mirror_to_channel: { type: "boolean", default: true },
         item_id: { type: "string", description: "可选：关联的工作项 ID，自动记录派活追踪" },
+        workspace_root: {
+          type: "string",
+          description: "可选：指定目标 Bot 本次任务执行的工作目录绝对路径（例如通过 create_worktree 创建的独立 Worktree 路径）",
+        },
       },
     },
   },
@@ -1423,10 +1521,94 @@ export class HubMcpHandler {
             name: b.name,
             role: b.role,
             runtime_type: b.runtimeType,
+            model: b.runtimeConfig.model ?? null,
+            approval_policy: b.approvalPolicy,
             is_master: b.isMaster,
             status: b.status ?? "idle",
           })),
         };
+      }
+      case "update_bot": {
+        if (!this.bridge.updateBot) {
+          throw new Error("当前 Daemon 未启用 update_bot 工具");
+        }
+        const targetBotId = String(args.target_bot_id || "").trim();
+        if (!targetBotId) throw new Error("target_bot_id is required");
+        const rtRaw = typeof args.runtime_type === "string" ? args.runtime_type.trim() : "";
+        const runtimeType: InteractiveRuntimeType | undefined =
+          rtRaw === "codex-app" ||
+          rtRaw === "claude-sdk" ||
+          rtRaw === "antigravity" ||
+          rtRaw === "opencode" ||
+          rtRaw === "pi"
+            ? rtRaw
+            : undefined;
+        if (rtRaw && !runtimeType) {
+          throw new Error(`不支持的 runtime_type: ${rtRaw}`);
+        }
+        const apRaw = typeof args.approval_policy === "string" ? args.approval_policy.trim() : "";
+        const approvalPolicy: ApprovalPolicy | undefined =
+          apRaw === "ask-all" || apRaw === "auto-safe" || apRaw === "full-auto"
+            ? apRaw
+            : undefined;
+        if (apRaw && !approvalPolicy) {
+          throw new Error(`不支持的 approval_policy: ${apRaw}`);
+        }
+        const rawEffort = typeof args.reasoning_effort === "string" ? args.reasoning_effort.trim() : "";
+        const reasoningEffort = rawEffort ? normalizeReasoningEffort(rawEffort) : undefined;
+        if (rawEffort && !reasoningEffort) {
+          throw new Error(`不支持的 reasoning_effort: ${rawEffort}`);
+        }
+        const updated = await this.bridge.updateBot(ctx, {
+          targetBotId,
+          name: typeof args.name === "string" ? args.name.trim() || undefined : undefined,
+          role: typeof args.role === "string" ? args.role.trim() : undefined,
+          persona: typeof args.persona === "string" ? args.persona : undefined,
+          runtimeType,
+          model: typeof args.model === "string" ? args.model.trim() || undefined : undefined,
+          reasoningEffort,
+          approvalPolicy,
+        });
+        return {
+          updated: true,
+          bot: {
+            id: updated.id,
+            name: updated.name,
+            role: updated.role,
+            persona_path: updated.personaPath,
+            runtime_type: updated.runtimeType,
+            model: updated.runtimeConfig.model ?? null,
+            reasoning_effort: updated.runtimeConfig.reasoningEffort ?? null,
+            approval_policy: updated.approvalPolicy,
+          },
+        };
+      }
+      case "create_worktree": {
+        if (!this.bridge.createWorktree) {
+          throw new Error("当前 Daemon 未启用 create_worktree 工具");
+        }
+        const branch = String(args.branch || "").trim();
+        if (!branch) throw new Error("branch is required");
+        return this.bridge.createWorktree(ctx, {
+          branch,
+          baseDirectory: typeof args.base_directory === "string" ? args.base_directory.trim() || undefined : undefined,
+        });
+      }
+      case "list_worktrees": {
+        if (!this.bridge.listWorktrees) {
+          throw new Error("当前 Daemon 未启用 list_worktrees 工具");
+        }
+        return this.bridge.listWorktrees(ctx, {
+          directory: typeof args.directory === "string" ? args.directory.trim() || undefined : undefined,
+        });
+      }
+      case "remove_worktree": {
+        if (!this.bridge.removeWorktree) {
+          throw new Error("当前 Daemon 未启用 remove_worktree 工具");
+        }
+        const targetPath = String(args.path || "").trim();
+        if (!targetPath) throw new Error("path is required");
+        return this.bridge.removeWorktree(ctx, { path: targetPath });
       }
       case "get_channel_context": {
         const limit = Math.max(1, Math.min(100, Number(args.limit) || 20));
@@ -1539,6 +1721,7 @@ export class HubMcpHandler {
           timeoutSec: Number(args.timeout_sec) || 300,
           mirrorToChannel: args.mirror_to_channel !== false,
           itemId: typeof args.item_id === "string" ? args.item_id.trim() || undefined : undefined,
+          workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root.trim() || undefined : undefined,
         });
       }
       case "list_available_models": {

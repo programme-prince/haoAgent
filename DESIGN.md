@@ -273,4 +273,5 @@ components:
 ## Do's and Don'ts
 
 - `muted` 仅用于时间戳与弱提示，不用于正文或报错；新增组件样式放在独立模块化 `.css` 文件并复用 `--color-*` / `--space-*` / `--radius-*` / `--font-*` 变量。
+- 禁止在界面中使用原生 HTML `<select>` 或 `<datalist>`（在 Windows/Chromium 下会弹出割裂的系统白底蓝框）；所有表单、设置项与工具栏下拉必须统一使用 `InspectorSelect.tsx` 提供的自定义弹层组件（`FormSelect` / `FormCombobox` / `InspectorSelectRow` / `InspectorCompactSelect`），并由 `pnpm design:check` 自动守卫。
 - 禁止复制外部仓库源码、Anthropic 官方字体或吉祥物资源；仅使用 OFL 开源可变字体子集。

@@ -90,6 +90,7 @@ export const ProjectPreferencesSchema = z.object({
   botId: z.string().min(1).max(128).optional(),
   runtime: InteractiveRuntimeTypeSchema.optional(),
   directory: z.enum(["current", "new"]).optional(),
+  sessionGrouping: z.enum(["bot", "worktree"]).optional(),
 }).strict();
 export const UpdateProjectSchema = z.object({
   name: z.string().trim().min(1).max(100), preferences: ProjectPreferencesSchema,
@@ -263,6 +264,7 @@ export const CreateChannelInputSchema = z.object({
   name: z.string().min(1).max(80),
   masterBotId: z.string().nullable().optional(),
   memberBotIds: z.array(z.string().min(1)).optional().default([]),
+  projectId: z.string().min(1).nullable().optional(),
   workspaceRoot: z.string().optional().default(""),
   maxHops: z.number().int().min(1).max(12).optional().default(4),
 });
@@ -272,6 +274,7 @@ export const UpdateChannelInputSchema = z.object({
   name: z.string().min(1).max(80).optional(),
   masterBotId: z.string().nullable().optional(),
   memberBotIds: z.array(z.string().min(1)).optional(),
+  projectId: z.string().min(1).nullable().optional(),
   workspaceRoot: z.string().optional(),
   maxHops: z.number().int().min(1).max(12).optional(),
 });

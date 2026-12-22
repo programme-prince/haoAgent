@@ -103,6 +103,7 @@ import { SessionReview } from "./components/SessionChangesCard.js";
 import { FileTypeIcon, resolveFileIconKind } from "./components/FileTypeIcon.js";
 import { UserQuestionForm } from "./components/UserQuestionForm.js";
 import { PrivateMemoryApprovalCard } from "./components/PrivateMemoryApprovalCard.js";
+import { IssueDraftCard } from "./components/IssueDraftCard.js";
 import { useLiveList } from "./use-live-list.js";
 import { useIdleScrollbar } from "./use-idle-scrollbar.js";
 import {
@@ -2213,6 +2214,12 @@ export function App() {
         setBots((prev) =>
           prev.map((b) => (b.id === ev.botId ? { ...b, status: ev.status } : b))
         );
+      } else if (ev.type === "bot.updated") {
+        setBots((prev) =>
+          prev.some((b) => b.id === ev.bot.id)
+            ? prev.map((b) => (b.id === ev.bot.id ? ev.bot : b))
+            : [...prev, ev.bot]
+        );
       } else if (ev.type === "session.busy") {
         setChannels(previous => previous.map(channel => {
           if (channel.id !== env.channelId) return channel;
@@ -3757,6 +3764,10 @@ export function App() {
   const questionRequests = activeApprovals.filter(approval => approval.detail.toolName === "AskUserQuestion")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const visibleQuestionId = questionRequests.find(approval => approval.id === selectedQuestionId)?.id ?? questionRequests[0]?.id;
+  const activeIssueOffers = offers
+    .filter((offer) => offer.kind === "draft_issue" && offer.channelId === activeChannelId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const topOffers = offers.filter((offer) => offer.kind !== "draft_issue");
   const activeRuntime = activeChannel?.session?.runtimeType;
   const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
     workspace?: Pick<CreateBotSessionInput, "projectId" | "worktree" | "sourceChannelId">) => {
@@ -5979,9 +5990,9 @@ export function App() {
             </div>
           )}
 
-          {offers.length > 0 && (
+          {topOffers.length > 0 && (
             <div className="approval-strip offer-strip">
-              {offers.map((ofr) => {
+              {topOffers.map((ofr) => {
                 const b = botMap.get(ofr.botId);
                 const opts = Array.isArray(ofr.payload.options)
                   ? (ofr.payload.options as string[])
@@ -6851,7 +6862,7 @@ export function App() {
                     ))}
                     {!isStreaming && loadedChannelId === activeChannel.id && (
                       <SessionReview key={JSON.stringify([activeChannel.id, chatWorkspace])} messages={messages}
-                        checkpoints={!!(activeChannel.projectId || activeChannel.worktreeBranch)}
+                        checkpoints={activeChannel.type === "dm" && !!(activeChannel.projectId || activeChannel.worktreeBranch)}
                         onFork={message => void handleForkFromMessage(message)}
                         onRecovered={paths => {
                           setOpenFileTabs(tabs => tabs.filter(tab => tab.isDirty || tab.channelId !== activeChannel.id ||
@@ -6920,6 +6931,17 @@ export function App() {
                       setApprovals(prev => prev.filter(approval => approval.id !== id));
                       if (notice) showToastMsg(notice);
                     }}
+                  />
+                )}
+                {activeIssueOffers.length > 0 && questionRequests.length === 0 && privateMemoryRequests.length === 0 && (
+                  <IssueDraftCard
+                    offers={activeIssueOffers}
+                    botMap={botMap}
+                    onResolved={(id, notice) => {
+                      setOffers(prev => prev.filter(offer => offer.id !== id));
+                      if (notice) showToastMsg(notice);
+                    }}
+                    onOpenFullEditor={(draft) => setFeedback(draft)}
                   />
                 )}
                 {showScrollBottom && messages.length > 0 && (
@@ -7645,6 +7667,7 @@ export function App() {
             activeMessageId={activeJumpMsgId}
             channels={channels}
             bots={bots}
+            projects={projects}
             runtimes={runtimes}
             mcpServers={mcpServers}
             systemInfo={systemInfo}
@@ -7798,6 +7821,7 @@ export function App() {
       {showCreateGroup && (
         <CreateGroupModal
           bots={bots}
+          projects={projects}
           onClose={() => setShowCreateGroup(false)}
           onJumpCreateBot={() => {
             setShowCreateGroup(false);

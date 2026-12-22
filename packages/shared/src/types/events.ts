@@ -1,5 +1,5 @@
 import type { ChannelRecord, MessageRecord, MessageTimelineBlock, QueuedMessageRecord, RuntimeNoticeMeta, ToolCallSnapshot } from "./channel.js";
-import type { ReasoningEffort, RuntimeType } from "./bot.js";
+import type { BotConfig, ReasoningEffort, RuntimeType } from "./bot.js";
 import type { RuntimeCapabilities } from "../runtime-capabilities.js";
 import type { WorkItemComment, WorkItemRecord } from "./item.js";
 import type { OfferRecord } from "./offer.js";
@@ -216,6 +216,7 @@ export type WsServerEvent =
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "message.updated"; message: MessageRecord }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
+  | { type: "bot.updated"; bot: BotConfig }
   | { type: "session.busy"; busy: boolean }
   | { type: "channel.created"; channel: ChannelRecord }
   | { type: "channel.updated"; channel: ChannelRecord }
