@@ -166,7 +166,19 @@ export function ProjectSidebar(props: {
         onContextMenu={e => props.onMenu(e, c)}
       >
         {iconEl}
-        <span className="project-text">{!inWorktreeGroup && c.worktreeBranch ? `${c.worktreeBranch} · ` : ""}{c.name}</span>
+        <span className="project-text">
+          {!inWorktreeGroup && c.worktreeBranch ? `${c.worktreeBranch} · ` : ""}
+          {c.name}
+        </span>
+        {c.sourceGroupId && (
+          <span
+            className="project-session-group-badge"
+            title={`来自群聊「${c.sourceGroupName || c.sourceGroupId}」`}
+            aria-label={`来自群聊 ${c.sourceGroupName || c.sourceGroupId}`}
+          >
+            群
+          </span>
+        )}
         {subsessionInfo && !query && (!subsessionInfo.isOpen ? (
           <button
             type="button"

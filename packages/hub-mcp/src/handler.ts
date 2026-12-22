@@ -110,10 +110,15 @@ export interface HubBackendBridge {
     params: {
       targetBotId: string;
       message: string;
+      title?: string;
+      sessionMode?: "auto" | "new" | "reuse";
+      targetSessionId?: string;
+      includeRecentMessages?: number;
+      expectedWrite?: boolean;
       waitReply: boolean;
       notifyOnComplete: boolean;
       timeoutSec: number;
-      mirrorToChannel: boolean;
+      mirrorToChannel?: boolean;
       itemId?: string;
       workspaceRoot?: string;
     }
@@ -346,22 +351,48 @@ export const HUB_MCP_TOOLS = [
   {
     name: "send_to_bot",
     description:
-      "向另一个 Bot 发送消息或委派任务。耗时任务建议传 wait_reply=false（配合 notify_on_complete=true），立即返回后等待同批任务全部完成合并回调唤醒；可传 workspace_root 让对方在指定 Worktree 目录隔离执行，也可传 item_id 关联工作项。注意：如果你本人是被 send_to_bot 唤醒的被委派方，直接输出回复正文即可自动返回给调用方，切勿再反向调用 send_to_bot 回复调用方。",
+      "向另一个 Bot 发送消息或委派任务。在已绑定项目的群聊中，默认会路由到左侧项目下该 Bot 的独立主会话执行（控制面与执行面分离），群聊仅保留派活胶囊与精炼交付回执。并行派活请传 wait_reply=false（配合 notify_on_complete=true），同批任务完成后自动合并回调唤醒你；返工/追问请传 session_mode='reuse' 或 target_session_id 或相同 item_id 复用会话；并行写入任务请先 create_worktree 并传 workspace_root，只读调研/审查传 expected_write=false。注意：如果你是被 send_to_bot 唤醒的被委派方，直接输出回复正文即可，切勿反向调用 send_to_bot。",
     inputSchema: {
       type: "object",
       required: ["target_bot_id", "message"],
       properties: {
         target_bot_id: { type: "string", description: "目标 Bot ID" },
         message: { type: "string", description: "清晰的任务说明或协作消息" },
-        wait_reply: { type: "boolean", default: true, description: "false 表示异步派活不阻塞当前回合" },
+        title: { type: "string", description: "可选：简洁任务标题（用于项目主会话名称与群聊胶囊标题，建议 4–24 字）" },
+        session_mode: {
+          type: "string",
+          enum: ["auto", "new", "reuse"],
+          default: "auto",
+          description: "可选（群项目模式）：控制在绑定项目下新建还是复用目标 Bot 的执行主会话",
+        },
+        target_session_id: {
+          type: "string",
+          description: "可选（群项目模式）：返工或追问时显式指定要复用的项目主会话 ID",
+        },
+        include_recent_messages: {
+          type: "integer",
+          minimum: 0,
+          maximum: 15,
+          default: 6,
+          description: "可选（群项目模式）：自动附带的群聊近期高信噪比消息条数",
+        },
+        expected_write: {
+          type: "boolean",
+          default: true,
+          description: "可选：是否可能修改工作区文件（false 表示只读调研/审查，可与写入任务并发同目录）",
+        },
+        wait_reply: { type: "boolean", default: true, description: "false 表示异步派活不阻塞当前回合（群项目模式推荐 false）" },
         notify_on_complete: {
           type: "boolean",
           default: true,
           description: "wait_reply=false 时，目标 Bot 完成后是否自动以回调消息唤醒你",
         },
         timeout_sec: { type: "integer", default: 300 },
-        mirror_to_channel: { type: "boolean", default: true },
-        item_id: { type: "string", description: "可选：关联的工作项 ID，自动记录派活追踪" },
+        mirror_to_channel: {
+          type: "boolean",
+          description: "可选：是否在群聊额外镜像一条 @Bot 消息（群项目模式默认 false，inline 模式默认 true）",
+        },
+        item_id: { type: "string", description: "可选：关联的工作项 ID，自动记录派活追踪并支持 session_mode='auto' 复用" },
         workspace_root: {
           type: "string",
           description: "可选：指定目标 Bot 本次任务执行的工作目录绝对路径（例如通过 create_worktree 创建的独立 Worktree 路径）",
@@ -1717,13 +1748,28 @@ export class HubMcpHandler {
         if (!targetBotId || !message) {
           throw new Error("target_bot_id and message are required");
         }
+        const sessionModeRaw = typeof args.session_mode === "string" ? args.session_mode.trim() : "";
+        const sessionMode: "auto" | "new" | "reuse" | undefined =
+          sessionModeRaw === "auto" || sessionModeRaw === "new" || sessionModeRaw === "reuse"
+            ? sessionModeRaw
+            : undefined;
+        const recentRaw = args.include_recent_messages;
+        const includeRecentMessages =
+          typeof recentRaw === "number" && Number.isFinite(recentRaw)
+            ? Math.max(0, Math.min(15, Math.floor(recentRaw)))
+            : undefined;
         return this.bridge.sendToBot(ctx, {
           targetBotId,
           message,
+          title: typeof args.title === "string" ? args.title.trim() || undefined : undefined,
+          sessionMode,
+          targetSessionId: typeof args.target_session_id === "string" ? args.target_session_id.trim() || undefined : undefined,
+          includeRecentMessages,
+          expectedWrite: args.expected_write !== false,
           waitReply: args.wait_reply !== false,
           notifyOnComplete: args.notify_on_complete !== false,
           timeoutSec: Number(args.timeout_sec) || 300,
-          mirrorToChannel: args.mirror_to_channel !== false,
+          mirrorToChannel: typeof args.mirror_to_channel === "boolean" ? args.mirror_to_channel : undefined,
           itemId: typeof args.item_id === "string" ? args.item_id.trim() || undefined : undefined,
           workspaceRoot: typeof args.workspace_root === "string" ? args.workspace_root.trim() || undefined : undefined,
         });

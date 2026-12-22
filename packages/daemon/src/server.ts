@@ -34,7 +34,9 @@ import {
   SelectAiAccountInputSchema,
   SetFactPrivacyInputSchema,
   StartAiAccountLoginInputSchema,
+  TestCustomApiConnectionInputSchema,
   UpdateAiAccountInputSchema,
+  UpsertCustomApiAccountInputSchema,
   UpdateAiAccountsSettingsInputSchema,
   UpdateFactQualityInputSchema,
   USER_MEMORY_SCOPE,
@@ -1561,6 +1563,56 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
+      const accCustomApiTestMatch = pathname.match(
+        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api\/test$/
+      );
+      if (accCustomApiTestMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiTestMatch[1]));
+        const parsed = TestCustomApiConnectionInputSchema.parse(await readJsonBody(req));
+        const result = await aiAccountStore.testCustomApiAccountConnection(provider, parsed);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const accCustomApiItemMatch = pathname.match(
+        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api\/([^/]+)$/
+      );
+      if (accCustomApiItemMatch && req.method === "PATCH") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiItemMatch[1]));
+        const accountId = decodeURIComponent(accCustomApiItemMatch[2]);
+        const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
+        const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed, accountId);
+        runtimeManager.invalidateHealthCache(provider);
+        eventBus.emit("*", "ai-accounts", {
+          type: "accounts.updated",
+          provider,
+          activeAccountId: parsed.selectAfterSave ? account.id : undefined,
+          reason: "custom-api-updated",
+        });
+        const snapshot = await aiAccountStore.getSnapshot();
+        sendJson(res, 200, { account, snapshot });
+        return;
+      }
+
+      const accCustomApiCreateMatch = pathname.match(
+        /^\/api\/v1\/ai-accounts\/([^/]+)\/custom-api$/
+      );
+      if (accCustomApiCreateMatch && req.method === "POST") {
+        const provider = AiAccountProviderSchema.parse(decodeURIComponent(accCustomApiCreateMatch[1]));
+        const parsed = UpsertCustomApiAccountInputSchema.parse(await readJsonBody(req));
+        const account = await aiAccountStore.upsertCustomApiAccount(provider, parsed);
+        runtimeManager.invalidateHealthCache(provider);
+        eventBus.emit("*", "ai-accounts", {
+          type: "accounts.updated",
+          provider,
+          activeAccountId: account.id,
+          reason: "custom-api-created",
+        });
+        const snapshot = await aiAccountStore.getSnapshot();
+        sendJson(res, 200, { account, snapshot });
+        return;
+      }
+
       const accItemMatch = pathname.match(/^\/api\/v1\/ai-accounts\/([^/]+)\/([^/]+)$/);
       if (accItemMatch) {
         const provider = AiAccountProviderSchema.parse(decodeURIComponent(accItemMatch[1]));
@@ -2865,7 +2917,19 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
       }
 
-      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|tool-outputs|queue|cancel|reset-session|fork|context-usage|stats|retry-wake)$/);
+      const dispatchCancelMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/dispatches\/([^/]+)\/cancel$/);
+      if (dispatchCancelMatch && req.method === "POST") {
+        const groupId = decodeURIComponent(dispatchCancelMatch[1]);
+        const dispatchId = decodeURIComponent(dispatchCancelMatch[2]);
+        try {
+          const result = await collabEngine.cancelGroupDispatch(groupId, dispatchId);
+          return sendJson(res, 200, result);
+        } catch (error) {
+          return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+
+      const chMsgMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/(messages|tool-outputs|queue|cancel|reset-session|fork|context-usage|stats|retry-wake|dispatches|sync-to-group|digest|milestone)$/);
       if (chMsgMatch) {
         const channelId = decodeURIComponent(chMsgMatch[1]);
         const action = chMsgMatch[2];
@@ -2881,6 +2945,54 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         }
         if (action === "stats" && req.method === "GET") {
           return sendJson(res, 200, { stats: collabEngine.getChannelStats(channelId) });
+        }
+        if (action === "digest" && req.method === "GET") {
+          try {
+            return sendJson(res, 200, await collabEngine.getGroupDigestInfo(channelId));
+          } catch (error) {
+            return sendJson(res, 404, { error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        if (action === "digest" && req.method === "PATCH") {
+          const body = (await readJsonBody(req).catch(() => ({}))) as Parameters<
+            typeof collabEngine.updateGroupDigest
+          >[1];
+          try {
+            return sendJson(res, 200, { digest: collabEngine.updateGroupDigest(channelId, body) });
+          } catch (error) {
+            return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        if (action === "milestone" && req.method === "POST") {
+          const body = (await readJsonBody(req).catch(() => ({}))) as { title?: string };
+          try {
+            return sendJson(
+              res,
+              200,
+              await collabEngine.createGroupMilestone(
+                channelId,
+                typeof body.title === "string" ? body.title : undefined
+              )
+            );
+          } catch (error) {
+            return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        if (action === "dispatches" && req.method === "GET") {
+          const limit = Number(url.searchParams.get("limit") || 50);
+          return sendJson(res, 200, { dispatches: collabEngine.listChannelDispatches(channelId, limit) });
+        }
+        if (action === "sync-to-group" && req.method === "POST") {
+          const body = (await readJsonBody(req).catch(() => ({}))) as { wakeMaster?: boolean; messageId?: string };
+          try {
+            const result = await collabEngine.syncSessionToGroup(channelId, {
+              wakeMaster: body.wakeMaster === true,
+              messageId: typeof body.messageId === "string" ? body.messageId : undefined,
+            });
+            return sendJson(res, 200, result);
+          } catch (error) {
+            return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+          }
         }
         if (action === "messages" && req.method === "GET") {
           const around = url.searchParams.get("around");

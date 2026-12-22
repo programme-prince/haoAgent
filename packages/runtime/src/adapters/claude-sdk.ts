@@ -30,6 +30,7 @@ import type {
   ToolCallSnapshot,
 } from "@haoagent/shared";
 import { readClaudeContext } from "../context/claude-context.js";
+import { fetchManagedCustomApiModels } from "../shared/custom-api-models.js";
 import { TodoPlanTracker } from "../shared/plan-extract.js";
 import {
   AsyncEventQueue,
@@ -656,6 +657,12 @@ async function probeClaudeLiveModels(executable?: string, env?: Record<string, s
 }
 
 async function readClaudeLocalModels(executable?: string, env?: Record<string, string>): Promise<RuntimeModelOption[]> {
+  const claudeConfigDir = env?.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
+  const customModels = await fetchManagedCustomApiModels("claude-sdk", claudeConfigDir, {
+    fallbackDefaultModel: env?.ANTHROPIC_MODEL,
+  });
+  if (customModels !== null) return customModels;
+
   const models: RuntimeModelOption[] = [];
   const seen = new Set<string>();
   let defaultModel = "";
@@ -708,7 +715,7 @@ async function readClaudeLocalModels(executable?: string, env?: Record<string, s
   };
 
   try {
-    const cfgPath = path.join(os.homedir(), ".claude", "settings.json");
+    const cfgPath = path.join(claudeConfigDir, "settings.json");
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8")) as {
         model?: string;

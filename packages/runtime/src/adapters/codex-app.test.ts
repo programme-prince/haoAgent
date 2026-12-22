@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
@@ -5,6 +8,7 @@ import {
   computeMissingCommandOutput,
   createStreamedCommandOutputState,
   extractCodexEffortOptions,
+  fetchCodexCustomApiModels,
   parseCodexProviderBaseUrl,
   recordStreamedCommandDelta,
   sanitizeCodexToolArgs,
@@ -434,4 +438,57 @@ it.each(["none", "max", "persistent"])("forwards native Codex effort '%s' to tur
     "turn/start",
     expect.objectContaining({ model: "gpt-6.3-astra", effort })
   );
+});
+
+it("lists only models from the custom relay for managed custom-api Codex accounts", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-codex-custom-models-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "custom-api.json"),
+      JSON.stringify({
+        baseUrl: "https://api.deepseek.com",
+        apiKey: "sk-ds-test-1234",
+        defaultModel: "deepseek-flash",
+      }),
+      "utf8"
+    );
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ data: [{ id: "deepseek-v4-pro" }, { id: "deepseek-flash" }] }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      )
+    ) as unknown as typeof fetch;
+
+    const models = await fetchCodexCustomApiModels(dir, undefined, mockFetch);
+    expect(models).toEqual([
+      {
+        id: "deepseek-flash",
+        label: "deepseek-flash",
+        description: "来自第三方 API（api.deepseek.com）",
+        isDefault: true,
+      },
+      {
+        id: "deepseek-v4-pro",
+        label: "deepseek-v4-pro",
+        description: "来自第三方 API（api.deepseek.com）",
+        isDefault: false,
+      },
+    ]);
+    expect(mockFetch).toHaveBeenCalledWith(
+      "https://api.deepseek.com/v1/models",
+      expect.objectContaining({
+        method: "GET",
+        headers: expect.objectContaining({ Authorization: "Bearer sk-ds-test-1234" }),
+      })
+    );
+
+    // Unreachable relay falls back to configured defaultModel only (no GPT presets).
+    const failingFetch = vi.fn(async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    const fallback = await fetchCodexCustomApiModels(dir, undefined, failingFetch);
+    expect(fallback?.map((m) => m.id)).toEqual(["deepseek-flash"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -46,9 +46,36 @@ export interface AiAccountQuotaSnapshot {
   updatedAt: string;
 }
 
+export const AiAccountKindSchema = z.enum(["oauth", "custom-api"]);
+export type AiAccountKind = z.infer<typeof AiAccountKindSchema>;
+
+export const ClaudeCustomAuthModeSchema = z.enum(["auth-token", "api-key"]);
+export type ClaudeCustomAuthMode = z.infer<typeof ClaudeCustomAuthModeSchema>;
+
+export const CodexCustomWireApiSchema = z.enum(["responses", "chat"]);
+export type CodexCustomWireApi = z.infer<typeof CodexCustomWireApiSchema>;
+
+export const OpenCodeCustomProtocolSchema = z.enum(["openai", "anthropic"]);
+export type OpenCodeCustomProtocol = z.infer<typeof OpenCodeCustomProtocolSchema>;
+
+export interface AiCustomApiPublicConfig {
+  baseUrl: string;
+  apiKeyMask: string;
+  hasApiKey: boolean;
+  defaultModel?: string | null;
+  claudeAuthMode?: ClaudeCustomAuthMode;
+  codexWireApi?: CodexCustomWireApi;
+  codexProviderId?: string | null;
+  openCodeProtocol?: OpenCodeCustomProtocol;
+  openCodeProviderId?: string | null;
+  models?: string[];
+}
+
 export interface AiAccountRecord {
   id: string;
   provider: AiAccountProvider;
+  accountKind?: AiAccountKind;
+  customApi?: AiCustomApiPublicConfig | null;
   displayName: string | null;
   email: string | null;
   providerAccountId: string | null;
@@ -97,6 +124,7 @@ export interface AiProviderAccountGroup {
   todayTokens: number;
   supportsDeviceLogin?: boolean;
   supportsTerminalLogin?: boolean;
+  supportsCustomApi?: boolean;
 }
 
 export interface AiAccountsSnapshot {
@@ -149,4 +177,53 @@ export interface AiAccountLoginResult {
   command: string;
   output?: string;
   message: string;
+}
+
+const HttpBaseUrlSchema = z
+  .string()
+  .trim()
+  .min(1, "请填写 Base URL")
+  .max(512, "Base URL 过长")
+  .refine((val) => {
+    try {
+      const u = new URL(val);
+      return u.protocol === "http:" || u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }, "Base URL 必须是有效的 http:// 或 https:// 地址");
+
+export const UpsertCustomApiAccountInputSchema = z.object({
+  displayName: z.string().trim().min(1, "请填写账户名称").max(120),
+  baseUrl: HttpBaseUrlSchema,
+  /** Optional when updating an existing account (omit/empty preserves the current key). */
+  apiKey: z.string().trim().max(4096).optional(),
+  defaultModel: z.string().trim().max(200).nullable().optional(),
+  claudeAuthMode: ClaudeCustomAuthModeSchema.optional(),
+  codexWireApi: CodexCustomWireApiSchema.optional(),
+  openCodeProtocol: OpenCodeCustomProtocolSchema.optional(),
+  models: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
+  selectAfterSave: z.boolean().optional(),
+});
+export type UpsertCustomApiAccountInput = z.infer<typeof UpsertCustomApiAccountInputSchema>;
+
+export const TestCustomApiConnectionInputSchema = z.object({
+  accountId: z.string().min(1).max(128).optional(),
+  baseUrl: HttpBaseUrlSchema.optional(),
+  apiKey: z.string().trim().max(4096).optional(),
+  defaultModel: z.string().trim().max(200).nullable().optional(),
+  claudeAuthMode: ClaudeCustomAuthModeSchema.optional(),
+  codexWireApi: CodexCustomWireApiSchema.optional(),
+  openCodeProtocol: OpenCodeCustomProtocolSchema.optional(),
+});
+export type TestCustomApiConnectionInput = z.infer<typeof TestCustomApiConnectionInputSchema>;
+
+export interface AiCustomApiTestResult {
+  ok: boolean;
+  statusCode?: number;
+  latencyMs: number;
+  endpoint: string;
+  message: string;
+  modelCount?: number;
+  sampleModels?: string[];
 }

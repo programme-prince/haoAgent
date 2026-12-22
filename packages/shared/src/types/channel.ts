@@ -225,6 +225,12 @@ export interface GitWorkspace {
 export interface ChannelRecord {
   projectId?: string;
   worktreeBranch?: string;
+  /** 若该 DM 主会话由某个群聊派发创建，则指向来源群聊 ID */
+  sourceGroupId?: string;
+  /** 联表填充的来源群聊名称，便于项目主会话顶部显示返回面包屑 */
+  sourceGroupName?: string;
+  /** 创建该会话的首个 dispatch ID */
+  sourceDispatchId?: string;
   /** Group channels have no DM session settings. */
   busy?: boolean;
   id: string;
@@ -319,6 +325,26 @@ export interface SubsessionTimelineBlock {
 
 export type BotDispatchEventKind = "sent" | "reply" | "failed";
 
+export type BotDispatchSessionMode =
+  | "inline"
+  | "new_project_session"
+  | "reused_project_session";
+
+export type BotDispatchStatus =
+  | "dispatched"
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "error"
+  | "timeout"
+  | "cancelled";
+
+export interface BotDispatchGitSummary {
+  filesChanged: number;
+  additions: number;
+  deletions: number;
+}
+
 export interface BotDispatchTimelineBlock {
   type: "bot_dispatch";
   kind: BotDispatchEventKind;
@@ -328,12 +354,119 @@ export interface BotDispatchTimelineBlock {
   waitReply: boolean;
   notifyOnComplete?: boolean;
   mirrorToChannel?: boolean;
-  status?: "dispatched" | "completed" | "error" | "timeout" | "cancelled";
+  status?: BotDispatchStatus;
+  /** 简洁任务标题（同项目主会话名称） */
+  title?: string;
+  /** 主 Bot 派发指令摘要（收起态 / 卡片副标题） */
   summary?: string;
+  /** 主 Bot 派发指令完整预览（点击胶囊展开可见，限 2000 字符） */
+  promptPreview?: string;
+  /** 实际执行的项目主会话 ID（点击胶囊跳转的目标） */
+  targetChannelId?: string;
+  /** 项目主会话名称快照 */
+  targetChannelName?: string;
+  /** 会话创建/复用模式 */
+  sessionMode?: BotDispatchSessionMode;
+  /** 实际执行目录与 Worktree 分支 */
+  workspaceRoot?: string;
+  worktreeBranch?: string;
+  /** 执行中实时活动摘要（如“正在运行 pnpm test”） */
+  activity?: string;
+  /** 冒泡到群聊的待审批数量 / 人类提问标志 */
+  pendingApprovals?: number;
+  needsHumanInput?: boolean;
+  /** 遵循防刷屏契约提取的精炼交付摘要 */
+  resultSummary?: string;
+  /** 同步回群聊的结果回执消息 ID */
+  groupReceiptMessageId?: string;
+  /** 完成后附带的轻量 Git 变更统计 */
+  gitSummary?: BotDispatchGitSummary;
   error?: string;
   durationMs?: number;
   targetMessageId?: string;
   itemId?: string;
+}
+
+export interface BotDispatchDetail {
+  id: string;
+  channelId: string;
+  fromBotId: string;
+  targetBotId: string;
+  originMessageId: string | null;
+  targetMessageId: string | null;
+  targetChannelId: string | null;
+  targetChannelName?: string;
+  sessionMode: BotDispatchSessionMode;
+  workspaceRoot: string;
+  worktreeBranch?: string;
+  expectedWrite: boolean;
+  taskTitle: string;
+  promptText: string;
+  resultSummary: string;
+  itemId?: string;
+  groupReceiptMessageId?: string;
+  status: BotDispatchStatus;
+  activity?: string;
+  pendingApprovals: number;
+  needsHumanInput: boolean;
+  gitSummary?: BotDispatchGitSummary;
+  error?: string;
+  startedAtMs: number;
+  finishedAtMs?: number;
+  durationMs?: number;
+}
+
+export interface GroupDigestDecision {
+  summary: string;
+  messageId?: string;
+  decidedAt?: string;
+}
+
+export interface GroupDigestMilestone {
+  title: string;
+  botId?: string;
+  sessionId?: string;
+  branch?: string;
+  outcome: string;
+}
+
+export interface GroupContextDigest {
+  channelId: string;
+  epoch: number;
+  currentGoal: string;
+  decisions: GroupDigestDecision[];
+  milestones: GroupDigestMilestone[];
+  openQuestions: string[];
+  digestMarkdown: string;
+  coveredUntilMessageId: string | null;
+  coveredMessageCount: number;
+  tokenEstimate: number;
+  updatedBy: "system" | "user";
+  updatedAt: string;
+}
+
+export interface GroupEpochArchive {
+  id: string;
+  channelId: string;
+  epoch: number;
+  title: string;
+  summaryMarkdown: string;
+  fromMessageId: string | null;
+  toMessageId: string | null;
+  dividerMessageId: string | null;
+  triggerReason: "auto_watermark" | "manual_milestone" | "project_switch";
+  createdAt: string;
+}
+
+export interface GroupMilestoneTimelineBlock {
+  type: "group_milestone";
+  epochId: string;
+  epoch: number;
+  title: string;
+  summary: string;
+  archivedMessageCount: number;
+  triggerReason: "auto_watermark" | "manual_milestone" | "project_switch";
+  createdAt: string;
 }
 
 export type CompactionBlock = { type: "compaction"; before?: number; after?: number };
@@ -426,7 +559,8 @@ export type MessageTimelineBlock =
   | { type: "tool"; callId: string }
   | SteeringTimelineBlock
   | SubsessionTimelineBlock
-  | BotDispatchTimelineBlock;
+  | BotDispatchTimelineBlock
+  | GroupMilestoneTimelineBlock;
 
 export interface AttachmentRecord {
   type: "image" | "file";

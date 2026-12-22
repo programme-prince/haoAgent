@@ -24,6 +24,7 @@ import {
   IconKey,
   IconPause,
   IconPlay,
+  IconPlug,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -45,6 +46,7 @@ import {
   quotaTone,
   remainingPercent,
 } from "./ai-account-shared.js";
+import { CustomApiAccountModal } from "./CustomApiAccountModal.js";
 
 interface AiAccountsPanelProps {
   runtimes: RuntimeHealthInfo[];
@@ -126,6 +128,11 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loginFlows, setLoginFlows] = useState<Partial<Record<AiAccountProvider, AiAccountLoginResult>>>({});
+  const [customApiModal, setCustomApiModal] = useState<{
+    provider: AiAccountProvider;
+    displayName: string;
+    account?: AiAccountRecord | null;
+  } | null>(null);
   const pollTimersRef = useRef<Partial<Record<AiAccountProvider, number>>>({});
 
   const runtimeMap = useMemo(
@@ -326,6 +333,22 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       onToast(`已将 ${group?.displayName ?? provider} 切换至「${label}」`);
     } catch (err) {
       onToast(`切换账号失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleTestCustomApiAccount = async (
+    provider: AiAccountProvider,
+    account: AiAccountRecord
+  ) => {
+    setBusyKey(`test:${account.id}`);
+    try {
+      const res = await api.testCustomApiConnection(provider, { accountId: account.id });
+      const label = accountPrimaryLabel(account);
+      onToast(res.ok ? `「${label}」${res.message}` : `「${label}」${res.message}`);
+    } catch (err) {
+      onToast(`测试连接失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setBusyKey(null);
     }
@@ -904,6 +927,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                         const cooldownText = formatCooldownRemaining(account.cooldownUntil);
                         const title = accountPrimaryLabel(account);
                         const showSubEmail = Boolean(account.displayName && account.email);
+                        const isCustomApi = account.accountKind === "custom-api";
                         const redundantDetail = Boolean(
                           account.email &&
                             account.authDetail &&
@@ -911,7 +935,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                         );
                         const subDetail =
                           !showSubEmail && !redundantDetail ? account.authDetail : null;
-                        const hasSubLine = Boolean(showSubEmail || subDetail || group.accounts.length > 1);
+                        const keyMask = isCustomApi ? account.customApi?.apiKeyMask : null;
+                        const hasSubLine = Boolean(
+                          showSubEmail || subDetail || keyMask || group.accounts.length > 1
+                        );
 
                         return (
                           <div
@@ -951,6 +978,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                   <div className="ai-account-sub">
                                     {showSubEmail && <span>{account.email}</span>}
                                     {subDetail && <span>{subDetail}</span>}
+                                    {keyMask && <span className="mono">{keyMask}</span>}
                                     {group.accounts.length > 1 && <span>优先级 #{idx + 1}</span>}
                                   </div>
                                 )}
@@ -977,21 +1005,52 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     解除冷却
                                   </button>
                                 )}
-                                {group.isolationMode === "env-home" && (
-                                  <button
-                                    type="button"
-                                    className="btn-ghost sm"
-                                    disabled={Boolean(busyKey)}
-                                    title="重新登录或刷新此账号的凭证"
-                                    onClick={() =>
-                                      void handleStartLogin(group.provider, {
-                                        accountId: account.id,
-                                        mode: group.provider === "opencode" ? "terminal" : undefined,
-                                      })
-                                    }
-                                  >
-                                    重新登录
-                                  </button>
+                                {isCustomApi ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="btn-ghost sm"
+                                      disabled={Boolean(busyKey)}
+                                      title="测试第三方 API 连通性与鉴权"
+                                      onClick={() =>
+                                        void handleTestCustomApiAccount(group.provider, account)
+                                      }
+                                    >
+                                      {busyKey === `test:${account.id}` ? "测试中…" : "测试连接"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn-ghost sm"
+                                      disabled={Boolean(busyKey)}
+                                      title="编辑第三方 API 配置"
+                                      onClick={() =>
+                                        setCustomApiModal({
+                                          provider: group.provider,
+                                          displayName: group.displayName,
+                                          account,
+                                        })
+                                      }
+                                    >
+                                      编辑
+                                    </button>
+                                  </>
+                                ) : (
+                                  group.isolationMode === "env-home" && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost sm"
+                                      disabled={Boolean(busyKey)}
+                                      title="重新登录或刷新此账号的凭证"
+                                      onClick={() =>
+                                        void handleStartLogin(group.provider, {
+                                          accountId: account.id,
+                                          mode: group.provider === "opencode" ? "terminal" : undefined,
+                                        })
+                                      }
+                                    >
+                                      重新登录
+                                    </button>
+                                  )
                                 )}
                                 {group.accounts.length > 1 && (
                                   <>
@@ -1048,7 +1107,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 </button>
                               </div>
                             </div>
-                            <QuotaDetailsStrip quota={account.quota} />
+                            {!isCustomApi && <QuotaDetailsStrip quota={account.quota} />}
                           </div>
                         );
                       })}
@@ -1072,6 +1131,23 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                           ? "启动 agy 登录新账户"
                           : "添加新账号"}
                       </button>
+
+                      {group.supportsCustomApi && (
+                        <button
+                          type="button"
+                          className="btn-ghost sm"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            setCustomApiModal({
+                              provider: group.provider,
+                              displayName: group.displayName,
+                              account: null,
+                            })
+                          }
+                        >
+                          <IconPlug size={13} /> 接入第三方 API
+                        </button>
+                      )}
 
                       {group.supportsDeviceLogin && (
                         <button
@@ -1116,6 +1192,25 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             );
           })}
         </div>
+      )}
+      {customApiModal && (
+        <CustomApiAccountModal
+          provider={customApiModal.provider}
+          providerDisplayName={customApiModal.displayName}
+          account={customApiModal.account}
+          onClose={() => setCustomApiModal(null)}
+          onSaved={(nextSnapshot, savedAccount, isEdit) => {
+            setSnapshot(nextSnapshot);
+            setExpanded((prev) => ({ ...prev, [customApiModal.provider]: true }));
+            setCustomApiModal(null);
+            void onRefreshRuntimes(true);
+            onToast(
+              isEdit
+                ? `已更新第三方 API 账户「${accountPrimaryLabel(savedAccount)}」`
+                : `已接入第三方 API 账户「${accountPrimaryLabel(savedAccount)}」`
+            );
+          }}
+        />
       )}
     </div>
   );
