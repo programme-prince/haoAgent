@@ -11,7 +11,7 @@ import {
   type RemoteHostSummary,
 } from "@haoagent/shared";
 import { api } from "../api.js";
-import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconPrimarySession, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
@@ -22,6 +22,7 @@ import { SubsessionLogoStrip } from "./SubsessionLogoStrip.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import {
   buildProjectSidebarModel,
+  countTopLevelSessions,
   formatSubsessionToggleTitle,
   getProjectWorktreeGroupKey,
   resolveProjectSessionGrouping,
@@ -159,9 +160,11 @@ export function ProjectSidebar(props: {
         c.name,
       ].filter(Boolean);
       const iconEl = inBotGroup ? (
-        <span className={`project-session-type-icon ${isChild ? "sub" : "primary"}`} aria-hidden="true">
-          {isChild ? <IconSubSession size={12.5} /> : <IconPrimarySession size={12.5} />}
-        </span>
+        isChild ? (
+          <span className="project-session-type-icon sub" aria-hidden="true">
+            <IconSubSession size={12.5} />
+          </span>
+        ) : null
       ) : (
         <span className="project-session-avatar" title={bot?.name}>
           <BotAvatar value={bot?.avatar} size="xs" />
@@ -369,9 +372,7 @@ export function ProjectSidebar(props: {
       const botGroupOpen = !collapsedBotGroups[botGroupKey] || !!query;
       const botGroupHasAttention = !botGroupOpen && botGroup.rows.some(r => props.attention.has(r.id));
       const botGroupHasBusy = !botGroupOpen && botGroup.rows.some(r => Boolean(r.session?.busy));
-      const rootCount = botGroup.rows.filter(
-        r => !r.session?.parentSessionId || !botGroup.rows.some(p => p.id === r.session?.parentSessionId)
-      ).length;
+      const rootCount = countTopLevelSessions(botGroup.rows);
       return <div key={botGroupKey} className={`project-bot-group ${inWorktreeGroup ? "in-worktree" : ""}`}>
         <button
           type="button"
@@ -482,7 +483,7 @@ export function ProjectSidebar(props: {
             {groupHasAttention
               ? <span className="session-unread-dot" />
               : groupHasBusy && <span className="activity-spinner" title="运行中" aria-label="运行中" />}
-            <span className="project-worktree-count">{group.rows.length}</span>
+            <span className="project-worktree-count">{countTopLevelSessions(group.rows)}</span>
           </button>
           {groupOpen && (
             group.hasMultipleBots

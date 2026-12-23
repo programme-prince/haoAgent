@@ -80,6 +80,20 @@ export function resolveBotClickSessionId(params: {
 export const DEFAULT_VISIBLE_SIDEBAR_SESSIONS = 5;
 
 /**
+ * Counts top-level sessions in a set of rows, ignoring sub-sessions whose parent
+ * is also present in `rows`. Used for sidebar group header counts.
+ */
+export function countTopLevelSessions(rows: readonly ChannelRecord[]): number {
+  const rowIds = new Set(rows.map((r) => r.id));
+  let count = 0;
+  for (const row of rows) {
+    const parentId = row.session?.parentSessionId;
+    if (!parentId || !rowIds.has(parentId)) count += 1;
+  }
+  return count;
+}
+
+/**
  * Slices a bot's top-level sidebar sessions when the list is collapsed (`limit = 5`),
  * without truncating sub-sessions of any visible primary root so the last visible root
  * can always expand and reveal all of its sub-sessions.
@@ -326,7 +340,9 @@ export function sliceVisibleProjectSessions(params: {
     collectSubtree(root);
   }
 
-  const hiddenSessionCount = Math.max(0, rows.length - visibleRows.length);
+  // Count hidden top-level roots only (sub-sessions ride along with their root),
+  // matching the sidebar header `rootCount` so the two numbers reconcile.
+  const hiddenSessionCount = Math.max(0, totalTopLevel - visibleRoots.length);
   const sessionListCanToggle = !queryActive && totalTopLevel > limit;
 
   return {

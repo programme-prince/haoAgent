@@ -2,6 +2,7 @@ import type { ChannelRecord } from "@haoagent/shared";
 import { describe, expect, it } from "vitest";
 import {
   buildProjectSidebarModel,
+  countTopLevelSessions,
   formatSubsessionToggleTitle,
   isBotPrimarySession,
   resolveBotClickSessionId,
@@ -350,8 +351,10 @@ describe("sidebar-sessions helpers", () => {
       "ch_proj_root_5",
       "ch_proj_child_5",
     ]);
-    // Hidden: roots 6-8 plus child of hidden root 6.
-    expect(collapsed.hiddenSessionCount).toBe(4);
+    // Hidden: top-level roots 6-8 only (sub-sessions ride along with their root).
+    expect(collapsed.hiddenSessionCount).toBe(3);
+    expect(collapsed.hiddenSessionCount).toBe(8 - collapsed.visibleRoots.length);
+    expect(countTopLevelSessions(rows)).toBe(8);
     expect(collapsed.sessionListCanToggle).toBe(true);
     expect(collapsed.descendantIdsByRoot.ch_proj_root_1).toEqual(["ch_proj_child_1"]);
     expect(collapsed.descendantIdsByRoot.ch_proj_root_3).toEqual([]);
