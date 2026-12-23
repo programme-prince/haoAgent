@@ -1,6 +1,8 @@
 import { host, child, ownsSession, useSessionWindow, type BufferState } from "./session-window.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatDateTime, formatTime } from "./i18n/format.js";
+import { i18n, useLocale, type ResolvedLocale } from "./i18n/index.js";
 import {
   cloneDefaultNotificationPreferences,
   CODEX_THREAD_BUSY_NOTICE,
@@ -299,26 +301,25 @@ function sidebarTime(iso: string): string {
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return "";
   const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时`;
-  if (minutes < 43200) return `${Math.floor(minutes / 1440)} 天`;
+  if (minutes < 1) return i18n.t("chat:time.justNow");
+  if (minutes < 60) return i18n.t("chat:time.minutesAgo", { count: minutes });
+  if (minutes < 1440) return i18n.t("chat:time.hoursAgo", { count: Math.floor(minutes / 60) });
+  if (minutes < 43200) return i18n.t("chat:time.daysAgo", { count: Math.floor(minutes / 1440) });
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-function formatMessageTimestamp(iso?: string): string {
+function formatMessageTimestamp(iso?: string, locale: ResolvedLocale = "zh-CN"): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const now = new Date();
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  if (date.getFullYear() === now.getFullYear()) {
-    return `${month}月${day}日 ${hh}:${mm}`;
-  }
-  return `${date.getFullYear()}年${month}月${day}日 ${hh}:${mm}`;
+  return formatDateTime(
+    date,
+    locale,
+    date.getFullYear() === now.getFullYear()
+      ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+      : { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }
+  );
 }
 
 
@@ -407,11 +408,14 @@ function blocksCompleteness(blocks: MessageTimelineBlock[] | undefined): number 
 function formatWorkDuration(start: string, end: string): string {
   const ms = Date.parse(end) - Date.parse(start);
   if (!Number.isFinite(ms) || ms < 0) return "";
-  if (ms < 1000) return "耗时不到 1 秒";
+  if (ms < 1000) return i18n.t("chat:time.durationUnderSecond");
   const seconds = Math.floor(ms / 1000);
-  const parts = [seconds >= 3600 && `${Math.floor(seconds / 3600)} 小时`,
-    seconds >= 60 && `${Math.floor(seconds / 60) % 60} 分`, `${seconds % 60} 秒`];
-  return `耗时 ${parts.filter(Boolean).join(" ")}`;
+  const parts = [
+    seconds >= 3600 && i18n.t("chat:time.durationHours", { count: Math.floor(seconds / 3600) }),
+    seconds >= 60 && i18n.t("chat:time.durationMinutes", { count: Math.floor(seconds / 60) % 60 }),
+    i18n.t("chat:time.durationSeconds", { count: seconds % 60 }),
+  ];
+  return i18n.t("chat:time.durationTotal", { duration: parts.filter(Boolean).join(" ") });
 }
 
 function isAppForeground(): boolean {
@@ -420,6 +424,8 @@ function isAppForeground(): boolean {
 
 export function App() {
   const { t } = useTranslation("common");
+  const { t: tc } = useTranslation("chat");
+  const locale = useLocale();
   const [leftPanelWidth, setLeftPanelWidth] = usePanelWidth("left");
   const [rightPanelWidth, setRightPanelWidth] = usePanelWidth("right");
   const [sideChatWidth, setSideChatWidth] = usePanelWidth("side-chat");
@@ -800,14 +806,14 @@ export function App() {
           onDisconnected: (hostId) => {
             const target = remote.hosts.find((h) => h.id === hostId);
             if (!target) {
-              showToastMsg("未找到该远程主机，请先在「设置 → 远程主机」检查配置");
+              showToastMsg(tc("toast.remoteHostNotFound"));
               return;
             }
             if (target.state === "connecting" || target.state === "reconnecting") {
-              showToastMsg(`正在连接远程主机「${target.label}」，请稍候…`);
+              showToastMsg(tc("toast.remoteHostConnecting", { label: target.label }));
               return;
             }
-            showToastMsg(`远程主机「${target.label}」未连接，正在自动连接…`);
+            showToastMsg(tc("toast.remoteHostAutoConnecting", { label: target.label }));
             void api.connectRemoteHost(hostId).then(() => remote.refresh()).catch((err) => {
               showToastMsg(err instanceof Error ? err.message : String(err));
             });
@@ -857,11 +863,11 @@ export function App() {
     };
     const effectiveWorkspace = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
     pushPreset(
-      activeChannel?.worktreeBranch ? `Worktree · ${activeChannel.worktreeBranch}` : activeChannel?.type === "group" ? "群聊工作区" : "当前会话目录",
+      activeChannel?.worktreeBranch ? `Worktree · ${activeChannel.worktreeBranch}` : activeChannel?.type === "group" ? tc("terminal.groupWorkspace") : tc("terminal.currentSessionDir"),
       effectiveWorkspace
     );
     if (activeChannelProject?.root) {
-      pushPreset(`项目 · ${activeChannelProject.name}`, activeChannelProject.root);
+      pushPreset(tc("terminal.projectPrefix", { name: activeChannelProject.name }), activeChannelProject.root);
     }
     if (activeDmBot) {
       pushPreset(`Bot · ${activeDmBot.name}`, resolveBotWorkspacePath(activeDmBot));
@@ -893,18 +899,18 @@ export function App() {
       resumeOption,
       onOpenRuntimeSettings: () => openSettings("runtimes"),
     };
-  }, [activeChannel, activeChannelProject, activeDmBot, workspaceDir, terminalBinaryOverrides, systemInfo]);
+  }, [activeChannel, activeChannelProject, activeDmBot, workspaceDir, terminalBinaryOverrides, systemInfo, tc]);
   const floatingAgentContext = useMemo<TerminalAgentContext>(() => {
     const presets: TerminalAgentDirectoryPreset[] = [];
     const floatDir = (terminalPrefs.value.directory || terminalPrefs.home || "").trim();
-    if (floatDir) presets.push({ label: "浮动终端目录", path: floatDir });
-    if (workspaceDir && workspaceDir !== floatDir) presets.push({ label: "当前工作区", path: workspaceDir });
+    if (floatDir) presets.push({ label: tc("terminal.floatingDir"), path: floatDir });
+    if (workspaceDir && workspaceDir !== floatDir) presets.push({ label: tc("terminal.currentWorkspace"), path: workspaceDir });
     return {
       directoryPresets: presets,
       binaryOverrides: terminalBinaryOverrides,
       onOpenRuntimeSettings: () => openSettings("runtimes"),
     };
-  }, [terminalPrefs.value.directory, terminalPrefs.home, workspaceDir, terminalBinaryOverrides]);
+  }, [terminalPrefs.value.directory, terminalPrefs.home, workspaceDir, terminalBinaryOverrides, tc]);
   const backgroundTerminalItems = useMemo<BackgroundTaskStatusItem[]>(() => {
     const list: BackgroundTaskStatusItem[] = [];
     for (const tab of terminals.tabs) {
@@ -928,7 +934,7 @@ export function App() {
         id: `float:${tab.id}`,
         kind: "floating",
         channelId: "floating",
-        workspaceLabel: "浮动终端",
+        workspaceLabel: tc("terminal.floatingLabel"),
         title: tab.title,
         activity: tab.activity,
         onActivate: () => {
@@ -948,7 +954,7 @@ export function App() {
         activity: {
           state,
           source: "structured",
-          reason: entry.status === "cancelled" ? "AI 命令已取消" : `AI 命令状态：${entry.status}`,
+          reason: entry.status === "cancelled" ? tc("terminal.aiCancelled") : tc("terminal.aiStatus", { status: entry.status }),
           unread: Boolean(toolOutputs.unreadKeys[entry.key]),
           updatedAt: Date.now(),
         },
@@ -960,7 +966,7 @@ export function App() {
       });
     }
     return list;
-  }, [terminals.tabs, floating.tabs, toolOutputs.openEntries, toolOutputs.unreadKeys, channelMap, activeChannelId, terminals, floating, toolOutputs]);
+  }, [terminals.tabs, floating.tabs, toolOutputs.openEntries, toolOutputs.unreadKeys, channelMap, activeChannelId, terminals, floating, toolOutputs, tc]);
   const terminalTopbarSummary = useMemo(
     () => summarizeActivities(backgroundTerminalItems.map((i) => i.activity)),
     [backgroundTerminalItems]
@@ -1339,7 +1345,7 @@ export function App() {
   const jumpToSession = (channelId: string) => {
     const target = channelMap.get(channelId);
     if (!target) {
-      showToastMsg("该会话已不存在或已归档");
+      showToastMsg(tc("toast.sessionMissingOrArchived"));
       return;
     }
     if (target.type === "dm" && !target.projectId && target.memberBotIds[0]) {
@@ -1376,13 +1382,13 @@ export function App() {
         setHistoryContext([]);
         openChannelTab(channelId);
         setSearchTarget({ channelId, id: messageId });
-        showToastMsg(`已恢复归档会话「${archivedTarget.name}」并定位消息`);
+        showToastMsg(tc("toast.restoredArchivedAndLocated", { name: archivedTarget.name }));
       } catch (err) {
-        showToastMsg(err instanceof Error ? err.message : "无法打开已归档会话");
+        showToastMsg(err instanceof Error ? err.message : tc("toast.cannotOpenArchived"));
       }
       return;
     }
-    showToastMsg("该历史会话已不存在");
+    showToastMsg(tc("toast.historySessionMissing"));
   };
 
   const openFileInCenter = (bot: BotConfig, relPath: string, pin = false, line?: number) => {
@@ -1553,9 +1559,9 @@ export function App() {
     const closing = openFileTabsRef.current.find((t) => t.tabId === tabId);
     if (
       closing?.isDirty &&
-      !(await confirmDialog(`放弃「${closing.fileName}」未保存的修改？`, {
-        title: "关闭未保存文件",
-        confirmLabel: "放弃修改",
+      !(await confirmDialog(tc("confirm.discardFile", { name: closing.fileName }), {
+        title: tc("confirm.closeUnsavedTitle"),
+        confirmLabel: tc("confirm.discardAction"),
         danger: true,
       }))
     ) {
@@ -1588,7 +1594,7 @@ export function App() {
     }
     for (const bt of openBrowserTabs) {
       const active = !showSettings && workspaceView === "chat" && activeBrowserTabId === bt.tabId && !expandedTerminal;
-      raw.push({ key: browserTabKey(bt.tabId), kind: "browser", browserTab: bt, title: bt.title || "新标签", active });
+      raw.push({ key: browserTabKey(bt.tabId), kind: "browser", browserTab: bt, title: bt.title || tc("browser.newTab"), active });
     }
     for (const terminal of terminals.tabs) {
       if (expandedTerminal === terminal.id) {
@@ -1607,14 +1613,15 @@ export function App() {
     pinnedTabSet,
     terminals.tabs,
     expandedTerminal,
+    tc,
   ]);
 
   const activateTerminal = (tab: ShellTab) => {
     const channel = channelMap.get(tab.channelId);
-    if (!channel) return showToastMsg("原会话已不存在，请关闭此终端");
+    if (!channel) return showToastMsg(tc("toast.terminalSessionMissing"));
     const owner = channel.type === "dm" ? botMap.get(channel.memberBotIds[0]) : undefined;
     const path = channel.type === "group" ? resolveChannelWorkspacePath(channel) : channel.workspaceRoot || (owner ? resolveBotWorkspacePath(owner) : "");
-    if (tab.root !== path) return showToastMsg("会话目录已变更，请关闭旧终端并新建终端");
+    if (tab.root !== path) return showToastMsg(tc("toast.terminalDirChanged"));
     openChannelTab(tab.channelId);
     toolOutputs.select("");
     terminals.setExpanded(tab.id);
@@ -1641,9 +1648,9 @@ export function App() {
     const dirty = openFileTabsRef.current.filter(t => t.isDirty && closeSet.has(fileTabKey(t.tabId)));
     if (
       dirty.length &&
-      !(await confirmDialog(`放弃 ${dirty.length} 个文件未保存的修改？`, {
-        title: "关闭未保存文件",
-        confirmLabel: "放弃修改",
+      !(await confirmDialog(tc("confirm.discardFiles", { count: dirty.length }), {
+        title: tc("confirm.closeUnsavedTitle"),
+        confirmLabel: tc("confirm.discardAction"),
         danger: true,
       }))
     ) {
@@ -1704,7 +1711,7 @@ export function App() {
     );
     if (!(await closeTabsByKeys(keys, anchor))) return;
     if (keys.length > 0) {
-      showToastMsg(`已关闭其他 ${keys.length} 个标签页`);
+      showToastMsg(tc("toast.closedOtherTabs", { count: keys.length }));
     }
   };
 
@@ -1717,7 +1724,7 @@ export function App() {
     );
     if (!(await closeTabsByKeys(keys))) return;
     if (keys.length > 0) {
-      showToastMsg(`已关闭左侧 ${keys.length} 个标签页`);
+      showToastMsg(tc("toast.closedLeftTabs", { count: keys.length }));
     }
   };
 
@@ -1730,7 +1737,7 @@ export function App() {
     );
     if (!(await closeTabsByKeys(keys))) return;
     if (keys.length > 0) {
-      showToastMsg(`已关闭右侧 ${keys.length} 个标签页`);
+      showToastMsg(tc("toast.closedRightTabs", { count: keys.length }));
     }
   };
 
@@ -1742,7 +1749,7 @@ export function App() {
     );
     if (!(await closeTabsByKeys(keys))) return;
     if (keys.length > 0) {
-      showToastMsg(`已关闭 ${keys.length} 个标签页`);
+      showToastMsg(tc("toast.closedTabs", { count: keys.length }));
     }
   };
 
@@ -1760,7 +1767,7 @@ export function App() {
       setActiveFileTabId(entry.tabId);
       return;
     }
-    showToastMsg("没有可恢复的已关闭标签页");
+    showToastMsg(tc("toast.noClosedTabsToRestore"));
   };
 
   reopenLastClosedTabRef.current = reopenLastClosedTab;
@@ -1822,7 +1829,7 @@ export function App() {
         tabId,
         channelId: targetChannelId,
         url,
-        title: url ? (() => { try { return new URL(url).host.replace(/^www\./i, ""); } catch { return "网页"; } })() : "新标签",
+        title: url ? (() => { try { return new URL(url).host.replace(/^www\./i, ""); } catch { return tc("browser.webPage"); } })() : tc("browser.newTab"),
         profileId: profile.id,
         profilePartition: profile.partition,
         loading: Boolean(url),
@@ -1846,7 +1853,7 @@ export function App() {
       }
       return tabId;
     },
-    []
+    [tc]
   );
 
   const closeBrowserTab = useCallback((tabId: string, e?: React.MouseEvent) => {
@@ -2224,7 +2231,7 @@ export function App() {
       return true;
     } catch (err) {
       setDaemonError(
-        `无法连接 haoAgent Daemon (${err instanceof Error ? err.message : String(err)})`
+        tc("ws.cannotConnectDaemon", { error: err instanceof Error ? err.message : String(err) })
       );
       return false;
     }
@@ -2719,7 +2726,7 @@ export function App() {
       }
     } catch (err) {
       if (options?.notifyOnError) {
-        showToastMsg(`刷新进度失败：${err instanceof Error ? err.message : String(err)}`);
+        showToastMsg(tc("toast.refreshProgressFailed", { error: err instanceof Error ? err.message : String(err) }));
       }
     }
   };
@@ -2732,7 +2739,7 @@ export function App() {
     await refreshCore();
     if (activeChannelRef.current) {
       await syncChannelState(activeChannelRef.current, { notifyOnError: true });
-      showToastMsg("已刷新当前会话状态");
+      showToastMsg(tc("toast.refreshedSessionState"));
     }
   };
 
@@ -3045,7 +3052,7 @@ export function App() {
             ? buildPastedImageName(file, i, now)
             : file.name || `upload-${i + 1}`;
         if (file.size > MAX_ATTACHMENT_BYTES) {
-          showToastMsg(`文件「${resolvedName}」超过 25MB 限制，已跳过`);
+          showToastMsg(tc("toast.fileTooLargeSkipped", { name: resolvedName }));
           continue;
         }
         if (isImg && isLargeImageSize(file.size)) {
@@ -3091,12 +3098,12 @@ export function App() {
         ],
       }));
       if (largeCount > 0) {
-        showToastMsg(`有 ${largeCount} 张图片超过 5MB，发送或加载可能较慢`);
+        showToastMsg(tc("toast.largeImagesWarning", { count: largeCount }));
       } else {
-        showToastMsg(`已附带 ${prepared.length} 个文件，发送时上传`);
+        showToastMsg(tc("toast.attachedFilesPendingUpload", { count: prepared.length }));
       }
     } catch (err) {
-      showToastMsg(err instanceof Error ? err.message : "读取文件失败");
+      showToastMsg(err instanceof Error ? err.message : tc("toast.readFileFailed"));
     } finally {
       setUploadingFiles(false);
     }
@@ -3146,7 +3153,7 @@ export function App() {
       });
     });
     if (uploadedById.size !== local.length) {
-      throw new Error("附件上传失败，请重试");
+      throw new Error(tc("toast.uploadAttachmentFailed"));
     }
     return list.map((item) => {
       const uploaded = uploadedById.get(item.id);
@@ -3226,12 +3233,12 @@ export function App() {
 
   const handleBrowserSendToChat = (payload: BrowserChatCapturePayload) => {
     if (!activeChannelId) {
-      showToastMsg("请先打开一个会话再附带内容");
+      showToastMsg(tc("toast.openSessionBeforeAttach"));
       return;
     }
     if (payload.recording) {
       if (payload.recording.channelId !== activeChannelId) {
-        showToastMsg("会话已切换，录屏未附加");
+        showToastMsg(tc("toast.sessionSwitchedCaptureSkipped"));
         return;
       }
       void handleUploadFiles([payload.recording.file]);
@@ -3248,13 +3255,13 @@ export function App() {
         );
         void handleUploadFiles([file]);
       } catch {
-        showToastMsg("截图附件生成失败，已保留文本信息");
+        showToastMsg(tc("toast.screenshotAttachFailed"));
       }
     }
     setActiveFileTabId("");
     setActiveBrowserTabId("");
     setTimeout(() => composerRef.current?.focus(), 60);
-    showToastMsg("已附带到当前会话输入框");
+    showToastMsg(tc("toast.attachedToComposer"));
   };
 
   const handleComposerDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
@@ -3287,7 +3294,7 @@ export function App() {
     setComposerDragOver(false);
     const { files, skippedDirectoryCount } = extractClipboardFiles(e.dataTransfer);
     if (skippedDirectoryCount > 0) {
-      showToastMsg(files.length > 0 ? "已跳过文件夹，仅附带文件" : "暂不支持直接拖入文件夹，请选择文件上传");
+      showToastMsg(files.length > 0 ? tc("toast.skippedFoldersSome") : tc("toast.folderDropUnsupported"));
     }
     if (files.length > 0) {
       void handleUploadFiles(files);
@@ -3328,7 +3335,7 @@ export function App() {
         const createdUserMsg = res.userMessage;
         setMessages((prev) => (prev.some((m) => m.id === createdUserMsg.id) ? prev : [...prev, createdUserMsg]));
       }
-      showToastMsg(res.steeredInTurn ? "已插话介入当前轮次" : "已打断当前轮次并立即介入");
+      showToastMsg(res.steeredInTurn ? tc("toast.steeredInTurn") : tc("toast.interruptedAndSteered"));
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -3353,7 +3360,7 @@ export function App() {
       const summary = summarizeCliUpdateCheck(rRes.runtimes);
       showToastMsg(summary.message);
     } catch {
-      showToastMsg("检查更新失败，无法连接 Daemon 或查询版本信息");
+      showToastMsg(tc("toast.checkUpdatesFailed"));
     } finally {
       setCheckingCliUpdates(false);
     }
@@ -3375,19 +3382,19 @@ export function App() {
     const replyTarget = replyTargets[activeChannelId] ?? null;
     if ((!text && !codeRefs.items.length && attached.length === 0) || !activeChannelId) return;
     if (attached.some((a) => a.uploading)) {
-      showToastMsg("附件正在上传，请稍候再发送");
+      showToastMsg(tc("toast.attachmentUploadingWait"));
       return;
     }
     if (activeChannel?.hostId && activeChannelRemoteHost?.state !== "connected") {
       if (!activeChannelRemoteHost) {
-        showToastMsg("未找到关联的远程主机，请先在「设置 → 远程主机」检查配置");
+        showToastMsg(tc("toast.linkedRemoteHostNotFound"));
         return;
       }
       if (activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting") {
-        showToastMsg(`正在连接远程主机「${activeChannelRemoteHost.label}」，连接成功后可再次发送`);
+        showToastMsg(tc("toast.remoteHostConnectingSendLater", { label: activeChannelRemoteHost.label }));
         return;
       }
-      showToastMsg(`远程主机「${activeChannelRemoteHost.label}」未连接，正在自动连接，连接成功后可再次发送`);
+      showToastMsg(tc("toast.remoteHostAutoConnectingSendLater", { label: activeChannelRemoteHost.label }));
       void connectRemoteHostById(activeChannelRemoteHost.id).catch((err) => {
         showToastMsg(err instanceof Error ? err.message : String(err));
       });
@@ -3395,11 +3402,11 @@ export function App() {
     }
     if (remoteCli && !remoteIssue && !activePool.loading && activeChannel?.session?.model &&
         !activeHealth?.models?.some(m => m.id === activeChannel.session?.model)) {
-      showToastMsg("原模型不在远端列表中，请重选或恢复远端 CLI 默认。");
+      showToastMsg(tc("toast.modelNotInRemoteList"));
       return;
     }
     if (remoteCli && (activePool.loading || remoteIssue)) {
-      showToastMsg(remoteIssue || "正在探测远端 CLI，请稍后发送。");
+      showToastMsg(remoteIssue || tc("remoteBanner.probingRemoteCliSendLater"));
       return;
     }
     const mode: "normal" | "queue" | "steer" =
@@ -3412,20 +3419,20 @@ export function App() {
         const stale = await codeRefs.check();
         // A slow disk read must not clear a newer draft or send to a different session.
         if ((Object.keys(sendInputs) as (keyof typeof sendInputs)[]).some(key => currentSendInputs.current[key] !== sendInputs[key])) {
-          return showToastMsg("会话或草稿已更改，请重新发送");
+          return showToastMsg(tc("toast.sessionOrDraftChanged"));
         }
         codeRefs.setStale(stale);
         if (
           stale.size &&
-          !(await confirmDialog(`${stale.size} 条引用的原片段可能已过期，仍发送引用时的快照？`, {
-            title: "引用快照可能已过期",
-            confirmLabel: "仍然发送",
+          !(await confirmDialog(tc("confirm.staleRefsMessage", { count: stale.size }), {
+            title: tc("confirm.staleRefsTitle"),
+            confirmLabel: tc("confirm.sendAnyway"),
           }))
         ) {
           return;
         }
         if ((Object.keys(sendInputs) as (keyof typeof sendInputs)[]).some(key => currentSendInputs.current[key] !== sendInputs[key])) {
-          return showToastMsg("会话或草稿已更改，请重新发送");
+          return showToastMsg(tc("toast.sessionOrDraftChanged"));
         }
         references = formatReferences(codeRefs.items, stale);
       } finally {
@@ -3434,7 +3441,7 @@ export function App() {
     }
     const baseContent =
       [text, references].filter(Boolean).join("\n\n") ||
-      `请查看我上传的 ${attached.length} 个文件：${attached.map((a) => a.name || a.path).join("、")}`;
+      tc("composer.attachmentOnlyPrompt", { count: attached.length, names: attached.map((a) => a.name || a.path).join(tc("welcome.listSeparator")) });
     const finalContent = replyTarget
       ? `${formatQuotedReplyMarkdown(replyTarget.senderName, replyTarget.preview)}\n\n${baseContent}`
       : baseContent;
@@ -3506,9 +3513,9 @@ export function App() {
             return { ...prev, [channelId]: [...list, added] };
           });
         }
-        showToastMsg(awaitingInitialization ? "已排队，等待 Worktree 初始化完成" : `已加入排队（第 ${res.queueLength ?? 1} 条），点「插话」或按 Ctrl/Cmd+Enter 可立即介入`);
+        showToastMsg(awaitingInitialization ? tc("toast.queuedWorktreeInit") : tc("toast.queuedWithPosition", { count: res.queueLength ?? 1 }));
       } else if (mode === "steer") {
-        showToastMsg(res.steeredInTurn ? "已插话介入当前轮次" : "已打断当前轮次并立即介入");
+        showToastMsg(res.steeredInTurn ? tc("toast.steeredInTurn") : tc("toast.interruptedAndSteered"));
       }
     } catch (err) {
       if (pendingSteerTempId) {
@@ -3560,7 +3567,7 @@ export function App() {
           .map((att) => getChannelFileRawUrl(copyChannelId, att.path, att.scope))
       : [];
     if (!text && imageSources.length === 0) {
-      showToastMsg("该消息没有可复制的文本内容");
+      showToastMsg(tc("toast.noCopyableText"));
       return;
     }
     try {
@@ -3569,22 +3576,22 @@ export function App() {
       setTimeout(() => {
         setCopiedMessageId((cur) => (cur === message.id ? null : cur));
       }, 1800);
-      let toast = "已复制消息内容";
+      let toast = tc("toast.copiedMessage");
       if (result.copiedImages > 0) {
-        const skipped = result.skippedImages > 0 ? `（其余 ${result.skippedImages} 张图片未复制）` : "";
-        toast = text ? `已复制文字和图片${skipped}` : `已复制图片${skipped}`;
+        const skipped = result.skippedImages > 0 ? tc("toast.copiedSkippedImages", { count: result.skippedImages }) : "";
+        toast = text ? tc("toast.copiedTextAndImages", { skipped }) : tc("toast.copiedImages", { skipped });
       } else if (result.imageError) {
-        toast = text ? "已复制文字，图片复制失败" : "图片复制失败";
+        toast = text ? tc("toast.copiedTextImageFailed") : tc("toast.imageCopyFailed");
       }
       showToastMsg(toast);
     } catch {
-      showToastMsg("复制失败，请手动选中复制");
+      showToastMsg(tc("toast.copyFailedManual"));
     }
   };
 
   const handleQuoteMessage = (message: MessageRecord, senderName: string) => {
     if (!activeChannelId) return;
-    const preview = buildQuotePreview(message.content || "", 160) || "(附件消息)";
+    const preview = buildQuotePreview(message.content || "", 160) || tc("message.attachmentPreview");
     setReplyTargets((prev) => ({
       ...prev,
       [activeChannelId]: {
@@ -3599,10 +3606,10 @@ export function App() {
 
   const handleQuoteSelection = (message: MessageRecord, selectedText: string) => {
     if (!activeChannelId) return;
-    const senderName = message.senderType === "user" ? "你" :
+    const senderName = message.senderType === "user" ? tc("message.senderYou") :
       (message.senderBotId ? botMap.get(message.senderBotId)?.name : null) ||
       message.senderBotId ||
-      "助手";
+      tc("message.senderAssistant");
     const preview = buildQuotePreview(selectedText, 260);
     if (!preview) return;
     setReplyTargets((prev) => ({
@@ -3641,9 +3648,9 @@ export function App() {
     try {
       const res = await api.revertMessageRevision(activeChannelId, messageId, revisionId);
       handleMessageUpdatedLocally(res.message);
-      showToastMsg("已撤销原位修订，后续对话将按原内容执行");
+      showToastMsg(tc("toast.revisionReverted"));
     } catch (err) {
-      showToastMsg(err instanceof Error ? err.message : "撤销修订失败");
+      showToastMsg(err instanceof Error ? err.message : tc("toast.revisionRevertFailed"));
     }
   };
 
@@ -3666,7 +3673,7 @@ export function App() {
 
     if (marks.length === 0) {
       jumpToMessageById(messageId);
-      showToastMsg("该处修订已被后续修改覆盖，已定位到对应消息");
+      showToastMsg(tc("toast.revisionOverwrittenLocated"));
       return;
     }
 
@@ -3693,7 +3700,7 @@ export function App() {
         expandBot(res.channel.memberBotIds[0]);
       }
       openChannelTab(res.channel.id);
-      showToastMsg(`已从此处分支创建「${res.channel.name}」（保留 ${res.copiedCount} 条上下文）`);
+      showToastMsg(tc("toast.forkedSession", { name: res.channel.name, count: res.copiedCount }));
       requestAnimationFrame(() => composerRef.current?.focus());
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
@@ -3802,11 +3809,11 @@ export function App() {
     let live = true;
     api.messageContext(channelId, id).then(res => {
       if (!live) return;
-      if (!res.messages.some(m => m.id === id)) throw new Error("消息已不存在");
+      if (!res.messages.some(m => m.id === id)) throw new Error(tc("toast.messageNotFound"));
       setHistoryContext(res.messages);
     }).catch(e => { if (live) { showToastMsg(e.message); setSearchTarget(null); autoFollowRef.current = true; } });
     return () => { live = false; };
-  }, [searchTarget, activeChannelId, loadedChannelId, recentHit, historicalHit]);
+  }, [searchTarget, activeChannelId, loadedChannelId, recentHit, historicalHit, tc]);
 
   const saveProject = async (project: ProjectRecord) => {
     const result = await api.updateProject(project);
@@ -3815,8 +3822,8 @@ export function App() {
   const removeProject = async (project: ProjectRecord) => {
     if (
       !(await confirmDialog(
-        `从列表移除「${project.name}」？会话将保留在各自的 Bot 下，文件和 Worktree 不会删除。`,
-        { title: "移除项目", confirmLabel: "移除项目", danger: true }
+        tc("confirm.removeProjectMessage", { name: project.name }),
+        { title: tc("confirm.removeProjectTitle"), confirmLabel: tc("confirm.removeProjectAction"), danger: true }
       ))
     ) {
       return;
@@ -3846,7 +3853,7 @@ export function App() {
       const res = await api.reorderBot(bot.id, direction);
       setBots(res.bots);
     } catch (e) {
-      showToastMsg(e instanceof Error ? e.message : "调整 Bot 顺序失败");
+      showToastMsg(e instanceof Error ? e.message : tc("toast.reorderBotFailed"));
     }
   };
   const canReorderBot = (bot: BotConfig, direction: "up" | "down") => {
@@ -3861,7 +3868,7 @@ export function App() {
       const res = await api.reorderProject(project.id, direction);
       setProjects(res.projects);
     } catch (e) {
-      showToastMsg(e instanceof Error ? e.message : "调整项目顺序失败");
+      showToastMsg(e instanceof Error ? e.message : tc("toast.reorderProjectFailed"));
     }
   };
   const handleSetBotsOrder = async (orderedIds: string[]) => {
@@ -3886,7 +3893,7 @@ export function App() {
       setBots(res.bots);
     } catch (e) {
       setBots(prevBots);
-      showToastMsg(e instanceof Error ? e.message : "调整 Bot 顺序失败");
+      showToastMsg(e instanceof Error ? e.message : tc("toast.reorderBotFailed"));
     }
   };
   const handleSetProjectsOrder = async (orderedIds: string[]) => {
@@ -3910,7 +3917,7 @@ export function App() {
       setProjects(res.projects);
     } catch (e) {
       setProjects(prevProjects);
-      showToastMsg(e instanceof Error ? e.message : "调整项目顺序失败");
+      showToastMsg(e instanceof Error ? e.message : tc("toast.reorderProjectFailed"));
     }
   };
   const computeMovedIds = (ids: string[], draggedId: string, targetId: string, pos: "before" | "after"): string[] | null => {
@@ -4000,7 +4007,7 @@ export function App() {
       try {
         if (wake) await api.retryWake(activeChannel.id, message.id);
         else if (parent) await api.sendMessage(activeChannel.id, parent.content, [], parent.attachments, "normal");
-      } catch (error) { showToastMsg(error instanceof Error ? error.message : "重试失败"); }
+      } catch (error) { showToastMsg(error instanceof Error ? error.message : tc("toast.retryFailed")); }
     };
   };
   const retryBusyThread = (message: MessageRecord) => {
@@ -4011,7 +4018,7 @@ export function App() {
     if (!parent) return;
     return async () => {
       try { await api.sendMessage(activeChannel.id, parent.content, [], parent.attachments, "normal"); }
-      catch (error) { showToastMsg(error instanceof Error ? error.message : "重试失败"); }
+      catch (error) { showToastMsg(error instanceof Error ? error.message : tc("toast.retryFailed")); }
     };
   };
   const resumeInterruptedTask = (message: MessageRecord) => {
@@ -4021,9 +4028,9 @@ export function App() {
     const mentionBotIds = activeChannel.type === "group" && message.senderBotId ? [message.senderBotId] : [];
     return async () => {
       try {
-        await api.sendMessage(activeChannel.id, "继续上次中断的任务", mentionBotIds, [], "normal");
+        await api.sendMessage(activeChannel.id, tc("composer.resumeTaskPrompt"), mentionBotIds, [], "normal");
       } catch (error) {
-        showToastMsg(error instanceof Error ? error.message : "继续任务失败");
+        showToastMsg(error instanceof Error ? error.message : tc("toast.resumeTaskFailed"));
       }
     };
   };
@@ -4045,9 +4052,9 @@ export function App() {
   const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
     workspace?: SessionWorkspace) => {
     const parentSession = parentSessionId ? channelMap.get(parentSessionId) : undefined;
-    if (parentSessionId && !parentSession) return showToastMsg("父会话已不可用，请刷新后重试");
+    if (parentSessionId && !parentSession) return showToastMsg(tc("toast.parentSessionUnavailable"));
     if (isRemoteCli(parentSession) && (parentSessionId !== parent?.id || !remoteChildChoices?.some(r => r.type === runtimeType))) {
-      return showToastMsg("远端引擎不可用，请刷新远端 CLI 后重试");
+      return showToastMsg(tc("toast.remoteEngineUnavailable"));
     }
     setCreatingSession(true);
     try {
@@ -4079,7 +4086,7 @@ export function App() {
         void executeProjectAction(project, channel, initialization.action.id, initialization).catch(e => showToastMsg(e.message));
       }
       if (reused) {
-        showToastMsg(`已切换到现有空会话「${channel.name}」`);
+        showToastMsg(tc("toast.switchedEmptySession", { name: channel.name }));
       }
       requestAnimationFrame(() => composerRef.current?.focus());
     } catch (error) {
@@ -4167,14 +4174,14 @@ export function App() {
 
   const copyPathToClipboard = async (pathText: string) => {
     if (!pathText) {
-      showToastMsg("当前暂无可复制的工作区路径");
+      showToastMsg(tc("toast.noCopyableWorkspacePath"));
       return;
     }
     try {
       await navigator.clipboard.writeText(pathText);
-      showToastMsg("已复制路径到剪贴板");
+      showToastMsg(tc("toast.copiedPath"));
     } catch {
-      showToastMsg("复制失败，请手动复制");
+      showToastMsg(tc("toast.copyPathFailed"));
     }
   };
 
@@ -4191,7 +4198,7 @@ export function App() {
     };
     const requestedRoots = paths.map(key);
     if (openFileTabs.some(tab => matchesAny(requestedRoots)(tab) && tab.isDirty)) {
-      throw new Error("请先保存所选文件或文件夹中已打开的改动");
+      throw new Error(tc("toast.saveOpenedInSelection"));
     }
     const result = await api.applyFileTreeBatchAction(scope, "delete", paths);
     const deletedRoots = result.results.filter(entry => entry.ok).map(entry => key(entry.path));
@@ -4218,7 +4225,7 @@ export function App() {
       return sameScope && (filePath === root || filePath.startsWith(root + "/"));
     };
     if (openFileTabs.some(tab => matches(tab) && tab.isDirty)) {
-      throw new Error("请先保存这个文件或文件夹中已打开的改动");
+      throw new Error(tc("toast.saveOpenedInTarget"));
     }
     const result = await api.applyFileTreeAction(scope, action, relative, destination);
     const removed = new Set(openFileTabs.filter(matches).map(tab => tab.tabId));
@@ -4286,7 +4293,7 @@ export function App() {
     }
     if (plan.action === "reveal" && reveal) {
       try { await reveal(plan.path); }
-      catch { showToastMsg(`无法定位文件，请确认文件仍在 ${plan.path}`); }
+      catch { showToastMsg(tc("toast.cannotLocateFileAt", { path: plan.path })); }
       return;
     }
     if (plan.action === "toast") {
@@ -4320,26 +4327,26 @@ export function App() {
   };
   const annotate = (target: ChannelRecord, anchor: DiffAnchor) => {
     const workspace = channelWorkspace(target);
-    if (!workspace) return showToastMsg("工作区尚未就绪");
+    if (!workspace) return showToastMsg(tc("toast.workspaceNotReady"));
     setAnnotation({ anchor, channel: target, workspace });
   };
   const referenceSelection = async (tab: OpenFileTab, selection: CodeSelection, savedVersion: string) => {
     const target = tab.channelId ? channelMap.get(tab.channelId) : activeChannel;
-    if (!target) return showToastMsg("请先打开接收引用的会话");
+    if (!target) return showToastMsg(tc("toast.openTargetSessionForRef"));
     const scope = tab.channelId ? tab.scope === "workspace" ? "workspace" : "channel" : "bot";
-    if (!systemInfo) return showToastMsg("工作区尚未就绪");
+    if (!systemInfo) return showToastMsg(tc("toast.workspaceNotReady"));
     let workspace = channelWorkspace(target);
     if (scope === "bot") workspace = `${systemInfo.botsDir}/${tab.botId}`;
     if (scope === "channel") {
       const groupDir = `${systemInfo.groupsDir}/${target.id}`.replaceAll("\\", "/");
       if (workspace?.replaceAll("\\", "/") === `${groupDir}/workspace`) workspace = groupDir;
     }
-    if (!workspace) return showToastMsg("工作区尚未就绪");
+    if (!workspace) return showToastMsg(tc("toast.workspaceNotReady"));
     if (
       (target.id !== activeChannelId || scope !== "workspace") &&
-      !(await confirmDialog(`将 ${workspace}/${tab.relPath} 的选区加入「${target.name}」的草稿？`, {
-        title: "跨会话引用代码",
-        confirmLabel: "加入草稿",
+      !(await confirmDialog(tc("confirm.crossQuoteMessage", { workspace, relPath: tab.relPath, target: target.name }), {
+        title: tc("confirm.crossQuoteTitle"),
+        confirmLabel: tc("confirm.addToDraft"),
       }))
     ) {
       return;
@@ -4357,14 +4364,14 @@ export function App() {
       if (bot) openFileInCenter(bot, ref.path, true, ref.start);
       return;
     }
-    if (ref.scope === "workspace" && ref.workspace !== workspaceDir) return showToastMsg("原工作区已变化，请查看引用快照");
+    if (ref.scope === "workspace" && ref.workspace !== workspaceDir) return showToastMsg(tc("toast.workspaceChangedViewSnapshot"));
     openChannelFileInCenter(activeChannel, ref.path, true, ref.scope, ref.start);
   };
 
   const openTerminalFile = (absolutePath: string, line?: number) => {
     const plan = planChatFileOpen({ absolutePath, workspace: workspaceDir, line,
       hasActiveChannel: !!activeChannel, hasDesktopReveal: false });
-    if (plan.action !== "center" || !activeChannel) return showToastMsg("仅可打开当前工作区内的文件");
+    if (plan.action !== "center" || !activeChannel) return showToastMsg(tc("toast.onlyCurrentWorkspaceFiles"));
     if (floating.active) floating.select("");
     openChannelFileInCenter(activeChannel, plan.relPath, true, "workspace", line);
   };
@@ -4379,7 +4386,7 @@ export function App() {
           ? `${chatWorkspace.replace(/[\\/]+$/, "")}/${change.relPath}`
           : undefined);
     if (!resolved) {
-      showToastMsg(`无法定位文件：${change.relPath}`);
+      showToastMsg(tc("toast.cannotLocateFileRel", { path: change.relPath }));
       return;
     }
     void openChatFile(resolved, undefined, "editor");
@@ -4426,7 +4433,7 @@ export function App() {
   }, [visibleChatId, visibleChatUnreadCount]);
 
   useEffect(() => {
-    if (child) { document.title = (activeChannel?.name || "独立会话") + " · haoAgent"; return; }
+    if (child) { document.title = (activeChannel?.name || tc("views.standaloneSessionTitle")) + " · haoAgent"; return; }
     setAppBadge(totalUnreadNotifications);
     if (typeof document !== "undefined") {
       document.title =
@@ -4434,7 +4441,7 @@ export function App() {
           ? `(${totalUnreadNotifications > 99 ? "99+" : totalUnreadNotifications}) haoAgent`
           : "haoAgent";
     }
-  }, [totalUnreadNotifications, activeChannel?.name]);
+  }, [totalUnreadNotifications, activeChannel?.name, tc]);
 
   const handleToggleMuteChannel = async (channelId: string) => {
     const current = notificationPrefs.mutedChannelIds;
@@ -4443,7 +4450,7 @@ export function App() {
     try {
       await api.updateSettings({ notifications: { mutedChannelIds: next } });
       await refreshCore();
-      showToastMsg(isMuted ? "已取消该会话静音" : "已静音该会话的非审批通知");
+      showToastMsg(isMuted ? tc("toast.unmutedChannel") : tc("toast.mutedChannel"));
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -4459,7 +4466,7 @@ export function App() {
     try {
       await api.updateBot(bot.id, { enabled: !bot.enabled });
       await refreshCore();
-      showToastMsg(bot.enabled ? `已暂停 Bot「${bot.name}」` : `已恢复 Bot「${bot.name}」`);
+      showToastMsg(bot.enabled ? tc("toast.pausedBot", { name: bot.name }) : tc("toast.resumedBot", { name: bot.name }));
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -4468,7 +4475,7 @@ export function App() {
   const handleResetChannelContext = async (channelId: string, label: string) => {
     try {
       await api.resetChannelSession(channelId, "user_context_menu");
-      showToastMsg(`已重置「${label}」的上下文会话`);
+      showToastMsg(tc("toast.resetContext", { label }));
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
     }
@@ -4478,7 +4485,7 @@ export function App() {
     const nextPinned = !channel.pinnedAt;
     try {
       await api.updateChannel(channel.id, { pinned: nextPinned });
-      showToastMsg(nextPinned ? `已置顶「${channel.name}」` : `已取消置顶「${channel.name}」`);
+      showToastMsg(nextPinned ? tc("toast.pinnedChannel", { name: channel.name }) : tc("toast.unpinnedChannel", { name: channel.name }));
       await refreshCore();
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
@@ -4487,10 +4494,10 @@ export function App() {
 
   const handleArchiveChannel = async (channel: ChannelRecord) => {
     if (channels.some(ch => !ownsSession(ch.id) && (ch.id === channel.id || ch.session?.parentSessionId === channel.id)))
-      return showToastMsg("请先收回独立窗口，再归档");
+      return showToastMsg(tc("toast.recallWindowBeforeArchive"));
     if (openFileTabs.some(tab => tab.isDirty && tab.channelId && (tab.channelId === channel.id ||
         channelMap.get(tab.channelId)?.session?.parentSessionId === channel.id))) {
-      showToastMsg("请先保存会话中的文件修改，再归档");
+      showToastMsg(tc("toast.saveFilesBeforeArchive"));
       return;
     }
     const linkedSessionCount =
@@ -4503,8 +4510,8 @@ export function App() {
       if (activeChannelId === channel.id) cleanupChannelTabs(channel.id);
       showToastMsg(
         linkedSessionCount > 0
-          ? `已归档群聊「${channel.name}」（关联的 ${linkedSessionCount} 个项目主会话未受影响）`
-          : `已归档「${channel.name}」`
+          ? tc("toast.archivedGroupWithLinks", { name: channel.name, count: linkedSessionCount })
+          : tc("toast.archivedChannel", { name: channel.name })
       );
       await refreshCore();
     } catch (err) {
@@ -4516,7 +4523,7 @@ export function App() {
     try {
       await api.restoreChannel(channel.id);
       if (!channel.projectId) expandBot(channel.memberBotIds[0]);
-      showToastMsg(`已恢复「${channel.name}」`);
+      showToastMsg(tc("toast.restoredChannel", { name: channel.name }));
       await refreshCore();
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
@@ -4565,7 +4572,7 @@ export function App() {
         }
       }
       setInlineRename(null);
-      showToastMsg(`已重命名为「${trimmed}」`);
+      showToastMsg(tc("toast.renamedTo", { name: trimmed }));
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : String(err));
       setInlineRename(null);
@@ -4579,13 +4586,13 @@ export function App() {
     if (channels.some(ch => !ownsSession(ch.id) && (deleteDialog.kind === "channel"
       ? ch.id === deleteDialog.id || ch.session?.parentSessionId === deleteDialog.id : ch.memberBotIds.includes(deleteDialog.id)))) {
       setDeleteDialog(null);
-      return showToastMsg("请先收回独立窗口，再删除");
+      return showToastMsg(tc("toast.recallWindowBeforeDelete"));
     }
     if (openFileTabs.some(tab => tab.isDirty && (deleteDialog.kind === "channel"
       ? tab.channelId === deleteDialog.id
       : tab.botId === deleteDialog.id || (tab.channelId && channelMap.get(tab.channelId)?.memberBotIds[0] === deleteDialog.id)))) {
       setDeleteDialog(null);
-      showToastMsg("请先保存文件修改，再删除");
+      showToastMsg(tc("toast.saveFilesBeforeDelete"));
       return;
     }
     if (deleteDialog.kind === "bot") {
@@ -4593,7 +4600,7 @@ export function App() {
       try {
         await api.deleteBot(deleteDialog.id);
         cleanupDeletedBotTabs(deleteDialog.id);
-        showToastMsg(`已删除 Bot「${deleteDialog.name}」`);
+        showToastMsg(tc("toast.deletedBot", { name: deleteDialog.name }));
         await refreshCore();
         setDeleteDialog(null);
       } catch (err) {
@@ -4628,7 +4635,7 @@ export function App() {
         delete next[id];
         return next;
       });
-      showToastMsg(`已删除「${name}」`);
+      showToastMsg(tc("toast.deletedChannel", { name }));
       void refreshCore();
     } catch (err) {
       setDeletingChannelIds((prev) => {
@@ -4678,8 +4685,8 @@ export function App() {
       list.push({
         kind: "all",
         token: "所有人",
-        label: "所有人",
-        meta: `通知全部 ${enabledGroupBots.length} 位 Bot`,
+        label: tc("mention.allLabel"),
+        meta: tc("mention.allMeta", { count: enabledGroupBots.length }),
       });
     }
     for (const b of enabledGroupBots) {
@@ -4699,7 +4706,7 @@ export function App() {
       }
     }
     return list;
-  }, [activeChannel?.type, enabledGroupBots, mentionQuery]);
+  }, [activeChannel?.type, enabledGroupBots, mentionQuery, tc]);
 
   const enabledBots = bots.filter((b) => b.enabled !== false);
   const projectSessionChannel =
@@ -4707,8 +4714,8 @@ export function App() {
   const terminalBridgeAvailable = Boolean(window.__HAOAGENT_TERMINAL__);
   const canCreateTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId && activeTerminalDir);
   const canCreateRemoteTerminal = Boolean(!away && terminalBridgeAvailable && activeChannelId);
-  const terminalUnavailableHint = away ? "请在独立窗口新建终端" : !activeChannelId || !activeChannel ? "请先打开一个会话" : "当前会话缺少工作目录";
-  const remoteTerminalUnavailableHint = away ? "请在独立窗口新建终端" : !activeChannelId || !activeChannel ? "请先打开一个会话窗口" : "当前环境不支持桌面终端";
+  const terminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionFirst") : tc("terminal.missingWorkDir");
+  const remoteTerminalUnavailableHint = away ? tc("terminal.openInChildWindow") : !activeChannelId || !activeChannel ? tc("terminal.openSessionWindowFirst") : tc("terminal.desktopUnsupported");
   const terminalShellChoices = (Object.keys(shellNames) as Array<keyof typeof shellNames>)
     .filter((shell) => shell !== "ssh" && (window.__HAOAGENT_TERMINAL__?.windows ? shell !== "shell" : shell === "shell"))
     .map((shell) => ({ shell, available: terminalPrefs.shells.includes(shell) }));
@@ -4720,12 +4727,12 @@ export function App() {
     setShowNewSessionMenu(false);
     if (!canCreateRemoteTerminal) return showToastMsg(remoteTerminalUnavailableHint);
     const cwd = await promptDialog(
-      host.username + "@" + host.host + ":" + host.port + " · 请输入远程主机上的绝对目录。",
-      "/", { title: "打开 SSH 终端", confirmLabel: "打开终端", placeholder: "/home/user/project" }
+      tc("confirm.sshPromptMessage", { target: host.username + "@" + host.host + ":" + host.port }),
+      "/", { title: tc("confirm.sshPromptTitle"), confirmLabel: tc("confirm.openTerminalAction"), placeholder: "/home/user/project" }
     );
     if (cwd === null) return;
-    if (!validRemoteCwd(cwd)) return showToastMsg("请输入以 / 开头且不含 .. 路径段的远程目录");
-    if (!ownsSession(activeChannelId)) return showToastMsg("请在当前会话所属的窗口打开终端");
+    if (!validRemoteCwd(cwd)) return showToastMsg(tc("toast.invalidRemoteCwd"));
+    if (!ownsSession(activeChannelId)) return showToastMsg(tc("toast.openTerminalInOwningWindow"));
     closeSettings();
     setWorkspaceView("chat");
     setActiveFileTabId("");
@@ -4736,9 +4743,9 @@ export function App() {
   const openProjectRemoteTerminal = async (project: ProjectRecord, directory?: string) => {
     if (!project.hostId) return;
     const host = remote.hosts.find((item) => item.id === project.hostId);
-    if (!host) return showToastMsg("未找到该远程主机，请先在设置中检查远程主机");
+    if (!host) return showToastMsg(tc("toast.remoteHostNotFoundShort"));
     if (!canCreateRemoteTerminal) return showToastMsg(remoteTerminalUnavailableHint);
-    if (!ownsSession(activeChannelId)) return showToastMsg("请在当前会话所属的窗口打开远程终端");
+    if (!ownsSession(activeChannelId)) return showToastMsg(tc("toast.openRemoteTerminalInOwningWindow"));
     let ready = host;
     if (host.state !== "connected") {
       try {
@@ -4748,7 +4755,7 @@ export function App() {
       } catch (e) {
         return showToastMsg(e instanceof Error ? e.message : String(e));
       }
-      if (ready.state !== "connected") return showToastMsg("远程主机尚未连接，请先在设置中完成连接");
+      if (ready.state !== "connected") return showToastMsg(tc("toast.remoteHostNotConnectedRetry"));
     }
     setShowNewSessionMenu(false);
     closeSettings();
@@ -4848,7 +4855,7 @@ export function App() {
   const openSideChat = (msg: MessageRecord, selection?: string) =>
     setSideSource({ parent: msg.channelId, messageId: msg.id, selection });
   const sideAction = (msg: MessageRecord) => msg.content.trim() && (
-    <button type="button" className="msg-action-btn" title="从此消息开启旁聊" aria-label="从此消息开启旁聊"
+    <button type="button" className="msg-action-btn" title={tc("message.sideChatTitle")} aria-label={tc("message.sideChatTitle")}
       onClick={() => openSideChat(msg)}><IconChat size={14} /></button>
   );
   const inspectorVisible = !away && showInspector && !showSettings && workspaceView === "chat";
@@ -4883,9 +4890,9 @@ export function App() {
           <button
             className="chrome-button sidebar-toggle"
             onClick={() => setShowSidebar((v) => !v)}
-            aria-label="切换左侧栏"
+            aria-label={tc("tabs.toggleLeftSidebar")}
             aria-expanded={showSidebar}
-            title="切换左侧栏"
+            title={tc("tabs.toggleLeftSidebar")}
           >
             <IconSidebarLeft size={17} />
           </button>
@@ -4896,7 +4903,7 @@ export function App() {
           className={`tabs-strip${orderedWorkspaceTabs.length === 0 ? " is-empty" : ""}`}
           ref={tabsRef}
           role="group"
-          aria-label="工作区标签"
+          aria-label={tc("tabs.workspaceTabs")}
           onWheel={(e) => {
             const el = tabsRef.current;
             if (!el) return;
@@ -4917,10 +4924,10 @@ export function App() {
                 onContextMenu={e => openTabContextMenu(e, { kind: "terminal", tabKey: item.key, tabId: t.id, pinned, index: idx })}
                 onAuxClick={e => { if (e.button === 1) terminals.close([t.id]); }}>
                 <button className="tab-select" title={`${t.title} · ${t.cwd}`} aria-pressed={item.active} onClick={() => activateTerminal(t)}>
-                  <IconTerminal /><span className="tab-label">{t.title}{t.status === "exited" && " · 已退出"}</span>
+                  <IconTerminal /><span className="tab-label">{t.title}{t.status === "exited" && ` · ${tc("tabs.exited")}`}</span>
                 </button>
-                {pinned ? <button className="tab-pin-btn" title="取消固定标签页" onClick={() => togglePinTab(item.key)}><IconPin size={11} /></button>
-                  : <button className="tab-close" aria-label={`关闭 ${t.title}`} onClick={() => terminals.close([t.id])}><IconClose size={12} /></button>}
+                {pinned ? <button className="tab-pin-btn" title={tc("tabs.unpinTab")} onClick={() => togglePinTab(item.key)}><IconPin size={11} /></button>
+                  : <button className="tab-close" aria-label={tc("tabs.closeNamed", { name: t.title })} onClick={() => terminals.close([t.id])}><IconClose size={12} /></button>}
               </div>;
             }
             if (item.kind === "browser") {
@@ -4939,7 +4946,7 @@ export function App() {
                   <button
                     className="tab-select"
                     aria-pressed={item.active}
-                    title={bt.url || "新标签"}
+                    title={bt.url || tc("browser.newTab")}
                     onClick={() => {
                       closeSettings();
                       setWorkspaceView("chat");
@@ -4956,11 +4963,11 @@ export function App() {
                     ) : (
                       <IconGlobe size={14} />
                     )}
-                    <span className="tab-label">{bt.title || "新标签"}</span>
+                    <span className="tab-label">{bt.title || tc("browser.newTab")}</span>
                   </button>
                   <button
                     className="tab-close"
-                    aria-label={`关闭 ${bt.title || "新标签"}`}
+                    aria-label={tc("tabs.closeNamed", { name: bt.title || tc("browser.newTab") })}
                     onClick={(e) => closeBrowserTab(bt.tabId, e)}
                   >
                     <IconClose size={12} />
@@ -4997,8 +5004,8 @@ export function App() {
                   aria-pressed={item.active}
                   title={
                     ft.scope === "git-changes"
-                      ? `${ft.channelName || ft.channelId} · Git 更改${pinned ? " · 已固定" : ""}`
-                      : `${ft.botId ? `${ft.botId}/` : ""}${ft.relPath}${ft.isPreview ? "（预览标签，双击固定）" : ""}${pinned ? " · 已固定" : ""}`
+                      ? `${ft.channelName || ft.channelId} · ${tc("tabs.gitChanges")}${pinned ? ` · ${tc("tabs.pinned")}` : ""}`
+                      : `${ft.botId ? `${ft.botId}/` : ""}${ft.relPath}${ft.isPreview ? tc("tabs.previewHint") : ""}${pinned ? ` · ${tc("tabs.pinned")}` : ""}`
                   }
                   onClick={() => {
                     closeSettings();
@@ -5018,8 +5025,8 @@ export function App() {
                   <button
                     type="button"
                     className="tab-pin-btn"
-                    title="取消固定标签页"
-                    aria-label={`取消固定 ${ft.fileName}`}
+                    title={tc("tabs.unpinTab")}
+                    aria-label={tc("tabs.unpinNamed", { name: ft.fileName })}
                     onClick={(e) => {
                       e.stopPropagation();
                       togglePinTab(item.key);
@@ -5030,7 +5037,7 @@ export function App() {
                 ) : (
                   <button
                     className="tab-close"
-                    aria-label={`关闭 ${ft.fileName}`}
+                    aria-label={tc("tabs.closeNamed", { name: ft.fileName })}
                     onClick={(e) => closeFileTab(ft.tabId, e)}
                   >
                     <IconClose size={12} />
@@ -5044,8 +5051,8 @@ export function App() {
           <button
             type="button"
             className={`chrome-button tab-add ${showNewSessionMenu ? "open" : ""}`}
-            aria-label="新建会话或终端"
-            title="新建会话或终端"
+            aria-label={tc("tabs.newAria")}
+            title={tc("tabs.newAria")}
             aria-expanded={showNewSessionMenu}
             aria-haspopup="menu"
             onClick={() => setShowNewSessionMenu((v) => !v)}
@@ -5056,7 +5063,7 @@ export function App() {
             <div
               className="new-session-popover"
               role="menu"
-              aria-label="新建"
+              aria-label={tc("newMenu.title")}
               style={
                 newSessionMenuPos
                   ? { top: newSessionMenuPos.top, left: newSessionMenuPos.left }
@@ -5064,13 +5071,13 @@ export function App() {
               }
             >
               <div className="new-session-popover-head">
-                <div className="new-session-popover-title">新建</div>
-                <div className="new-session-popover-sub">开启会话、内置浏览器，或在当前目录启动终端</div>
+                <div className="new-session-popover-title">{tc("newMenu.title")}</div>
+                <div className="new-session-popover-sub">{tc("newMenu.subtitle")}</div>
               </div>
               <div className="new-session-section new-session-browser">
                 <div className="new-session-section-head">
-                  <span className="new-session-section-title">内置浏览器</span>
-                  <span className="new-session-section-sub">多标签网页浏览 · 支持 AI 协同操控</span>
+                  <span className="new-session-section-title">{tc("newMenu.browserTitle")}</span>
+                  <span className="new-session-section-sub">{tc("newMenu.browserSub")}</span>
                 </div>
                 <div className="new-session-browser-actions">
                   <button
@@ -5083,8 +5090,8 @@ export function App() {
                   >
                     <IconGlobe size={15} />
                     <span className="new-session-bot-info">
-                      <span className="new-session-bot-name">新建浏览器标签页</span>
-                      <span className="new-session-bot-role">打开新标签或导入 Chrome / Edge 数据</span>
+                      <span className="new-session-bot-name">{tc("newMenu.newBrowserTab")}</span>
+                      <span className="new-session-bot-role">{tc("newMenu.newBrowserTabSub")}</span>
                     </span>
                     <IconChevronRight size={13} />
                   </button>
@@ -5093,22 +5100,22 @@ export function App() {
               {terminalBridgeAvailable && (
                 <div className="new-session-section new-session-terminal">
                   <div className="new-session-section-head">
-                    <span className="new-session-section-title">新建终端</span>
+                    <span className="new-session-section-title">{tc("newMenu.terminalTitle")}</span>
                     <span className="new-session-section-sub">
                       {canCreateTerminal
-                        ? `默认 ${shellNames[terminalPrefs.value.shell]}`
+                        ? tc("newMenu.defaultShell", { shell: shellNames[terminalPrefs.value.shell] })
                         : terminalUnavailableHint}
                     </span>
                   </div>
-                  <div className="new-session-shell-list" role="group" aria-label="选择 Shell 新建终端">
+                  <div className="new-session-shell-list" role="group" aria-label={tc("newMenu.selectShellGroup")}>
                     {terminalShellChoices.map(({ shell, available }) => {
                       const isDefault = shell === terminalPrefs.value.shell;
                       const disabled = !canCreateTerminal || !available;
                       const title = !canCreateTerminal
                         ? terminalUnavailableHint
                         : !available
-                          ? `未检测到 ${shellNames[shell]}`
-                          : `在当前会话目录新建 ${shellNames[shell]} 终端${isDefault ? "（默认）" : ""}`;
+                          ? tc("newMenu.shellNotFound", { shell: shellNames[shell] })
+                          : tc("newMenu.newShellTerminal", { shell: shellNames[shell], defaultSuffix: isDefault ? tc("newMenu.defaultSuffix") : "" });
                       return (
                         <button
                           key={shell}
@@ -5117,7 +5124,7 @@ export function App() {
                           data-shell={shell}
                           disabled={disabled}
                           title={title}
-                          aria-label={`新建 ${shellNames[shell]} 终端`}
+                          aria-label={tc("newMenu.newShellTerminalAria", { shell: shellNames[shell] })}
                           onClick={() => createTerminalFromMenu(shell)}
                         >
                           <ShellBrandIcon shell={shell} size={15} />
@@ -5127,7 +5134,7 @@ export function App() {
                     })}
                     {remote.ready && <button className="new-session-shell-btn" type="button"
                       onClick={() => { setShowNewSessionMenu(false); openSettings("hosts"); }}
-                      title="管理 SSH 主机或打开远程终端">
+                      title={tc("newMenu.manageSsh")}>
                       <IconGlobe size={15} /><span className="new-session-shell-name">SSH</span>
                     </button>}
                   </div>
@@ -5135,9 +5142,9 @@ export function App() {
               )}
               <div className="new-session-section new-session-chat">
                 <div className="new-session-section-head">
-                  <span className="new-session-section-title">新建会话</span>
+                  <span className="new-session-section-title">{tc("newMenu.sessionTitle")}</span>
                   <span className="new-session-section-sub">
-                    {projectSessionChannel ? "沿用当前项目与工作目录" : "选择智能体开启独立对话"}
+                    {projectSessionChannel ? tc("newMenu.sessionSubProject") : tc("newMenu.sessionSubDefault")}
                   </span>
                 </div>
                 {projectSessionChannel ? (
@@ -5146,7 +5153,7 @@ export function App() {
                       <button
                         type="button"
                         className="new-session-bot-main new-session-project-main"
-                        title="选择 Bot、引擎与工作目录"
+                        title={tc("newMenu.pickBotTitle")}
                         onClick={() => {
                           setShowNewSessionMenu(false);
                           setWorkspaceTarget({ kind: "channel", channel: projectSessionChannel, current: true });
@@ -5155,9 +5162,9 @@ export function App() {
                         <IconFolder size={15} />
                         <span className="new-session-bot-info">
                           <span className="new-session-bot-name">
-                            {projectSessionChannel.worktreeBranch ? "在当前 Worktree 新建会话" : "在当前项目新建会话"}
+                            {projectSessionChannel.worktreeBranch ? tc("newMenu.newInWorktree") : tc("newMenu.newInProject")}
                           </span>
-                          <span className="new-session-bot-role">选择 Bot、引擎与工作目录</span>
+                          <span className="new-session-bot-role">{tc("newMenu.pickBotTitle")}</span>
                         </span>
                         <IconChevronRight size={13} />
                       </button>
@@ -5165,7 +5172,7 @@ export function App() {
                   </div>
                 ) : enabledBots.length === 0 ? (
                   <div className="new-session-popover-empty">
-                    <span>暂无可用智能体</span>
+                    <span>{tc("newMenu.noAgents")}</span>
                     <button
                       type="button"
                       className="btn primary sm"
@@ -5174,7 +5181,7 @@ export function App() {
                         setShowCreateBot(true);
                       }}
                     >
-                      <IconPlus size={13} /> 创建新 Bot
+                      <IconPlus size={13} /> {tc("newMenu.createNewBot")}
                     </button>
                   </div>
                 ) : (
@@ -5187,7 +5194,7 @@ export function App() {
                             type="button"
                             className="new-session-bot-main"
                             disabled={creatingSession || !defaultRt}
-                            title={defaultRt ? `使用 ${defaultRt.label} 为 ${bot.name} 新建会话` : "未检测到可用 Agent"}
+                            title={defaultRt ? tc("newMenu.useRuntimeForBot", { runtime: defaultRt.label, bot: bot.name }) : tc("newMenu.noAgentDetected")}
                             onClick={() => defaultRt && void createSession(bot.id, defaultRt.type)}
                           >
                             <BotAvatar value={bot.avatar} size="sm" />
@@ -5196,12 +5203,12 @@ export function App() {
                               <span className="new-session-bot-role">{bot.role}</span>
                             </div>
                           </button>
-                          <div className="new-session-rt-pills" role="group" aria-label={`为 ${bot.name} 选择引擎`}>
+                          <div className="new-session-rt-pills" role="group" aria-label={tc("newMenu.selectEngineForBot", { bot: bot.name })}>
                             {sessionRuntimes.map(rt => (
                               <button key={rt.type} type="button"
                                 className={`new-session-rt-btn ${rt === defaultRt ? "is-default" : ""}`}
                                 disabled={creatingSession}
-                                title={`使用 ${rt.label} 为 ${bot.name} 新建会话`}
+                                title={tc("newMenu.useRuntimeForBot", { runtime: rt.label, bot: bot.name })}
                                 onClick={() => void createSession(bot.id, rt.type)}>
                                 <RuntimeBrandIcon type={rt.type} size={14} />
                               </button>
@@ -5222,7 +5229,7 @@ export function App() {
                     setShowCreateBot(true);
                   }}
                 >
-                  <IconPlus size={12} /> 新建智能体 (Bot)
+                  <IconPlus size={12} /> {tc("newMenu.newBotFoot")}
                 </button>
               </div>
             </div>
@@ -5231,13 +5238,13 @@ export function App() {
         </div>
         <div className={`topbar-right${inspectorVisible ? " inspector-open" : ""}`}>
         {host && (child || visibleChatId) && <button className="chrome-button session-window-action"
-          aria-label={child ? "收回主窗口" : "弹出会话"} title={child ? "收回主窗口" : "弹出会话"}
+          aria-label={child ? tc("topbar.recallWindow") : tc("topbar.popoutSession")} title={child ? tc("topbar.recallWindow") : tc("topbar.popoutSession")}
           disabled={sessionWindow.moving} onClick={() => void sessionWindow.move()}>
           {child ? <IconRotateCcw size={16} /> : <IconMaximize size={16} />}
         </button>}
-        {floating.available && <button className="chrome-button" aria-label="浮动终端" aria-expanded={!!floating.active}
-          title={`浮动终端${terminalPrefs.value.key ? ` (Ctrl + Alt + ${terminalPrefs.value.key})` : ""}`} onClick={floating.toggle}><IconExternalLink size={16} /></button>}
-        {(terminals.available || toolOutputs.localTabs.length > 0) && <button className="chrome-button term-topbar-btn" aria-label="切换终端" title="切换终端 (Ctrl + `)" aria-expanded={Boolean(terminals.active || toolOutputs.active)}
+        {floating.available && <button className="chrome-button" aria-label={tc("topbar.floatingTerminal")} aria-expanded={!!floating.active}
+          title={`${tc("topbar.floatingTerminal")}${terminalPrefs.value.key ? ` (Ctrl + Alt + ${terminalPrefs.value.key})` : ""}`} onClick={floating.toggle}><IconExternalLink size={16} /></button>}
+        {(terminals.available || toolOutputs.localTabs.length > 0) && <button className="chrome-button term-topbar-btn" aria-label={tc("topbar.toggleTerminal")} title={tc("topbar.toggleTerminalTitle")} aria-expanded={Boolean(terminals.active || toolOutputs.active)}
           data-unread={terminalTopbarSummary.unread}
           onClick={() => {
             if (toolOutputs.active) {
@@ -5250,7 +5257,7 @@ export function App() {
               toolOutputs.select(toolOutputs.localTabs[toolOutputs.localTabs.length - 1].key);
             }
           }}><IconTerminal size={17} />{terminalTopbarTone && <span className={`term-topbar-badge term-status-dot ${terminalTopbarTone}`} aria-hidden="true" />}</button>}
-        {visibleChatId && <button type="button" className="chrome-button" aria-label="旁聊" title="旁聊"
+        {visibleChatId && <button type="button" className="chrome-button" aria-label={tc("topbar.sideChat")} title={tc("topbar.sideChat")}
           aria-expanded={sideVisible} onClick={() => setSideSource(sideVisible ? undefined : { parent: visibleChatId })}>
           <IconChat size={16} />
         </button>}
@@ -5258,9 +5265,9 @@ export function App() {
           <button
             className="chrome-button inspector-toggle"
             onClick={() => { if (sideVisible) { setSideSource(undefined); setShowInspector(true); } else setShowInspector(v => !v); }}
-            aria-label="切换右侧检查器"
+            aria-label={tc("topbar.toggleInspector")}
             aria-expanded={showInspector && !sideVisible}
-            title="切换右侧检查器"
+            title={tc("topbar.toggleInspector")}
           >
             <IconSidebarRight size={16} />
           </button>
@@ -5275,7 +5282,7 @@ export function App() {
           <div className="rail-top">
             <button
               className={`rail-btn ${!showSettings && workspaceView === "chat" ? "active" : ""}`}
-              title="对话工作台"
+              title={tc("topbar.viewChat")}
               onClick={() => {
                 closeSettings();
                 setWorkspaceView("chat");
@@ -5286,7 +5293,7 @@ export function App() {
             </button>
             <button
               className={`rail-btn ${!showSettings && workspaceView === "items" ? "active" : ""}`}
-              title="工作事项看板"
+              title={tc("topbar.viewItems")}
               onClick={() => {
                 closeSettings();
                 setWorkspaceView((v) => (v === "items" ? "chat" : "items"));
@@ -5296,7 +5303,7 @@ export function App() {
             </button>
             <button
               className={`rail-btn ${!showSettings && workspaceView === "automations" ? "active" : ""}`}
-              title="自动化与定时巡检"
+              title={tc("topbar.viewAutomations")}
               onClick={() => {
                 closeSettings();
                 setWorkspaceView((v) => (v === "automations" ? "chat" : "automations"));
@@ -5306,7 +5313,7 @@ export function App() {
             </button>
             <button
               className={`rail-btn ${!showSettings && workspaceView === "skills" ? "active" : ""}`}
-              title="本机技能库（Skills）"
+              title={tc("topbar.viewSkills")}
               onClick={() => {
                 closeSettings();
                 setWorkspaceView((v) => (v === "skills" ? "chat" : "skills"));
@@ -5318,8 +5325,8 @@ export function App() {
               ref={bellBtnRef}
               type="button"
               className={`rail-btn ${showNotifications ? "active" : ""}`}
-              title={`通知 (${totalUnreadNotifications})`}
-              aria-label={`通知 (${totalUnreadNotifications})`}
+              title={tc("topbar.notifications", { count: totalUnreadNotifications })}
+              aria-label={tc("topbar.notifications", { count: totalUnreadNotifications })}
               aria-expanded={showNotifications}
               onClick={() => setShowNotifications((v) => !v)}
             >
@@ -5338,7 +5345,7 @@ export function App() {
               <button
                 type="button"
                 className={`user-badge user-badge-btn ${showUserMenu || showSettings ? "open" : ""}`}
-                title="haoAgent 菜单（设置 / GitHub / X / 重启）"
+                title={tc("topbar.menuTitle")}
                 aria-expanded={showUserMenu}
                 aria-haspopup="menu"
                 onClick={() => setShowUserMenu((v) => !v)}
@@ -5346,7 +5353,7 @@ export function App() {
                 H
               </button>
               {showUserMenu && (
-                <div className="user-menu-popover" role="menu" aria-label="haoAgent 快捷菜单">
+                <div className="user-menu-popover" role="menu" aria-label={tc("topbar.menuAria")}>
                   <div className="user-menu-header">
                     <span className="user-badge user-menu-avatar">H</span>
                     <div className="user-menu-brand">
@@ -5370,7 +5377,7 @@ export function App() {
                       <span className="user-menu-icon" aria-hidden="true">
                         <IconSettings size={15} />
                       </span>
-                      <span className="user-menu-item-text">设置</span>
+                      <span className="user-menu-item-text">{tc("topbar.settings")}</span>
                     </button>
                   </div>
                   <div className="user-menu-sep" />
@@ -5383,14 +5390,14 @@ export function App() {
                         setShowUserMenu(false);
                         setFeedback({
                           title: "",
-                          body: `### 复现步骤\n\n\n### 实际结果\n\n\n### 预期结果\n\n${systemInfo?.version ? `\nhaoAgent ${systemInfo.version}` : ""}`,
+                          body: tc("topbar.feedbackBody", { versionLine: systemInfo?.version ? `\nhaoAgent ${systemInfo.version}` : "" }),
                         });
                       }}
                     >
                       <span className="user-menu-icon" aria-hidden="true">
                         <IconChat size={14.5} />
                       </span>
-                      <span className="user-menu-item-text">发送反馈</span>
+                      <span className="user-menu-item-text">{tc("topbar.sendFeedback")}</span>
                     </button>
                     <a
                       role="menuitem"
@@ -5440,7 +5447,7 @@ export function App() {
                         )}
                       </span>
                       <span className="user-menu-item-text">
-                        {checkingCliUpdates ? "正在检查更新…" : "检查更新"}
+                        {checkingCliUpdates ? tc("topbar.checkingUpdates") : tc("topbar.checkUpdates")}
                       </span>
                       {!checkingCliUpdates && updatableRuntimes.length > 0 && (
                         <span className="user-menu-badge">{updatableRuntimes.length}</span>
@@ -5455,7 +5462,7 @@ export function App() {
                       <span className="user-menu-icon" aria-hidden="true">
                         <IconRefresh size={14} />
                       </span>
-                      <span className="user-menu-item-text">重启 haoAgent</span>
+                      <span className="user-menu-item-text">{tc("topbar.restartApp")}</span>
                     </button>
                   </div>
                 </div>
@@ -5487,9 +5494,9 @@ export function App() {
               <IconSearch size={15} />
               <input
                 ref={sidebarSearchRef}
-                aria-label="搜索会话、Bot、消息内容，或在开头输入 > 打开命令面板"
-                placeholder={t("sidebar.searchPlaceholder", "搜索会话、消息或 > 命令")}
-                title="输入即实时搜索会话与消息内容；Enter 打开筛选弹窗 (Ctrl+Shift+F)；以 > 开头打开命令面板"
+                aria-label={tc("sidebar.searchAria")}
+                placeholder={t("sidebar.searchPlaceholder")}
+                title={tc("sidebar.searchTitle")}
                 maxLength={128}
                 value={searchQuery}
                 onChange={e => {
@@ -5514,9 +5521,9 @@ export function App() {
                 }}
               />
               {searchQuery
-                ? <button type="button" className="sidebar-search-clear" aria-label={t("sidebar.clearSearch", "清空搜索")}
+                ? <button type="button" className="sidebar-search-clear" aria-label={t("sidebar.clearSearch")}
                     onClick={() => { setSearchQuery(""); sidebarSearchRef.current?.focus(); }}><IconClose size={12} /></button>
-                : <kbd className="sidebar-search-kbd" title={`命令面板 (Ctrl+Shift+${palette.shortcut})`} aria-hidden="true">Ctrl ⇧ {palette.shortcut}</kbd>}
+                : <kbd className="sidebar-search-kbd" title={tc("sidebar.paletteHint", { shortcut: palette.shortcut })} aria-hidden="true">Ctrl ⇧ {palette.shortcut}</kbd>}
             </div>
             <div className="sidebar-scroll" ref={bindSidebarScroll} onScroll={() => setSidebarContextMenu(null)}>
               {q && (
@@ -5571,7 +5578,7 @@ export function App() {
                               <div className="bot-row-top">
                                 <InlineRenameInput
                                   initialValue={ch.name}
-                                  ariaLabel={`重命名群聊 ${ch.name}`}
+                                  ariaLabel={tc("sidebar.renameGroupAria", { name: ch.name })}
                                   disabled={renameSaving}
                                   onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
                                   onCancel={() => setInlineRename(null)}
@@ -5605,19 +5612,19 @@ export function App() {
                             </div>
                           </div>
                           {attentionChannelSet.has(ch.id) ? (
-                            <span className="session-attention-dot" title="等待审批或确认" />
+                            <span className="session-attention-dot" title={tc("sidebar.waitingApproval")} />
                           ) : ch.busy ? (
-                            <span className="activity-spinner" title="运行中" aria-label="运行中" />
+                            <span className="activity-spinner" title={tc("sidebar.running")} aria-label={tc("sidebar.running")} />
                           ) : finishedChannels.has(ch.id) ? (
-                            <span className="session-unread-dot" title="有新的任务结果" />
+                            <span className="session-unread-dot" title={tc("sidebar.newTaskResult")} />
                           ) : (channelUnreadMap[ch.id] ?? 0) > 0 ? (
-                            <span className="session-unread-dot" title="有未读通知" />
+                            <span className="session-unread-dot" title={tc("sidebar.unreadNotification")} />
                           ) : null}
                         </button>
                       );
                     })}
                   {filteredBots.length === 0 ? (
-                    !filteredGroups.length && <div className="sidebar-quiet">{bots.length ? t("sidebar.noMatchingBots", "无匹配 Bot 或群聊") : t("sidebar.noBots", "暂无 Bot")}</div>
+                    !filteredGroups.length && <div className="sidebar-quiet">{bots.length ? t("sidebar.noMatchingBots") : t("sidebar.noBots")}</div>
                   ) : (
                     filteredBots.map((bot) => {
                       const dmId = `ch_dm_${bot.id}`;
@@ -5652,7 +5659,7 @@ export function App() {
                           botDirectMatch ||
                           dmChildren.length > 0 ||
                           Boolean(dmChannel?.name.toLowerCase().includes(q)) ||
-                          "默认主会话".includes(q));
+                          (tc("sidebar.defaultMainSession").toLowerCase().includes(q) || "默认主会话".includes(q)));
                       const primaryRoots = [
                         ...(showDmRoot && dmChannel ? [dmChannel] : []),
                         ...sessions.filter(
@@ -5708,7 +5715,7 @@ export function App() {
                         const isPrimary = Boolean(opts?.isHome || channel.session?.primary);
                         const displayName =
                           opts?.isHome && channel.name.trim() === bot.name.trim()
-                            ? "默认主会话"
+                            ? tc("sidebar.defaultMainSession")
                             : channel.name;
                         const sessionContextOpen =
                           sidebarContextMenu?.target.kind === "session" &&
@@ -5720,24 +5727,24 @@ export function App() {
                         const progress = channel.session?.taskProgress;
                         const stateLabel =
                           progress?.state === "done"
-                            ? "已完成"
+                            ? tc("sidebar.stateDone")
                             : progress?.state === "error"
-                              ? "失败"
+                              ? tc("sidebar.stateError")
                               : progress?.state === "cancelled"
-                                ? "已中断"
-                                : "运行中";
+                                ? tc("sidebar.stateCancelled")
+                                : tc("sidebar.stateRunning");
                         const progressLabel = progress
-                          ? `${stateLabel} · ${progress.activity} · ${new Date(progress.updatedAt).toLocaleTimeString()}`
+                          ? `${stateLabel} · ${progress.activity} · ${formatTime(progress.updatedAt, locale)}`
                           : "";
                         const sessionTooltip = [
-                          opts?.isHome ? "默认主会话" : isPrimary ? "主会话" : "分会话",
+                          opts?.isHome ? tc("sidebar.defaultMainSession") : isPrimary ? tc("terms.mainSession") : tc("terms.subSession"),
                           progressLabel,
                           displayName,
                           channel.workspaceRoot,
-                          sessionRtLabel ? `引擎: ${sessionRtLabel}` : "",
-                          channel.session?.model ? `模型: ${channel.session.model}` : "",
+                          sessionRtLabel ? tc("sidebar.runtimePrefix", { value: sessionRtLabel }) : "",
+                          channel.session?.model ? tc("sidebar.modelPrefix", { value: channel.session.model }) : "",
                           channel.session?.reasoningEffort
-                            ? `推理: ${channel.session.reasoningEffort}`
+                            ? tc("sidebar.reasoningPrefix", { value: channel.session.reasoningEffort })
                             : "",
                         ]
                           .filter(Boolean)
@@ -5792,7 +5799,7 @@ export function App() {
                               {isRenamingSession ? (
                                 <InlineRenameInput
                                   initialValue={channel.name}
-                                  ariaLabel={`重命名会话 ${channel.name}`}
+                                  ariaLabel={tc("sidebar.renameSessionAria", { name: channel.name })}
                                   disabled={renameSaving}
                                   onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
                                   onCancel={() => setInlineRename(null)}
@@ -5808,7 +5815,7 @@ export function App() {
                               )}
                               {!isRenamingSession && !!channel.session?.pendingTasks && (
                                 <small className="task-activity">
-                                  分会话 · {channel.session.finishedPendingTasks ?? 0}/{channel.session.pendingTasks} 已结束
+                                  {tc("sidebar.subsessionTasks", { done: channel.session.finishedPendingTasks ?? 0, total: channel.session.pendingTasks })}
                                 </small>
                               )}
                             </span>
@@ -5822,7 +5829,7 @@ export function App() {
                                   type="button"
                                   className={`bot-session-count is-toggle ${!opts.isRootCollapsed ? "is-open" : ""} ${opts.hasActiveDescendant ? "has-active" : ""} ${(opts.childAttentionCount ?? 0) > 0 ? "has-attention" : (opts.childBusyCount ?? 0) > 0 ? "has-busy" : ""}`}
                                   aria-expanded={!opts.isRootCollapsed}
-                                  aria-label={`${opts.isRootCollapsed ? "展开" : "收起"}「${displayName}」的 ${opts.childCount} 个分会话`}
+                                  aria-label={opts.isRootCollapsed ? tc("sidebar.toggleSubsessionsExpand", { name: displayName, count: opts.childCount }) : tc("sidebar.toggleSubsessionsCollapse", { name: displayName, count: opts.childCount })}
                                   title={formatSubsessionToggleTitle({
                                     count: opts.childCount,
                                     isOpen: !opts.isRootCollapsed,
@@ -5845,15 +5852,15 @@ export function App() {
                                 </button>
                               ) : null}
                               {attentionChannelSet.has(channel.id) ? (
-                                <span className="session-attention-dot" title="等待审批或确认" />
+                                <span className="session-attention-dot" title={tc("sidebar.waitingApproval")} />
                               ) : isBusySession ? (
                                 !hasRuntimeLogo ? (
-                                  <span className="activity-spinner" title="运行中" aria-label="运行中" />
+                                  <span className="activity-spinner" title={tc("sidebar.running")} aria-label={tc("sidebar.running")} />
                                 ) : null
                               ) : finishedChannels.has(channel.id) ? (
-                                <span className="session-unread-dot" title="有新的任务结果" />
+                                <span className="session-unread-dot" title={tc("sidebar.newTaskResult")} />
                               ) : (channelUnreadMap[channel.id] ?? 0) > 0 ? (
-                                <span className="session-unread-dot" title="有未读通知" />
+                                <span className="session-unread-dot" title={tc("sidebar.unreadNotification")} />
                               ) : null}
                               {hasRuntimeLogo && channel.session?.runtimeType && (
                                   <span
@@ -5864,8 +5871,8 @@ export function App() {
                                           ? "codex"
                                           : ""
                                     }`}
-                                    title={`${RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}${isBusySession ? " · 运行中" : ""}`}
-                                    aria-label={`${RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType}${isBusySession ? " · 运行中" : ""}`}
+                                    title={isBusySession ? tc("sidebar.runtimeBusy", { label: RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType }) : (RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType)}
+                                    aria-label={isBusySession ? tc("sidebar.runtimeBusy", { label: RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType }) : (RUNTIME_SHORT_LABELS[channel.session.runtimeType] || channel.session.runtimeType)}
                                   >
                                     <RuntimeBrandIcon type={channel.session.runtimeType} size={13} />
                                   </span>
@@ -5890,7 +5897,7 @@ export function App() {
                           setChannels(prev => [channel, ...prev.filter(c => c.id !== channel.id)]);
                           openChannelTab(channel.id);
                         } catch (error) {
-                          showToastMsg(error instanceof Error ? error.message : "无法打开主会话");
+                          showToastMsg(error instanceof Error ? error.message : tc("toast.cannotOpenMainSession"));
                         }
                       };
 
@@ -5976,13 +5983,13 @@ export function App() {
                                 className={`bot-disclosure ${isCollapsed ? "is-collapsed" : "is-expanded"} ${hasAnyActiveSession && isCollapsed ? "has-active" : ""}`}
                                 aria-label={
                                   isCollapsed
-                                    ? `展开 ${bot.name} 的 ${totalSessionsCount} 个会话`
-                                    : `收起 ${bot.name} 的会话`
+                                    ? tc("sidebar.expandBotSessionsAria", { name: bot.name, count: totalSessionsCount })
+                                    : tc("sidebar.collapseBotSessionsAria", { name: bot.name })
                                 }
                                 title={
                                   isCollapsed
-                                    ? `展开会话 (${totalSessionsCount})`
-                                    : `收起会话 (${totalSessionsCount})`
+                                    ? tc("sidebar.expandSessions", { count: totalSessionsCount })
+                                    : tc("sidebar.collapseSessions", { count: totalSessionsCount })
                                 }
                                 aria-expanded={!isCollapsed}
                                 onClick={(e) => {
@@ -6002,7 +6009,7 @@ export function App() {
                             <div className="bot-avatar-wrap">
                               <BotAvatar value={bot.avatar} />
                               {!showDmRoot && finishedChannels.has(dmId) ? (
-                                <span className="bot-avatar-status session-unread-dot" title="有新的任务结果" />
+                                <span className="bot-avatar-status session-unread-dot" title={tc("sidebar.newTaskResult")} />
                               ) : null}
                             </div>
                             <div className="bot-row-info">
@@ -6010,7 +6017,7 @@ export function App() {
                                 {isRenamingBot ? (
                                   <InlineRenameInput
                                     initialValue={bot.name}
-                                    ariaLabel={`重命名 Bot ${bot.name}`}
+                                    ariaLabel={tc("sidebar.renameBotAria", { name: bot.name })}
                                     disabled={renameSaving}
                                     onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
                                     onCancel={() => setInlineRename(null)}
@@ -6019,9 +6026,9 @@ export function App() {
                                   <>
                                     <span className="bot-row-name">{bot.name}</span>
                                     {!bot.enabled ? (
-                                      <span className="bot-state-pill paused">已暂停</span>
+                                      <span className="bot-state-pill paused">{tc("sidebar.paused")}</span>
                                     ) : bot.status === "busy" || (isCollapsed && hasBusySubSession) ? (
-                                      <span className="bot-state-pill busy">运行中</span>
+                                      <span className="bot-state-pill busy">{tc("sidebar.running")}</span>
                                     ) : null}
                                   </>
                                 )}
@@ -6030,7 +6037,7 @@ export function App() {
                             </div>
                             {!isRenamingBot && (
                             <div className="bot-row-controls">
-                              {recent && <time dateTime={recent.updatedAt} title={formatMessageTimestamp(recent.updatedAt)}>{sidebarTime(recent.updatedAt)}</time>}
+                              {recent && <time dateTime={recent.updatedAt} title={formatMessageTimestamp(recent.updatedAt, locale)}>{sidebarTime(recent.updatedAt)}</time>}
                               {sessions.length > 0 && isCollapsed && (
                                 <span
                                   className={`bot-session-count ${hasAnyActiveSession ? "has-active" : ""}`}
@@ -6113,7 +6120,7 @@ export function App() {
                               onClick={() => toggleSessionList(bot.id)}
                             >
                               <span>
-                                {showAllSessions ? "收起" : `查看全部（${hiddenSessionCount}）`}
+                                {showAllSessions ? tc("sidebar.collapse") : tc("sidebar.viewAll", { count: hiddenSessionCount })}
                               </span>
                             </button>
                           )}
@@ -6146,7 +6153,7 @@ export function App() {
                   <div className="sec-header">
                     <button type="button" className="sec-toggle" aria-expanded={archivedOpen || !!q} onClick={() => setArchivedOpen(v => !v)}>
                       <IconChevronRight size={12} className={`disclosure-chevron ${archivedOpen || q ? "open" : ""}`} />
-                      <span>{t("sidebar.archived", "已归档")}</span><span className="sec-count">{filteredArchivedChannels.length}</span>
+                      <span>{t("sidebar.archived")}</span><span className="sec-count">{filteredArchivedChannels.length}</span>
                     </button>
                   </div>
                   <Collapsible open={archivedOpen || !!q} className="sec-collapsible">
@@ -6166,7 +6173,7 @@ export function App() {
                                 ? channel.memberBotIds.map((id) => botMap.get(id) ?? { id, name: id })
                                 : [];
                               const meta = isGroupChannel
-                                ? `群聊 · ${channel.memberBotIds.length} Bot`
+                                ? tc("sidebar.groupMeta", { count: channel.memberBotIds.length })
                                 : buildArchivedMeta({
                                     stamp: titleParts.stamp,
                                     botName,
@@ -6183,7 +6190,7 @@ export function App() {
                                   });
                               const archivedAt = archiveTimestamp(channel);
                               const archivedTimeLabel = formatArchivedRelative(archivedAt);
-                              const archivedTimeTooltip = `${channel.archivedAt ? "归档于" : "最后更新于"} ${formatMessageTimestamp(archivedAt)}`;
+                              const archivedTimeTooltip = `${channel.archivedAt ? tc("time.archivedAt") : tc("time.lastUpdatedAt")} ${formatMessageTimestamp(archivedAt, locale)}`;
                               return (
                                 <div
                                   key={channel.id}
@@ -6207,7 +6214,7 @@ export function App() {
                                       {isRenamingArchived ? (
                                         <InlineRenameInput
                                           initialValue={channel.name}
-                                          ariaLabel={`重命名会话 ${channel.name}`}
+                                          ariaLabel={tc("sidebar.renameSessionAria", { name: channel.name })}
                                           disabled={renameSaving}
                                           onCommit={(next) => void handleCommitInlineRename(inlineRename, next)}
                                           onCancel={() => setInlineRename(null)}
@@ -6218,9 +6225,9 @@ export function App() {
                                             {titleParts.title}
                                           </span>
                                           {titleParts.scheduled && (
-                                            <span className="archived-badge" title="由定时任务创建">
+                                            <span className="archived-badge" title={tc("sidebar.scheduledBadgeTitle")}>
                                               <IconClock size={10} />
-                                              <span>定时</span>
+                                              <span>{tc("sidebar.scheduledBadge")}</span>
                                             </span>
                                           )}
                                         </>
@@ -6237,8 +6244,8 @@ export function App() {
                                     <button
                                       type="button"
                                       className="archived-restore-btn"
-                                      aria-label={isGroupChannel ? `恢复群聊 ${channel.name}` : `恢复会话 ${channel.name}`}
-                                      title={isGroupChannel ? `恢复群聊「${channel.name}」` : `恢复会话「${channel.name}」`}
+                                      aria-label={isGroupChannel ? tc("sidebar.restoreGroupAria", { name: channel.name }) : tc("sidebar.restoreSessionAria", { name: channel.name })}
+                                      title={isGroupChannel ? tc("sidebar.restoreGroupTitle", { name: channel.name }) : tc("sidebar.restoreSessionTitle", { name: channel.name })}
                                       onClick={() => void handleRestoreChannel(channel)}
                                     >
                                       <IconRotateCcw size={13} />
@@ -6324,8 +6331,8 @@ export function App() {
                     <IconCheckSquare size={18} />
                   </div>
                   <div>
-                    <h2>工作事项看板</h2>
-                    <p>集中跟踪所有会话的任务进展、待拍板问题与验收闭环</p>
+                    <h2>{tc("views.itemsTitle")}</h2>
+                    <p>{tc("views.itemsSub")}</p>
                   </div>
                 </div>
               </div>
@@ -6351,8 +6358,8 @@ export function App() {
                     <IconZap size={18} />
                   </div>
                   <div>
-                    <h2>自动化与定时巡检</h2>
-                    <p>统一管理跨会话定时任务、间隔巡检与 Cron 触发器</p>
+                    <h2>{tc("views.automationsTitle")}</h2>
+                    <p>{tc("views.automationsSub")}</p>
                   </div>
                 </div>
               </div>
@@ -6369,10 +6376,10 @@ export function App() {
             </div>
           ) : away ? (
             <section className="session-away">
-              <strong>{activeChannel?.name} 已在独立窗口打开</strong>
-              <p>消息和终端仍在运行。收回时会带回草稿和附件。</p>
-              <button className="btn primary" onClick={() => host?.focus(activeChannelId)}>聚焦独立窗口</button>
-              <button className="btn" onClick={() => host?.recall(activeChannelId)}>收回会话</button>
+              <strong>{tc("views.openedInChildTitle", { name: activeChannel?.name })}</strong>
+              <p>{tc("views.openedInChildDesc")}</p>
+              <button className="btn primary" onClick={() => host?.focus(activeChannelId)}>{tc("views.focusChild")}</button>
+              <button className="btn" onClick={() => host?.recall(activeChannelId)}>{tc("views.recallSession")}</button>
             </section>
           ) : activeFileTab || isBrowserFull || expandedTerminal ? null : (
             <>
@@ -6381,7 +6388,7 @@ export function App() {
               <div className="approval-row">
                 <span style={{ color: "var(--red)" }}>{daemonError}</span>
                 <button className="btn xs" onClick={() => void refreshCore()}>
-                  重试连接
+                  {tc("views.retryConnect")}
                 </button>
               </div>
             </div>
@@ -6395,12 +6402,12 @@ export function App() {
                   ? (ofr.payload.options as string[])
                   : [];
                 const offerKindLabel: Record<OfferRecord["kind"], string> = {
-                  create_bot: "创建 Bot",
-                  create_group: "创建群聊",
-                  add_mcp_server: "配置 MCP",
-                  create_automation: "创建自动化",
-                  human_decision: "确认决策",
-                  draft_issue: "产品反馈",
+                  create_bot: tc("offers.kind.create_bot"),
+                  create_group: tc("offers.kind.create_group"),
+                  add_mcp_server: tc("offers.kind.add_mcp_server"),
+                  create_automation: tc("offers.kind.create_automation"),
+                  human_decision: tc("offers.kind.human_decision"),
+                  draft_issue: tc("offers.kind.draft_issue"),
                 };
                 let mcpPreviewServers: CreateGlobalMcpInput[] = [];
                 if (ofr.kind === "add_mcp_server") {
@@ -6417,10 +6424,10 @@ export function App() {
                       <div className="offer-row-title-line">
                         <span className="pill-tag">{offerKindLabel[ofr.kind] || ofr.kind}</span>
                         <span className="status-pill">
-                          待确认 · {ofr.kind === "add_mcp_server" ? "尚未写入" : "尚未执行"}
+                          {tc("offers.pendingPrefix", { state: ofr.kind === "add_mcp_server" ? tc("offers.notWritten") : tc("offers.notExecuted") })}
                         </span>
                         <strong>{b?.name || ofr.botId}</strong>
-                        <span>提议：</span>
+                        <span>{tc("offers.proposed")}</span>
                         <strong>{ofr.title}</strong>
                       </div>
                       {ofr.summary && (
@@ -6441,7 +6448,7 @@ export function App() {
                                 <div className="offer-mcp-preview-head">
                                   <strong className="mono">{srv.name}</strong>
                                   <span className="pill-tag">{srv.transport}</span>
-                                  {willUpdate && <span className="status-pill">将更新同名配置</span>}
+                                  {willUpdate && <span className="status-pill">{tc("offers.willUpdateSameName")}</span>}
                                 </div>
                                 {endpointText && (
                                   <div className="offer-mcp-preview-cmd mono" title={endpointText}>
@@ -6465,7 +6472,7 @@ export function App() {
                       {ofr.kind === "draft_issue" ? (
                         <button className="btn primary xs" onClick={() => setFeedback({
                           offerId: ofr.id, title: ofr.title, body: String(ofr.payload.body || ofr.summary),
-                        })}>编辑反馈草稿</button>
+                        })}>{tc("offers.editFeedbackDraft")}</button>
                       ) : ofr.kind === "human_decision" && opts.length > 0 ? (
                         opts.map((opt) => (
                           <button
@@ -6473,7 +6480,7 @@ export function App() {
                             className="btn primary xs"
                             onClick={async () => {
                               await api.decideOffer(ofr.id, "accept", { selectedOption: opt });
-                              showToastMsg(`已选择：${opt}`);
+                              showToastMsg(tc("offers.selectedToast", { option: opt }));
                             }}
                           >
                             {opt}
@@ -6489,25 +6496,25 @@ export function App() {
                               setAutomationsRefreshSignal((n) => n + 1);
                               showToastMsg(
                                 ofr.kind === "add_mcp_server"
-                                  ? `已配置 MCP（新会话或重置当前会话后生效）`
-                                  : `已执行提议：${ofr.title}`
+                                  ? tc("offers.mcpConfiguredToast")
+                                  : tc("offers.executedToast", { title: ofr.title })
                               );
                             } catch (err) {
                               showToastMsg(err instanceof Error ? err.message : String(err));
                             }
                           }}
                         >
-                          {ofr.kind === "add_mcp_server" ? "一键确认配置" : "一键确认执行"}
+                          {ofr.kind === "add_mcp_server" ? tc("offers.confirmConfigure") : tc("offers.confirmExecute")}
                         </button>
                       )}
                       <button
                         className="btn xs"
                         onClick={async () => {
                           await api.decideOffer(ofr.id, "reject");
-                          showToastMsg("已拒绝该提议");
+                          showToastMsg(tc("offers.rejectedToast"));
                         }}
                       >
-                        拒绝
+                        {tc("offers.reject")}
                       </button>
                     </div>
                   </div>
@@ -6528,11 +6535,11 @@ export function App() {
                   </svg>
                 </div>
                 <h1 className="empty-brand-title">haoAgent</h1>
-                <p className="empty-brand-sub">选择项目、Bot 或协作群聊</p>
+                <p className="empty-brand-sub">{tc("empty.subtitle")}</p>
 
                 <div className="empty-actions">
                   <button type="button" className="empty-action-btn" onClick={() => setWorkspaceTarget({ kind: "add" })}>
-                    <IconFolder size={15} /><span>添加项目</span>
+                    <IconFolder size={15} /><span>{tc("empty.addProject")}</span>
                   </button>
                   <button
                     type="button"
@@ -6540,7 +6547,7 @@ export function App() {
                     onClick={() => setShowCreateBot(true)}
                   >
                     <IconBot size={15} />
-                    <span>创建 Bot</span>
+                    <span>{tc("empty.createBot")}</span>
                   </button>
                   <button
                     type="button"
@@ -6548,13 +6555,13 @@ export function App() {
                     onClick={() => setShowCreateGroup(true)}
                   >
                     <IconGroup size={15} />
-                    <span>新建协作群聊</span>
+                    <span>{tc("empty.createGroup")}</span>
                   </button>
                 </div>
 
-                <div className="empty-shortcuts" aria-label="快捷键">
+                <div className="empty-shortcuts" aria-label={tc("empty.shortcutsAria")}>
                   <div className="empty-shortcut-row">
-                    <span>创建 Bot</span>
+                    <span>{tc("empty.createBot")}</span>
                     <span className="empty-shortcut-keys">
                       <kbd>Ctrl</kbd>
                       <span className="kbd-plus">+</span>
@@ -6562,7 +6569,7 @@ export function App() {
                     </span>
                   </div>
                   <div className="empty-shortcut-row">
-                    <span>新建协作群聊</span>
+                    <span>{tc("empty.createGroup")}</span>
                     <span className="empty-shortcut-keys">
                       <kbd>Ctrl</kbd>
                       <span className="kbd-plus">+</span>
@@ -6572,7 +6579,7 @@ export function App() {
                     </span>
                   </div>
                   <div className="empty-shortcut-row">
-                    <span>打开本机技能库</span>
+                    <span>{tc("empty.openSkills")}</span>
                     <span className="empty-shortcut-keys">
                       <kbd>Ctrl</kbd>
                       <span className="kbd-plus">+</span>
@@ -6580,7 +6587,7 @@ export function App() {
                     </span>
                   </div>
                   <div className="empty-shortcut-row">
-                    <span>切换左侧栏</span>
+                    <span>{tc("empty.toggleSidebar")}</span>
                     <span className="empty-shortcut-keys">
                       <kbd>Ctrl</kbd>
                       <span className="kbd-plus">+</span>
@@ -6598,7 +6605,7 @@ export function App() {
                   className="empty-github-pill"
                 >
                   <IconExternalLink size={14} />
-                  <span>打开 GitHub</span>
+                  <span>{tc("empty.openGithub")}</span>
                 </a>
               </div>
             </div>
@@ -6629,35 +6636,35 @@ export function App() {
                     />
                     <span className="ws-conn-banner-text">
                       {wsState.phase === "reconnecting"
-                        ? `连接已断开，正在重连（第 ${Math.max(1, wsState.attempt)}/${wsState.maxAttempts} 次）…`
+                        ? tc("ws.reconnectingBanner", { attempt: Math.max(1, wsState.attempt), max: wsState.maxAttempts })
                         : wsState.phase === "disconnected"
-                          ? `与 Daemon 连接已中断（已连续重连 ${wsState.maxAttempts} 次失败），实时输出已暂停`
-                          : "已重新连接，已自动同步当前会话进度"}
+                          ? tc("ws.disconnectedBanner", { max: wsState.maxAttempts })
+                          : tc("ws.reconnectedBanner")}
                     </span>
                     <div className="ws-conn-banner-actions">
                       {wsState.phase === "reconnecting" && (
                         <button type="button" className="btn xs" onClick={handleReconnectNow}>
-                          立即重连
+                          {tc("ws.reconnectNow")}
                         </button>
                       )}
                       {wsState.phase === "disconnected" && (
                         <>
                           <button type="button" className="btn primary xs" onClick={handleReconnectNow}>
-                            重新连接
+                            {tc("ws.reconnect")}
                           </button>
                           <button
                             type="button"
                             className="btn xs"
                             onClick={() => void handleRefreshProgress()}
                           >
-                            刷新进度
+                            {tc("ws.refreshProgress")}
                           </button>
                           <button
                             type="button"
                             className="btn xs"
                             onClick={() => setWsDetailExpanded((v) => !v)}
                           >
-                            {wsDetailExpanded ? "收起详情" : "查看详情"}
+                            {wsDetailExpanded ? tc("ws.collapseDetails") : tc("ws.showDetails")}
                           </button>
                         </>
                       )}
@@ -6665,11 +6672,11 @@ export function App() {
                   </div>
                   {wsState.phase === "disconnected" && wsDetailExpanded && (
                     <div className="ws-conn-banner-detail">
-                      <span>地址：{getApiBase()}</span>
-                      <span>原因：{wsState.lastError || "WebSocket 连接中断"}</span>
+                      <span>{tc("ws.address", { url: getApiBase() })}</span>
+                      <span>{tc("ws.reason", { reason: wsState.lastError || tc("ws.defaultError") })}</span>
                       {wsState.lastDisconnectedAt && (
                         <span>
-                          断线时间：{new Date(wsState.lastDisconnectedAt).toLocaleTimeString()}
+                          {tc("ws.disconnectedAt", { time: formatTime(wsState.lastDisconnectedAt, locale) })}
                         </span>
                       )}
                     </div>
@@ -6690,36 +6697,36 @@ export function App() {
                     Boolean(parentBot) &&
                     parentChannel.id === `ch_dm_${parentBot!.id}` &&
                     parentChannel.name.trim() === parentBot!.name.trim();
-                  const parentLabel = isHomeParent ? "默认主会话" : parentChannel.name;
+                  const parentLabel = isHomeParent ? tc("sidebar.defaultMainSession") : parentChannel.name;
                   const subRtLabel =
                     RUNTIME_SHORT_LABELS[activeChannel.session.runtimeType] || "";
                   const subProgress = activeChannel.session.taskProgress;
                   const subStatusLabel = activeChannel.session.busy
-                    ? "运行中"
+                    ? tc("subsession.statusRunning")
                     : subProgress?.state === "done"
-                      ? "已完成"
+                      ? tc("subsession.statusDone")
                       : subProgress?.state === "error"
-                        ? "执行失败"
+                        ? tc("subsession.statusFailed")
                         : subProgress?.state === "cancelled"
-                          ? "已中断"
+                          ? tc("subsession.statusCancelled")
                           : "";
                   return (
                     <div className="subsession-context-bar">
-                      <nav className="subsession-nav" aria-label="分会话导航">
+                      <nav className="subsession-nav" aria-label={tc("subsession.navAria")}>
                         <button
                           type="button"
                           className="subsession-back-btn"
-                          title={`返回主会话「${parentLabel}」`}
+                          title={tc("subsession.backToMainTitle", { name: parentLabel })}
                           onClick={() => jumpToSession(parentChannel.id)}
                         >
                           <IconChevronLeft size={13} className="subsession-back-arrow" />
-                          <span>返回主会话</span>
+                          <span>{tc("subsession.backToMain")}</span>
                         </button>
                         <div className="subsession-breadcrumb">
                           <button
                             type="button"
                             className="subsession-crumb-parent"
-                            title={`切换到主会话「${parentLabel}」`}
+                            title={tc("subsession.switchToMainTitle", { name: parentLabel })}
                             onClick={() => jumpToSession(parentChannel.id)}
                           >
                             {parentLabel}
@@ -6779,20 +6786,20 @@ export function App() {
                     sourceGroup?.name || activeChannel.sourceGroupName || activeChannel.sourceGroupId;
                   return (
                     <div className="subsession-context-bar">
-                      <nav className="subsession-nav" aria-label="来源群聊导航">
+                      <nav className="subsession-nav" aria-label={tc("subsession.sourceGroupNavAria")}>
                         <button
                           type="button"
                           className="subsession-back-btn"
-                          title={`返回群聊「${groupLabel}」`}
+                          title={tc("subsession.backToGroupTitle", { name: groupLabel })}
                           onClick={() => jumpToSession(activeChannel.sourceGroupId!)}
                         >
                           <IconChevronLeft size={13} className="subsession-back-arrow" />
-                          <span>返回群聊「{groupLabel}」</span>
+                          <span>{tc("subsession.backToGroup", { name: groupLabel })}</span>
                         </button>
                       </nav>
                       <div className="subsession-context-meta">
                         <span className="subsession-crumb-current">
-                          由主 Bot 派发{activeChannel.worktreeBranch ? ` · 分支 ${activeChannel.worktreeBranch}` : ""}
+                          {activeChannel.worktreeBranch ? tc("subsession.dispatchedByMasterBranch", { branch: activeChannel.worktreeBranch }) : tc("subsession.dispatchedByMaster")}
                         </span>
                         <button
                           type="button"
@@ -6802,15 +6809,15 @@ export function App() {
                             setSyncingToGroup(true);
                             try {
                               await api.syncSessionToGroup(activeChannel.id, { wakeMaster: true });
-                              showToastMsg(`已将最新结果同步回群聊「${groupLabel}」`);
+                              showToastMsg(tc("subsession.syncedToGroup", { name: groupLabel }));
                             } catch (err) {
-                              showToastMsg(err instanceof Error ? err.message : "同步失败");
+                              showToastMsg(err instanceof Error ? err.message : tc("subsession.syncFailed"));
                             } finally {
                               setSyncingToGroup(false);
                             }
                           }}
                         >
-                          {syncingToGroup ? "同步中…" : "将最新结果同步回群聊"}
+                          {syncingToGroup ? tc("subsession.syncing") : tc("subsession.syncToGroup")}
                         </button>
                       </div>
                     </div>
@@ -6821,8 +6828,8 @@ export function App() {
                   <button
                     type="button"
                     className="session-view-close"
-                    aria-label={`关闭会话视图 ${activeChannel.name}`}
-                    title="关闭会话视图（会话保留在侧边栏）"
+                    aria-label={tc("subsession.closeViewAria", { name: activeChannel.name })}
+                    title={tc("subsession.closeViewTitle")}
                     onClick={() => closeSessionView()}
                   >
                     <IconClose size={13} />
@@ -6849,12 +6856,12 @@ export function App() {
                       <BotAvatar value={activeDmBot?.avatar} size="lg" />
                     )}
                     <h2 className="welcome-title">
-                      开始与 {activeDmBot?.name || activeChannel.name} 聊天
+                      {tc("welcome.title", { name: activeDmBot?.name || activeChannel.name })}
                     </h2>
                     <p className="welcome-sub">
                       {activeChannel.type === "group"
-                        ? `当前群内共 ${activeGroupBots.length} 个 Bot：${activeGroupBots.map((b) => b.name).join("、")}。直接发消息由主 Bot 统筹，或输入 @ 点名任意 Bot、@所有人 通知全部成员。`
-                        : activeDmBot?.role || "你的专属本地智能体助手"}
+                        ? tc("welcome.groupSub", { count: activeGroupBots.length, names: activeGroupBots.map((b) => b.name).join(tc("welcome.listSeparator")) })
+                        : activeDmBot?.role || tc("welcome.dmSub")}
                     </p>
                     <UsagePanel
                       compact
@@ -6871,7 +6878,7 @@ export function App() {
                             className="btn xs mention-all-pill"
                             onClick={() => insertMention("所有人")}
                           >
-                            @所有人
+                            {tc("mention.allTag")}
                           </button>
                         )}
                         {activeGroupBots.map((b) => (
@@ -6890,7 +6897,7 @@ export function App() {
                             setInspectorTab("overview");
                           }}
                         >
-                          <IconPlus size={12} /> 管理群成员
+                          <IconPlus size={12} /> {tc("welcome.manageGroupMembers")}
                         </button>
                       </div>
                     )}
@@ -6901,10 +6908,10 @@ export function App() {
                     {olderMessages.length > 0 && <>
                       {olderMessages.map(m =>
                         <div key={m.id} data-msg-id={m.id} className={`msg-row search-history-row ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}>
-                          <small>{m.senderType === "user" ? "我" : m.senderType === "system" ? "系统" : botMap.get(m.senderBotId ?? "")?.name || "Bot"} · {formatMessageTimestamp(m.createdAt)}</small>
+                          <small>{m.senderType === "user" ? tc("message.senderMe") : m.senderType === "system" ? tc("message.senderSystem") : botMap.get(m.senderBotId ?? "")?.name || tc("message.senderBot")} · {formatMessageTimestamp(m.createdAt, locale)}</small>
                           <MarkdownContent content={m.content} mentionTokens={mentionTokens} />
                         </div>)}
-                      <div className="search-history-end">搜索上下文结束 · 以下为最近消息</div>
+                      <div className="search-history-end">{tc("message.searchHistoryEnd")}</div>
                     </>}
                     <GroupReplyList messages={visibleMessages} grouped={activeChannel.type === "group"} bots={botMap} renderMessage={(m, msgIndex, waitingFor) => {
                       if (m.senderType === "user") {
@@ -6933,14 +6940,14 @@ export function App() {
                                           key={`${att.path}-${idx}`}
                                           type="button"
                                           className="msg-att-image-card"
-                                          title={`点击查看大图：${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
+                                          title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
                                           onClick={() =>
                                             openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx, att.scope)
                                           }
                                         >
                                           <img
                                             src={rawUrl}
-                                            alt={att.name || "图片附件"}
+                                            alt={att.name || tc("message.imageAttachmentAlt")}
                                             loading="lazy"
                                             className="msg-att-image-thumb"
                                           />
@@ -6953,7 +6960,7 @@ export function App() {
                                         key={`${att.path}-${idx}`}
                                         type="button"
                                         className="msg-att-chip"
-                                        title={`点击预览 ${att.path}`}
+                                        title={tc("message.previewFileTitle", { path: att.path })}
                                         onClick={() => {
                                           if (att.scope === "workspace") {
                                             void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
@@ -6984,29 +6991,29 @@ export function App() {
                                   <button
                                     type="button"
                                     className="msg-action-btn"
-                                    title="查看群聊原消息"
+                                    title={tc("message.viewGroupOriginal")}
                                     onClick={() =>
                                       dispatchBlock.originMessageId
                                         ? void jumpToMessage(dispatchBlock.sourceGroupId!, dispatchBlock.originMessageId)
                                         : jumpToSession(dispatchBlock.sourceGroupId!)
                                     }
                                   >
-                                    <span>查看群聊原消息 ↗</span>
+                                    <span>{tc("message.viewGroupOriginalArrow")}</span>
                                   </button>
                                 );
                               })()}
                               {sideAction(m)}
                               <span
                                 className="msg-timestamp"
-                                title={m.createdAt ? new Date(m.createdAt).toLocaleString() : ""}
+                                title={m.createdAt ? formatDateTime(m.createdAt, locale) : ""}
                               >
-                                {formatMessageTimestamp(m.createdAt)}
+                                {formatMessageTimestamp(m.createdAt, locale)}
                               </span>
                               <button
                                 type="button"
                                 className={`msg-action-btn ${copiedMessageId === m.id ? "copied" : ""}`}
-                                title={copiedMessageId === m.id ? "已复制" : "复制"}
-                                aria-label="复制消息"
+                                title={copiedMessageId === m.id ? tc("message.copied") : tc("message.copy")}
+                                aria-label={tc("message.copyMessageAria")}
                                 onClick={() => void handleCopyMessage(m)}
                               >
                                 {copiedMessageId === m.id ? <IconCheck size={13} /> : <IconCopy size={13} />}
@@ -7014,9 +7021,9 @@ export function App() {
                               <button
                                 type="button"
                                 className="msg-action-btn"
-                                title="引用回复"
-                                aria-label="引用回复"
-                                onClick={() => handleQuoteMessage(m, "你")}
+                                title={tc("message.quoteReply")}
+                                aria-label={tc("message.quoteReply")}
+                                onClick={() => handleQuoteMessage(m, tc("message.senderYou"))}
                               >
                                 <IconReply size={13} />
                               </button>
@@ -7041,7 +7048,7 @@ export function App() {
                                   <span className="group-milestone-badge">Epoch #{milestoneBlock.epoch}</span>
                                   <span className="group-milestone-title">{milestoneBlock.title}</span>
                                   <span className="group-milestone-meta">
-                                    归档 {milestoneBlock.archivedMessageCount} 条消息
+                                    {tc("message.archivedMessages", { count: milestoneBlock.archivedMessageCount })}
                                   </span>
                                 </div>
                                 {milestoneBlock.summary && (
@@ -7108,10 +7115,10 @@ export function App() {
                                 {(m.groupReplyMode ? displayStatus === "done" || displayStatus === "error" : displayStatus !== "streaming") && (
                                   <span className="msg-work-duration">{formatWorkDuration(m.createdAt, m.updatedAt)}</span>
                                 )}
-                                {displayStatus === "queued" && <span className="pill-tag">{waitingFor ? `等待 ${waitingFor}` : "排队中"}</span>}
-                                {displayStatus === "blocked" && <span className="pill-tag pill-warn">未执行</span>}
-                                {m.groupReplyMode && displayStatus === "done" && <span className="pill-tag">已完成</span>}
-                                {m.groupReplyMode && displayStatus === "error" && <span className="pill-tag pill-err">失败</span>}
+                                {displayStatus === "queued" && <span className="pill-tag">{waitingFor ? tc("message.waitingFor", { target: waitingFor }) : tc("message.queued")}</span>}
+                                {displayStatus === "blocked" && <span className="pill-tag pill-warn">{tc("message.blocked")}</span>}
+                                {m.groupReplyMode && displayStatus === "done" && <span className="pill-tag">{tc("message.done")}</span>}
+                                {m.groupReplyMode && displayStatus === "error" && <span className="pill-tag pill-err">{tc("message.error")}</span>}
                                 {target && (
                                   <span className="mention-tag">→ @{target.name}</span>
                                 )}
@@ -7130,22 +7137,22 @@ export function App() {
                                     }`}
                                   >
                                     {wsState.phase === "reconnecting"
-                                      ? "连接断开，重连中..."
+                                      ? tc("message.statusReconnecting")
                                       : wsState.phase === "disconnected"
-                                        ? "连接中断"
+                                        ? tc("message.statusDisconnected")
                                       : m.runtimeNoticeMeta?.kind === "compacting"
-                                        ? "压缩上下文中"
+                                        ? tc("message.statusCompacting")
                                       : m.runtimeNoticeMeta?.kind === "thinking"
-                                        ? "等待响应"
+                                        ? tc("message.statusThinking")
                                       : m.runtimeNoticeMeta?.kind === "stall_tool"
-                                        ? "长耗时工具运行中"
+                                        ? tc("message.statusStallTool")
                                       : m.runtimeNoticeMeta?.kind === "stall_model"
-                                        ? "等待响应较久"
-                                      : m.runtimeNotice ? "等待智能体响应" : m.groupReplyMode ? "生成中" : "正在处理..."}
+                                        ? tc("message.statusStallModel")
+                                      : m.runtimeNotice ? tc("message.statusWaitingAgent") : m.groupReplyMode ? tc("message.statusGenerating") : tc("message.statusProcessing")}
                                   </span>
                                 )}
                                 {displayStatus === "cancelled" && (
-                                  <span className="pill-tag">已停止</span>
+                                  <span className="pill-tag">{tc("message.stopped")}</span>
                                 )}
                               </div>
                               <MessageTimeline
@@ -7196,7 +7203,7 @@ export function App() {
                                   activeChannel
                                     ? async (dispatchId) => {
                                         await api.cancelGroupDispatch(activeChannel.id, dispatchId);
-                                        showToastMsg("已取消派活任务");
+                                        showToastMsg(tc("toast.dispatchCancelled"));
                                       }
                                     : undefined
                                 }
@@ -7207,8 +7214,8 @@ export function App() {
                                   const targetBot = botMap.get(block.targetBotId);
                                   const name = targetBot?.name || block.targetBotId;
                                   const hint = block.targetChannelId
-                                    ? `请让「${name}」在原会话（target_session_id="${block.targetChannelId}"）继续返工修改：`
-                                    : `请让「${name}」返工修改：`;
+                                    ? tc("message.reworkInSession", { name, sessionId: block.targetChannelId })
+                                    : tc("message.rework", { name });
                                   setDraft((prev) => (prev ? `${prev}\n${hint}` : hint));
                                 }}
                                 onJumpToSession={(sessionId, messageId) => {
@@ -7253,12 +7260,12 @@ export function App() {
                                                 parentMsg.attachments,
                                                 "normal"
                                               );
-                                              showToastMsg("已停止当前轮次并重新发送");
+                                              showToastMsg(tc("toast.stoppedAndResent"));
                                             } else {
-                                              showToastMsg("已停止当前运行");
+                                              showToastMsg(tc("toast.stoppedCurrentRun"));
                                             }
                                           } catch (err) {
-                                            showToastMsg(err instanceof Error ? err.message : "停止重试失败");
+                                            showToastMsg(err instanceof Error ? err.message : tc("toast.stopRetryFailed"));
                                           }
                                         })();
                                       }
@@ -7277,14 +7284,14 @@ export function App() {
                                           key={`${att.path}-${idx}`}
                                           type="button"
                                           className="msg-att-image-card"
-                                          title={`点击查看大图：${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
+                                          title={tc("message.viewLargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
                                           onClick={() =>
                                             openMessageImageLightbox(activeChannel.id, m.attachments, att.path, idx, att.scope)
                                           }
                                         >
                                           <img
                                             src={rawUrl}
-                                            alt={att.name || "图片附件"}
+                                            alt={att.name || tc("message.imageAttachmentAlt")}
                                             loading="lazy"
                                             className="msg-att-image-thumb"
                                           />
@@ -7298,7 +7305,7 @@ export function App() {
                                         type="button"
                                         className="btn xs"
                                         style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-                                        title={`点击预览 ${att.path}`}
+                                        title={tc("message.previewFileTitle", { path: att.path })}
                                         onClick={() => {
                                           if (att.scope === "workspace") {
                                             void openChannelFileInCenter(activeChannel, att.path, true, "workspace");
@@ -7322,8 +7329,8 @@ export function App() {
                                   <button
                                     type="button"
                                     className={`msg-action-btn ${copiedMessageId === m.id ? "copied" : ""}`}
-                                    title={copiedMessageId === m.id ? "已复制" : "复制回复"}
-                                    aria-label="复制回复"
+                                    title={copiedMessageId === m.id ? tc("message.copied") : tc("message.copyReply")}
+                                    aria-label={tc("message.copyReply")}
                                     onClick={() => void handleCopyMessage(m)}
                                   >
                                     {copiedMessageId === m.id ? (
@@ -7335,10 +7342,10 @@ export function App() {
                                   <button
                                     type="button"
                                     className="msg-action-btn"
-                                    title="引用回复"
-                                    aria-label="引用回复"
+                                    title={tc("message.quoteReply")}
+                                    aria-label={tc("message.quoteReply")}
                                     onClick={() =>
-                                      handleQuoteMessage(m, sender?.name || m.senderBotId || "助手")
+                                      handleQuoteMessage(m, sender?.name || m.senderBotId || tc("message.senderAssistant"))
                                     }
                                   >
                                     <IconReply size={14} />
@@ -7346,8 +7353,8 @@ export function App() {
                                   <button
                                     type="button"
                                     className="msg-action-btn"
-                                    title="从此处分支新建会话"
-                                    aria-label="从此处分支新建会话"
+                                    title={tc("message.branchSession")}
+                                    aria-label={tc("message.branchSession")}
                                     disabled={forkingMessageId !== null}
                                     onClick={() => void handleForkFromMessage(m)}
                                   >
@@ -7356,8 +7363,8 @@ export function App() {
                                   <button
                                     type="button"
                                     className="msg-action-btn"
-                                    title={hasPrevUserMsg ? "回到对应提问" : "回到本条顶部"}
-                                    aria-label={hasPrevUserMsg ? "回到对应提问" : "回到本条顶部"}
+                                    title={hasPrevUserMsg ? tc("message.jumpToPrompt") : tc("message.jumpToTop")}
+                                    aria-label={hasPrevUserMsg ? tc("message.jumpToPrompt") : tc("message.jumpToTop")}
                                     onClick={() => parentId ? jumpToMessageById(parentId) : handleJumpToPrompt(msgIndex, m.id)}
                                   >
                                     <IconArrowUp size={14} />
@@ -7366,11 +7373,11 @@ export function App() {
                                     className="msg-timestamp"
                                     title={
                                       m.updatedAt || m.createdAt
-                                        ? new Date(m.updatedAt || m.createdAt).toLocaleString()
+                                        ? formatDateTime(m.updatedAt || m.createdAt, locale)
                                         : ""
                                     }
                                   >
-                                    {formatMessageTimestamp(m.updatedAt || m.createdAt)}
+                                    {formatMessageTimestamp(m.updatedAt || m.createdAt, locale)}
                                   </span>
                                 </div>
                               )}
@@ -7488,15 +7495,15 @@ export function App() {
                     <div className="composer-remote-offline-card">
                       <div className="composer-approval-text">
                         <strong>
-                          {activeChannelRemoteHost ? `远程主机「${activeChannelRemoteHost.label}」` : "关联远程主机"}
+                          {activeChannelRemoteHost ? tc("remoteBanner.hostLabel", { label: activeChannelRemoteHost.label }) : tc("remoteBanner.linkedHost")}
                           {activeChannelRemoteHost?.state === "connecting" || activeChannelRemoteHost?.state === "reconnecting"
-                            ? "正在连接…"
-                            : "尚未连接"}
+                            ? tc("remoteBanner.connecting")
+                            : tc("remoteBanner.notConnected")}
                         </strong>
                         <span className="composer-remote-offline-sub">
                           {activeChannelRemoteHost?.error
                             ? activeChannelRemoteHost.error
-                            : "当前可查看历史消息，连接后即可发消息、操作文件或打开远程终端。"}
+                            : tc("remoteBanner.offlineHint")}
                         </span>
                       </div>
                       <div className="composer-approval-actions">
@@ -7512,12 +7519,12 @@ export function App() {
                             }
                           >
                             {activeChannelRemoteHost.state === "connecting" || activeChannelRemoteHost.state === "reconnecting"
-                              ? "连接中…"
-                              : "一键连接"}
+                              ? tc("remoteBanner.connectingBtn")
+                              : tc("remoteBanner.connect")}
                           </button>
                         ) : (
                           <button type="button" className="btn xs" onClick={() => openSettings("hosts")}>
-                            主机设置
+                            {tc("remoteBanner.hostSettings")}
                           </button>
                         )}
                       </div>
@@ -7528,19 +7535,19 @@ export function App() {
                   <div className="composer-approval-stack" role="status">
                     <div className="composer-remote-offline-card">
                       <div className="composer-approval-text"><strong>{remoteIssue}</strong></div>
-                      <button className="btn xs" type="button" onClick={() => void activePool.refresh()}>刷新远端 CLI</button>
+                      <button className="btn xs" type="button" onClick={() => void activePool.refresh()}>{tc("remoteBanner.refreshRemoteCli")}</button>
                     </div>
                   </div>
                 )}
                 {toolApprovals.length > 0 && (
-                  <div className="composer-approval-stack" role="region" aria-label="待确认操作">
+                  <div className="composer-approval-stack" role="region" aria-label={tc("approvals.regionAria")}>
                     {toolApprovals.map((apr) => {
                       const b = botMap.get(apr.botId);
                       const opts = Array.isArray(apr.detail.options) ? (apr.detail.options as string[]) : [];
                       return (
                         <div key={apr.id} className="composer-approval-card">
                           <div className="composer-approval-text">
-                            <strong>{b?.name || apr.botId}</strong> 请求确认：{apr.summary}
+                            <strong>{b?.name || apr.botId}</strong> {tc("approvals.requestConfirm", { summary: apr.summary })}
                           </div>
                           <div className="composer-approval-actions">
                             {opts.length > 0 ? (
@@ -7561,14 +7568,14 @@ export function App() {
                                   className="btn primary xs"
                                   onClick={() => void api.decideApproval(apr.id, "allow")}
                                 >
-                                  允许
+                                  {tc("approvals.allow")}
                                 </button>
                                 <button
                                   type="button"
                                   className="btn danger xs"
                                   onClick={() => void api.decideApproval(apr.id, "deny")}
                                 >
-                                  拒绝
+                                  {tc("approvals.deny")}
                                 </button>
                               </>
                             )}
@@ -7582,7 +7589,7 @@ export function App() {
                   <button
                     type="button"
                     className="scroll-bottom-btn"
-                    title="回到底部"
+                    title={tc("composer.scrollBottom")}
                     onClick={() => {
                       autoFollowRef.current = true;
                       setShowScrollBottom(false);
@@ -7594,7 +7601,7 @@ export function App() {
                 )}
 
                 {showMentionMenu && activeChannel.type === "group" && mentionCandidates.length > 0 && (
-                  <div className="mention-menu" ref={mentionMenuRef} role="listbox" aria-label="选择提及成员">
+                  <div className="mention-menu" ref={mentionMenuRef} role="listbox" aria-label={tc("mention.menuAria")}>
                     {mentionCandidates.map((item, idx) => {
                       const isSelected = idx === Math.min(mentionSelectedIdx, mentionCandidates.length - 1);
                       return (
@@ -7614,7 +7621,7 @@ export function App() {
                               <BotAvatar value={item.bot.avatar} size="xs" />
                             )}
                             <span className="mention-item-name">
-                              {item.kind === "all" ? "@所有人" : item.label}
+                              {item.kind === "all" ? tc("mention.allTag") : item.label}
                             </span>
                             {item.meta && <span className="mention-item-meta">{item.meta}</span>}
                           </button>
@@ -7628,10 +7635,10 @@ export function App() {
                 )}
 
                 {activeQueue.length > 0 && (
-                  <div className="composer-queue-bar" aria-label="排队消息">
+                  <div className="composer-queue-bar" aria-label={tc("queue.aria")}>
                     <div className="composer-queue-head">
-                      <span>排队中 ({activeQueue.length})</span>
-                      <span className="composer-queue-hint">{awaitingInitialization ? "完成或跳过 Worktree 初始化后发送" : "当前轮次完成后自动发送 · 点「插话」或空输入框按 Ctrl/Cmd+Enter 立即介入"}</span>
+                      <span>{tc("queue.count", { count: activeQueue.length })}</span>
+                      <span className="composer-queue-hint">{awaitingInitialization ? tc("queue.hintWaiting") : tc("queue.hintNormal")}</span>
                     </div>
                     <div className="composer-queue-list">
                       {activeQueue.map((item, idx) => {
@@ -7643,7 +7650,7 @@ export function App() {
                               {item.content.replace(/\s+/g, " ").trim()}
                             </span>
                             {item.attachments && item.attachments.length > 0 && (
-                              <span className="composer-queue-att" title={`${item.attachments.length} 个附件`}>
+                              <span className="composer-queue-att" title={tc("queue.attachmentsTitle", { count: item.attachments.length })}>
                                 <IconPaperclip size={11} />
                                 {item.attachments.length}
                               </span>
@@ -7652,17 +7659,17 @@ export function App() {
                               type="button"
                               className="composer-queue-steer"
                               disabled={awaitingInitialization || steeringQueueId !== null}
-                              title="立即插话介入（支持原生插话的引擎不会中断当前回复）"
+                              title={tc("queue.steerTitle")}
                               onClick={() => void handleSteerQueuedItem(item)}
                             >
                               <IconArrowUp size={11} />
-                              <span>{isSteeringThis ? "插话中…" : "插话"}</span>
+                              <span>{isSteeringThis ? tc("queue.steering") : tc("queue.steer")}</span>
                             </button>
                             <button
                               type="button"
                               className="composer-queue-remove"
-                              aria-label="取消排队"
-                              title="移出队列"
+                              aria-label={tc("queue.cancelAria")}
+                              title={tc("queue.removeTitle")}
                               disabled={isSteeringThis}
                               onClick={async () => {
                                 try {
@@ -7712,7 +7719,7 @@ export function App() {
                 >
                   {composerDragOver && (
                     <div className="composer-drop-overlay" aria-hidden="true">
-                      松开鼠标以添加图片或文件附件
+                      {tc("composer.dropHint")}
                     </div>
                   )}
                   <input
@@ -7730,7 +7737,7 @@ export function App() {
                     <div className="composer-reply-bar">
                       <IconReply size={13} className="composer-reply-icon" />
                       <span className="composer-reply-sender">
-                        引用 {activeReplyTarget.senderName}：
+                        {tc("composer.quotingPrefix", { name: activeReplyTarget.senderName })}
                       </span>
                       <div
                         className="composer-reply-preview"
@@ -7745,8 +7752,8 @@ export function App() {
                       <button
                         type="button"
                         className="composer-reply-close"
-                        aria-label="取消引用"
-                        title="取消引用"
+                        aria-label={tc("composer.cancelQuote")}
+                        title={tc("composer.cancelQuote")}
                         onClick={() =>
                           setReplyTargets((prev) => ({ ...prev, [activeChannelId]: null }))
                         }
@@ -7775,7 +7782,7 @@ export function App() {
                       } : undefined} />
                   )}
                   {channelAttachments.length > 0 && (
-                    <div className="composer-attachments" aria-label="已添加附件列表">
+                    <div className="composer-attachments" aria-label={tc("composer.attachmentsAria")}>
                       {channelAttachments.map((att, idx) => {
                         const imgAtt = isImageAttachment(att) && Boolean(att.previewUrl);
                         const sizeText = formatFileSize(att.size);
@@ -7789,31 +7796,31 @@ export function App() {
                               <button
                                 type="button"
                                 className="composer-att-thumb-btn"
-                                title={`点击放大查看 ${att.name || att.path}${sizeText ? ` (${sizeText})` : ""}`}
+                                title={tc("composer.enlargeImageTitle", { name: att.name || att.path, size: sizeText ? ` (${sizeText})` : "" })}
                                 onClick={() => openComposerImageLightbox(att.id)}
                               >
                                 <img
                                   src={att.previewUrl}
-                                  alt={att.name || "图片缩略图"}
+                                  alt={att.name || tc("composer.imageThumbnailAlt")}
                                   className="composer-att-thumb-img"
                                 />
                                 {att.uploading && (
-                                  <span className="composer-att-uploading-mask">上传中</span>
+                                  <span className="composer-att-uploading-mask">{tc("composer.uploading")}</span>
                                 )}
                                 {largeWarn && !att.uploading && (
                                   <span
                                     className="composer-att-image-badge"
-                                    title="图片超过 5MB，上传或发送可能较慢"
+                                    title={tc("composer.largeImageTitle")}
                                   >
-                                    较大
+                                    {tc("composer.largeBadge")}
                                   </span>
                                 )}
                               </button>
                               <button
                                 type="button"
                                 className="composer-att-card-remove"
-                                aria-label={`移除 ${att.name || att.path}`}
-                                title="移除此图片"
+                                aria-label={tc("composer.removeNamedAria", { name: att.name || att.path })}
+                                title={tc("composer.removeImageTitle")}
                                 onClick={() => removePendingAttachment(idx)}
                               >
                                 <IconClose size={10} />
@@ -7825,8 +7832,8 @@ export function App() {
                         const fileKind = resolveFileIconKind(displayName);
                         const typeLabel = formatAttachmentTypeLabel(displayName);
                         const metaText = att.uploading
-                          ? "上传中…"
-                          : [typeLabel, sizeText].filter(Boolean).join(" · ") || "文件";
+                          ? tc("composer.uploadingEllipsis")
+                          : [typeLabel, sizeText].filter(Boolean).join(" · ") || tc("composer.fileFallback");
                         return (
                           <div
                             key={att.id || `${att.path}-${idx}`}
@@ -7843,8 +7850,8 @@ export function App() {
                             <button
                               type="button"
                               className="composer-att-file-remove"
-                              aria-label={`移除 ${displayName}`}
-                              title="移除此附件"
+                              aria-label={tc("composer.removeNamedAria", { name: displayName })}
+                              title={tc("composer.removeAttachmentTitle")}
                               onClick={() => removePendingAttachment(idx)}
                             >
                               <IconClose size={12} />
@@ -7877,11 +7884,11 @@ export function App() {
                     placeholder={
                       isStreaming
                         ? activeQueue.length > 0
-                          ? "会话运行中：Enter 排队，Ctrl/Cmd+Enter 立即插话（空输入按 Ctrl/Cmd+Enter 插话首条排队消息）"
-                          : "会话运行中：Enter 排队，Ctrl/Cmd+Enter 立即插话（Shift+Enter 换行）"
+                          ? tc("composer.placeholderRunningEmpty")
+                          : tc("composer.placeholderRunning")
                         : activeChannel.type === "group"
-                          ? "随心输入，支持富文本粘贴与 Markdown，@ 提及 Bot 或 @所有人，Enter 发送 / Shift+Enter 换行"
-                          : "随心输入，支持富文本粘贴与 Markdown，Enter 发送 / Shift+Enter 换行"
+                          ? tc("composer.placeholderGroup")
+                          : tc("composer.placeholderDm")
                     }
                     mentionTokens={mentionTokens}
                     enableMentionMenu={activeChannel.type === "group"}
@@ -7951,8 +7958,8 @@ export function App() {
                       if (meta?.skippedDirectoryCount) {
                         showToastMsg(
                           files.length > 0
-                            ? "已跳过文件夹，仅附带文件"
-                            : "暂不支持直接粘贴文件夹，请粘贴文件或点击 + 上传"
+                            ? tc("toast.skippedFoldersSome")
+                            : tc("toast.folderPasteUnsupported")
                         );
                       }
                       if (files.length > 0) {
@@ -7965,8 +7972,8 @@ export function App() {
                       <button
                         type="button"
                         className="composer-attach-btn"
-                        title={uploadingFiles ? "正在读取文件..." : "添加文件或图片（发送时上传到工作区）"}
-                        aria-label="上传文件"
+                        title={uploadingFiles ? tc("composer.readingFiles") : tc("composer.addFileTitle")}
+                        aria-label={tc("composer.uploadFileAria")}
                         disabled={uploadingFiles}
                         onClick={() => fileUploadRef.current?.click()}
                       >
@@ -7997,8 +8004,8 @@ export function App() {
                         <button
                           type="button"
                           className={`icon-btn ${composerAssist.enhance ? "active" : ""}`}
-                          title="提示词增强（Ctrl+J）：结合上下文把草稿改写得更清晰，先预览再决定是否替换"
-                          aria-label="提示词增强"
+                          title={tc("composer.enhanceTitle")}
+                          aria-label={tc("composer.enhanceAria")}
                           disabled={!draft.trim() || composerAssist.enhance?.busy}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => void composerAssist.requestEnhance()}
@@ -8010,7 +8017,7 @@ export function App() {
                         <button
                           type="button"
                           className={`icon-btn ${showMentionMenu ? "active" : ""}`}
-                          title="@ 提及群内 Bot 或 @所有人"
+                          title={tc("composer.mentionTitle")}
                           onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             setShowMentionMenu((v) => {
@@ -8053,7 +8060,7 @@ export function App() {
                               reasoningEffort: patch.reasoningEffort ?? null,
                               orchestrator: patch.orchestrator ?? null,
                             }).catch(error => {
-                              showToastMsg(error instanceof Error ? error.message : "切换模型失败");
+                              showToastMsg(error instanceof Error ? error.message : tc("toast.switchModelFailed"));
                               throw error;
                             });
                             recordChannelUpsert(channel);
@@ -8062,13 +8069,13 @@ export function App() {
                             );
                             if (patch.orchestrator) {
                               if (!channel.session?.orchestrator) {
-                                throw new Error("当前后台未保存双模型配置，请重启 haoAgent 后重试");
+                                throw new Error(tc("toast.orchestratorNotSavedRestart"));
                               }
-                              showToastMsg("已应用 Orchestrator 组合（仅当前会话）");
+                              showToastMsg(tc("toast.appliedOrchestrator"));
                               return;
                             }
                             if (!remoteCli && !patch.model && activeChannel.session?.orchestrator) {
-                              showToastMsg("已恢复会话默认模型");
+                              showToastMsg(tc("toast.restoredDefaultModel"));
                               return;
                             }
                             if (
@@ -8084,10 +8091,10 @@ export function App() {
                               });
                               await refreshCore();
                             }
-                            const modelText = patch.model || (remoteCli ? "远端 CLI 默认" : "本机 CLI 默认");
+                            const modelText = patch.model || (remoteCli ? tc("composer.defaultRemoteModel") : tc("composer.defaultLocalModel"));
                             const effText = patch.reasoningEffort ? ` · ${patch.reasoningEffort}` : "";
-                            const scopeText = !remoteCli && activeChannel.id === `ch_dm_${activeDmBot.id}` ? "" : "（仅当前会话）";
-                            showToastMsg(`已切换模型：${modelText}${effText}${scopeText}`);
+                            const scopeText = !remoteCli && activeChannel.id === `ch_dm_${activeDmBot.id}` ? "" : tc("composer.onlyThisSession");
+                            showToastMsg(tc("toast.switchedModel", { model: modelText, effort: effText, scope: scopeText }));
                           }}
                         />
                       ) : activeChannel.type === "group" ? (
@@ -8102,14 +8109,14 @@ export function App() {
                           <button
                             type="button"
                             className="runtime-chip"
-                            title="查看群聊成员与配置"
+                            title={tc("composer.viewGroupConfig")}
                             onClick={() => {
                               setShowInspector(true);
                               setInspectorTab("overview");
                             }}
                           >
                             <span className="runtime-chip-label">
-                              群聊 · {activeGroupBots.length} Bots
+                              {tc("composer.groupChip", { count: activeGroupBots.length })}
                             </span>
                             <IconChevronDown size={12} className="runtime-chip-chevron" />
                           </button>
@@ -8159,11 +8166,11 @@ export function App() {
                         }
                       />
                       {isStreaming && !draft.trim() && !channelAttachments.length && !codeRefs.items.length ? (
-                        <button type="button" className="send-circle stop" title="停止当前运行" aria-label="停止当前运行"
+                        <button type="button" className="send-circle stop" title={tc("composer.stopRunning")} aria-label={tc("composer.stopRunning")}
                           onClick={() => void api.cancelChannel(activeChannel.id)}><IconStop size={11} /></button>
                       ) : (
                         <button type="button" className="send-circle" disabled={!draft.trim() && !channelAttachments.length && !codeRefs.items.length}
-                          title={isStreaming ? "发送并排队（Ctrl/Cmd+Enter 立即插话）" : "发送"} aria-label={isStreaming ? "发送并排队" : "发送"}
+                          title={isStreaming ? tc("composer.sendAndQueueTitle") : tc("composer.send")} aria-label={isStreaming ? tc("composer.sendAndQueueAria") : tc("composer.send")}
                           onClick={() => void handleSend(isStreaming ? "queue" : "normal")}><IconArrowUp size={15} /></button>
                       )}
                     </div>
@@ -8192,9 +8199,9 @@ export function App() {
             onAdd={ref => {
               setAnnotation(undefined);
               const target = channelMap.get(ref.channelId);
-              if (!target || channelWorkspace(target) !== ref.workspace) return showToastMsg("原会话或工作区已变化，请重新批注");
+              if (!target || channelWorkspace(target) !== ref.workspace) return showToastMsg(tc("toast.annotationWorkspaceChanged"));
               codeRefs.add(ref);
-              showToastMsg(`批注已加入「${target.name}」草稿`);
+              showToastMsg(tc("toast.annotationAddedToDraft", { name: target.name }));
             }} />}
           {openFileTabs.filter(tab => tab.isDirty || tab === activeFileTab).map(tab => {
             const isHidden = showSettings || workspaceView !== "chat" || isBrowserFull || tab !== activeFileTab;
@@ -8263,10 +8270,10 @@ export function App() {
           onOpenImport={(partition) => {
             const label =
               partition === "persist:haoagent-browser-work"
-                ? "工作"
+                ? tc("browser.profileWork")
                 : partition === "haoagent-browser-isolated"
-                  ? "临时无痕"
-                  : "默认";
+                  ? tc("browser.profileIncognito")
+                  : tc("browser.profileDefault");
             setBrowserImportModal({ partition, profileLabel: label });
           }}
           onToggleTakeover={handleBrowserToggleTakeover}
@@ -8317,7 +8324,7 @@ export function App() {
               if (activeChannelRef.current !== sideSource.parent) return;
               setDraft(prior => `${prior}${prior ? "\n\n" : ""}${text}`);
               requestAnimationFrame(() => composerRef.current?.focus());
-              showToastMsg("已加入主线草稿，确认后发送");
+              showToastMsg(tc("toast.addedToMainDraft"));
             }} />
         )}
         {inspectorVisible && !sideVisible && (
@@ -8341,7 +8348,7 @@ export function App() {
                 return;
               }
               if (sub.dirPath == null) {
-                throw new Error("目录内容加载失败");
+                throw new Error(tc("toast.directoryLoadFailed"));
               }
               setProject(prev => prev && prev.key === reqKey
                 ? { ...prev, data: { ...prev.data, tree: mergeLazySubtree(prev.data.tree, sub.dirPath!, sub.tree) } }
@@ -8383,7 +8390,7 @@ export function App() {
               openChannelTab(activeChannelId);
               setDraft(prev => prev ? prev.trimEnd() + "\n\n" + text : text);
               requestAnimationFrame(() => composerRef.current?.focus());
-              showToastMsg("分析请求已填入草稿，确认后发送");
+              showToastMsg(tc("toast.analysisRequestInserted"));
             }}
             onOpenGitChanges={openGitChangesInCenter}
             onTerminal={terminals.available ? path => terminals.create(undefined, path) : undefined}
@@ -8405,8 +8412,8 @@ export function App() {
             className="status-conn-btn"
             title={
               wsState.phase === "connected"
-                ? `Daemon 在线 (${getApiBase()})`
-                : wsState.lastError || `点击尝试重新连接${developerMode ? " Daemon" : "本地服务"}`
+                ? tc("ws.daemonOnlineTitle", { url: getApiBase() })
+                : wsState.lastError || (developerMode ? tc("ws.reconnectTitleDaemon") : tc("ws.reconnectTitleLocal"))
             }
             onClick={() => {
               if (wsState.phase !== "connected") handleReconnectNow();
@@ -8425,26 +8432,26 @@ export function App() {
               {wsState.phase === "connected"
                 ? wsReconnectedNotice
                   ? developerMode
-                    ? `已重新连接 · Daemon 在线 · ${daemonEndpointLabel}`
-                    : "已重新连接"
+                    ? tc("ws.reconnectedDaemon", { endpoint: daemonEndpointLabel })
+                    : tc("ws.reconnected")
                   : developerMode
-                    ? `Daemon 在线 · ${daemonEndpointLabel}`
-                    : "已连接"
+                    ? tc("ws.onlineDaemon", { endpoint: daemonEndpointLabel })
+                    : tc("ws.connected")
                 : wsState.phase === "reconnecting"
-                  ? `连接断开，正在重连 (${Math.max(1, wsState.attempt)}/${wsState.maxAttempts})…`
+                  ? tc("ws.reconnectingStatus", { attempt: Math.max(1, wsState.attempt), max: wsState.maxAttempts })
                   : wsState.phase === "connecting"
-                    ? developerMode ? "正在连接 Daemon…" : "正在连接本地服务…"
-                    : developerMode ? "Daemon 连接中断（点击重连）" : "本地服务连接中断（点击重连）"}
+                    ? developerMode ? tc("ws.connectingDaemon") : tc("ws.connectingLocal")
+                    : developerMode ? tc("ws.disconnectedDaemon") : tc("ws.disconnectedLocal")}
             </span>
           </button>
           {availableRuntimes.length > 0 && (
             <span
               className="status-runtimes"
-              aria-label={`${showRemoteStatus ? "远端" : "本机"}可用运行时：${availableRuntimes.map((runtime) => runtime.label).join("、")}`}
+              aria-label={tc("ws.availableRuntimesAria", { scope: showRemoteStatus ? tc("ws.remoteLabel") : tc("ws.localLabel"), list: availableRuntimes.map((runtime) => runtime.label).join(tc("welcome.listSeparator")) })}
             >
-              {showRemoteStatus && <span title={activeChannelRemoteHost?.label}>远端 CLI</span>}
+              {showRemoteStatus && <span title={activeChannelRemoteHost?.label}>{tc("ws.remoteCli")}</span>}
               {availableRuntimes.map((runtime) => (
-                <span key={runtime.type} className="status-runtime" title={`${runtime.label} · 可用`}>
+                <span key={runtime.type} className="status-runtime" title={tc("ws.runtimeAvailable", { label: runtime.label })}>
                   <RuntimeBrandIcon type={runtime.type} size={12} />
                   {usageSummary?.provider === runtime.type && (
                     <StatusUsage
@@ -8462,8 +8469,8 @@ export function App() {
         <div className="status-group">
           <TerminalStatusBar items={backgroundTerminalItems} />
           {developerMode && <span>Bots: {bots.length}</span>}
-          {developerMode && <span>群聊: {channels.filter((c) => c.type === "group").length}</span>}
-          {(developerMode || approvals.length > 0) && <span>待处理: {approvals.length}</span>}
+          {developerMode && <span>{tc("ws.groupsCount", { count: channels.filter((c) => c.type === "group").length })}</span>}
+          {(developerMode || approvals.length > 0) && <span>{tc("ws.pendingCount", { count: approvals.length })}</span>}
           <CliUpdateStatusBar
             updates={cliUpdates}
             onOpenSettings={() => openSettings("runtimes")}
@@ -8513,7 +8520,7 @@ export function App() {
             const res = await api.createBot(input);
             await refreshCore();
             openChannelTab(`ch_dm_${res.bot.id}`);
-            showToastMsg(`已创建 Bot「${res.bot.name}」(@${res.bot.id})`);
+            showToastMsg(tc("toast.createdBot", { name: res.bot.name, id: res.bot.id }));
           }}
         />
       )}
@@ -8532,7 +8539,7 @@ export function App() {
             recordChannelUpsert(res.channel);
             await refreshCore();
             openChannelTab(res.channel.id);
-            showToastMsg(`已创建协作群聊「${res.channel.name}」`);
+            showToastMsg(tc("toast.createdGroup", { name: res.channel.name }));
           }}
         />
       )}
@@ -8552,7 +8559,7 @@ export function App() {
         onCreateChild={(botId, parentId, rt) => void createSession(botId, rt, parentId)}
         sessionRuntimes={sessionRuntimes}
         childRuntimes={remoteChildChoices}
-        childRuntimeHint={childPool.loading ? "正在探测远端 CLI…" : childPool.error || "无可用远端引擎"}
+        childRuntimeHint={childPool.loading ? tc("remoteBanner.probingRemoteCli") : childPool.error || tc("remoteBanner.noRemoteEngine")}
         creatingSession={creatingSession}
         onCreateSession={(bot, rt) => void createSession(bot.id, rt)}
         onWorktree={bot => setWorkspaceTarget({ kind: "bot", bot })}
@@ -8568,8 +8575,8 @@ export function App() {
             kind: "bot",
             id: bot.id,
             name: bot.name,
-            title: `删除 Bot「${bot.name}」`,
-            description: "删除后将移除该 Bot 及其所有私聊会话记录，此操作不可撤销。",
+            title: tc("deleteDialog.botTitle", { name: bot.name }),
+            description: tc("deleteDialog.botDesc"),
           })
         }
         onRenameChannel={(channel) =>
@@ -8587,12 +8594,12 @@ export function App() {
             kind: "channel",
             id: channel.id,
             name: channel.name,
-            title: channel.type === "group" ? `删除群聊「${channel.name}」` : channel.id === `ch_dm_${channel.memberBotIds[0]}`
-              ? `删除「${channel.name}」的默认主会话` : `删除会话「${channel.name}」`,
+            title: channel.type === "group" ? tc("deleteDialog.groupTitle", { name: channel.name }) : channel.id === `ch_dm_${channel.memberBotIds[0]}`
+              ? tc("deleteDialog.defaultMainTitle", { name: channel.name }) : tc("deleteDialog.sessionTitle", { name: channel.name }),
             description:
               channel.type === "group"
-                ? "删除后将移除该协作群聊及其消息记录，此操作不可撤销。"
-                : "将永久删除本会话的消息、工作项、自动化和网关绑定。Bot 和其他会话会保留，已有分会话将独立为主会话。此操作不可撤销。",
+                ? tc("deleteDialog.groupDesc")
+                : tc("deleteDialog.sessionDesc"),
           })
         }
         onArchiveChannel={(channel) => void handleArchiveChannel(channel)}
@@ -8689,8 +8696,8 @@ export function App() {
               <button
                 type="button"
                 className="icon-btn"
-                title="关闭"
-                aria-label="关闭"
+                title={tc("deleteDialog.close")}
+                aria-label={tc("deleteDialog.close")}
                 disabled={deleteBusy}
                 onClick={() => setDeleteDialog(null)}
               >
@@ -8706,7 +8713,7 @@ export function App() {
                   disabled={deleteBusy}
                   onClick={() => setDeleteDialog(null)}
                 >
-                  取消
+                  {tc("deleteDialog.cancel")}
                 </button>
                 <button
                   type="button"
@@ -8714,7 +8721,7 @@ export function App() {
                   disabled={deleteBusy}
                   onClick={() => void handleConfirmDelete()}
                 >
-                  {deleteBusy ? "删除中..." : "确认删除"}
+                  {deleteBusy ? tc("deleteDialog.deleting") : tc("deleteDialog.confirm")}
                 </button>
               </div>
             </div>
@@ -8737,8 +8744,8 @@ export function App() {
         if (!feedback.offerId) return;
         const id = feedback.offerId;
         setFeedback({ ...feedback, offerId: undefined });
-        void api.decideOffer(id, "accept", { note: "用户已打开 GitHub 填写页，提交状态未知" })
-          .catch(err => showToastMsg(`反馈卡片状态更新失败：${String(err)}`));
+        void api.decideOffer(id, "accept", { note: tc("composer.feedbackOpenedNote") })
+          .catch(err => showToastMsg(tc("toast.feedbackStatusUpdateFailed", { error: String(err) })));
       }} />}
       {activeBadgeId && tokenMilestones && (
         <TokenBadgeModal

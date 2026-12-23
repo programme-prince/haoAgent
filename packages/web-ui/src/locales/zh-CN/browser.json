@@ -1,0 +1,248 @@
+{
+  "tabs": {
+    "newTab": "新标签",
+    "webPage": "网页"
+  },
+  "viewports": {
+    "fit": "适应宽度",
+    "desktop": "桌面端",
+    "tablet": "平板",
+    "mobile": "手机"
+  },
+  "profiles": {
+    "default": "默认",
+    "work": "工作",
+    "isolated": "临时无痕"
+  },
+  "recording": {
+    "unsupported": "当前环境不支持 WebM 录屏",
+    "invalidated": "预览页已切换或关闭，已取消录屏",
+    "noFrame": "尚未取得预览画面，请重新录制",
+    "encodeFailed": "视频编码失败，请重新录制",
+    "exceededMaxSize": "录屏超过 {{maxMib}} MiB，已丢弃，请缩短录制时间",
+    "emptyVideo": "没有取得有效视频，请重新录制",
+    "captureFailed": "无法录制当前预览页，请确认页面已加载并重试"
+  },
+  "newTab": {
+    "subtitle": "输入网址或关键词开始浏览；当前配置为「{{profileLabel}}」",
+    "searchPlaceholder": "输入网址（如 github.com、localhost:5173）或搜索关键词…",
+    "searchAriaLabel": "输入网址或搜索关键词",
+    "go": "前往",
+    "importData": "导入浏览器数据",
+    "importMeta": "Chrome / Edge / Brave / Firefox · Cookie 文件",
+    "dismissImportTitle": "不再提示（仍可从右上角菜单打开）",
+    "dismissImportAriaLabel": "关闭导入提示",
+    "topSites": "常用网站",
+    "quickLinks": "快捷入口"
+  },
+  "pip": {
+    "resizeTitle": "拖动调整大小",
+    "resizeAriaLabel": "调整画中画大小",
+    "headerTitle": "拖动调整位置，双击回到分屏视图",
+    "backToSplitTitle": "回到分屏（左对话 · 右浏览器）",
+    "backToSplitAriaLabel": "回到分屏",
+    "expandFullTitle": "展开全屏浏览",
+    "expandFullAriaLabel": "展开全屏",
+    "closeTabAriaLabel": "关闭浏览器标签"
+  },
+  "pane": {
+    "loadFailed": "页面加载失败 ({{code}}): {{description}}",
+    "loadFailedFallbackDesc": "无法访问目标地址",
+    "invalidUrlToast": "请输入有效的网页地址（http://、https://、localhost 或 file:///）",
+    "grabStartFailed": "无法启动元素抓取：{{error}}",
+    "grabCrossOriginError": "跨域页面仅支持在桌面端抓取元素",
+    "grabSameOriginToast": "当前页面受浏览器同源限制，请在桌面端使用元素抓取",
+    "annotateDesktopOnlyToast": "「在截图上绘制」需要桌面端原生截图能力，请在桌面端使用",
+    "captureFailedToast": "截取网页画面失败",
+    "devToolsDesktopOnlyToast": "独立开发者工具仅在桌面端可用",
+    "devToolsOpenFailedToast": "无法打开浏览器开发工具",
+    "openExternalEmptyToast": "当前新标签页尚未打开网页",
+    "openExternalFailedToast": "无法在默认浏览器中打开",
+    "copyUrlSuccessToast": "已复制页面地址",
+    "copyUrlFailedToast": "复制失败，请手动复制地址栏内容",
+    "findDesktopOnlyToast": "页内查找在桌面端内置浏览器中可用",
+    "copyElementSuccessToast": "已复制元素信息",
+    "copyFailedToast": "复制失败",
+    "browserFallbackTitle": "浏览器"
+  },
+  "toolbar": {
+    "back": "后退",
+    "forward": "前进",
+    "stopLoading": "停止加载",
+    "reloadTitle": "刷新 (Shift+点击硬刷新)",
+    "reloadAriaLabel": "刷新",
+    "addressAriaLabel": "浏览器地址栏",
+    "addressPlaceholder": "输入网址或搜索关键词…",
+    "suggestionsAriaLabel": "历史记录建议",
+    "openSource": "打开源文件",
+    "copiedUrl": "已复制地址",
+    "copyUrl": "复制页面地址",
+    "agentTakeoverTitle": "已人工接管：点击交还给 AI 继续操作",
+    "agentControllingTitle": "AI 正在操控此标签页：点击暂停并人工接管",
+    "agentTakenOverLabel": "已接管 · 恢复",
+    "agentControllingLabel": "AI 操控中",
+    "grabTitle": "注释、抓取或绘制 (Alt+C)",
+    "grabAriaLabel": "抓取页面元素",
+    "layoutAriaLabel": "浏览器布局模式",
+    "expandFullBrowserTitle": "展开为全屏浏览器",
+    "switchSplitTitle": "切换为分屏（左对话 · 右浏览器）",
+    "fullView": "全屏浏览",
+    "splitView": "分屏浏览",
+    "pipTitle": "收起为画中画小窗（不遮挡对话）",
+    "pipAriaLabel": "收起为画中画",
+    "menu": "浏览器菜单"
+  },
+  "menu": {
+    "profile": "配置文件",
+    "profileSwitchedToast": "已切换浏览器配置文件：{{label}}",
+    "grabElement": "抓取页面元素",
+    "annotateScreenshot": "在截图上绘制",
+    "desktopOnly": "仅桌面端",
+    "findInPage": "在页面中查找",
+    "zoom": "缩放",
+    "zoomOut": "缩小",
+    "zoomIn": "放大",
+    "zoomReset": "重置缩放",
+    "fitWidth": "适应宽度",
+    "viewportSize": "视口尺寸",
+    "appearance": "外观",
+    "appearancePorcelainShort": "宣纸",
+    "appearanceInkShort": "深墨",
+    "appearancePorcelain": "宣纸画布",
+    "appearanceInk": "深墨画布",
+    "hardReload": "硬刷新",
+    "openDevTools": "打开浏览器开发工具",
+    "openExternal": "在默认浏览器中打开",
+    "importData": "导入浏览器数据…",
+    "searchEngine": "搜索引擎",
+    "history": "历史记录"
+  },
+  "find": {
+    "placeholder": "在页面中查找…",
+    "prev": "上一个 (Shift+Enter)",
+    "next": "下一个 (Enter)",
+    "close": "关闭查找 (Esc)"
+  },
+  "grab": {
+    "bannerText": "元素抓取模式：悬停网页高亮节点，点击任意元素即可抓取（按 Esc 取消）",
+    "cancel": "取消抓取",
+    "resultBadge": "已抓取元素",
+    "close": "关闭",
+    "thumbAlt": "元素截图",
+    "notePlaceholder": "补充修改需求（可选），例如：把这个卡片间距收紧一点…",
+    "repick": "重新抓取",
+    "copyInfo": "复制元素信息",
+    "attachToChat": "附带到当前对话",
+    "markdown": {
+      "heading": "已抓取网页元素信息：",
+      "file": "- 文件：`{{sourcePath}}`",
+      "page": "- 页面：{{pageUrl}}",
+      "selector": "- 选择器：`{{selector}}`",
+      "size": "- 尺寸：`{{width}}×{{height}}px` (位置 `{{x}}, {{y}}`)",
+      "styles": "- 样式：`{{styles}}`",
+      "text": "- 文本：{{text}}"
+    }
+  },
+  "assist": {
+    "importCookies": "导入浏览器 Cookie",
+    "dismiss": "关闭提示"
+  },
+  "autofill": {
+    "filledToast": "已填充已保存的密码",
+    "fillFailedToast": "填充失败",
+    "barLabel": "使用已保存密码填充（{{origin}}）",
+    "fillButton": "填充 {{username}}",
+    "defaultAccount": "账号",
+    "dismiss": "忽略"
+  },
+  "error": {
+    "reload": "重新加载"
+  },
+  "annotator": {
+    "sourceFileNote": "（网页批注截图，来源文件：`{{sourcePath}}`）",
+    "sourceUrlNote": "（网页批注截图，来源：{{url}}）"
+  },
+  "import": {
+    "title": "从浏览器导入",
+    "titleSites": "选择要导入 Cookie 的网站",
+    "subtitle": "选择要导入内置浏览器的数据（目标配置：{{profileLabel}}）",
+    "close": "关闭",
+    "sourceLabel": "来源浏览器配置",
+    "detecting": "正在探测本地浏览器…",
+    "noProfiles": "未检测到本地 Chrome / Edge / Brave / Firefox 配置，仍可通过左下角「Cookie 文件...」导入。",
+    "completedToast": "浏览器数据导入完成",
+    "v20Hint": "提示：Chrome 127+ / Edge 新写入的 Cookie 使用应用绑定加密（v20）。可使用 Cookie-Editor 扩展导出 JSON 后点击左下角「Cookie 文件...」导入。",
+    "errors": {
+      "detectFailed": "探测本地浏览器失败",
+      "scanSitesFailed": "扫描 Cookie 站点失败",
+      "cookieFileDesktopOnly": "Cookie 文件导入仅在桌面端可用",
+      "cookieFileFailed": "Cookie 文件导入失败",
+      "passwordCsvDesktopOnly": "密码 CSV 导入仅在桌面端可用",
+      "passwordCsvFailed": "密码 CSV 导入失败",
+      "selectCategory": "请至少选择一项当前配置可用的数据",
+      "importFailed": "导入失败",
+      "incomplete": "导入未完成"
+    },
+    "cookieFile": {
+      "toastSuccess": "已从 {{format}} 文件导入 {{imported}} 条 Cookie",
+      "sourceLabel": "Cookie 文件（{{format}}）",
+      "browserName": "Cookie 文件",
+      "reportSuccess": "已成功从 {{format}} 文件导入 {{imported}} 条 Cookie",
+      "reportSuccessWithSkipped": "已成功从 {{format}} 文件导入 {{imported}} 条 Cookie，跳过 {{skipped}} 条"
+    },
+    "passwordCsv": {
+      "toastSuccess": "已从 CSV 安全导入 {{count}} 条密码",
+      "sourceLabel": "密码 CSV 文件",
+      "browserName": "密码 CSV",
+      "reportSuccess": "已从 CSV 安全导入 {{count}} 条密码（使用系统 safeStorage 加密保存）"
+    },
+    "scope": {
+      "none": "未选择站点",
+      "selected": "已选 {{count}} 个站点",
+      "all": "所有网站"
+    },
+    "sites": {
+      "filterPlaceholder": "筛选域名（如 github.com）…",
+      "selectAll": "全选",
+      "clear": "清空",
+      "scanning": "正在扫描 Cookie 站点…",
+      "empty": "未找到匹配的 Cookie 站点",
+      "done": "完成选择"
+    },
+    "lastRecord": {
+      "title": "上次导入：{{sourceLabel}}",
+      "cookies": "Cookie {{count}} 条",
+      "cookiesV20Skipped": "跳过 v20 Cookie {{count}} 条",
+      "history": "浏览记录 {{count}} 条",
+      "passwords": "密码 {{count}} 条",
+      "passwordsV20Skipped": "跳过 v20 密码 {{count}} 条"
+    },
+    "categories": {
+      "passwords": {
+        "title": "已保存的密码",
+        "sub": "加密保存在本机（不对 AI 暴露）",
+        "importCsv": "从 CSV 导入…"
+      },
+      "cookies": {
+        "title": "Cookie",
+        "sub": "保持网站登录状态"
+      },
+      "history": {
+        "title": "浏览记录",
+        "sub": "用于地址栏补全与新标签常用站点"
+      },
+      "extensions": {
+        "title": "扩展程序",
+        "sub": "即将支持（按需加载本地解包 MV3 扩展）",
+        "badge": "即将支持"
+      }
+    },
+    "footer": {
+      "cookieFileBtn": "Cookie 文件…",
+      "done": "完成",
+      "cancel": "取消",
+      "importing": "正在导入…",
+      "import": "导入"
+    }
+  }
+}

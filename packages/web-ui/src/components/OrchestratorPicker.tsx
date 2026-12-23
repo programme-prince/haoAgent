@@ -1,13 +1,12 @@
 import React, { useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   getReasoningEffortMeta, isAntigravityOrchestrator,
   type AntigravityOrchestrator, type RuntimeModelOption,
 } from "@haoagent/shared";
 import { FormSelect } from "./InspectorSelect.js";
 
-type Role = keyof AntigravityOrchestrator;
 const roles = ["planner", "executor"] as const;
-const labels = { planner: "规划模型", executor: "执行模型" };
 
 // Match the displayed family, since CLI IDs can differ from the marketing name.
 function family(model: RuntimeModelOption) {
@@ -63,6 +62,8 @@ export function OrchestratorPicker({ options, entry, saved, apply }: {
   saved?: AntigravityOrchestrator;
   apply: (model: string, pair: AntigravityOrchestrator) => Promise<void>;
 }) {
+  const { t } = useTranslation("misc");
+  const roleLabel = (role: (typeof roles)[number]) => t(`orchestratorPicker.roles.${role}`);
   const [pair, setPair] = useState<AntigravityOrchestrator>(() => saved ?? {
     planner: defaultId(options.planner.find(m => family(m) === family(entry)) ?? options.planner[0]),
     executor: defaultId(options.executor.find(m => family(m) === "helium") ?? options.executor[0]),
@@ -81,7 +82,7 @@ export function OrchestratorPicker({ options, entry, saved, apply }: {
     try {
       await apply(target.id, pair);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存失败，请重试");
+      setError(err instanceof Error ? err.message : t("orchestratorPicker.saveFailed"));
     } finally {
       setPending(false);
     }
@@ -93,25 +94,26 @@ export function OrchestratorPicker({ options, entry, saved, apply }: {
         const models = options[role];
         const current = findModel(models, pair[role]);
         const efforts = current ? variants(current) : [];
+        const label = roleLabel(role);
         const update = (id: string) => {
           setError("");
           setPair(prev => ({ ...prev, [role]: id }));
         };
         return (
           <div className="ag-orchestrator-role" key={role}>
-            <span>{labels[role]}</span>
+            <span>{label}</span>
             <FormSelect
               size="sm"
-              ariaLabel={labels[role]}
+              ariaLabel={label}
               value={current?.id ?? ""}
-              displayValue={!current ? (pair[role] ? "已选模型不可用" : "暂无可用模型") : undefined}
+              displayValue={!current ? (pair[role] ? t("orchestratorPicker.unavailable") : t("orchestratorPicker.empty")) : undefined}
               disabled={pending}
-              popoverTitle={labels[role]}
+              popoverTitle={label}
               options={models.map(m => ({ value: m.id, label: m.label, sublabel: m.label !== m.id ? m.id : undefined }))}
               onChange={val => update(defaultId(models.find(m => m.id === val)))}
             />
             {efforts.length > 0 && (
-              <div className="ag-orchestrator-efforts" role="group" aria-label={labels[role] + "思考强度"}>
+              <div className="ag-orchestrator-efforts" role="group" aria-label={t("orchestratorPicker.effortGroupAria", { role: label })}>
                 {efforts.map(v => (
                   <button type="button" key={v.id} disabled={pending} aria-pressed={pair[role] === v.id}
                     onClick={() => update(v.id)}>{v.label}</button>
@@ -123,9 +125,9 @@ export function OrchestratorPicker({ options, entry, saved, apply }: {
       })}
       {error && <div role="alert">{error}</div>}
       <div className="ag-orchestrator-actions">
-        <span>{!valid ? "请重新选择可用模型" : "仅当前会话 · 下次发送生效"}</span>
+        <span>{!valid ? t("orchestratorPicker.reselectHint") : t("orchestratorPicker.scopeHint")}</span>
         <button type="button" disabled={!valid || unchanged || pending} onClick={save}>
-          {pending ? "保存中…" : unchanged ? "已应用" : "应用组合"}
+          {pending ? t("orchestratorPicker.saving") : unchanged ? t("orchestratorPicker.applied") : t("orchestratorPicker.apply")}
         </button>
       </div>
     </div>

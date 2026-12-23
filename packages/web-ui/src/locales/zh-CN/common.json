@@ -63,7 +63,39 @@
     "newChildSession": "新建分会话",
     "newWorktreeSession": "在 Worktree 中新建会话",
     "collapseSessions": "收起会话",
-    "expandSessions": "展开会话 ({{count}})"
+    "expandSessions": "展开会话 ({{count}})",
+    "groupSession": "加入或移出会话组",
+    "closeSessionView": "关闭会话视图",
+    "pinSession": "置顶会话",
+    "unpin": "取消置顶",
+    "renameSession": "重命名会话",
+    "resetDefaultMainContext": "重置默认主会话上下文",
+    "resetSessionContext": "重置会话上下文",
+    "muteNotifications": "静音通知",
+    "unmuteNotifications": "取消静音通知",
+    "archiveSession": "归档会话",
+    "restoreSession": "恢复会话",
+    "deleteSession": "删除会话",
+    "pinGroup": "置顶群聊",
+    "renameGroup": "重命名群聊",
+    "resetGroupContext": "重置群聊上下文",
+    "archiveGroup": "归档群聊",
+    "restoreGroup": "恢复群聊",
+    "deleteGroup": "删除群聊",
+    "noAvailableAgent": "未检测到可用 Agent"
+  },
+  "dialog": {
+    "closeAria": "关闭对话框"
+  },
+  "errorBoundary": {
+    "unknownError": "未知渲染错误",
+    "appTitle": "界面遇到异常，已自动拦截白屏",
+    "paneTitle": "该文件视图渲染异常",
+    "appDesc": "你可以重试恢复，或清空已打开的文件标签页后重新加载界面（不会丢失会话记录）。",
+    "paneDesc": "可能是文件过大、格式异常或编辑器加载失败导致。其他会话与功能不受影响。",
+    "closeTab": "关闭此标签",
+    "resetWorkspace": "关闭文件标签并重载",
+    "reloadWindow": "重新加载窗口"
   },
   "settings": {
     "nav": {
@@ -128,7 +160,7 @@
       "language": {
         "sectionTitle": "界面语言",
         "label": "显示语言",
-        "description": "切换界面文案语言（仅影响界面文本，不影响 Bot 回复语言）。偏好仅保存在本机。",
+        "description": "切换界面文案语言（同步至原生菜单、错误提示与新安装默认模板，不影响已有 Bot/群名或 Bot 回复语言）。",
         "ariaLabel": "界面显示语言",
         "popoverTitle": "选择界面语言",
         "options": {

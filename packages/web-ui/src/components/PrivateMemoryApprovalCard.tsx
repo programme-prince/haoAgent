@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { ApprovalRecord } from "@haoagent/shared";
 import { api, ApiError } from "../api.js";
 import { IconCheck, IconEye, IconEyeOff, IconLock } from "../icons.js";
@@ -15,6 +16,8 @@ export function PrivateMemoryApprovalCard(props: {
   botName: string;
   onResolved: (id: string, notice?: string) => void;
 }) {
+  const { t } = useTranslation("memory");
+
   const candidates = useMemo<PrivateCandidateItem[]>(() => {
     const raw = props.approval.detail.candidates;
     if (!Array.isArray(raw)) return [];
@@ -22,12 +25,12 @@ export function PrivateMemoryApprovalCard(props: {
       .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === "object"))
       .map((x) => ({
         id: String(x.id || ""),
-        privateLabel: String(x.privateLabel || "隐私信息"),
+        privateLabel: String(x.privateLabel || t("approvalCard.defaultLabel")),
         category: String(x.category || "general"),
         preselected: Boolean(x.preselected),
       }))
       .filter((x) => Boolean(x.id));
-  }, [props.approval.detail.candidates]);
+  }, [props.approval.detail.candidates, t]);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
     const pre = candidates.filter((c) => c.preselected).map((c) => c.id);
@@ -71,7 +74,7 @@ export function PrivateMemoryApprovalCard(props: {
       const res = await api.revealPrivateMemoryFact(id);
       setRevealed((prev) => ({ ...prev, [id]: res.text }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "解密预览失败");
+      setError(err instanceof Error ? err.message : t("approvalCard.errors.decryptPreview"));
     }
   };
 
@@ -79,7 +82,7 @@ export function PrivateMemoryApprovalCard(props: {
     if (busy) return;
     const ids = Array.from(selectedIds);
     if (ids.length === 0) {
-      setError("请至少勾选一条要授权的隐私信息，或点击拒绝");
+      setError(t("approvalCard.errors.selectAtLeastOne"));
       return;
     }
     setBusy(true);
@@ -97,15 +100,15 @@ export function PrivateMemoryApprovalCard(props: {
       props.onResolved(
         props.approval.id,
         grantMode === "session"
-          ? `已授权 ${ids.length} 条隐私信息（本会话 30 分钟内有效）`
-          : `已单次放行 ${ids.length} 条隐私信息`
+          ? t("approvalCard.notices.grantedSession", { count: ids.length })
+          : t("approvalCard.notices.grantedOnce", { count: ids.length })
       );
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        props.onResolved(props.approval.id, "该隐私授权申请已结束");
+        props.onResolved(props.approval.id, t("approvalCard.errors.expired"));
         return;
       }
-      setError(err instanceof Error ? err.message : "授权提交失败，请重试");
+      setError(err instanceof Error ? err.message : t("approvalCard.errors.submitFailed"));
       setBusy(false);
     }
   };
@@ -115,14 +118,14 @@ export function PrivateMemoryApprovalCard(props: {
     setBusy(true);
     setError("");
     try {
-      await api.decideApproval(props.approval.id, "deny", "用户拒绝授权");
-      props.onResolved(props.approval.id, "已拒绝隐私信息访问申请");
+      await api.decideApproval(props.approval.id, "deny", t("approvalCard.denyReason"));
+      props.onResolved(props.approval.id, t("approvalCard.notices.denied"));
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        props.onResolved(props.approval.id, "该隐私授权申请已结束");
+        props.onResolved(props.approval.id, t("approvalCard.errors.expired"));
         return;
       }
-      setError(err instanceof Error ? err.message : "操作失败，请重试");
+      setError(err instanceof Error ? err.message : t("approvalCard.errors.actionFailed"));
       setBusy(false);
     }
   };
@@ -135,7 +138,7 @@ export function PrivateMemoryApprovalCard(props: {
   return (
     <form
       className="user-question-form"
-      aria-label={`${props.botName} 申请查看隐私信息`}
+      aria-label={t("approvalCard.heading", { botName: props.botName })}
       onSubmit={(e) => {
         e.preventDefault();
         void submitAllow("once");
@@ -144,7 +147,7 @@ export function PrivateMemoryApprovalCard(props: {
       <div className="question-heading">
         <strong className="priv-q-heading">
           <IconLock size={13} />
-          <span>{props.botName} 申请查看隐私信息</span>
+          <span>{t("approvalCard.heading", { botName: props.botName })}</span>
         </strong>
         <span>
           {selectedIds.size} / {candidates.length}
@@ -155,7 +158,7 @@ export function PrivateMemoryApprovalCard(props: {
         <fieldset disabled={busy} aria-labelledby={headingId}>
           <legend id={headingId}>
             {reason}
-            <small>可多选 · 仅放行勾选条目</small>
+            <small>{t("approvalCard.multiHint")}</small>
           </legend>
 
           {candidates.length > 0 ? (
@@ -185,8 +188,8 @@ export function PrivateMemoryApprovalCard(props: {
                     type="button"
                     className="mem-icon-btn priv-q-eye"
                     disabled={busy}
-                    title={shown !== undefined ? "隐藏明文" : "本地核对明文"}
-                    aria-label={shown !== undefined ? "隐藏明文" : "本地核对明文"}
+                    title={shown !== undefined ? t("approvalCard.hidePlaintext") : t("approvalCard.revealPlaintext")}
+                    aria-label={shown !== undefined ? t("approvalCard.hidePlaintext") : t("approvalCard.revealPlaintext")}
                     onClick={(e) => void toggleReveal(e, item.id)}
                   >
                     {shown !== undefined ? <IconEyeOff size={13} /> : <IconEye size={13} />}
@@ -195,7 +198,7 @@ export function PrivateMemoryApprovalCard(props: {
               );
             })
           ) : (
-            <p className="priv-q-empty">未匹配到可用的隐私条目，可以拒绝后继续对话。</p>
+            <p className="priv-q-empty">{t("approvalCard.empty")}</p>
           )}
         </fieldset>
       </div>
@@ -208,7 +211,7 @@ export function PrivateMemoryApprovalCard(props: {
           disabled={busy}
           onClick={() => void submitDeny()}
         >
-          拒绝
+          {t("approvalCard.deny")}
         </button>
         <div className="question-navigation">
           <button
@@ -217,14 +220,14 @@ export function PrivateMemoryApprovalCard(props: {
             disabled={busy || selectedIds.size === 0}
             onClick={() => void submitAllow("session")}
           >
-            本会话有效 (30分钟)
+            {t("approvalCard.allowSession")}
           </button>
           <button
             type="submit"
             className="btn primary xs"
             disabled={busy || selectedIds.size === 0}
           >
-            {busy ? "提交中…" : `仅本次放行 (${selectedIds.size})`}
+            {busy ? t("approvalCard.submitting") : t("approvalCard.allowOnce", { count: selectedIds.size })}
           </button>
         </div>
       </div>

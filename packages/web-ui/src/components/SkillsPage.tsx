@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, LocalSkillInfo } from "@haoagent/shared";
 import { api } from "../api.js";
 import { MarkdownContent } from "./MarkdownContent.js";
@@ -19,11 +21,11 @@ import {
 type SourceFilter = "all" | "bot" | "global" | "builtin";
 type SortBy = "name" | "updated";
 
-const SOURCE_LABELS: Record<SourceFilter, string> = {
-  all: "全部",
-  bot: "Bot 专属",
-  global: "用户全局",
-  builtin: "内置技能",
+const SOURCE_LABEL_KEYS: Record<SourceFilter, `skills.sourceLabels.${SourceFilter}`> = {
+  all: "skills.sourceLabels.all",
+  bot: "skills.sourceLabels.bot",
+  global: "skills.sourceLabels.global",
+  builtin: "skills.sourceLabels.builtin",
 };
 
 function skillKey(skill: LocalSkillInfo): string {
@@ -40,14 +42,14 @@ function uniqueSkills(skills: LocalSkillInfo[]): LocalSkillInfo[] {
   });
 }
 
-function formatRelativeDate(iso: string): string {
+function formatRelativeDate(iso: string, t: TFunction<"accounts">): string {
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - time) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)}d ago`;
+  if (diffSec < 60) return t("skills.time.justNow");
+  if (diffSec < 3600) return t("skills.time.minutesAgo", { count: Math.floor(diffSec / 60) });
+  if (diffSec < 86400) return t("skills.time.hoursAgo", { count: Math.floor(diffSec / 3600) });
+  if (diffSec < 86400 * 30) return t("skills.time.daysAgo", { count: Math.floor(diffSec / 86400) });
   const d = new Date(time);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -67,6 +69,7 @@ export function SkillsPage(props: {
   onClose?: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("accounts");
   const [skills, setSkills] = useState<LocalSkillInfo[]>([]);
   const [scannedSources, setScannedSources] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -104,7 +107,7 @@ export function SkillsPage(props: {
         return res.skills.length ? skillKey(res.skills[0]) : "";
       });
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "加载本机 Skills 失败");
+      props.onToast(err instanceof Error ? err.message : t("skills.toasts.loadFailed"));
     } finally {
       setLoading(false);
     }
@@ -184,7 +187,7 @@ export function SkillsPage(props: {
 
   const handleSyncAllBots = async () => {
     if (props.bots.length === 0) {
-      props.onToast("暂无可同步的 Bot");
+      props.onToast(t("skills.toasts.noBotsToSync"));
       return;
     }
     setSyncing(true);
@@ -195,9 +198,9 @@ export function SkillsPage(props: {
         totalLinked += res.report.linked;
       }
       await loadSkills();
-      props.onToast(`已完成 ${props.bots.length} 个 Bot 的技能同步（新增链接 ${totalLinked} 项）`);
+      props.onToast(t("skills.toasts.syncDone", { bots: props.bots.length, linked: totalLinked }));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "同步技能失败");
+      props.onToast(err instanceof Error ? err.message : t("skills.toasts.syncFailed"));
     } finally {
       setSyncing(false);
     }
@@ -208,9 +211,9 @@ export function SkillsPage(props: {
       await navigator.clipboard.writeText(text);
       setCopiedPath(true);
       setTimeout(() => setCopiedPath(false), 1600);
-      props.onToast("已复制技能路径");
+      props.onToast(t("skills.toasts.pathCopied"));
     } catch {
-      props.onToast("复制失败");
+      props.onToast(t("skills.toasts.copyFailed"));
     }
   };
 
@@ -220,9 +223,9 @@ export function SkillsPage(props: {
       await navigator.clipboard.writeText(content);
       setCopiedContent(true);
       setTimeout(() => setCopiedContent(false), 1600);
-      props.onToast("已复制 SKILL.md 原文");
+      props.onToast(t("skills.toasts.contentCopied"));
     } catch {
-      props.onToast("复制失败");
+      props.onToast(t("skills.toasts.copyFailed"));
     }
   };
 
@@ -243,11 +246,11 @@ export function SkillsPage(props: {
           </div>
           <div className="skills-header-copy">
             <div className="skills-header-title-row">
-              <h2>本机技能库</h2>
-              <span className="skills-total-badge">{counts.all} Skills</span>
+              <h2>{t("skills.title")}</h2>
+              <span className="skills-total-badge">{t("skills.totalBadge", { count: counts.all })}</span>
             </div>
             <div className="skills-header-sub-row">
-              <p>统一浏览与同步本机及 Bot 工作区中的 SKILL.md 定义</p>
+              <p>{t("skills.subtitle")}</p>
               {scannedSources.length > 0 && (
                 <button
                   type="button"
@@ -255,7 +258,7 @@ export function SkillsPage(props: {
                   onClick={() => setShowSourcesDrawer((v) => !v)}
                   aria-expanded={showSourcesDrawer}
                 >
-                  <span>已扫描 {scannedSources.length} 个来源</span>
+                  <span>{t("skills.scannedSources", { count: scannedSources.length })}</span>
                   <IconChevronDown size={12} />
                 </button>
               )}
@@ -270,7 +273,7 @@ export function SkillsPage(props: {
             onClick={() => void loadSkills()}
           >
             <IconRefresh size={13} />
-            <span>{loading ? "扫描中..." : "刷新扫描"}</span>
+            <span>{loading ? t("skills.scanning") : t("skills.refreshScan")}</span>
           </button>
           {props.bots.length > 0 && (
             <button
@@ -280,22 +283,22 @@ export function SkillsPage(props: {
               onClick={() => void handleSyncAllBots()}
             >
               <IconSparkles size={13} />
-              <span>{syncing ? "同步中..." : "同步 Bot 技能"}</span>
+              <span>{syncing ? t("skills.syncing") : t("skills.syncBots")}</span>
             </button>
           )}
         </div>
       </header>
 
       {showSourcesDrawer && scannedSources.length > 0 && (
-        <div className="skills-sources-bar" aria-label="扫描来源目录">
-          <span className="skills-sources-label">按来源筛选：</span>
+        <div className="skills-sources-bar" aria-label={t("skills.sourcesBarAria")}>
+          <span className="skills-sources-label">{t("skills.sourcesLabel")}</span>
           <div className="skills-sources-chips">
             <button
               type="button"
               className={`skills-source-chip ${sourceFilter === "" ? "active" : ""}`}
               onClick={() => setSourceFilter("")}
             >
-              全部来源
+              {t("skills.allSources")}
             </button>
             {scannedSources.map((src) => {
               const count = sourceCounts.get(src) ?? 0;
@@ -318,7 +321,7 @@ export function SkillsPage(props: {
 
       <div className="skills-toolbar">
         <div className="skills-toolbar-left">
-          <div className="skills-segmented" role="tablist" aria-label="按技能类型筛选">
+          <div className="skills-segmented" role="tablist" aria-label={t("skills.sourceFiltersAria")}>
             {(["all", "bot", "global", "builtin"] as SourceFilter[]).map((key) => (
               <button
                 key={key}
@@ -328,7 +331,7 @@ export function SkillsPage(props: {
                 className={`skills-seg-btn ${filter === key ? "active" : ""}`}
                 onClick={() => setFilter(key)}
               >
-                <span>{SOURCE_LABELS[key]}</span>
+                <span>{t(SOURCE_LABEL_KEYS[key])}</span>
                 <span className="skills-seg-count">{counts[key]}</span>
               </button>
             ))}
@@ -337,7 +340,7 @@ export function SkillsPage(props: {
             <button
               type="button"
               className="skills-active-source-pill"
-              title="点击清除来源筛选"
+              title={t("skills.clearSourceTitle")}
               onClick={() => setSourceFilter("")}
             >
               <IconFolder size={12} />
@@ -358,14 +361,14 @@ export function SkillsPage(props: {
                   setSearch("");
                 }
               }}
-              placeholder="搜索技能名称、简介或来源..."
-              aria-label="搜索技能"
+              placeholder={t("skills.searchPlaceholder")}
+              aria-label={t("skills.searchAria")}
             />
             {search && (
               <button
                 type="button"
                 className="skills-search-clear"
-                aria-label="清空搜索"
+                aria-label={t("skills.clearSearchAria")}
                 onClick={() => setSearch("")}
               >
                 <IconClose size={12} />
@@ -376,27 +379,27 @@ export function SkillsPage(props: {
       </div>
 
       <div className="skills-split">
-        <aside className="skills-sidebar" aria-label="技能列表">
+        <aside className="skills-sidebar" aria-label={t("skills.listAria")}>
           <div className="skills-sidebar-bar">
             <span className="skills-sidebar-count">
               {filtered.length === counts.all
-                ? `共 ${counts.all} 项`
-                : `显示 ${filtered.length} / ${counts.all} 项`}
+                ? t("skills.countAll", { count: counts.all })
+                : t("skills.countFiltered", { shown: filtered.length, total: counts.all })}
             </span>
-            <div className="skills-sort-group" role="group" aria-label="排序方式">
+            <div className="skills-sort-group" role="group" aria-label={t("skills.sortAria")}>
               <button
                 type="button"
                 className={`skills-sort-btn ${sortBy === "name" ? "active" : ""}`}
                 onClick={() => setSortBy("name")}
               >
-                名称
+                {t("skills.sortName")}
               </button>
               <button
                 type="button"
                 className={`skills-sort-btn ${sortBy === "updated" ? "active" : ""}`}
                 onClick={() => setSortBy("updated")}
               >
-                最近更新
+                {t("skills.sortUpdated")}
               </button>
             </div>
           </div>
@@ -407,7 +410,7 @@ export function SkillsPage(props: {
                 <div className="skills-empty-icon">
                   <IconRefresh size={18} />
                 </div>
-                <p>正在扫描本机技能目录...</p>
+                <p>{t("skills.emptyScanning")}</p>
               </div>
             ) : filtered.length === 0 ? (
               <div className="skills-empty">
@@ -416,8 +419,8 @@ export function SkillsPage(props: {
                 </div>
                 <p>
                   {skills.length === 0
-                    ? "暂未发现本机 Skill，可在 ~/.agents/skills、~/.claude/skills 或 Bot 的 skills/ 目录下添加含 SKILL.md 的文件夹。"
-                    : "当前筛选条件下没有匹配的技能。"}
+                    ? t("skills.emptyNone")
+                    : t("skills.emptyFiltered")}
                 </p>
                 {hasActiveFilters && (
                   <button
@@ -429,7 +432,7 @@ export function SkillsPage(props: {
                       setSearch("");
                     }}
                   >
-                    清空筛选条件
+                    {t("skills.clearFilters")}
                   </button>
                 )}
               </div>
@@ -438,7 +441,7 @@ export function SkillsPage(props: {
                 const key = skillKey(skill);
                 const isSelected = selected === skill;
                 const desc = cleanDisplayDescription(skill.description);
-                const relDate = formatRelativeDate(skill.updatedAt);
+                const relDate = formatRelativeDate(skill.updatedAt, t);
                 return (
                   <button
                     key={key}
@@ -451,7 +454,7 @@ export function SkillsPage(props: {
                       {relDate && <span className="skill-row-time">{relDate}</span>}
                     </div>
                     <div className={`skill-row-desc ${desc ? "" : "is-empty"}`}>
-                      {desc || "暂无简介，点击查看 SKILL.md 详细说明"}
+                      {desc || t("skills.noDesc")}
                     </div>
                     <div className="skill-row-foot">
                       <span className={`skill-source-badge type-${skill.sourceType}`}>
@@ -465,13 +468,13 @@ export function SkillsPage(props: {
           </div>
         </aside>
 
-        <section className="skills-detail" aria-label="技能详情">
+        <section className="skills-detail" aria-label={t("skills.detailAria")}>
           {!selected ? (
             <div className="skills-empty skills-empty-detail">
               <div className="skills-empty-icon">
                 <IconFile size={20} />
               </div>
-              <p>选择左侧任意技能，查看完整 SKILL.md 文档与本机路径</p>
+              <p>{t("skills.detailEmpty")}</p>
             </div>
           ) : (
             <>
@@ -485,12 +488,12 @@ export function SkillsPage(props: {
                     {selected.updatedAt && (
                       <span className="skill-detail-updated" title={selected.updatedAt}>
                         <IconClock size={12} />
-                        <span>{formatRelativeDate(selected.updatedAt)}</span>
+                        <span>{formatRelativeDate(selected.updatedAt, t)}</span>
                       </span>
                     )}
                   </div>
                   <div className="skill-detail-actions">
-                    <div className="skills-mode-switch" role="tablist" aria-label="查看模式">
+                    <div className="skills-mode-switch" role="tablist" aria-label={t("skills.viewModeAria")}>
                       <button
                         type="button"
                         role="tab"
@@ -499,7 +502,7 @@ export function SkillsPage(props: {
                         onClick={() => setRawMode(false)}
                       >
                         <IconEye size={12} />
-                        <span>预览</span>
+                        <span>{t("skills.modePreview")}</span>
                       </button>
                       <button
                         type="button"
@@ -509,7 +512,7 @@ export function SkillsPage(props: {
                         onClick={() => setRawMode(true)}
                       >
                         <IconFile size={12} />
-                        <span>原文</span>
+                        <span>{t("skills.modeRaw")}</span>
                       </button>
                     </div>
                     <button
@@ -519,7 +522,7 @@ export function SkillsPage(props: {
                       onClick={() => void copySkillContent()}
                     >
                       {copiedContent ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                      <span>{copiedContent ? "已复制" : "复制原文"}</span>
+                      <span>{copiedContent ? t("skills.copied") : t("skills.copyContent")}</span>
                     </button>
                   </div>
                 </div>
@@ -535,12 +538,12 @@ export function SkillsPage(props: {
                     {copiedPath ? (
                       <>
                         <IconCheck size={12} />
-                        <span>已复制</span>
+                        <span>{t("skills.copied")}</span>
                       </>
                     ) : (
                       <>
                         <IconCopy size={12} />
-                        <span>复制路径</span>
+                        <span>{t("skills.copyPath")}</span>
                       </>
                     )}
                   </button>
@@ -549,7 +552,7 @@ export function SkillsPage(props: {
 
               <div className="skill-detail-body">
                 {loadingContent ? (
-                  <div className="skills-empty">正在读取 SKILL.md...</div>
+                  <div className="skills-empty">{t("skills.loadingContent")}</div>
                 ) : rawMode ? (
                   <div className="skill-detail-article">
                     <pre className="skill-raw-pre">{content}</pre>
@@ -558,7 +561,7 @@ export function SkillsPage(props: {
                   <article className="skill-detail-article">
                     {selectedDesc && (
                       <div className="skill-summary-card">
-                        <div className="skill-summary-label">技能简介</div>
+                        <div className="skill-summary-label">{t("skills.summaryLabel")}</div>
                         <p>{selectedDesc}</p>
                       </div>
                     )}

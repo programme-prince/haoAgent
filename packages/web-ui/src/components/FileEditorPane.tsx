@@ -1,5 +1,6 @@
 import { contentVersion, type CodeSelection } from "../code-references.js";
 import React, { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { detectLanguage, highlightCodeLines } from "../code-highlight.js";
 import { api, type DocumentFormat, resolveApiUrl } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
@@ -51,6 +52,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
   onSendToChat?: (payload: BrowserChatCapturePayload) => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
   const lowerName = props.tab.fileName.toLowerCase();
   const isMarkdown = lowerName.endsWith(".md") || lowerName.endsWith(".markdown");
   const isJson = lowerName.endsWith(".json");
@@ -185,7 +187,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       setContent(current => current === content ? persisted : current);
       if (isHtml) setBrowserReloadNonce((n) => n + 1);
       await props.onSaved();
-      props.onToast(`已保存 ${props.tab.relPath}`);
+      props.onToast(t("fileEditorPane.saved", { path: props.tab.relPath }));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -216,7 +218,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 1800);
     } catch {
-      props.onToast("复制失败，请手动复制");
+      props.onToast(t("fileEditorPane.copyFailed"));
     }
   };
 
@@ -241,8 +243,8 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           </span>
           <span className="file-pane-sep">/</span>
           <span className="file-pane-path mono" title={props.tab.relPath}>{props.tab.relPath}</span>
-          {dirty && <span className="file-dirty-dot" title="未保存的更改" />}
-          {readonly && <span className="pill-tag">只读</span>}
+          {dirty && <span className="file-dirty-dot" title={t("fileEditorPane.unsavedChanges")} />}
+          {readonly && <span className="pill-tag">{t("fileEditorPane.readonly")}</span>}
         </div>
         <div className="file-pane-actions">
           {!loading && !error && !isVisualPreview && isHtml && htmlPreviewUrl && (
@@ -252,14 +254,14 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                 className={viewMode === "browser" ? "active" : ""}
                 onClick={() => setViewMode("browser")}
               >
-                浏览器
+                {t("fileEditorPane.browser")}
               </button>
               <button
                 type="button"
                 className={viewMode !== "browser" ? "active" : ""}
                 onClick={() => setViewMode("edit")}
               >
-                源码
+                {t("fileEditorPane.source")}
               </button>
             </div>
           )}
@@ -271,7 +273,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                   className={formattedMarkdown ? "active" : ""}
                   onClick={() => setViewMode("formatted")}
                 >
-                  格式编辑
+                  {t("fileEditorPane.formattedEdit")}
                 </button>
               )}
               <button
@@ -279,35 +281,35 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
                 className={viewMode === "preview" ? "active" : ""}
                 onClick={() => setViewMode("preview")}
               >
-                预览
+                {t("fileEditorPane.preview")}
               </button>
               <button
                 type="button"
                 className={viewMode === "edit" ? "active" : ""}
                 onClick={() => setViewMode("edit")}
               >
-                {readonly ? "只读源码" : isMarkdown ? "源码" : "编辑"}
+                {readonly ? t("fileEditorPane.readonlySource") : isMarkdown ? t("fileEditorPane.source") : t("fileEditorPane.edit")}
               </button>
             </div>
           )}
           {!loading && !error && !isVisualPreview && !isBrowserView && (
             <>
               {!formattedMarkdown && !(viewMode === "preview" && isMarkdown) && (
-                <button type="button" className="icon-btn file-wrap-btn" title="自动换行"
-                  aria-label="自动换行" aria-pressed={wordWrap} onClick={() => setWordWrap(v => !v)}>↩</button>
+                <button type="button" className="icon-btn file-wrap-btn" title={t("fileEditorPane.wordWrap")}
+                  aria-label={t("fileEditorPane.wordWrap")} aria-pressed={wordWrap} onClick={() => setWordWrap(v => !v)}>↩</button>
               )}
-              <button type="button" className="icon-btn" title={copiedCode ? "已复制" : "复制文件内容"}
-                aria-label="复制文件内容" onClick={() => void handleCopyCode()}>
+              <button type="button" className="icon-btn" title={copiedCode ? t("fileEditorPane.copied") : t("fileEditorPane.copyContent")}
+                aria-label={t("fileEditorPane.copyContent")} onClick={() => void handleCopyCode()}>
                 {copiedCode ? <IconCheck size={14} /> : <IconCopy size={14} />}
               </button>
             </>
           )}
-          <button className="icon-btn" title="重新加载文件" disabled={loading || saving} onClick={() => void (async () => {
+          <button className="icon-btn" title={t("fileEditorPane.reloadFile")} disabled={loading || saving} onClick={() => void (async () => {
             if (
               !dirty ||
-              (await confirmDialog("重新加载将放弃未保存的修改，继续吗？", {
-                title: "重新加载文件",
-                confirmLabel: "重新加载",
+              (await confirmDialog(t("fileEditorPane.reloadConfirm"), {
+                title: t("fileEditorPane.reloadFile"),
+                confirmLabel: t("fileEditorPane.reloadAction"),
                 danger: true,
               }))
             ) {
@@ -318,29 +320,29 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
           </button>
           {!readonly && !isVisualPreview && !isBrowserView && (
             <button
-              className="icon-btn" title="保存 (Ctrl+S)" aria-label="保存文件"
+              className="icon-btn" title={t("fileEditorPane.saveTitle")} aria-label={t("fileEditorPane.saveAria")}
               disabled={!dirty || saving}
               onClick={() => void handleSave()}
             >
               <IconCheck size={14} />
             </button>
           )}
-          <button className="icon-btn" title="关闭文件标签" onClick={props.onClose}>
+          <button className="icon-btn" title={t("fileEditorPane.closeTab")} onClick={props.onClose}>
             <IconClose size={14} />
           </button>
         </div>
       </div>
 
       {loading ? (
-        <div className="file-pane-empty">正在读取 {props.tab.relPath}...</div>
+        <div className="file-pane-empty">{t("fileEditorPane.loading", { path: props.tab.relPath })}</div>
       ) : error ? (
         <div className="file-pane-empty" style={{ color: "var(--red)" }}>
-          读取失败：{error}
+          {t("fileEditorPane.loadFailed", { error })}
         </div>
       ) : documentPreview ? (
-        <ErrorBoundary variant="pane" resetKey={documentPreview.url} title="文档预览加载失败"
+        <ErrorBoundary variant="pane" resetKey={documentPreview.url} title={t("fileEditorPane.docPreviewErrorTitle")}
           onRetry={() => void load()} onClose={props.onClose}>
-          <Suspense fallback={<div className="file-pane-empty">正在加载文档预览…</div>}>
+          <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingDocPreview")}</div>}>
             <DocumentPreview key={documentPreview.url} {...documentPreview} name={props.tab.fileName} />
           </Suspense>
         </ErrorBoundary>
@@ -352,11 +354,11 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
         <ErrorBoundary
           variant="pane"
           resetKey={`${props.tab.tabId}:${modelUrl}`}
-          title="3D 预览器加载失败"
+          title={t("fileEditorPane.modelPreviewErrorTitle")}
           onRetry={() => void load()}
           onClose={props.onClose}
         >
-          <Suspense fallback={<div className="file-pane-empty">正在加载 3D 预览器…</div>}>
+          <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingModelPreview")}</div>}>
             <Model3DViewer
               url={modelUrl}
               format={modelFormat}
@@ -390,7 +392,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
             <MarkdownContent content={content} className="md-preview" />
           ) : (
             <div className="md-preview">
-              <span className="md-empty">（空文件）</span>
+              <span className="md-empty">{t("fileEditorPane.emptyFile")}</span>
             </div>
           )}
         </div>
@@ -400,11 +402,11 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
             <ErrorBoundary
               variant="pane"
               resetKey={`${props.tab.tabId}:md`}
-              title="Markdown 编辑器加载失败"
+              title={t("fileEditorPane.mdEditorErrorTitle")}
               onRetry={() => void load()}
               onClose={props.onClose}
             >
-              <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
+              <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingEditor")}</div>}>
                 <RichMarkdownEditor
                   value={content}
                   readOnly={readonly || saving}
@@ -417,11 +419,11 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
             <ErrorBoundary
               variant="pane"
               resetKey={`${props.tab.tabId}:monaco`}
-              title="代码编辑器加载失败"
+              title={t("fileEditorPane.codeEditorErrorTitle")}
               onRetry={() => void load()}
               onClose={props.onClose}
             >
-              <Suspense fallback={<div className="file-pane-empty">正在加载编辑器…</div>}>
+              <Suspense fallback={<div className="file-pane-empty">{t("fileEditorPane.loadingEditor")}</div>}>
                 <MonacoCodeEditor
                   jump={props.tab.jump}
                   tabId={props.tab.tabId}
@@ -445,7 +447,7 @@ export const FileEditorPane = memo(function FileEditorPane(props: {
             {isLargePlainPreview ? (
               <pre className="code-preview-large-pre mono">{displayCode}</pre>
             ) : highlightedLines.length === 0 ? (
-              <div className="code-preview-empty">（空文件）</div>
+              <div className="code-preview-empty">{t("fileEditorPane.emptyFile")}</div>
             ) : (
               <div className={`code-lines hljs language-${langMeta.hljsLang}`}>
                 {highlightedLines.map((lineHtml, idx) => (

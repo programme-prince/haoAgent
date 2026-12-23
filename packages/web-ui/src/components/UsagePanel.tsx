@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   BotConfig,
   ChannelRecord,
@@ -22,7 +23,9 @@ const format = new Intl.NumberFormat("en", { notation: "compact", maximumFractio
 const total = (r: UsageRow) => r.input + r.output;
 const day = (d: Date) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const shift = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-const periods = ["24 小时", "7 天", "30 天", "12 周", "12 个月", "全部", "自定义"];
+type UsagePeriod = "24h" | "7d" | "30d" | "12w" | "12m" | "all" | "custom";
+const ALL_PERIODS: UsagePeriod[] = ["24h", "7d", "30d", "12w", "12m", "all", "custom"];
+const COMPACT_PERIODS: UsagePeriod[] = ["all", "30d", "7d"];
 const palette = ["var(--blue)", "var(--color-timeline-spine)", "var(--text-2)", "var(--amber)", "var(--muted)"];
 type Dimension = "model" | "botId";
 
@@ -53,6 +56,7 @@ function ModelBreakdown({ rows, ranks, sum, last, span, animKey, currency, usdTo
   rows: UsageRow[]; ranks: [string, number][]; sum: number; last: Date; span: number; animKey: string;
   currency: CostCurrency; usdToCnyRate: number;
 }) {
+  const { t } = useTranslation("accounts");
   const [expanded, setExpanded] = useState(false);
   const series = ranks.map(([name, value], i) => ({
     name, value, output: 0, costUsd: 0, hasPriced: false, color: modelColors[i % modelColors.length],
@@ -80,11 +84,11 @@ function ModelBreakdown({ rows, ranks, sum, last, span, animKey, currency, usdTo
   const labels = new Set(Array.from({ length: 5 }, (_, i) => Math.round(i * (bars.length - 1) / 4)));
   const stagger = bars.length > 1 ? 200 / (bars.length - 1) : 0;
   return <>
-    <div className="usage-trend" aria-label={`最近 ${bars.length} 天各模型每日 Token 用量`}>
+    <div className="usage-trend" aria-label={t("usage.trend.dailyAria", { days: bars.length })}>
       <div className="usage-scale">{[4,3,2,1,0].map(i => <small key={i}>{format(max * i / 4)}</small>)}</div>
       <div className="usage-columns" key={animKey}>{bars.map(({ date, sum, values }, i) =>
         <div key={day(date)} title={[`${day(date)} · ${sum.toLocaleString()} Token`,
-          ...[...values].map(([name, n]) => `${name}：${n.toLocaleString()}`)].join("\n")}>
+          ...[...values].map(([name, n]) => `${name}: ${n.toLocaleString()}`)].join("\n")}>
           <span
             className="usage-bar-stack"
             style={{ "--usage-delay": `${Math.round(i * stagger)}ms` } as CSSProperties}
@@ -92,7 +96,7 @@ function ModelBreakdown({ rows, ranks, sum, last, span, animKey, currency, usdTo
             {series.map(({ name, color }) => values.get(name) ? <i key={name}
               style={{ height: `${100 * values.get(name)! / max}%`, background: color }} /> : null)}
           </span>
-          {labels.has(i) && <small>{date.getMonth()+1}月{date.getDate()}日</small>}
+          {labels.has(i) && <small>{t("usage.axis.monthDay", { month: date.getMonth() + 1, day: date.getDate() })}</small>}
         </div>)}
       </div>
     </div>
@@ -100,7 +104,19 @@ function ModelBreakdown({ rows, ranks, sum, last, span, animKey, currency, usdTo
       <div className={`usage-models-list${expanded ? " expanded" : ""}`}>
         {series.slice(0, expanded ? undefined : 6).map(({ name, value, output, costUsd, hasPriced, color }) => {
           const costLabel = hasPriced ? formatCostAmount(costUsd, currency, usdToCnyRate) : null;
-          return <div key={name} title={`${name} · 输入 ${(value-output).toLocaleString()} · 输出 ${output.toLocaleString()}${costLabel ? ` · 费用 ${costLabel}` : ""}`}>
+          const title = costLabel
+            ? t("usage.models.tooltipWithCost", {
+                name,
+                input: (value - output).toLocaleString(),
+                output: output.toLocaleString(),
+                cost: costLabel,
+              })
+            : t("usage.models.tooltip", {
+                name,
+                input: (value - output).toLocaleString(),
+                output: output.toLocaleString(),
+              });
+          return <div key={name} title={title}>
             <i style={{ background: color }} /><span>{name}</span>
             <small>{costLabel ? `${costLabel} · ` : ""}{format(value-output)} in · {format(output)} out</small>
             <span>{(100 * value / (sum || 1)).toFixed(1)}%</span>
@@ -108,7 +124,7 @@ function ModelBreakdown({ rows, ranks, sum, last, span, animKey, currency, usdTo
         })}
       </div>
       {series.length > 6 && <button className="usage-all" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        {expanded ? "收起" : `再显示 ${series.length-6} 个`}</button>}
+        {expanded ? t("usage.models.collapse") : t("usage.models.showMore", { count: series.length - 6 })}</button>}
     </div>
   </>;
 }
@@ -130,7 +146,8 @@ export function UsagePanel({
   onOpenBadge?: (id: TokenMilestoneId, data?: TokenMilestonesResponse) => void;
   onToast?: (msg: string) => void;
 }) {
-  const [period, setPeriod] = useState(compact ? "全部" : "7 天");
+  const { t, i18n } = useTranslation("accounts");
+  const [period, setPeriod] = useState<UsagePeriod>(compact ? "all" : "7d");
   const [start, setStart] = useState(day(shift(new Date(), -6)));
   const [end, setEnd] = useState(day(new Date()));
   const [page, setPage] = useState(0);
@@ -143,13 +160,14 @@ export function UsagePanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [currency, toggleCurrency] = useCostCurrency();
-  const custom = period === "自定义";
-  const hourly = period === "24 小时";
+  const custom = period === "custom";
+  const hourly = period === "24h";
   const now = new Date();
   const first = custom ? new Date(`${start}T00:00:00`) : hourly ? new Date(now.getTime() - 86400000) :
-    period === "12 个月" ? new Date(now.getFullYear(), now.getMonth()-11, 1) : shift(now, period === "12 周" ? -83 : 1 - parseInt(period || "7"));
+    period === "12m" ? new Date(now.getFullYear(), now.getMonth()-11, 1) :
+    shift(now, period === "12w" ? -83 : 1 - (period === "30d" ? 30 : 7));
   const last = custom ? new Date(`${end}T00:00:00`) : now;
-  const from = period === "全部" ? "" : isNaN(+first) ? "" : first.toISOString();
+  const from = period === "all" ? "" : isNaN(+first) ? "" : first.toISOString();
   const to = custom && !isNaN(+last) ? shift(last, 1).toISOString() : "";
   useEffect(() => {
     let cancelled = false;
@@ -157,7 +175,7 @@ export function UsagePanel({
     if (custom && (!from || !to || from >= to)) {
       setLoading(false);
       setResult(undefined);
-      setError("请选择有效日期范围");
+      setError(t("usage.dateRange.invalid"));
       return;
     }
     setLoading(true);
@@ -176,12 +194,12 @@ export function UsagePanel({
       setLoading(false);
     }).catch(() => {
       if (!cancelled) {
-        setError("暂时无法读取用量");
+        setError(t("usage.loadError"));
         setLoading(false);
       }
     });
     return () => { cancelled = true; };
-  }, [period, start, end, compact, page, refresh]);
+  }, [period, start, end, compact, page, refresh, t]);
   useEffect(() => {
     if (milestones) return;
     let cancelled = false;
@@ -218,8 +236,12 @@ export function UsagePanel({
     : "—";
   const altCurrency: CostCurrency = currency === "CNY" ? "USD" : "CNY";
   const costTooltip = hasPricedCost
-    ? `按官方标价折算：${formatCostAmount(totalCostUsd, currency, usdToCnyRate)}（${formatCostAmount(totalCostUsd, altCurrency, usdToCnyRate)}）${hasUnpricedCost ? "\n部分模型暂无官方单价，未计入" : ""}\n点击切换 ¥ / $`
-    : "当前时段暂无匹配到官方单价的模型";
+    ? t("usage.cost.tooltip", {
+        primary: formatCostAmount(totalCostUsd, currency, usdToCnyRate),
+        secondary: formatCostAmount(totalCostUsd, altCurrency, usdToCnyRate),
+        unpricedNote: hasUnpricedCost ? t("usage.cost.unpricedNote") : "",
+      })
+    : t("usage.cost.noPriced");
   const days = new Map<string, number>();
   const hours = new Map<number, number>();
   for (const r of rows) {
@@ -228,30 +250,41 @@ export function UsagePanel({
     hours.set(date.getHours(), (hours.get(date.getHours()) ?? 0) + total(r));
   }
   const peak = [...hours].sort((a,b) => b[1]-a[1])[0]?.[0];
-  const peakLabel = peak == null ? "—" : peak === 12 ? "中午 12 点" : peak === 0 ? "凌晨 0 点" : `${peak < 12 ? "上午" : "下午"} ${peak % 12} 点`;
+  const peakLabel = peak == null
+    ? "—"
+    : peak === 12
+      ? t("usage.peak.noon")
+      : peak === 0
+        ? t("usage.peak.midnight")
+        : peak < 12
+          ? t("usage.peak.am", { hour: peak })
+          : t("usage.peak.pm", { hour: peak % 12 });
   const ranks = { botId: ranking(rows,"botId"), model: ranking(rows,"model") };
   const costsByDim = { botId: costSums(rows, "botId"), model: costSums(rows, "model") };
   const label = (key: Dimension, value: string) => key === "model" ? value : bots.find(b => b.id === value)?.name ?? value;
   const metrics: Array<{ label: string; value: string | number; title?: string; isCost?: boolean }> = compact ? [
-    { label: "会话数", value: new Set(rows.map(r => r.channelId)).size.toLocaleString() },
-    { label: "官方费用", value: formattedTotalCost, title: costTooltip, isCost: true },
-    { label: "Token 总量", value: format(sum), title: sum.toLocaleString() },
-    { label: "活跃天数", value: days.size },
-    { label: "高峰时段", value: peakLabel },
-    { label: "用量最高模型", value: ranks.model[0]?.[0] ?? "—" },
+    { label: t("usage.metrics.sessions"), value: new Set(rows.map(r => r.channelId)).size.toLocaleString() },
+    { label: t("usage.metrics.officialCost"), value: formattedTotalCost, title: costTooltip, isCost: true },
+    { label: t("usage.metrics.totalTokens"), value: format(sum), title: sum.toLocaleString() },
+    { label: t("usage.metrics.activeDays"), value: days.size },
+    { label: t("usage.metrics.peakHour"), value: peakLabel },
+    { label: t("usage.metrics.topModel"), value: ranks.model[0]?.[0] ?? "—" },
   ] : [
-    { label: "Token 总量", value: format(sum), title: sum.toLocaleString() },
-    { label: "官方费用", value: formattedTotalCost, title: costTooltip, isCost: true },
-    { label: "缓存命中率", value: known ? `${(100*hits/known).toFixed(1)}%` : "—" },
-    { label: "输出", value: format(output), title: output.toLocaleString() },
-    { label: "用量记录", value: count },
+    { label: t("usage.metrics.totalTokens"), value: format(sum), title: sum.toLocaleString() },
+    { label: t("usage.metrics.officialCost"), value: formattedTotalCost, title: costTooltip, isCost: true },
+    { label: t("usage.metrics.cacheHitRate"), value: known ? `${(100*hits/known).toFixed(1)}%` : "—" },
+    { label: t("usage.metrics.output"), value: format(output), title: output.toLocaleString() },
+    { label: t("usage.metrics.records"), value: count },
   ];
   const renderRank = (key: Dimension) => <div className="usage-ranking" key={key}>
-    {!compact && <strong>{key === "model" ? "模型" : "Bot"} · {ranks[key].length}</strong>}
+    {!compact && <strong>{key === "model" ? t("usage.ranking.model") : t("usage.ranking.bot")} · {ranks[key].length}</strong>}
     {ranks[key].map(([name, n], i) => {
       const costEntry = costsByDim[key].get(name);
       const costStr = costEntry?.hasPriced ? formatCostAmount(costEntry.costUsd, currency, usdToCnyRate) : null;
-      return <div key={name} className="usage-rank" title={`${name} · ${n.toLocaleString()} Token${costStr ? ` · 费用 ${costStr}` : ""}`}>
+      const rankTitle = costStr
+        ? t("usage.ranking.tooltipWithCost", { name, tokens: n.toLocaleString(), cost: costStr })
+        : t("usage.ranking.tooltip", { name, tokens: n.toLocaleString() });
+      return <div key={name} className="usage-rank" title={rankTitle}>
         <span>{label(key, name)}</span>
         <b className="usage-rank-val">
           {costStr && <em className="usage-rank-cost">{costStr}</em>}
@@ -262,7 +295,7 @@ export function UsagePanel({
       </div>;
     })}
   </div>;
-  const firstDay = period === "全部" ? new Date(rows[0]?.at ?? now) : first;
+  const firstDay = period === "all" ? new Date(rows[0]?.at ?? now) : first;
   const span = Math.round((+shift(last,0) - +shift(firstDay,0))/86400000) + 1;
   const monthly = !hourly && span > 100;
   const monthlySlots = (last.getFullYear()-firstDay.getFullYear())*12 + last.getMonth()-firstDay.getMonth()+1;
@@ -291,7 +324,7 @@ export function UsagePanel({
     bar.sum += total(row);
   }
   const max = Math.max(1,...bars.map(b => b.sum));
-  const heatDays = period === "全部" ? 182 : span;
+  const heatDays = period === "all" ? 182 : span;
   const heatRows = heatDays === 7 ? 1 : heatDays === 30 ? 2 : 7;
   const heatCols = Math.max(1, Math.ceil(heatDays / heatRows));
   const chartStagger = bars.length > 1 ? 220 / (bars.length - 1) : 0;
@@ -300,32 +333,54 @@ export function UsagePanel({
     return { key, n: days.get(key) ?? 0 };
   }) : [];
   const dailyMax = Math.max(1,...heat.map(d => d.n));
-  const ranges = <div className="usage-switch">{(compact ? ["全部","30 天","7 天"] : periods).map(v => <button key={v} aria-pressed={period === v}
-    onClick={() => { setPeriod(v); setPage(0); }}>{v}</button>)}</div>;
+  const ranges = <div className="usage-switch">{(compact ? COMPACT_PERIODS : ALL_PERIODS).map(v => <button key={v} aria-pressed={period === v}
+    onClick={() => { setPeriod(v); setPage(0); }}>{t(`usage.periods.${v}`)}</button>)}</div>;
+  const tableColumns = [
+    t("usage.details.columns.time"),
+    t("usage.details.columns.botChannel"),
+    t("usage.details.columns.engineModel"),
+    t("usage.details.columns.input"),
+    t("usage.details.columns.cached"),
+    t("usage.details.columns.output"),
+    t("usage.details.columns.total"),
+    t("usage.details.columns.cost"),
+  ];
+  const trendUnit = hourly
+    ? t("usage.trend.unitHour")
+    : yearly
+      ? t("usage.trend.unitYear")
+      : monthly
+        ? t("usage.trend.unitMonth")
+        : t("usage.trend.unitDay");
   return <div className={`usage-panel ${compact ? "usage-compact" : "settings-section"}`}>
     <div className="usage-line">
-      {compact ? <div className="usage-switch">{["概览","模型"].map((v,i) => <button key={v} aria-pressed={models === !!i} onClick={() => setModels(!!i)}>{v}</button>)}</div>
-        : <h3>用量</h3>}
+      {compact ? <div className="usage-switch">{[
+        t("usage.compactTabs.overview"),
+        t("usage.compactTabs.models"),
+      ].map((v,i) => <button key={i} aria-pressed={models === !!i} onClick={() => setModels(!!i)}>{v}</button>)}</div>
+        : <h3>{t("usage.title")}</h3>}
       {compact ? ranges :
         <div className="usage-actions">
           <button
             type="button"
             className="usage-currency-btn"
-            title={`当前按${currency === "CNY" ? "人民币 ¥" : "美元 $"}显示，点击切换`}
+            title={t("usage.currency.switchTitle", {
+              currency: currency === "CNY" ? t("usage.currency.cnyName") : t("usage.currency.usdName"),
+            })}
             onClick={toggleCurrency}
           >
             {currency === "CNY" ? "¥ CNY" : "$ USD"}
           </button>
-          <button className="usage-icon" title="刷新用量" onClick={() => setRefresh(refresh+1)}><IconRefresh size={15} /></button>
+          <button className="usage-icon" title={t("usage.refreshTitle")} onClick={() => setRefresh(refresh+1)}><IconRefresh size={15} /></button>
         </div>}
     </div>
     {!compact && effectiveMilestones && (
       <TokenBadgeWall data={effectiveMilestones} onOpenBadge={handleOpenBadge} />
     )}
     {!compact && ranges}
-    {custom && <div className="usage-dates"><input type="date" aria-label="开始日期" value={start} onChange={e => { setStart(e.target.value); setPage(0); }} /> 至 <input type="date" aria-label="结束日期" value={end} onChange={e => { setEnd(e.target.value); setPage(0); }} /></div>}
+    {custom && <div className="usage-dates"><input type="date" aria-label={t("usage.dateRange.startAria")} value={start} onChange={e => { setStart(e.target.value); setPage(0); }} /> {t("usage.dateRange.to")} <input type="date" aria-label={t("usage.dateRange.endAria")} value={end} onChange={e => { setEnd(e.target.value); setPage(0); }} /></div>}
     {result && error && <p className="usage-error" role="alert">{error}</p>}
-    {!result ? <p role="status">{error || "正在读取用量…"}</p> : !count ? <p>此时段暂无 Token 用量记录</p> : compact && models ?
+    {!result ? <p role="status">{error || t("usage.loading")}</p> : !count ? <p>{t("usage.empty")}</p> : compact && models ?
       <ModelBreakdown rows={rows} ranks={ranks.model} sum={sum} span={span} last={last} animKey={`${period}-${refresh}`} currency={currency} usdToCnyRate={usdToCnyRate} /> : <>
       <div className={`usage-metrics${!compact ? " has-cost" : ""}`}>{metrics.map((m) => (
         <div key={m.label} title={m.title ?? String(m.value)}>
@@ -339,7 +394,7 @@ export function UsagePanel({
           )}
         </div>
       ))}</div>
-      {compact ? <div className="usage-heat" key={`${period}-${refresh}-${heatDays}`} data-days={heatDays} aria-label={`最近 ${heatDays} 天每日 Token 用量`}>
+      {compact ? <div className="usage-heat" key={`${period}-${refresh}-${heatDays}`} data-days={heatDays} aria-label={t("usage.trend.heatAria", { days: heatDays })}>
         {heat.map(({ key, n }, i) => {
           const col = Math.floor(i / heatRows);
           const row = i % heatRows;
@@ -353,13 +408,19 @@ export function UsagePanel({
           return <i key={key} title={`${key} · ${n.toLocaleString()} Token`} style={cellStyle} />;
         })}
       </div> : <>
-        <div className="usage-line"><strong>Token 趋势 · 按{hourly ? "小时" : yearly ? "年" : monthly ? "月" : "天"}</strong>
-          <div className="usage-switch"><button aria-pressed={by === "botId"} onClick={() => setBy("botId")}>按 Bot</button><button aria-pressed={by === "model"} onClick={() => setBy("model")}>按模型</button></div>
+        <div className="usage-line"><strong>{t("usage.trend.title", { unit: trendUnit })}</strong>
+          <div className="usage-switch"><button aria-pressed={by === "botId"} onClick={() => setBy("botId")}>{t("usage.trend.byBot")}</button><button aria-pressed={by === "model"} onClick={() => setBy("model")}>{t("usage.trend.byModel")}</button></div>
         </div>
         <div className="usage-chart" key={`${period}-${by}-${refresh}`}>{bars.map(({date, values, sum: n},i) => {
-          const axis = hourly ? `${date.getHours()}时` : yearly ? `${date.getFullYear()}年` : monthly ? `${date.getMonth()+1}月` : `${date.getMonth()+1}/${date.getDate()}`;
-          const tooltip = values.map((value,j) => value ? `${j === 4 ? "其他" : label(by,top[j])}：${value.toLocaleString()}` : "").filter(Boolean);
-          return <div key={i} title={[`${hourly ? date.toLocaleString() : bucket(date)} · ${n.toLocaleString()} Token`,...tooltip].join("\n")}>
+          const axis = hourly
+            ? t("usage.axis.hour", { value: date.getHours() })
+            : yearly
+              ? t("usage.axis.year", { value: date.getFullYear() })
+              : monthly
+                ? t("usage.axis.month", { value: date.getMonth() + 1 })
+                : t("usage.axis.monthDay", { month: date.getMonth() + 1, day: date.getDate() });
+          const tooltip = values.map((value,j) => value ? `${j === 4 ? t("usage.ranking.other") : label(by,top[j])}: ${value.toLocaleString()}` : "").filter(Boolean);
+          return <div key={i} title={[`${hourly ? date.toLocaleString(i18n.language) : bucket(date)} · ${n.toLocaleString()} Token`,...tooltip].join("\n")}>
             <span
               className="usage-bar-stack"
               style={{ "--usage-delay": `${Math.round(i * chartStagger)}ms` } as CSSProperties}
@@ -369,26 +430,28 @@ export function UsagePanel({
             {i % Math.ceil(bars.length/7) === 0 && <small>{axis}</small>}
           </div>;
         })}</div>
-        <div className="usage-legend">{ranks[by].slice(0,5).map(([name],i) => <span key={name}><i style={{ background: palette[i] }} />{i === 4 ? "其他" : label(by,name)}</span>)}</div>
+        <div className="usage-legend">{ranks[by].slice(0,5).map(([name],i) => <span key={name}><i style={{ background: palette[i] }} />{i === 4 ? t("usage.ranking.other") : label(by,name)}</span>)}</div>
         <div className="usage-ranks">{renderRank("botId")}{renderRank("model")}</div>
-        <div className="usage-line"><strong>用量明细</strong><div className="usage-pages">
-          <button type="button" className="usage-icon" title="上一页" disabled={!page} onClick={() => setPage(page-1)}><IconChevronLeft size={14} /></button>
-          {page+1} / {Math.ceil(count/20)}<button type="button" className="usage-icon" title="下一页" disabled={(page+1)*20 >= count} onClick={() => setPage(page+1)}><IconChevronRight size={14} /></button>
+        <div className="usage-line"><strong>{t("usage.details.title")}</strong><div className="usage-pages">
+          <button type="button" className="usage-icon" title={t("usage.details.prevPage")} disabled={!page} onClick={() => setPage(page-1)}><IconChevronLeft size={14} /></button>
+          {page+1} / {Math.ceil(count/20)}<button type="button" className="usage-icon" title={t("usage.details.nextPage")} disabled={(page+1)*20 >= count} onClick={() => setPage(page+1)}><IconChevronRight size={14} /></button>
         </div></div>
-        <div className={`usage-table${loading ? " is-loading" : ""}`} aria-busy={loading}><table><thead><tr>{["时间","Bot / 会话","引擎 / 模型","输入","缓存读取","输出","总计","费用"].map(h => <th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{result.details.map((r,i) => <tr key={i}><td>{new Date(r.at).toLocaleString()}</td><td title={r.channelId}>{label("botId",r.botId)}<small>{channels?.find(c => c.id === r.channelId)?.name ?? r.channelId}</small></td>
-            <td title={r.model}>{r.model}<small>{r.runtime}</small></td><td>{r.input.toLocaleString()}</td><td>{r.cached?.toLocaleString() ?? "—"}</td><td>{r.output.toLocaleString()}</td><td>{total(r).toLocaleString()}</td><td title={r.costUsd != null ? `官方标价（点击切换 ¥ / $）` : "未收录该模型官方单价"}>{r.costUsd != null ? formatCostAmount(r.costUsd, currency, usdToCnyRate) : "—"}</td></tr>)}</tbody>
+        <div className={`usage-table${loading ? " is-loading" : ""}`} aria-busy={loading}><table><thead><tr>{tableColumns.map((h, idx) => <th key={idx}>{h}</th>)}</tr></thead>
+          <tbody>{result.details.map((r,i) => <tr key={i}><td>{new Date(r.at).toLocaleString(i18n.language)}</td><td title={r.channelId}>{label("botId",r.botId)}<small>{channels?.find(c => c.id === r.channelId)?.name ?? r.channelId}</small></td>
+            <td title={r.model}>{r.model}<small>{r.runtime}</small></td><td>{r.input.toLocaleString()}</td><td>{r.cached?.toLocaleString() ?? "—"}</td><td>{r.output.toLocaleString()}</td><td>{total(r).toLocaleString()}</td><td title={r.costUsd != null ? t("usage.cost.tablePricedTitle") : t("usage.cost.tableUnpricedTitle")}>{r.costUsd != null ? formatCostAmount(r.costUsd, currency, usdToCnyRate) : "—"}</td></tr>)}</tbody>
         </table></div>
-        <small>仅统计引擎已上报的记录。输入包含缓存读取；费用按各模型官方标价自动计算（点击金额可切换 ¥ / $）。</small>
+        <small>{t("usage.footnote")}</small>
       </>}
     </>}
     {compact && <div className="usage-line usage-foot">
-      <small>{!!count && (models ? `近 ${Math.min(Math.max(span,7),30)} 天趋势 · ${period}占比` : `活跃日平均用量 ${format(sum / days.size)} Token`)}</small>
+      <small>{!!count && (models
+        ? t("usage.compactFoot.models", { days: Math.min(Math.max(span,7),30), period: t(`usage.periods.${period}`) })
+        : t("usage.compactFoot.overview", { avg: format(sum / days.size) }))}</small>
       <div className="usage-line">
         {effectiveMilestones && (
           <TokenBadgeCompactPill data={effectiveMilestones} onOpenBadge={handleOpenBadge} />
         )}
-        <button className="usage-all" onClick={onOpen}>全部 Bot · 用量明细 <IconChevronRight size={12} /></button>
+        <button className="usage-all" onClick={onOpen}>{t("usage.compactFoot.openAll")} <IconChevronRight size={12} /></button>
       </div>
     </div>}
     {!onOpenBadge && localBadgeId && effectiveMilestones && (

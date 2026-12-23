@@ -1,0 +1,554 @@
+{
+  "actions": {
+    "cancel": "Cancel",
+    "close": "Close"
+  },
+  "shared": {
+    "browse": "Browse",
+    "browseTitle": "Browse local directory",
+    "copied": "Copied",
+    "copy": "Copy",
+    "listSeparator": ", ",
+    "lockedByBotHint": "A Bot is controlling this terminal. Click \"Take over\" in the terminal first.",
+    "notDetected": "Not detected",
+    "notRunning": "Terminal is not running",
+    "run": "Run",
+    "runTitle": "Send to the active terminal and press Enter",
+    "unread": "Unread"
+  },
+  "status": {
+    "state": {
+      "starting": "Starting",
+      "running": "Running",
+      "waiting_input": "Waiting for input",
+      "completed": "Completed",
+      "error": "Error",
+      "unknown": "Unknown"
+    },
+    "source": {
+      "structured": "Structured signal",
+      "heuristic": "Inferred signal",
+      "unknown": "Unknown"
+    },
+    "badge": {
+      "heuristic": "{{label}} (inferred)"
+    },
+    "unread": "Unread",
+    "reason": {
+      "starting": "Starting terminal process",
+      "readyNoSignal": "Process ready; no structured status signal received",
+      "inputSubmitted": "Input submitted; waiting for terminal response",
+      "exitOk": "Process exited normally (exit code 0)",
+      "exitError": "Process exited abnormally (exit code {{code}})",
+      "quietAlive": "Interactive process alive; no structured status signal received",
+      "heuristicBel": "Inferred signal: CLI emitted bell (BEL)",
+      "heuristicOutput": "Inferred: terminal has ongoing output",
+      "osc133Prompt": "Protocol marker: prompt ready for input (OSC 133)",
+      "osc133Running": "Protocol marker: command running (OSC 133)",
+      "osc133Completed": "Protocol marker: previous command completed (OSC 133)",
+      "osc133Error": "Protocol marker: previous command failed (exit code {{code}}, OSC 133)",
+      "osc94Running": "Progress protocol: task running (OSC 9;4)",
+      "osc94Error": "Progress protocol: task reported an error (OSC 9;4)",
+      "osc94Paused": "Progress protocol: paused or waiting for input (OSC 9;4)",
+      "osc94Completed": "Progress protocol: task completed (OSC 9;4)",
+      "oscNotify": "Inferred signal: terminal emitted notification (OSC notify)"
+    }
+  },
+  "statusBar": {
+    "counts": {
+      "running": "{{count}} running",
+      "waiting": "{{count}} waiting",
+      "error": "{{count}} error",
+      "unread": "{{count}} unread",
+      "starting": "{{count}} starting",
+      "completed": "{{count}} completed",
+      "total": "{{count}} terminals"
+    },
+    "triggerAria": "Background terminals and tasks: {{summary}}",
+    "triggerTitle": "View terminal and agent task statuses across all workspaces (background completion won't steal focus)",
+    "popoverAria": "Background terminals and tasks",
+    "title": "Terminals & background tasks ({{count}})"
+  },
+  "commands": {
+    "title": "Quick commands",
+    "subtitle": "Save frequently used commands and run them in the active terminal",
+    "closeAria": "Close quick commands",
+    "notRunning": "Not running",
+    "inputAria": "Favorite command",
+    "inputPlaceholderAdd": "Enter a single-line command and press Enter to save…",
+    "inputPlaceholderEdit": "Edit the command and press Enter to save…",
+    "addButton": "Add",
+    "saveButton": "Save",
+    "hint": "Running sends the command and Enter to the foreground program. Favorites are stored locally only — do not save secrets.",
+    "emptyTitle": "No saved commands",
+    "emptyHint": "Add common build, test, or inspection commands above for one-click execution.",
+    "editAria": "Edit command",
+    "deleteAria": "Delete command",
+    "errors": {
+      "saveFailed": "Failed to save favorites. Check local storage."
+    }
+  },
+  "settings": {
+    "title": "Terminal settings",
+    "subtitle": "Configure default shell, shortcut, and terminal appearance",
+    "closeAria": "Close settings",
+    "dirLabel": "Floating terminal starting directory",
+    "dirPlaceholder": "Defaults to user home directory",
+    "dirHint": "Leave blank to use the user home directory. Only affects new tabs.",
+    "defaultShellLabel": "Default shell",
+    "defaultShellPopover": "Select default shell",
+    "shortcutLabel": "Floating terminal shortcut",
+    "shortcutOff": "Disable shortcut",
+    "shortcutConflict": "Shortcut is already in use or cannot be registered. Pick another key or disable it.",
+    "shortcutHint": "Shortcut works only inside the app; use the top bar button if intercepted by the system.",
+    "appearanceSection": "Appearance & typography",
+    "themeLabel": "Color theme",
+    "themeAria": "Terminal theme",
+    "themeLight": "Light paper",
+    "themeDark": "Dark ink",
+    "fontLabel": "Monospace font",
+    "fontAria": "Terminal font",
+    "fontPopover": "Select terminal font",
+    "fontSizeLabel": "Font size",
+    "fontSizeAria": "Terminal font size",
+    "fontSizeDecrease": "Decrease font size",
+    "fontSizeIncrease": "Increase font size",
+    "recoveryTitle": "Recovery history & output cache",
+    "recoveryHint": "Retained for 24 hours with automatic secret redaction; manually closed terminals won't revive on restart.",
+    "recoveryCleared": "Cleared",
+    "recoveryClear": "Clear cache",
+    "save": "Save settings",
+    "errors": {
+      "saveFailed": "Failed to save settings. Check local storage."
+    }
+  },
+  "auth": {
+    "title": "Bot terminal access",
+    "refreshAria": "Refresh grants and audit log",
+    "noteTitle": "Bots are denied access to manual terminals by default",
+    "noteBody": "Target: {{title}}{{pidPart}} · {{cwd}}. Grants are scoped to this terminal and session only, revoked automatically on close, and cannot cross sessions or workspaces.",
+    "notRunningAlert": "Terminal is not running; new grants cannot be added.",
+    "emptyBots": "No Bots available to grant in this session.",
+    "grantedBadge": "Granted: {{perms}}",
+    "deniedBadge": "Denied by default",
+    "revoke": "Revoke",
+    "permRead": "Read",
+    "permWrite": "Write",
+    "permExecute": "Execute",
+    "permNone": "None",
+    "permReadAria": "{{name}} read output",
+    "permReadLabel": "Read output (read)",
+    "permWriteAria": "{{name}} write input",
+    "permWriteLabel": "Write input (write)",
+    "permExecuteAria": "{{name}} execute command",
+    "permExecuteLabel": "Execute command (execute)",
+    "saving": "Saving…",
+    "apply": "Apply permissions",
+    "auditTitle": "Recent access log",
+    "decisions": {
+      "allowed": "Allowed",
+      "approval_denied": "Approval denied",
+      "blocked_cross_scope": "Cross-session blocked",
+      "blocked_takeover": "Takeover blocked",
+      "denied": "Denied"
+    },
+    "errors": {
+      "loadFailed": "Failed to load terminal grants",
+      "saveFailed": "Failed to save grant",
+      "revokeFailed": "Failed to revoke grant"
+    }
+  },
+  "agent": {
+    "title": "Launch agent CLI",
+    "subtitle": "Standalone interactive terminal, isolated from the current haoAgent chat session",
+    "refreshAria": "Re-detect installed CLIs",
+    "dirLabel": "Working directory",
+    "dirAria": "Agent working directory",
+    "dirPlaceholder": "Enter or select a local working directory",
+    "presetsAria": "Quick directories",
+    "loading": "Detecting local Codex, Claude Code, OpenCode, and Pi CLIs…",
+    "launchNew": "Start new session",
+    "resumeButton": "Resume underlying CLI",
+    "resumeThreadPrefix": "Underlying thread in current chat: ",
+    "resumeHint": "Runs {{command}}; actions in the terminal won't automatically sync to chat bubbles.",
+    "resumeNoSessionId": "This history session only recorded a file path; no Pi session ID could be extracted to resume.",
+    "resumeBusy": "The current chat is running. Wait until it's idle before resuming the underlying CLI.",
+    "copyReinstall": "Copy reinstall command",
+    "copyInstall": "Copy install command",
+    "runtimeSettings": "Runtime settings",
+    "status": {
+      "installed": "Installed",
+      "installedVersion": "Installed · {{version}}",
+      "broken": "Incomplete install",
+      "missing": "Not detected"
+    },
+    "errors": {
+      "probeFailed": "Failed to detect local agent CLIs",
+      "directoryRequired": "Please specify a valid local working directory first."
+    }
+  },
+  "cheatsheet": {
+    "title": "Command cheatsheet",
+    "subtitle": "Shows syntax for the current shell ({{shell}}); insert or run in one click",
+    "closeAria": "Close command cheatsheet",
+    "searchAria": "Search commands",
+    "searchPlaceholder": "Search commands, purposes, or aliases, e.g. dir / ls / port",
+    "clearSearchAria": "Clear search",
+    "categoriesAria": "Command categories",
+    "allCategories": "All",
+    "startingHint": "Terminal is starting; try again in a moment",
+    "lockedBanner": "A Bot is controlling input for this terminal. Insert and run are locked; click \"Take over\" in the terminal first.",
+    "emptyTitle": "No matching commands",
+    "emptyHint": "Try another keyword or switch back to the \"All\" category.",
+    "bookmarkAria": "Bookmark to quick commands",
+    "bookmarkedAria": "Bookmarked in quick commands",
+    "noEquivalentTitle": "No equivalent command in this shell",
+    "insert": "Insert",
+    "insertTitle": "Insert into the active terminal without pressing Enter so you can edit placeholders",
+    "missingSystem": "No built-in equivalent in this shell",
+    "missingOther": "No built-in equivalent in this shell — see other shell variants below",
+    "commonTag": "Same across all shells",
+    "altAria": "Equivalent syntax in other shells",
+    "altItemTitle": "{{shell}}: {{command}}",
+    "footerHint": "\"Run\" writes directly to the active terminal and presses Enter. Paths, ports, and branch names in examples are placeholders — click \"Insert\" to edit first if unsure. Commands are for reference; check your local shell version.",
+    "status": {
+      "bookmarkFailed": "Failed to bookmark. Check whether local storage is available.",
+      "bookmarked": "Bookmarked to quick commands (lightning button).",
+      "alreadyBookmarked": "This command is already in quick commands."
+    },
+    "categories": {
+      "files": "Files & directories",
+      "text": "Search & text",
+      "process": "Processes & ports",
+      "network": "Network",
+      "system": "System & env",
+      "git": "Git",
+      "tools": "Packages & tools"
+    },
+    "entries": {
+      "list": {
+        "title": "List directory contents",
+        "note": "In PowerShell, both ls and dir are aliases for Get-ChildItem."
+      },
+      "cd": {
+        "title": "Change directory",
+        "note": "In CMD, add /d to switch drives; in WSL, drive D is at /mnt/d."
+      },
+      "pwd": {
+        "title": "Print current directory"
+      },
+      "mkdir": {
+        "title": "Create directory (nested)"
+      },
+      "remove-file": {
+        "title": "Delete a file"
+      },
+      "remove-dir": {
+        "title": "Delete directory recursively",
+        "note": "Deletion cannot be undone. Double-check the path before running."
+      },
+      "copy": {
+        "title": "Copy files or directories"
+      },
+      "move": {
+        "title": "Move or rename",
+        "note": "In CMD, ren a.txt b.txt also works for renaming."
+      },
+      "cat": {
+        "title": "View file contents"
+      },
+      "find-files": {
+        "title": "Find files by name"
+      },
+      "open-explorer": {
+        "title": "Open current directory in File Explorer",
+        "note": "In WSL, explorer.exe opens Windows File Explorer at the current directory."
+      },
+      "grep": {
+        "title": "Search text in files"
+      },
+      "head": {
+        "title": "Show first N lines of a file",
+        "note": "Use -TotalCount in Windows PowerShell 5.1; PowerShell 7+ also supports -Head 20. CMD's more is an interactive pager that blocks at -- More --, so it is omitted."
+      },
+      "tail": {
+        "title": "Show last lines and follow output",
+        "note": "CMD has no built-in tail; use PowerShell or Git Bash."
+      },
+      "line-count": {
+        "title": "Count lines in a file"
+      },
+      "sort-unique": {
+        "title": "Sort and deduplicate",
+        "note": "CMD's sort does not deduplicate; use PowerShell or Bash."
+      },
+      "process-list": {
+        "title": "List running processes"
+      },
+      "kill-name": {
+        "title": "Kill process by name",
+        "note": "Git Bash lacks pkill, so call taskkill with // instead of / to avoid MSYS path conversion."
+      },
+      "kill-pid": {
+        "title": "Kill process by PID"
+      },
+      "port": {
+        "title": "Check port usage",
+        "note": "Git Bash lacks ss and lsof, so use netstat; then end the process with taskkill using its PID."
+      },
+      "which": {
+        "title": "Find path to a command"
+      },
+      "ping": {
+        "title": "Test host connectivity",
+        "note": "Git Bash invokes Windows ping, where `-c` fails with a permission error — use `-n` instead."
+      },
+      "http-head": {
+        "title": "Inspect HTTP response headers",
+        "note": "In PowerShell 5.1, curl is an alias for Invoke-WebRequest; use curl.exe for real curl."
+      },
+      "download": {
+        "title": "Download a file"
+      },
+      "dns": {
+        "title": "Resolve a domain name"
+      },
+      "env-list": {
+        "title": "List environment variables"
+      },
+      "env-get": {
+        "title": "Read an environment variable"
+      },
+      "env-set": {
+        "title": "Set an environment variable for this session",
+        "note": "Only affects the current terminal session and is lost when closed."
+      },
+      "clear": {
+        "title": "Clear screen"
+      },
+      "help": {
+        "title": "Show help for a command",
+        "note": "Git Bash usually omits man — use `--help`. Each shell's help covers only its own commands; use this panel to compare across shells."
+      },
+      "history": {
+        "title": "Show command history"
+      },
+      "version": {
+        "title": "Show shell version"
+      },
+      "execution-policy": {
+        "title": "Temporarily allow running local scripts",
+        "note": "Applies only to the current PowerShell session; CMD does not need this."
+      },
+      "git-status": {
+        "title": "Check working tree status"
+      },
+      "git-diff": {
+        "title": "Show unstaged changes"
+      },
+      "git-add": {
+        "title": "Stage all changes"
+      },
+      "git-commit": {
+        "title": "Commit staged changes"
+      },
+      "git-log": {
+        "title": "Show commit history"
+      },
+      "git-branch": {
+        "title": "List local branches"
+      },
+      "git-switch": {
+        "title": "Create and switch branch"
+      },
+      "git-pull": {
+        "title": "Pull with rebase"
+      },
+      "git-push": {
+        "title": "Push current branch"
+      },
+      "git-stash": {
+        "title": "Stash current changes"
+      },
+      "git-stash-pop": {
+        "title": "Apply and drop latest stash"
+      },
+      "git-unstage": {
+        "title": "Unstage changes (keep working tree)"
+      },
+      "git-discard": {
+        "title": "Discard working tree changes",
+        "note": "Irreversible. Run git diff first to review changes."
+      },
+      "node-version": {
+        "title": "Check Node version"
+      },
+      "pnpm-install": {
+        "title": "Install dependencies"
+      },
+      "pnpm-scripts": {
+        "title": "List available scripts"
+      },
+      "pnpm-build": {
+        "title": "Run build script"
+      },
+      "venv-create": {
+        "title": "Create Python virtual environment"
+      },
+      "venv-activate": {
+        "title": "Activate Python virtual environment",
+        "note": "Windows venvs use Scripts/ — use Scripts instead of bin even in Git Bash."
+      },
+      "docker-ps": {
+        "title": "List running containers"
+      }
+    }
+  },
+  "dock": {
+    "ariaLabel": "Terminal panel",
+    "floatingAriaLabel": "Floating terminal panel",
+    "floatingTitle": "Floating terminal",
+    "floatingDragHint": "Drag to move floating terminal; double-click to reset to default centered size",
+    "resizeHeightAria": "Resize terminal height",
+    "resizeSplitAria": "Resize pane split",
+    "resizeEdges": {
+      "n": "Resize floating terminal height upward",
+      "s": "Resize floating terminal height downward",
+      "e": "Resize floating terminal width rightward",
+      "w": "Resize floating terminal width leftward",
+      "nw": "Resize floating terminal from top-left corner",
+      "ne": "Resize floating terminal from top-right corner",
+      "sw": "Resize floating terminal from bottom-left corner",
+      "se": "Resize floating terminal from bottom-right corner"
+    },
+    "ai": {
+      "badge": "AI read-only",
+      "surfaceAria": "AI command read-only output",
+      "status": {
+        "runningLive": "Live running",
+        "running": "Running",
+        "cancelled": "Cancelled",
+        "errorCode": "Failed · Exit code {{code}}",
+        "error": "Failed",
+        "preview": "Output preview",
+        "completedCode": "Completed · Exit code {{code}}",
+        "completed": "Completed"
+      },
+      "droppedTitle": "Total output {{total}}; truncated first {{dropped}} for performance",
+      "droppedBadge": "Truncated first {{dropped}}",
+      "disconnectedNotice": "Disconnected; will backfill automatically upon reconnect",
+      "followTail": "Follow tail",
+      "copyOutput": "Copy output",
+      "findPlaceholder": "Find in command output",
+      "emptyRunningLive": "Command running, waiting for output…",
+      "emptyRunningNoStream": "Command running… Current runtime does not support live output streaming; a preview will appear when finished.",
+      "emptyDone": "This command produced no output.",
+      "tabTooltip": "AI command output (read-only){{botPart}} · {{command}} · {{status}}{{unreadPart}}",
+      "tabUnreadTitle": "Background task has unread results",
+      "closeTabTitle": "Close this read-only output tab"
+    },
+    "find": {
+      "placeholder": "Find in terminal output",
+      "noMatches": "No matches",
+      "prev": "Previous",
+      "next": "Next",
+      "close": "Close find"
+    },
+    "insertDraft": "Insert into draft",
+    "clearScreen": "Clear screen",
+    "closePane": "Close pane",
+    "agentHead": {
+      "ariaLabel": "Agent CLI session info",
+      "resumeTitle": "Started with {{command}} {{sessionId}}; interactions here won't automatically sync back to haoAgent chat bubbles",
+      "standaloneTitle": "Standalone interactive CLI session, isolated from the current haoAgent chat session",
+      "resumeLabel": "Resumed session · {{sessionId}}",
+      "standaloneLabel": "Standalone CLI · not current chat"
+    },
+    "control": {
+      "ariaLabel": "Terminal input control",
+      "agentBadge": "Control: Bot / Agent",
+      "agentHint": "Single-writer guard: keyboard is locked to avoid interleaved input with the Bot",
+      "takeoverBtn": "Take over",
+      "takeoverBadge": "Control: Human takeover",
+      "takeoverHint": "Bot auto-write and execute are blocked; only manual keyboard input is active",
+      "handbackBtn": "Hand back",
+      "cancelBtn": "Cancel & interrupt (Ctrl+C)",
+      "errorBadge": "Abnormal exit",
+      "errorHint": "Process exited abnormally (exit code {{code}}); input control released",
+      "restartBtn": "Restart terminal"
+    },
+    "recovery": {
+      "ariaLabel": "Terminal recovery status",
+      "reattachedBadge": "Reattached live process",
+      "reattachedHint": "Reattached to a live terminal in the standalone PTY daemon (PID {{pid}})",
+      "historyTruncatedSuffix": " · History buffer truncated at limit",
+      "readonlyBadge": "Read-only history snapshot",
+      "readonlyFallback": "Original process exited (exit code {{code}}); history commands won't be replayed automatically",
+      "outputTruncatedSuffix": " · Output truncated at limit",
+      "restartNewBtn": "Start new terminal",
+      "clearHistoryBtn": "Clear history",
+      "processEndedMsg": "Original terminal process ended (read-only history snapshot; commands won't be replayed automatically)",
+      "historyTabTag": "History"
+    },
+    "end": {
+      "exited": "Process exited · Exit code {{code}}",
+      "openRuntimeSettings": "Open runtime settings"
+    },
+    "tab": {
+      "unreadTitle": "Unread status update"
+    },
+    "shellMenu": {
+      "ariaLabel": "Choose shell for new terminal",
+      "head": "New terminal shell",
+      "defaultBadge": "Default",
+      "remoteHead": "Remote hosts",
+      "manageHosts": "Manage remote hosts"
+    },
+    "toolbar": {
+      "newRemoteTitle": "New remote terminal (SSH · {{label}})",
+      "newLocalTitle": "New terminal (default {{shell}})",
+      "newAria": "New terminal",
+      "agentTitle": "Launch agent CLI (Codex / Claude Code / OpenCode / Pi)",
+      "agentAria": "Launch agent CLI",
+      "authGrantedTitle": "Granted {{count}} Bot(s) access to this terminal (click to manage or revoke)",
+      "authDefaultTitle": "Bot terminal access (denied by default)",
+      "authGrantedLabel": "Granted {{count}}",
+      "authDefaultLabel": "Bot access",
+      "splitHorizontal": "Split horizontal",
+      "splitVertical": "Split vertical",
+      "findOutput": "Find in terminal output",
+      "cheatsheet": "Command cheatsheet",
+      "commands": "Quick commands",
+      "settings": "Terminal settings",
+      "dockBottom": "Dock to bottom",
+      "maximize": "Maximize terminal",
+      "collapse": "Collapse terminal",
+      "collapsePanel": "Collapse panel",
+      "closeAllPanes": "Terminate and close all panes",
+      "closeCurrent": "Terminate and close current terminal"
+    },
+    "dialogs": {
+      "sshPasteTitle": "Cannot paste image",
+      "sshPasteBody": "SSH terminals do not support uploading images.",
+      "pasteFailedTitle": "Failed to paste image",
+      "pasteReadError": "Failed to read clipboard image. Please try again.",
+      "unsafePathTitle": "Cannot insert path",
+      "unsafePathBody": "This path cannot be safely inserted. Use another shell or check the file name.",
+      "sshDropTitle": "Cannot insert local path",
+      "sshDropBody": "SSH terminals do not support dragging local files."
+    },
+    "ops": {
+      "notRunning": "Terminal is not running",
+      "crossChannel": "Cross-session terminal operation is not allowed",
+      "crossHost": "Cross-host terminal operation is not allowed",
+      "humanTakeover": "Terminal is under human takeover; Bot auto-write/execute is blocked",
+      "invalidWriteData": "Write data is empty or exceeds length limit",
+      "writeOk": "Written to terminal input",
+      "invalidCommand": "Invalid command format (single-line commands only)",
+      "executeOk": "Executed command: {{command}}",
+      "unsupported": "Unsupported operation type",
+      "notFound": "Target active terminal not found in local desktop window",
+      "wslMissing": "WSL distribution not detected. Install it and restart, or choose another shell."
+    }
+  }
+}

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import type { AiAccountsSnapshot, AiQuotaBucket } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconChevronRight, IconRefresh, RuntimeBrandIcon } from "../icons.js";
@@ -35,6 +37,7 @@ export interface StatusUsageData {
  * 再走带 2 分钟 TTL 的额度刷新；账号变更事件会重新拉一次。
  */
 export function useStatusUsage(onToast: (message: string) => void): StatusUsageData {
+  const { t } = useTranslation("misc");
   const [snapshot, setSnapshot] = useState<AiAccountsSnapshot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -60,14 +63,14 @@ export function useStatusUsage(onToast: (message: string) => void): StatusUsageD
       setRefreshing(true);
       try {
         setSnapshot(await api.refreshAllAiAccountsQuota(force));
-        if (force) onToast("已刷新所有 AI 账户额度");
+        if (force) onToast(t("statusUsage.toastRefreshed"));
       } catch (err) {
-        onToast(`刷新额度失败：${err instanceof Error ? err.message : String(err)}`);
+        onToast(t("statusUsage.toastRefreshFailed", { error: err instanceof Error ? err.message : String(err) }));
       } finally {
         setRefreshing(false);
       }
     },
-    [onToast]
+    [onToast, t]
   );
 
   useEffect(() => {
@@ -80,38 +83,45 @@ export function useStatusUsage(onToast: (message: string) => void): StatusUsageD
   return { snapshot, refreshing, refresh, poll };
 }
 
-function formatUpdatedAt(iso: string | null): string | null {
+function formatUpdatedAt(iso: string | null, t: TFunction<"misc">): string | null {
   if (!iso) return null;
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return null;
   const mins = Math.floor((Date.now() - ts) / 60_000);
-  if (mins < 1) return "刚刚更新";
-  if (mins < 60) return `${mins} 分钟前更新`;
+  if (mins < 1) return t("statusUsage.updatedJustNow");
+  if (mins < 60) return t("statusUsage.updatedMinutesAgo", { count: mins });
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs} 小时前更新`;
-  return `${Math.floor(hrs / 24)} 天前更新`;
+  if (hrs < 24) return t("statusUsage.updatedHoursAgo", { count: hrs });
+  return t("statusUsage.updatedDaysAgo", { count: Math.floor(hrs / 24) });
 }
 
-function bucketTitle(row: StatusUsageRow, bucket: AiQuotaBucket): string {
+function bucketTitle(row: StatusUsageRow, bucket: AiQuotaBucket, t: TFunction<"misc">): string {
   const reset = formatResetTime(bucket.resetsAt);
-  return `${row.name} · 剩余 ${formatRemainingPercent(bucket)}%${reset ? ` · ${reset}` : ""}`;
+  return t("statusUsage.bucketTitle", {
+    name: row.name,
+    pct: formatRemainingPercent(bucket),
+    reset: reset ? ` · ${reset}` : "",
+  });
 }
 
 /**
  * 一条额度窗口：进度条长度 = 还剩多少（越用越短），颜色按已用比例告警。
  */
-const QuotaBar: React.FC<{ row: StatusUsageRow; bucket: AiQuotaBucket }> = ({ row, bucket }) => (
-  <div className="status-usage-bar-row" title={bucketTitle(row, bucket)}>
-    <span className="status-usage-bar-label">{bucket.label}</span>
-    <span className="status-usage-bar-track">
-      <span
-        className={`status-usage-bar-fill ${quotaTone(bucket.usedPercent)}`}
-        style={{ width: `${remainingPercent(bucket)}%` }}
-      />
-    </span>
-    <span className="status-usage-bar-pct">{formatRemainingPercent(bucket)}%</span>
-  </div>
-);
+const QuotaBar: React.FC<{ row: StatusUsageRow; bucket: AiQuotaBucket }> = ({ row, bucket }) => {
+  const { t } = useTranslation("misc");
+  return (
+    <div className="status-usage-bar-row" title={bucketTitle(row, bucket, t)}>
+      <span className="status-usage-bar-label">{bucket.label}</span>
+      <span className="status-usage-bar-track">
+        <span
+          className={`status-usage-bar-fill ${quotaTone(bucket.usedPercent)}`}
+          style={{ width: `${remainingPercent(bucket)}%` }}
+        />
+      </span>
+      <span className="status-usage-bar-pct">{formatRemainingPercent(bucket)}%</span>
+    </div>
+  );
+};
 
 interface StatusUsageProps {
   usage: StatusUsageData;
@@ -126,6 +136,7 @@ interface StatusUsageProps {
  * 状态栏里只有进度条本身；文字、百分比和重置时间都在悬停提示与浮层里。
  */
 export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpenUsage, onOpenAccounts }) => {
+  const { t } = useTranslation("misc");
   const { snapshot, refreshing, refresh, poll } = usage;
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
@@ -193,7 +204,8 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
   const updatedLabel = formatUpdatedAt(
     rows.map((row) => row.quotaUpdatedAt).filter((iso): iso is string => Boolean(iso))
       .sort()
-      .at(-1) ?? null
+      .at(-1) ?? null,
+    t
   );
   const { bucket, engine, remaining } = summary;
   const reset = formatResetTime(bucket.resetsAt);
@@ -206,8 +218,13 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
         className="status-usage-btn"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`${engine} ${bucket.label} 剩余 ${formatRemainingPercent(bucket)}%`}
-        title={`${engine} · ${bucket.label} 剩余 ${formatRemainingPercent(bucket)}%${reset ? ` · ${reset}` : ""}\n点击查看全部引擎用量`}
+        aria-label={t("statusUsage.triggerAria", { engine, label: bucket.label, pct: formatRemainingPercent(bucket) })}
+        title={t("statusUsage.triggerTitle", {
+          engine,
+          label: bucket.label,
+          pct: formatRemainingPercent(bucket),
+          reset: reset ? ` · ${reset}` : "",
+        })}
         onClick={() => setOpen((value) => !value)}
       >
         <span className="status-usage-bar-track">
@@ -222,16 +239,16 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
           ref={popoverRef}
           className="status-usage-popover"
           role="dialog"
-          aria-label="各引擎用量"
+          aria-label={t("statusUsage.popoverAria")}
           style={{ left: pos.left, bottom: pos.bottom, maxHeight: pos.maxHeight }}
         >
           <div className="status-usage-popover-head">
-            <strong>用量 · 所有智能体</strong>
+            <strong>{t("statusUsage.popoverTitle")}</strong>
             <button
               type="button"
               className="status-usage-icon-btn"
-              title="刷新额度"
-              aria-label="刷新额度"
+              title={t("statusUsage.refreshQuota")}
+              aria-label={t("statusUsage.refreshQuota")}
               disabled={refreshing}
               onClick={() => void refresh(true)}
             >
@@ -244,7 +261,11 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
                 <button
                   type="button"
                   className="status-usage-row-head"
-                  title={row.tokens ? `管理 ${row.name} 账户 · ${row.tokens}` : `管理 ${row.name} 账户`}
+                  title={
+                    row.tokens
+                      ? t("statusUsage.manageAccountWithTokens", { name: row.name, tokens: row.tokens })
+                      : t("statusUsage.manageAccount", { name: row.name })
+                  }
                   onClick={() => { setOpen(false); onOpenAccounts(); }}
                 >
                   <span className="status-usage-row-icon">
@@ -271,7 +292,7 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
               className="status-usage-foot-link"
               onClick={() => { setOpen(false); onOpenUsage(); }}
             >
-              <span>使用详情与历史</span>
+              <span>{t("statusUsage.usageDetails")}</span>
               <IconChevronRight size={12} />
             </button>
             <button
@@ -279,7 +300,7 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
               className="status-usage-foot-link"
               onClick={() => { setOpen(false); onOpenAccounts(); }}
             >
-              <span>管理账户…</span>
+              <span>{t("statusUsage.manageAccounts")}</span>
               <IconChevronRight size={12} />
             </button>
           </div>

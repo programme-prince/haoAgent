@@ -5,6 +5,23 @@ import type {
   AiProviderAccountGroup,
   AiQuotaBucket,
 } from "@haoagent/shared";
+import { i18n } from "../i18n/index.js";
+import zhCNAccounts from "../locales/zh-CN/accounts.json";
+
+function tAccounts(key: string, vars?: Record<string, string | number>): string {
+  if (i18n.isInitialized) {
+    return (i18n.t as unknown as (k: string, opts?: Record<string, string | number>) => string)(
+      `accounts:${key}`,
+      vars
+    );
+  }
+  let cur: unknown = zhCNAccounts;
+  for (const part of key.split(".")) {
+    cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
+  }
+  if (typeof cur !== "string") return key;
+  return vars ? cur.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? "")) : cur;
+}
 
 export function accountPrimaryLabel(account: AiAccountRecord): string {
   return account.displayName || account.email || account.authDetail || account.id;
@@ -17,12 +34,16 @@ export function activeSummaryLabel(group: AiProviderAccountGroup): string {
   }
   if (group.isolationMode === "native-vault") {
     if (group.currentNativeAccount?.email) return group.currentNativeAccount.email;
-    return group.accounts.length > 0 ? "未选定" : "未保存";
+    return group.accounts.length > 0
+      ? tAccounts("shared.activeSummary.unselected")
+      : tAccounts("shared.activeSummary.unsaved");
   }
   if (group.systemDefaultStatus?.email) {
-    return `系统默认 (${group.systemDefaultStatus.email})`;
+    return tAccounts("shared.activeSummary.systemDefaultWithEmail", {
+      email: group.systemDefaultStatus.email,
+    });
   }
-  return "系统默认";
+  return tAccounts("shared.activeSummary.systemDefault");
 }
 
 /** 额度条配色档位：剩余越少越告警，阈值与旧版「已用」条一致（≥75% 已用 / ≤25% 剩余转黄）。 */
@@ -54,9 +75,13 @@ export function formatRemainingPercent(bucket: Pick<AiQuotaBucket, "usedPercent"
 
 export function formatCompactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return "";
-  if (tokens >= 1_000_000) return `今日 ${(tokens / 1_000_000).toFixed(1)}M tok`;
-  if (tokens >= 1_000) return `今日 ${(tokens / 1_000).toFixed(1)}K tok`;
-  return `今日 ${Math.round(tokens)} tok`;
+  if (tokens >= 1_000_000) {
+    return tAccounts("shared.compactTokens", { value: `${(tokens / 1_000_000).toFixed(1)}M` });
+  }
+  if (tokens >= 1_000) {
+    return tAccounts("shared.compactTokens", { value: `${(tokens / 1_000).toFixed(1)}K` });
+  }
+  return tAccounts("shared.compactTokens", { value: String(Math.round(tokens)) });
 }
 
 export function formatResetTime(resetsAt: string | null): string | null {
@@ -64,43 +89,61 @@ export function formatResetTime(resetsAt: string | null): string | null {
   const ts = Date.parse(resetsAt);
   if (!Number.isFinite(ts)) return null;
   const diffMs = ts - Date.now();
-  if (diffMs <= 0) return "即将重置";
+  if (diffMs <= 0) return tAccounts("shared.resetTime.soon");
   const mins = Math.ceil(diffMs / 60_000);
-  if (mins < 60) return `${mins}m 后重置`;
+  if (mins < 60) return tAccounts("shared.resetTime.inMinutes", { mins });
   if (mins < 24 * 60) {
     const hrs = Math.floor(mins / 60);
     const rem = mins % 60;
-    return rem > 0 ? `${hrs}h ${rem}m 后重置` : `${hrs}h 后重置`;
+    return rem > 0
+      ? tAccounts("shared.resetTime.inHoursMinutes", { hrs, rem })
+      : tAccounts("shared.resetTime.inHours", { hrs });
   }
   const d = new Date(ts);
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
   const hh = String(d.getHours()).padStart(2, "0");
   const min = String(d.getMinutes()).padStart(2, "0");
-  return `${mm}/${dd} ${hh}:${min} 重置`;
+  return tAccounts("shared.resetTime.atDate", { mm, dd, hh, min });
 }
 
 export function providerHeaderStatusText(group: AiProviderAccountGroup): { text: string; muted: boolean } {
   if (group.isolationMode === "native-vault") {
-    if (group.currentNativeAccount) return { text: "已登录", muted: false };
-    return { text: "未登录", muted: true };
+    if (group.currentNativeAccount) {
+      return { text: tAccounts("shared.status.loggedIn"), muted: false };
+    }
+    return { text: tAccounts("shared.status.loggedOut"), muted: true };
   }
   const active = group.activeAccountId
     ? group.accounts.find((a) => a.id === group.activeAccountId)
     : null;
   if (active) {
-    if (active.authState === "authenticated") return { text: "已登录", muted: false };
-    if (active.authState === "configured") {
-      return { text: active.planLabel === "自定义接口" ? "自定义接口" : "已配置凭证", muted: false };
+    if (active.authState === "authenticated") {
+      return { text: tAccounts("shared.status.loggedIn"), muted: false };
     }
-    return { text: "未登录", muted: true };
+    if (active.authState === "configured") {
+      return {
+        text: active.planLabel === "自定义接口"
+          ? tAccounts("shared.status.customApi")
+          : tAccounts("shared.status.credentialsConfigured"),
+        muted: false,
+      };
+    }
+    return { text: tAccounts("shared.status.loggedOut"), muted: true };
   }
   const sys = group.systemDefaultStatus;
-  if (sys?.authState === "authenticated") return { text: "已登录", muted: false };
-  if (sys?.authState === "configured") {
-    return { text: sys.planLabel === "自定义接口" ? "自定义接口" : "已配置凭证", muted: false };
+  if (sys?.authState === "authenticated") {
+    return { text: tAccounts("shared.status.loggedIn"), muted: false };
   }
-  return { text: "未登录", muted: true };
+  if (sys?.authState === "configured") {
+    return {
+      text: sys.planLabel === "自定义接口"
+        ? tAccounts("shared.status.customApi")
+        : tAccounts("shared.status.credentialsConfigured"),
+      muted: false,
+    };
+  }
+  return { text: tAccounts("shared.status.loggedOut"), muted: true };
 }
 
 /** 当前生效账号的额度快照：托管账号优先，其次本机原生账号 / 系统默认账号。 */

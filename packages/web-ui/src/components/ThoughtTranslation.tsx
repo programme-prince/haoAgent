@@ -1,5 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../api.js";
+import { i18n } from "../i18n/index.js";
+import zhCNEditor from "../locales/zh-CN/editor.json";
+
+function editorText(getter: () => string, fallback: string): string {
+  return i18n.isInitialized ? getter() : fallback;
+}
 
 export type ThoughtTranslationProvider = "bing" | "google";
 
@@ -20,17 +27,17 @@ export const THOUGHT_TRANSLATION_PROVIDERS: ReadonlyArray<{
 ];
 
 export const THOUGHT_TRANSLATION_LANGUAGES: Record<string, string> = {
-  "zh-CN": "简体中文",
-  "zh-TW": "繁體中文",
-  en: "英语",
-  ja: "日语",
-  ko: "韩语",
-  fr: "法语",
-  de: "德语",
-  es: "西班牙语",
-  ru: "俄语",
-  pt: "葡萄牙语",
-  it: "意大利语",
+  get "zh-CN"() { return editorText(() => i18n.t("editor:thought.languages.zh-CN"), zhCNEditor.thought.languages["zh-CN"]); },
+  get "zh-TW"() { return editorText(() => i18n.t("editor:thought.languages.zh-TW"), zhCNEditor.thought.languages["zh-TW"]); },
+  get en() { return editorText(() => i18n.t("editor:thought.languages.en"), zhCNEditor.thought.languages.en); },
+  get ja() { return editorText(() => i18n.t("editor:thought.languages.ja"), zhCNEditor.thought.languages.ja); },
+  get ko() { return editorText(() => i18n.t("editor:thought.languages.ko"), zhCNEditor.thought.languages.ko); },
+  get fr() { return editorText(() => i18n.t("editor:thought.languages.fr"), zhCNEditor.thought.languages.fr); },
+  get de() { return editorText(() => i18n.t("editor:thought.languages.de"), zhCNEditor.thought.languages.de); },
+  get es() { return editorText(() => i18n.t("editor:thought.languages.es"), zhCNEditor.thought.languages.es); },
+  get ru() { return editorText(() => i18n.t("editor:thought.languages.ru"), zhCNEditor.thought.languages.ru); },
+  get pt() { return editorText(() => i18n.t("editor:thought.languages.pt"), zhCNEditor.thought.languages.pt); },
+  get it() { return editorText(() => i18n.t("editor:thought.languages.it"), zhCNEditor.thought.languages.it); },
 };
 
 export const DEFAULT_THOUGHT_TRANSLATION_PREFS: ThoughtTranslationPrefs = {
@@ -277,6 +284,7 @@ export function thoughtChunks(text: string, live: boolean) {
 }
 
 function TranslatedPart({ session, source, delay }: { session: Session; source: string; delay: number }) {
+  const { t } = useTranslation("editor");
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState(false);
   const [result, setResult] = useState(() => session.cache.get(source));
@@ -301,11 +309,12 @@ function TranslatedPart({ session, source, delay }: { session: Session; source: 
     return () => { clearTimeout(timer); controller.abort(); };
   }, [session, source, retry, result, delay]);
   return <>{result ?? source}{!result && (error
-    ? <button type="button" onClick={() => { setError(false); setRetry(retry + 1); }}>翻译失败，重试</button>
-    : <span className="thought-pending"> 翻译中…</span>)}</>;
+    ? <button type="button" onClick={() => { setError(false); setRetry(retry + 1); }}>{editorText(() => t("thought.retry"), zhCNEditor.thought.retry)}</button>
+    : <span className="thought-pending">{editorText(() => t("thought.pending"), zhCNEditor.thought.pending)}</span>)}</>;
 }
 
 export function ThoughtBody({ text, live }: { text: string; live: boolean }) {
+  const { t } = useTranslation("editor");
   const context = useContext(ThoughtTranslation);
   const session = context?.session;
   const [original, setOriginal] = useState(false);
@@ -315,22 +324,24 @@ export function ThoughtBody({ text, live }: { text: string; live: boolean }) {
       {session ? (
         <>
           <button type="button" onClick={() => setOriginal(!original)}>
-            {original ? "查看译文" : "查看原文"}
+            {original
+              ? editorText(() => t("thought.showTranslated"), zhCNEditor.thought.showTranslated)
+              : editorText(() => t("thought.showOriginal"), zhCNEditor.thought.showOriginal)}
           </button>
           {!context.prefs.enabled && (
             <button type="button" onClick={() => { context.setSessionEnabled(false); setOriginal(false); }}>
-              关闭翻译
+              {editorText(() => t("thought.turnOff"), zhCNEditor.thought.turnOff)}
             </button>
           )}
         </>
       ) : (
         <button type="button" onClick={() => { context.setSessionEnabled(true); setOriginal(false); }}>
-          翻译思考
+          {editorText(() => t("thought.translateThought"), zhCNEditor.thought.translateThought)}
         </button>
       )}
       {context.openSettings && (
         <button type="button" onClick={() => context.openSettings?.()}>
-          翻译设置
+          {editorText(() => t("thought.settings"), zhCNEditor.thought.settings)}
         </button>
       )}
     </div>}

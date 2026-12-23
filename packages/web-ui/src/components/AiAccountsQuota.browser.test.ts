@@ -56,6 +56,7 @@ it("shows remaining quota in the accounts panel header and detail", async contex
         if (id !== join(root, "fixture.js").replaceAll("\\", "/") && id !== join(root, "fixture.js")) return;
         return `
           import React from "react";
+          import "./src/test-setup.ts";
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { AiAccountsPanel } from "./src/components/AiAccountsPanel.tsx";

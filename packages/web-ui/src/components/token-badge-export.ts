@@ -3,11 +3,33 @@ import type {
   TokenMilestoneDefinition,
   TokenMilestoneStatus,
 } from "@haoagent/shared";
+import { formatDate, formatNumber, i18n, type ResolvedLocale } from "../i18n/index.js";
+import zhCNMisc from "../locales/zh-CN/misc.json";
 import {
   HAOAGENT_LOGO_PATH,
   TOKEN_BADGE_PALETTES,
   buildTokenBadgeSvgMarkup,
 } from "./TokenBadgeArt.js";
+
+function getActiveLocale(): ResolvedLocale {
+  if (i18n.isInitialized && i18n.language?.startsWith("en")) return "en-US";
+  return "zh-CN";
+}
+
+function tMisc(key: string, vars?: Record<string, string | number>): string {
+  if (i18n.isInitialized) {
+    return (i18n.t as unknown as (k: string, opts?: Record<string, string | number>) => string)(
+      `misc:${key}`,
+      vars
+    );
+  }
+  let cur: unknown = zhCNMisc;
+  for (const part of key.split(".")) {
+    cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
+  }
+  if (typeof cur !== "string") return key;
+  return vars ? cur.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? "")) : cur;
+}
 
 export interface TokenBadgeExportPayload {
   milestone: TokenMilestoneDefinition;
@@ -30,19 +52,47 @@ const PLATFORM_BAR_COLORS = [
 export function formatChineseBadgeDate(iso: string | null): string {
   const date = iso ? new Date(iso) : new Date();
   if (Number.isNaN(date.getTime())) return "—";
-  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  const locale = getActiveLocale();
+  if (locale === "en-US") {
+    return formatDate(date, locale, { year: "numeric", month: "long", day: "numeric" });
+  }
+  return tMisc("tokenBadge.format.date", {
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+  });
 }
 
 export function formatCompactCnTokens(value: number): string {
+  const locale = getActiveLocale();
+  if (locale === "en-US") {
+    if (value >= 1_000_000_000) {
+      const num = value / 1_000_000_000;
+      return `${num >= 100 ? Math.round(num) : Number(num.toFixed(2))}B`;
+    }
+    if (value >= 1_000_000) {
+      const num = value / 1_000_000;
+      return `${num >= 100 ? Math.round(num) : Number(num.toFixed(2))}M`;
+    }
+    if (value >= 1_000) {
+      const num = value / 1_000;
+      return `${num >= 100 ? Math.round(num) : Number(num.toFixed(1))}K`;
+    }
+    return formatNumber(value, locale);
+  }
   if (value >= 100_000_000) {
     const num = value / 100_000_000;
-    return `${num >= 100 ? Math.round(num) : Number(num.toFixed(2))} 亿`;
+    return tMisc("tokenBadge.format.compactYi", {
+      value: num >= 100 ? Math.round(num) : Number(num.toFixed(2)),
+    });
   }
   if (value >= 10_000) {
     const num = value / 10_000;
-    return `${num >= 100 ? Math.round(num) : Number(num.toFixed(1))} 万`;
+    return tMisc("tokenBadge.format.compactWan", {
+      value: num >= 100 ? Math.round(num) : Number(num.toFixed(1)),
+    });
   }
-  return value.toLocaleString("zh-CN");
+  return formatNumber(value, locale);
 }
 
 /**
@@ -50,25 +100,46 @@ export function formatCompactCnTokens(value: number): string {
  * (e.g. 341_000_000 -> "3.4亿", 25_400_000 -> "2540万", 12_800_000_000 -> "128亿").
  */
 export function formatLiveMedallionLabel(value: number): string {
+  const locale = getActiveLocale();
+  if (locale === "en-US") {
+    if (value >= 1_000_000_000) {
+      const b = value / 1_000_000_000;
+      if (b >= 100) return `${Math.floor(b)}B`;
+      const floored = Math.floor(b * 10) / 10;
+      return `${Number.isInteger(floored) ? floored : floored.toFixed(1)}B`;
+    }
+    if (value >= 1_000_000) {
+      const m = value / 1_000_000;
+      if (m >= 100) return `${Math.floor(m)}M`;
+      const floored = Math.floor(m * 10) / 10;
+      return `${Number.isInteger(floored) ? floored : floored.toFixed(1)}M`;
+    }
+    if (value >= 1_000) {
+      return `${Math.floor(value / 1_000)}K`;
+    }
+    return formatNumber(value, locale);
+  }
   if (value >= 100_000_000) {
     const yi = value / 100_000_000;
-    if (yi >= 100) return `${Math.floor(yi)}亿`;
+    if (yi >= 100) return tMisc("tokenBadge.format.liveYi", { value: Math.floor(yi) });
     const floored = Math.floor(yi * 10) / 10;
-    return `${Number.isInteger(floored) ? floored : floored.toFixed(1)}亿`;
+    return tMisc("tokenBadge.format.liveYi", {
+      value: Number.isInteger(floored) ? floored : floored.toFixed(1),
+    });
   }
   if (value >= 10_000) {
-    return `${Math.floor(value / 10_000)}万`;
+    return tMisc("tokenBadge.format.liveWan", { value: Math.floor(value / 10_000) });
   }
-  return value.toLocaleString("zh-CN");
+  return formatNumber(value, locale);
 }
 
 export function formatEtaToMilestone(remainingTokens: number, recentDailyAverage: number): string | null {
   if (remainingTokens <= 0 || recentDailyAverage <= 0) return null;
   const days = Math.ceil(remainingTokens / recentDailyAverage);
-  if (days <= 1) return "按近期节奏，预计 1 天内点亮";
-  if (days <= 90) return `按近期节奏，预计约 ${days} 天后点亮`;
-  if (days <= 365) return `按近期节奏，预计约 ${Math.max(3, Math.round(days / 30))} 个月后点亮`;
-  return `按近期节奏，预计约 ${(days / 365).toFixed(1)} 年后点亮`;
+  if (days <= 1) return tMisc("tokenBadge.format.etaWithinDay");
+  if (days <= 90) return tMisc("tokenBadge.format.etaDays", { days });
+  if (days <= 365) return tMisc("tokenBadge.format.etaMonths", { months: Math.max(3, Math.round(days / 30)) });
+  return tMisc("tokenBadge.format.etaYears", { years: (days / 365).toFixed(1) });
 }
 
 function loadSvgImage(svgMarkup: string): Promise<HTMLImageElement> {
@@ -155,7 +226,7 @@ export async function renderTokenBadgeCardBlob(
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("无法创建绘图上下文");
+  if (!ctx) throw new Error(tMisc("tokenBadge.export.canvasError"));
 
   const palette = TOKEN_BADGE_PALETTES[payload.milestone.id];
   const uiFont =
@@ -258,7 +329,10 @@ export async function renderTokenBadgeCardBlob(
   // Top-right subtle tier pill
   const isLive = payload.mode === "live" && payload.status.unlocked;
   const starSuffix = payload.stars && payload.stars > 0 ? ` · ${"★".repeat(payload.stars)}` : "";
-  const tierText = `${payload.milestone.tierName}${starSuffix}`;
+  const tierName = tMisc(`tokenBadge.milestones.${payload.milestone.id}.tierName`);
+  const milestoneTitle = tMisc(`tokenBadge.milestones.${payload.milestone.id}.title`);
+  const headlineNumber = tMisc(`tokenBadge.milestones.${payload.milestone.id}.headlineNumber`);
+  const tierText = `${tierName}${starSuffix}`;
   ctx.font = `600 22px ${uiFont}`;
   const tierW = ctx.measureText(tierText).width + 38;
   const tierX = cardX + cardW - 48 - tierW;
@@ -290,8 +364,8 @@ export async function renderTokenBadgeCardBlob(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const titleText = isLive
-    ? `累计 ${formatCompactCnTokens(payload.totalTokens)} Token 战绩`
-    : payload.milestone.title;
+    ? tMisc("tokenBadge.export.titleLive", { total: formatCompactCnTokens(payload.totalTokens) })
+    : milestoneTitle;
   const titleW = ctx.measureText(titleText).width;
   ctx.fillText(titleText, W / 2, titleY);
   drawLaurelSprig(ctx, W / 2 - titleW / 2 - 38, titleY - 2, "left", palette.sprigColor);
@@ -300,18 +374,18 @@ export async function renderTokenBadgeCardBlob(
   // 6. Greeting & Milestone Copy
   ctx.fillStyle = "#161616";
   ctx.font = `600 32px ${uiFont}`;
-  ctx.fillText("恭喜 你", W / 2, titleY + 76);
+  ctx.fillText(tMisc("tokenBadge.export.greeting"), W / 2, titleY + 76);
 
   ctx.fillStyle = "#70696b";
   ctx.font = `400 28px ${uiFont}`;
   const leadLine = isLive
-    ? `你在 haoAgent 的跨平台累计使用量已达 ${formatCompactCnTokens(payload.totalTokens)} Token。`
+    ? tMisc("tokenBadge.export.leadLive", { total: formatCompactCnTokens(payload.totalTokens) })
     : payload.status.unlocked
-      ? `你在 haoAgent 的跨平台累计使用量已突破 ${payload.milestone.headlineNumber} Token。`
-      : `跨平台累计突破 ${payload.milestone.headlineNumber} Token 后即可点亮此纪念徽章。`;
+      ? tMisc("tokenBadge.export.leadUnlocked", { headline: headlineNumber })
+      : tMisc("tokenBadge.export.leadPreview", { headline: headlineNumber });
   ctx.fillText(leadLine, W / 2, titleY + 138);
-  ctx.fillText("感谢你持续使用 haoAgent，", W / 2, titleY + 190);
-  ctx.fillText("与多智能体一起探索、创作与实现更多可能。", W / 2, titleY + 234);
+  ctx.fillText(tMisc("tokenBadge.export.thanksLine1"), W / 2, titleY + 190);
+  ctx.fillText(tMisc("tokenBadge.export.thanksLine2"), W / 2, titleY + 234);
 
   // 7. Cross-platform Breakdown Strip (if platforms present)
   let nextY = titleY + 306;
@@ -345,10 +419,10 @@ export async function renderTokenBadgeCardBlob(
 
   // 8. Date / Progress Pill
   const dateText = isLive
-    ? `${formatChineseBadgeDate(null)} · 实时战绩`
+    ? tMisc("tokenBadge.export.dateLive", { date: formatChineseBadgeDate(null) })
     : payload.status.unlocked
       ? formatChineseBadgeDate(payload.status.achievedAt)
-      : `预览模式 · 累计 ${formatCompactCnTokens(payload.totalTokens)} Token`;
+      : tMisc("tokenBadge.export.datePreview", { total: formatCompactCnTokens(payload.totalTokens) });
   ctx.font = `500 26px ${uiFont}`;
   const pillW = ctx.measureText(dateText).width + 92;
   const pillH = 60;
@@ -386,12 +460,12 @@ export async function renderTokenBadgeCardBlob(
   ctx.fillStyle = "#756d70";
   ctx.font = `400 21px ${uiFont}`;
   ctx.textAlign = "center";
-  ctx.fillText("haoAgent · 跨平台多智能体工作台", W / 2, cardY + cardH - 46);
+  ctx.fillText(tMisc("tokenBadge.export.footer"), W / 2, cardY + cardH - 46);
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
-      else reject(new Error("生成高清徽章图片失败"));
+      else reject(new Error(tMisc("tokenBadge.export.blobError")));
     }, "image/png");
   });
 }
@@ -419,7 +493,7 @@ export async function copyTokenBadgePngToClipboard(
     !navigator.clipboard?.write ||
     typeof ClipboardItem === "undefined"
   ) {
-    throw new Error("当前环境不支持直接复制图片，请点击「保存徽章」下载 PNG");
+    throw new Error(tMisc("tokenBadge.export.clipboardUnsupported"));
   }
   const blob = await renderTokenBadgeCardBlob(payload);
   await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);

@@ -4,51 +4,55 @@ import type {
   TerminalControlOwner,
   TerminalStatusSource,
 } from "@haoagent/shared";
+import { i18n } from "./i18n/index.js";
+import zhCNTerminal from "./locales/zh-CN/terminal.json";
 
 const MAX_OSC_LEN = 2048;
+
+type StatusKey =
+  | "status.unread"
+  | "status.badge.heuristic"
+  | `status.state.${TerminalActivityState}`
+  | `status.source.${TerminalStatusSource}`
+  | `status.reason.${keyof typeof zhCNTerminal.status.reason}`;
+
+function tStatus(key: StatusKey, vars?: Record<string, string | number>): string {
+  if (i18n.isInitialized) {
+    return (i18n.t as unknown as (k: string, opts?: Record<string, string | number>) => string)(
+      `terminal:${key}`,
+      vars
+    );
+  }
+  let cur: unknown = zhCNTerminal;
+  for (const part of key.split(".")) {
+    cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
+  }
+  if (typeof cur !== "string") return key;
+  return vars ? cur.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? "")) : cur;
+}
 
 export function createInitialTerminalActivity(now = Date.now()): TerminalActivitySnapshot {
   return {
     state: "starting",
     source: "structured",
-    reason: "正在启动终端进程",
+    reason: tStatus("status.reason.starting"),
     unread: false,
     updatedAt: now,
   };
 }
 
 export function activityStateLabel(state: TerminalActivityState): string {
-  switch (state) {
-    case "starting":
-      return "启动中";
-    case "running":
-      return "运行中";
-    case "waiting_input":
-      return "等待输入";
-    case "completed":
-      return "已完成";
-    case "error":
-      return "错误";
-    case "unknown":
-      return "状态未知";
-  }
+  return tStatus(`status.state.${state}`);
 }
 
 export function activitySourceLabel(source: TerminalStatusSource): string {
-  switch (source) {
-    case "structured":
-      return "结构化信号";
-    case "heuristic":
-      return "推测信号";
-    case "unknown":
-      return "未知状态";
-  }
+  return tStatus(`status.source.${source}`);
 }
 
 export function formatActivityBadge(activity: TerminalActivitySnapshot): string {
   const base = activityStateLabel(activity.state);
   if (activity.source === "heuristic" && (activity.state === "running" || activity.state === "waiting_input")) {
-    return `${base} (推测)`;
+    return tStatus("status.badge.heuristic", { label: base });
   }
   return base;
 }
@@ -59,7 +63,7 @@ export function formatActivityTooltip(activity: TerminalActivitySnapshot): strin
     activitySourceLabel(activity.source),
     activity.reason,
   ];
-  if (activity.unread) parts.push("未读");
+  if (activity.unread) parts.push(tStatus("status.unread"));
   return parts.filter(Boolean).join(" · ");
 }
 
@@ -221,7 +225,7 @@ export class TerminalSignalTracker {
       ...this.snapshot,
       state: "unknown",
       source: "unknown",
-      reason: "进程已就绪，未收到结构化状态信号",
+      reason: tStatus("status.reason.readyNoSignal"),
       updatedAt: now,
     };
     return this.snapshot;
@@ -241,7 +245,7 @@ export class TerminalSignalTracker {
         ...next,
         state: "unknown",
         source: "unknown",
-        reason: "已提交输入，等待终端响应",
+        reason: tStatus("status.reason.inputSubmitted"),
         unread: false,
         updatedAt: now,
       };
@@ -261,8 +265,8 @@ export class TerminalSignalTracker {
     const reason = error
       ? error
       : isOk
-        ? "进程正常退出 (退出码 0)"
-        : `进程异常退出 (退出码 ${code})`;
+        ? tStatus("status.reason.exitOk")
+        : tStatus("status.reason.exitError", { code });
     this.snapshot = {
       ...this.snapshot,
       state: nextState,
@@ -285,7 +289,7 @@ export class TerminalSignalTracker {
         ...this.snapshot,
         state: "unknown",
         source: "unknown",
-        reason: "交互进程存活，未收到结构化状态信号",
+        reason: tStatus("status.reason.quietAlive"),
         updatedAt: now,
       };
       return this.snapshot;
@@ -346,7 +350,7 @@ export class TerminalSignalTracker {
 
     // Standalone BEL on an Agent CLI is a well-known heuristic attention signal (e.g. Claude/Codex waiting for confirmation)
     if (standaloneBel && this.isAgentCli && this.snapshot.source !== "structured") {
-      this.transition("waiting_input", "heuristic", "推测信号：CLI 发出提示响铃 (BEL)", now);
+      this.transition("waiting_input", "heuristic", tStatus("status.reason.heuristicBel"), now);
     } else if (
       visibleOutsideOsc.length > 0 &&
       hasVisiblePayload(visibleOutsideOsc) &&
@@ -354,7 +358,7 @@ export class TerminalSignalTracker {
     ) {
       // Only mark heuristic running when not governed by a structured protocol state (OSC 133 / OSC 9;4)
       if (this.snapshot.state !== "waiting_input" || this.snapshot.source !== "heuristic") {
-        this.transition("running", "heuristic", "推测：终端有持续输出", now);
+        this.transition("running", "heuristic", tStatus("status.reason.heuristicOutput"), now);
       }
     }
 
@@ -398,17 +402,17 @@ export class TerminalSignalTracker {
       const body = payload.slice(4);
       const code = body[0];
       if (code === "A" || code === "B") {
-        this.transition("waiting_input", "structured", "协议标记：提示符就绪等待输入 (OSC 133)", now);
+        this.transition("waiting_input", "structured", tStatus("status.reason.osc133Prompt"), now);
       } else if (code === "C") {
-        this.transition("running", "structured", "协议标记：命令执行中 (OSC 133)", now);
+        this.transition("running", "structured", tStatus("status.reason.osc133Running"), now);
       } else if (code === "D") {
         const rest = body.slice(1);
         const match = rest.match(/^;(-?\d+)/);
         const exitCode = match ? Number(match[1]) : 0;
         if (exitCode === 0) {
-          this.transition("completed", "structured", "协议标记：上一命令已完成 (OSC 133)", now);
+          this.transition("completed", "structured", tStatus("status.reason.osc133Completed"), now);
         } else {
-          this.transition("error", "structured", `协议标记：上一命令失败 (退出码 ${exitCode}, OSC 133)`, now);
+          this.transition("error", "structured", tStatus("status.reason.osc133Error", { code: exitCode }), now);
         }
       }
       return;
@@ -420,17 +424,17 @@ export class TerminalSignalTracker {
       const progressState = Number(parts[0]);
       if (progressState === 1 || progressState === 3) {
         this.hasOsc94Progress = true;
-        this.transition("running", "structured", "进度协议：任务执行中 (OSC 9;4)", now);
+        this.transition("running", "structured", tStatus("status.reason.osc94Running"), now);
       } else if (progressState === 2) {
         this.hasOsc94Progress = false;
-        this.transition("error", "structured", "进度协议：任务报告错误 (OSC 9;4)", now);
+        this.transition("error", "structured", tStatus("status.reason.osc94Error"), now);
       } else if (progressState === 4) {
         this.hasOsc94Progress = true;
-        this.transition("waiting_input", "structured", "进度协议：暂停或等待输入 (OSC 9;4)", now);
+        this.transition("waiting_input", "structured", tStatus("status.reason.osc94Paused"), now);
       } else if (progressState === 0) {
         if (this.hasOsc94Progress) {
           this.hasOsc94Progress = false;
-          this.transition("completed", "structured", "进度协议：任务已完成 (OSC 9;4)", now);
+          this.transition("completed", "structured", tStatus("status.reason.osc94Completed"), now);
         }
       }
       return;
@@ -438,7 +442,7 @@ export class TerminalSignalTracker {
 
     // OSC 9;<text> (non 9;4;), OSC 99;..., OSC 777;notify;... — explicit terminal desktop notification
     if (payload.startsWith("9;") || payload.startsWith("99;") || payload.startsWith("777;notify;")) {
-      this.transition("waiting_input", "heuristic", "推测信号：终端发出通知提醒 (OSC 通知)", now);
+      this.transition("waiting_input", "heuristic", tStatus("status.reason.oscNotify"), now);
     }
   }
 }

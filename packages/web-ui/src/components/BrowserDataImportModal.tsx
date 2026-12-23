@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   BrowserImportCookieSite,
   BrowserImportProfile,
@@ -77,6 +78,9 @@ export function BrowserDataImportModal(props: {
   onHistoryImported: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("browser");
+  const tRef = useRef(t);
+  tRef.current = t;
   const bridge = getDesktopBrowserBridge();
   const [profiles, setProfiles] = useState<BrowserImportProfile[]>([]);
   const [loadingProfiles, setLoadingProfiles] = useState(true);
@@ -125,7 +129,7 @@ export function BrowserDataImportModal(props: {
           setSelectedKey(`${list[0].browserId}:${list[0].profileDir}`);
         }
       } catch (err) {
-        if (active) props.onToast(err instanceof Error ? err.message : "探测本地浏览器失败");
+        if (active) props.onToast(err instanceof Error ? err.message : tRef.current("import.errors.detectFailed"));
       } finally {
         if (active) setLoadingProfiles(false);
       }
@@ -163,7 +167,7 @@ export function BrowserDataImportModal(props: {
       if (res.error) setSiteError(res.error);
       setSites(res.sites ?? []);
     } catch (err) {
-      setSiteError(err instanceof Error ? err.message : "扫描 Cookie 站点失败");
+      setSiteError(err instanceof Error ? err.message : t("import.errors.scanSitesFailed"));
     } finally {
       setLoadingSites(false);
     }
@@ -186,7 +190,7 @@ export function BrowserDataImportModal(props: {
 
   const handleImportCookieFile = async () => {
     if (!bridge?.importCookieFile) {
-      props.onToast("Cookie 文件导入仅在桌面端可用");
+      props.onToast(t("import.errors.cookieFileDesktopOnly"));
       return;
     }
     setRunning(true);
@@ -194,27 +198,32 @@ export function BrowserDataImportModal(props: {
       const res = await bridge.importCookieFile(props.partition);
       if (res.cancelled) return;
       if (res.ok) {
-        props.onToast(`已从 ${res.format} 文件导入 ${res.imported} 条 Cookie`);
+        const format = res.format || "file";
+        props.onToast(t("import.cookieFile.toastSuccess", { format: res.format, imported: res.imported }));
         recordImport({
-          sourceLabel: `Cookie 文件（${res.format || "file"}）`,
+          sourceLabel: t("import.cookieFile.sourceLabel", { format }),
           importedAt: Date.now(),
           cookiesImported: res.imported,
         });
         setReport({
           ok: true,
-          browserName: "Cookie 文件",
-          profileName: res.format || "file",
+          browserName: t("import.cookieFile.browserName"),
+          profileName: format,
           cookies: { imported: res.imported, skipped: res.skipped, failed: res.failed },
-          messages: [`已成功从 ${res.format} 文件导入 ${res.imported} 条 Cookie${res.skipped > 0 ? `，跳过 ${res.skipped} 条` : ""}`],
+          messages: [
+            res.skipped > 0
+              ? t("import.cookieFile.reportSuccessWithSkipped", { format: res.format, imported: res.imported, skipped: res.skipped })
+              : t("import.cookieFile.reportSuccess", { format: res.format, imported: res.imported }),
+          ],
         });
       } else {
-        props.onToast(res.error || "Cookie 文件导入失败");
+        props.onToast(res.error || t("import.errors.cookieFileFailed"));
         setReport({
           ok: false,
-          browserName: "Cookie 文件",
+          browserName: t("import.cookieFile.browserName"),
           profileName: "file",
           error: res.error,
-          messages: [res.error || "Cookie 文件导入失败"],
+          messages: [res.error || t("import.errors.cookieFileFailed")],
         });
       }
     } finally {
@@ -224,7 +233,7 @@ export function BrowserDataImportModal(props: {
 
   const handleImportPasswordCsv = async () => {
     if (!bridge?.importPasswordCsv) {
-      props.onToast("密码 CSV 导入仅在桌面端可用");
+      props.onToast(t("import.errors.passwordCsvDesktopOnly"));
       return;
     }
     setRunning(true);
@@ -233,21 +242,21 @@ export function BrowserDataImportModal(props: {
       if (res.cancelled) return;
       if (res.ok) {
         const count = res.imported > 0 ? Math.floor(res.imported) >>> 0 : 0;
-        props.onToast(`已从 CSV 安全导入 ${count} 条密码`);
+        props.onToast(t("import.passwordCsv.toastSuccess", { count }));
         recordImport({
-          sourceLabel: "密码 CSV 文件",
+          sourceLabel: t("import.passwordCsv.sourceLabel"),
           importedAt: Date.now(),
           autofillImported: count,
         });
         setReport({
           ok: true,
-          browserName: "密码 CSV",
+          browserName: t("import.passwordCsv.browserName"),
           profileName: "csv",
           passwords: { imported: count, skipped: res.skipped, failed: 0 },
-          messages: [`已从 CSV 安全导入 ${count} 条密码（使用系统 safeStorage 加密保存）`],
+          messages: [t("import.passwordCsv.reportSuccess", { count })],
         });
       } else {
-        props.onToast(res.error || "密码 CSV 导入失败");
+        props.onToast(res.error || t("import.errors.passwordCsvFailed"));
       }
     } finally {
       setRunning(false);
@@ -262,7 +271,7 @@ export function BrowserDataImportModal(props: {
   const handleRunImport = async () => {
     if (!selectedProfile || !bridge?.runBrowserImport) return;
     if (!hasAnySelectedCategory) {
-      props.onToast("请至少选择一项当前配置可用的数据");
+      props.onToast(t("import.errors.selectCategory"));
       return;
     }
     setRunning(true);
@@ -308,10 +317,10 @@ export function BrowserDataImportModal(props: {
         props.onHistoryImported();
       }
       if (res.ok) {
-        props.onToast("浏览器数据导入完成");
+        props.onToast(t("import.completedToast"));
       }
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "导入失败");
+      props.onToast(err instanceof Error ? err.message : t("import.errors.importFailed"));
     } finally {
       setRunning(false);
     }
@@ -323,16 +332,16 @@ export function BrowserDataImportModal(props: {
 
   const cookieScopeLabel = selectedSites
     ? selectedSites.size === 0
-      ? "未选择站点"
-      : `已选 ${selectedSites.size} 个站点`
-    : "所有网站";
+      ? t("import.scope.none")
+      : t("import.scope.selected", { count: selectedSites.size })
+    : t("import.scope.all");
 
   return (
     <div
       className="browser-import-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="从浏览器导入"
+      aria-label={t("import.title")}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !running) props.onClose();
       }}
@@ -341,18 +350,18 @@ export function BrowserDataImportModal(props: {
         <div className="browser-import-head">
           <div>
             <h2 className="browser-import-title">
-              {sitePickerOpen ? "选择要导入 Cookie 的网站" : "从浏览器导入"}
+              {sitePickerOpen ? t("import.titleSites") : t("import.title")}
             </h2>
             <p className="browser-import-sub">
               {sitePickerOpen
                 ? `${selectedProfile?.browserName ?? ""} ${selectedProfile?.displayName ?? ""}`
-                : `选择要导入内置浏览器的数据（目标配置：${props.profileLabel}）`}
+                : t("import.subtitle", { profileLabel: props.profileLabel })}
             </p>
           </div>
           <button
             type="button"
             className="icon-btn"
-            aria-label="关闭"
+            aria-label={t("import.close")}
             onClick={() => (sitePickerOpen ? setSitePickerOpen(false) : props.onClose())}
           >
             <IconClose size={15} />
@@ -366,24 +375,24 @@ export function BrowserDataImportModal(props: {
                 <IconSearch size={13} />
                 <input
                   type="text"
-                  placeholder="筛选域名（如 github.com）…"
+                  placeholder={t("import.sites.filterPlaceholder")}
                   value={siteQuery}
                   onChange={(e) => setSiteQuery(e.target.value)}
                 />
               </div>
               <button type="button" className="btn sm" onClick={() => setSelectedSites(null)}>
-                全选
+                {t("import.sites.selectAll")}
               </button>
               <button type="button" className="btn sm" onClick={() => setSelectedSites(new Set())}>
-                清空
+                {t("import.sites.clear")}
               </button>
             </div>
             {loadingSites ? (
-              <div className="browser-import-empty">正在扫描 Cookie 站点…</div>
+              <div className="browser-import-empty">{t("import.sites.scanning")}</div>
             ) : siteError ? (
               <div className="browser-import-notice is-warning">{siteError}</div>
             ) : filteredSites.length === 0 ? (
-              <div className="browser-import-empty">未找到匹配的 Cookie 站点</div>
+              <div className="browser-import-empty">{t("import.sites.empty")}</div>
             ) : (
               <div className="browser-import-sites-list">
                 {filteredSites.map((site) => {
@@ -405,7 +414,7 @@ export function BrowserDataImportModal(props: {
             <div className="browser-import-footer">
               <span className="browser-import-meta-text">{cookieScopeLabel}</span>
               <button type="button" className="btn primary" onClick={() => setSitePickerOpen(false)}>
-                完成选择
+                {t("import.sites.done")}
               </button>
             </div>
           </div>
@@ -415,34 +424,34 @@ export function BrowserDataImportModal(props: {
               {lastImport && (
                 <div className="browser-import-last-record">
                   <div className="browser-import-last-head">
-                    <span className="browser-import-last-title">上次导入：{lastImport.sourceLabel}</span>
+                    <span className="browser-import-last-title">{t("import.lastRecord.title", { sourceLabel: lastImport.sourceLabel })}</span>
                     <span className="browser-import-last-time mono">{formatImportTimestamp(lastImport.importedAt)}</span>
                   </div>
                   <div className="browser-import-last-counts">
                     {typeof lastImport.cookiesImported === "number" && (
-                      <span>Cookie {lastImport.cookiesImported} 条</span>
+                      <span>{t("import.lastRecord.cookies", { count: lastImport.cookiesImported })}</span>
                     )}
                     {(lastImport.cookiesV20Skipped ?? 0) > 0 && (
-                      <span className="is-warn">跳过 v20 Cookie {lastImport.cookiesV20Skipped} 条</span>
+                      <span className="is-warn">{t("import.lastRecord.cookiesV20Skipped", { count: lastImport.cookiesV20Skipped ?? 0 })}</span>
                     )}
                     {typeof lastImport.historyImported === "number" && (
-                      <span>浏览记录 {lastImport.historyImported} 条</span>
+                      <span>{t("import.lastRecord.history", { count: lastImport.historyImported })}</span>
                     )}
                     {typeof lastImport.autofillImported === "number" && (
-                      <span>密码 {lastImport.autofillImported} 条</span>
+                      <span>{t("import.lastRecord.passwords", { count: lastImport.autofillImported })}</span>
                     )}
                     {(lastImport.autofillV20Skipped ?? 0) > 0 && (
-                      <span className="is-warn">跳过 v20 密码 {lastImport.autofillV20Skipped} 条</span>
+                      <span className="is-warn">{t("import.lastRecord.passwordsV20Skipped", { count: lastImport.autofillV20Skipped ?? 0 })}</span>
                     )}
                   </div>
                 </div>
               )}
-              <label className="browser-import-field-label">来源浏览器配置</label>
+              <label className="browser-import-field-label">{t("import.sourceLabel")}</label>
               {loadingProfiles ? (
-                <div className="browser-import-picker-btn is-disabled">正在探测本地浏览器…</div>
+                <div className="browser-import-picker-btn is-disabled">{t("import.detecting")}</div>
               ) : profiles.length === 0 ? (
                 <div className="browser-import-notice">
-                  未检测到本地 Chrome / Edge / Brave / Firefox 配置，仍可通过左下角「Cookie 文件...」导入。
+                  {t("import.noProfiles")}
                 </div>
               ) : (
                 <div className="browser-import-picker">
@@ -500,15 +509,15 @@ export function BrowserDataImportModal(props: {
                   <div className="browser-import-row-left">
                     <span className="browser-import-row-icon"><IconKey size={15} /></span>
                     <div>
-                      <div className="browser-import-row-title">已保存的密码</div>
+                      <div className="browser-import-row-title">{t("import.categories.passwords.title")}</div>
                       <div className="browser-import-row-sub">
-                        加密保存在本机（不对 AI 暴露）·{" "}
+                        {t("import.categories.passwords.sub")} ·{" "}
                         <button
                           type="button"
                           className="browser-import-inline-link"
                           onClick={() => void handleImportPasswordCsv()}
                         >
-                          从 CSV 导入…
+                          {t("import.categories.passwords.importCsv")}
                         </button>
                       </div>
                     </div>
@@ -529,8 +538,8 @@ export function BrowserDataImportModal(props: {
                   <div className="browser-import-row-left">
                     <span className="browser-import-row-icon"><IconCookie size={15} /></span>
                     <div>
-                      <div className="browser-import-row-title">Cookie</div>
-                      <div className="browser-import-row-sub">保持网站登录状态</div>
+                      <div className="browser-import-row-title">{t("import.categories.cookies.title")}</div>
+                      <div className="browser-import-row-sub">{t("import.categories.cookies.sub")}</div>
                     </div>
                   </div>
                   <div className="browser-import-row-right">
@@ -561,8 +570,8 @@ export function BrowserDataImportModal(props: {
                   <div className="browser-import-row-left">
                     <span className="browser-import-row-icon"><IconClock size={15} /></span>
                     <div>
-                      <div className="browser-import-row-title">浏览记录</div>
-                      <div className="browser-import-row-sub">用于地址栏补全与新标签常用站点</div>
+                      <div className="browser-import-row-title">{t("import.categories.history.title")}</div>
+                      <div className="browser-import-row-sub">{t("import.categories.history.sub")}</div>
                     </div>
                   </div>
                   <button
@@ -581,11 +590,11 @@ export function BrowserDataImportModal(props: {
                   <div className="browser-import-row-left">
                     <span className="browser-import-row-icon"><IconPuzzle size={15} /></span>
                     <div>
-                      <div className="browser-import-row-title">扩展程序</div>
-                      <div className="browser-import-row-sub">即将支持（按需加载本地解包 MV3 扩展）</div>
+                      <div className="browser-import-row-title">{t("import.categories.extensions.title")}</div>
+                      <div className="browser-import-row-sub">{t("import.categories.extensions.sub")}</div>
                     </div>
                   </div>
-                  <span className="pill-tag">即将支持</span>
+                  <span className="pill-tag">{t("import.categories.extensions.badge")}</span>
                 </div>
               </div>
 
@@ -599,12 +608,12 @@ export function BrowserDataImportModal(props: {
                         : "is-success"
                   }`}
                 >
-                  {(report.messages.length > 0 ? report.messages : [report.error || "导入未完成"]).map((msg, idx) => (
+                  {(report.messages.length > 0 ? report.messages : [report.error || t("import.errors.incomplete")]).map((msg, idx) => (
                     <div key={idx}>{msg}</div>
                   ))}
                   {hasV20Warning && (
                     <div className="browser-import-v20-hint">
-                      提示：Chrome 127+ / Edge 新写入的 Cookie 使用应用绑定加密（v20）。可使用 Cookie-Editor 扩展导出 JSON 后点击左下角「Cookie 文件...」导入。
+                      {t("import.v20Hint")}
                     </div>
                   )}
                 </div>
@@ -618,11 +627,11 @@ export function BrowserDataImportModal(props: {
                 disabled={running || !bridge?.importCookieFile}
                 onClick={() => void handleImportCookieFile()}
               >
-                Cookie 文件…
+                {t("import.footer.cookieFileBtn")}
               </button>
               <div className="browser-import-footer-right">
                 <button type="button" className="btn" disabled={running} onClick={props.onClose}>
-                  {report?.ok ? "完成" : "取消"}
+                  {report?.ok ? t("import.footer.done") : t("import.footer.cancel")}
                 </button>
                 <button
                   type="button"
@@ -630,7 +639,7 @@ export function BrowserDataImportModal(props: {
                   disabled={running || !selectedProfile || !hasAnySelectedCategory}
                   onClick={() => void handleRunImport()}
                 >
-                  {running ? "正在导入…" : "导入"}
+                  {running ? t("import.footer.importing") : t("import.footer.import")}
                 </button>
               </div>
             </div>

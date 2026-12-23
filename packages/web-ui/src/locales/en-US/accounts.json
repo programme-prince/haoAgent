@@ -1,0 +1,718 @@
+{
+  "shared": {
+    "activeSummary": {
+      "unselected": "Not selected",
+      "unsaved": "Not saved",
+      "systemDefault": "System default",
+      "systemDefaultWithEmail": "System default ({{email}})"
+    },
+    "compactTokens": "Today {{value}} tok",
+    "resetTime": {
+      "soon": "Resets soon",
+      "inMinutes": "Resets in {{mins}}m",
+      "inHours": "Resets in {{hrs}}h",
+      "inHoursMinutes": "Resets in {{hrs}}h {{rem}}m",
+      "atDate": "Resets {{mm}}/{{dd}} {{hh}}:{{min}}"
+    },
+    "status": {
+      "loggedIn": "Signed in",
+      "loggedOut": "Signed out",
+      "customApi": "Custom API",
+      "credentialsConfigured": "Credentials configured"
+    }
+  },
+  "customApi": {
+    "modelPlaceholder": {
+      "claude": "e.g., claude-sonnet-4-20250514",
+      "codex": "e.g., gpt-5",
+      "default": "e.g., deepseek-chat / gpt-5"
+    },
+    "validation": {
+      "baseUrlRequired": "Base URL is required",
+      "baseUrlProtocol": "Base URL must start with http:// or https://",
+      "baseUrlInvalid": "Invalid Base URL format",
+      "apiKeyBeforeTest": "Enter an API Key first",
+      "nameRequired": "Account name is required",
+      "apiKeyRequired": "API Key is required"
+    },
+    "dialog": {
+      "ariaEdit": "Edit third-party API account ({{provider}})",
+      "ariaCreate": "Connect third-party API ({{provider}})",
+      "titleEdit": "Edit third-party API · {{provider}}",
+      "titleCreate": "Connect third-party API · {{provider}}",
+      "close": "Close"
+    },
+    "fields": {
+      "nameLabel": "Account name",
+      "namePlaceholder": "e.g., Relay A / Company Gateway",
+      "baseUrlLabel": "Base URL",
+      "apiKeyLabel": "API Key",
+      "apiKeyKeepPlaceholder": "Leave blank to keep current key ({{mask}})",
+      "hideApiKey": "Hide API Key",
+      "showApiKey": "Show API Key",
+      "apiKeyHint": "Stored only in an isolated local directory (mode 0600). Only masked values are shown in UI and API responses.",
+      "claudeAuthLabel": "Auth method",
+      "claudeAuthAria": "Claude auth method",
+      "claudeAuthToken": "Auth Token (common for relays)",
+      "claudeApiKey": "API Key (x-api-key)",
+      "codexWireLabel": "API protocol",
+      "codexWireAria": "Codex API protocol",
+      "codexResponses": "Responses API (default)",
+      "codexChat": "Chat Completions",
+      "openCodeProtocolLabel": "Compatibility protocol",
+      "openCodeProtocolAria": "OpenCode compatibility protocol",
+      "openCodeOpenai": "OpenAI-compatible",
+      "openCodeAnthropic": "Anthropic-compatible",
+      "defaultModelLabel": "Default model (optional)",
+      "modelsLabel": "Available models (optional, comma or newline separated)",
+      "selectAfterSave": "Switch to this account immediately after saving"
+    },
+    "test": {
+      "sampleModels": "Sample models: {{models}}",
+      "moreModels": " and {{count}} total",
+      "testing": "Testing…",
+      "action": "Test connection"
+    },
+    "actions": {
+      "cancel": "Cancel",
+      "saving": "Saving…",
+      "saveEdit": "Save changes",
+      "saveCreate": "Save connection"
+    }
+  },
+  "panel": {
+    "title": "AI Accounts",
+    "description": "Sign in to multiple OpenAI Codex, Claude Code, Antigravity (Google/Gemini), or OpenCode accounts with one-click switching and automatic failover when hitting limits.",
+    "authBadge": {
+      "authenticated": "Signed in",
+      "configured": "Configured",
+      "expired": "Expired",
+      "unauthenticated": "Signed out",
+      "unknown": "Unknown"
+    },
+    "quota": {
+      "remaining": "{{percent}}% left",
+      "trackAria": "{{label}} {{percent}}% remaining",
+      "headerTooltip": "Remaining quota for the active account",
+      "refreshProviderTitle": "Refresh {{provider}} quota",
+      "refreshing": "Checking quota...",
+      "refresh": "Refresh quota"
+    },
+    "toggles": {
+      "autoSwitchTitle": "Auto-switch accounts",
+      "beta": "Beta",
+      "autoSwitchDesc": "Off by default. When enabled, hitting a usage limit or rate limit marks the current account as cooling down and switches to the next available account by priority. Intended for personal multi-subscription or work/personal switching only — do not use for high-frequency automated quota scraping.",
+      "shareCodexTitle": "Share Codex chat history across accounts",
+      "shareCodexDesc": "When enabled, managed Codex accounts link to the system ~/.codex sessions directory so conversation history and skills carry over when switching."
+    },
+    "toolbar": {
+      "searchPlaceholder": "Search all providers and accounts…",
+      "refreshing": "Refreshing...",
+      "refreshAll": "Refresh status & quota"
+    },
+    "loading": "Loading local AI account status…",
+    "provider": {
+      "countTitle": "Saved managed accounts",
+      "addAccountTitle": "Add {{provider}} account",
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "cliMissing": "{{provider}} CLI was not detected on this host. Install it from Settings -> Agent CLIs.",
+      "recheck": "Check again"
+    },
+    "native": {
+      "currentPrefix": "Current local agy sign-in: ",
+      "defaultGoogle": "Google account",
+      "unsavedSuffix": " (not yet saved to multi-account list)",
+      "notDetectedBefore": "No local agy credentials detected. To add an account, click \"Launch agy to sign in\" below or run ",
+      "notDetectedAfter": " in agy, sign in again, then click \"Save current sign-in\".",
+      "saving": "Saving...",
+      "saveCurrent": "Save current sign-in"
+    },
+    "login": {
+      "statusSuccess": "Account authorization succeeded",
+      "statusFailed": "Account sign-in did not complete",
+      "statusWaiting": "Waiting for authorization in the new account…",
+      "closeTitle": "Close/cancel sign-in",
+      "copyCommand": "Copy command",
+      "copyCommandLabel": "sign-in command",
+      "copyCode": "Copy",
+      "copyCodeLabel": "device code",
+      "openBrowser": "Open browser to sign in",
+      "copyLink": "Copy link",
+      "copyLinkLabel": "sign-in link",
+      "doneAndRefresh": "Signed in, refresh status",
+      "doneAndSave": "Save after signing in",
+      "cancel": "Cancel"
+    },
+    "account": {
+      "systemDefault": "System default",
+      "systemDefaultDesc": "Uses the local default CLI configuration file",
+      "currentBadge": "Active",
+      "pausedBadge": "Auto-switch paused",
+      "cooldownTitle": "Cooling down after hitting usage limit",
+      "cooldownBadge": "Cooldown · ~{{time}}",
+      "priority": "Priority #{{index}}",
+      "switchTo": "Switch",
+      "importManaged": "Import as managed",
+      "importManagedTitle": "Copy the system default API key configuration into a standalone managed profile",
+      "clearCooldown": "Clear cooldown",
+      "testTitle": "Test third-party API connectivity and authentication",
+      "testing": "Testing…",
+      "test": "Test",
+      "editTitle": "Edit third-party API configuration",
+      "edit": "Edit",
+      "reloginTitle": "Sign in again or refresh credentials for this account",
+      "relogin": "Re-authenticate",
+      "moveUpTitle": "Increase auto-switch priority",
+      "moveDownTitle": "Decrease auto-switch priority",
+      "renameTitle": "Rename alias",
+      "resumeTitle": "Resume auto-switching",
+      "pauseTitle": "Pause auto-switching",
+      "removeTitle": "Remove account"
+    },
+    "footer": {
+      "agyLogin": "Launch agy to sign in",
+      "addAccount": "Add account",
+      "connectCustomApi": "Connect third-party API",
+      "deviceLogin": "Device code sign-in",
+      "terminalLogin": "Sign in in terminal"
+    },
+    "dialogs": {
+      "renameMessage": "Set an alias for \"{{account}}\" (leave blank to show the email address)",
+      "renameTitle": "Rename AI account",
+      "renameConfirm": "Save",
+      "removeMessage": "Remove managed account \"{{account}}\"?\n{{detail}}",
+      "removeDetailNative": "This only deletes the snapshot from haoAgent's vault and does not affect your Google account.",
+      "removeDetailIsolated": "This deletes the account's isolated sign-in directory and local credentials in haoAgent.",
+      "removeTitle": "Remove AI account",
+      "removeConfirm": "Remove"
+    },
+    "toasts": {
+      "loadFailed": "Failed to load AI accounts: {{error}}",
+      "quotaRefreshed": "Quota refreshed",
+      "quotaRefreshFailed": "Failed to refresh quota: {{error}}",
+      "refreshAllDone": "Refreshed all AI account statuses and quotas",
+      "refreshFailed": "Refresh failed: {{error}}",
+      "loginSuccessAutoSwitch": "New account signed in and set as active",
+      "loginDone": "Account authorization completed",
+      "loginStartFailed": "Failed to start sign-in: {{error}}",
+      "loginCancelFailed": "Failed to cancel sign-in: {{error}}",
+      "loginStatusRefreshed": "Account sign-in status refreshed",
+      "autoSwitchEnabled": "Auto-switch enabled (fails over when hitting usage limits)",
+      "autoSwitchDisabled": "Auto-switch disabled",
+      "codexHistoryEnabled": "Shared Codex chat history enabled",
+      "codexHistoryDisabled": "Shared Codex chat history disabled (isolated per account)",
+      "updateSettingsFailed": "Failed to update settings: {{error}}",
+      "savedAntigravity": "Saved current Antigravity account: {{label}}",
+      "importedManaged": "Imported system account as managed profile: {{label}}",
+      "switchedAccount": "Switched {{provider}} to \"{{label}}\"",
+      "switchFailed": "Failed to switch account: {{error}}",
+      "testResult": "\"{{label}}\" {{message}}",
+      "testFailed": "Connection test failed: {{error}}",
+      "renamed": "Account name updated",
+      "renameFailed": "Rename failed: {{error}}",
+      "resumed": "Resumed auto-switching for this account",
+      "paused": "Paused this account (skipped during auto-switching)",
+      "actionFailed": "Action failed: {{error}}",
+      "cooldownCleared": "Cooldown cleared for this account",
+      "cooldownClearFailed": "Failed to clear cooldown: {{error}}",
+      "reorderFailed": "Failed to reorder priority: {{error}}",
+      "removed": "Removed account \"{{label}}\"",
+      "removeFailed": "Failed to remove account: {{error}}",
+      "copied": "Copied {{label}}",
+      "copyFailed": "Failed to copy {{label}}",
+      "customApiUpdated": "Updated third-party API account \"{{label}}\"",
+      "customApiCreated": "Connected third-party API account \"{{label}}\""
+    }
+  },
+  "remoteHosts": {
+    "title": "Remote Hosts",
+    "subtitle": "Connect to Linux or macOS hosts over SSH in the main desktop window.",
+    "methods": {
+      "key": "Key",
+      "agent": "SSH Agent",
+      "password": "Password",
+      "keyboard-interactive": "Interactive"
+    },
+    "states": {
+      "disconnected": "Disconnected",
+      "connecting": "Connecting",
+      "connected": "Connected",
+      "reconnecting": "Reconnecting",
+      "reconnection-failed": "Reconnect failed",
+      "auth-failed": "Auth failed",
+      "error": "Connection failed"
+    },
+    "errors": {
+      "generic": "Operation failed, please try again",
+      "missingIdentityFile": "IdentityFile is missing in config. Add a private key path or add the host manually.",
+      "unsafeProxyCommand": "ProxyCommand contains unsupported characters or line breaks. Please edit and try again.",
+      "chooseFileFailed": "Unable to choose a private key file. Please enter the path manually.",
+      "passwordRequiredBeforeDeploy": "Enter the login password above before configuring key-based sign-in.",
+      "deployKeyFileRequired": "Select or enter a private key file path.",
+      "identityFileRequired": "Please select a private key file.",
+      "invalidHostInput": "Check the label, host, username, and config alias. Port must be between 1 and 65535.",
+      "invalidSecret": "Password or passphrase is invalid or exceeds 16 KB.",
+      "tempCredentialsLost": "Host saved, but temporary credentials were not delivered. Please re-enter them when connecting.",
+      "importInterrupted": "Import interrupted. Previously added hosts were kept. {{error}}",
+      "importRefreshFailed": "Unable to refresh the host list. Please refresh and check the import results.",
+      "savedRefreshFailed": "Host saved. Please refresh the host list."
+    },
+    "editor": {
+      "titleEdit": "Edit host",
+      "titleCreate": "Add host",
+      "close": "Close",
+      "connectedWarning": "Changing the address or authentication settings will disconnect open terminals on this host.",
+      "label": "Name",
+      "labelPlaceholder": "Lab server",
+      "host": "Host address",
+      "hostPlaceholder": "IP address or domain",
+      "port": "Port",
+      "username": "Username",
+      "usernamePlaceholder": "Remote login username",
+      "authMethod": "Auth method",
+      "identityFile": "Private key file",
+      "optionalSuffix": " (optional)",
+      "chooseFile": "Choose file",
+      "passphrase": "Key passphrase",
+      "password": "Password",
+      "secretPlaceholderEdit": "Leave blank to keep unchanged",
+      "secretPlaceholderCreate": "Leave blank to prompt when connecting",
+      "secretHint": "Used for this connection only and never written to disk.",
+      "secretHintEdit": "Re-enter after changing the login target.",
+      "deployTitle": "Switch to key-based sign-in",
+      "deployDesc": "Uses the login password above to add a public key to remote ~/.ssh/authorized_keys, then switches to key authentication. The password is not saved.",
+      "keySourceAria": "Key source",
+      "keySourceGenerate": "Generate new key",
+      "keySourceExisting": "Use existing private key",
+      "generateKeyHint": "Generates a new ed25519 key pair in your local ~/.ssh directory.",
+      "deployPassphrase": "Key passphrase (if any)",
+      "deploying": "Deploying key…",
+      "deployAction": "Deploy key with password & switch",
+      "deploySuccessGenerated": "Generated and deployed a new key for \"{{label}}\". Switched to key-based sign-in. Private key saved at {{path}}",
+      "deploySuccessExisting": "Deployed public key to \"{{label}}\". Switched to key-based sign-in (private key: {{path}})",
+      "deployAfterSaveHint": "After saving, edit the host to configure key-based sign-in in one click using your password.",
+      "interactiveHint": "Enter verification codes or other prompts as requested by the host when connecting.",
+      "advanced": "Advanced settings",
+      "configHost": "SSH config alias",
+      "configHostPlaceholder": "Host entry in ~/.ssh/config",
+      "identityAgent": "IdentityAgent",
+      "identitiesOnly": "Use only the specified key",
+      "agentForward": "Forward SSH Agent (for remote git push)",
+      "persistTerminals": "Keep remote terminals alive with tmux (resume after reconnect)",
+      "tunnelHint": "Supports SSH tunneling via ProxyJump or ProxyCommand.",
+      "jumpHost": "Jump host",
+      "jumpHostPlaceholder": "e.g. bastion or user@jump.example.com:22",
+      "proxyCommand": "ProxyCommand",
+      "proxyCommandPlaceholder": "e.g. ssh -W %h:%p bastion",
+      "reuseConnection": "Reuse system SSH connection",
+      "cancel": "Cancel",
+      "saving": "Saving…",
+      "save": "Save host"
+    },
+    "import": {
+      "title": "Import from SSH config",
+      "fromPrefix": "From",
+      "reading": "Reading hosts…",
+      "readFailed": "Failed to read config. Please refresh and try again.",
+      "found": "Found {{count}} host(s). Importing does not modify your config file.",
+      "refresh": "Refresh",
+      "selectAria": "Import {{name}}",
+      "imported": "Imported",
+      "unsupported": "Unsupported",
+      "importing": "Importing…",
+      "action": "Import selected",
+      "actionWithCount": "Import selected ({{count}})"
+    },
+    "list": {
+      "addHost": "Add host",
+      "connectingDesktop": "Connecting to desktop service…",
+      "retry": "Retry",
+      "emptyTitle": "No remote hosts yet",
+      "emptyHint": "Add and connect a host to create remote projects, run remote Agent sessions, or open remote terminals from the sidebar.",
+      "sectionAria": "Added hosts",
+      "addProject": "Add project",
+      "openTerminal": "Open terminal",
+      "disconnect": "Disconnect",
+      "cancelConnect": "Cancel",
+      "connect": "Connect",
+      "edit": "Edit",
+      "delete": "Delete"
+    },
+    "dialogs": {
+      "deleteMessage": "Deleting \"{{label}}\" will also remove its host key record. Open terminals will disconnect.",
+      "deleteTitle": "Delete remote host",
+      "deleteConfirm": "Delete host"
+    }
+  },
+  "routing": {
+    "title": "Sub-session Dynamic Routing & Model Governance",
+    "descriptionBefore": "Before delegating, the Main session calls ",
+    "descriptionAfter": " to query each Agent's live model pool (including relays and new releases) and picks models by difficulty and cost. Configure your selection principles, guardrails, and notes here.",
+    "refreshing": "Refreshing...",
+    "refreshModels": "Refresh models",
+    "refreshFailedToast": "Refresh failed: unable to connect to Daemon or query runtime status",
+    "refreshSuccessToast": "Refreshed available model lists for all engines",
+    "saveFailedToast": "Failed to save Sub-session routing settings",
+    "guidance": {
+      "title": "Sub-session selection preference (natural language)",
+      "configured": "Configured",
+      "defaultPolicy": "Using system default",
+      "desc": "Tell the Main session your cost and delegation preferences in plain language (no need to hardcode versions; new models work automatically). Used directly during dynamic routing.",
+      "placeholder": "Example:\n- Route small tasks, docs, and simple tests to affordable or free models in OpenCode or Claude Code (DeepSeek / GLM / Kimi, etc.)\n- Use the latest flagship Codex model + high for code review, or cross-review with a different Agent",
+      "clear": "Clear",
+      "clearedToast": "Cleared custom routing guidance",
+      "save": "Save preference",
+      "savedToast": "Saved Sub-session routing guidance",
+      "templates": {
+        "latest": {
+          "label": "+ Prefer latest in family",
+          "text": "Within the same model family, prefer the latest version over superseded older releases."
+        },
+        "cheap": {
+          "label": "+ Save cost across engines",
+          "text": "For lightweight tasks like search, docs, simple tests, and small edits, prefer cost-effective or free models in OpenCode or Claude Code (e.g., DeepSeek, GLM, Kimi) with low/medium effort."
+        },
+        "crossReview": {
+          "label": "+ Cross-engine review",
+          "text": "For code review, prefer a different Agent than the author or the latest flagship model + high effort to avoid shared blind spots."
+        }
+      }
+    },
+    "guardrails": {
+      "maxEffortTitle": "Sub-session maximum reasoning effort",
+      "maxEffortAria": "Sub-session maximum reasoning effort",
+      "unlimited": "Unlimited",
+      "maxEffortDesc": "Prevents excessive high-tier reasoning usage during concurrent delegation. Requests above the cap are automatically downgraded with a notice.",
+      "maxEffortSetToast": "Sub-session max reasoning effort capped at {{value}}",
+      "maxEffortClearedToast": "Cleared Sub-session reasoning effort cap",
+      "allowlistTitle": "Allow only recommended / Main session models",
+      "allowlistAria": "Toggle model allowlist restriction",
+      "allowlistStrict": "Strict allowlist",
+      "allowlistFree": "Free dynamic routing",
+      "allowlistDesc": "Off by default so the Main session can choose from all available models (including new ones). When enabled, only models marked Recommended or the current Main session model are allowed.",
+      "allowlistOnToast": "Enabled Sub-session model allowlist guardrail",
+      "allowlistOffToast": "Switched back to free dynamic routing",
+      "inheritTitle": "Fallback to Main session model when unspecified (same engine)",
+      "inheritAria": "Toggle same-engine Main session model inheritance",
+      "inheritOn": "Enabled",
+      "inheritOff": "Disabled (recommended)",
+      "inheritDesc": "Off by default: cross-engine delegation never reuses the Main session model, leaving omitted models to the target Agent's default. Enable only if you want same-engine calls to inherit it.",
+      "inheritOnToast": "Enabled same-engine Main session model fallback",
+      "inheritOffToast": "Disabled same-engine model fallback"
+    },
+    "governance": {
+      "title": "Model governance & cost notes",
+      "counts": "{{recommended}} recommended · {{hidden}} hidden",
+      "descBefore": "Notes are sent directly to the Main session via ",
+      "descAfter": " (useful for tagging relay/Magpie custom models as \"free / fast / best for review\"). Hidden legacy models are filtered out and blocked or upgraded automatically.",
+      "runtimeTabsAria": "Browse models by engine",
+      "searchPlaceholder": "Filter model ID / provider / note...",
+      "filters": {
+        "all": "All",
+        "recommended": "Recommended",
+        "hidden": "Hidden"
+      },
+      "emptyFiltered": "No models match the current filter.",
+      "emptyRuntime": "No models detected for {{runtime}} yet. Click \"Refresh models\" in the top right.",
+      "freeBadge": "Free",
+      "cliDefaultBadge": "CLI default",
+      "recommendedBadge": "Recommended",
+      "hiddenBadge": "Hidden",
+      "modesSupported": "Modes: {{modes}}",
+      "modesUnsupported": "Reasoning effort not configurable",
+      "contextWindow": "Context {{size}}k",
+      "notePlaceholder": "Usage/cost note (e.g., free, fast & cheap, best for review)",
+      "noteSavedToast": "Saved note for {{model}}",
+      "noteClearedToast": "Cleared note for {{model}}",
+      "recommendHiddenTitle": "Hidden models cannot be marked as recommended",
+      "recommendTitle": "Mark as recommended (pinned in queries and selectors)",
+      "recommendOn": "Recommended",
+      "recommendOff": "Recommend",
+      "recommendOnToast": "Marked {{model}} as recommended",
+      "recommendOffToast": "Unmarked {{model}} as recommended",
+      "hideTitle": "Hidden models are excluded from listings and selectors, and blocked or upgraded to newer versions on dispatch",
+      "hideOn": "Hidden",
+      "hideOff": "Hide",
+      "hideOnToast": "Hidden legacy model {{model}}",
+      "hideOffToast": "Restored visibility for {{model}}"
+    },
+    "advanced": {
+      "summary": "Advanced: optional profile overrides (leave blank for dynamic routing)",
+      "countFixed": "{{count}} fixed",
+      "countDynamic": "Fully dynamic",
+      "descBefore": "Configure only when you want a specific ",
+      "descAfter": " (fast / coding / deep) to pin to an engine or model when none is specified. Keep blank otherwise so new models aren't blocked by old pins.",
+      "runtimeAria": "{{title}} engine",
+      "runtimePopover": "{{title}} · Select engine",
+      "runtimeAny": "Unpinned engine (dynamic)",
+      "runtimeUnavailable": "Unavailable",
+      "runtimeUpdatedToast": "Updated {{preset}} engine",
+      "modelAria": "{{title}} model",
+      "modelPopover": "{{title}} · Select model",
+      "modelSearchPlaceholder": "Search model name or ID...",
+      "modelAny": "Unpinned model (dynamic)",
+      "customBadge": "Custom",
+      "modelUpdatedToast": "Updated {{preset}} model",
+      "effortAria": "{{title}} reasoning effort",
+      "effortPopover": "{{title}} · Reasoning effort",
+      "effortUnsupported": "Current model does not support reasoning effort",
+      "effortDefault": "Default ({{effort}})",
+      "savedBadge": "Saved",
+      "effortUpdatedToast": "Updated {{preset}} reasoning effort",
+      "reset": "Reset",
+      "resetToast": "Cleared {{preset}} fixed override"
+    },
+    "presets": {
+      "fast": {
+        "title": "Lightweight / Explore",
+        "desc": "Optional fixed override: code search, docs, simple tests"
+      },
+      "coding": {
+        "title": "Standard Development",
+        "desc": "Optional fixed override: feature work, bug fixes, refactoring"
+      },
+      "deep": {
+        "title": "Architecture / Code Review",
+        "desc": "Optional fixed override: design, code review, deep audits"
+      }
+    }
+  },
+  "mcp": {
+    "categories": {
+      "all": "All",
+      "coding": "Coding",
+      "monitoring": "Monitoring",
+      "docs": "Docs & Projects",
+      "more": "More",
+      "custom": "Custom"
+    },
+    "presets": {
+      "context7": "Search up-to-date library and framework documentation",
+      "playwright": "Browser automation, screenshots, and E2E interaction",
+      "filesystem": "Securely access files in allowed local directories",
+      "github": "Repositories, issues, pull requests, and code search",
+      "sentry": "Error tracking, stack trace triage, and performance monitoring",
+      "postgres": "Read-only queries for PostgreSQL schemas and data",
+      "notion": "Search, read, and collaborate on Notion pages",
+      "linear": "Project management, issue tracking, and dev cycles",
+      "fetch": "Fetch web pages and convert them to clean Markdown",
+      "sequential-thinking": "Structured step-by-step reasoning and problem breakdown",
+      "brave-search": "Search the live web and local news"
+    },
+    "catalog": {
+      "title": "Add MCP Server",
+      "close": "Close",
+      "searchPlaceholder": "Search servers",
+      "customButton": "Custom server",
+      "customTitle": "Custom server",
+      "customSubtitle": "URL, command, or config",
+      "addedTag": "Added",
+      "addAgain": "Add again",
+      "add": "Add",
+      "empty": "No built-in templates match your search. Click \"+ Custom server\" in the top right to paste a URL, command, or JSON config."
+    },
+    "custom": {
+      "titleEdit": "Edit custom server",
+      "titleCreate": "Custom server",
+      "close": "Close",
+      "quickLabel": "Server URL, command, or config",
+      "quickPlaceholder": "https://... or npx ...",
+      "quickHelper": "Paste a server URL, launch command, or config, or fill in the details below",
+      "detectedMulti": "Detected {{count}} servers from JSON: {{names}}",
+      "detectedSingle": "Detected {{transport}} · Name: ",
+      "detailsToggle": "Edit details",
+      "nameLabel": "Server name *",
+      "namePlaceholder": "e.g., filesystem / github / context7",
+      "transportLabel": "Transport *",
+      "transportAria": "Transport",
+      "transportPopover": "Select MCP transport",
+      "stdioSublabel": "Local subprocess command",
+      "httpSublabel": "HTTP / Streamable HTTP",
+      "descLabel": "Description (optional)",
+      "descPlaceholder": "Briefly describe the tools this MCP provides",
+      "commandLabel": "Command *",
+      "commandPlaceholder": "e.g., npx, uvx, or node",
+      "argsLabel": "Arguments (one per line)",
+      "envLabel": "Environment variables (KEY=VALUE per line)",
+      "urlLabel": "Server URL *",
+      "headersLabel": "Headers (optional, Key: Value per line)",
+      "cancel": "Cancel",
+      "saving": "Saving...",
+      "save": "Save",
+      "addBatch": "Add {{count}} servers",
+      "add": "Add",
+      "errors": {
+        "nameRequired": "Enter a server name or paste a URL / command / JSON config above",
+        "commandRequired": "Launch command is required",
+        "urlRequired": "Server URL is required"
+      }
+    }
+  },
+  "skills": {
+    "title": "Local Skills",
+    "totalBadge": "{{count}} Skills",
+    "subtitle": "Browse and sync SKILL.md definitions across local and Bot workspaces",
+    "scannedSources": "Scanned {{count}} sources",
+    "sourcesBarAria": "Scanned source directories",
+    "sourcesLabel": "Filter by source: ",
+    "allSources": "All sources",
+    "scanning": "Scanning...",
+    "refreshScan": "Rescan",
+    "syncing": "Syncing...",
+    "syncBots": "Sync Bot skills",
+    "sourceFiltersAria": "Filter by skill type",
+    "sourceLabels": {
+      "all": "All",
+      "bot": "Bot-specific",
+      "global": "User global",
+      "builtin": "Built-in"
+    },
+    "clearSourceTitle": "Click to clear source filter",
+    "searchPlaceholder": "Search skill name, summary, or source...",
+    "searchAria": "Search skills",
+    "clearSearchAria": "Clear search",
+    "listAria": "Skills list",
+    "countAll": "{{count}} items",
+    "countFiltered": "Showing {{shown}} / {{total}}",
+    "sortAria": "Sort by",
+    "sortName": "Name",
+    "sortUpdated": "Recently updated",
+    "emptyScanning": "Scanning local skill directories...",
+    "emptyNone": "No local skills found. Add a folder with SKILL.md under ~/.agents/skills, ~/.claude/skills, or a Bot's skills/ directory.",
+    "emptyFiltered": "No skills match the current filter.",
+    "clearFilters": "Clear filters",
+    "noDesc": "No description. Click to view SKILL.md details.",
+    "detailAria": "Skill details",
+    "detailEmpty": "Select a skill on the left to inspect its SKILL.md and local path",
+    "viewModeAria": "View mode",
+    "modePreview": "Preview",
+    "modeRaw": "Raw",
+    "copied": "Copied",
+    "copyContent": "Copy raw",
+    "copyPath": "Copy path",
+    "loadingContent": "Reading SKILL.md...",
+    "summaryLabel": "Summary",
+    "time": {
+      "justNow": "Just now",
+      "minutesAgo": "{{count}}m ago",
+      "hoursAgo": "{{count}}h ago",
+      "daysAgo": "{{count}}d ago"
+    },
+    "toasts": {
+      "loadFailed": "Failed to load local skills",
+      "noBotsToSync": "No Bots available to sync",
+      "syncDone": "Synced skills for {{bots}} Bot(s) ({{linked}} new links)",
+      "syncFailed": "Failed to sync skills",
+      "pathCopied": "Skill path copied",
+      "contentCopied": "SKILL.md content copied",
+      "copyFailed": "Copy failed"
+    }
+  },
+  "usage": {
+    "title": "Usage",
+    "periods": {
+      "24h": "24h",
+      "7d": "7d",
+      "30d": "30d",
+      "12w": "12w",
+      "12m": "12m",
+      "all": "All",
+      "custom": "Custom"
+    },
+    "compactTabs": {
+      "overview": "Overview",
+      "models": "Models"
+    },
+    "currency": {
+      "cnyName": "CNY ¥",
+      "usdName": "USD $",
+      "switchTitle": "Displayed in {{currency}} — click to switch"
+    },
+    "refreshTitle": "Refresh usage",
+    "dateRange": {
+      "startAria": "Start date",
+      "endAria": "End date",
+      "to": "to",
+      "invalid": "Please select a valid date range"
+    },
+    "loading": "Loading usage…",
+    "loadError": "Unable to load usage right now",
+    "empty": "No token usage recorded in this period",
+    "cost": {
+      "tooltip": "Estimated at official pricing: {{primary}} ({{secondary}}){{unpricedNote}}\nClick to toggle ¥ / $",
+      "unpricedNote": "\nSome models lack official pricing and are excluded",
+      "noPriced": "No models with official pricing in this period",
+      "tablePricedTitle": "Official pricing (click to toggle ¥ / $)",
+      "tableUnpricedTitle": "Official pricing unavailable for this model"
+    },
+    "peak": {
+      "noon": "12 PM",
+      "midnight": "12 AM",
+      "am": "{{hour}} AM",
+      "pm": "{{hour}} PM"
+    },
+    "metrics": {
+      "sessions": "Sessions",
+      "officialCost": "Est. cost",
+      "totalTokens": "Total tokens",
+      "activeDays": "Active days",
+      "peakHour": "Peak hour",
+      "topModel": "Top model",
+      "cacheHitRate": "Cache hit rate",
+      "output": "Output",
+      "records": "Records"
+    },
+    "ranking": {
+      "model": "Model",
+      "bot": "Bot",
+      "other": "Other",
+      "tooltipWithCost": "{{name}} · {{tokens}} tokens · Cost {{cost}}",
+      "tooltip": "{{name}} · {{tokens}} tokens"
+    },
+    "trend": {
+      "title": "Token trend · by {{unit}}",
+      "unitHour": "hour",
+      "unitYear": "year",
+      "unitMonth": "month",
+      "unitDay": "day",
+      "byBot": "By Bot",
+      "byModel": "By model",
+      "dailyAria": "Daily token usage per model over the last {{days}} days",
+      "heatAria": "Daily token usage over the last {{days}} days"
+    },
+    "axis": {
+      "hour": "{{value}}:00",
+      "year": "{{value}}",
+      "month": "{{value}}",
+      "monthDay": "{{month}}/{{day}}"
+    },
+    "models": {
+      "tooltipWithCost": "{{name}} · Input {{input}} · Output {{output}} · Cost {{cost}}",
+      "tooltip": "{{name}} · Input {{input}} · Output {{output}}",
+      "collapse": "Collapse",
+      "showMore": "Show {{count}} more"
+    },
+    "details": {
+      "title": "Usage details",
+      "prevPage": "Previous page",
+      "nextPage": "Next page",
+      "columns": {
+        "time": "Time",
+        "botChannel": "Bot / Session",
+        "engineModel": "Engine / Model",
+        "input": "Input",
+        "cached": "Cache read",
+        "output": "Output",
+        "total": "Total",
+        "cost": "Cost"
+      }
+    },
+    "footnote": "Counts only records reported by engines. Input includes cache reads; costs are estimated from official model pricing (click an amount to toggle ¥ / $).",
+    "compactFoot": {
+      "models": "Last {{days}}d trend · {{period}} share",
+      "overview": "Avg {{avg}} tokens per active day",
+      "openAll": "All Bots · Usage details"
+    }
+  }
+}

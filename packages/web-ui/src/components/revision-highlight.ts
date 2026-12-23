@@ -1,4 +1,22 @@
 import type { MessageRevisionRecord } from "@haoagent/shared";
+import { i18n } from "../i18n/index.js";
+import zhCNEditor from "../locales/zh-CN/editor.json";
+
+function interpolate(template: string, vars?: Record<string, string | number>): string {
+  if (!vars) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
+    Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : `{{${k}}}`
+  );
+}
+
+function editorText(
+  getter: () => string,
+  fallback: string,
+  vars?: Record<string, string | number>
+): string {
+  if (i18n.isInitialized) return getter();
+  return interpolate(fallback, vars);
+}
 
 interface SourcePosition {
   start: { offset: number };
@@ -184,7 +202,10 @@ function makeMark(span: HighlightSpan, child: HastNode, isEnd: boolean): HastEle
       ...(isEnd ? { dataRevisionEnd: "true" } : {}),
       tabIndex: 0,
       role: "button",
-      ariaLabel: "已修订，点击查看对比或撤销",
+      ariaLabel: editorText(
+        () => i18n.t("editor:revisionHighlight.markAriaLabel"),
+        zhCNEditor.revisionHighlight.markAriaLabel
+      ),
     },
     children: [child],
   };
@@ -623,17 +644,33 @@ export function buildQuotePreview(rawText: string, maxLength: number): string {
  */
 export function formatQuotedReplyMarkdown(senderName: string, preview: string): string {
   const trimmed = preview.trim();
-  if (!trimmed) return `> 引用 ${senderName}`;
+  if (!trimmed) {
+    return editorText(
+      () => i18n.t("editor:revisionHighlight.quoteHeader", { senderName }),
+      zhCNEditor.revisionHighlight.quoteHeader,
+      { senderName }
+    );
+  }
 
   const hasBlockMath = /\$\$[\s\S]+?\$\$/.test(trimmed);
   const hasNewline = trimmed.includes("\n");
   if (!hasBlockMath && !hasNewline) {
-    return `> 引用 ${senderName}：${trimmed}`;
+    return editorText(
+      () => i18n.t("editor:revisionHighlight.quoteHeaderWithContent", { senderName, content: trimmed }),
+      zhCNEditor.revisionHighlight.quoteHeaderWithContent,
+      { senderName, content: trimmed }
+    );
   }
 
   // 把 `$$ ... $$` 拆成独立的 blockquote 块级公式行，其余文本保持在引用块内。
   const parts = trimmed.split(/(\$\$[\s\S]+?\$\$)/g);
-  const lines: string[] = [`> 引用 ${senderName}：`];
+  const lines: string[] = [
+    editorText(
+      () => i18n.t("editor:revisionHighlight.quoteHeaderBlock", { senderName }),
+      zhCNEditor.revisionHighlight.quoteHeaderBlock,
+      { senderName }
+    ),
+  ];
   for (const part of parts) {
     const seg = part.trim();
     if (!seg) continue;

@@ -6,6 +6,7 @@ import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import katex from "katex";
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   extractClipboardFiles,
   extractHtmlEmbeddedImages,
@@ -112,6 +113,7 @@ function parseHtmlToSlice(state: EditorState, html: string) {
 
 export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
   function RichComposer(props, ref) {
+    const { t } = useTranslation("editor");
     const mountRef = useRef<HTMLDivElement>(null);
     const editorRef = useRef<Editor | null>(null);
     const propsRef = useRef(props);
@@ -303,7 +305,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
             class: "composer-prosemirror",
             role: "textbox",
             "aria-multiline": "true",
-            "aria-label": "消息输入框",
+            "aria-label": t("richComposer.ariaLabel"),
             spellcheck: "false",
           },
           clipboardTextSerializer: (slice) => prosemirrorFragmentToMarkdown(slice.content),
@@ -737,25 +739,29 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
       editor.view.dispatch(editor.state.tr.setMeta("composerPlaceholderRefresh", props.placeholder));
     }, [props.placeholder]);
 
+    useEffect(() => {
+      editorRef.current?.view.dom.setAttribute("aria-label", t("richComposer.ariaLabel"));
+    }, [t]);
+
     return (
       <div className="composer-editor-shell">
         <div
           ref={mountRef}
           className="composer-editor-mount"
-          aria-description={props.completion ? `Tab 补全：${props.completion}` : undefined}
+          aria-description={props.completion ? t("richComposer.tabCompletionAria", { completion: props.completion }) : undefined}
         />
         {mathEdit && (
-          <div className="composer-math-popover" role="dialog" aria-label="编辑数学公式">
+          <div className="composer-math-popover" role="dialog" aria-label={t("richComposer.editMathAria")}>
             <div className="composer-math-popover-row">
               <span className="composer-math-popover-badge">
-                {mathEdit.display ? "块级公式" : "行内公式"}
+                {mathEdit.display ? t("richComposer.blockMath") : t("richComposer.inlineMath")}
               </span>
               <input
                 ref={mathInputRef}
                 type="text"
                 className="composer-math-popover-input"
                 value={mathEdit.latex}
-                placeholder="输入 LaTeX 公式，例如 \sum_{i=1}^{n} i"
+                placeholder={t("richComposer.latexPlaceholder")}
                 onChange={(e) =>
                   setMathEdit((cur) => (cur ? { ...cur, latex: e.target.value } : null))
                 }
@@ -775,14 +781,14 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
                 className="composer-math-popover-btn primary"
                 onClick={applyMathEdit}
               >
-                应用
+                {t("richComposer.apply")}
               </button>
               <button
                 type="button"
                 className="composer-math-popover-btn danger"
                 onClick={deleteMathNode}
               >
-                删除
+                {t("richComposer.delete")}
               </button>
               <button
                 type="button"
@@ -792,7 +798,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(
                   requestAnimationFrame(() => editorRef.current?.commands.focus());
                 }}
               >
-                取消
+                {t("richComposer.cancel")}
               </button>
             </div>
             {mathPreviewHtml && (

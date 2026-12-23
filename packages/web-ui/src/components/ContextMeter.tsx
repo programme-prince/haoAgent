@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../api.js";
 import {
   supportsRuntimeNativeContext,
@@ -210,6 +211,7 @@ interface MeterProps {
 }
 
 export function ContextMeter(props: MeterProps) {
+  const { t } = useTranslation("activity");
   const hasNativeContext = (
     Boolean(props.nativeContextEnabled) ||
     supportsRuntimeNativeContext(props.runtimeType, props.runtime?.capabilities)
@@ -292,16 +294,20 @@ export function ContextMeter(props: MeterProps) {
   );
 
   const remoteEstimate = props.remoteCli && !breakdown.isExactTotal;
-  const meterLabel = remoteEstimate ? "远端上下文估算" : props.remoteCli ? "远端上下文已用" : "上下文已用";
+  const meterLabel = remoteEstimate
+    ? t("contextMeter.remoteEstimate")
+    : props.remoteCli
+      ? t("contextMeter.remoteUsed")
+      : t("contextMeter.localUsed");
   const tone =
     breakdown.percent >= 85 ? "high" : breakdown.percent >= 65 ? "warn" : "ok";
   const circ = 2 * Math.PI * 6.2;
 
   const segments = useMemo(() => {
     const raw = [
-      { key: "system", label: "系统提示词", tokens: breakdown.systemTokens, cls: "ctx-seg-system" },
-      { key: "tools", label: "工具定义", tokens: breakdown.toolDefTokens, cls: "ctx-seg-tools" },
-      { key: "messages", label: "对话消息", tokens: breakdown.conversationTokens, cls: "ctx-seg-messages" },
+      { key: "system", label: t("contextMeter.segments.system"), tokens: breakdown.systemTokens, cls: "ctx-seg-system" },
+      { key: "tools", label: t("contextMeter.segments.tools"), tokens: breakdown.toolDefTokens, cls: "ctx-seg-tools" },
+      { key: "messages", label: t("contextMeter.segments.messages"), tokens: breakdown.conversationTokens, cls: "ctx-seg-messages" },
     ];
     const sum = raw.reduce((acc, s) => acc + s.tokens, 0);
     const scale = sum > breakdown.limit && sum > 0 ? breakdown.limit / sum : 1;
@@ -309,11 +315,14 @@ export function ContextMeter(props: MeterProps) {
       ...seg,
       widthPct: breakdown.limit > 0 ? ((seg.tokens * scale) / breakdown.limit) * 100 : 0,
     }));
-  }, [breakdown]);
+  }, [breakdown, t]);
 
   const quotaText = breakdown.hasActiveUsage
     ? `${breakdown.isExactTotal ? "" : "~"}${formatTokenCount(breakdown.total)} / ${formatTokenCount(breakdown.limit)}`
-    : `预置 ~${formatTokenCount(breakdown.baselineTotal)} / ${formatTokenCount(breakdown.limit)}`;
+    : t("contextMeter.baselineQuota", {
+        baseline: formatTokenCount(breakdown.baselineTotal),
+        limit: formatTokenCount(breakdown.limit),
+      });
 
   const stats = props.stats ?? null;
   const currency: CostCurrency = props.currency ?? "CNY";
@@ -401,13 +410,13 @@ export function ContextMeter(props: MeterProps) {
         </div>
 
         {remoteEstimate && breakdown.hasActiveUsage && (
-          <div className="ctx-tip-hint">远端上下文不可用，暂按消息估算，压缩后可能有偏差。</div>
+          <div className="ctx-tip-hint">{t("contextMeter.remoteUnavailableHint")}</div>
         )}
         {props.remoteCli && breakdown.isExactTotal && !usage?.window && !remoteWindow && (
-          <div className="ctx-tip-hint">已用量来自远端 CLI，窗口大小为估算值。</div>
+          <div className="ctx-tip-hint">{t("contextMeter.remoteWindowEstimateHint")}</div>
         )}
         {props.remoteCli && stats?.unpricedModels.some(id => /^group\//i.test(id)) && (
-          <div className="ctx-tip-hint">远端路由模型的实际模型未知，费用合计未包含这部分用量。</div>
+          <div className="ctx-tip-hint">{t("contextMeter.remoteRoutedModelHint")}</div>
         )}
 
         {hasSessionStats && stats && (
@@ -415,31 +424,33 @@ export function ContextMeter(props: MeterProps) {
             <div className="ctx-tip-metric ctx-tip-metric-wide">
               <span
                 className="ctx-tip-metric-label"
-                title="所有轮次耗时之和：含模型生成与工具执行，已扣除审批人工等待，不含排队等待"
+                title={t("contextMeter.totalDurationTitle")}
               >
-                总用时
+                {t("contextMeter.totalDuration")}
               </span>
               <span className="ctx-tip-metric-val">
                 {formatSessionDuration(liveDurationMs)}
               </span>
               <span className="ctx-tip-metric-sub">
-                生成 {formatSessionDuration(stats.genMs ?? 0)} + 工具执行{" "}
-                {formatSessionDuration(stats.toolMs ?? 0)} + 审批等待{" "}
-                {formatSessionDuration(stats.approvalWaitMs ?? 0)}
+                {t("contextMeter.durationBreakdown", {
+                  gen: formatSessionDuration(stats.genMs ?? 0),
+                  tool: formatSessionDuration(stats.toolMs ?? 0),
+                  approval: formatSessionDuration(stats.approvalWaitMs ?? 0),
+                })}
               </span>
             </div>
             <div className="ctx-tip-metric">
-              <span className="ctx-tip-metric-label" title="每步从开始请求到收到首个 token 的平均耗时 (TTFT)">
-                每步首 token (TTFT)
+              <span className="ctx-tip-metric-label" title={t("contextMeter.ttftTitle")}>
+                {t("contextMeter.ttft")}
               </span>
               <span className="ctx-tip-metric-val">{formatTtft(stats.avgTtftMs)}</span>
             </div>
             <div className="ctx-tip-metric">
-              <span className="ctx-tip-metric-label">输出速度 (TPS)</span>
+              <span className="ctx-tip-metric-label">{t("contextMeter.tps")}</span>
               <span className="ctx-tip-metric-val">{formatTps(stats.outputTps)}</span>
             </div>
             <div className="ctx-tip-metric">
-              <span className="ctx-tip-metric-label">费用</span>
+              <span className="ctx-tip-metric-label">{t("contextMeter.cost")}</span>
               {props.onToggleCurrency ? (
                 <button
                   type="button"
@@ -459,16 +470,16 @@ export function ContextMeter(props: MeterProps) {
               )}
             </div>
             <div className="ctx-tip-metric">
-              <span className="ctx-tip-metric-label">缓存命中</span>
+              <span className="ctx-tip-metric-label">{t("contextMeter.cacheHit")}</span>
               <span className="ctx-tip-metric-val">
                 {formatCacheHitRate(stats.cacheHitRate)}
               </span>
             </div>
             {stats.byModel.length > 1 && (
               <div className="ctx-tip-metric">
-                <span className="ctx-tip-metric-label">涉及模型</span>
+                <span className="ctx-tip-metric-label">{t("contextMeter.modelsInvolved")}</span>
                 <span className="ctx-tip-metric-val" title={costTitle}>
-                  {stats.byModel.length} 个
+                  {t("contextMeter.modelCount", { count: stats.byModel.length })}
                 </span>
               </div>
             )}
@@ -477,18 +488,22 @@ export function ContextMeter(props: MeterProps) {
 
         {usage?.lastCompaction && (
           <div className="ctx-tip-foot">
-            <span>{usage.lastCompaction.automatic ? "上次自动压缩后" : "上次压缩后"}</span>
+            <span>
+              {usage.lastCompaction.automatic
+                ? t("contextMeter.lastAutoCompaction")
+                : t("contextMeter.lastCompaction")}
+            </span>
             <span className="ctx-tip-legend-val">
               {usage.lastCompaction.tokens != null
                 ? formatTokenCount(usage.lastCompaction.tokens)
-                : "未报告"}
+                : t("contextMeter.notReported")}
             </span>
           </div>
         )}
 
         {breakdown.percent >= 75 && (
           <div className="ctx-tip-hint">
-            上下文占用偏高，可随时开启新会话释放空间
+            {t("contextMeter.highUsageHint")}
           </div>
         )}
       </div>

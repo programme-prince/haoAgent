@@ -160,12 +160,12 @@ export function SidebarContextMenu(props: {
   const rows: MenuRow[] = [];
   const target = menu.target;
   if (target.kind !== "bot" && !target.channel.archived) {
-    rows.push({ key: "group-session", label: "加入或移出会话组", icon: <IconListTree />,
+    rows.push({ key: "group-session", label: t("sidebar.groupSession"), icon: <IconListTree />,
       onClick: () => props.onGroupSession(target.channel) });
   }
 
   const addChildActions = (botId: string, parentId: string) => {
-    rows.push({ type: "session", key: "child", label: "新建分会话",
+    rows.push({ type: "session", key: "child", label: t("sidebar.newChildSession"),
       disabled: target.kind !== "group" && target.bot?.enabled === false,
       create: rt => props.onCreateChild(botId, parentId, rt) });
   };
@@ -174,28 +174,28 @@ export function SidebarContextMenu(props: {
     rows.push(
       {
         key: "rename",
-        label: t("actions.rename", "重命名"),
+        label: t("actions.rename"),
         icon: <IconEdit size={14} />,
         onClick: () => props.onRenameBot(bot),
       },
       {
         key: "new-session",
         type: "session",
-        label: t("sidebar.newMainSession", "新建主会话"),
+        label: t("sidebar.newMainSession"),
         disabled: !bot.enabled,
         create: rt => props.onCreateSession(bot, rt),
       },
-      ...(bot.enabled ? [{ key: "worktree", label: t("sidebar.newWorktreeSession", "在 Worktree 中新建会话"), icon: <IconGitFork size={14} />,
+      ...(bot.enabled ? [{ key: "worktree", label: t("sidebar.newWorktreeSession"), icon: <IconGitFork size={14} />,
         onClick: () => props.onWorktree(bot) }] : []),
       {
         key: "settings",
-        label: t("sidebar.botSettings", "Bot 设置..."),
+        label: t("sidebar.botSettings"),
         icon: <IconSettings size={14} />,
         onClick: () => props.onOpenBotSettings(bot),
       },
       {
         key: "toggle-enabled",
-        label: bot.enabled ? t("sidebar.pauseBot", "暂停 Bot") : t("sidebar.resumeBot", "恢复 Bot"),
+        label: bot.enabled ? t("sidebar.pauseBot") : t("sidebar.resumeBot"),
         icon: bot.enabled ? <IconPause size={14} /> : <IconPlay size={14} />,
         onClick: () => props.onToggleBotEnabled(bot),
       },
@@ -203,14 +203,14 @@ export function SidebarContextMenu(props: {
         ? [
             {
               key: "move-bot-up",
-              label: t("actions.moveUp", "上移"),
+              label: t("actions.moveUp"),
               icon: <IconArrowUp size={14} />,
               disabled: !(props.canReorderBot ? props.canReorderBot(bot, "up") : true),
               onClick: () => props.onReorderBot?.(bot, "up"),
             },
             {
               key: "move-bot-down",
-              label: t("actions.moveDown", "下移"),
+              label: t("actions.moveDown"),
               icon: <IconArrowDown size={14} />,
               disabled: !(props.canReorderBot ? props.canReorderBot(bot, "down") : true),
               onClick: () => props.onReorderBot?.(bot, "down"),
@@ -226,8 +226,8 @@ export function SidebarContextMenu(props: {
       rows.push({
         key: "toggle-sessions",
         label: collapsed
-          ? t("sidebar.expandSessions", { count: sessionsCount, defaultValue: `展开会话 (${sessionsCount})` })
-          : t("sidebar.collapseSessions", "收起会话"),
+          ? t("sidebar.expandSessions", { count: sessionsCount })
+          : t("sidebar.collapseSessions"),
         icon: collapsed ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />,
         onClick: () => props.onToggleBotCollapsed(bot),
       });
@@ -236,7 +236,7 @@ export function SidebarContextMenu(props: {
     rows.push(
       {
         key: "copy-path",
-        label: t("sidebar.copyPath", "复制路径"),
+        label: t("sidebar.copyPath"),
         icon: <IconCopy size={14} />,
         onClick: () => props.onCopyBotPath(bot),
       }
@@ -244,12 +244,12 @@ export function SidebarContextMenu(props: {
     if (primary) {
       rows.push({
         key: "reset-main",
-        label: t("sidebar.resetMainContext", "重置主会话上下文"),
+        label: t("sidebar.resetMainContext"),
         icon: <IconRefresh size={14} />,
         onClick: () => props.onResetChannel(primary.id, primary.name),
       });
       if (primary.id === `ch_dm_${bot.id}`) rows.push({
-        key: "delete-home", label: t("sidebar.deleteDefaultMain", "删除默认主会话"), icon: <IconTrash size={14} />, danger: true,
+        key: "delete-home", label: t("sidebar.deleteDefaultMain"), icon: <IconTrash size={14} />, danger: true,
         onClick: () => props.onDeleteChannel(primary),
       });
     }
@@ -257,7 +257,7 @@ export function SidebarContextMenu(props: {
       { type: "divider", key: "div-2" },
       {
         key: "delete-bot",
-        label: t("sidebar.deleteBot", "删除 Bot"),
+        label: t("sidebar.deleteBot"),
         icon: <IconTrash size={14} />,
         danger: true,
         onClick: () => props.onDeleteBot(bot),
@@ -269,7 +269,7 @@ export function SidebarContextMenu(props: {
     if (!channel.archived && props.onCloseSessionView) {
       rows.push({
         key: "close-session-view",
-        label: "关闭会话视图",
+        label: t("sidebar.closeSessionView"),
         icon: <IconXCircle size={14} />,
         onClick: () => props.onCloseSessionView?.(channel.id),
       });
@@ -280,7 +280,7 @@ export function SidebarContextMenu(props: {
     if (!channel.archived && props.onTogglePinChannel) {
       rows.push({
         key: "toggle-pin-session",
-        label: channel.pinnedAt ? "取消置顶" : "置顶会话",
+        label: channel.pinnedAt ? t("sidebar.unpin") : t("sidebar.pinSession"),
         icon: <IconPin size={14} />,
         onClick: () => props.onTogglePinChannel?.(channel),
       });
@@ -288,14 +288,14 @@ export function SidebarContextMenu(props: {
     if (!isHomeSession && !channel.archived) {
       rows.push({
         key: "rename-session",
-        label: "重命名会话",
+        label: t("sidebar.renameSession"),
         icon: <IconEdit size={14} />,
         onClick: () => props.onRenameChannel(channel),
       });
     }
     if (!channel.archived) rows.push({
       key: "reset-session",
-      label: isHomeSession ? "重置默认主会话上下文" : "重置会话上下文",
+      label: isHomeSession ? t("sidebar.resetDefaultMainContext") : t("sidebar.resetSessionContext"),
       icon: <IconRefresh size={14} />,
       onClick: () =>
         props.onResetChannel(
@@ -307,7 +307,7 @@ export function SidebarContextMenu(props: {
       const isMuted = props.mutedChannelIds?.includes(channel.id) ?? false;
       rows.push({
         key: "toggle-mute-session",
-        label: isMuted ? "取消静音通知" : "静音通知",
+        label: isMuted ? t("sidebar.unmuteNotifications") : t("sidebar.muteNotifications"),
         icon: isMuted ? <IconBell size={14} /> : <IconBellOff size={14} />,
         onClick: () => props.onToggleMuteChannel?.(channel.id),
       });
@@ -315,7 +315,7 @@ export function SidebarContextMenu(props: {
     if (!isHomeSession) {
       rows.push({
         key: channel.archived ? "restore-session" : "archive-session",
-        label: channel.archived ? "恢复会话" : "归档会话",
+        label: channel.archived ? t("sidebar.restoreSession") : t("sidebar.archiveSession"),
         icon: <IconFolder size={14} />,
         onClick: () => channel.archived
           ? props.onRestoreChannel(channel)
@@ -326,7 +326,7 @@ export function SidebarContextMenu(props: {
       { type: "divider", key: "div-1" },
       {
         key: "delete-session",
-        label: isHomeSession ? "删除默认主会话" : "删除会话",
+        label: isHomeSession ? t("sidebar.deleteDefaultMain") : t("sidebar.deleteSession"),
         icon: <IconTrash size={14} />,
         danger: true,
         onClick: () => props.onDeleteChannel(channel),
@@ -339,7 +339,7 @@ export function SidebarContextMenu(props: {
         ? [
             {
               key: "toggle-pin-group",
-              label: channel.pinnedAt ? "取消置顶" : "置顶群聊",
+              label: channel.pinnedAt ? t("sidebar.unpin") : t("sidebar.pinGroup"),
               icon: <IconPin size={14} />,
               onClick: () => props.onTogglePinChannel?.(channel),
             },
@@ -349,19 +349,19 @@ export function SidebarContextMenu(props: {
         ? [
             {
               key: "rename-group",
-              label: "重命名群聊",
+              label: t("sidebar.renameGroup"),
               icon: <IconEdit size={14} />,
               onClick: () => props.onRenameChannel(channel),
             },
             {
               key: "copy-group-path",
-              label: "复制路径",
+              label: t("sidebar.copyPath"),
               icon: <IconCopy size={14} />,
               onClick: () => props.onCopyChannelPath(channel),
             },
             {
               key: "reset-group",
-              label: "重置群聊上下文",
+              label: t("sidebar.resetGroupContext"),
               icon: <IconRefresh size={14} />,
               onClick: () => props.onResetChannel(channel.id, channel.name),
             },
@@ -369,7 +369,7 @@ export function SidebarContextMenu(props: {
               ? [
                   {
                     key: "toggle-mute-group",
-                    label: props.mutedChannelIds?.includes(channel.id) ? "取消静音通知" : "静音通知",
+                    label: props.mutedChannelIds?.includes(channel.id) ? t("sidebar.unmuteNotifications") : t("sidebar.muteNotifications"),
                     icon: props.mutedChannelIds?.includes(channel.id) ? (
                       <IconBell size={14} />
                     ) : (
@@ -383,7 +383,7 @@ export function SidebarContextMenu(props: {
         : []),
       {
         key: channel.archived ? "restore-group" : "archive-group",
-        label: channel.archived ? "恢复群聊" : "归档群聊",
+        label: channel.archived ? t("sidebar.restoreGroup") : t("sidebar.archiveGroup"),
         icon: <IconFolder size={14} />,
         onClick: () =>
           channel.archived
@@ -393,7 +393,7 @@ export function SidebarContextMenu(props: {
       { type: "divider", key: "div-1" },
       {
         key: "delete-group",
-        label: "删除群聊",
+        label: t("sidebar.deleteGroup"),
         icon: <IconTrash size={14} />,
         danger: true,
         onClick: () => props.onDeleteChannel(channel),
@@ -452,7 +452,7 @@ export function SidebarContextMenu(props: {
                   onClick={() => { onClose(); row.create(rt.type); }}>
                   <RuntimeBrandIcon type={rt.type} size={16} />{rt.label}
                 </button>
-              ) : <span className="session-runtime-empty">{row.key === "child" && props.childRuntimes ? props.childRuntimeHint : "未检测到可用 Agent"}</span>}
+              ) : <span className="session-runtime-empty">{row.key === "child" && props.childRuntimes ? props.childRuntimeHint : t("sidebar.noAvailableAgent")}</span>}
             </div>}
           </div>
         ) : "type" in row ? (

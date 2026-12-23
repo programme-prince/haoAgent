@@ -1,4 +1,6 @@
 import type { TerminalShell } from "@haoagent/shared";
+import { i18n } from "./i18n/index.js";
+import zhCNTerminal from "./locales/zh-CN/terminal.json";
 
 export type ShellFamily = "powershell" | "cmd" | "bash";
 
@@ -13,6 +15,17 @@ export const shellFamilyNames: Record<ShellTarget, string> = {
 };
 
 const shellTargets: ShellTarget[] = ["powershell", "cmd", "bash", "git-bash"];
+
+function tCheat(key: string): string {
+  if (i18n.isInitialized) {
+    return (i18n.t as unknown as (k: string) => string)(`terminal:${key}`);
+  }
+  let cur: unknown = zhCNTerminal;
+  for (const part of key.split(".")) {
+    cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
+  }
+  return typeof cur === "string" ? cur : key;
+}
 
 /** WSL 与普通 Unix shell 按 Bash 族展示；Git Bash 单独标记以便覆盖命令。 */
 export function shellFamily(shell: TerminalShell): ShellFamily {
@@ -30,14 +43,26 @@ export type CheatCategory = "files" | "text" | "process" | "network" | "system" 
 export const cheatCategories: CheatCategory[] = ["files", "text", "process", "network", "system", "git", "tools"];
 
 export const cheatCategoryNames: Record<CheatCategory, string> = {
-  files: "文件与目录",
-  text: "搜索与文本",
-  process: "进程与端口",
-  network: "网络",
-  system: "系统与环境",
-  git: "Git",
-  tools: "包管理与工具",
+  files: "cheatsheet.categories.files",
+  text: "cheatsheet.categories.text",
+  process: "cheatsheet.categories.process",
+  network: "cheatsheet.categories.network",
+  system: "cheatsheet.categories.system",
+  git: "cheatsheet.categories.git",
+  tools: "cheatsheet.categories.tools",
 };
+
+export function cheatCategoryLabel(category: CheatCategory): string {
+  return tCheat(cheatCategoryNames[category]);
+}
+
+export function cheatEntryTitle(entry: CheatEntry): string {
+  return tCheat(entry.title);
+}
+
+export function cheatEntryNote(entry: CheatEntry): string | undefined {
+  return entry.note ? tCheat(entry.note) : undefined;
+}
 
 export interface CheatEntry {
   id: string;
@@ -61,83 +86,83 @@ export const cheatEntries: CheatEntry[] = [
   {
     id: "list",
     category: "files",
-    title: "列出目录内容",
+    title: "cheatsheet.entries.list.title",
     commands: { powershell: "Get-ChildItem", cmd: "dir", bash: "ls -la" },
-    note: "PowerShell 里 ls 和 dir 都是 Get-ChildItem 的别名。",
+    note: "cheatsheet.entries.list.note",
     tags: ["ls", "dir", "gci"],
   },
   {
     id: "cd",
     category: "files",
-    title: "切换目录",
+    title: "cheatsheet.entries.cd.title",
     commands: { powershell: "Set-Location D:\\work", cmd: "cd /d D:\\work", bash: "cd path/to/dir" },
-    note: "CMD 跨盘符要加 /d；WSL 访问 D 盘走 /mnt/d。",
+    note: "cheatsheet.entries.cd.note",
     tags: ["cd", "chdir"],
   },
   {
     id: "pwd",
     category: "files",
-    title: "显示当前目录",
+    title: "cheatsheet.entries.pwd.title",
     commands: { powershell: "Get-Location", cmd: "cd", bash: "pwd" },
     tags: ["pwd", "cwd"],
   },
   {
     id: "mkdir",
     category: "files",
-    title: "创建目录（含多级）",
+    title: "cheatsheet.entries.mkdir.title",
     commands: { powershell: "New-Item -ItemType Directory -Force -Path src\\utils", cmd: "mkdir src\\utils", bash: "mkdir -p src/utils" },
     tags: ["mkdir", "md"],
   },
   {
     id: "remove-file",
     category: "files",
-    title: "删除文件",
+    title: "cheatsheet.entries.remove-file.title",
     commands: { powershell: "Remove-Item .\\old.log", cmd: "del old.log", bash: "rm old.log" },
     tags: ["del", "rm", "erase"],
   },
   {
     id: "remove-dir",
     category: "files",
-    title: "递归删除目录",
+    title: "cheatsheet.entries.remove-dir.title",
     commands: { powershell: "Remove-Item .\\dist -Recurse -Force", cmd: "rmdir /s /q dist", bash: "rm -rf dist" },
-    note: "删除不可恢复，执行前确认路径。",
+    note: "cheatsheet.entries.remove-dir.note",
     tags: ["rmdir", "rd", "rm -rf", "remove-item"],
   },
   {
     id: "copy",
     category: "files",
-    title: "复制文件或目录",
+    title: "cheatsheet.entries.copy.title",
     commands: { powershell: "Copy-Item .\\src .\\backup -Recurse", cmd: "xcopy src backup /E /I /Y", bash: "cp -r src backup" },
     tags: ["copy", "cp", "xcopy"],
   },
   {
     id: "move",
     category: "files",
-    title: "移动或重命名",
+    title: "cheatsheet.entries.move.title",
     commands: { powershell: "Move-Item .\\a.txt .\\b.txt", cmd: "move a.txt b.txt", bash: "mv a.txt b.txt" },
-    note: "CMD 里重命名也可写 ren a.txt b.txt。",
+    note: "cheatsheet.entries.move.note",
     tags: ["move", "mv", "ren", "rename"],
   },
   {
     id: "cat",
     category: "files",
-    title: "查看文件内容",
+    title: "cheatsheet.entries.cat.title",
     commands: { powershell: "Get-Content .\\README.md", cmd: "type README.md", bash: "cat README.md" },
     tags: ["cat", "type", "gc"],
   },
   {
     id: "find-files",
     category: "files",
-    title: "按名称查找文件",
+    title: "cheatsheet.entries.find-files.title",
     commands: { powershell: "Get-ChildItem -Recurse -Filter *.ts", cmd: "dir /s /b *.ts", bash: "find . -name \"*.ts\"" },
     tags: ["find", "where", "gci"],
   },
   {
     id: "open-explorer",
     category: "files",
-    title: "在文件资源管理器中打开当前目录",
+    title: "cheatsheet.entries.open-explorer.title",
     commands: { powershell: "Invoke-Item .", cmd: "explorer .", bash: "explorer.exe ." },
-    note: "WSL 下 explorer.exe 会打开 Windows 资源管理器并定位到当前目录。",
+    note: "cheatsheet.entries.open-explorer.note",
     tags: ["explorer", "open"],
   },
 
@@ -145,39 +170,39 @@ export const cheatEntries: CheatEntry[] = [
   {
     id: "grep",
     category: "text",
-    title: "在文件中搜索文本",
+    title: "cheatsheet.entries.grep.title",
     commands: { powershell: "Select-String -Pattern TODO -Path .\\src\\*.* -SimpleMatch", cmd: "findstr /s /n TODO src\\*.*", bash: "grep -rn TODO ." },
     tags: ["findstr", "grep", "rg", "select-string"],
   },
   {
     id: "head",
     category: "text",
-    title: "查看文件开头 N 行",
+    title: "cheatsheet.entries.head.title",
     commands: { powershell: "Get-Content .\\app.log -TotalCount 20", bash: "head -n 20 app.log" },
-    note: "Windows PowerShell 5.1 用 -TotalCount；PowerShell 7+ 也可写 -Head 20。CMD 的 more 是分页查看器而不是取前 N 行，容易卡在 -- More --，故不提供。",
+    note: "cheatsheet.entries.head.note",
     tags: ["head", "more"],
   },
   {
     id: "tail",
     category: "text",
-    title: "查看文件末尾并持续跟踪",
+    title: "cheatsheet.entries.tail.title",
     commands: { powershell: "Get-Content .\\app.log -Tail 20 -Wait", bash: "tail -n 20 -f app.log" },
-    note: "CMD 没有内置 tail，可用 PowerShell 或 Git Bash。",
+    note: "cheatsheet.entries.tail.note",
     tags: ["tail", "follow", "watch"],
   },
   {
     id: "line-count",
     category: "text",
-    title: "统计文件行数",
+    title: "cheatsheet.entries.line-count.title",
     commands: { powershell: "(Get-Content .\\app.log).Count", cmd: "find /c /v \"\" app.log", bash: "wc -l app.log" },
     tags: ["wc", "count", "lines"],
   },
   {
     id: "sort-unique",
     category: "text",
-    title: "排序并去重",
+    title: "cheatsheet.entries.sort-unique.title",
     commands: { powershell: "Get-Content .\\hosts.txt | Sort-Object -Unique", bash: "sort -u hosts.txt" },
-    note: "CMD 的 sort 只排序不去重，需要 PowerShell 或 Bash。",
+    note: "cheatsheet.entries.sort-unique.note",
     tags: ["sort", "uniq"],
   },
 
@@ -185,43 +210,43 @@ export const cheatEntries: CheatEntry[] = [
   {
     id: "process-list",
     category: "process",
-    title: "列出运行中的进程",
+    title: "cheatsheet.entries.process-list.title",
     commands: { powershell: "Get-Process", cmd: "tasklist", bash: "ps aux" },
     tags: ["tasklist", "ps", "process"],
   },
   {
     id: "kill-name",
     category: "process",
-    title: "按名称结束进程",
+    title: "cheatsheet.entries.kill-name.title",
     commands: { powershell: "Stop-Process -Name node -Force", cmd: "taskkill /IM node.exe /F", bash: "pkill -f node" },
     gitBash: "taskkill //IM node.exe //F",
-    note: "Git Bash 没有 pkill，需调用 taskkill，且参数里的 / 要写成 // 避免被 MSYS 当成路径转换。",
+    note: "cheatsheet.entries.kill-name.note",
     tags: ["taskkill", "kill", "stop-process"],
   },
   {
     id: "kill-pid",
     category: "process",
-    title: "按 PID 结束进程",
+    title: "cheatsheet.entries.kill-pid.title",
     commands: { powershell: "Stop-Process -Id 1234 -Force", cmd: "taskkill /PID 1234 /F", bash: "kill -9 1234" },
     tags: ["kill", "pid"],
   },
   {
     id: "port",
     category: "process",
-    title: "查看端口占用",
+    title: "cheatsheet.entries.port.title",
     commands: {
       powershell: "Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue",
       cmd: "netstat -ano | findstr :3000",
       bash: "ss -ltnp | grep :3000",
     },
     gitBash: "netstat -ano | grep :3000",
-    note: "Git Bash 没有 ss 和 lsof，改用系统 netstat；拿到 PID 后可再 taskkill 结束。",
+    note: "cheatsheet.entries.port.note",
     tags: ["netstat", "lsof", "port", "3000"],
   },
   {
     id: "which",
     category: "process",
-    title: "查看命令所在路径",
+    title: "cheatsheet.entries.which.title",
     commands: { powershell: "Get-Command node", cmd: "where node", bash: "which node" },
     tags: ["where", "which", "get-command"],
   },
@@ -230,28 +255,28 @@ export const cheatEntries: CheatEntry[] = [
   {
     id: "ping",
     category: "network",
-    title: "测试主机连通性",
+    title: "cheatsheet.entries.ping.title",
     commands: { powershell: "Test-Connection example.com", cmd: "ping example.com", bash: "ping -c 4 example.com" },
     gitBash: "ping -n 4 example.com",
-    note: "Git Bash 调用的是 Windows ping，`-c` 会报权限错误，要改用 `-n`。",
+    note: "cheatsheet.entries.ping.note",
     tags: ["ping", "test-connection"],
   },
   {
     id: "http-head",
     category: "network",
-    title: "查看 HTTP 响应头",
+    title: "cheatsheet.entries.http-head.title",
     commands: {
       powershell: "Invoke-WebRequest -Uri https://example.com -Method Head",
       cmd: "curl.exe -I https://example.com",
       bash: "curl -I https://example.com",
     },
-    note: "PowerShell 5.1 里 curl 是 Invoke-WebRequest 的别名，要调真实 curl 请写 curl.exe。",
+    note: "cheatsheet.entries.http-head.note",
     tags: ["curl", "http", "invoke-webrequest"],
   },
   {
     id: "download",
     category: "network",
-    title: "下载文件",
+    title: "cheatsheet.entries.download.title",
     commands: {
       powershell: "Invoke-WebRequest -Uri https://example.com/a.zip -OutFile a.zip",
       cmd: "curl.exe -L -o a.zip https://example.com/a.zip",
@@ -262,7 +287,7 @@ export const cheatEntries: CheatEntry[] = [
   {
     id: "dns",
     category: "network",
-    title: "解析域名",
+    title: "cheatsheet.entries.dns.title",
     commands: { powershell: "Resolve-DnsName example.com", cmd: "nslookup example.com", bash: "nslookup example.com" },
     tags: ["nslookup", "dig", "dns"],
   },
@@ -271,108 +296,108 @@ export const cheatEntries: CheatEntry[] = [
   {
     id: "env-list",
     category: "system",
-    title: "列出环境变量",
+    title: "cheatsheet.entries.env-list.title",
     commands: { powershell: "Get-ChildItem Env:", cmd: "set", bash: "env" },
     tags: ["env", "set", "environment"],
   },
   {
     id: "env-get",
     category: "system",
-    title: "读取环境变量",
+    title: "cheatsheet.entries.env-get.title",
     commands: { powershell: "$env:PATH", cmd: "echo %PATH%", bash: "echo $PATH" },
     tags: ["path", "echo"],
   },
   {
     id: "env-set",
     category: "system",
-    title: "设置当前会话环境变量",
+    title: "cheatsheet.entries.env-set.title",
     commands: { powershell: "$env:FOO = \"bar\"", cmd: "set FOO=bar", bash: "export FOO=bar" },
-    note: "只影响当前终端会话，关闭后失效。",
+    note: "cheatsheet.entries.env-set.note",
     tags: ["export", "set", "env"],
   },
   {
     id: "clear",
     category: "system",
-    title: "清屏",
+    title: "cheatsheet.entries.clear.title",
     commands: { powershell: "Clear-Host", cmd: "cls", bash: "clear" },
     tags: ["cls", "clear"],
   },
   {
     id: "help",
     category: "system",
-    title: "查看某个命令的帮助",
+    title: "cheatsheet.entries.help.title",
     commands: { powershell: "Get-Help Get-ChildItem -Examples", cmd: "help dir", bash: "man ls" },
     gitBash: "ls --help",
-    note: "Git Bash 通常不带 man，用 `--help`。各 Shell 的 help 只讲自己的命令；跨 Shell 对照请用本面板。",
+    note: "cheatsheet.entries.help.note",
     tags: ["help", "man", "get-help"],
   },
   {
     id: "history",
     category: "system",
-    title: "查看命令历史",
+    title: "cheatsheet.entries.history.title",
     commands: { powershell: "Get-History", cmd: "doskey /history", bash: "history" },
     tags: ["history", "doskey"],
   },
   {
     id: "version",
     category: "system",
-    title: "查看 Shell 版本",
+    title: "cheatsheet.entries.version.title",
     commands: { powershell: "$PSVersionTable.PSVersion", cmd: "ver", bash: "bash --version" },
     tags: ["version", "ver"],
   },
   {
     id: "execution-policy",
     category: "system",
-    title: "临时允许运行本地脚本",
+    title: "cheatsheet.entries.execution-policy.title",
     commands: { powershell: "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass" },
-    note: "仅对当前 PowerShell 会话生效；CMD 不需要这一步。",
+    note: "cheatsheet.entries.execution-policy.note",
     tags: ["executionpolicy", "script", "ps1"],
   },
 
   // Git（各 Shell 写法一致）
-  { id: "git-status", category: "git", title: "查看工作区状态", common: "git status -sb", tags: ["status"] },
-  { id: "git-diff", category: "git", title: "查看未暂存差异", common: "git diff", tags: ["diff"] },
-  { id: "git-add", category: "git", title: "暂存全部修改", common: "git add -A", tags: ["add", "stage"] },
-  { id: "git-commit", category: "git", title: "提交暂存修改", common: "git commit -m \"说明\"", tags: ["commit"] },
-  { id: "git-log", category: "git", title: "查看提交历史", common: "git log --oneline --graph -20", tags: ["log"] },
-  { id: "git-branch", category: "git", title: "查看本地分支", common: "git branch -vv", tags: ["branch"] },
-  { id: "git-switch", category: "git", title: "新建并切换分支", common: "git switch -c feature/name", tags: ["switch", "checkout"] },
-  { id: "git-pull", category: "git", title: "拉取并变基", common: "git pull --rebase", tags: ["pull", "rebase"] },
-  { id: "git-push", category: "git", title: "推送当前分支", common: "git push", tags: ["push"] },
-  { id: "git-stash", category: "git", title: "暂存当前改动", common: "git stash push -u", tags: ["stash"] },
-  { id: "git-stash-pop", category: "git", title: "恢复最近一次暂存", common: "git stash pop", tags: ["stash"] },
+  { id: "git-status", category: "git", title: "cheatsheet.entries.git-status.title", common: "git status -sb", tags: ["status"] },
+  { id: "git-diff", category: "git", title: "cheatsheet.entries.git-diff.title", common: "git diff", tags: ["diff"] },
+  { id: "git-add", category: "git", title: "cheatsheet.entries.git-add.title", common: "git add -A", tags: ["add", "stage"] },
+  { id: "git-commit", category: "git", title: "cheatsheet.entries.git-commit.title", common: "git commit -m \"说明\"", tags: ["commit"] },
+  { id: "git-log", category: "git", title: "cheatsheet.entries.git-log.title", common: "git log --oneline --graph -20", tags: ["log"] },
+  { id: "git-branch", category: "git", title: "cheatsheet.entries.git-branch.title", common: "git branch -vv", tags: ["branch"] },
+  { id: "git-switch", category: "git", title: "cheatsheet.entries.git-switch.title", common: "git switch -c feature/name", tags: ["switch", "checkout"] },
+  { id: "git-pull", category: "git", title: "cheatsheet.entries.git-pull.title", common: "git pull --rebase", tags: ["pull", "rebase"] },
+  { id: "git-push", category: "git", title: "cheatsheet.entries.git-push.title", common: "git push", tags: ["push"] },
+  { id: "git-stash", category: "git", title: "cheatsheet.entries.git-stash.title", common: "git stash push -u", tags: ["stash"] },
+  { id: "git-stash-pop", category: "git", title: "cheatsheet.entries.git-stash-pop.title", common: "git stash pop", tags: ["stash"] },
   {
     id: "git-unstage",
     category: "git",
-    title: "取消暂存（保留文件修改）",
+    title: "cheatsheet.entries.git-unstage.title",
     common: "git restore --staged .",
     tags: ["restore", "unstage", "reset"],
   },
   {
     id: "git-discard",
     category: "git",
-    title: "丢弃工作区修改",
+    title: "cheatsheet.entries.git-discard.title",
     common: "git restore .",
-    note: "不可撤销，执行前先用 git diff 确认改动。",
+    note: "cheatsheet.entries.git-discard.note",
     tags: ["restore", "discard", "checkout"],
   },
 
   // 包管理与工具
-  { id: "node-version", category: "tools", title: "查看 Node 版本", common: "node -v", tags: ["node", "version"] },
-  { id: "pnpm-install", category: "tools", title: "安装依赖", common: "pnpm install", tags: ["npm", "install", "deps"] },
-  { id: "pnpm-scripts", category: "tools", title: "查看可用脚本", common: "pnpm run", tags: ["scripts", "npm run"] },
-  { id: "pnpm-build", category: "tools", title: "运行构建脚本", common: "pnpm run build", tags: ["build", "script"] },
-  { id: "venv-create", category: "tools", title: "创建 Python 虚拟环境", common: "python -m venv .venv", tags: ["python", "venv"] },
+  { id: "node-version", category: "tools", title: "cheatsheet.entries.node-version.title", common: "node -v", tags: ["node", "version"] },
+  { id: "pnpm-install", category: "tools", title: "cheatsheet.entries.pnpm-install.title", common: "pnpm install", tags: ["npm", "install", "deps"] },
+  { id: "pnpm-scripts", category: "tools", title: "cheatsheet.entries.pnpm-scripts.title", common: "pnpm run", tags: ["scripts", "npm run"] },
+  { id: "pnpm-build", category: "tools", title: "cheatsheet.entries.pnpm-build.title", common: "pnpm run build", tags: ["build", "script"] },
+  { id: "venv-create", category: "tools", title: "cheatsheet.entries.venv-create.title", common: "python -m venv .venv", tags: ["python", "venv"] },
   {
     id: "venv-activate",
     category: "tools",
-    title: "激活 Python 虚拟环境",
+    title: "cheatsheet.entries.venv-activate.title",
     commands: { powershell: ".\\.venv\\Scripts\\Activate.ps1", cmd: ".venv\\Scripts\\activate.bat", bash: "source .venv/bin/activate" },
     gitBash: "source .venv/Scripts/activate",
-    note: "Windows 上创建的 venv 用 Scripts/，Git Bash 里也要走 Scripts 而不是 bin。",
+    note: "cheatsheet.entries.venv-activate.note",
     tags: ["python", "venv", "activate"],
   },
-  { id: "docker-ps", category: "tools", title: "查看运行中的容器", common: "docker ps", tags: ["docker", "container"] },
+  { id: "docker-ps", category: "tools", title: "cheatsheet.entries.docker-ps.title", common: "docker ps", tags: ["docker", "container"] },
 ];
 
 /** 取指定目标下的写法；Git Bash 优先用专属覆盖，`""` 表示该目标无等价命令。 */
@@ -412,11 +437,11 @@ export function filterCheats(query: string, _target: ShellTarget): CheatEntry[] 
   if (tokens.length === 0) return cheatEntries;
   return cheatEntries.filter((entry) => {
     const haystack = [
-      entry.title,
-      entry.note ?? "",
+      cheatEntryTitle(entry),
+      cheatEntryNote(entry) ?? "",
       entry.common ?? "",
       entry.gitBash ?? "",
-      cheatCategoryNames[entry.category],
+      cheatCategoryLabel(entry.category),
       ...(entry.tags ?? []),
       ...Object.values(entry.commands ?? {}),
     ]

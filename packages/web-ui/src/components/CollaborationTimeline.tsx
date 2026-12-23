@@ -1,4 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import type { BotConfig, ChannelRecord, MessageRecord, WorkItemRecord } from "@haoagent/shared";
 import {
   buildCollaborationTimeline,
@@ -43,7 +45,7 @@ function renderAvatarBadge(avatar: TimelineAvatar, dimmed = false) {
     return (
       <span
         className={`tl-badge tl-badge-user ${dimmed ? "dimmed" : ""}`}
-        title="你"
+        title={i18n.t("activity:timeline.userTitle")}
       >
         <IconUser size={12} />
       </span>
@@ -111,6 +113,7 @@ export function CollaborationTimeline(props: {
   onJumpToMessage?: (messageId: string) => void;
   onJumpToSession?: (sessionId: string) => void;
 }) {
+  const { t } = useTranslation("activity");
   const {
     activeChannel,
     messages,
@@ -200,7 +203,7 @@ export function CollaborationTimeline(props: {
   }, [data.nodes, railWidth]);
 
   if (!activeChannel) {
-    return <div className="ins-empty">选中一个会话或协作群聊以查看时间线</div>;
+    return <div className="ins-empty">{t("timeline.selectChannelEmpty")}</div>;
   }
 
   const firstAnchorY = data.nodes.length > 0 ? (geom.anchors[data.nodes[0].id] ?? ANCHOR_OFFSET_Y) : 0;
@@ -451,7 +454,7 @@ export function CollaborationTimeline(props: {
             <div
               className={`tl-duration-pill tone-${edge.tone}`}
               style={{ left: xLane, top: pillY }}
-              title={`耗时 ${edge.durationLabel}`}
+              title={t("timeline.durationTitle", { duration: edge.durationLabel })}
             >
               {edge.durationLabel}
             </div>
@@ -589,14 +592,14 @@ export function CollaborationTimeline(props: {
   return (
     <div className="tl-panel">
       {/* Filter bar */}
-      <div className="tl-filter-bar" role="toolbar" aria-label="时间线筛选">
+      <div className="tl-filter-bar" role="toolbar" aria-label={t("timeline.filterAria")}>
         <button
           type="button"
           className={`tl-filter-chip ${filter === "all" ? "active" : ""}`}
           aria-pressed={filter === "all"}
           onClick={() => setFilter("all")}
         >
-          <span>任务</span>
+          <span>{t("timeline.filters.all")}</span>
           <span className="tl-filter-count">{data.counts.all}</span>
         </button>
         <button
@@ -605,7 +608,7 @@ export function CollaborationTimeline(props: {
           aria-pressed={filter === "collab"}
           onClick={() => setFilter("collab")}
         >
-          <span>协作</span>
+          <span>{t("timeline.filters.collab")}</span>
           <span className="tl-filter-count">{data.counts.collab}</span>
         </button>
         <button
@@ -616,7 +619,7 @@ export function CollaborationTimeline(props: {
           aria-pressed={filter === "issues"}
           onClick={() => setFilter("issues")}
         >
-          <span>需关注</span>
+          <span>{t("timeline.filters.issues")}</span>
           <span className="tl-filter-count">{data.counts.issues}</span>
         </button>
       </div>
@@ -629,17 +632,17 @@ export function CollaborationTimeline(props: {
           </div>
           <div className="tl-empty-title">
             {filter === "collab"
-              ? "已加载的记录中暂无协作分支"
+              ? t("timeline.empty.collabTitle")
               : filter === "issues"
-                ? "已加载的记录中没有异常"
-                : "当前会话暂无任务"}
+                ? t("timeline.empty.issuesTitle")
+                : t("timeline.empty.allTitle")}
           </div>
           <div className="tl-empty-desc">
             {filter === "collab"
-              ? "派发分会话、跨 Bot 委派或在群聊中接力协作时，分支轨迹会自动汇聚于此。"
+              ? t("timeline.empty.collabDesc")
               : filter === "issues"
-                ? "任务阻碍、执行异常和待处理事项会显示在这里。"
-                : "工作项、执行计划和派发任务会显示在这里。"}
+                ? t("timeline.empty.issuesDesc")
+                : t("timeline.empty.allDesc")}
           </div>
           {filter !== "all" && data.counts.all > 0 && (
             <button
@@ -647,7 +650,7 @@ export function CollaborationTimeline(props: {
               className="tl-empty-reset"
               onClick={() => setFilter("all")}
             >
-              查看全部 {data.counts.all} 条记录
+              {t("timeline.empty.viewAll", { count: data.counts.all })}
             </button>
           )}
         </div>
@@ -738,7 +741,11 @@ export function CollaborationTimeline(props: {
                       </div>
                     )}
 
-                    {node.finding && <div className="tl-card-status tone-warning" title={node.finding}>任务阻碍 · {node.finding}</div>}
+                    {node.finding && (
+                      <div className="tl-card-status tone-warning" title={node.finding}>
+                        {t("timeline.blockerPrefix", { finding: node.finding })}
+                      </div>
+                    )}
                     {node.statusText && (
                       <div className={`tl-card-status tone-${node.statusTone ?? node.tone}`}>
                         {node.statusText}
@@ -757,13 +764,16 @@ export function CollaborationTimeline(props: {
                             onJumpToMessage!(sourceMessageId!);
                           }}
                         >
-                          {node.findingMessageId || node.kind === "subsession_blocker" ? "↳ 查看阻碍原文" :
-                            node.reportMessageId || (node.kind === "subsession_report" && node.isIssue) ? "↳ 查看回报原文" : "↳ 查看原消息"}
+                          {node.findingMessageId || node.kind === "subsession_blocker"
+                            ? t("timeline.actions.viewBlocker")
+                            : node.reportMessageId || (node.kind === "subsession_report" && node.isIssue)
+                              ? t("timeline.actions.viewReport")
+                              : t("timeline.actions.viewMessage")}
                         </button>
                       )}
                       {node.findingMessageId && node.reportMessageId && onJumpToMessage && (
                         <button type="button" className="tl-action-link" onClick={() => onJumpToMessage(node.reportMessageId!)}>
-                          ↳ 查看回报原文
+                          {t("timeline.actions.viewReport")}
                         </button>
                       )}
                       {canJumpSession && (
@@ -775,7 +785,7 @@ export function CollaborationTimeline(props: {
                             onJumpToSession!(node.sessionId!);
                           }}
                         >
-                          ↳ 进入分会话
+                          {t("timeline.actions.enterSubsession")}
                         </button>
                       )}
                     </div>

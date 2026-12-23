@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   SUBSESSION_PRESET_KEYS,
   SUBSESSION_PROFILE_DEFAULT_EFFORTS,
@@ -49,47 +50,14 @@ const CEILING_EFFORT_OPTIONS: ReasoningEffort[] = [
   "persistent",
 ];
 
-const GUIDANCE_TEMPLATES: Array<{ label: string; text: string }> = [
-  {
-    label: "+ 同系优先最新",
-    text: "同系列模型优先选用最新版本号，避免选用已被新版本替代的旧型号。",
-  },
-  {
-    label: "+ 小任务省钱跨引擎",
-    text: "搜索、改文档、简单单测、局部小改等轻量任务，优先派给 OpenCode 或 Claude Code 下性价比高/免费的轻量模型（如 DeepSeek、GLM、Kimi 等）+ low/medium。",
-  },
-  {
-    label: "+ 异构交叉审查",
-    text: "代码审查（Code Review）优先选用与编写代码不同的 Agent 或同系最新主力模型 + high，避免同源盲区。",
-  },
-];
-
-const PRESET_META: Record<
-  SubsessionPresetKey,
-  { title: string; badge: string; desc: string }
-> = {
-  fast: {
-    title: "轻量 / 探索",
-    badge: "fast",
-    desc: "可选固定覆写：搜索代码、梳理文档、简单单测",
-  },
-  coding: {
-    title: "常规开发实现",
-    badge: "coding",
-    desc: "可选固定覆写：常规功能开发、修 Bug 与重构",
-  },
-  deep: {
-    title: "架构规划 / 代码审查",
-    badge: "deep",
-    desc: "可选固定覆写：方案设计、Code Review 与深度审计",
-  },
-};
+const GUIDANCE_TEMPLATE_KEYS = ["latest", "cheap", "crossReview"] as const;
 
 function ModelNoteInput(props: {
   value: string;
   disabled?: boolean;
   onCommit: (next: string) => void;
 }) {
+  const { t } = useTranslation("accounts");
   const [draft, setDraft] = useState(props.value);
   useEffect(() => {
     setDraft(props.value);
@@ -109,7 +77,7 @@ function ModelNoteInput(props: {
       value={draft}
       maxLength={120}
       disabled={props.disabled}
-      placeholder="用途/性价比备注（如：免费、便宜快、代码审查主力）"
+      placeholder={t("routing.governance.notePlaceholder")}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={commit}
       onKeyDown={(e) => {
@@ -127,6 +95,7 @@ export function SubsessionRoutingSettings(props: {
   onRefresh: (forceRuntimeRefresh?: boolean) => Promise<boolean | void>;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("accounts");
   const routing = useMemo(
     () => props.routing ?? cloneDefaultSubsessionRouting(),
     [props.routing]
@@ -180,7 +149,7 @@ export function SubsessionRoutingSettings(props: {
       await props.onRefresh();
       if (toastMsg) props.onToast(toastMsg);
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "保存分会话路由设置失败");
+      props.onToast(err instanceof Error ? err.message : t("routing.saveFailedToast"));
     } finally {
       setSaving(false);
     }
@@ -275,9 +244,9 @@ export function SubsessionRoutingSettings(props: {
     <div className="settings-section">
       <div className="settings-section-head">
         <div>
-          <h3>分会话动态选型与模型治理</h3>
+          <h3>{t("routing.title")}</h3>
           <p>
-            主会话派活前会通过 <code>list_available_models</code> 动态查询各 Agent 实时模型池（含中转站与新版本），按任务难度与性价比自主决策；这里用于配置你的选型原则、安全护栏与模型备注。
+            {t("routing.descriptionBefore")}<code>list_available_models</code>{t("routing.descriptionAfter")}
           </p>
         </div>
         <button
@@ -288,39 +257,38 @@ export function SubsessionRoutingSettings(props: {
             setProbing(true);
             const ok = await props.onRefresh(true);
             setProbing(false);
-            props.onToast(ok === false ? "刷新失败，无法连接 Daemon 或查询运行时状态" : "已刷新各引擎可用模型列表");
+            props.onToast(ok === false ? t("routing.refreshFailedToast") : t("routing.refreshSuccessToast"));
           }}
         >
-          <IconRefresh size={13} /> {probing ? "刷新中..." : "刷新模型列表"}
+          <IconRefresh size={13} /> {probing ? t("routing.refreshing") : t("routing.refreshModels")}
         </button>
       </div>
 
-      {/* 1. 自然语言选型偏好（永不过时的动态引导） */}
       <div className="settings-card">
         <div className="settings-card-head">
           <div>
             <div className="settings-card-title-row">
-              <span className="settings-card-title">分会话选型偏好（自然语言策略）</span>
+              <span className="settings-card-title">{t("routing.guidance.title")}</span>
               <span className={`status-pill ${routing.routingGuidance ? "ok" : "muted"}`}>
-                {routing.routingGuidance ? "已配置" : "使用系统默认策略"}
+                {routing.routingGuidance ? t("routing.guidance.configured") : t("routing.guidance.defaultPolicy")}
               </span>
             </div>
             <p className="settings-card-desc">
-              用自然语言告诉主会话你的成本与分工偏好（无需写死具体版本号，新模型上线自动生效）。将直接作为主会话动态选型的决策依据。
+              {t("routing.guidance.desc")}
             </p>
           </div>
         </div>
 
         <div className="routing-template-chips">
-          {GUIDANCE_TEMPLATES.map((tpl) => (
+          {GUIDANCE_TEMPLATE_KEYS.map((tplKey) => (
             <button
-              key={tpl.label}
+              key={tplKey}
               type="button"
               className="routing-template-chip"
               disabled={saving}
-              onClick={() => appendTemplate(tpl.text)}
+              onClick={() => appendTemplate(t(`routing.guidance.templates.${tplKey}.text`))}
             >
-              {tpl.label}
+              {t(`routing.guidance.templates.${tplKey}.label`)}
             </button>
           ))}
         </div>
@@ -332,7 +300,7 @@ export function SubsessionRoutingSettings(props: {
           disabled={saving}
           value={guidanceDraft}
           onChange={(e) => setGuidanceDraft(e.target.value)}
-          placeholder="例如：&#10;- 小任务/改文档/写简单单测优先派给 OpenCode 或 Claude Code 里的便宜或免费模型（DeepSeek / GLM / Kimi 等）&#10;- 代码审查优先用 Codex 下同系最新主力模型 + high，或与编码不同的 Agent 交叉审查"
+          placeholder={t("routing.guidance.placeholder")}
         />
 
         <div className="routing-guidance-foot">
@@ -345,10 +313,10 @@ export function SubsessionRoutingSettings(props: {
                 disabled={saving}
                 onClick={() => {
                   setGuidanceDraft("");
-                  void saveRoutingPatch({ routingGuidance: "" }, "已清空自定义选型偏好");
+                  void saveRoutingPatch({ routingGuidance: "" }, t("routing.guidance.clearedToast"));
                 }}
               >
-                清空
+                {t("routing.guidance.clear")}
               </button>
             )}
             <button
@@ -358,41 +326,40 @@ export function SubsessionRoutingSettings(props: {
               onClick={() =>
                 void saveRoutingPatch(
                   { routingGuidance: guidanceDraft.trim() },
-                  "已保存分会话选型偏好"
+                  t("routing.guidance.savedToast")
                 )
               }
             >
-              保存偏好
+              {t("routing.guidance.save")}
             </button>
           </div>
         </div>
       </div>
 
-      {/* 2. 调度护栏 */}
       <div className="settings-card">
         <div className="settings-card-head">
           <div>
             <div className="settings-card-title-row">
-              <span className="settings-card-title">分会话最高思考强度上限</span>
+              <span className="settings-card-title">{t("routing.guardrails.maxEffortTitle")}</span>
               <span className={`status-pill ${routing.maxReasoningEffort ? "ok" : "muted"}`}>
-                {routing.maxReasoningEffort ?? "不限制"}
+                {routing.maxReasoningEffort ?? t("routing.guardrails.unlimited")}
               </span>
             </div>
             <p className="settings-card-desc">
-              防止主会话并发派活时过度消耗高阶推理额度；超出上限的请求会自动降档并标注提示。
+              {t("routing.guardrails.maxEffortDesc")}
             </p>
           </div>
           <FormSelect
             className="routing-select"
             size="sm"
-            ariaLabel="分会话最高思考强度上限"
+            ariaLabel={t("routing.guardrails.maxEffortAria")}
             disabled={saving}
             value={routing.maxReasoningEffort ?? ""}
-            popoverTitle="分会话最高思考强度上限"
+            popoverTitle={t("routing.guardrails.maxEffortTitle")}
             popoverWidth={240}
             align="right"
             options={[
-              { value: "", label: "不限制" },
+              { value: "", label: t("routing.guardrails.unlimited") },
               ...CEILING_EFFORT_OPTIONS.map((effort) => {
                 const meta = getReasoningEffortMeta(effort);
                 return { value: effort, label: effort, sublabel: meta.desc };
@@ -402,7 +369,9 @@ export function SubsessionRoutingSettings(props: {
               const val = (rawVal || null) as ReasoningEffort | null;
               void saveRoutingPatch(
                 { maxReasoningEffort: val },
-                val ? `分会话最高思考强度已限制为 ${val}` : "已取消分会话思考强度上限"
+                val
+                  ? t("routing.guardrails.maxEffortSetToast", { value: val })
+                  : t("routing.guardrails.maxEffortClearedToast")
               );
             }}
           />
@@ -413,26 +382,28 @@ export function SubsessionRoutingSettings(props: {
         <div className="settings-card-head">
           <div>
             <div className="settings-card-title-row">
-              <span className="settings-card-title">仅允许推荐 / 主会话模型被自动派发</span>
+              <span className="settings-card-title">{t("routing.guardrails.allowlistTitle")}</span>
               <span className={`status-pill ${routing.restrictToAllowedModels ? "ok" : "muted"}`}>
-                {routing.restrictToAllowedModels ? "严格白名单" : "自由动态选型"}
+                {routing.restrictToAllowedModels
+                  ? t("routing.guardrails.allowlistStrict")
+                  : t("routing.guardrails.allowlistFree")}
               </span>
             </div>
             <p className="settings-card-desc">
-              默认关闭以允许主会话在所有可用模型（含新上线模型）中自由选型；开启后仅放行下方标为「推荐」的模型或主会话当前模型。
+              {t("routing.guardrails.allowlistDesc")}
             </p>
           </div>
           <button
             type="button"
             className={`switch-btn ${routing.restrictToAllowedModels ? "on" : ""}`}
             disabled={saving}
-            aria-label="切换模型白名单限制"
+            aria-label={t("routing.guardrails.allowlistAria")}
             onClick={() =>
               void saveRoutingPatch(
                 { restrictToAllowedModels: !routing.restrictToAllowedModels },
                 !routing.restrictToAllowedModels
-                  ? "已开启分会话模型白名单护栏"
-                  : "已切回自由动态选型模式"
+                  ? t("routing.guardrails.allowlistOnToast")
+                  : t("routing.guardrails.allowlistOffToast")
               )
             }
           >
@@ -445,26 +416,28 @@ export function SubsessionRoutingSettings(props: {
         <div className="settings-card-head">
           <div>
             <div className="settings-card-title-row">
-              <span className="settings-card-title">同引擎未指定模型时兜底继承主会话模型</span>
+              <span className="settings-card-title">{t("routing.guardrails.inheritTitle")}</span>
               <span className={`status-pill ${routing.inheritPrimaryModel ? "ok" : "muted"}`}>
-                {routing.inheritPrimaryModel ? "已开启" : "已关闭（推荐）"}
+                {routing.inheritPrimaryModel
+                  ? t("routing.guardrails.inheritOn")
+                  : t("routing.guardrails.inheritOff")}
               </span>
             </div>
             <p className="settings-card-desc">
-              默认关闭：跨引擎派发绝不套用主会话模型，未传 model 时交由目标 Agent 默认处理。仅在你希望“同引擎漏传 model 时沿用主会话模型”时开启。
+              {t("routing.guardrails.inheritDesc")}
             </p>
           </div>
           <button
             type="button"
             className={`switch-btn ${routing.inheritPrimaryModel ? "on" : ""}`}
             disabled={saving}
-            aria-label="切换同引擎兜底继承主会话模型"
+            aria-label={t("routing.guardrails.inheritAria")}
             onClick={() =>
               void saveRoutingPatch(
                 { inheritPrimaryModel: !routing.inheritPrimaryModel },
                 !routing.inheritPrimaryModel
-                  ? "已开启同引擎兜底继承主会话模型"
-                  : "已关闭同引擎兜底继承"
+                  ? t("routing.guardrails.inheritOnToast")
+                  : t("routing.guardrails.inheritOffToast")
               )
             }
           >
@@ -473,24 +446,23 @@ export function SubsessionRoutingSettings(props: {
         </div>
       </div>
 
-      {/* 3. 模型治理（屏蔽旧模型 / 标为推荐 / 性价比与用途备注） */}
       <div className="settings-card">
         <div className="settings-card-head">
           <div>
             <div className="settings-card-title-row">
-              <span className="settings-card-title">模型治理与性价比备注</span>
+              <span className="settings-card-title">{t("routing.governance.title")}</span>
               <span className="cli-count-pill">
-                {recommendedCount} 推荐 · {hiddenCount} 已隐藏
+                {t("routing.governance.counts", { recommended: recommendedCount, hidden: hiddenCount })}
               </span>
             </div>
             <p className="settings-card-desc">
-              备注会随 <code>list_available_models</code> 直接提供给主会话（特别适合给中转站/Magpie 自定义模型标注“免费 / 便宜快 / 审查最强”）；隐藏的旧模型会被屏蔽且自动升级或拦截。
+              {t("routing.governance.descBefore")}<code>list_available_models</code>{t("routing.governance.descAfter")}
             </p>
           </div>
         </div>
 
         <div className="routing-gov-toolbar">
-          <div className="routing-runtime-tabs" role="tablist" aria-label="按引擎查看模型">
+          <div className="routing-runtime-tabs" role="tablist" aria-label={t("routing.governance.runtimeTabsAria")}>
             {INTERACTIVE_RUNTIMES.map((rt) => {
               const info = interactiveRuntimes.find((r) => r.type === rt);
               const count = info?.models?.length ?? 0;
@@ -519,24 +491,18 @@ export function SubsessionRoutingSettings(props: {
                 type="text"
                 value={modelSearch}
                 onChange={(e) => setModelSearch(e.target.value)}
-                placeholder="筛选模型 ID / 供应商 / 备注..."
+                placeholder={t("routing.governance.searchPlaceholder")}
               />
             </div>
             <div className="routing-filter-pills">
-              {(
-                [
-                  ["all", "全部"],
-                  ["recommended", "已推荐"],
-                  ["hidden", "已隐藏"],
-                ] as const
-              ).map(([mode, label]) => (
+              {(["all", "recommended", "hidden"] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
                   className={`routing-filter-pill ${filterMode === mode ? "active" : ""}`}
                   onClick={() => setFilterMode(mode)}
                 >
-                  {label}
+                  {t(`routing.governance.filters.${mode}`)}
                 </button>
               ))}
             </div>
@@ -547,8 +513,8 @@ export function SubsessionRoutingSettings(props: {
           {govModels.length === 0 ? (
             <div className="cli-empty-row">
               {activeGovRuntimeInfo?.models?.length
-                ? "当前筛选条件下没有匹配的模型。"
-                : `尚未探测到 ${RUNTIME_LABELS[selectedGovRuntime]} 的模型列表，可先点击右上角「刷新模型列表」。`}
+                ? t("routing.governance.emptyFiltered")
+                : t("routing.governance.emptyRuntime", { runtime: RUNTIME_LABELS[selectedGovRuntime] })}
             </div>
           ) : (
             govModels.map((m) => {
@@ -568,27 +534,27 @@ export function SubsessionRoutingSettings(props: {
                       {m.providerLabel && (
                         <span className="routing-mini-badge">{m.providerLabel}</span>
                       )}
-                      {m.isFree && <span className="routing-mini-badge recommended">免费</span>}
+                      {m.isFree && <span className="routing-mini-badge recommended">{t("routing.governance.freeBadge")}</span>}
                       {!m.isFree && m.costLabel && (
                         <span className="routing-mini-badge">{m.costLabel}</span>
                       )}
-                      {m.isDefault && <span className="routing-mini-badge">CLI 默认</span>}
+                      {m.isDefault && <span className="routing-mini-badge">{t("routing.governance.cliDefaultBadge")}</span>}
                       {isRecommended && (
                         <span className="routing-mini-badge recommended">
-                          <IconSparkles size={10} /> 推荐
+                          <IconSparkles size={10} /> {t("routing.governance.recommendedBadge")}
                         </span>
                       )}
-                      {isHidden && <span className="routing-mini-badge hidden">已隐藏</span>}
+                      {isHidden && <span className="routing-mini-badge hidden">{t("routing.governance.hiddenBadge")}</span>}
                     </div>
                     {(m.reasoningEfforts !== undefined || m.contextWindow) && (
                       <div className="routing-model-efforts">
                         {m.reasoningEfforts === undefined
                           ? ""
                           : m.reasoningEfforts.length > 0
-                            ? `支持模式：${m.reasoningEfforts.join(" / ")}`
-                            : "不支持调节思考模式"}
+                            ? t("routing.governance.modesSupported", { modes: m.reasoningEfforts.join(" / ") })
+                            : t("routing.governance.modesUnsupported")}
                         {m.contextWindow
-                          ? `${m.reasoningEfforts !== undefined ? " · " : ""}上下文 ${Math.round(m.contextWindow / 1000)}k`
+                          ? `${m.reasoningEfforts !== undefined ? " · " : ""}${t("routing.governance.contextWindow", { size: Math.round(m.contextWindow / 1000) })}`
                           : ""}
                       </div>
                     )}
@@ -603,7 +569,9 @@ export function SubsessionRoutingSettings(props: {
                           selectedGovRuntime,
                           m.id,
                           { note },
-                          note ? `已保存 ${m.id} 备注` : `已清除 ${m.id} 备注`
+                          note
+                            ? t("routing.governance.noteSavedToast", { model: m.id })
+                            : t("routing.governance.noteClearedToast", { model: m.id })
                         )
                       }
                     />
@@ -611,33 +579,37 @@ export function SubsessionRoutingSettings(props: {
                       type="button"
                       className={`routing-toggle-btn ${isRecommended ? "active" : ""}`}
                       disabled={saving || isHidden}
-                      title={isHidden ? "隐藏模型不可设为推荐" : "设为推荐模型（在查询列表与选择器中置顶）"}
+                      title={isHidden ? t("routing.governance.recommendHiddenTitle") : t("routing.governance.recommendTitle")}
                       onClick={() =>
                         void updateGovernance(
                           selectedGovRuntime,
                           m.id,
                           { recommended: !isRecommended },
-                          !isRecommended ? `已将 ${m.id} 标为推荐` : `已取消 ${m.id} 推荐`
+                          !isRecommended
+                            ? t("routing.governance.recommendOnToast", { model: m.id })
+                            : t("routing.governance.recommendOffToast", { model: m.id })
                         )
                       }
                     >
-                      {isRecommended ? "已推荐" : "推荐"}
+                      {isRecommended ? t("routing.governance.recommendOn") : t("routing.governance.recommendOff")}
                     </button>
                     <button
                       type="button"
                       className={`routing-toggle-btn warn ${isHidden ? "active" : ""}`}
                       disabled={saving}
-                      title="隐藏后不会出现在查询清单与默认选择器，派发时也会被自动拦截或升级到同系新版"
+                      title={t("routing.governance.hideTitle")}
                       onClick={() =>
                         void updateGovernance(
                           selectedGovRuntime,
                           m.id,
                           { hidden: !isHidden },
-                          !isHidden ? `已隐藏旧模型 ${m.id}` : `已恢复显示 ${m.id}`
+                          !isHidden
+                            ? t("routing.governance.hideOnToast", { model: m.id })
+                            : t("routing.governance.hideOffToast", { model: m.id })
                         )
                       }
                     >
-                      {isHidden ? "已隐藏" : "隐藏"}
+                      {isHidden ? t("routing.governance.hideOn") : t("routing.governance.hideOff")}
                     </button>
                   </div>
                 </div>
@@ -647,20 +619,22 @@ export function SubsessionRoutingSettings(props: {
         </div>
       </div>
 
-      {/* 4. 高级折叠项：可选按档位固定覆写（默认留空，不锁死模型） */}
       <details className="settings-card subtle routing-advanced-details">
         <summary className="routing-advanced-summary">
-          <span>高级：可选档位固定覆写（默认留空，由主会话动态选型）</span>
+          <span>{t("routing.advanced.summary")}</span>
           <span className="cli-count-pill">
-            {configuredPresetCount > 0 ? `已固定 ${configuredPresetCount} 项` : "全动态"}
+            {configuredPresetCount > 0
+              ? t("routing.advanced.countFixed", { count: configuredPresetCount })
+              : t("routing.advanced.countDynamic")}
           </span>
         </summary>
         <p className="settings-card-desc" style={{ marginTop: 8 }}>
-          仅当你明确希望某个 <code>profile</code>（fast / coding / deep）在未显式指定模型时固定落到某引擎/模型时才配置；平时保持留空，以免新模型发布后被旧配置锁死。
+          {t("routing.advanced.descBefore")}<code>profile</code>{t("routing.advanced.descAfter")}
         </p>
         <div className="routing-preset-list">
           {SUBSESSION_PRESET_KEYS.map((key) => {
-            const meta = PRESET_META[key];
+            const presetTitle = t(`routing.presets.${key}.title`);
+            const presetDesc = t(`routing.presets.${key}.desc`);
             const current = routing.presets[key] ?? {};
             const selectedRuntime = current.runtimeType;
             const runtimeModels = selectedRuntime
@@ -708,29 +682,29 @@ export function SubsessionRoutingSettings(props: {
               <div key={key} className="routing-preset-row">
                 <div className="routing-preset-meta">
                   <div className="routing-preset-title-line">
-                    <span className={`routing-profile-chip ${key}`}>{meta.badge}</span>
-                    <span className="routing-preset-title">{meta.title}</span>
+                    <span className={`routing-profile-chip ${key}`}>{key}</span>
+                    <span className="routing-preset-title">{presetTitle}</span>
                   </div>
-                  <p className="routing-preset-desc">{meta.desc}</p>
+                  <p className="routing-preset-desc">{presetDesc}</p>
                 </div>
 
                 <div className="routing-preset-controls">
                   <FormSelect
                     className="routing-select"
                     size="sm"
-                    ariaLabel={`${meta.title} 引擎`}
+                    ariaLabel={t("routing.advanced.runtimeAria", { title: presetTitle })}
                     disabled={saving}
                     value={current.runtimeType ?? ""}
-                    popoverTitle={`${meta.title} · 选择引擎`}
+                    popoverTitle={t("routing.advanced.runtimePopover", { title: presetTitle })}
                     popoverWidth={240}
                     options={[
-                      { value: "", label: "不固定引擎（动态选择）" },
+                      { value: "", label: t("routing.advanced.runtimeAny") },
                       ...INTERACTIVE_RUNTIMES.map((rt) => {
                         const info = interactiveRuntimes.find((r) => r.type === rt);
                         return {
                           value: rt,
                           label: RUNTIME_LABELS[rt],
-                          badge: info?.available ? undefined : "未就绪",
+                          badge: info?.available ? undefined : t("routing.advanced.runtimeUnavailable"),
                           icon: <RuntimeBrandIcon type={rt} size={13} />,
                         };
                       }),
@@ -751,7 +725,7 @@ export function SubsessionRoutingSettings(props: {
                           runtimeType: nextRt,
                           model: keepModel ? current.model : undefined,
                         },
-                        `已更新 ${key} 档位引擎`
+                        t("routing.advanced.runtimeUpdatedToast", { preset: key })
                       );
                     }}
                   />
@@ -759,17 +733,17 @@ export function SubsessionRoutingSettings(props: {
                   <FormSelect
                     className="routing-select model"
                     size="sm"
-                    ariaLabel={`${meta.title} 模型`}
+                    ariaLabel={t("routing.advanced.modelAria", { title: presetTitle })}
                     disabled={saving}
                     value={current.model ?? ""}
-                    popoverTitle={`${meta.title} · 选择模型`}
+                    popoverTitle={t("routing.advanced.modelPopover", { title: presetTitle })}
                     popoverWidth={320}
                     searchable
-                    searchPlaceholder="搜索模型名称或 ID..."
+                    searchPlaceholder={t("routing.advanced.modelSearchPlaceholder")}
                     options={[
-                      { value: "", label: "不固定模型（动态选择）" },
+                      { value: "", label: t("routing.advanced.modelAny") },
                       ...(hasCustomModel && current.model
-                        ? [{ value: current.model, label: current.model, badge: "自定义" }]
+                        ? [{ value: current.model, label: current.model, badge: t("routing.advanced.customBadge") }]
                         : []),
                       ...runtimeModels.map((m) => {
                         const rtPrefix =
@@ -787,7 +761,7 @@ export function SubsessionRoutingSettings(props: {
                       void updatePreset(
                         key,
                         { ...current, model: nextModel },
-                        `已更新 ${key} 档位模型`
+                        t("routing.advanced.modelUpdatedToast", { preset: key })
                       );
                     }}
                   />
@@ -795,21 +769,21 @@ export function SubsessionRoutingSettings(props: {
                   <FormSelect
                     className="routing-select effort"
                     size="sm"
-                    ariaLabel={`${meta.title} 思考强度`}
+                    ariaLabel={t("routing.advanced.effortAria", { title: presetTitle })}
                     disabled={saving || effortDisabled}
                     value={effortDisabled ? "" : current.reasoningEffort ?? ""}
-                    popoverTitle={`${meta.title} · 思考强度`}
+                    popoverTitle={t("routing.advanced.effortPopover", { title: presetTitle })}
                     popoverWidth={240}
                     align="right"
                     options={[
                       {
                         value: "",
                         label: effortDisabled
-                          ? "当前模型不支持调节思考"
-                          : `默认 (${SUBSESSION_PROFILE_DEFAULT_EFFORTS[key]})`,
+                          ? t("routing.advanced.effortUnsupported")
+                          : t("routing.advanced.effortDefault", { effort: SUBSESSION_PROFILE_DEFAULT_EFFORTS[key] }),
                       },
                       ...(hasCustomEffort && current.reasoningEffort
-                        ? [{ value: current.reasoningEffort, label: current.reasoningEffort, badge: "当前已存" }]
+                        ? [{ value: current.reasoningEffort, label: current.reasoningEffort, badge: t("routing.advanced.savedBadge") }]
                         : []),
                       ...presetEffortOptions.map((opt, idx) => {
                         const effMeta = getReasoningEffortMeta(opt.id, opt, {
@@ -828,7 +802,7 @@ export function SubsessionRoutingSettings(props: {
                       void updatePreset(
                         key,
                         { ...current, reasoningEffort: nextEff },
-                        `已更新 ${key} 档位思考强度`
+                        t("routing.advanced.effortUpdatedToast", { preset: key })
                       );
                     }}
                   />
@@ -838,9 +812,9 @@ export function SubsessionRoutingSettings(props: {
                       type="button"
                       className="btn-ghost sm"
                       disabled={saving}
-                      onClick={() => void updatePreset(key, null, `已取消 ${key} 档位固定覆写`)}
+                      onClick={() => void updatePreset(key, null, t("routing.advanced.resetToast", { preset: key }))}
                     >
-                      重置
+                      {t("routing.advanced.reset")}
                     </button>
                   )}
                 </div>

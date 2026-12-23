@@ -1,0 +1,349 @@
+{
+  "compaction": {
+    "before": "压缩前 {{count}}",
+    "after": "压缩后 {{count}}",
+    "divider": "上下文已压缩",
+    "dividerWithDetail": "上下文已压缩 · {{detail}} 个 token"
+  },
+  "trace": {
+    "legacySubsessionTitle": "分会话任务",
+    "defaultSender": "用户",
+    "toolSteps": {
+      "waitSubsessionsRunning": "等待分会话结果",
+      "subsessionStillRunning": "分会话仍在运行",
+      "planProgress": "{{done}}/{{total}} 已完成",
+      "updatePlan": "更新执行步骤",
+      "updateFocus": "更新当前状态",
+      "readFile": "读取文件",
+      "editFile": "编辑文件",
+      "writeFile": "写入文件",
+      "deleteFile": "删除文件",
+      "pendingChange": "待确认变更",
+      "editSingleSample": "编辑（单处示例）",
+      "defaultFile": "文件",
+      "runCommand": "运行命令",
+      "defaultCommand": "终端命令",
+      "listDir": "查看目录",
+      "search": "搜索",
+      "defaultCodebase": "代码库",
+      "webSearch": "检索网页",
+      "defaultWeb": "网络信息",
+      "webFetch": "抓取网页",
+      "defaultHistory": "历史会话",
+      "historyHits": "命中 {{count}} 条",
+      "performAction": "执行操作",
+      "hub": {
+        "search_memory": "检索记忆",
+        "save_memory": "保存记忆",
+        "forget_memory": "遗忘记忆",
+        "search_memories": "检索记忆",
+        "search_experiences": "检索经历",
+        "list_facts": "列出事实",
+        "list_experiences": "列出经历",
+        "save_fact": "保存事实",
+        "edit_fact": "编辑事实",
+        "delete_fact": "删除事实",
+        "save_experience": "保存经历",
+        "delete_experience": "删除经历",
+        "create_candidate": "提交记忆候选",
+        "list_candidates": "查看记忆候选",
+        "memory_history": "查看记忆历史",
+        "list_bots": "查看协作 Bot",
+        "send_to_bot": "委派给",
+        "list_available_models": "查询可用模型",
+        "dispatch_subsession": "派发分会话",
+        "wait_subsessions": "等待分会话结果",
+        "list_subsessions": "查看分会话列表",
+        "post_to_channel": "发布频道消息",
+        "get_channel_context": "读取频道上下文",
+        "list_channels": "查看活跃频道",
+        "read_channel_messages": "读取其他频道",
+        "search_conversations": "检索历史会话",
+        "create_item": "创建工作项",
+        "update_item": "更新工作项",
+        "get_item": "查看工作项",
+        "list_items": "列出工作项",
+        "close_item": "关闭工作项",
+        "propose_action": "发起确认卡片",
+        "send_artifact": "交付文件",
+        "create_automation": "创建自动化",
+        "list_automations": "查看自动化列表"
+      }
+    },
+    "summary": {
+      "thoughtCount_one": "执行 {{count}} 次思考",
+      "thoughtCount_other": "执行 {{count}} 次思考",
+      "toolCount_one": "调用 {{count}} 次工具",
+      "toolCount_other": "调用 {{count}} 次工具",
+      "joinSep": "，",
+      "fallback": "执行过程"
+    },
+    "copy": {
+      "copied": "已复制",
+      "copyTitle": "复制内容",
+      "copy": "复制"
+    },
+    "row": {
+      "failed": "失败"
+    },
+    "images": {
+      "stripAria": "本轮读取的 {{count}} 张图片",
+      "thumbTitle": "点击查看大图：{{name}}",
+      "thumbAria": "查看图片 {{name}}"
+    },
+    "fileChange": {
+      "lineCount": "{{count}} 行",
+      "wrap": "换行",
+      "collapseMiddle": "收起中间行",
+      "expandRemaining": "展开其余 {{count}} 行"
+    },
+    "connection": {
+      "reconnecting": "连接已断开，正在重连（第 {{attempt}}/{{maxAttempts}} 次）…",
+      "reconnectNow": "立即重连",
+      "disconnectedTitle": "连接已中断，无法继续接收实时输出",
+      "disconnectedDesc": "多次自动重连未成功。若服务端仍在继续处理，恢复连接或刷新后会自动补齐进度。",
+      "reconnect": "重新连接",
+      "refreshProgress": "刷新进度",
+      "copyPartial": "复制已有内容",
+      "hideDetail": "收起详情",
+      "showDetail": "查看详情",
+      "reason": "原因：{{reason}}",
+      "defaultReason": "WebSocket 连接中断",
+      "disconnectedAt": "断线时间：{{time}}",
+      "elapsedRunning": "已运行 {{elapsed}}",
+      "elapsedSilent": "已静默 {{elapsed}}",
+      "stop": "停止",
+      "stopAndRetry": "停止并重试"
+    },
+    "thought": {
+      "thinking": "正在思考",
+      "thought": "思考"
+    },
+    "command": {
+      "liveOutput": "实时输出",
+      "viewLiveOutput": "查看实时输出",
+      "viewOutput": "查看输出",
+      "openInTerminalTitle": "在只读终端面板中查看命令输出",
+      "openLiveInTerminalTitle": "在只读终端面板中查看实时命令输出",
+      "exitCode": "退出码 {{code}}",
+      "terminalInlineTitle": "在只读终端面板打开",
+      "terminalView": "终端视图",
+      "outputClippedWithBytes": "输出较长（已省略前 {{bytes}}），仅预览末尾片段",
+      "outputClipped": "输出较长，仅预览末尾片段；点击「终端视图」查看完整带颜色输出",
+      "waitingLive": "命令运行中，等待实时输出…",
+      "waitingNoLive": "命令运行中… 当前引擎不支持实时输出流，完成后将显示结果预览。",
+      "args": "参数",
+      "inputArgs": "输入参数",
+      "outputPreview": "输出预览"
+    },
+    "convHits": {
+      "aria": "历史会话命中来源",
+      "jumpTitle": "跳转到「{{channel}}」中的此条消息",
+      "archived": "已归档",
+      "semantic": "语义"
+    },
+    "streaming": {
+      "waitingAgent": "等待智能体响应…"
+    },
+    "milestone": {
+      "archivedCount": "归档 {{count}} 条消息"
+    },
+    "outcome": {
+      "error": "执行失败",
+      "cancelled": "已中断",
+      "empty": "未生成回复"
+    },
+    "actions": {
+      "retrying": "正在重试…",
+      "retryTurn": "重试本轮",
+      "retry": "重试",
+      "resuming": "正在继续…",
+      "resumeTask": "继续任务"
+    }
+  },
+  "timeline": {
+    "userTitle": "你",
+    "selectChannelEmpty": "选中一个会话或协作群聊以查看时间线",
+    "durationTitle": "耗时 {{duration}}",
+    "filterAria": "时间线筛选",
+    "filters": {
+      "all": "任务",
+      "collab": "协作",
+      "issues": "需关注"
+    },
+    "empty": {
+      "collabTitle": "已加载的记录中暂无协作分支",
+      "issuesTitle": "已加载的记录中没有异常",
+      "allTitle": "当前会话暂无任务",
+      "collabDesc": "派发分会话、跨 Bot 委派或在群聊中接力协作时，分支轨迹会自动汇聚于此。",
+      "issuesDesc": "任务阻碍、执行异常和待处理事项会显示在这里。",
+      "allDesc": "工作项、执行计划和派发任务会显示在这里。",
+      "viewAll": "查看全部 {{count}} 条记录"
+    },
+    "blockerPrefix": "任务阻碍 · {{finding}}",
+    "actions": {
+      "viewBlocker": "↳ 查看阻碍原文",
+      "viewReport": "↳ 查看回报原文",
+      "viewMessage": "↳ 查看原消息",
+      "enterSubsession": "↳ 进入分会话"
+    }
+  },
+  "dispatch": {
+    "status": {
+      "running": "执行中",
+      "waitingInput": "等待回答",
+      "waitingApproval": "等待审批",
+      "completed": "已完成",
+      "error": "失败",
+      "timeout": "超时",
+      "cancelled": "已取消",
+      "dispatched": "已派发"
+    },
+    "defaultTitle": "协作任务",
+    "reusedSession": "复用会话",
+    "gitFilesChanged": "{{count}} 个文件变更",
+    "collapse": "收起",
+    "expand": "展开",
+    "enterMainSession": "进入主会话 ↗",
+    "promptLabel": "主 Bot 派发指令",
+    "pendingApprovalsLabel": "待处理审批 / 提问（{{count}}）",
+    "allow": "允许",
+    "deny": "拒绝",
+    "resultLabel": "交付摘要",
+    "errorLabel": "错误信息",
+    "openFullMainSession": "打开项目主会话查看完整执行过程 ↗",
+    "rework": "打回返工",
+    "cancelling": "中止中…",
+    "cancel": "中止运行"
+  },
+  "subsession": {
+    "action": {
+      "default": "分会话",
+      "dispatched": "已派发",
+      "reused": "已复用",
+      "blocker": "任务阻碍",
+      "error": "执行失败",
+      "cancelled": "已中断",
+      "report": "分会话回报"
+    },
+    "live": {
+      "stillRunning": "仍在执行",
+      "runningWithActivity": "运行中 · {{activity}}",
+      "running": "运行中",
+      "done": "已完成",
+      "error": "失败",
+      "cancelled": "已中断"
+    },
+    "tooltipJump": "点击跳转到分会话「{{title}}」{{suffix}}",
+    "tooltipMissing": "分会话「{{title}}」已不存在或已归档",
+    "pill": {
+      "profile": "档位: {{value}}",
+      "model": "模型: {{value}}",
+      "effort": "思考强度: {{value}}",
+      "reason": "选型理由: {{value}}",
+      "routingNote": "策略调整: {{value}}"
+    },
+    "routingAdjusted": "策略已调整",
+    "reasonPrefix": "选型：{{reason}}",
+    "collapseReport": "收起回报全文",
+    "expandReport": "原地展开回报全文",
+    "collapse": "收起",
+    "expandFull": "展开全文",
+    "archived": "已归档",
+    "footJump": "进入分会话查看完整上下文",
+    "strip": {
+      "groupAria": "{{count}} 个分会话",
+      "running": "运行中",
+      "needsAttention": "等待处理",
+      "openAria": "打开分会话 {{name}}{{suffix}}",
+      "openAriaStatus": "（{{status}}）",
+      "collapse": "收起分会话",
+      "expandMore": "展开其余 {{count}} 个分会话"
+    }
+  },
+  "contextMeter": {
+    "remoteEstimate": "远端上下文估算",
+    "remoteUsed": "远端上下文已用",
+    "localUsed": "上下文已用",
+    "segments": {
+      "system": "系统提示词",
+      "tools": "工具定义",
+      "messages": "对话消息"
+    },
+    "baselineQuota": "预置 ~{{baseline}} / {{limit}}",
+    "remoteUnavailableHint": "远端上下文不可用，暂按消息估算，压缩后可能有偏差。",
+    "remoteWindowEstimateHint": "已用量来自远端 CLI，窗口大小为估算值。",
+    "remoteRoutedModelHint": "远端路由模型的实际模型未知，费用合计未包含这部分用量。",
+    "totalDuration": "总用时",
+    "totalDurationTitle": "所有轮次耗时之和：含模型生成与工具执行，已扣除审批人工等待，不含排队等待",
+    "durationBreakdown": "生成 {{gen}} + 工具执行 {{tool}} + 审批等待 {{approval}}",
+    "ttft": "每步首 token (TTFT)",
+    "ttftTitle": "每步从开始请求到收到首个 token 的平均耗时 (TTFT)",
+    "tps": "输出速度 (TPS)",
+    "cost": "费用",
+    "cacheHit": "缓存命中",
+    "modelsInvolved": "涉及模型",
+    "modelCount": "{{count}} 个",
+    "lastAutoCompaction": "上次自动压缩后",
+    "lastCompaction": "上次压缩后",
+    "notReported": "未报告",
+    "highUsageHint": "上下文占用偏高，可随时开启新会话释放空间"
+  },
+  "planDock": {
+    "unclosedHint": "本轮已正常结束，Agent 未回写此步骤状态（不代表执行失败或需要你确认）",
+    "headline": {
+      "allDoneClosing": "全部步骤已完成，正在收尾…",
+      "stepFailed": "步骤失败 · {{title}}",
+      "inProgress": "执行计划进行中",
+      "allDone": "已完成全部步骤",
+      "interruptedWithTitle": "已中断 · {{title}}",
+      "interrupted": "执行计划已中断",
+      "turnEndedWithTitle": "回合已结束 · {{title}}",
+      "default": "执行计划"
+    },
+    "badges": {
+      "failed": "失败",
+      "skipped": "已跳过",
+      "interrupted": "已中断",
+      "inProgress": "进行中",
+      "unfinished": "未收尾"
+    },
+    "aria": "当前执行步骤",
+    "collapseTitle": "收起执行步骤",
+    "expandTitleWithHint": "{{hint}}（点击展开）",
+    "expandTitle": "展开查看全部步骤",
+    "dismiss": "隐藏步骤栏"
+  },
+  "suggestions": {
+    "aria": "下一步建议",
+    "label": "接下来可以",
+    "loading": "正在根据上下文生成…",
+    "chipTitleWithReason": "依据：{{reason}}\n点击填入输入框，可继续编辑后发送",
+    "chipTitle": "点击填入输入框，可继续编辑后发送",
+    "refresh": "重新生成建议",
+    "dismiss": "忽略这组建议"
+  },
+  "workspace": {
+    "mainWorktree": "主工作树",
+    "linkedWorktree": "关联工作树",
+    "detachedHead": "HEAD 已分离",
+    "aria": "当前工作区与会话统计",
+    "copyPathTitle": "{{path}}\n点击复制完整路径",
+    "openGitTitle": "{{branch}}\n查看 Git 更改",
+    "statsAria": "当前会话用量与费用",
+    "inputTokensTitle": "累计输入 {{count}} tokens",
+    "outputTokensTitle": "累计输出 {{count}} tokens",
+    "cacheHitTitle": "缓存命中 {{cached}} / {{input}} tokens",
+    "pendingTitle": "本会话尚未收到用量上报，执行中会自动更新",
+    "pending": "统计中…"
+  },
+  "enhance": {
+    "aria": "提示词增强预览",
+    "title": "提示词增强",
+    "accept": "替换草稿",
+    "discard": "保留原文",
+    "originalLabel": "原草稿",
+    "enhancedLabel": "增强后",
+    "loading": "正在结合上下文改写…"
+  }
+}

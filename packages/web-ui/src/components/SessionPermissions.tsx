@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   getRuntimeCapabilities,
   supportsRuntimeApprovalPolicy,
@@ -13,41 +14,32 @@ import {
   IconShieldZap,
 } from "../icons.js";
 
-interface PolicyMeta {
-  id: ApprovalPolicy;
-  shortLabel: string;
-  label: string;
-  detail: string;
-  tone: "ask" | "safe" | "full";
-  Icon: React.FC<{ size?: number; className?: string }>;
-}
-
-const CHOICES: PolicyMeta[] = [
+const CHOICES = [
   {
     id: "ask-all",
-    shortLabel: "需确认",
-    label: "请求批准",
-    detail: "涉及写入与命令执行前，在此会话中弹窗征询你的同意。",
+    shortLabelKey: "permissions.choices.askAll.shortLabel",
+    labelKey: "permissions.choices.askAll.label",
+    detailKey: "permissions.choices.askAll.detail",
     tone: "ask",
     Icon: IconShieldAsk,
   },
   {
     id: "auto-safe",
-    shortLabel: "智能审",
-    label: "替我批准",
-    detail: "由代理原生安全审查自动放行安全操作，高危动作仍询问你。",
+    shortLabelKey: "permissions.choices.autoSafe.shortLabel",
+    labelKey: "permissions.choices.autoSafe.label",
+    detailKey: "permissions.choices.autoSafe.detail",
     tone: "safe",
     Icon: IconShieldSafe,
   },
   {
     id: "full-auto",
-    shortLabel: "全自动",
-    label: "完全权限",
-    detail: "授予代理原生完全执行权限，免确认直接修改文件与运行命令。",
+    shortLabelKey: "permissions.choices.fullAuto.shortLabel",
+    labelKey: "permissions.choices.fullAuto.label",
+    detailKey: "permissions.choices.fullAuto.detail",
     tone: "full",
     Icon: IconShieldZap,
   },
-];
+] as const;
 
 export function SessionPermissions({
   session,
@@ -60,6 +52,7 @@ export function SessionPermissions({
   onSelect: (policy: ApprovalPolicy) => Promise<void>;
   onError: (message: string) => void;
 }) {
+  const { t } = useTranslation("projects");
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmFull, setConfirmFull] = useState(false);
@@ -74,11 +67,13 @@ export function SessionPermissions({
   const native = Boolean(runtimeCaps?.nativeAutoApproval);
   const autoReason = native
     ? runtime?.automaticApproval?.reason ||
-      (runtime?.automaticApproval?.available ? undefined : "未检测到原生自动审查")
-    : "此代理不支持原生自动审查";
+      (runtime?.automaticApproval?.available ? undefined : t("permissions.noNativeAuto"))
+    : t("permissions.unsupportedNativeAuto");
 
   const active = CHOICES.find((c) => c.id === session.approvalPolicy) ?? CHOICES[0];
   const ActiveIcon = active.Icon;
+  const activeLabel = t(active.labelKey);
+  const activeDetail = t(active.detailKey);
 
   useEffect(() => {
     if (!open) {
@@ -123,13 +118,13 @@ export function SessionPermissions({
       <button
         type="button"
         className={`perm-trigger tone-${active.tone} ${open ? "open" : ""}`}
-        aria-label={`会话权限：${active.label}`}
+        aria-label={t("permissions.triggerAria", { label: activeLabel })}
         aria-expanded={open}
         disabled={saving}
         title={
           session.busy
-            ? `${active.label}（运行中，权限变更将在下一轮生效）`
-            : `${active.label} — ${active.detail}`
+            ? t("permissions.triggerTitleBusy", { label: activeLabel })
+            : `${activeLabel} — ${activeDetail}`
         }
         onClick={() => setOpen((v) => !v)}
       >
@@ -137,10 +132,10 @@ export function SessionPermissions({
       </button>
 
       {open && (
-        <div className="perm-popover" role="dialog" aria-label="选择会话权限">
+        <div className="perm-popover" role="dialog" aria-label={t("permissions.dialogAria")}>
           <div className="perm-popover-head">
-            <span>会话权限策略</span>
-            {session.busy && <span className="perm-next-turn-tag">下轮生效</span>}
+            <span>{t("permissions.popoverTitle")}</span>
+            {session.busy && <span className="perm-next-turn-tag">{t("permissions.nextTurnTag")}</span>}
           </div>
 
           <div className="perm-list">
@@ -151,7 +146,7 @@ export function SessionPermissions({
                 choice.id === "auto-safe"
                   ? autoReason
                   : choice.id === "full-auto" && !supportsFullAuto
-                    ? "此代理不支持完全权限"
+                    ? t("permissions.unsupportedFullAuto")
                     : undefined;
               const isDisabled = Boolean(disabledReason) || saving;
 
@@ -177,12 +172,12 @@ export function SessionPermissions({
                   </span>
                   <span className="perm-opt-body">
                     <span className="perm-opt-title">
-                      <span>{choice.label}</span>
+                      <span>{t(choice.labelKey)}</span>
                       {disabledReason && (
                         <span className="perm-opt-reason">{disabledReason}</span>
                       )}
                     </span>
-                    <span className="perm-opt-desc">{choice.detail}</span>
+                    <span className="perm-opt-desc">{t(choice.detailKey)}</span>
                   </span>
                   <span className="perm-opt-check">
                     {isSelected && <IconCheck size={14} />}
@@ -195,7 +190,7 @@ export function SessionPermissions({
           {confirmFull && (
             <div className="perm-confirm-bar">
               <div className="perm-confirm-text">
-                启用完全权限后，代理可在原生限制内直接修改文件与执行命令。
+                {t("permissions.confirmFullText")}
               </div>
               <div className="perm-confirm-actions">
                 <button
@@ -204,7 +199,7 @@ export function SessionPermissions({
                   disabled={saving}
                   onClick={() => setConfirmFull(false)}
                 >
-                  取消
+                  {t("permissions.cancel")}
                 </button>
                 <button
                   type="button"
@@ -212,7 +207,7 @@ export function SessionPermissions({
                   disabled={saving}
                   onClick={() => void applyPolicy("full-auto")}
                 >
-                  {saving ? "保存中..." : "确认开启"}
+                  {saving ? t("permissions.saving") : t("permissions.confirmFullBtn")}
                 </button>
               </div>
             </div>

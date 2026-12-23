@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   BrowserAutofillMatch,
   BrowserControlOwner,
@@ -53,6 +54,7 @@ export const BrowserTabHost = React.forwardRef<
     onToast: (msg: string) => void;
   }
 >(function BrowserTabHost(props, ref) {
+  const { t } = useTranslation("browser");
   const paneRefs = useRef<Map<string, BrowserPreviewPaneHandle>>(new Map());
   const hostRef = useRef<HTMLDivElement | null>(null);
   const desktopBridge = getDesktopBrowserBridge();
@@ -298,12 +300,12 @@ export const BrowserTabHost = React.forwardRef<
       const res = await desktopBridge.fillSavedPassword(guestId, entryId);
       if (res.ok) {
         setAutofillByGuest((prev) => ({ ...prev, [guestId]: null }));
-        props.onToast("已填充已保存的密码");
+        props.onToast(t("autofill.filledToast"));
       } else {
-        props.onToast(res.error || "填充失败");
+        props.onToast(res.error || t("autofill.fillFailedToast"));
       }
     },
-    [desktopBridge, props.onToast]
+    [desktopBridge, props.onToast, t]
   );
 
   if (props.tabs.length === 0) return null;
@@ -360,14 +362,14 @@ export const BrowserTabHost = React.forwardRef<
         <>
           <div
             className="browser-pip-resize nw"
-            title="拖动调整大小"
-            aria-label="调整画中画大小"
+            title={t("pip.resizeTitle")}
+            aria-label={t("pip.resizeAriaLabel")}
             onPointerDown={(e) => handlePipResizeStart("nw", e)}
           />
           <div
             className="browser-pip-resize se"
-            title="拖动调整大小"
-            aria-label="调整画中画大小"
+            title={t("pip.resizeTitle")}
+            aria-label={t("pip.resizeAriaLabel")}
             onPointerDown={(e) => handlePipResizeStart("se", e)}
           />
         </>
@@ -397,7 +399,7 @@ export const BrowserTabHost = React.forwardRef<
             mode="browser"
             initialUrl={tab.url}
             initialProfileId={tab.profileId}
-            fileName={tab.title || "新标签"}
+            fileName={tab.title || t("tabs.newTab")}
             hidden={!isActive}
             layoutMode={layoutMode}
             onSetLayoutMode={props.onSetLayoutMode}

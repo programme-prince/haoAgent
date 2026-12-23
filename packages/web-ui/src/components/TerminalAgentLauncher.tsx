@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { TerminalAgentId, TerminalAgentInfo } from "@haoagent/shared";
+import { i18n } from "../i18n/index.js";
+import zhCNTerminal from "../locales/zh-CN/terminal.json";
 import { IconBot, IconClose, IconFolder, IconPlay, IconRefresh, RuntimeBrandIcon } from "../icons.js";
 import type { CreateAgentTerminalOptions } from "../use-terminals.js";
 
@@ -39,8 +42,24 @@ export function isBrokenAgent(info: TerminalAgentInfo): boolean {
 }
 
 export function agentStatusLabel(info: TerminalAgentInfo): string {
-  if (info.available) return info.version ? `已安装 · ${info.version}` : "已安装";
-  return isBrokenAgent(info) ? "安装不完整" : "未检测到";
+  if (info.available) {
+    if (info.version) {
+      return i18n.isInitialized
+        ? i18n.t("terminal:agent.status.installedVersion", { version: info.version })
+        : zhCNTerminal.agent.status.installedVersion.replace("{{version}}", info.version);
+    }
+    return i18n.isInitialized
+      ? i18n.t("terminal:agent.status.installed")
+      : zhCNTerminal.agent.status.installed;
+  }
+  if (isBrokenAgent(info)) {
+    return i18n.isInitialized
+      ? i18n.t("terminal:agent.status.broken")
+      : zhCNTerminal.agent.status.broken;
+  }
+  return i18n.isInitialized
+    ? i18n.t("terminal:agent.status.missing")
+    : zhCNTerminal.agent.status.missing;
 }
 
 export function agentPillClass(info: TerminalAgentInfo): string {
@@ -59,6 +78,7 @@ export function TerminalAgentLauncher({
   onLaunch: (options: CreateAgentTerminalOptions) => void;
   dismiss: () => void;
 }) {
+  const { t } = useTranslation("terminal");
   const presets = context?.directoryPresets ?? [];
   const initialDir = presets[0]?.path || defaultCwd || "";
   const [directory, setDirectory] = useState(initialDir);
@@ -86,12 +106,12 @@ export function TerminalAgentLauncher({
       const result = await bridge.agents(overrides);
       setAgents(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "检测本地智能体 CLI 失败");
+      setError(err instanceof Error ? err.message : t("agent.errors.probeFailed"));
       setAgents([]);
     } finally {
       setLoading(false);
     }
-  }, [codexOverride, claudeOverride, opencodeOverride, piOverride]);
+  }, [codexOverride, claudeOverride, opencodeOverride, piOverride, t]);
 
   useEffect(() => {
     void probe();
@@ -127,7 +147,7 @@ export function TerminalAgentLauncher({
     if (mode === "resume" && (!resumeOption?.sessionId || resumeOption.busy || resumeOption.agent !== info.id)) return;
     const targetDir = mode === "resume" && resumeOption?.cwd ? resumeOption.cwd : trimmedDir;
     if (!targetDir) {
-      setError("请先指定一个有效的本地工作目录。");
+      setError(t("agent.errors.directoryRequired"));
       return;
     }
     const override = resolveOverride(info.id);
@@ -162,7 +182,7 @@ export function TerminalAgentLauncher({
       className="term-options term-agent-launcher"
       role="dialog"
       aria-modal="true"
-      aria-label="启动智能体 CLI"
+      aria-label={t("agent.title")}
     >
       <header className="term-dialog-head">
         <div className="term-dialog-title-group">
@@ -170,22 +190,22 @@ export function TerminalAgentLauncher({
             <IconBot size={15} />
           </span>
           <div className="term-dialog-heading">
-            <strong>启动智能体 CLI</strong>
-            <span className="term-dialog-sub">独立交互式终端，与当前 haoAgent 聊天会话隔离</span>
+            <strong>{t("agent.title")}</strong>
+            <span className="term-dialog-sub">{t("agent.subtitle")}</span>
           </div>
         </div>
         <div className="term-agent-head-actions">
           <button
             type="button"
             className="icon-btn"
-            title="重新检测已安装的 CLI"
-            aria-label="重新检测已安装的 CLI"
+            title={t("agent.refreshAria")}
+            aria-label={t("agent.refreshAria")}
             disabled={loading}
             onClick={() => void probe()}
           >
             <IconRefresh size={14} />
           </button>
-          <button type="button" className="icon-btn" title="关闭" aria-label="关闭" onClick={dismiss}>
+          <button type="button" className="icon-btn" title={t("actions.close")} aria-label={t("actions.close")} onClick={dismiss}>
             <IconClose />
           </button>
         </div>
@@ -194,14 +214,14 @@ export function TerminalAgentLauncher({
       <div className="term-dialog-body">
         <div className="term-agent-dir-section">
           <label className="term-field-label" htmlFor="term-agent-cwd">
-            工作目录
+            {t("agent.dirLabel")}
           </label>
           <div className="term-input-row">
             <input
               id="term-agent-cwd"
-              aria-label="智能体工作目录"
+              aria-label={t("agent.dirAria")}
               value={directory}
-              placeholder="输入或选择本地工作目录"
+              placeholder={t("agent.dirPlaceholder")}
               onChange={(e) => {
                 setDirectory(e.target.value);
                 if (error) setError("");
@@ -211,16 +231,16 @@ export function TerminalAgentLauncher({
               <button
                 type="button"
                 className="btn sm term-browse-btn"
-                title="浏览本地目录"
+                title={t("shared.browseTitle")}
                 onClick={() => void pickDirectory()}
               >
                 <IconFolder size={13} />
-                <span>浏览</span>
+                <span>{t("shared.browse")}</span>
               </button>
             )}
           </div>
           {presets.length > 0 && (
-            <div className="term-agent-presets" aria-label="快捷目录">
+            <div className="term-agent-presets" aria-label={t("agent.presetsAria")}>
               {presets.map((preset) => (
                 <button
                   key={`${preset.label}:${preset.path}`}
@@ -248,14 +268,14 @@ export function TerminalAgentLauncher({
         <div className="term-agent-list">
           {loading && !agents && (
             <div className="term-agent-loading" role="status">
-              正在检测本机 Codex、Claude Code、OpenCode 与 Pi CLI…
+              {t("agent.loading")}
             </div>
           )}
           {orderedAgents.map((info) => {
             const resume = resumeOption?.agent === info.id ? resumeOption : undefined;
             const resumeReason = !resume?.sessionId
-              ? "该历史会话只记录了文件路径，无法提取 Pi 会话 ID，无法续接。"
-              : resume.busy ? "当前聊天正在运行，请等待空闲后再续接底层 CLI。" : "";
+              ? t("agent.resumeNoSessionId")
+              : resume.busy ? t("agent.resumeBusy") : "";
             return (
               <div
                 key={info.id}
@@ -282,7 +302,7 @@ export function TerminalAgentLauncher({
                       onClick={() => launchAgent(info, "new")}
                     >
                       <IconPlay size={11} />
-                      <span>启动新会话</span>
+                      <span>{t("agent.launchNew")}</span>
                     </button>
                   )}
                 </div>
@@ -296,9 +316,9 @@ export function TerminalAgentLauncher({
                 {info.available && resume && (
                   <div className="term-agent-resume-row">
                     <div className="term-agent-resume-copy">
-                      {resume.sessionId && <span>当前聊天存在底层线程 <code>{shortSessionId(resume.sessionId)}</code></span>}
+                      {resume.sessionId && <span>{t("agent.resumeThreadPrefix")}<code>{shortSessionId(resume.sessionId)}</code></span>}
                       <span className="term-agent-resume-hint">
-                        {resumeReason || `将执行 ${resumeCommandLabel(info.id)}；终端内操作不会自动同步到聊天气泡。`}
+                        {resumeReason || t("agent.resumeHint", { command: resumeCommandLabel(info.id) })}
                       </span>
                     </div>
                     <button
@@ -307,7 +327,7 @@ export function TerminalAgentLauncher({
                       disabled={Boolean(resumeReason)}
                       onClick={() => launchAgent(info, "resume")}
                     >
-                      续接底层 CLI
+                      {t("agent.resumeButton")}
                     </button>
                   </div>
                 )}
@@ -324,7 +344,7 @@ export function TerminalAgentLauncher({
                         className="btn sm"
                         onClick={() => copyInstallCommand(info)}
                       >
-                        {copiedId === info.id ? "已复制" : isBrokenAgent(info) ? "复制重装命令" : "复制安装命令"}
+                        {copiedId === info.id ? t("shared.copied") : isBrokenAgent(info) ? t("agent.copyReinstall") : t("agent.copyInstall")}
                       </button>
                       {context?.onOpenRuntimeSettings && (
                         <button
@@ -335,7 +355,7 @@ export function TerminalAgentLauncher({
                             context.onOpenRuntimeSettings?.();
                           }}
                         >
-                          引擎设置
+                          {t("agent.runtimeSettings")}
                         </button>
                       )}
                     </div>

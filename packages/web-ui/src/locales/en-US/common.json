@@ -63,7 +63,39 @@
     "newChildSession": "New sub-session",
     "newWorktreeSession": "New session in Worktree",
     "collapseSessions": "Collapse sessions",
-    "expandSessions": "Expand sessions ({{count}})"
+    "expandSessions": "Expand sessions ({{count}})",
+    "groupSession": "Add to or remove from session group",
+    "closeSessionView": "Close session view",
+    "pinSession": "Pin session",
+    "unpin": "Unpin",
+    "renameSession": "Rename session",
+    "resetDefaultMainContext": "Reset default main session context",
+    "resetSessionContext": "Reset session context",
+    "muteNotifications": "Mute notifications",
+    "unmuteNotifications": "Unmute notifications",
+    "archiveSession": "Archive session",
+    "restoreSession": "Restore session",
+    "deleteSession": "Delete session",
+    "pinGroup": "Pin group",
+    "renameGroup": "Rename group",
+    "resetGroupContext": "Reset group context",
+    "archiveGroup": "Archive group",
+    "restoreGroup": "Restore group",
+    "deleteGroup": "Delete group",
+    "noAvailableAgent": "No available Agent detected"
+  },
+  "dialog": {
+    "closeAria": "Close dialog"
+  },
+  "errorBoundary": {
+    "unknownError": "Unknown rendering error",
+    "appTitle": "Something went wrong — blank screen prevented",
+    "paneTitle": "This file view failed to render",
+    "appDesc": "You can retry, or close open file tabs and reload the interface (your chat history is preserved).",
+    "paneDesc": "The file may be too large, malformed, or the editor failed to load. Other sessions are unaffected.",
+    "closeTab": "Close tab",
+    "resetWorkspace": "Close file tabs & reload",
+    "reloadWindow": "Reload window"
   },
   "settings": {
     "nav": {
@@ -128,7 +160,7 @@
       "language": {
         "sectionTitle": "Language",
         "label": "Display language",
-        "description": "Switch the interface language (UI chrome only; does not change Bot reply language). Stored locally on this device.",
+        "description": "Switch the interface language (synced to native menus, error messages, and new-install defaults; does not alter existing Bot/group names or Bot reply language).",
         "ariaLabel": "Interface display language",
         "popoverTitle": "Select language",
         "options": {

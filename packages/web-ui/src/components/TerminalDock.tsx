@@ -3,6 +3,8 @@ import { alertDialog } from "../app-dialog.js";
 import { clipboardImageFile, fileLinks, parseDraggedFilePaths, quotedPath, type OpenTerminalFile } from "../terminal-files.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -58,14 +60,18 @@ function appearance(node: HTMLElement, { dark, font, size }: TerminalPreferences
 
 type DraftAction = { insertDraft?: (text: string) => void };
 
-function aiStatusLabel(entry: ToolOutputEntry): string {
-  if (entry.status === "running") return entry.live ? "实时运行中" : "执行中";
-  if (entry.status === "cancelled") return "已取消";
+function aiStatusLabel(entry: ToolOutputEntry, t: TFunction<"terminal">): string {
+  if (entry.status === "running") return entry.live ? t("dock.ai.status.runningLive") : t("dock.ai.status.running");
+  if (entry.status === "cancelled") return t("dock.ai.status.cancelled");
   if (entry.status === "error") {
-    return typeof entry.exitCode === "number" ? `失败 · 退出码 ${entry.exitCode}` : "执行失败";
+    return typeof entry.exitCode === "number"
+      ? t("dock.ai.status.errorCode", { code: entry.exitCode })
+      : t("dock.ai.status.error");
   }
-  if (!entry.live && entry.totalChars === 0) return "结果预览";
-  return typeof entry.exitCode === "number" ? `已完成 · 退出码 ${entry.exitCode}` : "已完成";
+  if (!entry.live && entry.totalChars === 0) return t("dock.ai.status.preview");
+  return typeof entry.exitCode === "number"
+    ? t("dock.ai.status.completedCode", { code: entry.exitCode })
+    : t("dock.ai.status.completed");
 }
 
 function AiOutputScreen({
@@ -88,6 +94,7 @@ function AiOutputScreen({
   dismiss: () => void;
   wsPhase: WsConnectionPhase;
 }) {
+  const { t } = useTranslation("terminal");
   const currentOpen = useRef(openFile);
   currentOpen.current = openFile;
   const container = useRef<HTMLDivElement>(null);
@@ -132,7 +139,7 @@ function AiOutputScreen({
     if (term.textarea) {
       term.textarea.readOnly = true;
       term.textarea.setAttribute("aria-readonly", "true");
-      term.textarea.setAttribute("aria-label", "AI 命令只读输出");
+      term.textarea.setAttribute("aria-label", t("dock.ai.surfaceAria"));
     }
     if (entry.cwd) {
       const cwd = entry.cwd;
@@ -266,10 +273,10 @@ function AiOutputScreen({
       data-status={entry.status}
     >
       <div className="term-ai-head">
-        <span className="term-ai-badge">AI 只读</span>
+        <span className="term-ai-badge">{t("dock.ai.badge")}</span>
         <span className={`term-ai-status ${entry.status}`} role="status">
           {entry.status === "running" && <span className="activity-spinner" aria-hidden="true" />}
-          {aiStatusLabel(entry)}
+          {aiStatusLabel(entry, t)}
         </span>
         {botName && <span className="term-ai-bot">{botName}</span>}
         <code className="term-ai-cmd" title={entry.command || entry.toolName}>
@@ -278,14 +285,14 @@ function AiOutputScreen({
         {entry.droppedChars > 0 && (
           <span
             className="term-ai-notice"
-            title={`总输出 ${formatByteCount(entry.totalChars)}，为保障性能已省略前 ${formatByteCount(entry.droppedChars)}`}
+            title={t("dock.ai.droppedTitle", { total: formatByteCount(entry.totalChars), dropped: formatByteCount(entry.droppedChars) })}
           >
-            已省略前 {formatByteCount(entry.droppedChars)}
+            {t("dock.ai.droppedBadge", { dropped: formatByteCount(entry.droppedChars) })}
           </span>
         )}
         {disconnectedWhileRunning && (
           <span className="term-ai-notice warn" role="alert">
-            连接中断，重连后自动补齐
+            {t("dock.ai.disconnectedNotice")}
           </span>
         )}
         {entry.status === "running" && !followTail && (
@@ -297,12 +304,12 @@ function AiOutputScreen({
               instance.current?.term.scrollToBottom();
             }}
           >
-            跟随末尾
+            {t("dock.ai.followTail")}
           </button>
         )}
         {effectiveText && (
           <button type="button" className="term-ai-action" onClick={handleCopyAll}>
-            {copied ? "已复制" : "复制输出"}
+            {copied ? t("shared.copied") : t("dock.ai.copyOutput")}
           </button>
         )}
       </div>
@@ -310,8 +317,8 @@ function AiOutputScreen({
         <div className="term-find">
           <input
             autoFocus
-            placeholder="查找命令输出"
-            aria-label="查找命令输出"
+            placeholder={t("dock.ai.findPlaceholder")}
+            aria-label={t("dock.ai.findPlaceholder")}
             value={query}
             onChange={(e) => searchFor(e.target.value)}
             onKeyDown={(e) => {
@@ -319,14 +326,14 @@ function AiOutputScreen({
               if (e.key === "Enter") searchFor(query, e.shiftKey);
             }}
           />
-          {missing && <span>无匹配</span>}
-          <button className="icon-btn" title="上一个" onClick={() => searchFor(query, true)}>
+          {missing && <span>{t("dock.find.noMatches")}</span>}
+          <button className="icon-btn" title={t("dock.find.prev")} onClick={() => searchFor(query, true)}>
             <IconChevronUp />
           </button>
-          <button className="icon-btn" title="下一个" onClick={() => searchFor(query)}>
+          <button className="icon-btn" title={t("dock.find.next")} onClick={() => searchFor(query)}>
             <IconChevronDown />
           </button>
-          <button className="icon-btn" title="关闭查找" onClick={dismiss}>
+          <button className="icon-btn" title={t("dock.find.close")} onClick={dismiss}>
             <IconClose />
           </button>
         </div>
@@ -337,16 +344,16 @@ function AiOutputScreen({
           <div className="term-ai-empty" role="status">
             {entry.status === "running"
               ? entry.live
-                ? "命令运行中，等待输出…"
-                : "命令运行中… 当前引擎不支持实时输出流，完成后将显示结果预览。"
-              : "该命令未产生输出。"}
+                ? t("dock.ai.emptyRunningLive")
+                : t("dock.ai.emptyRunningNoStream")
+              : t("dock.ai.emptyDone")}
           </div>
         )}
       </div>
       {selected && visible && insertDraft && (
         <button
           className="term-to-draft btn"
-          title="插入会话草稿"
+          title={t("dock.insertDraft")}
           onClick={() => {
             const text = instance.current?.term.getSelection();
             if (text) {
@@ -357,7 +364,7 @@ function AiOutputScreen({
             }
           }}
         >
-          <IconChat /> 插入会话草稿
+          <IconChat /> {t("dock.insertDraft")}
         </button>
       )}
     </div>
@@ -405,6 +412,9 @@ type TerminalOpHandler = (op: TerminalBotOperationRequest) => TerminalBotOperati
 function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state, expanded, update, find, dismiss, onOpenRuntimeSettings, opRegistry, paneGrants, focusRegistry }: DraftAction & {
   openFile: OpenTerminalFile; prefs: TerminalPreferences; tab: Pane; box?: Box; focused: boolean; state: TerminalState; expanded: boolean; update: TerminalState["update"]; find: boolean; dismiss: () => void; onOpenRuntimeSettings?: () => void; opRegistry?: MutableRefObject<Map<string, TerminalOpHandler>>; paneGrants?: TerminalGrantRecord[]; focusRegistry?: MutableRefObject<Map<string, () => void>>;
 }) {
+  const { t } = useTranslation("terminal");
+  const tRef = useRef(t);
+  tRef.current = t;
   const currentOpen = useRef(openFile);
   currentOpen.current = openFile;
   const visible = !!box;
@@ -511,25 +521,25 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       e.preventDefault();
       e.stopPropagation();
       if (tab.hostId) {
-        void alertDialog("SSH 终端暂不支持上传图片。", { title: "无法粘贴图片" });
+        void alertDialog(tRef.current("dock.dialogs.sshPasteBody"), { title: tRef.current("dock.dialogs.sshPasteTitle") });
         return;
       }
       if (!started || exited || disposed || controlOwnerRef.current === "agent") return;
       const reader = new FileReader();
-      reader.onerror = () => void alertDialog("无法读取剪贴板图片，请重试", { title: "粘贴图片失败" });
+      reader.onerror = () => void alertDialog(tRef.current("dock.dialogs.pasteReadError"), { title: tRef.current("dock.dialogs.pasteFailedTitle") });
       reader.onload = () => {
         if (disposed || exited) return;
         void api.saveClipboardImage(String(reader.result)).then(path => {
           if (disposed || exited || controlOwnerRef.current === "agent") return;
           const quoted = quotedPath(path, shell);
           if (!quoted) {
-            void alertDialog("无法安全插入此路径，请使用其他 Shell 或检查文件名", { title: "无法插入路径" });
+            void alertDialog(tRef.current("dock.dialogs.unsafePathBody"), { title: tRef.current("dock.dialogs.unsafePathTitle") });
             return;
           }
           term.focus();
           term.paste(quoted);
         }).catch(error => {
-          if (!disposed) void alertDialog(String(error).replace(/^.*Error: /, ""), { title: "粘贴图片失败" });
+          if (!disposed) void alertDialog(String(error).replace(/^.*Error: /, ""), { title: tRef.current("dock.dialogs.pasteFailedTitle") });
         });
       };
       reader.readAsDataURL(image);
@@ -609,31 +619,31 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     });
     if (!state.floating && opRegistry) {
       opRegistry.current.set(id, (op) => {
-        if (disposed || exited || !started) return { ok: false, error: "终端未运行" };
-        if (op.channelId !== tab.channelId) return { ok: false, error: "禁止跨会话操作终端" };
-        if (op.hostId !== tab.hostId) return { ok: false, error: "禁止跨主机操作终端" };
+        if (disposed || exited || !started) return { ok: false, error: tRef.current("dock.ops.notRunning") };
+        if (op.channelId !== tab.channelId) return { ok: false, error: tRef.current("dock.ops.crossChannel") };
+        if (op.hostId !== tab.hostId) return { ok: false, error: tRef.current("dock.ops.crossHost") };
         if (op.permission === "read") {
           const text = readTerminalBufferTail(term, op.maxLines ?? 80);
           return { ok: true, output: tab.hostId ? boundTerminalSnapshot(text).text : text };
         }
         if (controlOwnerRef.current === "human_takeover") {
-          return { ok: false, error: "终端当前处于人工接管状态，已阻止 Bot 自动写入或执行" };
+          return { ok: false, error: tRef.current("dock.ops.humanTakeover") };
         }
         if (op.permission === "write") {
           const data = op.data ?? "";
-          if (!data || data.length > 65536) return { ok: false, error: "写入数据为空或超出长度限制" };
+          if (!data || data.length > 65536) return { ok: false, error: tRef.current("dock.ops.invalidWriteData") };
           sendDirect(data);
-          return { ok: true, output: "已写入终端输入" };
+          return { ok: true, output: tRef.current("dock.ops.writeOk") };
         }
         if (op.permission === "execute") {
           const cmd = (op.data ?? "").trim();
           if (!cmd || /[\r\n]/.test(cmd) || cmd.length > 4096) {
-            return { ok: false, error: "命令格式非法（仅支持单行命令）" };
+            return { ok: false, error: tRef.current("dock.ops.invalidCommand") };
           }
           sendDirect(`${cmd}\r`);
-          return { ok: true, output: `已执行命令：${cmd}` };
+          return { ok: true, output: tRef.current("dock.ops.executeOk", { command: cmd }) };
         }
-        return { ok: false, error: "不支持的操作类型" };
+        return { ok: false, error: tRef.current("dock.ops.unsupported") };
       });
     }
     // Wait for layout. This also avoids spawning twice during StrictMode's probe mount.
@@ -701,7 +711,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
           const fallbackText = (attached.found && attached.snapshot) ? attached.snapshot : (tab.historySnapshot || "");
           if (fallbackText) term.write(fallbackText);
           const exitCode = attached.found ? (attached.exitCode ?? -1) : (tab.code ?? -1);
-          const errMsg = (attached.found && attached.error) || tab.error || "原终端进程已结束（只读历史快照，不会自动重放历史命令）";
+          const errMsg = (attached.found && attached.error) || tab.error || tRef.current("dock.recovery.processEndedMsg");
           const next = tracker.onExit(exitCode, errMsg);
           update(id, {
             status: "exited",
@@ -714,7 +724,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
           });
           return;
         }
-        if (!tab.agent && shell === "wsl" && !(await api.shells()).includes(shell)) throw new Error("未检测到 WSL 发行版，请安装后重启或选择其他 Shell");
+        if (!tab.agent && shell === "wsl" && !(await api.shells()).includes(shell)) throw new Error(tRef.current("dock.ops.wslMissing"));
         const agentLaunch = tab.agent
           ? {
               agent: tab.agent.agent,
@@ -823,7 +833,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
     onDrop={e => {
       e.preventDefault(); e.stopPropagation();
       if (tab.hostId) {
-        void alertDialog("SSH 终端暂不支持拖入本地文件。", { title: "无法插入本地路径" });
+        void alertDialog(t("dock.dialogs.sshDropBody"), { title: t("dock.dialogs.sshDropTitle") });
         return;
       }
       if (tab.status !== "running" || tab.controlOwner === "agent") return;
@@ -831,7 +841,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       if (paths.length === 0) return;
       const quoted = paths.map(path => quotedPath(path, tab.shell));
       if (quoted.some(s => !s)) {
-        void alertDialog("无法安全插入此路径，请使用其他 Shell 或检查文件名", { title: "无法插入路径" });
+        void alertDialog(t("dock.dialogs.unsafePathBody"), { title: t("dock.dialogs.unsafePathTitle") });
         return;
       }
       instance.current?.term.focus();
@@ -842,9 +852,9 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       <button title={`${tab.cwd} · ${tab.hostId ? tab.title : "PID " + (tab.pid ?? "…")} · ${formatActivityTooltip(tab.activity)}`} onClick={() => instance.current?.term.focus()}>
         <span className={`term-status-dot ${tab.activity.state}`} aria-hidden="true" /> {tab.title}
       </button>
-      <button className="icon-btn" title="关闭窗格" onClick={() => state.closePane(tab.id)}><IconClose size={12} /></button>
+      <button className="icon-btn" title={t("dock.closePane")} onClick={() => state.closePane(tab.id)}><IconClose size={12} /></button>
     </div>}
-    {visible && tab.agent && <div className="term-agent-head" role="region" aria-label="智能体 CLI 会话信息">
+    {visible && tab.agent && <div className="term-agent-head" role="region" aria-label={t("dock.agentHead.ariaLabel")}>
       <span className="term-agent-badge">{tab.agent.displayName}</span>
       <span
         className={`term-status-pill ${tab.activity.state}`}
@@ -861,67 +871,67 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         className={`term-agent-mode${tab.agent.mode === "resume" ? " resume" : ""}`}
         title={
           tab.agent.mode === "resume" && tab.agent.resumeSessionId
-            ? `已以 ${resumeCommandPreview(tab.agent.agent)} ${tab.agent.resumeSessionId} 启动；终端内交互不会自动同步回 haoAgent 聊天气泡`
-            : "独立交互式 CLI 会话，与当前 haoAgent 聊天会话隔离"
+            ? t("dock.agentHead.resumeTitle", { command: resumeCommandPreview(tab.agent.agent), sessionId: tab.agent.resumeSessionId })
+            : t("dock.agentHead.standaloneTitle")
         }
       >
         {tab.agent.mode === "resume" && tab.agent.resumeSessionId
-          ? `续接底层会话 · ${shortAgentSession(tab.agent.resumeSessionId)}`
-          : "独立 CLI 会话 · 非当前聊天"}
+          ? t("dock.agentHead.resumeLabel", { sessionId: shortAgentSession(tab.agent.resumeSessionId) })
+          : t("dock.agentHead.standaloneLabel")}
       </span>
       <span className="term-agent-cwd" title={tab.cwd}>{tab.cwd}</span>
       {tab.pid && <span className="term-agent-pid">PID {tab.pid}</span>}
     </div>}
-    {showControlBar && <div className={`term-control-bar ${tab.status === "exited" ? "exited" : tab.controlOwner}`} role="region" aria-label="终端输入控制权">
+    {showControlBar && <div className={`term-control-bar ${tab.status === "exited" ? "exited" : tab.controlOwner}`} role="region" aria-label={t("dock.control.ariaLabel")}>
       {tab.status === "running" && tab.controlOwner === "agent" && <>
-        <span className="term-control-badge agent">控制权：Bot / 智能体</span>
-        <span className="term-control-hint">单一写入方保护：键盘已锁定，避免与 Bot 并发串写</span>
-        <button type="button" className="term-ai-action term-control-takeover-btn" onClick={() => applyControlOwner("human_takeover")}>人工接管</button>
+        <span className="term-control-badge agent">{t("dock.control.agentBadge")}</span>
+        <span className="term-control-hint">{t("dock.control.agentHint")}</span>
+        <button type="button" className="term-ai-action term-control-takeover-btn" onClick={() => applyControlOwner("human_takeover")}>{t("dock.control.takeoverBtn")}</button>
       </>}
       {tab.status === "running" && tab.controlOwner === "human_takeover" && <>
-        <span className="term-control-badge takeover">控制权：人工接管中</span>
-        <span className="term-control-hint">已阻止智能体自动写入与执行，当前仅人工键盘有效</span>
-        <button type="button" className="term-ai-action term-control-handback-btn" onClick={() => applyControlOwner("agent")}>归还控制权</button>
-        <button type="button" className="term-ai-action term-control-cancel-btn" onClick={cancelTakeover}>取消并中断 (Ctrl+C)</button>
+        <span className="term-control-badge takeover">{t("dock.control.takeoverBadge")}</span>
+        <span className="term-control-hint">{t("dock.control.takeoverHint")}</span>
+        <button type="button" className="term-ai-action term-control-handback-btn" onClick={() => applyControlOwner("agent")}>{t("dock.control.handbackBtn")}</button>
+        <button type="button" className="term-ai-action term-control-cancel-btn" onClick={cancelTakeover}>{t("dock.control.cancelBtn")}</button>
       </>}
       {tab.status === "exited" && <>
-        <span className="term-control-badge error">异常恢复</span>
-        <span className="term-control-hint">{tab.error || `进程异常退出（退出码 ${tab.code}），输入控制权已释放`}</span>
-        <button type="button" className="term-ai-action term-control-recover-btn" onClick={() => state.restartPane(tab.id)}>重新启动终端</button>
+        <span className="term-control-badge error">{t("dock.control.errorBadge")}</span>
+        <span className="term-control-hint">{tab.error || t("dock.control.errorHint", { code: tab.code ?? "—" })}</span>
+        <button type="button" className="term-ai-action term-control-recover-btn" onClick={() => state.restartPane(tab.id)}>{t("dock.control.restartBtn")}</button>
       </>}
     </div>}
-    {showRecoveryBar && <div className={`term-recovery-bar ${tab.recoveryKind}`} role="region" aria-label="终端恢复状态">
+    {showRecoveryBar && <div className={`term-recovery-bar ${tab.recoveryKind}`} role="region" aria-label={t("dock.recovery.ariaLabel")}>
       {tab.recoveryKind === "reattached" ? <>
-        <span className="term-recovery-badge reattached">已重连存活进程</span>
+        <span className="term-recovery-badge reattached">{t("dock.recovery.reattachedBadge")}</span>
         <span className="term-control-hint">
-          已重新连接到独立 PTY 守护进程中的存活终端（PID {tab.pid ?? "…"}）{tab.historyTruncated ? " · 历史缓冲已按上限截断" : ""}
+          {t("dock.recovery.reattachedHint", { pid: tab.pid ?? "…" })}{tab.historyTruncated ? t("dock.recovery.historyTruncatedSuffix") : ""}
         </span>
       </> : <>
-        <span className="term-recovery-badge readonly">只读历史快照</span>
+        <span className="term-recovery-badge readonly">{t("dock.recovery.readonlyBadge")}</span>
         <span className="term-control-hint">
-          {tab.error || `原进程已退出（退出码 ${tab.code ?? "—"}），不会自动重放历史命令`}
-          {tab.historyTruncated ? " · 输出已按上限截断" : ""}
+          {tab.error || t("dock.recovery.readonlyFallback", { code: tab.code ?? "—" })}
+          {tab.historyTruncated ? t("dock.recovery.outputTruncatedSuffix") : ""}
         </span>
-        <button type="button" className="term-ai-action term-recovery-restart-btn" onClick={() => state.restartPane(tab.id)}>重新启动新终端</button>
-        <button type="button" className="term-ai-action term-recovery-clear-btn" onClick={() => state.clearPaneHistory(tab.id)}>清除历史</button>
+        <button type="button" className="term-ai-action term-recovery-restart-btn" onClick={() => state.restartPane(tab.id)}>{t("dock.recovery.restartNewBtn")}</button>
+        <button type="button" className="term-ai-action term-recovery-clear-btn" onClick={() => state.clearPaneHistory(tab.id)}>{t("dock.recovery.clearHistoryBtn")}</button>
       </>}
     </div>}
     {find && visible && <div className="term-find">
-      <input autoFocus placeholder="查找终端输出" aria-label="查找终端输出" value={query} onChange={e => searchFor(e.target.value)}
+      <input autoFocus placeholder={t("dock.find.placeholder")} aria-label={t("dock.find.placeholder")} value={query} onChange={e => searchFor(e.target.value)}
         onKeyDown={e => { if (e.key === "Escape") dismiss(); if (e.key === "Enter") searchFor(query, e.shiftKey); }} />
-      {missing && <span>无匹配</span>}
-      <button className="icon-btn" title="上一个" onClick={() => searchFor(query, true)}><IconChevronUp /></button>
-      <button className="icon-btn" title="下一个" onClick={() => searchFor(query)}><IconChevronDown /></button>
-      <button className="icon-btn" title="关闭查找" onClick={dismiss}><IconClose /></button>
+      {missing && <span>{t("dock.find.noMatches")}</span>}
+      <button className="icon-btn" title={t("dock.find.prev")} onClick={() => searchFor(query, true)}><IconChevronUp /></button>
+      <button className="icon-btn" title={t("dock.find.next")} onClick={() => searchFor(query)}><IconChevronDown /></button>
+      <button className="icon-btn" title={t("dock.find.close")} onClick={dismiss}><IconClose /></button>
     </div>}
     <div ref={container} className="term-surface" />
     {tab.status === "exited" && <div className="term-end" role="status">
-      <span>{tab.error || `进程已退出 · 退出码 ${tab.code}`}</span>
+      <span>{tab.error || t("dock.end.exited", { code: tab.code ?? "—" })}</span>
       {tab.agent && tab.error && onOpenRuntimeSettings && (
-        <button type="button" className="term-ai-action" onClick={onOpenRuntimeSettings}>打开引擎设置</button>
+        <button type="button" className="term-ai-action" onClick={onOpenRuntimeSettings}>{t("dock.end.openRuntimeSettings")}</button>
       )}
     </div>}
-    {selected && visible && insertDraft && <button className="term-to-draft btn" title="插入会话草稿" onClick={() => {
+    {selected && visible && insertDraft && <button className="term-to-draft btn" title={t("dock.insertDraft")} onClick={() => {
       const text = instance.current?.term.getSelection();
       if (text) {
         instance.current?.term.blur();
@@ -929,8 +939,8 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         dismiss();
         insertDraft(text);
       }
-    }}><IconChat /> 插入会话草稿</button>}
-    {visible && <button className="icon-btn term-clear" title="清屏" onClick={() => {
+    }}><IconChat /> {t("dock.insertDraft")}</button>}
+    {visible && <button className="icon-btn term-clear" title={t("dock.clearScreen")} onClick={() => {
       instance.current?.term.clear(); instance.current?.term.focus();
     }}><IconTrash /></button>}
   </div>;
@@ -987,15 +997,15 @@ function saveFloatingRect(rect: FloatingRect | null) {
   } catch { /* ignore storage failure */ }
 }
 
-const RESIZE_EDGES: Array<{ edge: ResizeEdge; label: string }> = [
-  { edge: "n", label: "向上调整浮动终端高度" },
-  { edge: "s", label: "向下调整浮动终端高度" },
-  { edge: "e", label: "向右调整浮动终端宽度" },
-  { edge: "w", label: "向左调整浮动终端宽度" },
-  { edge: "nw", label: "从左上角调整浮动终端大小" },
-  { edge: "ne", label: "从右上角调整浮动终端大小" },
-  { edge: "sw", label: "从左下角调整浮动终端大小" },
-  { edge: "se", label: "从右下角调整浮动终端大小" },
+const RESIZE_EDGES: Array<{ edge: ResizeEdge; labelKey: `dock.resizeEdges.${ResizeEdge}` }> = [
+  { edge: "n", labelKey: "dock.resizeEdges.n" },
+  { edge: "s", labelKey: "dock.resizeEdges.s" },
+  { edge: "e", labelKey: "dock.resizeEdges.e" },
+  { edge: "w", labelKey: "dock.resizeEdges.w" },
+  { edge: "nw", labelKey: "dock.resizeEdges.nw" },
+  { edge: "ne", labelKey: "dock.resizeEdges.ne" },
+  { edge: "sw", labelKey: "dock.resizeEdges.sw" },
+  { edge: "se", labelKey: "dock.resizeEdges.se" },
 ];
 
 interface RemoteTerminalActions {
@@ -1020,6 +1030,7 @@ function ShellPickerMenu({
   onSelect: (shell: keyof typeof shellNames) => void;
   onClose: () => void;
 } & RemoteTerminalActions) {
+  const { t } = useTranslation("terminal");
   const menuRef = useRef<HTMLDivElement>(null);
   const [geom, setGeom] = useState<{ top?: number; bottom?: number; left: number; maxHeight: number } | null>(null);
   const items = (Object.keys(shellNames) as (keyof typeof shellNames)[]).filter((k) =>
@@ -1089,7 +1100,7 @@ function ShellPickerMenu({
       ref={menuRef}
       className="term-shell-menu"
       role="menu"
-      aria-label="选择 Shell 新建终端"
+      aria-label={t("dock.shellMenu.ariaLabel")}
       style={{
         left: geom.left,
         maxHeight: geom.maxHeight,
@@ -1097,7 +1108,7 @@ function ShellPickerMenu({
         ...(geom.top !== undefined ? { top: geom.top } : { bottom: geom.bottom }),
       }}
     >
-      <div className="term-shell-menu-head">新建终端 Shell</div>
+      <div className="term-shell-menu-head">{t("dock.shellMenu.head")}</div>
       <div className="term-shell-menu-list">
         {items.map((k) => {
           const available = shells.includes(k);
@@ -1118,16 +1129,16 @@ function ShellPickerMenu({
               <ShellBrandIcon shell={k} size={15} />
               <span className="term-shell-menu-name">{shellNames[k]}</span>
               {!available ? (
-                <span className="term-shell-menu-badge missing">未检测到</span>
+                <span className="term-shell-menu-badge missing">{t("shared.notDetected")}</span>
               ) : isDefault ? (
-                <span className="term-shell-menu-badge default">默认</span>
+                <span className="term-shell-menu-badge default">{t("dock.shellMenu.defaultBadge")}</span>
               ) : null}
             </button>
           );
         })}
       </div>
       {onManageHosts && <>
-        <div className="term-shell-menu-head">远程主机</div>
+        <div className="term-shell-menu-head">{t("dock.shellMenu.remoteHead")}</div>
         <div className="term-shell-menu-list">
           {remoteHosts?.filter(host => host.state === "connected").map(host =>
             <button type="button" role="menuitem" key={host.id} className="term-shell-menu-item"
@@ -1138,7 +1149,7 @@ function ShellPickerMenu({
             </button>)}
           <button type="button" role="menuitem" className="term-shell-menu-item"
             onClick={() => { onClose(); onManageHosts(); }}>
-            <IconSettings size={15} />管理远程主机
+            <IconSettings size={15} />{t("dock.shellMenu.manageHosts")}
           </button>
         </div>
       </>}
@@ -1221,6 +1232,9 @@ export default function TerminalDock({
   terminalOpHandlerRef?: MutableRefObject<((op: TerminalBotOperationRequest) => void) | null>;
   prefs: TerminalPreferences;
 }) {
+  const { t } = useTranslation("terminal");
+  const tRef = useRef(t);
+  tRef.current = t;
   const [panel, setPanel] = useState<"commands" | "cheatsheet" | "settings" | "agent" | "auth" | null>(null);
   const [shellMenuOpen, setShellMenuOpen] = useState(false);
   const shellTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1243,7 +1257,7 @@ export default function TerminalDock({
       const handler = opRegistryRef.current.get(op.terminalId);
       const result: TerminalBotOperationResult = handler
         ? handler(op)
-        : { ok: false, error: "本地桌面窗口未找到目标活跃终端" };
+        : { ok: false, error: tRef.current("dock.ops.notFound") };
       void daemonApi.submitTerminalOpResult(op.terminalId, op.opId, result).catch(() => {});
     };
     return () => {
@@ -1377,7 +1391,7 @@ export default function TerminalDock({
   const floatingStyle = state.floating && !isExpanded && floatingRect
     ? { left: floatingRect.x, top: floatingRect.y, width: floatingRect.width, height: floatingRect.height }
     : { height: isExpanded ? "100%" : state.floating ? "56vh" : height };
-  return <section ref={dockRef} aria-label={state.floating ? "浮动终端面板" : "终端面板"} hidden={!visible}
+  return <section ref={dockRef} aria-label={state.floating ? t("dock.floatingAriaLabel") : t("dock.ariaLabel")} hidden={!visible}
     className={`term-dock${state.floating ? " floating" : ""}${isExpanded ? " full" : ""}${floatingInteraction ? ` is-${floatingInteraction}` : ""}`}
     style={floatingStyle} onKeyDown={e => {
       e.stopPropagation();
@@ -1386,18 +1400,18 @@ export default function TerminalDock({
         else if (manualActive) { e.preventDefault(); setFindId(manualActive.focus); }
       }
     }}>
-    {!isExpanded && !state.floating && <div className="term-divider" role="separator" aria-label="调整终端高度" onPointerDown={e => {
+    {!isExpanded && !state.floating && <div className="term-divider" role="separator" aria-label={t("dock.resizeHeightAria")} onPointerDown={e => {
       e.currentTarget.setPointerCapture(e.pointerId);
       drag.current = { y: e.clientY, height: e.currentTarget.parentElement!.clientHeight };
     }} onPointerMove={e => {
       if (drag.current) setHeight(Math.max(120, Math.min(window.innerHeight, drag.current.height + drag.current.y - e.clientY)));
     }} onLostPointerCapture={() => { drag.current = null; }} />}
-    {!isExpanded && state.floating && RESIZE_EDGES.map(({ edge, label }) => (
+    {!isExpanded && state.floating && RESIZE_EDGES.map(({ edge, labelKey }) => (
       <div
         key={edge}
         className={`term-float-resize term-float-resize-${edge}`}
         role="separator"
-        aria-label={label}
+        aria-label={t(labelKey)}
         onPointerDown={(e) => startFloatingResize(edge, e)}
         onPointerMove={moveFloating}
         onPointerUp={endFloatingGesture}
@@ -1416,13 +1430,13 @@ export default function TerminalDock({
       {state.floating && (
         <div
           className="term-caption"
-          title="拖动移动浮动终端；双击恢复居中默认大小"
+          title={t("dock.floatingDragHint")}
           onDoubleClick={resetFloatingRect}
         >
           <span className="term-drag-grip" aria-hidden="true">
             <i /><i /><i /><i /><i /><i />
           </span>
-          <strong>浮动终端</strong>
+          <strong>{t("dock.floatingTitle")}</strong>
         </div>
       )}
       {!state.floating && isExpanded && manualActive && local.length + aiLocal.length <= 1 ? (
@@ -1433,22 +1447,22 @@ export default function TerminalDock({
         </div>
       ) : (
         <div className="term-tabs" ref={strip} onWheel={e => { e.currentTarget.scrollLeft += e.deltaY; }}>
-          {local.map(t => {
-            const focusedPane = t.panes.find(p => p.id === t.focus) ?? t.panes[0];
+          {local.map(tab => {
+            const focusedPane = tab.panes.find(p => p.id === tab.focus) ?? tab.panes[0];
             const agentTag = focusedPane?.agent ? agentShortTag(focusedPane.agent.agent) : null;
             const isReadonlyHist = focusedPane?.recoveryKind === "readonly_history";
             const isReattached = focusedPane?.recoveryKind === "reattached" && focusedPane.status === "running";
-            return <button key={t.id} className={`term-tab${agentTag ? " agent-cli" : ""}${t.activity.unread ? " unread" : ""}${isReadonlyHist ? " readonly-history" : ""}`} aria-pressed={manualActive?.id === t.id}
-              data-activity-state={t.activity.state} data-activity-source={t.activity.source} data-unread={t.activity.unread} data-recovery-kind={focusedPane?.recoveryKind}
-              title={`${t.cwd}${t.pid ? ` · PID ${t.pid}` : ""}${isReattached ? " · 已重连存活进程" : isReadonlyHist ? " · 只读历史快照" : ""} · ${formatActivityTooltip(t.activity)}`} onClick={() => {
+            return <button key={tab.id} className={`term-tab${agentTag ? " agent-cli" : ""}${tab.activity.unread ? " unread" : ""}${isReadonlyHist ? " readonly-history" : ""}`} aria-pressed={manualActive?.id === tab.id}
+              data-activity-state={tab.activity.state} data-activity-source={tab.activity.source} data-unread={tab.activity.unread} data-recovery-kind={focusedPane?.recoveryKind}
+              title={`${tab.cwd}${tab.pid ? ` · PID ${tab.pid}` : ""}${isReattached ? ` · ${t("dock.recovery.reattachedBadge")}` : isReadonlyHist ? ` · ${t("dock.recovery.readonlyBadge")}` : ""} · ${formatActivityTooltip(tab.activity)}`} onClick={() => {
                 aiOutputs?.select("");
-                select(t.id, isExpanded);
+                select(tab.id, isExpanded);
               }}>
-              <span className={`term-status-dot ${t.activity.state}`} aria-hidden="true" />
+              <span className={`term-status-dot ${tab.activity.state}`} aria-hidden="true" />
               {agentTag ? <span className="term-agent-tab-tag">{agentTag}</span> : <IconTerminal />}
-              <span className="term-tab-label">{t.title}</span>
-              {isReadonlyHist && <span className="term-recovery-tab-tag">历史</span>}
-              {t.activity.unread && <span className="term-unread-dot" title="有未读状态更新" aria-label="未读" />}
+              <span className="term-tab-label">{tab.title}</span>
+              {isReadonlyHist && <span className="term-recovery-tab-tag">{t("dock.recovery.historyTabTag")}</span>}
+              {tab.activity.unread && <span className="term-unread-dot" title={t("dock.tab.unreadTitle")} aria-label={t("shared.unread")} />}
             </button>;
           })}
           {aiLocal.map(entry => {
@@ -1459,7 +1473,12 @@ export default function TerminalDock({
               className={`term-tab ai-output${unread ? " unread" : ""}`}
               aria-pressed={aiActive?.key === entry.key}
               data-unread={unread}
-              title={`AI 命令输出（只读）${botLabel ? ` · ${botLabel}` : ""} · ${entry.command || entry.toolName} · ${aiStatusLabel(entry)}${unread ? " · 未读" : ""}`}
+              title={t("dock.ai.tabTooltip", {
+                botPart: botLabel ? ` · ${botLabel}` : "",
+                command: entry.command || entry.toolName,
+                status: aiStatusLabel(entry, t),
+                unreadPart: unread ? ` · ${t("shared.unread")}` : "",
+              })}
               onClick={() => {
                 select("");
                 aiOutputs?.select(entry.key, isExpanded);
@@ -1468,7 +1487,7 @@ export default function TerminalDock({
               <span className={`term-ai-dot ${entry.status}`} aria-hidden="true" />
               <span className="term-ai-tab-tag">AI</span>
               <span className="term-ai-tab-label">{shortCommandTitle(entry.command, entry.toolName)}</span>
-              {unread && <span className="term-unread-dot" title="后台任务有未读结果" aria-label="未读" />}
+              {unread && <span className="term-unread-dot" title={t("dock.ai.tabUnreadTitle")} aria-label={t("shared.unread")} />}
             </button>;
           })}
         </div>
@@ -1478,8 +1497,8 @@ export default function TerminalDock({
           <button
             type="button"
             className="term-new-btn"
-            title={state.remoteHost ? `新建远程终端（SSH · ${state.remoteHost.label}）` : `新建终端（默认 ${shellNames[prefs.value.shell]}）`}
-            aria-label="新建终端"
+            title={state.remoteHost ? t("dock.toolbar.newRemoteTitle", { label: state.remoteHost.label }) : t("dock.toolbar.newLocalTitle", { shell: shellNames[prefs.value.shell] })}
+            aria-label={t("dock.toolbar.newAria")}
             onClick={() => {
               aiOutputs?.select("");
               create();
@@ -1494,8 +1513,8 @@ export default function TerminalDock({
                 ref={shellTriggerRef}
                 type="button"
                 className="term-shell-btn"
-                title="选择 Shell 新建终端"
-                aria-label="选择 Shell 新建终端"
+                title={t("dock.shellMenu.ariaLabel")}
+                aria-label={t("dock.shellMenu.ariaLabel")}
                 aria-haspopup="menu"
                 aria-expanded={shellMenuOpen}
                 onClick={() => setShellMenuOpen((v) => !v)}
@@ -1520,7 +1539,7 @@ export default function TerminalDock({
           )}
         </div>
       )}
-      {window.__HAOAGENT_TERMINAL__ && <button className="term-bar-agent-btn" title="启动智能体 CLI（Codex / Claude Code / OpenCode / Pi）" aria-label="启动智能体 CLI" aria-expanded={panel === "agent"} onClick={togglePanel("agent")}>
+      {window.__HAOAGENT_TERMINAL__ && <button className="term-bar-agent-btn" title={t("dock.toolbar.agentTitle")} aria-label={t("dock.toolbar.agentAria")} aria-expanded={panel === "agent"} onClick={togglePanel("agent")}>
         <IconBot size={14} /><span>AI CLI</span>
       </button>}
       {manualActive && <>
@@ -1528,32 +1547,32 @@ export default function TerminalDock({
           const activePaneGrants = terminalGrants?.[manualActive.focus] ?? [];
           return <button
             className={`term-bar-auth-btn${activePaneGrants.length > 0 ? " granted" : ""}`}
-            title={activePaneGrants.length > 0 ? `已授权 ${activePaneGrants.length} 个 Bot 操作当前终端（点击管理或撤销）` : "Bot 终端操作授权（默认禁止）"}
-            aria-label="Bot 终端操作授权"
+            title={activePaneGrants.length > 0 ? t("dock.toolbar.authGrantedTitle", { count: activePaneGrants.length }) : t("dock.toolbar.authDefaultTitle")}
+            aria-label={t("auth.title")}
             aria-expanded={panel === "auth"}
             data-grant-count={activePaneGrants.length}
             onClick={togglePanel("auth")}
           >
             <IconShield size={13} />
-            <span>{activePaneGrants.length > 0 ? `已授权 ${activePaneGrants.length}` : "Bot 授权"}</span>
+            <span>{activePaneGrants.length > 0 ? t("dock.toolbar.authGrantedLabel", { count: activePaneGrants.length }) : t("dock.toolbar.authDefaultLabel")}</span>
           </button>;
         })()}
-        <button className="icon-btn" title="左右分屏" onClick={() => state.split("x")}><IconColumns size={16} /></button>
-        <button className="icon-btn" title="上下分屏" onClick={() => state.split("y")}><IconColumns size={16} className="term-rows" /></button>
-        <button className="icon-btn" title="查找终端输出" onClick={() => setFindId(findId === manualActive.focus ? "" : manualActive.focus)}><IconSearch /></button>
-        <button className="icon-btn" title="命令大全" aria-expanded={panel === "cheatsheet"} onClick={togglePanel("cheatsheet")}><IconBook /></button>
-        <button className="icon-btn" title="快捷命令" aria-expanded={panel === "commands"} onClick={togglePanel("commands")}><IconZap /></button>
-        <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={togglePanel("settings")}><IconSettings /></button>
-        {!state.floating && <button className="icon-btn" title={isExpanded ? "停靠到底部" : "最大化终端"} onClick={() => select(manualActive.id, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>}
-        <button className="icon-btn" title="收起终端" onClick={() => select("")}><IconMinus /></button>
-        <button className="icon-btn" title={manualActive.panes.length > 1 ? "结束并关闭全部窗格" : "结束并关闭当前终端"} onClick={() => close([manualActive.id])}><IconClose /></button>
+        <button className="icon-btn" title={t("dock.toolbar.splitHorizontal")} onClick={() => state.split("x")}><IconColumns size={16} /></button>
+        <button className="icon-btn" title={t("dock.toolbar.splitVertical")} onClick={() => state.split("y")}><IconColumns size={16} className="term-rows" /></button>
+        <button className="icon-btn" title={t("dock.toolbar.findOutput")} onClick={() => setFindId(findId === manualActive.focus ? "" : manualActive.focus)}><IconSearch /></button>
+        <button className="icon-btn" title={t("dock.toolbar.cheatsheet")} aria-expanded={panel === "cheatsheet"} onClick={togglePanel("cheatsheet")}><IconBook /></button>
+        <button className="icon-btn" title={t("dock.toolbar.commands")} aria-expanded={panel === "commands"} onClick={togglePanel("commands")}><IconZap /></button>
+        <button className="icon-btn" title={t("dock.toolbar.settings")} aria-expanded={panel === "settings"} onClick={togglePanel("settings")}><IconSettings /></button>
+        {!state.floating && <button className="icon-btn" title={isExpanded ? t("dock.toolbar.dockBottom") : t("dock.toolbar.maximize")} onClick={() => select(manualActive.id, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>}
+        <button className="icon-btn" title={t("dock.toolbar.collapse")} onClick={() => select("")}><IconMinus /></button>
+        <button className="icon-btn" title={manualActive.panes.length > 1 ? t("dock.toolbar.closeAllPanes") : t("dock.toolbar.closeCurrent")} onClick={() => close([manualActive.id])}><IconClose /></button>
       </>}
       {aiActive && aiOutputs && <>
-        <button className="icon-btn" title="查找命令输出" onClick={() => setFindId(findId === `ai:${aiActive.key}` ? "" : `ai:${aiActive.key}`)}><IconSearch /></button>
-        <button className="icon-btn" title="终端设置" aria-expanded={panel === "settings"} onClick={togglePanel("settings")}><IconSettings /></button>
-        <button className="icon-btn" title={isExpanded ? "停靠到底部" : "最大化终端"} onClick={() => aiOutputs.select(aiActive.key, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>
-        <button className="icon-btn" title="收起面板" onClick={() => aiOutputs.select("")}><IconMinus /></button>
-        <button className="icon-btn" title="关闭此只读输出标签" onClick={() => aiOutputs.closeOutput(aiActive.key)}><IconClose /></button>
+        <button className="icon-btn" title={t("dock.ai.findPlaceholder")} onClick={() => setFindId(findId === `ai:${aiActive.key}` ? "" : `ai:${aiActive.key}`)}><IconSearch /></button>
+        <button className="icon-btn" title={t("dock.toolbar.settings")} aria-expanded={panel === "settings"} onClick={togglePanel("settings")}><IconSettings /></button>
+        <button className="icon-btn" title={isExpanded ? t("dock.toolbar.dockBottom") : t("dock.toolbar.maximize")} onClick={() => aiOutputs.select(aiActive.key, !isExpanded)}>{isExpanded ? <IconChevronDown /> : <IconChevronUp />}</button>
+        <button className="icon-btn" title={t("dock.toolbar.collapsePanel")} onClick={() => aiOutputs.select("")}><IconMinus /></button>
+        <button className="icon-btn" title={t("dock.ai.closeTabTitle")} onClick={() => aiOutputs.closeOutput(aiActive.key)}><IconClose /></button>
       </>}
     </div>
     {panel && createPortal(
@@ -1607,7 +1626,7 @@ export default function TerminalDock({
         />
       )}
       {dividers.map(({ id, axis, box, start, span, ratio }) => <div key={`split:${id}`} className={`term-split ${axis}`}
-        role="separator" tabIndex={0} aria-orientation={axis === "x" ? "vertical" : "horizontal"} aria-label="调整窗格比例"
+        role="separator" tabIndex={0} aria-orientation={axis === "x" ? "vertical" : "horizontal"} aria-label={t("dock.resizeSplitAria")}
         aria-valuenow={Math.round(ratio * 100)} style={box} onDoubleClick={() => state.resize(id, .5)}
         onKeyDown={e => {
           const keys = axis === "x" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];

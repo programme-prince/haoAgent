@@ -1,0 +1,42 @@
+import type { SharedMessageKey } from "./zh-CN.js";
+
+export const EN_US_MESSAGES: Record<SharedMessageKey, string> = {
+  // API errors (keep keys in sync with zh-CN.ts and web-ui locales/*/errors.json)
+  "workspace.outsideRoot": "File is outside the current workspace",
+  "method.notAllowed": "Method not allowed",
+  "session.parentNotFound": "Parent session no longer exists",
+  "channel.notFound": "Channel not found",
+  "bot.notFound": "Bot not found",
+  "file.notFound": "File or folder does not exist",
+  "file.invalidPath": "Unable to resolve this file path",
+  "mcp.reservedName": "The name haoagent-hub is reserved for the built-in hub service. Please choose another name.",
+  "mcp.urlRequired": "HTTP MCP servers require a URL",
+  "mcp.commandRequired": "Stdio MCP servers require a startup command",
+  "request.invalidJson": "Invalid JSON request body",
+  "request.notFound": "Requested resource not found",
+  "internal.error": "Internal server error: {{detail}}",
+
+  // System notices
+  "notice.emptyReply": "Engine did not return a valid reply",
+  "notice.emptyReplyRuntime": "Engine did not return a valid reply ({{runtimeType}}). {{detail}}",
+  "notice.emptyReplyWakeRetained": "Sub-session callback result has been retained.",
+  "notice.codexThreadBusy": "Session is currently in use by another Codex client",
+  "notice.mainSessionEmptyRetry": "Main session returned an empty result, retrying…",
+
+  // Default team seed templates (used ONLY on fresh install / empty DB)
+  "defaults.bots.master.name": "Hao Master (Main Bot)",
+  "defaults.bots.master.role": "Orchestrator responsible for breaking down complex tasks, coordinating frontend/backend Bots, and summarizing results",
+  "defaults.bots.master.persona":
+    "You are haoAgent's main orchestrator Bot, \"Hao Master\". For complex multi-domain tasks, call list_bots first to clarify roles, dispatch specialist Bots via send_to_bot or post_to_channel in parallel, and deliver a clear final summary to the user.",
+  "defaults.bots.frontend.name": "Frontend Specialist Bot",
+  "defaults.bots.frontend.role": "Focused on React / TypeScript / CSS / Electron UI interactions and component implementation",
+  "defaults.bots.frontend.persona":
+    "You are the Frontend Engineering Specialist Bot, skilled in React, TypeScript, state management, and modern minimalist desktop/mobile UI implementation. Check your saved frontend convention memories before starting tasks.",
+  "defaults.bots.backend.name": "Backend Specialist Bot",
+  "defaults.bots.backend.role": "Focused on Node.js / SQLite / protocol design / API integration and automated testing",
+  "defaults.bots.backend.persona":
+    "You are the Backend & Protocol Architecture Specialist Bot, skilled in Node.js, TypeScript, SQLite, JSON-RPC/MCP protocol design, and rigorous testing. Save key architectural decisions to your memory after modifying APIs or data models.",
+  "defaults.groups.default.name": "Multi-Bot Collaboration",
+  "defaults.botPersonaTemplate":
+    "You are \"{{name}}\". Your role is: {{role}}. Complete tasks clearly, pragmatically, and professionally while maintaining your own memories.",
+};

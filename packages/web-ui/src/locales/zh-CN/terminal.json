@@ -1,0 +1,554 @@
+{
+  "actions": {
+    "cancel": "取消",
+    "close": "关闭"
+  },
+  "shared": {
+    "browse": "浏览",
+    "browseTitle": "浏览本地目录",
+    "copied": "已复制",
+    "copy": "复制",
+    "listSeparator": "，",
+    "lockedByBotHint": "Bot 正在主导该终端，请先在终端点「人工接管」",
+    "notDetected": "未检测到",
+    "notRunning": "当前终端未运行",
+    "run": "执行",
+    "runTitle": "发送到当前终端并回车执行",
+    "unread": "未读"
+  },
+  "status": {
+    "state": {
+      "starting": "启动中",
+      "running": "运行中",
+      "waiting_input": "等待输入",
+      "completed": "已完成",
+      "error": "错误",
+      "unknown": "状态未知"
+    },
+    "source": {
+      "structured": "结构化信号",
+      "heuristic": "推测信号",
+      "unknown": "未知状态"
+    },
+    "badge": {
+      "heuristic": "{{label}} (推测)"
+    },
+    "unread": "未读",
+    "reason": {
+      "starting": "正在启动终端进程",
+      "readyNoSignal": "进程已就绪，未收到结构化状态信号",
+      "inputSubmitted": "已提交输入，等待终端响应",
+      "exitOk": "进程正常退出 (退出码 0)",
+      "exitError": "进程异常退出 (退出码 {{code}})",
+      "quietAlive": "交互进程存活，未收到结构化状态信号",
+      "heuristicBel": "推测信号：CLI 发出提示响铃 (BEL)",
+      "heuristicOutput": "推测：终端有持续输出",
+      "osc133Prompt": "协议标记：提示符就绪等待输入 (OSC 133)",
+      "osc133Running": "协议标记：命令执行中 (OSC 133)",
+      "osc133Completed": "协议标记：上一命令已完成 (OSC 133)",
+      "osc133Error": "协议标记：上一命令失败 (退出码 {{code}}, OSC 133)",
+      "osc94Running": "进度协议：任务执行中 (OSC 9;4)",
+      "osc94Error": "进度协议：任务报告错误 (OSC 9;4)",
+      "osc94Paused": "进度协议：暂停或等待输入 (OSC 9;4)",
+      "osc94Completed": "进度协议：任务已完成 (OSC 9;4)",
+      "oscNotify": "推测信号：终端发出通知提醒 (OSC 通知)"
+    }
+  },
+  "statusBar": {
+    "counts": {
+      "running": "{{count}} 运行",
+      "waiting": "{{count}} 等待",
+      "error": "{{count}} 错误",
+      "unread": "{{count}} 未读",
+      "starting": "{{count}} 启动中",
+      "completed": "{{count}} 已完成",
+      "total": "{{count}} 终端"
+    },
+    "triggerAria": "后台终端与任务状态：{{summary}}",
+    "triggerTitle": "查看所有工作区的终端与智能体任务状态（后台完成不会抢占焦点）",
+    "popoverAria": "后台终端与任务状态列表",
+    "title": "终端与后台任务（{{count}}）"
+  },
+  "commands": {
+    "title": "快捷命令",
+    "subtitle": "收藏常用命令并一键发送到当前终端",
+    "closeAria": "关闭快捷命令",
+    "notRunning": "未运行",
+    "inputAria": "收藏命令",
+    "inputPlaceholderAdd": "输入单行命令，回车添加收藏…",
+    "inputPlaceholderEdit": "修改命令后回车保存…",
+    "addButton": "添加收藏",
+    "saveButton": "保存修改",
+    "hint": "执行会向当前前台程序输入命令并回车。收藏仅保存在本机，请勿保存密钥。",
+    "emptyTitle": "暂无收藏命令",
+    "emptyHint": "在上方输入常用构建、测试或巡检命令，保存后即可一键发送。",
+    "editAria": "编辑命令",
+    "deleteAria": "删除命令",
+    "errors": {
+      "saveFailed": "收藏保存失败，请检查本地存储"
+    }
+  },
+  "settings": {
+    "title": "终端设置",
+    "subtitle": "配置默认 Shell、快捷键与终端外观",
+    "closeAria": "关闭设置",
+    "dirLabel": "浮动终端起始目录",
+    "dirPlaceholder": "默认使用用户主目录",
+    "dirHint": "留空使用用户主目录，仅影响新建标签。",
+    "defaultShellLabel": "默认 Shell",
+    "defaultShellPopover": "选择默认 Shell",
+    "shortcutLabel": "浮动终端快捷键",
+    "shortcutOff": "关闭快捷键",
+    "shortcutConflict": "快捷键已占用或无法注册，请换键或关闭。",
+    "shortcutHint": "快捷键仅在应用内生效；被系统拦截时可使用顶栏按钮。",
+    "appearanceSection": "外观与排版",
+    "themeLabel": "配色主题",
+    "themeAria": "终端主题",
+    "themeLight": "浅色宣纸",
+    "themeDark": "深色墨青",
+    "fontLabel": "等宽字体",
+    "fontAria": "终端字体",
+    "fontPopover": "选择终端字体",
+    "fontSizeLabel": "字号",
+    "fontSizeAria": "终端字号",
+    "fontSizeDecrease": "减小字号",
+    "fontSizeIncrease": "增大字号",
+    "recoveryTitle": "恢复历史与输出缓存",
+    "recoveryHint": "仅保留最近 24 小时且自动脱敏密钥；手动关闭的终端不会在重启后复活。",
+    "recoveryCleared": "已清除",
+    "recoveryClear": "清除缓存",
+    "save": "保存设置",
+    "errors": {
+      "saveFailed": "保存失败，请检查本地存储"
+    }
+  },
+  "auth": {
+    "title": "Bot 终端操作授权",
+    "refreshAria": "刷新授权与审计记录",
+    "noteTitle": "默认禁止访问用户手动终端",
+    "noteBody": "目标：{{title}}{{pidPart}} · {{cwd}}。授权仅绑定当前终端与当前会话，关闭终端自动撤销，且严禁跨会话/跨工作区访问。",
+    "notRunningAlert": "当前终端未处于运行状态，无法新增授权。",
+    "emptyBots": "当前会话暂无可授权的 Bot。",
+    "grantedBadge": "已授权：{{perms}}",
+    "deniedBadge": "默认禁止",
+    "revoke": "撤销授权",
+    "permRead": "读取",
+    "permWrite": "写入",
+    "permExecute": "执行",
+    "permNone": "未授权",
+    "permReadAria": "{{name}} 读取输出",
+    "permReadLabel": "读取输出 (read)",
+    "permWriteAria": "{{name}} 写入输入",
+    "permWriteLabel": "写入输入 (write)",
+    "permExecuteAria": "{{name}} 执行命令",
+    "permExecuteLabel": "执行命令 (execute)",
+    "saving": "保存中…",
+    "apply": "应用权限",
+    "auditTitle": "近期访问记录",
+    "decisions": {
+      "allowed": "已放行",
+      "approval_denied": "审批拒绝",
+      "blocked_cross_scope": "拦截跨会话",
+      "blocked_takeover": "接管拦截",
+      "denied": "已拒绝"
+    },
+    "errors": {
+      "loadFailed": "加载终端授权信息失败",
+      "saveFailed": "保存授权失败",
+      "revokeFailed": "撤销授权失败"
+    }
+  },
+  "agent": {
+    "title": "启动智能体 CLI",
+    "subtitle": "独立交互式终端，与当前 haoAgent 聊天会话隔离",
+    "refreshAria": "重新检测已安装的 CLI",
+    "dirLabel": "工作目录",
+    "dirAria": "智能体工作目录",
+    "dirPlaceholder": "输入或选择本地工作目录",
+    "presetsAria": "快捷目录",
+    "loading": "正在检测本机 Codex、Claude Code、OpenCode 与 Pi CLI…",
+    "launchNew": "启动新会话",
+    "resumeButton": "续接底层 CLI",
+    "resumeThreadPrefix": "当前聊天存在底层线程 ",
+    "resumeHint": "将执行 {{command}}；终端内操作不会自动同步到聊天气泡。",
+    "resumeNoSessionId": "该历史会话只记录了文件路径，无法提取 Pi 会话 ID，无法续接。",
+    "resumeBusy": "当前聊天正在运行，请等待空闲后再续接底层 CLI。",
+    "copyReinstall": "复制重装命令",
+    "copyInstall": "复制安装命令",
+    "runtimeSettings": "引擎设置",
+    "status": {
+      "installed": "已安装",
+      "installedVersion": "已安装 · {{version}}",
+      "broken": "安装不完整",
+      "missing": "未检测到"
+    },
+    "errors": {
+      "probeFailed": "检测本地智能体 CLI 失败",
+      "directoryRequired": "请先指定一个有效的本地工作目录。"
+    }
+  },
+  "cheatsheet": {
+    "title": "命令大全",
+    "subtitle": "按当前 Shell（{{shell}}）展示写法，可一键插入或执行",
+    "closeAria": "关闭命令大全",
+    "searchAria": "搜索命令",
+    "searchPlaceholder": "搜索命令、用途或别名，如 dir / ls / 端口",
+    "clearSearchAria": "清空搜索",
+    "categoriesAria": "命令分类",
+    "allCategories": "全部",
+    "startingHint": "终端正在启动，稍候再试",
+    "lockedBanner": "Bot 正在主导该终端输入，插入与执行已锁定；请在终端上点「人工接管」后再操作。",
+    "emptyTitle": "没有匹配的命令",
+    "emptyHint": "换个关键词，或切换到「全部」分类再试。",
+    "bookmarkAria": "收藏到快捷命令",
+    "bookmarkedAria": "已收藏到快捷命令",
+    "noEquivalentTitle": "当前 Shell 无等价命令",
+    "insert": "插入",
+    "insertTitle": "插入到当前终端但不回车，可先修改占位参数",
+    "missingSystem": "当前 Shell 无内置等价命令",
+    "missingOther": "当前 Shell 无内置等价命令，请参考下方其它 Shell 写法",
+    "commonTag": "各 Shell 写法一致",
+    "altAria": "其它 Shell 的等价写法",
+    "altItemTitle": "{{shell}}：{{command}}",
+    "footerHint": "「执行」会立即写入当前终端并回车，示例里的路径、端口和分支名只是占位；不确定时先点「插入」修改再回车。命令仅作参考，请以本机实际 Shell 版本为准。",
+    "status": {
+      "bookmarkFailed": "收藏失败，请检查本地存储是否可用。",
+      "bookmarked": "已收藏到快捷命令（闪电按钮）。",
+      "alreadyBookmarked": "该命令已在快捷命令中。"
+    },
+    "categories": {
+      "files": "文件与目录",
+      "text": "搜索与文本",
+      "process": "进程与端口",
+      "network": "网络",
+      "system": "系统与环境",
+      "git": "Git",
+      "tools": "包管理与工具"
+    },
+    "entries": {
+      "list": {
+        "title": "列出目录内容",
+        "note": "PowerShell 里 ls 和 dir 都是 Get-ChildItem 的别名。"
+      },
+      "cd": {
+        "title": "切换目录",
+        "note": "CMD 跨盘符要加 /d；WSL 访问 D 盘走 /mnt/d。"
+      },
+      "pwd": {
+        "title": "显示当前目录"
+      },
+      "mkdir": {
+        "title": "创建目录（含多级）"
+      },
+      "remove-file": {
+        "title": "删除文件"
+      },
+      "remove-dir": {
+        "title": "递归删除目录",
+        "note": "删除不可恢复，执行前确认路径。"
+      },
+      "copy": {
+        "title": "复制文件或目录"
+      },
+      "move": {
+        "title": "移动或重命名",
+        "note": "CMD 里重命名也可写 ren a.txt b.txt。"
+      },
+      "cat": {
+        "title": "查看文件内容"
+      },
+      "find-files": {
+        "title": "按名称查找文件"
+      },
+      "open-explorer": {
+        "title": "在文件资源管理器中打开当前目录",
+        "note": "WSL 下 explorer.exe 会打开 Windows 资源管理器并定位到当前目录。"
+      },
+      "grep": {
+        "title": "在文件中搜索文本"
+      },
+      "head": {
+        "title": "查看文件开头 N 行",
+        "note": "Windows PowerShell 5.1 用 -TotalCount；PowerShell 7+ 也可写 -Head 20。CMD 的 more 是分页查看器而不是取前 N 行，容易卡在 -- More --，故不提供。"
+      },
+      "tail": {
+        "title": "查看文件末尾并持续跟踪",
+        "note": "CMD 没有内置 tail，可用 PowerShell 或 Git Bash。"
+      },
+      "line-count": {
+        "title": "统计文件行数"
+      },
+      "sort-unique": {
+        "title": "排序并去重",
+        "note": "CMD 的 sort 只排序不去重，需要 PowerShell 或 Bash。"
+      },
+      "process-list": {
+        "title": "列出运行中的进程"
+      },
+      "kill-name": {
+        "title": "按名称结束进程",
+        "note": "Git Bash 没有 pkill，需调用 taskkill，且参数里的 / 要写成 // 避免被 MSYS 当成路径转换。"
+      },
+      "kill-pid": {
+        "title": "按 PID 结束进程"
+      },
+      "port": {
+        "title": "查看端口占用",
+        "note": "Git Bash 没有 ss 和 lsof，改用系统 netstat；拿到 PID 后可再 taskkill 结束。"
+      },
+      "which": {
+        "title": "查看命令所在路径"
+      },
+      "ping": {
+        "title": "测试主机连通性",
+        "note": "Git Bash 调用的是 Windows ping，`-c` 会报权限错误，要改用 `-n`。"
+      },
+      "http-head": {
+        "title": "查看 HTTP 响应头",
+        "note": "PowerShell 5.1 里 curl 是 Invoke-WebRequest 的别名，要调真实 curl 请写 curl.exe。"
+      },
+      "download": {
+        "title": "下载文件"
+      },
+      "dns": {
+        "title": "解析域名"
+      },
+      "env-list": {
+        "title": "列出环境变量"
+      },
+      "env-get": {
+        "title": "读取环境变量"
+      },
+      "env-set": {
+        "title": "设置当前会话环境变量",
+        "note": "只影响当前终端会话，关闭后失效。"
+      },
+      "clear": {
+        "title": "清屏"
+      },
+      "help": {
+        "title": "查看某个命令的帮助",
+        "note": "Git Bash 通常不带 man，用 `--help`。各 Shell 的 help 只讲自己的命令；跨 Shell 对照请用本面板。"
+      },
+      "history": {
+        "title": "查看命令历史"
+      },
+      "version": {
+        "title": "查看 Shell 版本"
+      },
+      "execution-policy": {
+        "title": "临时允许运行本地脚本",
+        "note": "仅对当前 PowerShell 会话生效；CMD 不需要这一步。"
+      },
+      "git-status": {
+        "title": "查看工作区状态"
+      },
+      "git-diff": {
+        "title": "查看未暂存差异"
+      },
+      "git-add": {
+        "title": "暂存全部修改"
+      },
+      "git-commit": {
+        "title": "提交暂存修改"
+      },
+      "git-log": {
+        "title": "查看提交历史"
+      },
+      "git-branch": {
+        "title": "查看本地分支"
+      },
+      "git-switch": {
+        "title": "新建并切换分支"
+      },
+      "git-pull": {
+        "title": "拉取并变基"
+      },
+      "git-push": {
+        "title": "推送当前分支"
+      },
+      "git-stash": {
+        "title": "暂存当前改动"
+      },
+      "git-stash-pop": {
+        "title": "恢复最近一次暂存"
+      },
+      "git-unstage": {
+        "title": "取消暂存（保留文件修改）"
+      },
+      "git-discard": {
+        "title": "丢弃工作区修改",
+        "note": "不可撤销，执行前先用 git diff 确认改动。"
+      },
+      "node-version": {
+        "title": "查看 Node 版本"
+      },
+      "pnpm-install": {
+        "title": "安装依赖"
+      },
+      "pnpm-scripts": {
+        "title": "查看可用脚本"
+      },
+      "pnpm-build": {
+        "title": "运行构建脚本"
+      },
+      "venv-create": {
+        "title": "创建 Python 虚拟环境"
+      },
+      "venv-activate": {
+        "title": "激活 Python 虚拟环境",
+        "note": "Windows 上创建的 venv 用 Scripts/，Git Bash 里也要走 Scripts 而不是 bin。"
+      },
+      "docker-ps": {
+        "title": "查看运行中的容器"
+      }
+    }
+  },
+  "dock": {
+    "ariaLabel": "终端面板",
+    "floatingAriaLabel": "浮动终端面板",
+    "floatingTitle": "浮动终端",
+    "floatingDragHint": "拖动移动浮动终端；双击恢复居中默认大小",
+    "resizeHeightAria": "调整终端高度",
+    "resizeSplitAria": "调整窗格比例",
+    "resizeEdges": {
+      "n": "向上调整浮动终端高度",
+      "s": "向下调整浮动终端高度",
+      "e": "向右调整浮动终端宽度",
+      "w": "向左调整浮动终端宽度",
+      "nw": "从左上角调整浮动终端大小",
+      "ne": "从右上角调整浮动终端大小",
+      "sw": "从左下角调整浮动终端大小",
+      "se": "从右下角调整浮动终端大小"
+    },
+    "ai": {
+      "badge": "AI 只读",
+      "surfaceAria": "AI 命令只读输出",
+      "status": {
+        "runningLive": "实时运行中",
+        "running": "执行中",
+        "cancelled": "已取消",
+        "errorCode": "失败 · 退出码 {{code}}",
+        "error": "执行失败",
+        "preview": "结果预览",
+        "completedCode": "已完成 · 退出码 {{code}}",
+        "completed": "已完成"
+      },
+      "droppedTitle": "总输出 {{total}}，为保障性能已省略前 {{dropped}}",
+      "droppedBadge": "已省略前 {{dropped}}",
+      "disconnectedNotice": "连接中断，重连后自动补齐",
+      "followTail": "跟随末尾",
+      "copyOutput": "复制输出",
+      "findPlaceholder": "查找命令输出",
+      "emptyRunningLive": "命令运行中，等待输出…",
+      "emptyRunningNoStream": "命令运行中… 当前引擎不支持实时输出流，完成后将显示结果预览。",
+      "emptyDone": "该命令未产生输出。",
+      "tabTooltip": "AI 命令输出（只读）{{botPart}} · {{command}} · {{status}}{{unreadPart}}",
+      "tabUnreadTitle": "后台任务有未读结果",
+      "closeTabTitle": "关闭此只读输出标签"
+    },
+    "find": {
+      "placeholder": "查找终端输出",
+      "noMatches": "无匹配",
+      "prev": "上一个",
+      "next": "下一个",
+      "close": "关闭查找"
+    },
+    "insertDraft": "插入会话草稿",
+    "clearScreen": "清屏",
+    "closePane": "关闭窗格",
+    "agentHead": {
+      "ariaLabel": "智能体 CLI 会话信息",
+      "resumeTitle": "已以 {{command}} {{sessionId}} 启动；终端内交互不会自动同步回 haoAgent 聊天气泡",
+      "standaloneTitle": "独立交互式 CLI 会话，与当前 haoAgent 聊天会话隔离",
+      "resumeLabel": "续接底层会话 · {{sessionId}}",
+      "standaloneLabel": "独立 CLI 会话 · 非当前聊天"
+    },
+    "control": {
+      "ariaLabel": "终端输入控制权",
+      "agentBadge": "控制权：Bot / 智能体",
+      "agentHint": "单一写入方保护：键盘已锁定，避免与 Bot 并发串写",
+      "takeoverBtn": "人工接管",
+      "takeoverBadge": "控制权：人工接管中",
+      "takeoverHint": "已阻止智能体自动写入与执行，当前仅人工键盘有效",
+      "handbackBtn": "归还控制权",
+      "cancelBtn": "取消并中断 (Ctrl+C)",
+      "errorBadge": "异常恢复",
+      "errorHint": "进程异常退出（退出码 {{code}}），输入控制权已释放",
+      "restartBtn": "重新启动终端"
+    },
+    "recovery": {
+      "ariaLabel": "终端恢复状态",
+      "reattachedBadge": "已重连存活进程",
+      "reattachedHint": "已重新连接到独立 PTY 守护进程中的存活终端（PID {{pid}}）",
+      "historyTruncatedSuffix": " · 历史缓冲已按上限截断",
+      "readonlyBadge": "只读历史快照",
+      "readonlyFallback": "原进程已退出（退出码 {{code}}），不会自动重放历史命令",
+      "outputTruncatedSuffix": " · 输出已按上限截断",
+      "restartNewBtn": "重新启动新终端",
+      "clearHistoryBtn": "清除历史",
+      "processEndedMsg": "原终端进程已结束（只读历史快照，不会自动重放历史命令）",
+      "historyTabTag": "历史"
+    },
+    "end": {
+      "exited": "进程已退出 · 退出码 {{code}}",
+      "openRuntimeSettings": "打开引擎设置"
+    },
+    "tab": {
+      "unreadTitle": "有未读状态更新"
+    },
+    "shellMenu": {
+      "ariaLabel": "选择 Shell 新建终端",
+      "head": "新建终端 Shell",
+      "defaultBadge": "默认",
+      "remoteHead": "远程主机",
+      "manageHosts": "管理远程主机"
+    },
+    "toolbar": {
+      "newRemoteTitle": "新建远程终端（SSH · {{label}}）",
+      "newLocalTitle": "新建终端（默认 {{shell}}）",
+      "newAria": "新建终端",
+      "agentTitle": "启动智能体 CLI（Codex / Claude Code / OpenCode / Pi）",
+      "agentAria": "启动智能体 CLI",
+      "authGrantedTitle": "已授权 {{count}} 个 Bot 操作当前终端（点击管理或撤销）",
+      "authDefaultTitle": "Bot 终端操作授权（默认禁止）",
+      "authGrantedLabel": "已授权 {{count}}",
+      "authDefaultLabel": "Bot 授权",
+      "splitHorizontal": "左右分屏",
+      "splitVertical": "上下分屏",
+      "findOutput": "查找终端输出",
+      "cheatsheet": "命令大全",
+      "commands": "快捷命令",
+      "settings": "终端设置",
+      "dockBottom": "停靠到底部",
+      "maximize": "最大化终端",
+      "collapse": "收起终端",
+      "collapsePanel": "收起面板",
+      "closeAllPanes": "结束并关闭全部窗格",
+      "closeCurrent": "结束并关闭当前终端"
+    },
+    "dialogs": {
+      "sshPasteTitle": "无法粘贴图片",
+      "sshPasteBody": "SSH 终端暂不支持上传图片。",
+      "pasteFailedTitle": "粘贴图片失败",
+      "pasteReadError": "无法读取剪贴板图片，请重试",
+      "unsafePathTitle": "无法插入路径",
+      "unsafePathBody": "无法安全插入此路径，请使用其他 Shell 或检查文件名",
+      "sshDropTitle": "无法插入本地路径",
+      "sshDropBody": "SSH 终端暂不支持拖入本地文件。"
+    },
+    "ops": {
+      "notRunning": "终端未运行",
+      "crossChannel": "禁止跨会话操作终端",
+      "crossHost": "禁止跨主机操作终端",
+      "humanTakeover": "终端当前处于人工接管状态，已阻止 Bot 自动写入或执行",
+      "invalidWriteData": "写入数据为空或超出长度限制",
+      "writeOk": "已写入终端输入",
+      "invalidCommand": "命令格式非法（仅支持单行命令）",
+      "executeOk": "已执行命令：{{command}}",
+      "unsupported": "不支持的操作类型",
+      "notFound": "本地桌面窗口未找到目标活跃终端",
+      "wslMissing": "未检测到 WSL 发行版，请安装后重启或选择其他 Shell"
+    }
+  }
+}

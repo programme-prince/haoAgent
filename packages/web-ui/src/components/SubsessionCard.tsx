@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   ChannelRecord,
   MessageRecord,
@@ -163,6 +164,7 @@ export function SubsessionCard(props: {
   mentionTokens?: string[];
   onJumpToSession?: (sessionId: string) => void;
 }) {
+  const { t } = useTranslation("activity");
   const { block, targetChannel, fullText, mentionTokens = [], onJumpToSession } = props;
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
@@ -195,42 +197,46 @@ export function SubsessionCard(props: {
   const liveBusy = (isDispatch || (isBlocker && progress?.state === "running")) && sameTask && Boolean(targetChannel?.session?.busy);
   const liveProgress = (isDispatch || isBlocker) && sameTask ? progress : undefined;
 
-  let actionLabel = "分会话";
+  let actionLabel = t("subsession.action.default");
   let toneClass = "neutral";
   if (block.kind === "dispatched") {
-    actionLabel = "已派发";
+    actionLabel = t("subsession.action.dispatched");
     toneClass = "dispatch";
   } else if (block.kind === "reused") {
-    actionLabel = "已复用";
+    actionLabel = t("subsession.action.reused");
     toneClass = "dispatch";
   } else if (isBlocker) {
-    actionLabel = "任务阻碍";
+    actionLabel = t("subsession.action.blocker");
     toneClass = "blocker";
   } else if (isError) {
-    actionLabel = "执行失败";
+    actionLabel = t("subsession.action.error");
     toneClass = "error";
   } else if (isCancelled) {
-    actionLabel = "已中断";
+    actionLabel = t("subsession.action.cancelled");
     toneClass = "warn";
   } else {
-    actionLabel = "分会话回报";
+    actionLabel = t("subsession.action.report");
     toneClass = "report";
   }
 
   let liveBadgeText = "";
   let liveBadgeTone = "";
   if (liveBusy) {
-    liveBadgeText = isBlocker ? "仍在执行" : liveProgress?.activity ? `运行中 · ${liveProgress.activity}` : "运行中";
+    liveBadgeText = isBlocker
+      ? t("subsession.live.stillRunning")
+      : liveProgress?.activity
+        ? t("subsession.live.runningWithActivity", { activity: liveProgress.activity })
+        : t("subsession.live.running");
     liveBadgeTone = "busy";
   } else if (isDispatch && liveProgress) {
     if (liveProgress.state === "done") {
-      liveBadgeText = "已完成";
+      liveBadgeText = t("subsession.live.done");
       liveBadgeTone = "done";
     } else if (liveProgress.state === "error") {
-      liveBadgeText = "失败";
+      liveBadgeText = t("subsession.live.error");
       liveBadgeTone = "err";
     } else if (liveProgress.state === "cancelled") {
-      liveBadgeText = "已中断";
+      liveBadgeText = t("subsession.live.cancelled");
       liveBadgeTone = "muted";
     }
   }
@@ -242,9 +248,12 @@ export function SubsessionCard(props: {
   };
 
   const tooltip = canJump
-    ? `点击跳转到分会话「${displayTitle}」${liveProgress?.activity ? ` · ${liveProgress.activity}` : ""}`
+    ? t("subsession.tooltipJump", {
+        title: displayTitle,
+        suffix: liveProgress?.activity ? ` · ${liveProgress.activity}` : "",
+      })
     : block.sessionId
-      ? `分会话「${displayTitle}」已不存在或已归档`
+      ? t("subsession.tooltipMissing", { title: displayTitle })
       : displayTitle;
 
   return (
@@ -274,11 +283,11 @@ export function SubsessionCard(props: {
           <span
             className="subsession-model-pill"
             title={[
-              profileLabel ? `档位: ${profileLabel}` : "",
-              effectiveModel ? `模型: ${effectiveModel}` : "",
-              effectiveEffort ? `思考强度: ${effectiveEffort}` : "",
-              selectionReason ? `选型理由: ${selectionReason}` : "",
-              routingNote ? `策略调整: ${routingNote}` : "",
+              profileLabel ? t("subsession.pill.profile", { value: profileLabel }) : "",
+              effectiveModel ? t("subsession.pill.model", { value: effectiveModel }) : "",
+              effectiveEffort ? t("subsession.pill.effort", { value: effectiveEffort }) : "",
+              selectionReason ? t("subsession.pill.reason", { value: selectionReason }) : "",
+              routingNote ? t("subsession.pill.routingNote", { value: routingNote }) : "",
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -291,16 +300,18 @@ export function SubsessionCard(props: {
 
         {routingNote && (
           <span className="subsession-routing-note" title={routingNote}>
-            策略已调整
+            {t("subsession.routingAdjusted")}
           </span>
         )}
 
         {(selectionReason || block.summary) && (
           <span
             className="subsession-card-summary"
-            title={selectionReason ? `选型理由：${selectionReason}` : block.summary}
+            title={selectionReason ? t("subsession.pill.reason", { value: selectionReason }) : block.summary}
           >
-            {isDispatch && selectionReason ? `选型：${selectionReason}` : block.summary}
+            {isDispatch && selectionReason
+              ? t("subsession.reasonPrefix", { reason: selectionReason })
+              : block.summary}
           </span>
         )}
 
@@ -316,13 +327,13 @@ export function SubsessionCard(props: {
               type="button"
               className="subsession-expand-btn"
               aria-expanded={expanded}
-              title={expanded ? "收起回报全文" : "原地展开回报全文"}
+              title={expanded ? t("subsession.collapseReport") : t("subsession.expandReport")}
               onClick={(e) => {
                 e.stopPropagation();
                 setExpanded((prev) => !prev);
               }}
             >
-              <span>{expanded ? "收起" : "展开全文"}</span>
+              <span>{expanded ? t("subsession.collapse") : t("subsession.expandFull")}</span>
               {expanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
             </button>
           )}
@@ -331,7 +342,7 @@ export function SubsessionCard(props: {
               <IconChevronRight size={14} />
             </span>
           ) : (
-            <span className="subsession-missing-tag">已归档</span>
+            <span className="subsession-missing-tag">{t("subsession.archived")}</span>
           )}
         </span>
       </div>
@@ -348,7 +359,7 @@ export function SubsessionCard(props: {
                 className="subsession-card-foot-link"
                 onClick={handleJump}
               >
-                <span>进入分会话查看完整上下文</span>
+                <span>{t("subsession.footJump")}</span>
                 <IconChevronRight size={12} />
               </button>
             </div>

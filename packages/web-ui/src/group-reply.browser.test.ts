@@ -52,6 +52,7 @@ it("lays out the group reply strip and inline image preview without overflow", a
         if (id !== join(root, "fixture.js").replaceAll("\\", "/") && id !== join(root, "fixture.js")) return;
         return `
           import React from "react";
+          import "./src/test-setup.ts";
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { GroupReplyComposer } from "./src/components/GroupReplies.tsx";

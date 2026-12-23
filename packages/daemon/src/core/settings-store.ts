@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  CodedError,
   cloneDefaultNotificationPreferences,
   cloneDefaultSubsessionRouting,
   mergeNotificationPreferences,
@@ -10,6 +11,7 @@ import {
   normalizeComposerAssist,
   normalizeNotificationPreferences,
   normalizeSubsessionRouting,
+  normalizeUiLocalePref,
   type AppSettings,
   type ApprovalPolicy,
   type CreateGlobalMcpInput,
@@ -50,6 +52,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   notifications: cloneDefaultNotificationPreferences(),
   subsessionRouting: cloneDefaultSubsessionRouting(),
   composerAssist: cloneDefaultComposerAssist(),
+  uiLocale: "system",
 };
 
 /** Fresh clones of every nested default, so callers can never mutate the shared constants. */
@@ -84,6 +87,7 @@ export class SettingsStore {
         notifications: normalizeNotificationPreferences(parsed.notifications),
         subsessionRouting: normalizeSubsessionRouting(parsed.subsessionRouting),
         composerAssist: normalizeComposerAssist(parsed.composerAssist),
+        uiLocale: normalizeUiLocalePref(parsed.uiLocale),
       };
     } catch {
       return defaultSettings();
@@ -120,6 +124,10 @@ export class SettingsStore {
       composerAssist: patch.composerAssist
         ? mergeComposerAssist(current.composerAssist, patch.composerAssist)
         : current.composerAssist,
+      uiLocale:
+        patch.uiLocale !== undefined
+          ? normalizeUiLocalePref(patch.uiLocale)
+          : (current.uiLocale ?? "system"),
     };
     const now = new Date().toISOString();
     this.db
@@ -163,13 +171,13 @@ export class SettingsStore {
   createMcpServer(input: CreateGlobalMcpInput): GlobalMcpServerRecord {
     const name = input.name.trim();
     if (name === "haoagent-hub") {
-      throw new Error("名称 haoagent-hub 为内置协作服务保留，请更换其他名称");
+      throw new CodedError("mcp.reservedName");
     }
     if (input.transport === "http" && !input.url?.trim()) {
-      throw new Error("HTTP 类型的 MCP 服务器必须填写 URL");
+      throw new CodedError("mcp.urlRequired");
     }
     if (input.transport === "stdio" && !input.command?.trim()) {
-      throw new Error("Stdio 类型的 MCP 服务器必须填写启动命令 (command)");
+      throw new CodedError("mcp.commandRequired");
     }
 
     const id = `mcp_${crypto.randomBytes(4).toString("hex")}`;
@@ -203,17 +211,17 @@ export class SettingsStore {
 
     const nextName = (patch.name ?? existing.name).trim();
     if (nextName === "haoagent-hub") {
-      throw new Error("名称 haoagent-hub 为内置协作服务保留，请更换其他名称");
+      throw new CodedError("mcp.reservedName");
     }
     const nextTransport = patch.transport ?? existing.transport;
     const nextUrl = (patch.url ?? existing.url ?? "").trim();
     const nextCommand = (patch.command ?? existing.command ?? "").trim();
 
     if (nextTransport === "http" && !nextUrl) {
-      throw new Error("HTTP 类型的 MCP 服务器必须填写 URL");
+      throw new CodedError("mcp.urlRequired");
     }
     if (nextTransport === "stdio" && !nextCommand) {
-      throw new Error("Stdio 类型的 MCP 服务器必须填写启动命令 (command)");
+      throw new CodedError("mcp.commandRequired");
     }
 
     const now = new Date().toISOString();

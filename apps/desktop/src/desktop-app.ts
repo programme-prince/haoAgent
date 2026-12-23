@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, dialog, Menu, nativeImage, safeStorage, shell } from "electron";
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, getDataDir, type SshDesktopAccess } from "@haoagent/shared";
-import { configureAboutPanel, registerApplicationMenu } from "./application-menu.js";
+import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, formatMessage, getDataDir, type SshDesktopAccess } from "@haoagent/shared";
+import { configureAboutPanel, getDesktopLocale, getEditContextMenuLabels, registerApplicationMenu } from "./application-menu.js";
 import type { registerTerminalBridge } from "./terminal-bridge.js";
 import { registerBrowserBridge } from "./browser-bridge.js";
 import { registerNotificationBridge } from "./notifications.js";
@@ -437,10 +437,12 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
     if (event.senderFrame !== win.webContents.mainFrame || event.senderFrame.url !== entryUrl.href ||
         typeof file !== "string" || !path.isAbsolute(file) ||
         (process.platform === "win32" && !/^[a-z]:[\\/][^:]*$/i.test(file))) {
-      throw new Error("无法定位此文件路径");
+      throw new Error(formatMessage("file.invalidPath", getDesktopLocale()));
     }
     const stat = await fs.promises.stat(file).catch(() => null);
-    if (!stat || (!stat.isFile() && !stat.isDirectory())) throw new Error("文件或文件夹不存在");
+    if (!stat || (!stat.isFile() && !stat.isDirectory())) {
+      throw new Error(formatMessage("file.notFound", getDesktopLocale()));
+    }
     shell.showItemInFolder(path.normalize(file));
   });
   win.on("close", event => {
@@ -451,12 +453,13 @@ async function createMainWindow(daemonReady: Promise<void> = Promise.resolve()):
   win.on("closed", () => { mainWindow = null; });
   win.webContents.on("context-menu", (_event, { isEditable, editFlags }) => {
     if (!isEditable) return;
+    const labels = getEditContextMenuLabels();
     Menu.buildFromTemplate([
-      { label: "剪切", role: "cut", enabled: editFlags.canCut },
-      { label: "复制", role: "copy", enabled: editFlags.canCopy },
-      { label: "粘贴", role: "paste", enabled: editFlags.canPaste },
+      { label: labels.cut, role: "cut", enabled: editFlags.canCut },
+      { label: labels.copy, role: "copy", enabled: editFlags.canCopy },
+      { label: labels.paste, role: "paste", enabled: editFlags.canPaste },
       { type: "separator" },
-      { label: "全选", role: "selectAll", enabled: editFlags.canSelectAll },
+      { label: labels.selectAll, role: "selectAll", enabled: editFlags.canSelectAll },
     ]).popup({ window: win });
   });
   registerApplicationMenu(win, entryUrl.href, () => void requestClose(win, "relaunch"));

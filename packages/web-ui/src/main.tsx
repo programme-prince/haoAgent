@@ -6,6 +6,7 @@ import { migrateAskSessions } from "./components/ask-session.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { WORKSPACE_TABS_STORAGE_KEY } from "./tab-utils.js";
 import { initI18n } from "./i18n/index.js";
+import { syncUiLocaleToDaemon } from "./api.js";
 import { initThemeAccent } from "./theme-accent.js";
 import "@fontsource-variable/noto-sans-sc/wght.css";
 import "./fonts.css";
@@ -35,7 +36,7 @@ function clearPersistedFileTabsAndReload(): void {
   window.location.reload();
 }
 
-initI18n();
+initI18n({ onLocaleSync: (pref) => void syncUiLocaleToDaemon(pref) });
 initThemeAccent();
 migrateAskSessions();
 ReactDOM.createRoot(document.getElementById("root")!).render(

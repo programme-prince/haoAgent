@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   parseMcpServerInput,
   type CreateGlobalMcpInput,
@@ -28,36 +29,41 @@ export interface McpPresetItem {
   config: CreateGlobalMcpInput;
 }
 
-const CATEGORY_TABS: Array<{ id: McpCatalogCategory; label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "coding", label: "编程" },
-  { id: "monitoring", label: "监控" },
-  { id: "docs", label: "文档与项目" },
-  { id: "more", label: "更多" },
-  { id: "custom", label: "自定义" },
+const CATEGORY_TAB_IDS: McpCatalogCategory[] = [
+  "all",
+  "coding",
+  "monitoring",
+  "docs",
+  "more",
+  "custom",
 ];
 
-const CATEGORY_LABELS: Record<Exclude<McpCatalogCategory, "all">, string> = {
-  coding: "编程",
-  monitoring: "监控",
-  docs: "文档与项目",
-  more: "更多",
-  custom: "自定义",
-};
+type McpPresetId =
+  | "context7"
+  | "playwright"
+  | "filesystem"
+  | "github"
+  | "sentry"
+  | "postgres"
+  | "notion"
+  | "linear"
+  | "fetch"
+  | "sequential-thinking"
+  | "brave-search";
 
-const MCP_PRESETS: McpPresetItem[] = [
+const MCP_PRESETS: Array<Omit<McpPresetItem, "id"> & { id: McpPresetId }> = [
   {
     id: "context7",
     name: "context7",
     title: "Context7",
-    subtitle: "检索最新开发库与框架官方文档",
+    subtitle: "",
     category: "coding",
     quickValue: "https://mcp.context7.com/mcp",
     config: {
       name: "context7",
       transport: "http",
       url: "https://mcp.context7.com/mcp",
-      description: "检索最新开发库与框架官方文档",
+      description: "",
       enabled: true,
     },
   },
@@ -65,7 +71,7 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "playwright",
     name: "playwright",
     title: "Playwright",
-    subtitle: "浏览器自动化、网页截图与端到端交互",
+    subtitle: "",
     category: "coding",
     quickValue: "npx -y @playwright/mcp@latest",
     config: {
@@ -73,7 +79,7 @@ const MCP_PRESETS: McpPresetItem[] = [
       transport: "stdio",
       command: "npx",
       args: ["-y", "@playwright/mcp@latest"],
-      description: "浏览器自动化、网页截图与端到端交互",
+      description: "",
       enabled: true,
     },
   },
@@ -81,7 +87,7 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "filesystem",
     name: "filesystem",
     title: "Filesystem",
-    subtitle: "安全访问本地指定目录的文件系统",
+    subtitle: "",
     category: "coding",
     needsDetails: true,
     quickValue: "npx -y @modelcontextprotocol/server-filesystem D:\\Desktop",
@@ -90,7 +96,7 @@ const MCP_PRESETS: McpPresetItem[] = [
       transport: "stdio",
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-filesystem", "D:\\Desktop"],
-      description: "安全访问本地指定目录的文件系统",
+      description: "",
       enabled: true,
     },
   },
@@ -98,7 +104,7 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "github",
     name: "github",
     title: "GitHub",
-    subtitle: "仓库、Issue、Pull Request 与代码搜索",
+    subtitle: "",
     category: "coding",
     needsDetails: true,
     quickValue: "npx -y @modelcontextprotocol/server-github",
@@ -108,7 +114,7 @@ const MCP_PRESETS: McpPresetItem[] = [
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-github"],
       env: { GITHUB_PERSONAL_ACCESS_TOKEN: "" },
-      description: "仓库、Issue、Pull Request 与代码搜索",
+      description: "",
       enabled: true,
     },
   },
@@ -116,14 +122,14 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "sentry",
     name: "sentry",
     title: "Sentry",
-    subtitle: "线上异常追踪、堆栈排查与性能监控",
+    subtitle: "",
     category: "monitoring",
     quickValue: "https://mcp.sentry.dev/mcp",
     config: {
       name: "sentry",
       transport: "http",
       url: "https://mcp.sentry.dev/mcp",
-      description: "线上异常追踪、堆栈排查与性能监控",
+      description: "",
       enabled: true,
     },
   },
@@ -131,7 +137,7 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "postgres",
     name: "postgres",
     title: "PostgreSQL",
-    subtitle: "只读查询 PostgreSQL 表结构与数据",
+    subtitle: "",
     category: "monitoring",
     needsDetails: true,
     quickValue: "npx -y @modelcontextprotocol/server-postgres postgresql://localhost:5432/mydb",
@@ -140,7 +146,7 @@ const MCP_PRESETS: McpPresetItem[] = [
       transport: "stdio",
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://localhost:5432/mydb"],
-      description: "只读查询 PostgreSQL 表结构与数据",
+      description: "",
       enabled: true,
     },
   },
@@ -148,14 +154,14 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "notion",
     name: "notion",
     title: "Notion",
-    subtitle: "搜索、读取并协作编辑 Notion 页面",
+    subtitle: "",
     category: "docs",
     quickValue: "https://mcp.notion.com/mcp",
     config: {
       name: "notion",
       transport: "http",
       url: "https://mcp.notion.com/mcp",
-      description: "搜索、读取并协作编辑 Notion 页面",
+      description: "",
       enabled: true,
     },
   },
@@ -163,14 +169,14 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "linear",
     name: "linear",
     title: "Linear",
-    subtitle: "项目管理、Issue 跟踪与研发迭代",
+    subtitle: "",
     category: "docs",
     quickValue: "https://mcp.linear.app/mcp",
     config: {
       name: "linear",
       transport: "http",
       url: "https://mcp.linear.app/mcp",
-      description: "项目管理、Issue 跟踪与研发迭代",
+      description: "",
       enabled: true,
     },
   },
@@ -178,7 +184,7 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "fetch",
     name: "fetch",
     title: "Fetch",
-    subtitle: "抓取网页内容并转换为清晰 Markdown",
+    subtitle: "",
     category: "docs",
     quickValue: "uvx mcp-server-fetch",
     config: {
@@ -186,7 +192,7 @@ const MCP_PRESETS: McpPresetItem[] = [
       transport: "stdio",
       command: "uvx",
       args: ["mcp-server-fetch"],
-      description: "抓取网页内容并转换为清晰 Markdown",
+      description: "",
       enabled: true,
     },
   },
@@ -194,7 +200,7 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "sequential-thinking",
     name: "sequential-thinking",
     title: "Sequential Thinking",
-    subtitle: "结构化分步推理与复杂问题拆解",
+    subtitle: "",
     category: "more",
     quickValue: "npx -y @modelcontextprotocol/server-sequential-thinking",
     config: {
@@ -202,7 +208,7 @@ const MCP_PRESETS: McpPresetItem[] = [
       transport: "stdio",
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-sequential-thinking"],
-      description: "结构化分步推理与复杂问题拆解",
+      description: "",
       enabled: true,
     },
   },
@@ -210,7 +216,7 @@ const MCP_PRESETS: McpPresetItem[] = [
     id: "brave-search",
     name: "brave-search",
     title: "Brave Search",
-    subtitle: "联网检索实时网页与本地资讯",
+    subtitle: "",
     category: "more",
     needsDetails: true,
     quickValue: "npx -y @modelcontextprotocol/server-brave-search",
@@ -220,7 +226,7 @@ const MCP_PRESETS: McpPresetItem[] = [
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-brave-search"],
       env: { BRAVE_API_KEY: "" },
-      description: "联网检索实时网页与本地资讯",
+      description: "",
       enabled: true,
     },
   },
@@ -263,13 +269,27 @@ export function AddMcpCatalogModal(props: {
   onSelectCustom: () => void;
   onSelectPreset: (preset: McpPresetItem) => void;
 }) {
+  const { t } = useTranslation("accounts");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<McpCatalogCategory>("all");
 
   const normQuery = query.trim().toLowerCase();
 
+  const localizedPresets = useMemo<McpPresetItem[]>(
+    () =>
+      MCP_PRESETS.map((item) => {
+        const subtitle = t(`mcp.presets.${item.id}`);
+        return {
+          ...item,
+          subtitle,
+          config: { ...item.config, description: subtitle },
+        };
+      }),
+    [t]
+  );
+
   const filteredPresets = useMemo(() => {
-    return MCP_PRESETS.filter((item) => {
+    return localizedPresets.filter((item) => {
       if (category !== "all" && category !== "custom" && item.category !== category) return false;
       if (category === "custom") return false;
       if (!normQuery) return true;
@@ -279,12 +299,12 @@ export function AddMcpCatalogModal(props: {
         item.subtitle.toLowerCase().includes(normQuery)
       );
     });
-  }, [category, normQuery]);
+  }, [localizedPresets, category, normQuery]);
 
   const showCustomCard =
     (category === "all" || category === "custom") &&
     (!normQuery ||
-      "自定义服务器".includes(normQuery) ||
+      t("mcp.catalog.customTitle").toLowerCase().includes(normQuery) ||
       "custom".includes(normQuery) ||
       "url".includes(normQuery) ||
       "npx".includes(normQuery));
@@ -299,18 +319,18 @@ export function AddMcpCatalogModal(props: {
     return order
       .map((cat) => ({
         cat,
-        label: CATEGORY_LABELS[cat],
+        label: t(`mcp.categories.${cat}`),
         items: filteredPresets.filter((p) => p.category === cat),
       }))
       .filter((g) => g.items.length > 0);
-  }, [filteredPresets]);
+  }, [filteredPresets, t]);
 
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
       <div className="modal mcp-catalog-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header mcp-catalog-header">
-          <h3>添加 MCP 服务器</h3>
-          <button className="icon-btn" onClick={props.onClose} aria-label="关闭">
+          <h3>{t("mcp.catalog.title")}</h3>
+          <button className="icon-btn" onClick={props.onClose} aria-label={t("mcp.catalog.close")}>
             <IconClose size={15} />
           </button>
         </div>
@@ -323,23 +343,23 @@ export function AddMcpCatalogModal(props: {
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索服务器"
+                placeholder={t("mcp.catalog.searchPlaceholder")}
               />
             </div>
             <button type="button" className="btn mcp-custom-top-btn" onClick={props.onSelectCustom}>
-              <IconPlus size={14} /> 自定义服务器
+              <IconPlus size={14} /> {t("mcp.catalog.customButton")}
             </button>
           </div>
 
           <div className="mcp-category-pills">
-            {CATEGORY_TABS.map((tab) => (
+            {CATEGORY_TAB_IDS.map((tabId) => (
               <button
-                key={tab.id}
+                key={tabId}
                 type="button"
-                className={`mcp-cat-pill ${category === tab.id ? "active" : ""}`}
-                onClick={() => setCategory(tab.id)}
+                className={`mcp-cat-pill ${category === tabId ? "active" : ""}`}
+                onClick={() => setCategory(tabId)}
               >
-                {tab.label}
+                {t(`mcp.categories.${tabId}`)}
               </button>
             ))}
           </div>
@@ -348,7 +368,7 @@ export function AddMcpCatalogModal(props: {
             {showCustomCard && (
               <div className="mcp-catalog-group">
                 <div className="mcp-catalog-group-title">
-                  <span>自定义</span>
+                  <span>{t("mcp.categories.custom")}</span>
                   <span className="mcp-catalog-count">1</span>
                 </div>
                 <div className="mcp-catalog-grid">
@@ -357,15 +377,15 @@ export function AddMcpCatalogModal(props: {
                       <IconLink size={16} />
                     </div>
                     <div className="mcp-catalog-item-info">
-                      <div className="mcp-catalog-item-title">自定义服务器</div>
-                      <div className="mcp-catalog-item-sub">URL、启动命令或配置</div>
+                      <div className="mcp-catalog-item-title">{t("mcp.catalog.customTitle")}</div>
+                      <div className="mcp-catalog-item-sub">{t("mcp.catalog.customSubtitle")}</div>
                     </div>
                     <button
                       type="button"
                       className="btn sm mcp-catalog-add-btn"
                       onClick={props.onSelectCustom}
                     >
-                      添加
+                      {t("mcp.catalog.add")}
                     </button>
                   </div>
                 </div>
@@ -389,7 +409,7 @@ export function AddMcpCatalogModal(props: {
                         <div className="mcp-catalog-item-info">
                           <div className="mcp-catalog-item-title">
                             <span>{item.title}</span>
-                            {alreadyAdded && <span className="pill-tag">已添加</span>}
+                            {alreadyAdded && <span className="pill-tag">{t("mcp.catalog.addedTag")}</span>}
                           </div>
                           <div className="mcp-catalog-item-sub">{item.subtitle}</div>
                         </div>
@@ -398,7 +418,7 @@ export function AddMcpCatalogModal(props: {
                           className="btn sm mcp-catalog-add-btn"
                           onClick={() => props.onSelectPreset(item)}
                         >
-                          {alreadyAdded ? "继续添加" : "添加"}
+                          {alreadyAdded ? t("mcp.catalog.addAgain") : t("mcp.catalog.add")}
                         </button>
                       </div>
                     );
@@ -409,7 +429,7 @@ export function AddMcpCatalogModal(props: {
 
             {!showCustomCard && grouped.length === 0 && (
               <div className="empty-box" style={{ marginTop: 12 }}>
-                未找到匹配的内置服务器模板，你可以点击右上角「+ 自定义服务器」直接粘贴 URL、启动命令或 JSON 配置。
+                {t("mcp.catalog.empty")}
               </div>
             )}
           </div>
@@ -430,6 +450,7 @@ export function CustomMcpModal(props: {
   onSaveSingle: (input: CreateGlobalMcpInput, editingId: string | null) => Promise<void>;
   onSaveBatch: (inputs: CreateGlobalMcpInput[]) => Promise<void>;
 }) {
+  const { t } = useTranslation("accounts");
   const isEditing = Boolean(props.editingServer);
 
   const [quickInput, setQuickInput] = useState("");
@@ -541,9 +562,9 @@ export function CustomMcpModal(props: {
       return;
     }
 
-    if (!name.trim()) return setError("请填写服务器名称，或在上方粘贴 URL / 启动命令 / JSON 配置");
-    if (transport === "stdio" && !command.trim()) return setError("请填写启动命令 (command)");
-    if (transport === "http" && !url.trim()) return setError("请填写服务器 URL");
+    if (!name.trim()) return setError(t("mcp.custom.errors.nameRequired"));
+    if (transport === "stdio" && !command.trim()) return setError(t("mcp.custom.errors.commandRequired"));
+    if (transport === "http" && !url.trim()) return setError(t("mcp.custom.errors.urlRequired"));
 
     const args = argsText
       .split(/\r?\n/)
@@ -593,8 +614,8 @@ export function CustomMcpModal(props: {
     <div className="modal-backdrop" onClick={props.onClose}>
       <div className="modal custom-mcp-modal" onClick={(e) => e.stopPropagation()}>
         <div className="custom-mcp-header">
-          <h3>{isEditing ? "编辑自定义服务器" : "自定义服务器"}</h3>
-          <button type="button" className="icon-btn" onClick={props.onClose} aria-label="关闭">
+          <h3>{isEditing ? t("mcp.custom.titleEdit") : t("mcp.custom.titleCreate")}</h3>
+          <button type="button" className="icon-btn" onClick={props.onClose} aria-label={t("mcp.custom.close")}>
             <IconClose size={14} />
           </button>
         </div>
@@ -603,29 +624,33 @@ export function CustomMcpModal(props: {
           {error && <div className="inline-error">{error}</div>}
 
           <div className="field">
-            <label className="custom-mcp-label">服务器 URL、启动命令或配置</label>
+            <label className="custom-mcp-label">{t("mcp.custom.quickLabel")}</label>
             <textarea
               autoFocus
               rows={quickRows}
               className="custom-mcp-quick-input"
               value={quickInput}
               onChange={(e) => handleQuickInputChange(e.target.value)}
-              placeholder="https://... 或 npx ..."
+              placeholder={t("mcp.custom.quickPlaceholder")}
             />
             <span className="custom-mcp-helper">
-              粘贴服务器 URL、启动命令或配置，也可以自己填写详细信息
+              {t("mcp.custom.quickHelper")}
             </span>
 
             {quickInput.trim() && parsedQuick.ok && (
               <div className="custom-mcp-parse-badge ok">
                 {parsedQuick.servers.length > 1 ? (
                   <span>
-                    已从 JSON 识别 {parsedQuick.servers.length} 个服务器：
-                    {parsedQuick.servers.map((s) => s.name).join("、")}
+                    {t("mcp.custom.detectedMulti", {
+                      count: parsedQuick.servers.length,
+                      names: parsedQuick.servers.map((s) => s.name).join(", "),
+                    })}
                   </span>
                 ) : (
                   <span>
-                    已识别为 {parsedQuick.servers[0].transport === "http" ? "HTTP" : "Stdio"} · 名称：
+                    {t("mcp.custom.detectedSingle", {
+                      transport: parsedQuick.servers[0].transport === "http" ? "HTTP" : "Stdio",
+                    })}
                     <strong>{name || parsedQuick.servers[0].name}</strong>
                   </span>
                 )}
@@ -644,7 +669,7 @@ export function CustomMcpModal(props: {
                 className="custom-mcp-details-toggle"
                 onClick={() => setDetailsOpen((v) => !v)}
               >
-                <span>编辑详细信息</span>
+                <span>{t("mcp.custom.detailsToggle")}</span>
                 {detailsOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
               </button>
 
@@ -652,22 +677,22 @@ export function CustomMcpModal(props: {
                 <div className="custom-mcp-details-panel">
                   <div className="form-row-2">
                     <div className="field">
-                      <label>服务器名称 *</label>
+                      <label>{t("mcp.custom.nameLabel")}</label>
                       <input
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="例如：filesystem / github / context7"
+                        placeholder={t("mcp.custom.namePlaceholder")}
                       />
                     </div>
                     <div className="field">
-                      <label>传输协议 *</label>
+                      <label>{t("mcp.custom.transportLabel")}</label>
                       <FormSelect
-                        ariaLabel="传输协议"
+                        ariaLabel={t("mcp.custom.transportAria")}
                         value={transport}
-                        popoverTitle="选择 MCP 传输协议"
+                        popoverTitle={t("mcp.custom.transportPopover")}
                         options={[
-                          { value: "stdio", label: "Stdio", sublabel: "本地子进程命令" },
-                          { value: "http", label: "HTTP", sublabel: "HTTP / Streamable HTTP" },
+                          { value: "stdio", label: "Stdio", sublabel: t("mcp.custom.stdioSublabel") },
+                          { value: "http", label: "HTTP", sublabel: t("mcp.custom.httpSublabel") },
                         ]}
                         onChange={(val) => setTransport(val as "stdio" | "http")}
                       />
@@ -675,27 +700,27 @@ export function CustomMcpModal(props: {
                   </div>
 
                   <div className="field">
-                    <label>说明（可选）</label>
+                    <label>{t("mcp.custom.descLabel")}</label>
                     <input
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
-                      placeholder="简述该 MCP 提供的工具能力"
+                      placeholder={t("mcp.custom.descPlaceholder")}
                     />
                   </div>
 
                   {transport === "stdio" ? (
                     <>
                       <div className="field">
-                        <label>启动命令 (command) *</label>
+                        <label>{t("mcp.custom.commandLabel")}</label>
                         <input
                           value={command}
                           onChange={(e) => setCommand(e.target.value)}
-                          placeholder="例如：npx、uvx 或 node"
+                          placeholder={t("mcp.custom.commandPlaceholder")}
                         />
                       </div>
                       <div className="form-row-2">
                         <div className="field">
-                          <label>命令参数（每行一个参数）</label>
+                          <label>{t("mcp.custom.argsLabel")}</label>
                           <textarea
                             rows={3}
                             value={argsText}
@@ -704,7 +729,7 @@ export function CustomMcpModal(props: {
                           />
                         </div>
                         <div className="field">
-                          <label>环境变量（每行 KEY=VALUE）</label>
+                          <label>{t("mcp.custom.envLabel")}</label>
                           <textarea
                             rows={3}
                             value={envText}
@@ -717,7 +742,7 @@ export function CustomMcpModal(props: {
                   ) : (
                     <>
                       <div className="field">
-                        <label>服务 URL *</label>
+                        <label>{t("mcp.custom.urlLabel")}</label>
                         <input
                           value={url}
                           onChange={(e) => setUrl(e.target.value)}
@@ -725,7 +750,7 @@ export function CustomMcpModal(props: {
                         />
                       </div>
                       <div className="field">
-                        <label>请求头（可选，每行 Key: Value）</label>
+                        <label>{t("mcp.custom.headersLabel")}</label>
                         <textarea
                           rows={3}
                           value={headersText}
@@ -742,16 +767,16 @@ export function CustomMcpModal(props: {
 
           <div className="custom-mcp-footer">
             <button type="button" className="btn-ghost" onClick={props.onClose}>
-              取消
+              {t("mcp.custom.cancel")}
             </button>
             <button type="submit" className="btn custom-mcp-submit-btn" disabled={!canSubmit}>
               {saving
-                ? "保存中..."
+                ? t("mcp.custom.saving")
                 : isEditing
-                  ? "保存"
+                  ? t("mcp.custom.save")
                   : isMultiBatch
-                    ? `添加 ${parsedQuick.servers.length} 个服务器`
-                    : "添加"}
+                    ? t("mcp.custom.addBatch", { count: parsedQuick.servers.length })
+                    : t("mcp.custom.add")}
             </button>
           </div>
         </form>

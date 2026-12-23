@@ -21,6 +21,10 @@ contextBridge.exposeInMainWorld("__HAOAGENT_RUN_MENU_COMMAND__", async (command:
   if (navigator.userActivation.isActive) await ipcRenderer.invoke("haoagent:menu-command", command);
 });
 
+contextBridge.exposeInMainWorld("__HAOAGENT_SET_LOCALE__", async (locale: "system" | "zh-CN" | "en-US") => {
+  return ipcRenderer.invoke("haoagent:set-locale", locale);
+});
+
 contextBridge.exposeInMainWorld("__HAOAGENT_NOTIFY__", (payload: {
   title: string;
   body: string;

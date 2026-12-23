@@ -1,5 +1,6 @@
 import { type Annotate, diffLabel, isWorkspacePath } from "../code-references.js";
 import React, { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   IconChevronDown,
   IconChevronRight,
@@ -68,6 +69,7 @@ export function sliceSessionChanges(params: {
 }
 
 function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAnnotate?: Annotate }) {
+  const { t } = useTranslation("git");
   const rows = useMemo(() => sessionRows(file), [file]);
   const visible = rows.slice(0, MAX_DIFF_ROWS);
 
@@ -85,7 +87,7 @@ function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAn
           return (
             <div key={index} className={`file-change-line ${row.kind}`}>
               {anchor && onAnnotate && isWorkspacePath(file.relPath) && (
-                <button type="button" className="diff-annotate" data-anchor={anchorKey(anchor)} title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
+                <button type="button" className="diff-annotate" data-anchor={anchorKey(anchor)} title={t("common.addLineAnnotation")} aria-label={t("common.annotateLine", { label: diffLabel(anchor) })}
                   onClick={() => onAnnotate(anchor)}>{anchor.line ?? "+"}</button>
               )}
               <span className="file-change-marker" aria-hidden="true">
@@ -97,7 +99,7 @@ function SessionChangeDiff({ file, onAnnotate }: { file: SessionFileChange; onAn
         })}
         {rows.length > MAX_DIFF_ROWS && (
           <div className="file-change-range">
-            仅显示前 {MAX_DIFF_ROWS} 行，共 {rows.length} 行
+            {t("sessionChanges.truncatedRows", { max: MAX_DIFF_ROWS, total: rows.length })}
           </div>
         )}
       </div>
@@ -118,6 +120,7 @@ export function SessionReview({ checkpoints, onFork, onRecovered, dirty, termina
   onAnnotate: Annotate;
   onNet: () => void;
 }) {
+  const { t } = useTranslation("git");
   const [scope, setScope] = useState("all");
   const [older, setOlder] = useState<MessageRecord[]>([]);
   const [limit, setLimit] = useState(100);
@@ -152,44 +155,44 @@ export function SessionReview({ checkpoints, onFork, onRecovered, dirty, termina
   }
 
   return <SessionChangesCard key={key} channelId={channelId} progressKey={key} changes={changes} onOpenChange={onOpenChange}
-    onAnnotate={onAnnotate} scopeLabel={scope === "all" ? "本次会话" : scope === "latest" ? "本轮记录" : "指定轮记录"}
+    onAnnotate={onAnnotate} scopeLabel={scope === "all" ? t("sessionChanges.scopeSession") : scope === "latest" ? t("sessionChanges.scopeLatest") : t("sessionChanges.scopeTurn")}
     controls={<>
       <div className="review-controls">
         <FormSelect
           size="sm"
           className="review-scope-select"
-          ariaLabel="审查范围"
+          ariaLabel={t("sessionChanges.reviewScopeAria")}
           value={scope}
-          popoverTitle="选择审查范围"
+          popoverTitle={t("sessionChanges.reviewScopePopover")}
           popoverWidth={320}
           options={[
-            { value: "all", label: "整场会话" },
-            { value: "latest", label: "本轮", disabled: !turns.length },
+            { value: "all", label: t("sessionChanges.fullSession") },
+            { value: "latest", label: t("sessionChanges.thisTurn"), disabled: !turns.length },
             ...turns.map(({ user }, i) => ({
               value: user.id,
-              label: `第 ${i + 1} 轮 · ${user.content.trim().slice(0, 42) || "附件消息"}`,
+              label: t("sessionChanges.turnLabel", { turn: i + 1, preview: user.content.trim().slice(0, 42) || t("sessionChanges.attachmentMessage") }),
             })),
           ]}
           onChange={setScope}
         />
-        <button type="button" className="btn xs" onClick={onNet}>磁盘净变化 · HEAD</button>
+        <button type="button" className="btn xs" onClick={onNet}>{t("sessionChanges.netDiskChanges")}</button>
         {selected && <CheckpointButton key={selected.user.id} channelId={channelId} turnId={selected.user.id} dirty={dirty}
-          turnLabel={`第 ${turns.indexOf(selected) + 1} 轮 · ${selected.user.content.trim().slice(0, 64) || "附件消息"}`}
+          turnLabel={t("sessionChanges.turnLabel", { turn: turns.indexOf(selected) + 1, preview: selected.user.content.trim().slice(0, 64) || t("sessionChanges.attachmentMessage") })}
           onFork={onFork && (() => onFork(selected.user))} onRecovered={onRecovered} terminal={terminal} />}
         {incomplete && <button type="button" className="btn xs" disabled={loading}
-          onClick={loadMore}>{loading ? "加载中…" : error ? "重试加载" : "加载更早记录"}</button>}
+          onClick={loadMore}>{loading ? t("sessionChanges.loading") : error ? t("sessionChanges.retryLoad") : t("sessionChanges.loadEarlier")}</button>}
       </div>
       <div className="review-note">
-        工具补丁累计 · 已加载 {all.length} 条消息 · {replies.length} 条回复
-        {info.bots.length > 0 && ` · ${info.bots.join("、")}`}。重复修改分别计数，Shell 等未提供补丁的写入可能遗漏。
+        {t("sessionChanges.reviewNotePrefix", { messages: all.length, replies: replies.length })}
+        {info.bots.length > 0 && ` · ${info.bots.join(t("common.listSep"))}`}{t("sessionChanges.reviewNoteSuffix")}
         <span className="review-warning">
-          {incomplete && " 历史可能不完整，轮次按已加载记录编号。"}
-          {detached.length > 0 && ` ${detached.length} 条回复缺少关联，仅计入整场。`}
-          {info.missing > 0 && ` ${info.missing} 次写入缺少补丁。`}
-          {info.skipped > 0 && ` 已跳过 ${info.skipped} 次未完成或待确认的工具调用。`}
-          {info.interrupted > 0 && ` ${info.interrupted} 条回复中断或未完成，仅统计已执行补丁。`}
-          {!replies.length && " 未找到关联回复。"}
-          {changes.some(file => file.changes.some(c => c.contentsOnly)) && " 部分写入缺少旧版本。"}
+          {incomplete && ` ${t("sessionChanges.warnIncomplete")}`}
+          {detached.length > 0 && ` ${t("sessionChanges.warnDetached", { count: detached.length })}`}
+          {info.missing > 0 && ` ${t("sessionChanges.warnMissing", { count: info.missing })}`}
+          {info.skipped > 0 && ` ${t("sessionChanges.warnSkipped", { count: info.skipped })}`}
+          {info.interrupted > 0 && ` ${t("sessionChanges.warnInterrupted", { count: info.interrupted })}`}
+          {!replies.length && ` ${t("sessionChanges.warnNoReplies")}`}
+          {changes.some(file => file.changes.some(c => c.contentsOnly)) && ` ${t("sessionChanges.warnContentsOnly")}`}
         </span>
       </div>
     </>} />;
@@ -200,7 +203,7 @@ export function SessionChangesCard({
   controls,
   channelId,
   progressKey = "",
-  scopeLabel = "本次会话",
+  scopeLabel,
   onAnnotate,
   onOpenChange,
 }: {
@@ -212,6 +215,8 @@ export function SessionChangesCard({
   onAnnotate?: Annotate;
   onOpenChange: (change: SessionFileChange) => void;
 }) {
+  const { t } = useTranslation("git");
+  const resolvedScopeLabel = scopeLabel ?? t("sessionChanges.scopeSession");
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [showAll, setShowAll] = useState(false);
@@ -257,7 +262,7 @@ export function SessionChangesCard({
   };
 
   return (
-    <section ref={container} className="session-changes-card" aria-label="本次会话文件改动">
+    <section ref={container} className="session-changes-card" aria-label={t("sessionChanges.sectionAria")}>
       <button
         type="button"
         className="session-changes-head"
@@ -265,8 +270,8 @@ export function SessionChangesCard({
         onClick={() => setCollapsed((value) => !value)}
       >
         <IconGitFork size={13} />
-        <span className="session-changes-count">{controls && "工具记录 · "}{changes.length} 个已更改的文件</span>
-        <span className="session-changes-scope">{scopeLabel} · 已读 {progress.count}/{changes.length}</span>
+        <span className="session-changes-count">{controls && t("sessionChanges.toolRecordsPrefix")}{t(changes.length === 1 ? "sessionChanges.changedFilesOne" : "sessionChanges.changedFilesOther", { count: changes.length })}</span>
+        <span className="session-changes-scope">{t("sessionChanges.scopeRead", { scope: resolvedScopeLabel, read: progress.count, total: changes.length })}</span>
         {(additions > 0 || deletions > 0) && (
           <span className="git-stat-pair session-changes-total">
             {additions > 0 && <span className="git-stat-add">+{formatDiffCount(additions)}</span>}
@@ -275,7 +280,7 @@ export function SessionChangesCard({
         )}
         <span className="session-changes-spacer" />
         <span className="session-changes-toggle">
-          {collapsed ? "展开" : "收起"}
+          {collapsed ? t("sessionChanges.expand") : t("sessionChanges.collapse")}
           <IconChevronDown size={12} className={collapsed ? undefined : "open"} />
         </span>
       </button>
@@ -300,8 +305,8 @@ export function SessionChangesCard({
               }
               revealAnchor(container.current, anchor);
             }} />}
-          {progress.temporary && <span className="review-note">本地存储不可用，进度仅本次有效。</span>}
-          {!changes.length && <span className="review-note">此范围没有可展示的工具补丁。</span>}
+          {progress.temporary && <span className="review-note">{t("sessionChanges.storageUnavailable")}</span>}
+          {!changes.length && <span className="review-note">{t("sessionChanges.noPatches")}</span>}
           {showFilterBar && (
             <div className="session-changes-filter">
               <label className="session-changes-search">
@@ -310,15 +315,15 @@ export function SessionChangesCard({
                   type="text"
                   value={query}
                   onChange={e => setQuery(e.target.value)}
-                  placeholder="筛选文件名或路径…"
-                  aria-label="筛选已更改的文件"
+                  placeholder={t("sessionChanges.filterPlaceholder")}
+                  aria-label={t("sessionChanges.filterAria")}
                 />
                 {query && (
                   <button
                     type="button"
                     className="session-changes-search-clear"
-                    aria-label="清空筛选词"
-                    title="清空筛选词"
+                    aria-label={t("sessionChanges.clearFilter")}
+                    title={t("sessionChanges.clearFilter")}
                     onClick={() => setQuery("")}
                   >
                     <IconClose size={11} />
@@ -331,19 +336,19 @@ export function SessionChangesCard({
                 aria-pressed={unreadOnly}
                 onClick={() => setUnreadOnly(value => !value)}
               >
-                仅看未读 ({unreadCount})
+                {t("sessionChanges.unreadOnly", { count: unreadCount })}
               </button>
               {filterActive && (
                 <span className="session-changes-filter-meta">
-                  显示 {filtered.length}/{changes.length}
+                  {t("sessionChanges.filterMeta", { shown: filtered.length, total: changes.length })}
                 </span>
               )}
             </div>
           )}
           {filterActive && filtered.length === 0 ? (
             <div className="session-changes-empty">
-              <span>{unreadOnly && !query.trim() ? "所有已更改的文件均已标记为已读。" : "没有匹配的已更改文件。"}</span>
-              <button type="button" className="btn-link" onClick={resetFilter}>重置筛选</button>
+              <span>{unreadOnly && !query.trim() ? t("sessionChanges.allRead") : t("sessionChanges.noMatching")}</span>
+              <button type="button" className="btn-link" onClick={resetFilter}>{t("sessionChanges.resetFilter")}</button>
             </div>
           ) : (
             <div className={`session-changes-items ${shouldScrollList ? "scrollable" : ""}`}>
@@ -357,7 +362,7 @@ export function SessionChangesCard({
                         type="button"
                         className="session-change-main"
                         aria-expanded={isOpen}
-                        title={`${change.relPath} · ${isOpen ? "收起改动" : "展开改动"}`}
+                        title={`${change.relPath} · ${isOpen ? t("sessionChanges.collapseChanges") : t("sessionChanges.expandChanges")}`}
                         onClick={() => toggleFile(change.key)}
                       >
                         <IconFile size={13} />
@@ -377,8 +382,8 @@ export function SessionChangesCard({
                       <button
                         type="button"
                         className="session-change-open"
-                        title="在编辑器中打开"
-                        aria-label={`在编辑器中打开 ${change.relPath}`}
+                        title={t("sessionChanges.openInEditor")}
+                        aria-label={t("sessionChanges.openInEditorAria", { path: change.relPath })}
                         onClick={() => onOpenChange(change)}
                       >
                         <IconExternalLink size={12} />
@@ -403,8 +408,8 @@ export function SessionChangesCard({
               />
               <span>
                 {showAll
-                  ? `收起，仅显示前 ${DEFAULT_VISIBLE_CHANGES} 个`
-                  : `展开其余 ${hiddenCount} 个文件`}
+                  ? t("sessionChanges.showTop", { count: DEFAULT_VISIBLE_CHANGES })
+                  : t(hiddenCount === 1 ? "sessionChanges.showMoreOne" : "sessionChanges.showMoreOther", { count: hiddenCount })}
               </span>
             </button>
           )}

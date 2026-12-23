@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import { IconCheck, IconChevronDown, IconChevronRight, IconSearch } from "../icons.js";
 
 export interface InspectorSelectOption {
@@ -125,6 +126,7 @@ function PopoverMenu(props: {
   onSelect: (value: string) => void;
   onClose: () => void;
 }) {
+  const { t } = useTranslation("misc");
   const [query, setQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const usingExternalQuery = props.externalQuery !== undefined;
@@ -168,7 +170,7 @@ function PopoverMenu(props: {
       id={props.id}
       className="ins-pop-menu"
       role="listbox"
-      aria-label={props.title || "选择选项"}
+      aria-label={props.title || t("inspectorSelect.popoverAria")}
       style={{
         left: geom.left,
         width: geom.width,
@@ -183,7 +185,7 @@ function PopoverMenu(props: {
             ref={searchInputRef}
             type="text"
             className="ins-pop-search"
-            placeholder={props.searchPlaceholder || "搜索选项..."}
+            placeholder={props.searchPlaceholder || t("inspectorSelect.searchPlaceholder")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -194,7 +196,7 @@ function PopoverMenu(props: {
 
       <div className="ins-pop-list">
         {filtered.length === 0 ? (
-          <div className="ins-pop-empty">{props.emptyText || "无匹配项"}</div>
+          <div className="ins-pop-empty">{props.emptyText || t("inspectorSelect.emptyText")}</div>
         ) : (
           filtered.map((opt) => {
             const selected = opt.value === props.value;
@@ -457,6 +459,7 @@ export function FormCombobox(props: {
   emptyText?: string;
   onChange: (value: string) => void;
 }) {
+  const { t } = useTranslation("misc");
   const listboxId = React.useId();
   const [open, setOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
@@ -506,7 +509,7 @@ export function FormCombobox(props: {
         type="button"
         tabIndex={-1}
         disabled={props.disabled}
-        aria-label={open ? "收起候选项" : "展开候选项"}
+        aria-label={open ? t("inspectorSelect.collapseOptions") : t("inspectorSelect.expandOptions")}
         className="ui-combobox-toggle"
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
@@ -530,7 +533,7 @@ export function FormCombobox(props: {
         value={props.value}
         options={props.options}
         externalQuery={filterQuery}
-        emptyText={props.emptyText ?? "无预设匹配，可直接按输入值提交"}
+        emptyText={props.emptyText ?? t("inspectorSelect.comboboxEmpty")}
         width={props.popoverWidth ?? 320}
         align="left"
         restoreFocusOnClose={false}

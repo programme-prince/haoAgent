@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { fonts, shellNames, type TerminalPreferences } from "../terminal-preferences.js";
 import { IconClose, IconFolder, IconMinus, IconPlus, IconSettings } from "../icons.js";
 import { InspectorCompactSelect, type InspectorSelectOption } from "./InspectorSelect.js";
@@ -15,6 +16,7 @@ export function TerminalSettings({
   onClearRecovery?: () => void;
   dismiss: () => void;
 }) {
+  const { t } = useTranslation("terminal");
   const [draft, setDraft] = useState(prefs.value);
   const [free, setFree] = useState<boolean>();
   const [error, setError] = useState("");
@@ -47,23 +49,23 @@ export function TerminalSettings({
       list.push({
         value: draft.shell,
         label: shellNames[draft.shell],
-        badge: "未检测到",
+        badge: t("shared.notDetected"),
         disabled: true,
       });
     }
     return list;
-  }, [prefs.shells, draft.shell]);
+  }, [prefs.shells, draft.shell, t]);
 
   const shortcutOptions = useMemo<InspectorSelectOption[]>(
     () => [
-      { value: "", label: "关闭快捷键" },
+      { value: "", label: t("settings.shortcutOff") },
       ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (k) => ({
         value: k,
         label: `Ctrl + Alt + ${k}`,
         keywords: k,
       })),
     ],
-    []
+    [t]
   );
 
   const fontOptions = useMemo<InspectorSelectOption[]>(
@@ -84,7 +86,7 @@ export function TerminalSettings({
       className="term-options term-settings-dialog"
       role="dialog"
       aria-modal="true"
-      aria-label="终端设置"
+      aria-label={t("settings.title")}
       onSubmit={(e) => {
         e.preventDefault();
         if (draft.key && draft.key !== prefs.value.key && !free) return;
@@ -92,7 +94,7 @@ export function TerminalSettings({
           prefs.save({ ...draft, directory: draft.directory.trim() });
           dismiss();
         } catch {
-          setError("保存失败，请检查本地存储");
+          setError(t("settings.errors.saveFailed"));
         }
       }}
     >
@@ -102,11 +104,11 @@ export function TerminalSettings({
             <IconSettings size={15} />
           </span>
           <div className="term-dialog-heading">
-            <strong>终端设置</strong>
-            <span className="term-dialog-sub">配置默认 Shell、快捷键与终端外观</span>
+            <strong>{t("settings.title")}</strong>
+            <span className="term-dialog-sub">{t("settings.subtitle")}</span>
           </div>
         </div>
-        <button type="button" className="icon-btn" title="关闭设置" aria-label="关闭设置" onClick={dismiss}>
+        <button type="button" className="icon-btn" title={t("settings.closeAria")} aria-label={t("settings.closeAria")} onClick={dismiss}>
           <IconClose />
         </button>
       </header>
@@ -115,12 +117,12 @@ export function TerminalSettings({
         <section className="term-form-section">
           <div className="term-field">
             <label className="term-field-label" htmlFor="term-pref-dir">
-              浮动终端起始目录
+              {t("settings.dirLabel")}
             </label>
             <div className="term-input-row">
               <input
                 id="term-pref-dir"
-                placeholder={prefs.home || "默认使用用户主目录"}
+                placeholder={prefs.home || t("settings.dirPlaceholder")}
                 value={draft.directory}
                 onChange={(e) => setDraft({ ...draft, directory: e.target.value })}
               />
@@ -128,23 +130,23 @@ export function TerminalSettings({
                 <button
                   type="button"
                   className="btn sm term-browse-btn"
-                  title="浏览本地目录"
+                  title={t("shared.browseTitle")}
                   onClick={() => void pickDirectory()}
                 >
                   <IconFolder size={13} />
-                  <span>浏览</span>
+                  <span>{t("shared.browse")}</span>
                 </button>
               )}
             </div>
-            <p className="term-field-hint">留空使用用户主目录，仅影响新建标签。</p>
+            <p className="term-field-hint">{t("settings.dirHint")}</p>
           </div>
 
           <div className="term-form-grid-2">
             <div className="term-field">
-              <span className="term-field-label">默认 Shell</span>
+              <span className="term-field-label">{t("settings.defaultShellLabel")}</span>
               <InspectorCompactSelect
-                ariaLabel="默认 Shell"
-                popoverTitle="选择默认 Shell"
+                ariaLabel={t("settings.defaultShellLabel")}
+                popoverTitle={t("settings.defaultShellPopover")}
                 value={draft.shell}
                 options={shellOptions}
                 onChange={(val) => setDraft({ ...draft, shell: val as keyof typeof shellNames })}
@@ -152,10 +154,10 @@ export function TerminalSettings({
             </div>
 
             <div className="term-field">
-              <span className="term-field-label">浮动终端快捷键</span>
+              <span className="term-field-label">{t("settings.shortcutLabel")}</span>
               <InspectorCompactSelect
-                ariaLabel="浮动终端快捷键"
-                popoverTitle="浮动终端快捷键"
+                ariaLabel={t("settings.shortcutLabel")}
+                popoverTitle={t("settings.shortcutLabel")}
                 value={draft.key}
                 options={shortcutOptions}
                 onChange={(val) => setDraft({ ...draft, key: val })}
@@ -165,16 +167,16 @@ export function TerminalSettings({
 
           <p className={`term-field-hint${shortcutConflict ? " is-error" : ""}`} role="status">
             {free === false
-              ? "快捷键已占用或无法注册，请换键或关闭。"
-              : "快捷键仅在应用内生效；被系统拦截时可使用顶栏按钮。"}
+              ? t("settings.shortcutConflict")
+              : t("settings.shortcutHint")}
           </p>
         </section>
 
         <section className="term-form-section">
-          <div className="term-section-label">外观与排版</div>
+          <div className="term-section-label">{t("settings.appearanceSection")}</div>
           <div className="term-field">
-            <span className="term-field-label">配色主题</span>
-            <div className="term-segmented" role="radiogroup" aria-label="终端主题">
+            <span className="term-field-label">{t("settings.themeLabel")}</span>
+            <div className="term-segmented" role="radiogroup" aria-label={t("settings.themeAria")}>
               <button
                 type="button"
                 role="radio"
@@ -183,7 +185,7 @@ export function TerminalSettings({
                 onClick={() => setDraft({ ...draft, dark: false })}
               >
                 <span className="term-theme-swatch light" aria-hidden="true" />
-                <span>浅色宣纸</span>
+                <span>{t("settings.themeLight")}</span>
               </button>
               <button
                 type="button"
@@ -193,17 +195,17 @@ export function TerminalSettings({
                 onClick={() => setDraft({ ...draft, dark: true })}
               >
                 <span className="term-theme-swatch dark" aria-hidden="true" />
-                <span>深色墨青</span>
+                <span>{t("settings.themeDark")}</span>
               </button>
             </div>
           </div>
 
           <div className="term-appearance-row">
             <div className="term-field">
-              <span className="term-field-label">等宽字体</span>
+              <span className="term-field-label">{t("settings.fontLabel")}</span>
               <InspectorCompactSelect
-                ariaLabel="终端字体"
-                popoverTitle="选择终端字体"
+                ariaLabel={t("settings.fontAria")}
+                popoverTitle={t("settings.fontPopover")}
                 value={draft.font}
                 options={fontOptions}
                 onChange={(val) => setDraft({ ...draft, font: val })}
@@ -211,13 +213,13 @@ export function TerminalSettings({
             </div>
 
             <div className="term-field">
-              <span className="term-field-label">字号</span>
-              <div className="term-stepper" role="group" aria-label="终端字号">
+              <span className="term-field-label">{t("settings.fontSizeLabel")}</span>
+              <div className="term-stepper" role="group" aria-label={t("settings.fontSizeAria")}>
                 <button
                   type="button"
                   className="term-stepper-btn"
-                  title="减小字号"
-                  aria-label="减小字号"
+                  title={t("settings.fontSizeDecrease")}
+                  aria-label={t("settings.fontSizeDecrease")}
                   disabled={draft.size <= MIN_FONT_SIZE}
                   onClick={() => setDraft((prev) => ({ ...prev, size: Math.max(MIN_FONT_SIZE, prev.size - 1) }))}
                 >
@@ -227,8 +229,8 @@ export function TerminalSettings({
                 <button
                   type="button"
                   className="term-stepper-btn"
-                  title="增大字号"
-                  aria-label="增大字号"
+                  title={t("settings.fontSizeIncrease")}
+                  aria-label={t("settings.fontSizeIncrease")}
                   disabled={draft.size >= MAX_FONT_SIZE}
                   onClick={() => setDraft((prev) => ({ ...prev, size: Math.min(MAX_FONT_SIZE, prev.size + 1) }))}
                 >
@@ -242,8 +244,8 @@ export function TerminalSettings({
         {onClearRecovery && (
           <div className="term-maintenance-card">
             <div className="term-maintenance-copy">
-              <strong>恢复历史与输出缓存</strong>
-              <span>仅保留最近 24 小时且自动脱敏密钥；手动关闭的终端不会在重启后复活。</span>
+              <strong>{t("settings.recoveryTitle")}</strong>
+              <span>{t("settings.recoveryHint")}</span>
             </div>
             <button
               type="button"
@@ -254,7 +256,7 @@ export function TerminalSettings({
                 setCleared(true);
               }}
             >
-              {cleared ? "已清除" : "清除缓存"}
+              {cleared ? t("settings.recoveryCleared") : t("settings.recoveryClear")}
             </button>
           </div>
         )}
@@ -268,10 +270,10 @@ export function TerminalSettings({
 
       <footer className="term-dialog-foot">
         <button type="button" className="btn" onClick={dismiss}>
-          取消
+          {t("actions.cancel")}
         </button>
         <button type="submit" className="btn primary" disabled={saveDisabled}>
-          保存设置
+          {t("settings.save")}
         </button>
       </footer>
     </form>

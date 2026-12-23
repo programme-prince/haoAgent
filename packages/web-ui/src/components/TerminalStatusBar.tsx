@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { TerminalActivitySnapshot } from "@haoagent/shared";
 import {
   activitySourceLabel,
@@ -20,6 +21,7 @@ export interface BackgroundTaskStatusItem {
 }
 
 export function TerminalStatusBar({ items }: { items: BackgroundTaskStatusItem[] }) {
+  const { t } = useTranslation("terminal");
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -45,14 +47,14 @@ export function TerminalStatusBar({ items }: { items: BackgroundTaskStatusItem[]
 
   const summary = summarizeActivities(items.map((item) => item.activity));
   const parts: string[] = [];
-  if (summary.running > 0) parts.push(`${summary.running} 运行`);
-  if (summary.waitingInput > 0) parts.push(`${summary.waitingInput} 等待`);
-  if (summary.error > 0) parts.push(`${summary.error} 错误`);
-  if (summary.unread > 0) parts.push(`${summary.unread} 未读`);
+  if (summary.running > 0) parts.push(t("statusBar.counts.running", { count: summary.running }));
+  if (summary.waitingInput > 0) parts.push(t("statusBar.counts.waiting", { count: summary.waitingInput }));
+  if (summary.error > 0) parts.push(t("statusBar.counts.error", { count: summary.error }));
+  if (summary.unread > 0) parts.push(t("statusBar.counts.unread", { count: summary.unread }));
   if (parts.length === 0) {
-    if (summary.starting > 0) parts.push(`${summary.starting} 启动中`);
-    else if (summary.completed > 0) parts.push(`${summary.completed} 已完成`);
-    else parts.push(`${summary.total} 终端`);
+    if (summary.starting > 0) parts.push(t("statusBar.counts.starting", { count: summary.starting }));
+    else if (summary.completed > 0) parts.push(t("statusBar.counts.completed", { count: summary.completed }));
+    else parts.push(t("statusBar.counts.total", { count: summary.total }));
   }
 
   const primaryTone =
@@ -77,8 +79,8 @@ export function TerminalStatusBar({ items }: { items: BackgroundTaskStatusItem[]
         data-waiting={summary.waitingInput}
         data-error={summary.error}
         aria-expanded={open}
-        aria-label={`后台终端与任务状态：${parts.join("，")}`}
-        title="查看所有工作区的终端与智能体任务状态（后台完成不会抢占焦点）"
+        aria-label={t("statusBar.triggerAria", { summary: parts.join(t("shared.listSeparator")) })}
+        title={t("statusBar.triggerTitle")}
         onClick={() => setOpen((v) => !v)}
       >
         <span className={`term-status-dot ${primaryTone}`} aria-hidden="true" />
@@ -90,15 +92,15 @@ export function TerminalStatusBar({ items }: { items: BackgroundTaskStatusItem[]
         <div
           className="term-bg-popover"
           role="dialog"
-          aria-label="后台终端与任务状态列表"
+          aria-label={t("statusBar.popoverAria")}
         >
           <header className="term-bg-head">
-            <strong>终端与后台任务（{items.length}）</strong>
+            <strong>{t("statusBar.title", { count: items.length })}</strong>
             <button
               type="button"
               className="icon-btn"
-              title="关闭"
-              aria-label="关闭"
+              title={t("actions.close")}
+              aria-label={t("actions.close")}
               onClick={() => setOpen(false)}
             >
               <IconClose size={12} />
@@ -131,7 +133,7 @@ export function TerminalStatusBar({ items }: { items: BackgroundTaskStatusItem[]
                     <span className={`term-source-tag ${item.activity.source}`}>
                       {activitySourceLabel(item.activity.source)}
                     </span>
-                    {item.activity.unread && <span className="term-unread-tag">未读</span>}
+                    {item.activity.unread && <span className="term-unread-tag">{t("status.unread")}</span>}
                   </div>
                 </div>
               </button>

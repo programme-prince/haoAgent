@@ -1,0 +1,38 @@
+{
+  "appMenu": {
+    "ariaLabel": "Application menu",
+    "groups": {
+      "file": "File",
+      "edit": "Edit",
+      "view": "View",
+      "window": "Window",
+      "help": "Help"
+    },
+    "actions": {
+      "newBot": "New Bot",
+      "newGroup": "New group chat",
+      "quit": "Quit haoAgent",
+      "undo": "Undo",
+      "redo": "Redo",
+      "cut": "Cut",
+      "copy": "Copy",
+      "paste": "Paste",
+      "pasteAndMatchStyle": "Paste and Match Style",
+      "selectAll": "Select All",
+      "commandPalette": "Command Palette",
+      "toggleSidebar": "Toggle Sidebar",
+      "toggleInspector": "Toggle Inspector",
+      "reload": "Reload",
+      "forceReload": "Force Reload",
+      "resetZoom": "Actual Size",
+      "zoomIn": "Zoom In",
+      "zoomOut": "Zoom Out",
+      "toggleFullscreen": "Toggle Full Screen",
+      "toggleDevTools": "Developer Tools",
+      "minimize": "Minimize",
+      "toggleMaximize": "Maximize / Restore",
+      "closeWindow": "Close Window",
+      "about": "About haoAgent"
+    }
+  }
+}

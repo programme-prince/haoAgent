@@ -1,9 +1,12 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 import { shellNames } from "../terminal-preferences.js";
 import {
   cheatCategories,
-  cheatCategoryNames,
+  cheatCategoryLabel,
+  cheatEntryNote,
+  cheatEntryTitle,
   commandFor,
   filterCheats,
   otherCommands,
@@ -32,13 +35,14 @@ function groupByCategory(entries: CheatEntry[]): [CheatCategory, CheatEntry[]][]
 }
 
 export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pane; dismiss: () => void; focusPane?: () => void }) {
+  const { t, i18n } = useTranslation("terminal");
   const shell = shellTarget(target.shell);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [favorites, setFavorites] = useState<string[]>(loadFavorites);
   const [status, setStatus] = useState("");
 
-  const matched = useMemo(() => filterCheats(query, shell), [query, shell]);
+  const matched = useMemo(() => filterCheats(query, shell), [query, shell, i18n.language]);
   const visible = useMemo(
     () => matched.filter((entry) => category === "all" || entry.category === category),
     [matched, category],
@@ -55,10 +59,10 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
   const running = target.status === "running";
   const blocked = !running || locked;
   const disabledReason = locked
-    ? "Bot 正在主导该终端，请先在终端点「人工接管」"
+    ? t("shared.lockedByBotHint")
     : target.status === "starting"
-      ? "终端正在启动，稍候再试"
-      : "当前终端未运行";
+      ? t("cheatsheet.startingHint")
+      : t("shared.notRunning");
 
   function send(command: string, enter: boolean) {
     if (!command || blocked) return;
@@ -72,11 +76,11 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
   function bookmark(command: string) {
     const result = addFavorite(command);
     if (!result.ok) {
-      setStatus("收藏失败，请检查本地存储是否可用。");
+      setStatus(t("cheatsheet.status.bookmarkFailed"));
       return;
     }
     setFavorites(loadFavorites());
-    setStatus(result.added ? "已收藏到快捷命令（闪电按钮）。" : "该命令已在快捷命令中。");
+    setStatus(result.added ? t("cheatsheet.status.bookmarked") : t("cheatsheet.status.alreadyBookmarked"));
   }
 
   return (
@@ -84,7 +88,7 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
       className="term-options term-cheatsheet"
       role="dialog"
       aria-modal="true"
-      aria-label="命令大全"
+      aria-label={t("cheatsheet.title")}
     >
       <header className="term-dialog-head">
         <div className="term-dialog-title-group">
@@ -92,13 +96,13 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
             <IconBook size={15} />
           </span>
           <div className="term-dialog-heading">
-            <strong>命令大全</strong>
+            <strong>{t("cheatsheet.title")}</strong>
             <div className="term-dialog-sub">
-              按当前 Shell（{shellNames[target.shell]}）展示写法，可一键插入或执行
+              {t("cheatsheet.subtitle", { shell: shellNames[target.shell] })}
             </div>
           </div>
         </div>
-        <button type="button" className="icon-btn" title="关闭命令大全" aria-label="关闭命令大全" onClick={dismiss}>
+        <button type="button" className="icon-btn" title={t("cheatsheet.closeAria")} aria-label={t("cheatsheet.closeAria")} onClick={dismiss}>
           <IconClose />
         </button>
       </header>
@@ -110,8 +114,8 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
             <input
               autoFocus
               maxLength={120}
-              aria-label="搜索命令"
-              placeholder="搜索命令、用途或别名，如 dir / ls / 端口"
+              aria-label={t("cheatsheet.searchAria")}
+              placeholder={t("cheatsheet.searchPlaceholder")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -119,8 +123,8 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
               <button
                 type="button"
                 className="icon-btn"
-                title="清空搜索"
-                aria-label="清空搜索"
+                title={t("cheatsheet.clearSearchAria")}
+                aria-label={t("cheatsheet.clearSearchAria")}
                 onClick={() => setQuery("")}
               >
                 <IconClose size={12} />
@@ -135,7 +139,7 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
           </div>
         </div>
 
-        <div className="term-cheat-cats" role="tablist" aria-label="命令分类">
+        <div className="term-cheat-cats" role="tablist" aria-label={t("cheatsheet.categoriesAria")}>
           {(["all", ...cheatCategories] as CategoryFilter[]).map((value) => (
             <button
               key={value}
@@ -146,7 +150,7 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
               disabled={counts[value] === 0}
               onClick={() => setCategory(value)}
             >
-              {value === "all" ? "全部" : cheatCategoryNames[value]}
+              {value === "all" ? t("cheatsheet.allCategories") : cheatCategoryLabel(value)}
               <span className="term-cheat-cat-count">{counts[value]}</span>
             </button>
           ))}
@@ -154,38 +158,40 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
 
         {locked && (
           <div className="term-cheat-lock" role="note">
-            Bot 正在主导该终端输入，插入与执行已锁定；请在终端上点「人工接管」后再操作。
+            {t("cheatsheet.lockedBanner")}
           </div>
         )}
 
         {visible.length === 0 ? (
           <div className="term-cheat-empty">
-            <strong>没有匹配的命令</strong>
-            <div>换个关键词，或切换到「全部」分类再试。</div>
+            <strong>{t("cheatsheet.emptyTitle")}</strong>
+            <div>{t("cheatsheet.emptyHint")}</div>
           </div>
         ) : (
           <div className="term-cheat-list">
             {groups.map(([groupCategory, entries]) => (
-              <section key={groupCategory} className="term-cheat-group" aria-label={cheatCategoryNames[groupCategory]}>
+              <section key={groupCategory} className="term-cheat-group" aria-label={cheatCategoryLabel(groupCategory)}>
                 <h3 className="term-cheat-group-head">
-                  <span>{cheatCategoryNames[groupCategory]}</span>
+                  <span>{cheatCategoryLabel(groupCategory)}</span>
                   <span className="term-cheat-group-count">{entries.length}</span>
                 </h3>
                 {entries.map((entry) => {
                   const command = commandFor(entry, shell);
                   const others = otherCommands(entry, shell);
                   const favorited = command !== "" && favorites.includes(command);
+                  const title = cheatEntryTitle(entry);
+                  const note = cheatEntryNote(entry);
                   return (
                     <div key={entry.id} className="term-cheat-row" data-cheat-id={entry.id}>
                       <div className="term-cheat-row-head">
-                        <div className="term-cheat-title" title={entry.title}>{entry.title}</div>
+                        <div className="term-cheat-title" title={title}>{title}</div>
                         <div className="term-cheat-actions">
                           <button
                             type="button"
                             className={`icon-btn term-cheat-bookmark${favorited ? " is-on" : ""}`}
                             disabled={!command}
-                            title={favorited ? "已收藏到快捷命令" : "收藏到快捷命令"}
-                            aria-label={favorited ? "已收藏到快捷命令" : "收藏到快捷命令"}
+                            title={favorited ? t("cheatsheet.bookmarkedAria") : t("cheatsheet.bookmarkAria")}
+                            aria-label={favorited ? t("cheatsheet.bookmarkedAria") : t("cheatsheet.bookmarkAria")}
                             aria-pressed={favorited}
                             onClick={() => bookmark(command)}
                           >
@@ -195,20 +201,20 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
                             type="button"
                             className="term-cheat-insert"
                             disabled={!command || blocked}
-                            title={!command ? "当前 Shell 无等价命令" : blocked ? disabledReason : "插入到当前终端但不回车，可先修改占位参数"}
+                            title={!command ? t("cheatsheet.noEquivalentTitle") : blocked ? disabledReason : t("cheatsheet.insertTitle")}
                             onClick={() => send(command, false)}
                           >
-                            插入
+                            {t("cheatsheet.insert")}
                           </button>
                           <button
                             type="button"
                             className="term-cmd-run-btn"
                             disabled={!command || blocked}
-                            title={!command ? "当前 Shell 无等价命令" : blocked ? disabledReason : "发送到当前终端并回车执行"}
+                            title={!command ? t("cheatsheet.noEquivalentTitle") : blocked ? disabledReason : t("shared.runTitle")}
                             onClick={() => send(command, true)}
                           >
                             <IconPlay size={11} />
-                            <span>执行</span>
+                            <span>{t("shared.run")}</span>
                           </button>
                         </div>
                       </div>
@@ -216,17 +222,17 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
                         <code className="term-cheat-code">{command}</code>
                       ) : (
                         <div className="term-cheat-code is-missing">
-                          当前 Shell 无内置等价命令{entry.category === "system" ? "" : "，请参考下方其它 Shell 写法"}
+                          {entry.category === "system" ? t("cheatsheet.missingSystem") : t("cheatsheet.missingOther")}
                         </div>
                       )}
-                      {entry.note && <p className="term-cheat-note">{entry.note}</p>}
+                      {note && <p className="term-cheat-note">{note}</p>}
                       {entry.common ? (
-                        <div className="term-cheat-common-tag">各 Shell 写法一致</div>
+                        <div className="term-cheat-common-tag">{t("cheatsheet.commonTag")}</div>
                       ) : (
                         others.length > 0 && (
-                          <div className="term-cheat-alt" aria-label="其它 Shell 的等价写法">
+                          <div className="term-cheat-alt" aria-label={t("cheatsheet.altAria")}>
                             {others.map((other) => (
-                              <div key={other.target} className="term-cheat-alt-item" title={`${shellFamilyNames[other.target]}：${other.command}`}>
+                              <div key={other.target} className="term-cheat-alt-item" title={t("cheatsheet.altItemTitle", { shell: shellFamilyNames[other.target], command: other.command })}>
                                 <em>{shellFamilyNames[other.target]}</em>
                                 <code>{other.command}</code>
                               </div>
@@ -244,7 +250,7 @@ export function TerminalCheatsheet({ target, dismiss, focusPane }: { target: Pan
 
         <p className="term-cheat-status" role="status">{status}</p>
         <p className="term-field-hint">
-          「执行」会立即写入当前终端并回车，示例里的路径、端口和分支名只是占位；不确定时先点「插入」修改再回车。命令仅作参考，请以本机实际 Shell 版本为准。
+          {t("cheatsheet.footerHint")}
         </p>
       </div>
     </div>

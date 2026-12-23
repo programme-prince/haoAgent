@@ -56,6 +56,7 @@ it("renders the terminal cheatsheet per shell and wires insert, run and favorite
         if (id !== join(root, "fixture.js").replaceAll("\\", "/") && id !== join(root, "fixture.js")) return;
         return `
           import React from "react";
+          import "./src/test-setup.ts";
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { TerminalCheatsheet } from "./src/components/TerminalCheatsheet.tsx";

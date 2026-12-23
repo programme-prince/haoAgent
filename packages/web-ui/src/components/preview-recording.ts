@@ -1,7 +1,22 @@
+import { i18n } from "../i18n/index.js";
+import zhCNBrowser from "../locales/zh-CN/browser.json";
+
 export const MAX_SECONDS = 30;
 export const MAX_MIB = 10;
 const FPS = 12;
 const MIME = "video/webm;codecs=vp8";
+
+function recordingText(
+  getter: () => string,
+  fallback: string,
+  vars?: Record<string, string | number>
+): string {
+  if (i18n.isInitialized) return getter();
+  if (!vars) return fallback;
+  return fallback.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
+    Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : `{{${k}}}`
+  );
+}
 
 export interface PreviewGuest extends HTMLElement {
   getWebContentsId(): number;
@@ -20,7 +35,9 @@ export function recordPreview(guest: PreviewGuest, capture: CaptureFrame, callba
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx || !canvas.captureStream || !window.MediaRecorder?.isTypeSupported(MIME)) {
-    throw new Error("当前环境不支持 WebM 录屏");
+    throw new Error(
+      recordingText(() => i18n.t("browser:recording.unsupported"), zhCNBrowser.recording.unsupported)
+    );
   }
   let recorder: MediaRecorder | undefined;
   let stream: MediaStream | undefined;
@@ -31,7 +48,10 @@ export function recordPreview(guest: PreviewGuest, capture: CaptureFrame, callba
   const start = performance.now();
   const clock = window.setInterval(() => callbacks.tick(Math.floor((performance.now() - start) / 1000)), 250);
   const deadline = window.setTimeout(stop, MAX_SECONDS * 1000);
-  const invalidate = () => fail("预览页已切换或关闭，已取消录屏");
+  const invalidate = () =>
+    fail(
+      recordingText(() => i18n.t("browser:recording.invalidated"), zhCNBrowser.recording.invalidated)
+    );
   const events = ["did-start-navigation", "destroyed", "render-process-gone", "close"];
   for (const event of events) guest.addEventListener(event, invalidate);
 
@@ -60,7 +80,11 @@ export function recordPreview(guest: PreviewGuest, capture: CaptureFrame, callba
 
   function stop() {
     if (phase !== "live") return;
-    if (!recorder) return fail("尚未取得预览画面，请重新录制");
+    if (!recorder) {
+      return fail(
+        recordingText(() => i18n.t("browser:recording.noFrame"), zhCNBrowser.recording.noFrame)
+      );
+    }
     phase = "stopping";
     release(); // ondataavailable and onstop still flush the last encoded chunk.
   }
@@ -70,16 +94,31 @@ export function recordPreview(guest: PreviewGuest, capture: CaptureFrame, callba
     canvas.height = height;
     stream = canvas.captureStream(FPS);
     recorder = new MediaRecorder(stream, { mimeType: MIME, videoBitsPerSecond: 2_000_000 });
-    recorder.onerror = () => fail("视频编码失败，请重新录制");
+    recorder.onerror = () =>
+      fail(
+        recordingText(() => i18n.t("browser:recording.encodeFailed"), zhCNBrowser.recording.encodeFailed)
+      );
     recorder.ondataavailable = ({ data }) => {
       if (phase === "closed" || !data.size) return;
       bytes += data.size;
-      if (bytes > MAX_MIB * 1024 * 1024) return fail(`录屏超过 ${MAX_MIB} MiB，已丢弃，请缩短录制时间`);
+      if (bytes > MAX_MIB * 1024 * 1024) {
+        return fail(
+          recordingText(
+            () => i18n.t("browser:recording.exceededMaxSize", { maxMib: MAX_MIB }),
+            zhCNBrowser.recording.exceededMaxSize,
+            { maxMib: MAX_MIB }
+          )
+        );
+      }
       chunks.push(data);
     };
     recorder.onstop = () => {
       if (phase === "closed") return;
-      if (phase !== "stopping" || !bytes) return fail("没有取得有效视频，请重新录制");
+      if (phase !== "stopping" || !bytes) {
+        return fail(
+          recordingText(() => i18n.t("browser:recording.emptyVideo"), zhCNBrowser.recording.emptyVideo)
+        );
+      }
       const file = new File(chunks, `preview-${Date.now()}.webm`, { type: "video/webm" });
       phase = "closed";
       chunks.length = 0;
@@ -106,7 +145,14 @@ export function recordPreview(guest: PreviewGuest, capture: CaptureFrame, callba
       }
       frameTimer = window.setTimeout(pull, Math.max(0, 1000 / FPS - (performance.now() - requested)));
     } catch {
-      if (phase === "live") fail("无法录制当前预览页，请确认页面已加载并重试");
+      if (phase === "live") {
+        fail(
+          recordingText(
+            () => i18n.t("browser:recording.captureFailed"),
+            zhCNBrowser.recording.captureFailed
+          )
+        );
+      }
     }
   }
   void pull();

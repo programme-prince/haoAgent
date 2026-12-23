@@ -1,0 +1,40 @@
+{
+  "workspace": {
+    "outsideRoot": "文件位于当前工作区外"
+  },
+  "method": {
+    "notAllowed": "不支持该操作"
+  },
+  "session": {
+    "parentNotFound": "父会话已不存在"
+  },
+  "channel": {
+    "notFound": "频道不存在"
+  },
+  "bot": {
+    "notFound": "Bot 不存在"
+  },
+  "file": {
+    "notFound": "文件或文件夹不存在",
+    "invalidPath": "无法定位此文件路径"
+  },
+  "mcp": {
+    "reservedName": "名称 haoagent-hub 为内置协作服务保留，请更换其他名称",
+    "urlRequired": "HTTP 类型的 MCP 服务器必须填写 URL",
+    "commandRequired": "Stdio 类型的 MCP 服务器必须填写启动命令 (command)"
+  },
+  "request": {
+    "invalidJson": "请求体 JSON 格式无效",
+    "notFound": "请求的资源不存在"
+  },
+  "internal": {
+    "error": "服务内部错误：{{detail}}"
+  },
+  "notice": {
+    "emptyReply": "引擎未返回有效回复",
+    "emptyReplyRuntime": "引擎未返回有效回复（{{runtimeType}}）。{{detail}}",
+    "emptyReplyWakeRetained": "分会话回报已保留。",
+    "codexThreadBusy": "会话正被另一个 Codex 客户端占用",
+    "mainSessionEmptyRetry": "主会话返回空结果，正在重试…"
+  }
+}

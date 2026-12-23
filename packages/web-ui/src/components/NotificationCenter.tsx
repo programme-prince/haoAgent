@@ -1,5 +1,7 @@
 import { ownsSession } from "../session-window.js";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, NotificationKind, NotificationRecord, OfferRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import {
@@ -17,13 +19,13 @@ import {
 } from "../icons.js";
 import { pendingActionable } from "../notifications.js";
 
-function formatRelativeTime(iso: string): string {
+function formatRelativeTime(iso: string, t: TFunction<"projects">): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
+  if (diffSec < 60) return t("notifications.justNow");
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 60) return t("notifications.minutesAgo", { count: diffMin });
   const d = new Date(ts);
   const now = new Date();
   if (
@@ -33,7 +35,7 @@ function formatRelativeTime(iso: string): string {
   ) {
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
+  return t("notifications.monthDay", { month: d.getMonth() + 1, day: d.getDate() });
 }
 
 function renderKindIcon(kind: NotificationKind): { icon: React.ReactNode; toneClass: string } {
@@ -69,6 +71,7 @@ export function NotificationCenter(props: {
   showToast: (msg: string) => void;
 }) {
   const { open, onClose, anchorRef, notifications, offers } = props;
+  const { t } = useTranslation("projects");
   const panelRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 56, top: 80 });
   const [tab, setTab] = useState<"actionable" | "all">("all");
@@ -130,7 +133,7 @@ export function NotificationCenter(props: {
     setBusyId(n.id);
     try {
       await api.decideApproval(n.refId, decision);
-      props.showToast(decision === "allow" ? "已允许该操作" : "已拒绝该操作");
+      props.showToast(decision === "allow" ? t("notifications.allowedToast") : t("notifications.deniedToast"));
     } catch (err) {
       props.showToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -147,9 +150,9 @@ export function NotificationCenter(props: {
       await api.decideOffer(n.refId, decision);
       if (decision === "accept") {
         await props.onRefresh?.();
-        props.showToast("已接受并执行提议");
+        props.showToast(t("notifications.acceptedOfferToast"));
       } else {
-        props.showToast("已拒绝该提议");
+        props.showToast(t("notifications.rejectedOfferToast"));
       }
     } catch (err) {
       props.showToast(err instanceof Error ? err.message : String(err));
@@ -171,13 +174,13 @@ export function NotificationCenter(props: {
       ref={panelRef}
       className="notif-popover"
       role="dialog"
-      aria-label="通知中心"
+      aria-label={t("notifications.dialogAria")}
       style={{ left: pos.left, top: pos.top }}
     >
       <div className="notif-header">
         <div className="notif-header-title">
           <IconBell size={15} />
-          <span>通知</span>
+          <span>{t("notifications.title")}</span>
         </div>
         <div className="notif-header-actions">
           <button
@@ -191,7 +194,7 @@ export function NotificationCenter(props: {
             }}
           >
             <IconCheck size={12} />
-            <span>全部已读</span>
+            <span>{t("notifications.markAllRead")}</span>
           </button>
           <button
             type="button"
@@ -204,13 +207,13 @@ export function NotificationCenter(props: {
             }}
           >
             <IconTrash size={12} />
-            <span>清空已读</span>
+            <span>{t("notifications.clearRead")}</span>
           </button>
           <button
             type="button"
             className="icon-btn notif-settings-btn"
-            title="通知设置"
-            aria-label="通知设置"
+            title={t("notifications.settingsTitle")}
+            aria-label={t("notifications.settingsTitle")}
             onClick={() => {
               onClose();
               props.onOpenSettings();
@@ -229,7 +232,7 @@ export function NotificationCenter(props: {
           className={`notif-tab ${tab === "actionable" ? "active" : ""}`}
           onClick={() => setTab("actionable")}
         >
-          <span>待处理</span>
+          <span>{t("notifications.tabActionable")}</span>
           {actionableList.length > 0 && (
             <span className="notif-tab-count">{actionableList.length}</span>
           )}
@@ -241,7 +244,7 @@ export function NotificationCenter(props: {
           className={`notif-tab ${tab === "all" ? "active" : ""}`}
           onClick={() => setTab("all")}
         >
-          <span>全部</span>
+          <span>{t("notifications.tabAll")}</span>
           {notifications.length > 0 && (
             <span className="notif-tab-count">{notifications.length}</span>
           )}
@@ -252,7 +255,7 @@ export function NotificationCenter(props: {
         {visibleItems.length === 0 ? (
           <div className="notif-empty">
             <IconBell size={22} />
-            <span>{tab === "actionable" ? "暂无待处理事项" : "暂无通知"}</span>
+            <span>{tab === "actionable" ? t("notifications.emptyActionable") : t("notifications.emptyAll")}</span>
           </div>
         ) : (
           visibleItems.map((n) => {
@@ -285,19 +288,19 @@ export function NotificationCenter(props: {
                       <span className="notif-item-title">{n.title}</span>
                       <span className="notif-item-meta">
                         {n.channelId && mutedSet.has(n.channelId) && (
-                          <span title="该会话已静音" className="notif-muted-flag">
+                          <span title={t("notifications.mutedFlagTitle")} className="notif-muted-flag">
                             <IconBellOff size={11} />
                           </span>
                         )}
-                        <span className="notif-item-time">{formatRelativeTime(n.createdAt)}</span>
-                        {!n.readAt && <span className="notif-unread-dot" aria-label="未读" />}
+                        <span className="notif-item-time">{formatRelativeTime(n.createdAt, t)}</span>
+                        {!n.readAt && <span className="notif-unread-dot" aria-label={t("notifications.unreadAria")} />}
                       </span>
                     </div>
                     {n.body && <div className="notif-item-body">{n.body}</div>}
                   </button>
 
                   {isActionable && n.kind === "approval_requested" && (!ownsSession(n.channelId) || n.meta.question === true || n.body === "AskUserQuestion" ? (
-                    <div className="notif-item-actions"><button type="button" className="btn xs" onClick={() => openItem(n)}>去回答</button></div>
+                    <div className="notif-item-actions"><button type="button" className="btn xs" onClick={() => openItem(n)}>{t("notifications.goAnswer")}</button></div>
                   ) : (
                     <div className="notif-item-actions">
                       <button
@@ -306,7 +309,7 @@ export function NotificationCenter(props: {
                         disabled={isBusy}
                         onClick={() => void handleApprovalDecision(n, "allow")}
                       >
-                        允许
+                        {t("notifications.allow")}
                       </button>
                       <button
                         type="button"
@@ -314,7 +317,7 @@ export function NotificationCenter(props: {
                         disabled={isBusy}
                         onClick={() => void handleApprovalDecision(n, "deny")}
                       >
-                        拒绝
+                        {t("notifications.deny")}
                       </button>
                     </div>
                   ))}
@@ -327,7 +330,7 @@ export function NotificationCenter(props: {
                           className="btn xs"
                           onClick={() => openItem(n)}
                         >
-                          查看
+                          {t("notifications.view")}
                         </button>
                       ) : (
                         <>
@@ -337,7 +340,7 @@ export function NotificationCenter(props: {
                             disabled={isBusy}
                             onClick={() => void handleOfferDecision(n, "accept")}
                           >
-                            接受
+                            {t("notifications.accept")}
                           </button>
                           <button
                             type="button"
@@ -345,7 +348,7 @@ export function NotificationCenter(props: {
                             disabled={isBusy}
                             onClick={() => void handleOfferDecision(n, "reject")}
                           >
-                            拒绝
+                            {t("notifications.reject")}
                           </button>
                         </>
                       )}

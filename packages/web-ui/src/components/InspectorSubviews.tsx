@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { formatDateTime, i18n, useLocale } from "../i18n/index.js";
 import {
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
@@ -58,36 +60,43 @@ import {
   RuntimeBrandIcon,
 } from "../icons.js";
 
-const RUNTIME_LABELS: Record<string, string> = {
-  ...RUNTIME_SHORT_LABELS,
-  acp: "ACP 智能体",
-  mock: "Mock 模拟器",
-};
+const RUNTIME_LABEL_KEYS = {
+  acp: "subviews.runtimeLabels.acp",
+  mock: "subviews.runtimeLabels.mock",
+} as const;
 
-const APPROVAL_SHORT: Record<ApprovalPolicy, string> = {
-  "ask-all": "请求批准",
-  "auto-safe": "替我批准",
-  "full-auto": "完全权限",
-};
+const RUNTIME_SHORT_MAP: Record<string, string> = RUNTIME_SHORT_LABELS;
+
+function runtimeLabel(type: string): string {
+  if (type === "acp") return i18n.t("inspector:subviews.runtimeLabels.acp");
+  if (type === "mock") return i18n.t("inspector:subviews.runtimeLabels.mock");
+  return RUNTIME_SHORT_MAP[type] || type;
+}
+
+const APPROVAL_SHORT_KEYS = {
+  "ask-all": "subviews.approvalShort.ask-all",
+  "auto-safe": "subviews.approvalShort.auto-safe",
+  "full-auto": "subviews.approvalShort.full-auto",
+} as const satisfies Record<ApprovalPolicy, string>;
 
 export function formatRelativeTime(iso?: string): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
   if (Number.isNaN(ts)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
+  if (diffSec < 60) return i18n.t("inspector:subviews.relativeTime.justNow");
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}分`;
+  if (diffMin < 60) return i18n.t("inspector:subviews.relativeTime.minutes", { count: diffMin });
   const diffHour = Math.floor(diffMin / 60);
-  if (diffHour < 24) return `${diffHour}小时`;
+  if (diffHour < 24) return i18n.t("inspector:subviews.relativeTime.hours", { count: diffHour });
   const diffDay = Math.floor(diffHour / 24);
-  if (diffDay < 30) return `${diffDay}天`;
+  if (diffDay < 30) return i18n.t("inspector:subviews.relativeTime.days", { count: diffDay });
   const diffMonth = Math.floor(diffDay / 30);
-  return `${diffMonth}月`;
+  return i18n.t("inspector:subviews.relativeTime.months", { count: diffMonth });
 }
 
 export function compactPathLabel(fullPath: string): string {
-  if (!fullPath) return "默认工作区";
+  if (!fullPath) return i18n.t("inspector:subviews.defaultWorkspace");
   const normalized = fullPath.replace(/\\/g, "/").replace(/\/+$/, "");
   const parts = normalized.split("/").filter(Boolean);
   if (parts.length <= 2) return fullPath;
@@ -132,6 +141,7 @@ export function InspectorWorkItemsSection(props: {
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
   const [title, setTitle] = useState("");
   const [doneMeans, setDoneMeans] = useState("");
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
@@ -196,9 +206,9 @@ export function InspectorWorkItemsSection(props: {
       setDoneMeans("");
       props.onCloseCreate();
       await props.onReload();
-      props.onToast("已创建工作事项");
+      props.onToast(t("subviews.workItems.created"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "创建失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.workItems.createFailed"));
     } finally {
       setBusyId("");
     }
@@ -211,9 +221,9 @@ export function InspectorWorkItemsSection(props: {
       await api.answerItem(itemId, answer.trim(), questionId);
       setAnswerDrafts((prev) => ({ ...prev, [itemId]: "" }));
       await props.onReload();
-      props.onToast("已提交回复，Bot 将继续推进");
+      props.onToast(t("subviews.workItems.replied"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "回复失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.workItems.replyFailed"));
     } finally {
       setBusyId("");
     }
@@ -225,12 +235,12 @@ export function InspectorWorkItemsSection(props: {
       await api.closeItem(
         itemId,
         status,
-        status === "done" ? "用户手动标记完成" : "用户取消"
+        status === "done" ? t("subviews.workItems.manualDone") : t("subviews.workItems.manualCancel")
       );
       await props.onReload();
-      props.onToast(status === "done" ? "事项已标记完成" : "事项已取消");
+      props.onToast(status === "done" ? t("subviews.workItems.markedDone") : t("subviews.workItems.cancelled"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "操作失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.workItems.opFailed"));
     } finally {
       setBusyId("");
     }
@@ -246,7 +256,7 @@ export function InspectorWorkItemsSection(props: {
           <input
             className="ins-inline-input"
             autoFocus
-            placeholder="新建事项标题…"
+            placeholder={t("subviews.workItems.titlePlaceholder")}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
@@ -256,7 +266,7 @@ export function InspectorWorkItemsSection(props: {
           />
           <input
             className="ins-inline-input sub"
-            placeholder="验收标准（可选）"
+            placeholder={t("subviews.workItems.doneMeansPlaceholder")}
             value={doneMeans}
             onChange={(e) => setDoneMeans(e.target.value)}
             onKeyDown={(e) => {
@@ -266,7 +276,7 @@ export function InspectorWorkItemsSection(props: {
           />
           <div className="ins-inline-form-actions">
             <button type="button" className="ins-ghost-btn" onClick={props.onCloseCreate}>
-              取消
+              {t("subviews.workItems.cancel")}
             </button>
             <button
               type="button"
@@ -274,7 +284,7 @@ export function InspectorWorkItemsSection(props: {
               disabled={!title.trim() || busyId === "__create__"}
               onClick={() => void handleCreate()}
             >
-              创建
+              {t("subviews.workItems.create")}
             </button>
           </div>
         </div>
@@ -283,7 +293,7 @@ export function InspectorWorkItemsSection(props: {
       {/* Active / Needs You */}
       {activeItems.length === 0 ? (
         <div className="ins-quiet-note">
-          {props.onlyNeedsYou ? "暂无需要你拍板的事项" : "暂无事项需要你"}
+          {props.onlyNeedsYou ? t("subviews.workItems.emptyNeedsYou") : t("subviews.workItems.emptyAll")}
         </div>
       ) : (
         <div className="ins-item-list">
@@ -331,10 +341,10 @@ export function InspectorWorkItemsSection(props: {
                 {isExpanded && (
                   <div className="ins-item-detail">
                     {item.doneMeans && (
-                      <div className="ins-item-meta-line">验收：{item.doneMeans}</div>
+                      <div className="ins-item-meta-line">{t("subviews.workItems.doneMeansLine", { text: item.doneMeans })}</div>
                     )}
                     {isWaiting && item.waitingNote && (
-                      <div className="ins-item-waiting-note">等待：{item.waitingNote}</div>
+                      <div className="ins-item-waiting-note">{t("subviews.workItems.waitingLine", { text: item.waitingNote })}</div>
                     )}
                     {unanswered.length > 0 && (
                       <div className="ins-item-decision">
@@ -363,7 +373,7 @@ export function InspectorWorkItemsSection(props: {
                         <div className="ins-item-reply-row">
                           <input
                             className="ins-inline-input sm"
-                            placeholder="或输入自定义回复…"
+                            placeholder={t("subviews.workItems.replyPlaceholder")}
                             value={answerDrafts[item.id] ?? ""}
                             onChange={(e) =>
                               setAnswerDrafts((prev) => ({
@@ -387,7 +397,7 @@ export function InspectorWorkItemsSection(props: {
                               void handleAnswer(item.id, answerDrafts[item.id] ?? "")
                             }
                           >
-                            回复
+                            {t("subviews.workItems.reply")}
                           </button>
                         </div>
                       </div>
@@ -399,7 +409,7 @@ export function InspectorWorkItemsSection(props: {
                         disabled={busyId === item.id}
                         onClick={() => void handleClose(item.id, "done")}
                       >
-                        <IconCheck size={11} /> 标记完成
+                        <IconCheck size={11} /> {t("subviews.workItems.markDone")}
                       </button>
                       <button
                         type="button"
@@ -407,7 +417,7 @@ export function InspectorWorkItemsSection(props: {
                         disabled={busyId === item.id}
                         onClick={() => void handleClose(item.id, "cancelled")}
                       >
-                        取消
+                        {t("subviews.workItems.cancel")}
                       </button>
                     </div>
                   </div>
@@ -429,7 +439,7 @@ export function InspectorWorkItemsSection(props: {
                 onClick={() => setGroupClosedExpanded((v) => !v)}
               >
                 <span>
-                  已关闭 <span className="ins-muted-count">{closedItems.length}</span>
+                  {t("subviews.workItems.closed")} <span className="ins-muted-count">{closedItems.length}</span>
                 </span>
                 {groupClosedExpanded ? (
                   <IconChevronDown size={13} />
@@ -466,7 +476,7 @@ export function InspectorWorkItemsSection(props: {
                       className="ins-show-more-btn"
                       onClick={() => setShowAllClosed(true)}
                     >
-                      再显示 {hiddenClosedCount} 项
+                      {t("subviews.workItems.showMore", { count: hiddenClosedCount })}
                     </button>
                   )}
                 </div>
@@ -474,7 +484,7 @@ export function InspectorWorkItemsSection(props: {
             </>
           ) : (
             <>
-              <div className="ins-section-label">已关闭</div>
+              <div className="ins-section-label">{t("subviews.workItems.closed")}</div>
               <div className="ins-item-list closed">
                 {visibleClosed.map((item) => {
                   const num = itemNumberMap.get(item.id);
@@ -497,7 +507,7 @@ export function InspectorWorkItemsSection(props: {
                     className="ins-show-more-btn"
                     onClick={() => setShowAllClosed(true)}
                   >
-                    再显示 {hiddenClosedCount} 项
+                    {t("subviews.workItems.showMore", { count: hiddenClosedCount })}
                   </button>
                 )}
                 {showAllClosed && closedItems.length > 5 && (
@@ -506,7 +516,7 @@ export function InspectorWorkItemsSection(props: {
                     className="ins-show-more-btn"
                     onClick={() => setShowAllClosed(false)}
                   >
-                    收起
+                    {t("subviews.workItems.collapse")}
                   </button>
                 )}
               </div>
@@ -558,6 +568,8 @@ export function InspectorAutomationsSubview(props: {
   onReload: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
+  const locale = useLocale();
   const enabledBots = useMemo(
     () => props.bots.filter((b) => b.enabled),
     [props.bots]
@@ -607,14 +619,14 @@ export function InspectorAutomationsSubview(props: {
 
   const describeSchedule = (a: AutomationRecord) => {
     if (a.triggerType === "once") {
-      return `一次性 · ${a.runAt ? new Date(a.runAt).toLocaleString() : "-"}`;
+      return t("subviews.automations.onceSchedule", { time: a.runAt ? formatDateTime(a.runAt, locale) : "-" });
     }
     if (a.triggerType === "interval") {
       return a.intervalSec >= 60
-        ? `每 ${Math.round(a.intervalSec / 60)} 分钟`
-        : `每 ${a.intervalSec} 秒`;
+        ? t("subviews.automations.intervalMin", { count: Math.round(a.intervalSec / 60) })
+        : t("subviews.automations.intervalSec", { count: a.intervalSec });
     }
-    return `Cron ${a.cronExpr}`;
+    return t("subviews.automations.cronSchedule", { expr: a.cronExpr });
   };
 
   const describeBinding = (a: AutomationRecord) => {
@@ -624,7 +636,7 @@ export function InspectorAutomationsSubview(props: {
     if (rt) parts.push(AUTO_RUNTIME_LABELS[rt] || rt);
     if (a.model) parts.push(a.model);
     if (a.reasoningEffort) parts.push(a.reasoningEffort.toUpperCase());
-    parts.push(a.sessionStrategy === "reuse_channel" ? "复用会话" : "新建会话");
+    parts.push(t(a.sessionStrategy === "reuse_channel" ? "subviews.automations.reuseSession" : "subviews.automations.newSession"));
     return parts.join(" · ");
   };
 
@@ -651,7 +663,7 @@ export function InspectorAutomationsSubview(props: {
     const targetBotId = selectedBotId || props.defaultBotId;
     const channelId = props.activeChannel?.id;
     if (!targetBotId) {
-      props.onToast("缺少目标 Bot 或会话");
+      props.onToast(t("subviews.automations.missingTarget"));
       return;
     }
     setBusyId("__create__");
@@ -680,9 +692,9 @@ export function InspectorAutomationsSubview(props: {
       setSelectedEffort("");
       setShowCreate(false);
       await props.onReload();
-      props.onToast("已创建自动化任务（每次触发新建独立会话）");
+      props.onToast(t("subviews.automations.created"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "创建失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.automations.createFailed"));
     } finally {
       setBusyId("");
     }
@@ -693,9 +705,9 @@ export function InspectorAutomationsSubview(props: {
     try {
       await api.updateAutomation(auto.id, { enabled: !auto.enabled });
       await props.onReload();
-      props.onToast(auto.enabled ? "已暂停自动化" : "已启用自动化");
+      props.onToast(t(auto.enabled ? "subviews.automations.paused" : "subviews.automations.enabled"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "操作失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.automations.opFailed"));
     } finally {
       setBusyId("");
     }
@@ -711,20 +723,20 @@ export function InspectorAutomationsSubview(props: {
       }
       props.onToast(
         res.run.status === "suppressed"
-          ? "巡检完成：无新发现，会话已自动归档"
-          : `已在新会话执行完成 (${res.run.status})`
+          ? t("subviews.automations.suppressed")
+          : t("subviews.automations.triggered", { status: res.run.status })
       );
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "运行失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.automations.triggerFailed"));
     } finally {
       setBusyId("");
     }
   };
 
   const handleDelete = async (auto: AutomationRecord) => {
-    const ok = await confirmDialog(`确定删除自动化任务「${auto.name}」？此操作不可撤销。`, {
-      title: "删除自动化任务",
-      confirmLabel: "删除",
+    const ok = await confirmDialog(t("subviews.automations.deleteConfirm", { name: auto.name }), {
+      title: t("subviews.automations.deleteTitle"),
+      confirmLabel: t("subviews.automations.deleteAction"),
       danger: true,
     });
     if (!ok) return;
@@ -732,9 +744,9 @@ export function InspectorAutomationsSubview(props: {
     try {
       await api.deleteAutomation(auto.id);
       await props.onReload();
-      props.onToast("已删除自动化");
+      props.onToast(t("subviews.automations.deleted"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "删除失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.automations.deleteFailed"));
     } finally {
       setBusyId("");
     }
@@ -744,7 +756,7 @@ export function InspectorAutomationsSubview(props: {
     <div className="ins-subview-body">
       <div className="ins-subview-head">
         <span className="ins-section-label">
-          定时与巡检
+          {t("subviews.automations.heading")}
           <span className="ins-count">{props.automations.length}</span>
         </span>
         <button
@@ -752,7 +764,7 @@ export function InspectorAutomationsSubview(props: {
           className="ins-text-action"
           onClick={() => setShowCreate((v) => !v)}
         >
-          {showCreate ? "收起" : "+ 新建"}
+          {showCreate ? t("subviews.automations.collapse") : t("subviews.automations.createBtn")}
         </button>
       </div>
 
@@ -760,14 +772,14 @@ export function InspectorAutomationsSubview(props: {
         <div className="ins-inline-form">
           <input
             className="ins-inline-input"
-            placeholder="任务名称（如：每日晨报巡检）"
+            placeholder={t("subviews.automations.namePlaceholder")}
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
           <div className="ins-inline-row-2">
             <InspectorCompactSelect
               value={selectedBotId}
-              popoverTitle="执行智能体"
+              popoverTitle={t("subviews.automations.botPopover")}
               options={(enabledBots.length > 0 ? enabledBots : props.bots).map((b) => ({
                 value: b.id,
                 label: b.name,
@@ -782,12 +794,14 @@ export function InspectorAutomationsSubview(props: {
             />
             <InspectorCompactSelect
               value={selectedRuntime}
-              popoverTitle="执行运行时"
+              popoverTitle={t("subviews.automations.runtimePopover")}
               options={[
                 {
                   value: "",
-                  label: `默认 (${AUTO_RUNTIME_LABELS[selectedBot?.runtimeType ?? ""] || selectedBot?.runtimeType || "Bot"})`,
-                  sublabel: "跟随所选 Bot 默认运行时",
+                  label: t("subviews.automations.defaultRuntimeLabel", {
+                    label: AUTO_RUNTIME_LABELS[selectedBot?.runtimeType ?? ""] || selectedBot?.runtimeType || "Bot",
+                  }),
+                  sublabel: t("subviews.automations.defaultRuntimeSublabel"),
                 },
                 ...AUTO_INTERACTIVE_RUNTIMES.map((rt) => ({
                   value: rt,
@@ -804,9 +818,9 @@ export function InspectorAutomationsSubview(props: {
           <div className="ins-inline-row-2">
             <InspectorCompactSelect
               value={selectedModel}
-              popoverTitle="执行模型"
+              popoverTitle={t("subviews.automations.modelPopover")}
               options={[
-                { value: "", label: "默认模型", sublabel: "跟随运行时默认" },
+                { value: "", label: t("subviews.automations.defaultModel"), sublabel: t("subviews.automations.defaultModelSublabel") },
                 ...availableModels.map((m) => ({
                   value: m.id,
                   label: m.label || m.id,
@@ -820,12 +834,12 @@ export function InspectorAutomationsSubview(props: {
             />
             <InspectorCompactSelect
               value={availableEfforts.length === 0 ? "" : selectedEffort}
-              popoverTitle="思考强度"
+              popoverTitle={t("subviews.automations.effortPopover")}
               options={
                 availableEfforts.length === 0
-                  ? [{ value: "", label: "不支持调节", sublabel: "当前模型无可选思考模式" }]
+                  ? [{ value: "", label: t("subviews.automations.unsupportedEffort"), sublabel: t("subviews.automations.unsupportedEffortSublabel") }]
                   : [
-                      { value: "", label: "默认强度", sublabel: "跟随模型默认" },
+                      { value: "", label: t("subviews.automations.defaultEffort"), sublabel: t("subviews.automations.defaultEffortSublabel") },
                       ...availableEfforts,
                     ]
               }
@@ -835,20 +849,20 @@ export function InspectorAutomationsSubview(props: {
           <div className="ins-inline-row-2">
             <InspectorCompactSelect
               value={triggerType}
-              popoverTitle="触发方式"
+              popoverTitle={t("subviews.automations.triggerPopover")}
               options={[
-                { value: "interval", label: "固定间隔", sublabel: "每隔 N 分钟执行" },
-                { value: "cron", label: "Cron 定时", sublabel: "按 Cron 表达式触发" },
-                { value: "once", label: "一次性提醒", sublabel: "指定时间执行一次" },
+                { value: "interval", label: t("subviews.automations.triggerInterval"), sublabel: t("subviews.automations.triggerIntervalSub") },
+                { value: "cron", label: t("subviews.automations.triggerCron"), sublabel: t("subviews.automations.triggerCronSub") },
+                { value: "once", label: t("subviews.automations.triggerOnce"), sublabel: t("subviews.automations.triggerOnceSub") },
               ]}
               onChange={(v) => setTriggerType(v as AutomationTriggerType)}
             />
             <InspectorCompactSelect
               value={mode}
-              popoverTitle="执行模式"
+              popoverTitle={t("subviews.automations.modePopover")}
               options={[
-                { value: "look_around", label: "只读巡检", sublabel: "仅观察与汇报，不改文件" },
-                { value: "standard", label: "标准模式", sublabel: "按 Bot 权限正常执行" },
+                { value: "look_around", label: t("subviews.automations.modeLookAround"), sublabel: t("subviews.automations.modeLookAroundSub") },
+                { value: "standard", label: t("subviews.automations.modeStandard"), sublabel: t("subviews.automations.modeStandardSub") },
               ]}
               onChange={(v) => setMode(v as AutomationMode)}
             />
@@ -858,7 +872,7 @@ export function InspectorAutomationsSubview(props: {
               className="ins-inline-input sub"
               type="number"
               min={1}
-              placeholder="间隔分钟数"
+              placeholder={t("subviews.automations.intervalPlaceholder")}
               value={intervalMin}
               onChange={(e) => setIntervalMin(e.target.value)}
             />
@@ -866,7 +880,7 @@ export function InspectorAutomationsSubview(props: {
           {triggerType === "cron" && (
             <input
               className="ins-inline-input sub mono"
-              placeholder="0 9 * * 1-5"
+              placeholder={t("subviews.automations.cronPlaceholder")}
               value={cronExpr}
               onChange={(e) => setCronExpr(e.target.value)}
             />
@@ -874,7 +888,7 @@ export function InspectorAutomationsSubview(props: {
           {triggerType === "once" && (
             <input
               className="ins-inline-input sub mono"
-              placeholder="ISO 时间，如 2026-12-09T09:00:00+08:00"
+              placeholder={t("subviews.automations.oncePlaceholder")}
               value={runAt}
               onChange={(e) => setRunAt(e.target.value)}
             />
@@ -882,16 +896,16 @@ export function InspectorAutomationsSubview(props: {
           <textarea
             className="ins-inline-textarea"
             rows={3}
-            placeholder="触发时给 Bot 的指令（无需打扰时可要求回复 NO_REPLY）"
+            placeholder={t("subviews.automations.promptPlaceholder")}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
           <div className="ins-quiet-note">
-            每次触发自动新建独立会话执行；无新发现（NO_REPLY）时自动归档。
+            {t("subviews.automations.newSessionHint")}
           </div>
           <div className="ins-inline-form-actions">
             <button type="button" className="ins-ghost-btn" onClick={() => setShowCreate(false)}>
-              取消
+              {t("subviews.automations.cancel")}
             </button>
             <button
               type="button"
@@ -899,7 +913,7 @@ export function InspectorAutomationsSubview(props: {
               disabled={!name.trim() || !prompt.trim() || busyId === "__create__"}
               onClick={() => void handleCreate()}
             >
-              创建
+              {t("subviews.automations.create")}
             </button>
           </div>
         </div>
@@ -907,7 +921,7 @@ export function InspectorAutomationsSubview(props: {
 
       {props.automations.length === 0 ? (
         <div className="ins-quiet-note">
-          暂无自动化任务。点击右上角「+ 新建」或在对话中让 Bot 创建定时巡检。
+          {t("subviews.automations.empty")}
         </div>
       ) : (
         <div className="ins-auto-list">
@@ -920,13 +934,13 @@ export function InspectorAutomationsSubview(props: {
                   <div className="ins-auto-title-wrap">
                     <span className="ins-auto-name">{auto.name}</span>
                     <span className="ins-mini-tag">
-                      {auto.mode === "look_around" ? "巡检" : "标准"}
+                      {t(auto.mode === "look_around" ? "subviews.automations.modeTagLookAround" : "subviews.automations.modeTagStandard")}
                     </span>
                   </div>
                   <ToggleSwitch
                     checked={auto.enabled}
                     disabled={busyId === auto.id}
-                    ariaLabel={`切换 ${auto.name}`}
+                    ariaLabel={t("subviews.automations.toggleAria", { name: auto.name })}
                     onChange={() => void handleToggle(auto)}
                   />
                 </div>
@@ -934,7 +948,7 @@ export function InspectorAutomationsSubview(props: {
                 <div className="ins-auto-meta ins-auto-schedule">
                   <span>{describeSchedule(auto)}</span>
                   <span className="ins-auto-sep">·</span>
-                  <span>已跑 {auto.runCount} 次</span>
+                  <span>{t("subviews.automations.runCount", { count: auto.runCount })}</span>
                 </div>
                 {auto.prompt && <div className="ins-auto-prompt">{auto.prompt}</div>}
                 <div className="ins-auto-actions">
@@ -944,7 +958,7 @@ export function InspectorAutomationsSubview(props: {
                     disabled={busyId === auto.id}
                     onClick={() => void handleTrigger(auto)}
                   >
-                    <IconPlay size={12} /> 立即运行
+                    <IconPlay size={12} /> {t("subviews.automations.runNow")}
                   </button>
                   <button
                     type="button"
@@ -952,7 +966,7 @@ export function InspectorAutomationsSubview(props: {
                     disabled={busyId === auto.id}
                     onClick={() => void handleToggleRuns(auto.id)}
                   >
-                    <IconClock size={12} /> {runsOpen ? "收起记录" : "运行记录"}
+                    <IconClock size={12} /> {runsOpen ? t("subviews.automations.hideRuns") : t("subviews.automations.showRuns")}
                   </button>
                   <button
                     type="button"
@@ -960,27 +974,27 @@ export function InspectorAutomationsSubview(props: {
                     disabled={busyId === auto.id}
                     onClick={() => void handleDelete(auto)}
                   >
-                    <IconTrash size={12} /> 删除
+                    <IconTrash size={12} /> {t("subviews.automations.delete")}
                   </button>
                 </div>
                 {runsOpen && (
                   <div className="ins-auto-runs">
                     {runs.length === 0 ? (
-                      <div className="ins-quiet-note">暂无运行记录</div>
+                      <div className="ins-quiet-note">{t("subviews.automations.noRuns")}</div>
                     ) : (
                       runs.slice(0, 5).map((run) => (
                         <div key={run.id} className="ins-auto-run-row">
                           <div className="ins-auto-run-meta">
                             <span className="ins-mini-tag">
                               {run.status === "completed"
-                                ? "完成"
+                                ? t("subviews.automations.statusCompleted")
                                 : run.status === "suppressed"
-                                  ? "已归档"
+                                  ? t("subviews.automations.statusSuppressed")
                                   : run.status === "error"
-                                    ? "失败"
-                                    : "运行中"}
+                                    ? t("subviews.automations.statusError")
+                                    : t("subviews.automations.statusRunning")}
                             </span>
-                            <span>{new Date(run.startedAt).toLocaleString()}</span>
+                            <span>{formatDateTime(run.startedAt, locale)}</span>
                           </div>
                           {run.channelId && run.status !== "suppressed" && props.onOpenChannel && (
                             <button
@@ -988,7 +1002,7 @@ export function InspectorAutomationsSubview(props: {
                               className="ins-text-action"
                               onClick={() => props.onOpenChannel?.(run.channelId!)}
                             >
-                              打开会话
+                              {t("subviews.automations.openSession")}
                             </button>
                           )}
                         </div>
@@ -1022,6 +1036,7 @@ export function InspectorBotSettingsSubview(props: {
   onBack: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
   const [editingWorkspace, setEditingWorkspace] = useState(false);
   const [workspaceDraft, setWorkspaceDraft] = useState(props.bot.workspaceRoot);
   const [saving, setSaving] = useState(false);
@@ -1038,7 +1053,7 @@ export function InspectorBotSettingsSubview(props: {
     props.systemInfo?.settings.defaultWorkspaceRoot ||
     (props.systemInfo?.botsDir
       ? `${props.systemInfo.botsDir}\\${props.bot.id}\\workspace`
-      : "默认工作区");
+      : t("subviews.defaultWorkspace"));
 
   const activeRuntime = props.activeChannel?.session?.runtimeType ?? props.bot.runtimeType;
   const remoteCli = isRemoteCli(props.activeChannel);
@@ -1048,38 +1063,38 @@ export function InspectorBotSettingsSubview(props: {
   const runtimeSelectOptions: InspectorSelectOption[] = [
     {
       value: "claude-sdk",
-      label: "Claude Code",
-      sublabel: "Anthropic Claude Code CLI",
+      label: t("subviews.botSettings.runtimeOptions.claude-sdk.label"),
+      sublabel: t("subviews.botSettings.runtimeOptions.claude-sdk.sublabel"),
       icon: <RuntimeBrandIcon type="claude-sdk" size={14} />,
     },
     {
       value: "codex-app",
-      label: "Codex",
-      sublabel: "OpenAI Codex App Server",
+      label: t("subviews.botSettings.runtimeOptions.codex-app.label"),
+      sublabel: t("subviews.botSettings.runtimeOptions.codex-app.sublabel"),
       icon: <RuntimeBrandIcon type="codex-app" size={14} />,
     },
     {
       value: "antigravity",
-      label: "Antigravity CLI",
-      sublabel: "Google Antigravity 终端智能体（agy）",
+      label: t("subviews.botSettings.runtimeOptions.antigravity.label"),
+      sublabel: t("subviews.botSettings.runtimeOptions.antigravity.sublabel"),
       icon: <RuntimeBrandIcon type="antigravity" size={14} />,
     },
     {
       value: "opencode",
-      label: "OpenCode CLI",
-      sublabel: "开源多模型终端智能体（opencode）",
+      label: t("subviews.botSettings.runtimeOptions.opencode.label"),
+      sublabel: t("subviews.botSettings.runtimeOptions.opencode.sublabel"),
       icon: <RuntimeBrandIcon type="opencode" size={14} />,
     },
     {
       value: "pi",
-      label: "Pi",
-      sublabel: "极简终端编程智能体（pi.dev）",
+      label: t("subviews.botSettings.runtimeOptions.pi.label"),
+      sublabel: t("subviews.botSettings.runtimeOptions.pi.sublabel"),
       icon: <RuntimeBrandIcon type="pi" size={14} />,
     },
     {
       value: "acp",
-      label: "ACP 智能体",
-      sublabel: "自定义 ACP 兼容代理",
+      label: t("subviews.botSettings.runtimeOptions.acp.label"),
+      sublabel: t("subviews.botSettings.runtimeOptions.acp.sublabel"),
       icon: <RuntimeBrandIcon type="acp" size={14} />,
     },
   ];
@@ -1087,20 +1102,20 @@ export function InspectorBotSettingsSubview(props: {
   const policySelectOptions: InspectorSelectOption[] = [
     {
       value: "ask-all",
-      label: "请求批准",
-      sublabel: "写入文件或执行命令前弹窗确认",
+      label: t("subviews.botSettings.policyOptions.ask-all.label"),
+      sublabel: t("subviews.botSettings.policyOptions.ask-all.sublabel"),
       icon: <IconShieldAsk size={14} />,
     },
     {
       value: "auto-safe",
-      label: "替我批准",
-      sublabel: "安全操作自动放行，高危仍询问",
+      label: t("subviews.botSettings.policyOptions.auto-safe.label"),
+      sublabel: t("subviews.botSettings.policyOptions.auto-safe.sublabel"),
       icon: <IconShieldSafe size={14} />,
     },
     {
       value: "full-auto",
-      label: "完全权限",
-      sublabel: "免确认直接修改文件与运行命令",
+      label: t("subviews.botSettings.policyOptions.full-auto.label"),
+      sublabel: t("subviews.botSettings.policyOptions.full-auto.sublabel"),
       icon: <IconShieldZap size={14} />,
     },
   ];
@@ -1117,7 +1132,7 @@ export function InspectorBotSettingsSubview(props: {
       await props.onRefresh();
       props.onToast(toastMsg);
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "保存失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.botSettings.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -1131,7 +1146,7 @@ export function InspectorBotSettingsSubview(props: {
         if (!choice || nextRuntime === activeRuntime) return;
         await api.updateSessionConfig(props.activeChannel.id, remoteRuntimePatch(choice.type));
         await props.onRefresh();
-        props.onToast(`已切换至远端 ${choice.label}，使用远端 CLI 默认模型`);
+        props.onToast(t("subviews.botSettings.remoteSwitched", { label: choice.label }));
         return;
       }
       await api.updateBot(props.bot.id, { runtimeType: nextRuntime });
@@ -1148,9 +1163,9 @@ export function InspectorBotSettingsSubview(props: {
         });
       }
       await props.onRefresh();
-      props.onToast(`已切换智能体为 ${RUNTIME_LABELS[nextRuntime] || nextRuntime}`);
+      props.onToast(t("subviews.botSettings.runtimeSwitched", { label: runtimeLabel(nextRuntime) }));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "切换智能体失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.botSettings.runtimeSwitchFailed"));
     } finally {
       setSaving(false);
     }
@@ -1164,9 +1179,9 @@ export function InspectorBotSettingsSubview(props: {
         await api.updateSessionPermissions(props.activeChannel.id, nextPolicy);
       }
       await props.onRefresh();
-      props.onToast(`权限策略已设为「${APPROVAL_SHORT[nextPolicy]}」`);
+      props.onToast(t("subviews.botSettings.policyUpdated", { label: t(APPROVAL_SHORT_KEYS[nextPolicy]) }));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "更新权限失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.botSettings.policyUpdateFailed"));
     } finally {
       setSaving(false);
     }
@@ -1183,10 +1198,10 @@ export function InspectorBotSettingsSubview(props: {
       await api.deleteBot(id);
       props.onBotDeleted(id);
       await props.onRefresh();
-      props.onToast(`已删除 Bot：${props.bot.name}`);
+      props.onToast(t("subviews.botSettings.deleted", { name: props.bot.name }));
       props.onBack();
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "删除失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.botSettings.deleteFailed"));
     } finally {
       setSaving(false);
     }
@@ -1204,7 +1219,7 @@ export function InspectorBotSettingsSubview(props: {
         <button
           type="button"
           className="ins-icon-btn sm"
-          title="在完整设置页编辑名称与头像"
+          title={t("subviews.botSettings.editFullSettingsTitle")}
           onClick={props.onOpenFullSettings}
         >
           <IconExternalLink size={13} />
@@ -1213,18 +1228,18 @@ export function InspectorBotSettingsSubview(props: {
 
       {/* Group 1: 智能体 */}
       <div className="ins-settings-group">
-        <div className="ins-section-label">智能体</div>
+        <div className="ins-section-label">{t("subviews.botSettings.sectionAgent")}</div>
         <div className="ins-group-box">
           <InspectorSelectRow
             icon={<IconBot size={14} />}
-            label="智能体"
+            label={t("subviews.botSettings.labelAgent")}
             value={activeRuntime}
             displayIcon={runtimeIcon}
-            displayValue={RUNTIME_LABELS[activeRuntime] || activeRuntime}
+            displayValue={runtimeLabel(activeRuntime)}
             options={remoteCli
               ? runtimeSelectOptions.filter(o => availableRemote.some(r => r.type === o.value))
               : runtimeSelectOptions}
-            popoverTitle={remoteCli ? "选择远端引擎（仅当前会话）" : "选择智能体引擎"}
+            popoverTitle={remoteCli ? t("subviews.botSettings.popoverRemote") : t("subviews.botSettings.popoverLocal")}
             popoverWidth={248}
             disabled={saving || (remoteCli && !availableRemote.length)}
             onChange={(val) => void handleRuntimeChange(val as RuntimeType)}
@@ -1232,11 +1247,11 @@ export function InspectorBotSettingsSubview(props: {
 
           <InspectorSelectRow
             icon={<IconShieldSafe size={14} />}
-            label="权限"
+            label={t("subviews.botSettings.labelPermission")}
             value={activePolicy}
-            displayValue={APPROVAL_SHORT[activePolicy]}
+            displayValue={t(APPROVAL_SHORT_KEYS[activePolicy])}
             options={policySelectOptions}
-            popoverTitle="默认权限策略"
+            popoverTitle={t("subviews.botSettings.popoverPermission")}
             popoverWidth={256}
             disabled={saving}
             onChange={(val) => void handleApprovalChange(val as ApprovalPolicy)}
@@ -1250,7 +1265,7 @@ export function InspectorBotSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconFolder size={14} />
             </span>
-            <span className="ins-group-row-label">工作区</span>
+            <span className="ins-group-row-label">{t("subviews.botSettings.labelWorkspace")}</span>
             <span className="ins-row-value mono" title={effectiveWorkspace}>
               {compactPathLabel(effectiveWorkspace)}
             </span>
@@ -1261,12 +1276,12 @@ export function InspectorBotSettingsSubview(props: {
             <div className="ins-group-inline-edit">
               <input
                 className="ins-inline-input sm mono"
-                placeholder="留空使用默认 Bot 工作区"
+                placeholder={t("subviews.botSettings.workspacePlaceholder")}
                 value={workspaceDraft}
                 onChange={(e) => setWorkspaceDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
-                    void patchBot({ workspaceRoot: workspaceDraft.trim() }, "工作区路径已更新");
+                    void patchBot({ workspaceRoot: workspaceDraft.trim() }, t("subviews.botSettings.workspaceUpdated"));
                     setEditingWorkspace(false);
                   }
                 }}
@@ -1276,11 +1291,11 @@ export function InspectorBotSettingsSubview(props: {
                 className="ins-dark-btn xs"
                 disabled={saving}
                 onClick={() => {
-                  void patchBot({ workspaceRoot: workspaceDraft.trim() }, "工作区路径已更新");
+                  void patchBot({ workspaceRoot: workspaceDraft.trim() }, t("subviews.botSettings.workspaceUpdated"));
                   setEditingWorkspace(false);
                 }}
               >
-                保存
+                {t("subviews.botSettings.save")}
               </button>
             </div>
           )}
@@ -1289,15 +1304,15 @@ export function InspectorBotSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconPulse size={14} />
             </span>
-            <span className="ins-group-row-label">已启用</span>
+            <span className="ins-group-row-label">{t("subviews.botSettings.labelEnabled")}</span>
             <ToggleSwitch
               checked={props.bot.enabled}
               disabled={saving}
-              ariaLabel="启用或停用 Bot"
+              ariaLabel={t("subviews.botSettings.toggleAria")}
               onChange={() =>
                 void patchBot(
                   { enabled: !props.bot.enabled },
-                  props.bot.enabled ? "已停用 Bot" : "已启用 Bot"
+                  t(props.bot.enabled ? "subviews.botSettings.disabledToast" : "subviews.botSettings.enabledToast")
                 )
               }
             />
@@ -1307,7 +1322,7 @@ export function InspectorBotSettingsSubview(props: {
 
       {/* Group 2: 灵魂与记忆 */}
       <div className="ins-settings-group">
-        <div className="ins-section-label">灵魂与记忆</div>
+        <div className="ins-section-label">{t("subviews.botSettings.sectionSoulMemory")}</div>
         <div className="ins-group-box">
           <button
             type="button"
@@ -1317,7 +1332,7 @@ export function InspectorBotSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconSmile size={14} />
             </span>
-            <span className="ins-group-row-label">灵魂</span>
+            <span className="ins-group-row-label">{t("subviews.botSettings.labelSoul")}</span>
             <span className="ins-row-value mono">SOUL.md</span>
             <IconChevronRight size={13} className="ins-row-chevron" />
           </button>
@@ -1330,7 +1345,7 @@ export function InspectorBotSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconFile size={14} />
             </span>
-            <span className="ins-group-row-label">规则</span>
+            <span className="ins-group-row-label">{t("subviews.botSettings.labelRules")}</span>
             <span className="ins-row-value mono">AGENTS.md</span>
             <IconChevronRight size={13} className="ins-row-chevron" />
           </button>
@@ -1343,8 +1358,8 @@ export function InspectorBotSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconBrain size={14} />
             </span>
-            <span className="ins-group-row-label">记忆</span>
-            <span className="ins-row-value">{props.memoryCount} 条</span>
+            <span className="ins-group-row-label">{t("subviews.botSettings.labelMemory")}</span>
+            <span className="ins-row-value">{t("subviews.botSettings.memoryCount", { count: props.memoryCount })}</span>
             <IconChevronRight size={13} className="ins-row-chevron" />
           </button>
         </div>
@@ -1352,7 +1367,7 @@ export function InspectorBotSettingsSubview(props: {
 
       {/* Group 3: 操作 */}
       <div className="ins-settings-group">
-        <div className="ins-section-label">更多</div>
+        <div className="ins-section-label">{t("subviews.botSettings.sectionMore")}</div>
         <div className="ins-group-box">
           <button
             type="button"
@@ -1362,7 +1377,7 @@ export function InspectorBotSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconSettings size={14} />
             </span>
-            <span className="ins-group-row-label">在完整设置中编辑</span>
+            <span className="ins-group-row-label">{t("subviews.botSettings.editInFullSettings")}</span>
             <IconChevronRight size={13} className="ins-row-chevron" />
           </button>
 
@@ -1375,7 +1390,7 @@ export function InspectorBotSettingsSubview(props: {
               <span className="ins-group-row-icon">
                 <IconRefresh size={14} />
               </span>
-              <span className="ins-group-row-label">重置当前会话</span>
+              <span className="ins-group-row-label">{t("subviews.botSettings.resetSession")}</span>
             </button>
           )}
 
@@ -1389,7 +1404,7 @@ export function InspectorBotSettingsSubview(props: {
               <IconTrash size={14} />
             </span>
             <span className="ins-group-row-label">
-              {confirmDelete ? "再次点击确认删除此 Bot" : "删除此 Bot"}
+              {t(confirmDelete ? "subviews.botSettings.confirmDeleteBot" : "subviews.botSettings.deleteBot")}
             </span>
           </button>
         </div>
@@ -1413,6 +1428,7 @@ export function InspectorGroupSettingsSubview(props: {
   onBack: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(props.channel.name);
   const [editingWorkspace, setEditingWorkspace] = useState(false);
@@ -1441,7 +1457,7 @@ export function InspectorGroupSettingsSubview(props: {
     props.channel.workspaceRoot ||
     (props.systemInfo?.groupsDir
       ? `${props.systemInfo.groupsDir}\\${props.channel.id}\\workspace`
-      : "群共享工作区");
+      : t("subviews.groupWorkspace"));
 
   const patchChannel = async (
     patch: Parameters<typeof api.updateChannel>[1],
@@ -1453,7 +1469,7 @@ export function InspectorGroupSettingsSubview(props: {
       await props.onRefresh();
       props.onToast(toastMsg);
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "保存失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.groupSettings.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -1470,10 +1486,10 @@ export function InspectorGroupSettingsSubview(props: {
       await api.deleteChannel(id);
       props.onChannelDeleted(id);
       await props.onRefresh();
-      props.onToast("已删除该协作群聊");
+      props.onToast(t("subviews.groupSettings.deleted"));
       props.onBack();
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "删除失败");
+      props.onToast(err instanceof Error ? err.message : t("subviews.groupSettings.deleteFailed"));
     } finally {
       setSaving(false);
     }
@@ -1489,14 +1505,14 @@ export function InspectorGroupSettingsSubview(props: {
         <div className="ins-settings-hero-meta">
           <div className="ins-settings-hero-name">{props.channel.name}</div>
           <div className="ins-settings-hero-sub">
-            协作群聊 · {props.channel.memberBotIds.length} 名成员
+            {t("subviews.groupSettings.subtitle", { count: props.channel.memberBotIds.length })}
           </div>
         </div>
       </div>
 
       {/* Group 1: 群聊配置 */}
       <div className="ins-settings-group">
-        <div className="ins-section-label">群聊配置</div>
+        <div className="ins-section-label">{t("subviews.groupSettings.sectionConfig")}</div>
         <div className="ins-group-box">
           <button
             type="button"
@@ -1506,7 +1522,7 @@ export function InspectorGroupSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconGroup size={14} />
             </span>
-            <span className="ins-group-row-label">群名称</span>
+            <span className="ins-group-row-label">{t("subviews.groupSettings.labelName")}</span>
             <span className="ins-row-value">{props.channel.name}</span>
             <IconChevronRight size={13} className="ins-row-chevron" />
           </button>
@@ -1519,7 +1535,7 @@ export function InspectorGroupSettingsSubview(props: {
                 onChange={(e) => setNameDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && nameDraft.trim()) {
-                    void patchChannel({ name: nameDraft.trim() }, "群名称已更新");
+                    void patchChannel({ name: nameDraft.trim() }, t("subviews.groupSettings.nameUpdated"));
                     setEditingName(false);
                   }
                 }}
@@ -1529,27 +1545,27 @@ export function InspectorGroupSettingsSubview(props: {
                 className="ins-dark-btn xs"
                 disabled={saving || !nameDraft.trim()}
                 onClick={() => {
-                  void patchChannel({ name: nameDraft.trim() }, "群名称已更新");
+                  void patchChannel({ name: nameDraft.trim() }, t("subviews.groupSettings.nameUpdated"));
                   setEditingName(false);
                 }}
               >
-                保存
+                {t("subviews.groupSettings.save")}
               </button>
             </div>
           )}
 
           <InspectorSelectRow
             icon={<IconBot size={14} />}
-            label="主控协调"
+            label={t("subviews.groupSettings.labelMaster")}
             value={props.channel.masterBotId ?? ""}
             displayValue={
-              memberBots.find((b) => b.id === props.channel.masterBotId)?.name || "未指定"
+              memberBots.find((b) => b.id === props.channel.masterBotId)?.name || t("subviews.groupSettings.unassigned")
             }
             options={[
               {
                 value: "",
-                label: "未指定",
-                sublabel: "不使用固定主控，按 @ 提及响应",
+                label: t("subviews.groupSettings.unassigned"),
+                sublabel: t("subviews.groupSettings.unassignedSub"),
               },
               ...memberBots.map((b) => ({
                 value: b.id,
@@ -1558,26 +1574,26 @@ export function InspectorGroupSettingsSubview(props: {
                 icon: <BotAvatar value={b.avatar} size="xs" />,
               })),
             ]}
-            popoverTitle="主控协调 Bot"
+            popoverTitle={t("subviews.groupSettings.popoverMaster")}
             popoverWidth={248}
             disabled={saving}
             onChange={(val) =>
-              void patchChannel({ masterBotId: val || null }, "主控协调 Bot 已更新")
+              void patchChannel({ masterBotId: val || null }, t("subviews.groupSettings.masterUpdated"))
             }
           />
 
           <InspectorSelectRow
             icon={<IconFolder size={14} />}
-            label="绑定项目"
+            label={t("subviews.groupSettings.labelProject")}
             value={props.channel.projectId ?? ""}
             displayValue={
-              props.projects?.find((p) => p.id === props.channel.projectId)?.name || "未绑定"
+              props.projects?.find((p) => p.id === props.channel.projectId)?.name || t("subviews.groupSettings.unbound")
             }
             options={[
               {
                 value: "",
-                label: "未绑定项目",
-                sublabel: "使用群专属工作区或自定义目录",
+                label: t("subviews.groupSettings.unboundOption"),
+                sublabel: t("subviews.groupSettings.unboundSub"),
               },
               ...(props.projects ?? []).map((p) => ({
                 value: p.id,
@@ -1585,32 +1601,32 @@ export function InspectorGroupSettingsSubview(props: {
                 sublabel: p.root,
               })),
             ]}
-            popoverTitle="选择要绑定的项目"
+            popoverTitle={t("subviews.groupSettings.popoverProject")}
             popoverWidth={268}
             disabled={saving}
             onChange={(val) =>
               void patchChannel(
                 { projectId: val || null },
-                val ? "已绑定项目并重置群会话工作区" : "已解绑项目并重置群会话工作区"
+                t(val ? "subviews.groupSettings.projectBound" : "subviews.groupSettings.projectUnbound")
               )
             }
           />
 
           <InspectorSelectRow
             icon={<IconGroup size={14} />}
-            label="最大协作跳数"
+            label={t("subviews.groupSettings.labelMaxHops")}
             value={String(props.channel.maxHops)}
-            displayValue={`${props.channel.maxHops} 跳`}
+            displayValue={t("subviews.groupSettings.hopsValue", { count: props.channel.maxHops })}
             options={[4, 6, 8, 12].map((hops) => ({
               value: String(hops),
-              label: `${hops} 跳`,
-              sublabel: hops === 4 ? "默认深度，适合常规分工" : hops >= 8 ? "适合多阶段复杂接力与审查返工" : "适合中等链路协作",
+              label: t("subviews.groupSettings.hopsValue", { count: hops }),
+              sublabel: hops === 4 ? t("subviews.groupSettings.hopsSubDefault") : hops >= 8 ? t("subviews.groupSettings.hopsSubHigh") : t("subviews.groupSettings.hopsSubMedium"),
             }))}
-            popoverTitle="最大协作跳数"
+            popoverTitle={t("subviews.groupSettings.popoverMaxHops")}
             popoverWidth={236}
             disabled={saving}
             onChange={(val) =>
-              void patchChannel({ maxHops: Number(val) }, `最大协作跳数已设为 ${val}`)
+              void patchChannel({ maxHops: Number(val) }, t("subviews.groupSettings.maxHopsUpdated", { count: val }))
             }
           />
 
@@ -1624,7 +1640,7 @@ export function InspectorGroupSettingsSubview(props: {
                 <span className="ins-group-row-icon">
                   <IconFolder size={14} />
                 </span>
-                <span className="ins-group-row-label">共享工作区</span>
+                <span className="ins-group-row-label">{t("subviews.groupSettings.labelWorkspace")}</span>
                 <span className="ins-row-value mono" title={effectiveWorkspace}>
                   {compactPathLabel(effectiveWorkspace)}
                 </span>
@@ -1635,14 +1651,14 @@ export function InspectorGroupSettingsSubview(props: {
                 <div className="ins-group-inline-edit">
                   <input
                     className="ins-inline-input sm mono"
-                    placeholder="留空自动使用群专属工作区"
+                    placeholder={t("subviews.groupSettings.workspacePlaceholder")}
                     value={workspaceDraft}
                     onChange={(e) => setWorkspaceDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         void patchChannel(
                           { workspaceRoot: workspaceDraft.trim() },
-                          "群共享工作区已更新"
+                          t("subviews.groupSettings.workspaceUpdated")
                         );
                         setEditingWorkspace(false);
                       }
@@ -1655,12 +1671,12 @@ export function InspectorGroupSettingsSubview(props: {
                     onClick={() => {
                       void patchChannel(
                         { workspaceRoot: workspaceDraft.trim() },
-                        "群共享工作区已更新"
+                        t("subviews.groupSettings.workspaceUpdated")
                       );
                       setEditingWorkspace(false);
                     }}
                   >
-                    保存
+                    {t("subviews.groupSettings.save")}
                   </button>
                 </div>
               )}
@@ -1671,7 +1687,7 @@ export function InspectorGroupSettingsSubview(props: {
 
       {/* Group 2: 成员 */}
       <div className="ins-settings-group">
-        <div className="ins-section-label">成员</div>
+        <div className="ins-section-label">{t("subviews.groupSettings.sectionMembers")}</div>
         <div className="ins-group-box">
           <button
             type="button"
@@ -1681,8 +1697,8 @@ export function InspectorGroupSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconGroup size={14} />
             </span>
-            <span className="ins-group-row-label">管理成员</span>
-            <span className="ins-row-value">{props.channel.memberBotIds.length} 名成员</span>
+            <span className="ins-group-row-label">{t("subviews.groupSettings.manageMembers")}</span>
+            <span className="ins-row-value">{t("subviews.groupSettings.memberCount", { count: props.channel.memberBotIds.length })}</span>
             <IconChevronRight size={13} className="ins-row-chevron" />
           </button>
         </div>
@@ -1690,7 +1706,7 @@ export function InspectorGroupSettingsSubview(props: {
 
       {/* Group 3: 群记录 */}
       <div className="ins-settings-group">
-        <div className="ins-section-label">群记录与配置</div>
+        <div className="ins-section-label">{t("subviews.groupSettings.sectionFiles")}</div>
         <div className="ins-group-box">
           {["README.md", "group.json", "transcript.jsonl"].map((file) => (
             <button
@@ -1711,7 +1727,7 @@ export function InspectorGroupSettingsSubview(props: {
 
       {/* Group 4: 更多 */}
       <div className="ins-settings-group">
-        <div className="ins-section-label">更多</div>
+        <div className="ins-section-label">{t("subviews.groupSettings.sectionMore")}</div>
         <div className="ins-group-box">
           <button
             type="button"
@@ -1719,16 +1735,16 @@ export function InspectorGroupSettingsSubview(props: {
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(effectiveWorkspace);
-                props.onToast("已复制群共享工作区路径");
+                props.onToast(t("subviews.groupSettings.workspaceCopied"));
               } catch {
-                props.onToast("复制失败");
+                props.onToast(t("subviews.groupSettings.copyFailed"));
               }
             }}
           >
             <span className="ins-group-row-icon">
               <IconCopy size={14} />
             </span>
-            <span className="ins-group-row-label">复制共享工作区路径</span>
+            <span className="ins-group-row-label">{t("subviews.groupSettings.copyWorkspacePath")}</span>
           </button>
 
           <button
@@ -1739,7 +1755,7 @@ export function InspectorGroupSettingsSubview(props: {
             <span className="ins-group-row-icon">
               <IconRefresh size={14} />
             </span>
-            <span className="ins-group-row-label">重置群会话</span>
+            <span className="ins-group-row-label">{t("subviews.groupSettings.resetSession")}</span>
           </button>
 
           <button
@@ -1752,7 +1768,7 @@ export function InspectorGroupSettingsSubview(props: {
               <IconTrash size={14} />
             </span>
             <span className="ins-group-row-label">
-              {confirmDelete ? "再次点击确认删除群组" : "删除群组"}
+              {t(confirmDelete ? "subviews.groupSettings.confirmDeleteGroup" : "subviews.groupSettings.deleteGroup")}
             </span>
           </button>
         </div>

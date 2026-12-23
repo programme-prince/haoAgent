@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 export function usePanelWidth(side: "left" | "right" | "side-chat") {
   const key = `haoagent:panel-width:${side}`;
@@ -23,6 +24,7 @@ export function PanelResizeHandle({ side, onResize }: {
   side: "left" | "right";
   onResize: (width: number | null) => void;
 }) {
+  const { t } = useTranslation("misc");
   const drag = useRef<{ x: number; width: number } | null>(null);
   const direction = side === "left" ? 1 : -1;
   const resize = (handle: HTMLDivElement, width: number) => {
@@ -36,7 +38,7 @@ export function PanelResizeHandle({ side, onResize }: {
       className={`panel-resize-handle ${side}`}
       role="separator"
       aria-orientation="vertical"
-      aria-label={side === "left" ? "调整左侧栏宽度" : "调整右侧栏宽度"}
+      aria-label={side === "left" ? t("panelResize.resizeLeft") : t("panelResize.resizeRight")}
       tabIndex={0}
       onDoubleClick={() => onResize(null)}
       onPointerDown={event => {

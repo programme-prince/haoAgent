@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   TOKEN_MILESTONES,
   computeMilestoneStarProgress,
   type TokenMilestoneId,
   type TokenMilestonesResponse,
 } from "@haoagent/shared";
+import { formatNumber, useLocale } from "../i18n/index.js";
 import { IconCheck, IconChevronLeft, IconChevronRight, IconClose } from "../icons.js";
 import { LaurelSprig, TOKEN_BADGE_PALETTES, TokenBadgeMedal } from "./TokenBadgeArt.js";
 import {
@@ -73,6 +75,8 @@ export function TokenBadgeModal({
   onClose,
   onToast,
 }: TokenBadgeModalProps) {
+  const { t } = useTranslation("misc");
+  const locale = useLocale();
   const [saving, setSaving] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -95,6 +99,12 @@ export function TokenBadgeModal({
   const remaining = Math.max(0, milestone.threshold - data.totalTokens);
   const starProgress = computeMilestoneStarProgress(milestone.id, data.totalTokens);
   const earnedStars = status.unlocked ? starProgress.stars : 0;
+  const milestoneTitle = t(`tokenBadge.milestones.${milestone.id}.title`);
+  const milestoneTierName = t(`tokenBadge.milestones.${milestone.id}.tierName`);
+  const milestoneShortValue = t(`tokenBadge.milestones.${milestone.id}.shortValue`);
+  const milestoneHeadlineNumber = t(`tokenBadge.milestones.${milestone.id}.headlineNumber`);
+  const localizedStarLabel =
+    earnedStars > 0 ? t(`tokenBadge.stars.${earnedStars}` as "tokenBadge.stars.1") : "";
   const isHighestUnlocked = data.highestUnlockedId === milestone.id;
   const canToggleLive =
     status.unlocked && isHighestUnlocked && data.totalTokens >= milestone.threshold * 1.1;
@@ -160,7 +170,7 @@ export function TokenBadgeModal({
     platforms: data.platforms,
     mode: isLiveMode ? ("live" as const) : ("milestone" as const),
     stars: earnedStars,
-    starLabel: starProgress.starLabel,
+    starLabel: localizedStarLabel,
   };
 
   const handleSave = async () => {
@@ -170,11 +180,11 @@ export function TokenBadgeModal({
       await downloadTokenBadgePng(exportPayload);
       onToast?.(
         isLiveMode
-          ? `已保存「累计 ${formatCompactCnTokens(data.totalTokens)} Token 战绩」高清 PNG`
-          : `已保存「${milestone.title}」高清 PNG`
+          ? t("tokenBadge.modal.toastSavedLive", { total: formatCompactCnTokens(data.totalTokens) })
+          : t("tokenBadge.modal.toastSavedMilestone", { title: milestoneTitle })
       );
     } catch (err) {
-      onToast?.(err instanceof Error ? err.message : "保存徽章失败");
+      onToast?.(err instanceof Error ? err.message : t("tokenBadge.modal.toastSaveFailed"));
     } finally {
       setSaving(false);
     }
@@ -186,9 +196,9 @@ export function TokenBadgeModal({
     try {
       await copyTokenBadgePngToClipboard(exportPayload);
       setCopied(true);
-      onToast?.("已复制高清徽章图片到剪贴板，可直接粘贴发送");
+      onToast?.(t("tokenBadge.modal.toastCopied"));
     } catch (err) {
-      onToast?.(err instanceof Error ? err.message : "复制徽章图片失败，请尝试保存 PNG");
+      onToast?.(err instanceof Error ? err.message : t("tokenBadge.modal.toastCopyFailed"));
     } finally {
       setCopying(false);
     }
@@ -201,7 +211,7 @@ export function TokenBadgeModal({
       className="token-badge-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={milestone.title}
+      aria-label={milestoneTitle}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) onClose();
       }}
@@ -236,15 +246,15 @@ export function TokenBadgeModal({
           <div className="token-badge-top-right">
             <span className="token-badge-tier-chip">
               {status.unlocked
-                ? `${milestone.tierName}${earnedStars > 0 ? ` · ${"★".repeat(earnedStars)}` : ""}`
-                : `预览 · ${milestone.tierName}`}
+                ? `${milestoneTierName}${earnedStars > 0 ? ` · ${"★".repeat(earnedStars)}` : ""}`
+                : t("tokenBadge.modal.previewChip", { tier: milestoneTierName })}
             </span>
             <button
               type="button"
               className="token-badge-close"
               onClick={onClose}
-              aria-label="关闭纪念徽章弹窗"
-              title="关闭 (Esc)"
+              aria-label={t("tokenBadge.modal.closeAria")}
+              title={t("tokenBadge.modal.closeTitle")}
             >
               <IconClose size={13} />
             </button>
@@ -253,7 +263,7 @@ export function TokenBadgeModal({
 
         {/* Live forged vs Historical milestone mode toggle */}
         {canToggleLive && (
-          <div className="token-badge-mode-switch" role="tablist" aria-label="切换徽章铸刻模式">
+          <div className="token-badge-mode-switch" role="tablist" aria-label={t("tokenBadge.modal.modeSwitchAria")}>
             <button
               type="button"
               role="tab"
@@ -261,7 +271,7 @@ export function TokenBadgeModal({
               className={isLiveMode ? "is-active" : undefined}
               onClick={() => setDisplayMode("live")}
             >
-              实时战绩 · {liveShort}
+              {t("tokenBadge.modal.modeLive", { value: liveShort })}
             </button>
             <button
               type="button"
@@ -270,7 +280,7 @@ export function TokenBadgeModal({
               className={!isLiveMode ? "is-active" : undefined}
               onClick={() => setDisplayMode("milestone")}
             >
-              里程碑版 · {milestone.shortValue}
+              {t("tokenBadge.modal.modeMilestone", { value: milestoneShortValue })}
             </button>
           </div>
         )}
@@ -288,8 +298,8 @@ export function TokenBadgeModal({
               className="token-badge-nav prev"
               disabled={activeIndex <= 0}
               onClick={() => onSelectMilestone(TOKEN_MILESTONES[activeIndex - 1].id)}
-              aria-label="上一档徽章"
-              title="查看上一档徽章 (←)"
+              aria-label={t("tokenBadge.modal.prevAria")}
+              title={t("tokenBadge.modal.prevTitle")}
             >
               <IconChevronLeft size={16} />
             </button>
@@ -315,8 +325,8 @@ export function TokenBadgeModal({
               className="token-badge-nav next"
               disabled={activeIndex >= TOKEN_MILESTONES.length - 1}
               onClick={() => onSelectMilestone(TOKEN_MILESTONES[activeIndex + 1].id)}
-              aria-label="下一档徽章"
-              title="查看下一档徽章 (→)"
+              aria-label={t("tokenBadge.modal.nextAria")}
+              title={t("tokenBadge.modal.nextTitle")}
             >
               <IconChevronRight size={16} />
             </button>
@@ -328,55 +338,66 @@ export function TokenBadgeModal({
           <LaurelSprig side="left" color={palette.sprigColor} size={22} />
           <h2>
             {isLiveMode
-              ? `累计 ${formatCompactCnTokens(data.totalTokens)} Token 战绩`
-              : milestone.title}
+              ? t("tokenBadge.export.titleLive", { total: formatCompactCnTokens(data.totalTokens) })
+              : milestoneTitle}
           </h2>
           <LaurelSprig side="right" color={palette.sprigColor} size={22} />
         </div>
 
         {/* Greeting & commemorative copy */}
-        <p className="token-badge-greeting">恭喜 你</p>
+        <p className="token-badge-greeting">{t("tokenBadge.export.greeting")}</p>
         <div className="token-badge-copy">
           {isLiveMode ? (
             <>
               <p>
-                你在 haoAgent 的跨平台累计使用量已达{" "}
-                <strong className="mono">{formatCompactCnTokens(data.totalTokens)}</strong> Token
-                {starProgress.starLabel ? `（${starProgress.starLabel}）` : ""}。
+                {t("tokenBadge.modal.liveCopyLead")}{" "}
+                <strong className="mono">{formatCompactCnTokens(data.totalTokens)}</strong>{" "}
+                {t("tokenBadge.modal.liveCopyTokenSuffix")}
+                {localizedStarLabel ? t("tokenBadge.modal.liveCopyStarWrap", { starLabel: localizedStarLabel }) : ""}
+                {locale === "en-US" ? "." : "。"}
               </p>
               {starProgress.nextStarThreshold ? (
                 <p>
-                  距下一颗精锻星（<strong className="mono">{formatCompactCnTokens(starProgress.nextStarThreshold)}</strong>）还差{" "}
+                  {t("tokenBadge.modal.liveCopyNextStarBefore")}
+                  <strong className="mono">{formatCompactCnTokens(starProgress.nextStarThreshold)}</strong>
+                  {t("tokenBadge.modal.liveCopyNextStarMiddle")}{" "}
                   <strong className="mono">
                     {formatCompactCnTokens(Math.max(0, starProgress.nextStarThreshold - data.totalTokens))}
                   </strong>
-                  ，继续与多智能体并肩创作。
+                  {t("tokenBadge.modal.liveCopyNextStarAfter")}
                 </p>
               ) : (
                 <p>
-                  已满锻当前档位全部星芒，正全速迈向下一座里程碑。
+                  {t("tokenBadge.modal.liveCopyMaxStars")}
                 </p>
               )}
             </>
           ) : status.unlocked ? (
             <>
               <p>
-                你在 haoAgent 的跨平台累计使用量已突破 <strong>{milestone.headlineNumber}</strong> Token。
+                {t("tokenBadge.modal.unlockedCopyBefore")}{" "}
+                <strong>{milestoneHeadlineNumber}</strong>{" "}
+                {t("tokenBadge.modal.unlockedCopyAfter")}
               </p>
               <p>
-                感谢你持续使用 haoAgent，
+                {t("tokenBadge.export.thanksLine1")}
                 <br />
-                与多智能体一起探索、创作与实现更多可能。
+                {t("tokenBadge.export.thanksLine2")}
               </p>
             </>
           ) : (
             <>
               <p>
-                跨平台累计使用量突破 <strong>{milestone.headlineNumber}</strong> Token 后即可正式点亮此徽章。
+                {t("tokenBadge.modal.previewCopyBefore")}{" "}
+                <strong>{milestoneHeadlineNumber}</strong>{" "}
+                {t("tokenBadge.modal.previewCopyAfter")}
               </p>
               <p>
-                当前已累计 <strong className="mono">{formatCompactCnTokens(data.totalTokens)}</strong> Token（{progressPct.toFixed(1)}%），还差{" "}
-                <strong className="mono">{formatCompactCnTokens(remaining)}</strong>。
+                {t("tokenBadge.modal.previewProgressBefore")}{" "}
+                <strong className="mono">{formatCompactCnTokens(data.totalTokens)}</strong>{" "}
+                {t("tokenBadge.modal.previewProgressMiddle", { pct: progressPct.toFixed(1) })}{" "}
+                <strong className="mono">{formatCompactCnTokens(remaining)}</strong>
+                {t("tokenBadge.modal.previewProgressAfter")}
               </p>
               {etaText && <p className="token-badge-eta">{etaText}</p>}
             </>
@@ -387,7 +408,7 @@ export function TokenBadgeModal({
         {topPlatforms.length > 0 && (
           <div
             className="token-badge-platforms"
-            title={`跨平台总计 ${data.totalTokens.toLocaleString("zh-CN")} Token`}
+            title={t("tokenBadge.modal.platformsTitle", { total: formatNumber(data.totalTokens, locale) })}
           >
             <div className="token-badge-platform-bar" aria-hidden="true">
               {topPlatforms.map((plat, idx) => (
@@ -402,7 +423,13 @@ export function TokenBadgeModal({
             </div>
             <div className="token-badge-platform-list">
               {topPlatforms.map((plat, idx) => (
-                <span key={plat.runtime} title={`${plat.label}：${plat.tokens.toLocaleString("zh-CN")} Token`}>
+                <span
+                  key={plat.runtime}
+                  title={t("tokenBadge.modal.platformItemTitle", {
+                    label: plat.label,
+                    tokens: formatNumber(plat.tokens, locale),
+                  })}
+                >
                   <i style={{ background: PLATFORM_DOT_COLORS[idx % PLATFORM_DOT_COLORS.length] }} />
                   {plat.label} {(plat.share * 100).toFixed(0)}%
                 </span>
@@ -416,19 +443,21 @@ export function TokenBadgeModal({
           <IconCalendarSmall />
           <span>
             {isLiveMode
-              ? `${formatChineseBadgeDate(null)} · 实时战绩`
+              ? t("tokenBadge.export.dateLive", { date: formatChineseBadgeDate(null) })
               : status.unlocked
                 ? formatChineseBadgeDate(status.achievedAt)
-                : `尚未解锁 · 进度 ${progressPct.toFixed(1)}%`}
+                : t("tokenBadge.modal.dateLocked", { pct: progressPct.toFixed(1) })}
           </span>
         </div>
 
         {/* 5-tier dot switcher for quick preview */}
         {allowBrowse && onSelectMilestone && (
-          <div className="token-badge-dots" role="tablist" aria-label="切换徽章档位">
+          <div className="token-badge-dots" role="tablist" aria-label={t("tokenBadge.modal.dotsAria")}>
             {TOKEN_MILESTONES.map((item) => {
               const itemUnlocked = data.milestones.some((m) => m.id === item.id && m.unlocked);
               const isActive = item.id === milestone.id;
+              const itemTitle = t(`tokenBadge.milestones.${item.id}.title`);
+              const itemShortValue = t(`tokenBadge.milestones.${item.id}.shortValue`);
               return (
                 <button
                   key={item.id}
@@ -437,9 +466,13 @@ export function TokenBadgeModal({
                   aria-selected={isActive}
                   className={`token-badge-dot${isActive ? " is-active" : ""}${itemUnlocked ? " is-unlocked" : ""}`}
                   onClick={() => onSelectMilestone(item.id)}
-                  title={`${item.title}${itemUnlocked ? "（已解锁）" : "（点击预览）"}`}
+                  title={
+                    itemUnlocked
+                      ? t("tokenBadge.modal.dotTitleUnlocked", { title: itemTitle })
+                      : t("tokenBadge.modal.dotTitlePreview", { title: itemTitle })
+                  }
                 >
-                  {item.shortValue}
+                  {itemShortValue}
                 </button>
               );
             })}
@@ -455,7 +488,7 @@ export function TokenBadgeModal({
             onClick={() => void handleSave()}
           >
             <IconDownloadSmall />
-            <span>{saving ? "生成中…" : "保存徽章"}</span>
+            <span>{saving ? t("tokenBadge.modal.saving") : t("tokenBadge.modal.save")}</span>
           </button>
           <button
             type="button"
@@ -464,7 +497,13 @@ export function TokenBadgeModal({
             onClick={() => void handleCopyShare()}
           >
             {copied ? <IconCheck size={15} /> : <IconShareSmall />}
-            <span>{copying ? "复制中…" : copied ? "已复制图片" : "分享纪念"}</span>
+            <span>
+              {copying
+                ? t("tokenBadge.modal.copying")
+                : copied
+                  ? t("tokenBadge.modal.copied")
+                  : t("tokenBadge.modal.share")}
+            </span>
           </button>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   IconArrowDown,
   IconChevronLeft,
@@ -38,6 +39,7 @@ export function ImageLightbox(props: {
   onIndexChange: (nextIndex: number) => void;
   onClose: () => void;
 }) {
+  const { t } = useTranslation("inspector");
   const { images, index, onIndexChange, onClose } = props;
   const total = images.length;
   const safeIndex = Math.max(0, Math.min(index, total - 1));
@@ -163,10 +165,10 @@ export function ImageLightbox(props: {
     try {
       if (action === "copy") await copyImageToClipboard(current.src);
       else await downloadImage(current.src, current.name);
-      setNotice({ src: current.src, text: action === "copy" ? "已复制图片" : "已开始下载图片", error: false });
+      setNotice({ src: current.src, text: action === "copy" ? t("imageLightbox.copied") : t("imageLightbox.downloadStarted"), error: false });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      setNotice({ src: current.src, text: `${action === "copy" ? "复制图片失败" : "下载图片失败"}：${reason}`, error: true });
+      setNotice({ src: current.src, text: t(action === "copy" ? "imageLightbox.copyFailed" : "imageLightbox.downloadFailed", { reason }), error: true });
     }
   };
 
@@ -175,13 +177,13 @@ export function ImageLightbox(props: {
       className="image-lightbox-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={current.name ? `查看原图：${current.name}` : "查看原图"}
+      aria-label={current.name ? t("imageLightbox.viewOriginalNamed", { name: current.name }) : t("imageLightbox.viewOriginal")}
       onClick={onClose}
     >
       <div className="image-lightbox-bar" onClick={(e) => e.stopPropagation()}>
         <div className="image-lightbox-meta">
-          <span className="image-lightbox-name" title={current.name || "图片预览"}>
-            {current.name || "图片预览"}
+          <span className="image-lightbox-name" title={current.name || t("imageLightbox.previewTitle")}>
+            {current.name || t("imageLightbox.previewTitle")}
           </span>
           {sizeLabel && <span className="image-lightbox-size">{sizeLabel}</span>}
           {total > 1 && (
@@ -195,22 +197,22 @@ export function ImageLightbox(props: {
             <button
               type="button"
               className="image-lightbox-fit"
-              aria-label={fit ? "按原始尺寸显示" : "适配窗口"}
-              title={fit ? "原始尺寸 (F)" : "适配窗口 (F)"}
+              aria-label={fit ? t("imageLightbox.actualSizeAria") : t("imageLightbox.fitWindowAria")}
+              title={fit ? t("imageLightbox.actualSizeTitle") : t("imageLightbox.fitWindowTitle")}
               onClick={() => setFit((prev) => !prev)}
             >
               {fit ? <IconMaximize size={13} /> : <IconMinimize size={13} />}
-              <span>{fit ? "原始尺寸" : "适配窗口"}</span>
+              <span>{fit ? t("imageLightbox.actualSize") : t("imageLightbox.fitWindow")}</span>
             </button>
           )}
           <button
             ref={actionsRef}
             type="button"
             className="icon-btn"
-            aria-label="图片操作"
+            aria-label={t("imageLightbox.actions")}
             aria-haspopup="menu"
             aria-expanded={Boolean(menu)}
-            title="图片操作"
+            title={t("imageLightbox.actions")}
             onClick={(event) => {
               const { left, bottom } = event.currentTarget.getBoundingClientRect();
               setMenu(menu ? null : { x: left, y: bottom });
@@ -221,8 +223,8 @@ export function ImageLightbox(props: {
           <button
             type="button"
             className="icon-btn image-lightbox-close"
-            aria-label="关闭图片预览"
-            title="关闭 (Esc)"
+            aria-label={t("imageLightbox.closeAria")}
+            title={t("imageLightbox.closeTitle")}
             onClick={onClose}
           >
             <IconClose size={15} />
@@ -235,8 +237,8 @@ export function ImageLightbox(props: {
           <button
             type="button"
             className="image-lightbox-nav prev"
-            aria-label="上一张"
-            title="上一张 (←)"
+            aria-label={t("imageLightbox.prev")}
+            title={t("imageLightbox.prevTitle")}
             onClick={(event) => {
               event.stopPropagation();
               onIndexChange((safeIndex - 1 + total) % total);
@@ -248,7 +250,7 @@ export function ImageLightbox(props: {
         <img
           ref={imageRef}
           src={current.src}
-          alt={current.name || "预览图片"}
+          alt={current.name || t("imageLightbox.previewAlt")}
           className="image-lightbox-img"
           onLoad={(event) => measureOversize(event.currentTarget)}
           onContextMenu={(event) => {
@@ -261,8 +263,8 @@ export function ImageLightbox(props: {
           <button
             type="button"
             className="image-lightbox-nav next"
-            aria-label="下一张"
-            title="下一张 (→)"
+            aria-label={t("imageLightbox.next")}
+            title={t("imageLightbox.nextTitle")}
             onClick={(event) => {
               event.stopPropagation();
               onIndexChange((safeIndex + 1) % total);
@@ -282,7 +284,7 @@ export function ImageLightbox(props: {
           ref={menuRef}
           className="sidebar-context-menu image-lightbox-menu"
           role="menu"
-          aria-label="图片操作"
+          aria-label={t("imageLightbox.actions")}
           onClick={(event) => event.stopPropagation()}
           onContextMenu={(event) => event.preventDefault()}
           onKeyDown={(event) => {
@@ -300,10 +302,10 @@ export function ImageLightbox(props: {
           }}
         >
           <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("copy")}>
-            <IconCopy size={14} /> 复制图片
+            <IconCopy size={14} /> {t("imageLightbox.copyImage")}
           </button>
           <button type="button" role="menuitem" className="sidebar-context-item" onClick={() => void runImageAction("download")}>
-            <IconArrowDown size={14} /> 下载图片
+            <IconArrowDown size={14} /> {t("imageLightbox.downloadImage")}
           </button>
         </div>
       )}

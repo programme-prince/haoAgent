@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { INLINE_ANSWER_RETRY, unwrapInlineAnswer } from "@haoagent/shared";
 import type {
   MessageRecord,
@@ -6,6 +7,8 @@ import type {
   ReviseMessageResult,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { i18n } from "../i18n/index.js";
+import zhCNEditor from "../locales/zh-CN/editor.json";
 import {
   IconChat,
   IconChevronDown,
@@ -63,6 +66,21 @@ function formatRevisionTime(iso: string): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function interpolate(template: string, vars?: Record<string, string | number>): string {
+  if (!vars) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
+    Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : `{{${k}}}`
+  );
+}
+
+function drawerText(
+  getter: () => string,
+  fallback: string,
+  vars?: Record<string, string | number>
+): string {
+  return i18n.isInitialized ? getter() : interpolate(fallback, vars);
+}
+
 export interface InspectedRevisionState {
   messageId: string;
   revisionId: string;
@@ -75,6 +93,7 @@ export function MessageRevisionDrawer(props: {
   onRevert: (messageId: string, revisionId: string) => Promise<void>;
   onLocateRevision?: (messageId: string, revisionId: string, patchIndex?: number) => void;
 }) {
+  const { t } = useTranslation("editor");
   const revisions = props.message.revisions ?? [];
   const [open, setOpen] = useState(false);
   const [revertingId, setRevertingId] = useState<string | null>(null);
@@ -84,8 +103,16 @@ export function MessageRevisionDrawer(props: {
   const appliedCount = revisions.filter((r) => r.status === "applied").length;
   const triggerLabel =
     appliedCount > 0
-      ? `已修订 ${appliedCount} 处`
-      : `修订记录 · 已撤销 (${revisions.length})`;
+      ? drawerText(
+          () => t("revision.drawer.appliedCount", { count: appliedCount }),
+          zhCNEditor.revision.drawer.appliedCount,
+          { count: appliedCount }
+        )
+      : drawerText(
+          () => t("revision.drawer.revertedCount", { count: revisions.length }),
+          zhCNEditor.revision.drawer.revertedCount,
+          { count: revisions.length }
+        );
 
   const handleRevert = async (revisionId: string) => {
     setRevertingId(revisionId);
@@ -110,7 +137,7 @@ export function MessageRevisionDrawer(props: {
       </button>
 
       {open && (
-        <div className="msg-revision-timeline" role="region" aria-label="原位修订记录">
+        <div className="msg-revision-timeline" role="region" aria-label={drawerText(() => t("revision.drawer.timelineAria"), zhCNEditor.revision.drawer.timelineAria)}>
           {revisions.map((rev) => {
             const canLocate = rev.status === "applied" && Boolean(props.onLocateRevision);
             return (
@@ -122,11 +149,13 @@ export function MessageRevisionDrawer(props: {
                     ? () => props.onLocateRevision?.(props.message.id, rev.id, 0)
                     : undefined
                 }
-                title={canLocate ? "点击跳转到原文对应位置" : undefined}
+                title={canLocate ? drawerText(() => t("revision.drawer.locateTitle"), zhCNEditor.revision.drawer.locateTitle) : undefined}
               >
                 <div className="msg-revision-item-head">
                   <span className={`msg-revision-status ${rev.status}`}>
-                    {rev.status === "applied" ? "已生效" : "已撤销"}
+                    {rev.status === "applied"
+                      ? drawerText(() => t("revision.drawer.statusApplied"), zhCNEditor.revision.drawer.statusApplied)
+                      : drawerText(() => t("revision.drawer.statusReverted"), zhCNEditor.revision.drawer.statusReverted)}
                   </span>
                   <span className="msg-revision-time">{formatRevisionTime(rev.createdAt)}</span>
                   {rev.status === "applied" && (
@@ -140,7 +169,7 @@ export function MessageRevisionDrawer(props: {
                             props.onLocateRevision?.(props.message.id, rev.id, 0);
                           }}
                         >
-                          定位原文
+                          {drawerText(() => t("revision.drawer.locate"), zhCNEditor.revision.drawer.locate)}
                         </button>
                       )}
                       <button
@@ -152,7 +181,9 @@ export function MessageRevisionDrawer(props: {
                           void handleRevert(rev.id);
                         }}
                       >
-                        {revertingId === rev.id ? "撤销中…" : "撤销"}
+                        {revertingId === rev.id
+                          ? drawerText(() => t("revision.drawer.undoing"), zhCNEditor.revision.drawer.undoing)
+                          : drawerText(() => t("revision.drawer.undo"), zhCNEditor.revision.drawer.undo)}
                       </button>
                     </div>
                   )}
@@ -210,6 +241,7 @@ export function MessageRevisionOverlay(props: {
   onRevertRevision: (messageId: string, revisionId: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
+  const { t } = useTranslation("editor");
   const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorInfo | null>(null);
   const [hoveredRevision, setHoveredRevision] = useState<{
     messageId: string;
@@ -261,8 +293,8 @@ export function MessageRevisionOverlay(props: {
     if (!saveAskHistory(props.channelId, props.channelCreatedAt, resolved)) {
       props.onNotify(
         resolved.items.length > 0
-          ? "无法保存到本机，重启后可能无法恢复提问记录"
-          : "无法清除本机保存的提问记录"
+          ? t("revision.persist.saveFailed")
+          : t("revision.persist.clearFailed")
       );
     }
   };
@@ -525,7 +557,7 @@ export function MessageRevisionOverlay(props: {
           );
         }
         closeAskDialog();
-        props.onNotify(result.reply || "已完成原位修订");
+        props.onNotify(result.reply || t("revision.notify.revised"));
       } else {
         const reply = unwrapInlineAnswer(result.reply) ?? result.reply;
         if (reply === INLINE_ANSWER_RETRY) {
@@ -652,12 +684,12 @@ export function MessageRevisionOverlay(props: {
           role="tooltip"
         >
           <span className="msg-revision-hover-dot" aria-hidden="true" />
-          <span className="msg-revision-hover-label">已修订</span>
+          <span className="msg-revision-hover-label">{t("revision.hover.label")}</span>
           <span className="msg-revision-hover-sep" aria-hidden="true">·</span>
           <span className="msg-revision-hover-old" title={hoveredData.originalText}>
-            原：{hoveredData.originalText}
+            {t("revision.hover.originalPrefix", { text: hoveredData.originalText })}
           </span>
-          <span className="msg-revision-hover-hint">点击对比</span>
+          <span className="msg-revision-hover-hint">{t("revision.hover.hint")}</span>
         </div>
       )}
 
@@ -667,23 +699,23 @@ export function MessageRevisionOverlay(props: {
           className="msg-selection-toolbar"
           style={{ top: toolbarPos.top, left: toolbarPos.left }}
           role="toolbar"
-          aria-label="划词操作"
+          aria-label={t("revision.toolbar.aria")}
           onMouseDown={(e) => e.preventDefault()}
         >
           <button
             type="button"
             className="msg-selection-btn"
             onClick={handleQuoteClick}
-            title="将选中内容引用到输入框"
+            title={t("revision.toolbar.quoteTitle")}
           >
             <IconReply size={13} />
-            <span>引用</span>
+            <span>{t("revision.toolbar.quote")}</span>
           </button>
-          <button type="button" className="msg-selection-btn" title="在旁聊中追问" onClick={() => {
+          <button type="button" className="msg-selection-btn" title={t("revision.toolbar.sideChatTitle")} onClick={() => {
             if (selected) props.onSideChat(selected, selectionAnchor.selectedText);
             window.getSelection()?.removeAllRanges();
             setSelectionAnchor(null);
-          }}><IconChat size={13} />旁聊</button>
+          }}><IconChat size={13} />{t("revision.toolbar.sideChat")}</button>
           {selected?.senderType === "bot" && selected.status === "done" && <>
             <span className="msg-selection-divider" aria-hidden="true" />
             <button
@@ -691,10 +723,10 @@ export function MessageRevisionOverlay(props: {
               className="msg-selection-btn primary"
               disabled={props.disabled}
               onClick={openAskForSelection}
-              title={props.disabled ? "当前会话运行中，请稍候" : "针对选中内容提问或原位修改"}
+              title={props.disabled ? t("revision.toolbar.askDisabledTitle") : t("revision.toolbar.askTitle")}
             >
               <IconChat size={13} />
-              <span>提问</span>
+              <span>{t("revision.toolbar.ask")}</span>
             </button>
           </>}
         </div>
@@ -704,24 +736,24 @@ export function MessageRevisionOverlay(props: {
         <div
           className={`msg-ask-collapsed${compact ? " compact" : ""}`}
           role="group"
-          aria-label="已收起的局部提问"
+          aria-label={t("revision.collapsed.aria")}
         >
           <button
             type="button"
             className="msg-ask-collapsed-main"
             title={
               askHistory.items.length > 1
-                ? `查看 ${askHistory.items.length} 条局部提问记录`
+                ? t("revision.collapsed.viewHistory", { count: askHistory.items.length })
                 : latestSavedAsk.answerReply
-                  ? "查看上次提问"
-                  : "继续上次提问"
+                  ? t("revision.collapsed.viewLast")
+                  : t("revision.collapsed.continueLast")
             }
             aria-label={
               askHistory.items.length > 1
-                ? `查看 ${askHistory.items.length} 条局部提问记录`
+                ? t("revision.collapsed.viewHistory", { count: askHistory.items.length })
                 : latestSavedAsk.answerReply
-                  ? "查看上次提问"
-                  : "继续上次提问"
+                  ? t("revision.collapsed.viewLast")
+                  : t("revision.collapsed.continueLast")
             }
             onClick={() => reopenAsk(latestSavedAsk)}
           >
@@ -732,10 +764,10 @@ export function MessageRevisionOverlay(props: {
             {!compact && <>
               <span className="msg-ask-collapsed-title">
                 {askHistory.items.length > 1
-                  ? "提问记录"
+                  ? t("revision.collapsed.historyTitle")
                   : latestSavedAsk.answerReply
-                    ? "查看上次提问"
-                    : "继续上次提问"}
+                    ? t("revision.collapsed.viewLast")
+                    : t("revision.collapsed.continueLast")}
               </span>
               {askHistory.items.length > 1 && (
                 <span className="msg-ask-collapsed-count">{askHistory.items.length}</span>
@@ -750,8 +782,8 @@ export function MessageRevisionOverlay(props: {
           {!compact && <button
             type="button"
             className="icon-btn"
-            title="收起为图标，保留提问记录"
-            aria-label="收起为图标，保留提问记录"
+            title={t("revision.collapsed.compactTitle")}
+            aria-label={t("revision.collapsed.compactTitle")}
             onClick={() => persistHistory({ items: askHistory.items, compact: true })}
           >
             <IconClose size={12} />
@@ -765,13 +797,13 @@ export function MessageRevisionOverlay(props: {
           className={`msg-ask-popover${reopened ? " reopened" : ""}`}
           style={askPos ?? undefined}
           role="dialog"
-          aria-label="局部提问或原位修订"
+          aria-label={t("revision.ask.dialogAria")}
         >
           <div className="msg-ask-head">
             <div className="msg-ask-head-left">
               <span className="msg-ask-head-title">
                 <IconChat size={13} />
-                <span>局部提问</span>
+                <span>{t("revision.ask.title")}</span>
               </span>
               {showHistoryToggle && (
                 <button
@@ -779,10 +811,10 @@ export function MessageRevisionOverlay(props: {
                   className={`msg-ask-history-btn${historyOpen ? " open" : ""}`}
                   aria-expanded={historyOpen}
                   disabled={submitting}
-                  title="切换本会话中保存的多条提问记录"
+                  title={t("revision.ask.historyBtnTitle")}
                   onClick={() => setHistoryOpen((v) => !v)}
                 >
-                  <span>历史 ({askHistory.items.length})</span>
+                  <span>{t("revision.ask.historyBtn", { count: askHistory.items.length })}</span>
                   {historyOpen ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
                 </button>
               )}
@@ -790,7 +822,7 @@ export function MessageRevisionOverlay(props: {
             <div className="msg-ask-head-actions">
               {(reopened || answerReply) && (
                 <button type="button" className="icon-btn" disabled={submitting}
-                  title="删除本次提问" aria-label="删除本次提问"
+                  title={t("revision.ask.deleteCurrent")} aria-label={t("revision.ask.deleteCurrent")}
                   onClick={() => {
                     if (activeAskId) deleteHistoryItem(activeAskId);
                     else closeAskDialog();
@@ -801,8 +833,8 @@ export function MessageRevisionOverlay(props: {
               <button
                 type="button"
                 className="icon-btn"
-                title="关闭（保留本次问答，可随时重新打开）"
-                aria-label="关闭弹窗"
+                title={t("revision.ask.closeKeepTitle")}
+                aria-label={t("revision.ask.closeAria")}
                 disabled={submitting}
                 onClick={collapseAskDialog}
               >
@@ -812,9 +844,9 @@ export function MessageRevisionOverlay(props: {
           </div>
 
           {historyOpen && askHistory.items.length > 0 && (
-            <div className="msg-ask-history-panel" role="listbox" aria-label="本会话提问记录">
+            <div className="msg-ask-history-panel" role="listbox" aria-label={t("revision.ask.historyListAria")}>
               <div className="msg-ask-history-head">
-                <span>已保存 {askHistory.items.length} 条提问</span>
+                <span>{t("revision.ask.savedCount", { count: askHistory.items.length })}</span>
                 {askHistory.items.length > 1 && (
                   <button
                     type="button"
@@ -826,7 +858,7 @@ export function MessageRevisionOverlay(props: {
                       closeAskDialog();
                     }}
                   >
-                    清空全部
+                    {t("revision.ask.clearAll")}
                   </button>
                 )}
               </div>
@@ -838,7 +870,7 @@ export function MessageRevisionOverlay(props: {
                     item.lastAskedInstruction ||
                     item.instruction ||
                     formatQuotePreviewLine(item.dialog.selectedText, 42) ||
-                    "未命名提问";
+                    t("revision.ask.untitled");
                   const quotePreview = formatQuotePreviewLine(item.dialog.selectedText, 64);
                   return (
                     <div
@@ -861,8 +893,8 @@ export function MessageRevisionOverlay(props: {
                       <button
                         type="button"
                         className="msg-ask-history-del"
-                        aria-label="删除此条提问"
-                        title="删除此条提问"
+                        aria-label={t("revision.ask.deleteItem")}
+                        title={t("revision.ask.deleteItem")}
                         disabled={submitting}
                         onClick={() => deleteHistoryItem(itemId)}
                       >
@@ -877,14 +909,14 @@ export function MessageRevisionOverlay(props: {
 
           <div className={`msg-ask-quote-card${quoteExpanded ? " expanded" : ""}`}>
             <div className="msg-ask-quote-bar">
-              <span className="msg-ask-quote-label">选中片段</span>
+              <span className="msg-ask-quote-label">{t("revision.ask.selectedSnippet")}</span>
               {quoteOverflow && (
                 <button
                   type="button"
                   className="msg-ask-quote-toggle"
                   onClick={() => setQuoteExpanded((v) => !v)}
                 >
-                  {quoteExpanded ? "收起" : "展开全部"}
+                  {quoteExpanded ? t("revision.ask.collapse") : t("revision.ask.expandAll")}
                   {quoteExpanded ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
                 </button>
               )}
@@ -913,11 +945,11 @@ export function MessageRevisionOverlay(props: {
                   disabled={submitting}
                   onClick={() =>
                     void submitRevision(
-                      `请直接按你刚才的说明，把选中片段做最小化的原位修订：${answerReply}`
+                      t("revision.ask.applyRevisionPrompt", { reply: answerReply })
                     )
                   }
                 >
-                  按此修订原文
+                  {t("revision.ask.applyRevisionBtn")}
                 </button>
                 <button
                   type="button"
@@ -935,7 +967,7 @@ export function MessageRevisionOverlay(props: {
                     collapseAskDialog();
                   }}
                 >
-                  转入主对话
+                  {t("revision.ask.moveToMain")}
                 </button>
               </div>
             </div>
@@ -947,7 +979,7 @@ export function MessageRevisionOverlay(props: {
             rows={2}
             value={instruction}
             disabled={submitting}
-            placeholder='输入修改意见或追问，例如：我希望的是"会话 → hook记录"'
+            placeholder={t("revision.ask.placeholder")}
             onChange={(e) => setInstruction(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -961,7 +993,7 @@ export function MessageRevisionOverlay(props: {
 
           <div className="msg-ask-foot">
             <span className="msg-ask-hint">
-              修改意见将原位更新并同步后续上下文 · Enter 发送
+              {t("revision.ask.hint")}
             </span>
             <button
               type="button"
@@ -969,7 +1001,7 @@ export function MessageRevisionOverlay(props: {
               disabled={submitting || !instruction.trim()}
               onClick={() => void submitRevision()}
             >
-              {submitting ? "处理中…" : "发送"}
+              {submitting ? t("revision.ask.sending") : t("revision.ask.send")}
             </button>
           </div>
         </div>
@@ -981,11 +1013,11 @@ export function MessageRevisionOverlay(props: {
           className="msg-inspect-popover"
           style={{ top: inspectPos.top, left: inspectPos.left }}
           role="dialog"
-          aria-label="原位修订对比"
+          aria-label={t("revision.inspect.dialogAria")}
         >
           <div className="msg-inspect-head">
             <span className="msg-inspect-title">
-              <IconEdit size={12} /> 已原位修订
+              <IconEdit size={12} /> {t("revision.inspect.title")}
             </span>
             <span className="msg-inspect-time">
               {formatRevisionTime(inspectedData.revision.createdAt)}
@@ -993,8 +1025,8 @@ export function MessageRevisionOverlay(props: {
             <button
               type="button"
               className="icon-btn"
-              title="关闭"
-              aria-label="关闭对比"
+              title={t("revision.inspect.close")}
+              aria-label={t("revision.inspect.closeAria")}
               onClick={props.onCloseInspectedRevision}
             >
               <IconClose size={12} />
@@ -1012,7 +1044,7 @@ export function MessageRevisionOverlay(props: {
 
           {inspectedData.revision.userInstruction && (
             <div className="msg-inspect-meta">
-              <span className="msg-inspect-meta-label">修订意见：</span>
+              <span className="msg-inspect-meta-label">{t("revision.inspect.instructionLabel")}</span>
               <span>{inspectedData.revision.userInstruction}</span>
             </div>
           )}
@@ -1051,7 +1083,7 @@ export function MessageRevisionOverlay(props: {
                 setAnswerReply(null);
               }}
             >
-              继续修改
+              {t("revision.inspect.continueEdit")}
             </button>
             {inspectedData.revision.status === "applied" && (
               <button
@@ -1071,7 +1103,7 @@ export function MessageRevisionOverlay(props: {
                   }
                 }}
               >
-                {reverting ? "撤销中…" : "撤销修改"}
+                {reverting ? t("revision.inspect.undoing") : t("revision.inspect.undoEdit")}
               </button>
             )}
           </div>

@@ -1,17 +1,18 @@
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, ChannelRecord, WorkItemRecord, WorkItemStatus } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconCheckSquare, IconGithub, IconPlus } from "../icons.js";
 import { GitHubIssueForm } from "./GitHubIssueForm.js";
 import "./work-items.css";
 
-const STATUS_LABEL: Record<WorkItemStatus, string> = {
-  in_progress: "进行中",
-  waiting: "等待外部",
-  needs_you: "待你拍板",
-  done: "已完成",
-  cancelled: "已取消",
-};
+const STATUS_LABEL_KEYS = {
+  in_progress: "workItems.status.in_progress",
+  waiting: "workItems.status.waiting",
+  needs_you: "workItems.status.needs_you",
+  done: "workItems.status.done",
+  cancelled: "workItems.status.cancelled",
+} as const satisfies Record<WorkItemStatus, string>;
 
 export function WorkItemsPanel(props: {
   activeChannel: ChannelRecord | null;
@@ -24,6 +25,7 @@ export function WorkItemsPanel(props: {
   onLocated?: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("memory");
   const targetRef = React.useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState("");
   const [items, setItems] = useState<WorkItemRecord[]>([]);
@@ -43,7 +45,7 @@ export function WorkItemsPanel(props: {
       setScopeAll(true);
       if (item.closedAt) setIncludeClosed(true);
     }
-    props.onToast(duplicate ? "此 Issue 已导入，已定位原工作项" : "已关联 GitHub Issue");
+    props.onToast(t(duplicate ? "workItems.toasts.duplicateIssue" : "workItems.toasts.linkedIssue"));
     void load();
   };
 
@@ -55,7 +57,7 @@ export function WorkItemsPanel(props: {
         expectedVersion: item.version, url: item.githubIssueUrl });
       setLocated(undefined);
       await load();
-      props.onToast("已解除本地关联，GitHub Issue 保持不变");
+      props.onToast(t("workItems.toasts.unlinkedIssue"));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
       await load();
@@ -113,7 +115,7 @@ export function WorkItemsPanel(props: {
       setDoneMeans("");
       setShowCreate(false);
       await load();
-      props.onToast("已创建工作项");
+      props.onToast(t("workItems.toasts.created"));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     }
@@ -126,7 +128,7 @@ export function WorkItemsPanel(props: {
       await api.answerItem(itemId, answer.trim(), questionId);
       setAnswerDrafts((prev) => ({ ...prev, [itemId]: "" }));
       await load();
-      props.onToast("已提交回复，Bot 将继续推进");
+      props.onToast(t("workItems.toasts.answered"));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -138,9 +140,13 @@ export function WorkItemsPanel(props: {
     setBusyId(itemId);
     try {
       setLocated(undefined);
-      await api.closeItem(itemId, status, status === "done" ? "用户手动标记完成" : "用户取消");
+      await api.closeItem(
+        itemId,
+        status,
+        status === "done" ? t("workItems.closeReasons.done") : t("workItems.closeReasons.cancelled")
+      );
       await load();
-      props.onToast(status === "done" ? "工作项已完成" : "工作项已取消");
+      props.onToast(t(status === "done" ? "workItems.toasts.done" : "workItems.toasts.cancelled"));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -149,33 +155,35 @@ export function WorkItemsPanel(props: {
   };
 
   const botName = (id: string | null) =>
-    (id && props.bots.find((b) => b.id === id)?.name) || id || "未指派";
+    (id && props.bots.find((b) => b.id === id)?.name) || id || t("workItems.unassigned");
 
   const createForm = showCreate && props.activeChannel && (
     <div className="wi-create">
       <div className="wi-create-head">
-        <span className="wi-create-title">新建工作项</span>
-        <span className="wi-create-hint">归属于「{props.activeChannel.name}」</span>
+        <span className="wi-create-title">{t("workItems.create.title")}</span>
+        <span className="wi-create-hint">{t("workItems.create.hint", { channel: props.activeChannel.name })}</span>
       </div>
       <input
         className="input"
-        placeholder="工作项标题（例如：修复登录态刷新异常）"
+        placeholder={t("workItems.create.titlePlaceholder")}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") void handleCreate(); }}
       />
       <input
         className="input"
-        placeholder="验收标准 done means（可选）"
+        placeholder={t("workItems.create.doneMeansPlaceholder")}
         value={doneMeans}
         onChange={(e) => setDoneMeans(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") void handleCreate(); }}
       />
       <div className="wi-create-actions">
         <button type="button" className="btn sm primary" onClick={() => void handleCreate()} disabled={!title.trim()}>
-          创建工作项
+          {t("workItems.create.submit")}
         </button>
-        <button type="button" className="btn sm" onClick={() => setShowCreate(false)}>取消</button>
+        <button type="button" className="btn sm" onClick={() => setShowCreate(false)}>
+          {t("workItems.create.cancel")}
+        </button>
       </div>
     </div>
   );
@@ -185,14 +193,14 @@ export function WorkItemsPanel(props: {
       <div className="wi-toolbar">
         <div className="wi-toolbar-left">
           {props.activeChannel && (
-            <div className="wi-segmented" role="group" aria-label="看板范围">
+            <div className="wi-segmented" role="group" aria-label={t("workItems.toolbar.scopeAria")}>
               <button
                 type="button"
                 className={`wi-seg-btn ${scopeAll ? "active" : ""}`}
                 aria-pressed={scopeAll}
                 onClick={() => { setLocated(undefined); setScopeAll(true); }}
               >
-                全部会话
+                {t("workItems.toolbar.allSessions")}
               </button>
               <button
                 type="button"
@@ -200,11 +208,11 @@ export function WorkItemsPanel(props: {
                 aria-pressed={!scopeAll}
                 onClick={() => { setLocated(undefined); setScopeAll(false); }}
               >
-                当前会话
+                {t("workItems.toolbar.currentSession")}
               </button>
             </div>
           )}
-          <span className="wi-count">{displayed.length} 个工作项</span>
+          <span className="wi-count">{t("workItems.toolbar.count", { count: displayed.length })}</span>
         </div>
         <div className="wi-toolbar-right">
           <label className="wi-check">
@@ -213,12 +221,12 @@ export function WorkItemsPanel(props: {
               checked={includeClosed}
               onChange={(e) => { setLocated(undefined); setIncludeClosed(e.target.checked); }}
             />
-            含已关闭
+            {t("workItems.toolbar.includeClosed")}
           </label>
           {props.activeChannel && (
             <button type="button" className="btn sm" onClick={() => setShowCreate((v) => !v)}>
               <IconPlus size={12} />
-              {showCreate ? "收起" : "新建"}
+              {showCreate ? t("workItems.toolbar.collapse") : t("workItems.toolbar.new")}
             </button>
           )}
         </div>
@@ -232,19 +240,19 @@ export function WorkItemsPanel(props: {
           <div className="wi-empty-icon">
             <IconCheckSquare size={20} />
           </div>
-          <div className="wi-empty-title">还没有工作项</div>
-          <p className="wi-empty-desc">Bot 接手正式交付任务后会在这里登记进展与待你拍板的问题；也可以手动新建一条。</p>
+          <div className="wi-empty-title">{t("workItems.empty.title")}</div>
+          <p className="wi-empty-desc">{t("workItems.empty.desc")}</p>
           {props.activeChannel && (
             <button type="button" className="btn sm primary" onClick={() => setShowCreate(true)}>
               <IconPlus size={12} />
-              新建工作项
+              {t("workItems.create.submit")}
             </button>
           )}
         </div>
       ) : (
         <div className="wi-list">
           {displayed.map((item) => {
-            const status = STATUS_LABEL[item.status] ? item.status : "in_progress";
+            const status = STATUS_LABEL_KEYS[item.status] ? item.status : "in_progress";
             const unanswered = item.questions.filter((q) => !q.answer);
             const isClosed = item.status === "done" || item.status === "cancelled";
             return (
@@ -257,11 +265,11 @@ export function WorkItemsPanel(props: {
               >
                 <div className="wi-card-head">
                   <h3 className="wi-card-title">{item.title}</h3>
-                  <span className={`wi-status is-${status}`}>{STATUS_LABEL[status]}</span>
+                  <span className={`wi-status is-${status}`}>{t(STATUS_LABEL_KEYS[status])}</span>
                 </div>
 
                 <div className="wi-card-meta">
-                  <span>负责人 · {botName(item.ownerBotId)}</span>
+                  <span>{t("workItems.card.owner", { name: botName(item.ownerBotId) })}</span>
                   <span className="wi-meta-dot" aria-hidden="true">·</span>
                   <span className="wi-version">v{item.version}</span>
                 </div>
@@ -273,31 +281,33 @@ export function WorkItemsPanel(props: {
                       {item.githubIssueUrl.replace("https://github.com/", "").replace("/issues/", " #")}
                     </a>
                     <button type="button" className="btn xs" onClick={() => props.onOpenChannel(item.channelId)}>
-                      处理会话 · {props.channels.find(c => c.id === item.channelId)?.name ?? "查看"}
+                      {t("workItems.card.openSession", {
+                        name: props.channels.find(c => c.id === item.channelId)?.name ?? t("workItems.card.viewSessionFallback"),
+                      })}
                     </button>
                     <button type="button" className="btn xs" disabled={busyId === item.id} onClick={() => void unlink(item)}>
-                      解除 Issue 关联
+                      {t("workItems.card.unlinkIssue")}
                     </button>
                   </div>
                 )}
 
                 {item.doneMeans && (
                   <div className="wi-done">
-                    <span className="wi-field-label">验收</span>
+                    <span className="wi-field-label">{t("workItems.card.acceptanceLabel")}</span>
                     <span>{item.doneMeans}</span>
                   </div>
                 )}
 
                 {item.waitingNote && item.status === "waiting" && (
                   <div className="wi-note is-waiting">
-                    <span className="wi-field-label">等待</span>
+                    <span className="wi-field-label">{t("workItems.card.waitingLabel")}</span>
                     <span>{item.waitingNote}</span>
                   </div>
                 )}
 
                 {unanswered.length > 0 && (
                   <div className="wi-question">
-                    <div className="wi-question-head">需要你拍板</div>
+                    <div className="wi-question-head">{t("workItems.card.questionHead")}</div>
                     {unanswered.map((q) => (
                       <div key={q.id} className="wi-question-item">
                         <div className="wi-question-prompt">{q.prompt}</div>
@@ -309,7 +319,7 @@ export function WorkItemsPanel(props: {
                                 type="button"
                                 className={`wi-option ${idx === q.recommendedIndex ? "is-recommended" : ""}`}
                                 disabled={busyId === item.id}
-                                title={idx === q.recommendedIndex ? "推荐选项" : undefined}
+                                title={idx === q.recommendedIndex ? t("workItems.card.recommendedTitle") : undefined}
                                 onClick={() => void handleAnswer(item.id, opt, q.id)}
                               >
                                 {idx === q.recommendedIndex && <span className="wi-option-star" aria-hidden="true">★</span>}
@@ -323,7 +333,7 @@ export function WorkItemsPanel(props: {
                     <div className="wi-reply-row">
                       <input
                         className="input"
-                        placeholder="或输入自定义回复..."
+                        placeholder={t("workItems.card.replyPlaceholder")}
                         value={answerDrafts[item.id] ?? ""}
                         onChange={(e) =>
                           setAnswerDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
@@ -340,7 +350,7 @@ export function WorkItemsPanel(props: {
                         disabled={busyId === item.id || !(answerDrafts[item.id] ?? "").trim()}
                         onClick={() => void handleAnswer(item.id, answerDrafts[item.id] ?? "")}
                       >
-                        回复
+                        {t("workItems.card.reply")}
                       </button>
                     </div>
                   </div>
@@ -354,7 +364,7 @@ export function WorkItemsPanel(props: {
                       disabled={busyId === item.id}
                       onClick={() => void handleClose(item.id, "done")}
                     >
-                      ✓ 标记完成
+                      {t("workItems.card.markDone")}
                     </button>
                     <button
                       type="button"
@@ -362,7 +372,7 @@ export function WorkItemsPanel(props: {
                       disabled={busyId === item.id}
                       onClick={() => void handleClose(item.id, "cancelled")}
                     >
-                      取消
+                      {t("workItems.card.cancel")}
                     </button>
                   </div>
                 )}

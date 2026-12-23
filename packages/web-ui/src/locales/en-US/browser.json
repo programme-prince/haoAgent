@@ -1,0 +1,248 @@
+{
+  "tabs": {
+    "newTab": "New tab",
+    "webPage": "Web page"
+  },
+  "viewports": {
+    "fit": "Fit width",
+    "desktop": "Desktop",
+    "tablet": "Tablet",
+    "mobile": "Mobile"
+  },
+  "profiles": {
+    "default": "Default",
+    "work": "Work",
+    "isolated": "Incognito"
+  },
+  "recording": {
+    "unsupported": "WebM screen recording is not supported in this environment",
+    "invalidated": "Preview page navigated or closed; recording cancelled",
+    "noFrame": "No preview frame captured yet. Please record again.",
+    "encodeFailed": "Video encoding failed. Please record again.",
+    "exceededMaxSize": "Recording exceeded {{maxMib}} MiB and was discarded. Please record a shorter clip.",
+    "emptyVideo": "No valid video captured. Please record again.",
+    "captureFailed": "Unable to record the current preview page. Make sure the page is loaded and try again."
+  },
+  "newTab": {
+    "subtitle": "Enter a URL or search term to start browsing. Current profile: {{profileLabel}}",
+    "searchPlaceholder": "Enter a URL (e.g. github.com, localhost:5173) or search…",
+    "searchAriaLabel": "Enter a URL or search query",
+    "go": "Go",
+    "importData": "Import browser data",
+    "importMeta": "Chrome / Edge / Brave / Firefox · Cookie file",
+    "dismissImportTitle": "Don't show again (still available from the top-right menu)",
+    "dismissImportAriaLabel": "Dismiss import hint",
+    "topSites": "Top sites",
+    "quickLinks": "Quick links"
+  },
+  "pip": {
+    "resizeTitle": "Drag to resize",
+    "resizeAriaLabel": "Resize picture-in-picture",
+    "headerTitle": "Drag to move, double-click to return to split view",
+    "backToSplitTitle": "Return to split view (chat left · browser right)",
+    "backToSplitAriaLabel": "Return to split view",
+    "expandFullTitle": "Expand to full view",
+    "expandFullAriaLabel": "Expand to full view",
+    "closeTabAriaLabel": "Close browser tab"
+  },
+  "pane": {
+    "loadFailed": "Page failed to load ({{code}}): {{description}}",
+    "loadFailedFallbackDesc": "Unable to reach the target URL",
+    "invalidUrlToast": "Please enter a valid web address (http://, https://, localhost, or file:///)",
+    "grabStartFailed": "Unable to start element picker: {{error}}",
+    "grabCrossOriginError": "Cross-origin pages only support element picking in the desktop app",
+    "grabSameOriginToast": "This page is restricted by same-origin policy. Use element picking in the desktop app.",
+    "annotateDesktopOnlyToast": "\"Draw on screenshot\" requires native desktop capture. Please use the desktop app.",
+    "captureFailedToast": "Failed to capture page screenshot",
+    "devToolsDesktopOnlyToast": "Standalone DevTools are only available in the desktop app",
+    "devToolsOpenFailedToast": "Unable to open browser DevTools",
+    "openExternalEmptyToast": "No web page is open in this new tab yet",
+    "openExternalFailedToast": "Unable to open in the default browser",
+    "copyUrlSuccessToast": "Page URL copied",
+    "copyUrlFailedToast": "Copy failed. Please copy the address bar manually.",
+    "findDesktopOnlyToast": "Find in page is available in the desktop built-in browser",
+    "copyElementSuccessToast": "Element details copied",
+    "copyFailedToast": "Copy failed",
+    "browserFallbackTitle": "Browser"
+  },
+  "toolbar": {
+    "back": "Back",
+    "forward": "Forward",
+    "stopLoading": "Stop loading",
+    "reloadTitle": "Reload (Shift+click for hard reload)",
+    "reloadAriaLabel": "Reload",
+    "addressAriaLabel": "Browser address bar",
+    "addressPlaceholder": "Enter URL or search…",
+    "suggestionsAriaLabel": "History suggestions",
+    "openSource": "Open source file",
+    "copiedUrl": "URL copied",
+    "copyUrl": "Copy page URL",
+    "agentTakeoverTitle": "Taken over: click to hand control back to AI",
+    "agentControllingTitle": "AI is controlling this tab: click to pause and take over",
+    "agentTakenOverLabel": "Taken over · Resume",
+    "agentControllingLabel": "AI controlling",
+    "grabTitle": "Annotate, pick, or draw (Alt+C)",
+    "grabAriaLabel": "Pick page element",
+    "layoutAriaLabel": "Browser layout mode",
+    "expandFullBrowserTitle": "Expand to full-width browser",
+    "switchSplitTitle": "Switch to split view (chat left · browser right)",
+    "fullView": "Full view",
+    "splitView": "Split view",
+    "pipTitle": "Collapse to picture-in-picture window (doesn't cover chat)",
+    "pipAriaLabel": "Collapse to picture-in-picture",
+    "menu": "Browser menu"
+  },
+  "menu": {
+    "profile": "Profile",
+    "profileSwitchedToast": "Switched browser profile: {{label}}",
+    "grabElement": "Pick page element",
+    "annotateScreenshot": "Draw on screenshot",
+    "desktopOnly": "Desktop only",
+    "findInPage": "Find in page",
+    "zoom": "Zoom",
+    "zoomOut": "Zoom out",
+    "zoomIn": "Zoom in",
+    "zoomReset": "Reset zoom",
+    "fitWidth": "Fit width",
+    "viewportSize": "Viewport size",
+    "appearance": "Appearance",
+    "appearancePorcelainShort": "Porcelain",
+    "appearanceInkShort": "Ink",
+    "appearancePorcelain": "Porcelain canvas",
+    "appearanceInk": "Ink canvas",
+    "hardReload": "Hard reload",
+    "openDevTools": "Open browser DevTools",
+    "openExternal": "Open in default browser",
+    "importData": "Import browser data…",
+    "searchEngine": "Search engine",
+    "history": "History"
+  },
+  "find": {
+    "placeholder": "Find in page…",
+    "prev": "Previous (Shift+Enter)",
+    "next": "Next (Enter)",
+    "close": "Close find bar (Esc)"
+  },
+  "grab": {
+    "bannerText": "Element picker mode: hover to highlight, click any element to capture (Esc to cancel)",
+    "cancel": "Cancel",
+    "resultBadge": "Picked element",
+    "close": "Close",
+    "thumbAlt": "Element screenshot",
+    "notePlaceholder": "Add change notes (optional), e.g. tighten the spacing on this card…",
+    "repick": "Pick again",
+    "copyInfo": "Copy element details",
+    "attachToChat": "Attach to chat",
+    "markdown": {
+      "heading": "Captured web element details:",
+      "file": "- File: `{{sourcePath}}`",
+      "page": "- Page: {{pageUrl}}",
+      "selector": "- Selector: `{{selector}}`",
+      "size": "- Size: `{{width}}×{{height}}px` (position `{{x}}, {{y}}`)",
+      "styles": "- Styles: `{{styles}}`",
+      "text": "- Text: {{text}}"
+    }
+  },
+  "assist": {
+    "importCookies": "Import browser cookies",
+    "dismiss": "Dismiss notice"
+  },
+  "autofill": {
+    "filledToast": "Saved password filled",
+    "fillFailedToast": "Failed to fill password",
+    "barLabel": "Fill with saved password ({{origin}})",
+    "fillButton": "Fill {{username}}",
+    "defaultAccount": "account",
+    "dismiss": "Dismiss"
+  },
+  "error": {
+    "reload": "Reload"
+  },
+  "annotator": {
+    "sourceFileNote": "(Annotated web screenshot, source file: `{{sourcePath}}`)",
+    "sourceUrlNote": "(Annotated web screenshot, source: {{url}})"
+  },
+  "import": {
+    "title": "Import from browser",
+    "titleSites": "Choose sites to import cookies from",
+    "subtitle": "Choose data to import into the built-in browser (target profile: {{profileLabel}})",
+    "close": "Close",
+    "sourceLabel": "Source browser profile",
+    "detecting": "Detecting local browsers…",
+    "noProfiles": "No local Chrome / Edge / Brave / Firefox profiles detected. You can still import via \"Cookie file…\" below.",
+    "completedToast": "Browser data import completed",
+    "v20Hint": "Tip: New cookies written by Chrome 127+ / Edge use App-Bound Encryption (v20). Export JSON with Cookie-Editor and import it via \"Cookie file…\" at bottom left.",
+    "errors": {
+      "detectFailed": "Failed to detect local browsers",
+      "scanSitesFailed": "Failed to scan cookie sites",
+      "cookieFileDesktopOnly": "Cookie file import is only available in the desktop app",
+      "cookieFileFailed": "Failed to import cookie file",
+      "passwordCsvDesktopOnly": "Password CSV import is only available in the desktop app",
+      "passwordCsvFailed": "Failed to import password CSV",
+      "selectCategory": "Please select at least one available data category for this profile",
+      "importFailed": "Import failed",
+      "incomplete": "Import did not complete"
+    },
+    "cookieFile": {
+      "toastSuccess": "Imported {{imported}} cookies from {{format}} file",
+      "sourceLabel": "Cookie file ({{format}})",
+      "browserName": "Cookie file",
+      "reportSuccess": "Successfully imported {{imported}} cookies from {{format}} file",
+      "reportSuccessWithSkipped": "Successfully imported {{imported}} cookies from {{format}} file ({{skipped}} skipped)"
+    },
+    "passwordCsv": {
+      "toastSuccess": "Securely imported {{count}} passwords from CSV",
+      "sourceLabel": "Password CSV file",
+      "browserName": "Password CSV",
+      "reportSuccess": "Securely imported {{count}} passwords from CSV (encrypted with system safeStorage)"
+    },
+    "scope": {
+      "none": "No sites selected",
+      "selected": "{{count}} sites selected",
+      "all": "All sites"
+    },
+    "sites": {
+      "filterPlaceholder": "Filter domains (e.g. github.com)…",
+      "selectAll": "Select all",
+      "clear": "Clear",
+      "scanning": "Scanning cookie sites…",
+      "empty": "No matching cookie sites found",
+      "done": "Done"
+    },
+    "lastRecord": {
+      "title": "Last import: {{sourceLabel}}",
+      "cookies": "{{count}} cookies",
+      "cookiesV20Skipped": "{{count}} v20 cookies skipped",
+      "history": "{{count}} history entries",
+      "passwords": "{{count}} passwords",
+      "passwordsV20Skipped": "{{count}} v20 passwords skipped"
+    },
+    "categories": {
+      "passwords": {
+        "title": "Saved passwords",
+        "sub": "Encrypted locally (never exposed to AI)",
+        "importCsv": "Import from CSV…"
+      },
+      "cookies": {
+        "title": "Cookies",
+        "sub": "Keep websites signed in"
+      },
+      "history": {
+        "title": "Browsing history",
+        "sub": "Used for address bar suggestions and new tab top sites"
+      },
+      "extensions": {
+        "title": "Extensions",
+        "sub": "Coming soon (on-demand unpacked local MV3 extensions)",
+        "badge": "Coming soon"
+      }
+    },
+    "footer": {
+      "cookieFileBtn": "Cookie file…",
+      "done": "Done",
+      "cancel": "Cancel",
+      "importing": "Importing…",
+      "import": "Import"
+    }
+  }
+}

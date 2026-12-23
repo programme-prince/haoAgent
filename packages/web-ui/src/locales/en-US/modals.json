@@ -1,0 +1,72 @@
+{
+  "runtime": {
+    "claude-sdk": { "title": "Claude Code", "subtitle": "Local Claude Code CLI with streaming and MCP injection" },
+    "codex-app": { "title": "Codex", "subtitle": "Local Codex App-Server with bidirectional JSON-RPC and approvals" },
+    "antigravity": { "title": "Antigravity CLI", "subtitle": "Google Antigravity terminal agent (agy)" },
+    "opencode": { "title": "OpenCode CLI", "subtitle": "Open-source OpenCode terminal agent supporting multiple providers" },
+    "pi": { "title": "Pi", "subtitle": "Minimalist terminal coding agent (pi.dev JSON / RPC mode)" },
+    "acp": { "title": "ACP Protocol", "subtitle": "Any local agent implementing the Agent Client Protocol" },
+    "mock": { "title": "Mock Debug", "subtitle": "Built-in offline simulator for zero-token UI and multi-Bot testing" },
+    "pty": { "title": "PTY Terminal", "subtitle": "Hosted terminal mode (desktop extension)" }
+  },
+  "createBot": {
+    "title": "Create Bot",
+    "subtitle": "Choose a local agent runtime and define this Bot's persona",
+    "nameLabel": "Display name *",
+    "namePlaceholder": "e.g. Hao / Frontend Specialist",
+    "slugLabel": "ID / directory name * (ASCII)",
+    "slugPlaceholder": "e.g. haohao / frontend-dev",
+    "dirHint": "Directory: {{dir}}\\{{slug}}",
+    "roleLabel": "Short role description *",
+    "rolePlaceholder": "e.g. Primary assistant / Frontend UI engineer",
+    "runtimeLabel": "Local agent runtime *",
+    "ready": "Ready",
+    "notDetected": "Not detected",
+    "modelLabel": "Model (optional, defaults to CLI)",
+    "modelAria": "Select model",
+    "modelPlaceholder": "Leave blank for CLI default, or choose / type a model ID",
+    "modelPopoverTitle": "Select a preset model (or type a model ID)",
+    "effortLabel": "Reasoning effort (optional, defaults to model)",
+    "effortAria": "Select default reasoning effort",
+    "effortPopoverTitle": "Select default reasoning effort",
+    "workspaceLabel": "Default workspace directory (optional)",
+    "workspacePlaceholder": "Defaults to {{dir}}\\{{slug}}\\workspace",
+    "personaLabel": "Persona (saved to this Bot's SOUL.md)",
+    "personaPlaceholder": "Describe personality, boundaries, and communication style (optional; auto-generated from role if empty)",
+    "isMaster": "Set as default main Bot (responds when nobody is @mentioned; searches all sessions by default)",
+    "allowCrossBotSearch": "Allow cross-Bot session search (search other Bots' conversations when memory misses)",
+    "submit": "Create Bot",
+    "submitting": "Creating...",
+    "errors": {
+      "nameRequired": "Please enter a display name",
+      "slugRequired": "Please enter a directory ID (e.g. haohao)",
+      "slugInvalid": "Directory ID must be 2–32 lowercase letters, digits, hyphens, or underscores, starting with a letter or digit",
+      "roleRequired": "Please enter a short role description"
+    }
+  },
+  "createGroup": {
+    "title": "New group chat",
+    "subtitle": "Bring multiple Bots into one shared channel to collaborate",
+    "nameLabel": "Group name *",
+    "namePlaceholder": "e.g. Product Engineering",
+    "projectLabel": "Bind project (optional)",
+    "projectAria": "Bind project",
+    "projectPopoverTitle": "Select a project to bind",
+    "noProject": "No project",
+    "noProjectSublabel": "Use group-specific or custom directory",
+    "workspaceLabel": "Shared workspace directory (optional)",
+    "workspacePlaceholder": "Leave blank to auto-create (~/.haoagent/groups/<groupId>/workspace)",
+    "membersLabel": "Select Bots to add ({{count}} selected)",
+    "emptyBots": "You haven't created any Bots yet. Create at least one Bot first.",
+    "jumpCreateBot": "Create Bot",
+    "masterLabel": "Default main Bot (coordinates when nobody is @mentioned)",
+    "masterAria": "Default main Bot",
+    "masterPopoverTitle": "Select default main Bot",
+    "submit": "Create group",
+    "submitting": "Creating...",
+    "errors": {
+      "nameRequired": "Please enter a group name",
+      "membersRequired": "Please select at least 1 Bot for the group"
+    }
+  }
+}

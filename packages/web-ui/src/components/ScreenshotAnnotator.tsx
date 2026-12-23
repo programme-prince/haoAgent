@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { IconCheck, IconClose, IconCopy } from "../icons.js";
 import { promptDialog } from "../app-dialog.js";
 import { FormSelect } from "./InspectorSelect.js";
@@ -14,11 +15,11 @@ interface DrawShape {
 }
 
 const STROKE_COLORS = [
-  { id: "error", label: "绛红", value: "#be123c" },
-  { id: "accent", label: "矿石青", value: "#0f766e" },
-  { id: "warning", label: "琥珀", value: "#b45309" },
-  { id: "primary", label: "深墨", value: "#14262b" },
-];
+  { id: "error", labelKey: "screenshotAnnotator.colors.error", value: "#be123c" },
+  { id: "accent", labelKey: "screenshotAnnotator.colors.accent", value: "#0f766e" },
+  { id: "warning", labelKey: "screenshotAnnotator.colors.warning", value: "#b45309" },
+  { id: "primary", labelKey: "screenshotAnnotator.colors.primary", value: "#14262b" },
+] as const;
 
 function renderShape(ctx: CanvasRenderingContext2D, shape: DrawShape, scale: number): void {
   if (shape.points.length === 0) return;
@@ -92,6 +93,7 @@ export function ScreenshotAnnotator(props: {
   onSendToChat: (annotatedDataUrl: string, note: string) => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
   const imgRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -164,10 +166,10 @@ export function ScreenshotAnnotator(props: {
     if (e.button !== 0) return;
     const pt = getLocalPoint(e);
     if (tool === "text") {
-      void promptDialog("输入标注文字：", "", {
-        title: "添加文字标注",
-        confirmLabel: "添加标注",
-        placeholder: "请输入标注内容…",
+      void promptDialog(t("screenshotAnnotator.textPrompt"), "", {
+        title: t("screenshotAnnotator.textTitle"),
+        confirmLabel: t("screenshotAnnotator.textConfirm"),
+        placeholder: t("screenshotAnnotator.textPlaceholder"),
       }).then((entered) => {
         if (entered && entered.trim()) {
           setShapes((prev) => [...prev, { tool: "text", color, strokeWidth, points: [pt], text: entered.trim() }]);
@@ -219,30 +221,30 @@ export function ScreenshotAnnotator(props: {
       const blob = await (await fetch(composite)).blob();
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       setCopied(true);
-      props.onToast("已复制标注截图到剪贴板");
+      props.onToast(t("screenshotAnnotator.copiedToast"));
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      props.onToast("复制截图失败，请尝试直接发送到对话");
+      props.onToast(t("screenshotAnnotator.copyFailedToast"));
     }
   };
 
   return (
-    <div className="browser-annotator-backdrop" role="dialog" aria-modal="true" aria-label="在截图上绘制">
+    <div className="browser-annotator-backdrop" role="dialog" aria-modal="true" aria-label={t("screenshotAnnotator.dialogAria")}>
       <div className="browser-annotator-shell">
         <div className="browser-annotator-topbar">
           <div className="browser-annotator-title">
-            <span>在截图上绘制</span>
+            <span>{t("screenshotAnnotator.title")}</span>
             <span className="browser-annotator-sub mono" title={props.pageLabel}>
               {props.pageLabel}
             </span>
           </div>
-          <div className="browser-annotator-tools" role="toolbar" aria-label="标注工具">
+          <div className="browser-annotator-tools" role="toolbar" aria-label={t("screenshotAnnotator.toolsAria")}>
             {(
               [
-                { id: "rect", label: "矩形" },
-                { id: "arrow", label: "箭头" },
-                { id: "pen", label: "画笔" },
-                { id: "text", label: "文字" },
+                { id: "rect", label: t("screenshotAnnotator.rect") },
+                { id: "arrow", label: t("screenshotAnnotator.arrow") },
+                { id: "pen", label: t("screenshotAnnotator.pen") },
+                { id: "text", label: t("screenshotAnnotator.text") },
               ] as const
             ).map((item) => (
               <button
@@ -256,15 +258,15 @@ export function ScreenshotAnnotator(props: {
               </button>
             ))}
             <span className="browser-annotator-sep" aria-hidden="true" />
-            <div className="browser-annotator-swatches" role="group" aria-label="画笔颜色">
+            <div className="browser-annotator-swatches" role="group" aria-label={t("screenshotAnnotator.colorAria")}>
               {STROKE_COLORS.map((swatch) => (
                 <button
                   key={swatch.id}
                   type="button"
                   className={`browser-annotator-swatch ${color === swatch.value ? "active" : ""}`}
                   style={{ background: swatch.value }}
-                  title={swatch.label}
-                  aria-label={swatch.label}
+                  title={t(swatch.labelKey)}
+                  aria-label={t(swatch.labelKey)}
                   aria-pressed={color === swatch.value}
                   onClick={() => setColor(swatch.value)}
                 />
@@ -274,14 +276,14 @@ export function ScreenshotAnnotator(props: {
             <FormSelect
               size="sm"
               className="browser-annotator-width"
-              ariaLabel="线条粗细"
+              ariaLabel={t("screenshotAnnotator.widthAria")}
               value={String(strokeWidth)}
-              popoverTitle="线条粗细"
+              popoverTitle={t("screenshotAnnotator.widthAria")}
               popoverWidth={128}
               options={[
-                { value: "2", label: "细" },
-                { value: "3", label: "中" },
-                { value: "5", label: "粗" },
+                { value: "2", label: t("screenshotAnnotator.widthThin") },
+                { value: "3", label: t("screenshotAnnotator.widthMedium") },
+                { value: "5", label: t("screenshotAnnotator.widthBold") },
               ]}
               onChange={(val) => setStrokeWidth(Number(val))}
             />
@@ -290,9 +292,9 @@ export function ScreenshotAnnotator(props: {
               className="browser-annotator-tool-btn"
               disabled={shapes.length === 0}
               onClick={() => setShapes((prev) => prev.slice(0, -1))}
-              title="撤销 (Ctrl+Z)"
+              title={t("screenshotAnnotator.undoTitle")}
             >
-              撤销
+              {t("screenshotAnnotator.undo")}
             </button>
             <button
               type="button"
@@ -300,10 +302,10 @@ export function ScreenshotAnnotator(props: {
               disabled={shapes.length === 0}
               onClick={() => setShapes([])}
             >
-              清空
+              {t("screenshotAnnotator.clear")}
             </button>
           </div>
-          <button type="button" className="icon-btn" title="关闭 (Esc)" onClick={props.onClose}>
+          <button type="button" className="icon-btn" title={t("screenshotAnnotator.closeTitle")} onClick={props.onClose}>
             <IconClose size={14} />
           </button>
         </div>
@@ -313,7 +315,7 @@ export function ScreenshotAnnotator(props: {
             <img
               ref={imgRef}
               src={props.imageDataUrl}
-              alt="网页截图"
+              alt={t("screenshotAnnotator.imgAlt")}
               className="browser-annotator-img"
               draggable={false}
               onLoad={() => setImgReady(true)}
@@ -333,7 +335,7 @@ export function ScreenshotAnnotator(props: {
           <input
             type="text"
             className="field browser-annotator-note"
-            placeholder="补充修改说明（可选），发送时将自动附带到当前对话输入框…"
+            placeholder={t("screenshotAnnotator.notePlaceholder")}
             value={note}
             onChange={(e) => setNote(e.target.value)}
             onKeyDown={(e) => {
@@ -346,7 +348,7 @@ export function ScreenshotAnnotator(props: {
           <div className="browser-annotator-actions">
             <button type="button" className="btn" onClick={() => void handleCopyPng()}>
               {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-              <span>{copied ? "已复制" : "复制截图"}</span>
+              <span>{copied ? t("screenshotAnnotator.copied") : t("screenshotAnnotator.copyScreenshot")}</span>
             </button>
             {props.canSendToChat && (
               <button
@@ -354,7 +356,7 @@ export function ScreenshotAnnotator(props: {
                 className="btn primary"
                 onClick={() => props.onSendToChat(exportCompositePng(), note)}
               >
-                附带到当前对话
+                {t("screenshotAnnotator.attachToChat")}
               </button>
             )}
           </div>

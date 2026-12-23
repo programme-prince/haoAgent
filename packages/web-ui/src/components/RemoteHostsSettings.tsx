@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   CreateRemoteHostInputSchema, unsafeProxyCommand,
   type CreateRemoteHostInput, type RemoteHost, type RemoteHostAuthMethod,
@@ -22,31 +23,30 @@ type Props = {
   onAddProject?: (host: RemoteHostSummary) => void;
 };
 
-const methods: Record<RemoteHostAuthMethod, string> = {
-  key: "密钥", agent: "SSH Agent", password: "密码", "keyboard-interactive": "交互认证",
-};
-const states: Record<RemoteHostSummary["state"], string> = {
-  disconnected: "未连接", connecting: "连接中", connected: "已连接", reconnecting: "重连中",
-  "reconnection-failed": "重连失败", "auth-failed": "认证失败", error: "连接失败",
-};
+const METHOD_KEYS: readonly RemoteHostAuthMethod[] = [
+  "key",
+  "agent",
+  "password",
+  "keyboard-interactive",
+];
 
 function endpoint({ username, host, port = 22 }: CreateRemoteHostInput) {
   const address = host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host;
   return username + "@" + address + ":" + port;
 }
 
-function message(error: unknown) {
-  return error instanceof Error ? error.message : "操作失败，请重试";
+function message(error: unknown, t: (key: string) => string) {
+  return error instanceof Error ? error.message : t("remoteHosts.errors.generic");
 }
 
 function requiresIdentityFile(method: RemoteHostAuthMethod = "agent", identitiesOnly = false) {
   return method === "key" || (method === "agent" && identitiesOnly);
 }
 
-function importWarning(row: SshConfigHost) {
+function importWarning(row: SshConfigHost, t: (key: string) => string) {
   if (row.warning) return row.warning;
   if (requiresIdentityFile(row.authMethod, row.identitiesOnly) && !row.identityFile)
-    return "配置中缺少 IdentityFile，请补充私钥路径或手动添加主机。";
+    return t("remoteHosts.errors.missingIdentityFile");
 }
 
 function HostEditor({ host, onClose, onSaved }: {
@@ -54,6 +54,7 @@ function HostEditor({ host, onClose, onSaved }: {
   onClose: () => void;
   onSaved: (notice: string, tone?: "error" | "success") => void;
 }) {
+  const { t } = useTranslation("accounts");
   const [label, setLabel] = useState(host?.label ?? "");
   const [address, setAddress] = useState(host?.host ?? "");
   const [port, setPort] = useState(String(host?.port ?? 22));
@@ -76,11 +77,11 @@ function HostEditor({ host, onClose, onSaved }: {
   const secret = useRef<HTMLInputElement>(null);
   const formBusy = busy || deployingKey;
   const dialog = useWorkspaceDialog<HTMLFormElement>(onClose, formBusy);
-  const title = host ? "编辑主机" : "添加主机";
+  const title = host ? t("remoteHosts.editor.titleEdit") : t("remoteHosts.editor.titleCreate");
   const withIdentity = method === "key" || method === "agent";
   const needsFile = requiresIdentityFile(method, identitiesOnly);
   const proxyError = unsafeProxyCommand(proxyCommand)
-    ? "ProxyCommand 含不支持的字符或换行，请修改后重试。"
+    ? t("remoteHosts.errors.unsafeProxyCommand")
     : "";
 
   async function chooseFile() {
@@ -88,7 +89,7 @@ function HostEditor({ host, onClose, onSaved }: {
       const file = await window.__HAOAGENT_TERMINAL__?.chooseIdentityFile?.();
       if (file) setIdentityFile(file);
     } catch {
-      setError("无法选择私钥文件，请手动填写路径");
+      setError(t("remoteHosts.errors.chooseFileFailed"));
     }
   }
 
@@ -97,7 +98,7 @@ function HostEditor({ host, onClose, onSaved }: {
       const file = await window.__HAOAGENT_TERMINAL__?.chooseIdentityFile?.();
       if (file) setDeployKeyFile(file);
     } catch {
-      setError("无法选择私钥文件，请手动填写路径");
+      setError(t("remoteHosts.errors.chooseFileFailed"));
     }
   }
 
@@ -105,8 +106,8 @@ function HostEditor({ host, onClose, onSaved }: {
     if (!host || busy || deployingKey) return;
     setError("");
     const password = secret.current?.value ?? "";
-    if (!password) return setError("请先在上方填写登录密码，再配置密钥登录");
-    if (keySource === "existing" && !deployKeyFile.trim()) return setError("请选择或填写私钥文件路径");
+    if (!password) return setError(t("remoteHosts.errors.passwordRequiredBeforeDeploy"));
+    if (keySource === "existing" && !deployKeyFile.trim()) return setError(t("remoteHosts.errors.deployKeyFileRequired"));
     setDeployingKey(true);
     try {
       const result = await deployRemoteHostKey(host.id, {
@@ -120,10 +121,10 @@ function HostEditor({ host, onClose, onSaved }: {
       if (secret.current) secret.current.value = "";
       setDeployPassphrase("");
       onSaved(result.generated
-        ? `已为「${host.label}」生成并部署新密钥，主机已切换为密钥登录。私钥保存在 ${result.identityFile}`
-        : `已将公钥部署到「${host.label}」，主机已切换为密钥登录（私钥：${result.identityFile}）`, "success");
+        ? t("remoteHosts.editor.deploySuccessGenerated", { label: host.label, path: result.identityFile })
+        : t("remoteHosts.editor.deploySuccessExisting", { label: host.label, path: result.identityFile }), "success");
     } catch (err) {
-      setError(message(err));
+      setError(message(err, t as (k: string) => string));
     } finally {
       setDeployingKey(false);
     }
@@ -142,12 +143,12 @@ function HostEditor({ host, onClose, onSaved }: {
       proxyCommand: proxyCommand.trim() || undefined,
       source: host?.source ?? "manual", systemSshConnectionReuse: host?.systemSshConnectionReuse ?? true,
     };
-    if (needsFile && !fields.identityFile) return setError("请选择私钥文件");
+    if (needsFile && !fields.identityFile) return setError(t("remoteHosts.errors.identityFileRequired"));
     if (!CreateRemoteHostInputSchema.safeParse(fields).success)
-      return setError("请检查名称、地址、用户名和配置别名，端口应在 1 到 65535 之间。");
+      return setError(t("remoteHosts.errors.invalidHostInput"));
     const value = secret.current?.value;
     if (value && (value.includes("\0") || new TextEncoder().encode(value).length > 16384))
-      return setError("密码或口令格式不正确，不能超过 16 KB。");
+      return setError(t("remoteHosts.errors.invalidSecret"));
     setBusy(true);
     let saved: RemoteHost;
     try {
@@ -160,7 +161,7 @@ function HostEditor({ host, onClose, onSaved }: {
       } else saved = (await api.createRemoteHost(fields)).host;
     } catch (err) {
       setBusy(false);
-      setError(message(err));
+      setError(message(err, t as (k: string) => string));
       return;
     }
     // The host already exists at this point. Never submit the CRUD request again if the socket is lost.
@@ -169,7 +170,7 @@ function HostEditor({ host, onClose, onSaved }: {
     if (secret.current) secret.current.value = "";
     if (value && (method === "password" || method === "key")) {
       try { await setSshCredentials(saved, method === "password" ? { password: value } : { passphrase: value }); }
-      catch { onSaved("主机配置已保存，临时凭据未送达。请在连接时重新输入。"); return; }
+      catch { onSaved(t("remoteHosts.errors.tempCredentialsLost")); return; }
     }
     onSaved("");
   }
@@ -182,129 +183,129 @@ function HostEditor({ host, onClose, onSaved }: {
         aria-label={title} autoComplete="off" onSubmit={submit}>
         <header className="modal-header">
           <h3>{title}</h3>
-          <button type="button" className="icon-btn" aria-label="关闭" disabled={formBusy} onClick={onClose}><IconClose /></button>
+          <button type="button" className="icon-btn" aria-label={t("remoteHosts.editor.close")} disabled={formBusy} onClick={onClose}><IconClose /></button>
         </header>
         <div className="modal-body">
           <fieldset className="rh-fields" disabled={formBusy}>
-            {host?.state === "connected" && <span className="rh-warning">更改连接地址或认证配置会断开这台主机上已打开的终端。</span>}
-            <label className="rh-field">名称
-              <input className="input" autoFocus required maxLength={200} placeholder="实验室服务器"
+            {host?.state === "connected" && <span className="rh-warning">{t("remoteHosts.editor.connectedWarning")}</span>}
+            <label className="rh-field">{t("remoteHosts.editor.label")}
+              <input className="input" autoFocus required maxLength={200} placeholder={t("remoteHosts.editor.labelPlaceholder")}
                 value={label} onChange={e => setLabel(e.target.value)} />
             </label>
             <div className="rh-split">
-              <label className="rh-field">主机地址
-                <input className="input rh-code" required spellCheck={false} maxLength={512} placeholder="IP 地址或域名"
+              <label className="rh-field">{t("remoteHosts.editor.host")}
+                <input className="input rh-code" required spellCheck={false} maxLength={512} placeholder={t("remoteHosts.editor.hostPlaceholder")}
                   value={address} onChange={e => setAddress(e.target.value)} />
               </label>
-              <label className="rh-field">端口
+              <label className="rh-field">{t("remoteHosts.editor.port")}
                 <input className="input rh-code" type="number" min={1} max={65535} step={1} placeholder="22"
                   value={port} onChange={e => setPort(e.target.value)} />
               </label>
             </div>
-            <label className="rh-field">用户名
-              <input className="input rh-code" required spellCheck={false} maxLength={200} placeholder="远程登录用户名"
+            <label className="rh-field">{t("remoteHosts.editor.username")}
+              <input className="input rh-code" required spellCheck={false} maxLength={200} placeholder={t("remoteHosts.editor.usernamePlaceholder")}
                 value={username} onChange={e => setUsername(e.target.value)} />
             </label>
-            <div className="rh-field">认证方式
-              <div className="mode-segmented rh-auth" role="group" aria-label="认证方式">
-                {(Object.keys(methods) as RemoteHostAuthMethod[]).map(key => (
+            <div className="rh-field">{t("remoteHosts.editor.authMethod")}
+              <div className="mode-segmented rh-auth" role="group" aria-label={t("remoteHosts.editor.authMethod")}>
+                {METHOD_KEYS.map(key => (
                   <button key={key} type="button" aria-pressed={method === key} className={method === key ? "active" : ""}
-                    onClick={() => { setMethod(key); setError(""); }}>{methods[key]}</button>
+                    onClick={() => { setMethod(key); setError(""); }}>{t(`remoteHosts.methods.${key}`)}</button>
                 ))}
               </div>
             </div>
             {withIdentity && <div className="rh-field">
-              <label htmlFor="rh-key">私钥文件{!needsFile && "（可选）"}</label>
+              <label htmlFor="rh-key">{t("remoteHosts.editor.identityFile")}{!needsFile && t("remoteHosts.editor.optionalSuffix")}</label>
               <div className="rh-file">
                 <input id="rh-key" className="input rh-code" required={needsFile} maxLength={4096} spellCheck={false}
                   placeholder="~/.ssh/id_ed25519" value={identityFile} onChange={e => setIdentityFile(e.target.value)} />
                 <button className="btn" type="button" onClick={chooseFile} disabled={!window.__HAOAGENT_TERMINAL__?.chooseIdentityFile}>
-                  <IconFolder />选择文件
+                  <IconFolder />{t("remoteHosts.editor.chooseFile")}
                 </button>
               </div>
             </div>}
             {(method === "key" || method === "password") && <label className="rh-field">
-              {method === "key" ? "私钥口令" : "密码"}
+              {method === "key" ? t("remoteHosts.editor.passphrase") : t("remoteHosts.editor.password")}
               <input key={JSON.stringify([method, address, port, username, configHost, identityFile])}
                 ref={secret} type="password" className="input" autoComplete="new-password" maxLength={16384}
-                placeholder={host ? "留空则保持不变" : "留空则在连接时按需输入"} />
-              <span className="rh-hint">仅用于本次连接，不写入磁盘。{host && "更换登录目标后需重新输入。"}</span>
+                placeholder={host ? t("remoteHosts.editor.secretPlaceholderEdit") : t("remoteHosts.editor.secretPlaceholderCreate")} />
+              <span className="rh-hint">{t("remoteHosts.editor.secretHint")}{host && ` ${t("remoteHosts.editor.secretHintEdit")}`}</span>
             </label>}
             {host && method === "password" && <div className="rh-deploy">
               <div className="rh-deploy-header">
-                <strong>改用密钥登录</strong>
-                <span className="rh-hint">使用上方填写的登录密码把公钥写入远端 ~/.ssh/authorized_keys，成功后自动切换为密钥认证；密码不会保存。</span>
+                <strong>{t("remoteHosts.editor.deployTitle")}</strong>
+                <span className="rh-hint">{t("remoteHosts.editor.deployDesc")}</span>
               </div>
-              <div className="mode-segmented rh-key-source" role="group" aria-label="密钥来源">
+              <div className="mode-segmented rh-key-source" role="group" aria-label={t("remoteHosts.editor.keySourceAria")}>
                 <button type="button" aria-pressed={keySource === "generate"} className={keySource === "generate" ? "active" : ""}
-                  onClick={() => { setKeySource("generate"); setError(""); }}>生成新密钥</button>
+                  onClick={() => { setKeySource("generate"); setError(""); }}>{t("remoteHosts.editor.keySourceGenerate")}</button>
                 <button type="button" aria-pressed={keySource === "existing"} className={keySource === "existing" ? "active" : ""}
-                  onClick={() => { setKeySource("existing"); setError(""); }}>使用已有私钥</button>
+                  onClick={() => { setKeySource("existing"); setError(""); }}>{t("remoteHosts.editor.keySourceExisting")}</button>
               </div>
               {keySource === "generate" ? (
-                <span className="rh-hint">将在本机 ~/.ssh 目录生成新的 ed25519 密钥对。</span>
+                <span className="rh-hint">{t("remoteHosts.editor.generateKeyHint")}</span>
               ) : <>
                 <div className="rh-field">
-                  <label htmlFor="rh-deploy-key">私钥文件</label>
+                  <label htmlFor="rh-deploy-key">{t("remoteHosts.editor.identityFile")}</label>
                   <div className="rh-file">
                     <input id="rh-deploy-key" className="input rh-code" maxLength={4096} spellCheck={false}
                       placeholder="~/.ssh/id_ed25519" value={deployKeyFile}
                       onChange={e => setDeployKeyFile(e.target.value)} />
                     <button className="btn" type="button" onClick={chooseDeployKeyFile}
                       disabled={!window.__HAOAGENT_TERMINAL__?.chooseIdentityFile}>
-                      <IconFolder />选择文件
+                      <IconFolder />{t("remoteHosts.editor.chooseFile")}
                     </button>
                   </div>
                 </div>
-                <label className="rh-field">私钥口令（如有）
+                <label className="rh-field">{t("remoteHosts.editor.deployPassphrase")}
                   <input type="password" className="input" autoComplete="new-password" maxLength={16384}
                     value={deployPassphrase} onChange={e => setDeployPassphrase(e.target.value)} />
                 </label>
               </>}
               <button type="button" className="btn" disabled={formBusy} onClick={() => void deployKey()}>
-                {deployingKey ? "正在部署密钥…" : "用密码部署密钥并切换"}
+                {deployingKey ? t("remoteHosts.editor.deploying") : t("remoteHosts.editor.deployAction")}
               </button>
             </div>}
             {!host && method === "password" && (
-              <span className="rh-hint">保存主机后，可在编辑主机中用登录密码一键配置密钥登录。</span>
+              <span className="rh-hint">{t("remoteHosts.editor.deployAfterSaveHint")}</span>
             )}
-            {method === "keyboard-interactive" && <span className="rh-hint">连接时按主机提示输入验证码或其他认证信息。</span>}
+            {method === "keyboard-interactive" && <span className="rh-hint">{t("remoteHosts.editor.interactiveHint")}</span>}
             <details className="rh-advanced">
-              <summary>高级设置<IconChevronRight /></summary>
+              <summary>{t("remoteHosts.editor.advanced")}<IconChevronRight /></summary>
               <div className="rh-fields">
-                <label className="rh-field">SSH 配置别名
-                  <input className="input rh-code" maxLength={512} spellCheck={false} placeholder="~/.ssh/config 中的 Host"
+                <label className="rh-field">{t("remoteHosts.editor.configHost")}
+                  <input className="input rh-code" maxLength={512} spellCheck={false} placeholder={t("remoteHosts.editor.configHostPlaceholder")}
                     value={configHost} onChange={e => setConfigHost(e.target.value)} />
                 </label>
-                <label className="rh-field">IdentityAgent
+                <label className="rh-field">{t("remoteHosts.editor.identityAgent")}
                   <input className="input rh-code" maxLength={4096} spellCheck={false} placeholder="SSH_AUTH_SOCK"
                     disabled={method !== "agent"} value={identityAgent} onChange={e => setIdentityAgent(e.target.value)} />
                 </label>
                 <label className="rh-checkbox">
                   <input type="checkbox" checked={!!identitiesOnly} disabled={!withIdentity} onChange={e => setIdentitiesOnly(e.target.checked)} />
-                  仅使用指定密钥
+                  {t("remoteHosts.editor.identitiesOnly")}
                 </label>
                 <label className="rh-checkbox">
                   <input type="checkbox" checked={!!agentForward} onChange={e => setAgentForward(e.target.checked)} />
-                  转发 SSH Agent（用于远程 git push）
+                  {t("remoteHosts.editor.agentForward")}
                 </label>
                 <label className="rh-checkbox">
                   <input type="checkbox" checked={!!persistTerminals} onChange={e => setPersistTerminals(e.target.checked)} />
-                  使用 tmux 保持远程终端存活（断线重连后可恢复会话）
+                  {t("remoteHosts.editor.persistTerminals")}
                 </label>
-                <div className="rh-hint">支持通过跳板主机（ProxyJump）或 ProxyCommand 建立 SSH 隧道。</div>
-                <label className="rh-field">跳板主机
-                  <input className="input rh-code" spellCheck={false} maxLength={1024} placeholder="例如 bastion 或 user@jump.example.com:22"
+                <div className="rh-hint">{t("remoteHosts.editor.tunnelHint")}</div>
+                <label className="rh-field">{t("remoteHosts.editor.jumpHost")}
+                  <input className="input rh-code" spellCheck={false} maxLength={1024} placeholder={t("remoteHosts.editor.jumpHostPlaceholder")}
                     value={jumpHost} onChange={e => setJumpHost(e.target.value)} />
                 </label>
-                <label className="rh-field">ProxyCommand
-                  <textarea className="input rh-code" rows={1} spellCheck={false} maxLength={4096} placeholder="例如 ssh -W %h:%p bastion"
+                <label className="rh-field">{t("remoteHosts.editor.proxyCommand")}
+                  <textarea className="input rh-code" rows={1} spellCheck={false} maxLength={4096} placeholder={t("remoteHosts.editor.proxyCommandPlaceholder")}
                     value={proxyCommand} aria-invalid={!!proxyError && !!proxyCommand}
                     onChange={e => setProxyCommand(e.target.value)} />
                 </label>
                 <label className="rh-checkbox">
                   <input type="checkbox" disabled checked={host?.systemSshConnectionReuse ?? true} />
-                  复用系统 SSH 连接
+                  {t("remoteHosts.editor.reuseConnection")}
                 </label>
               </div>
             </details>
@@ -312,8 +313,8 @@ function HostEditor({ host, onClose, onSaved }: {
         </div>
         {(error || proxyError) && <div role="alert" className="rh-error">{proxyError || error}</div>}
         <footer className="modal-footer">
-          <button type="button" className="btn" disabled={formBusy} onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={formBusy || !!proxyError}>{busy ? "保存中…" : "保存主机"}</button>
+          <button type="button" className="btn" disabled={formBusy} onClick={onClose}>{t("remoteHosts.editor.cancel")}</button>
+          <button className="btn primary" disabled={formBusy || !!proxyError}>{busy ? t("remoteHosts.editor.saving") : t("remoteHosts.editor.save")}</button>
         </footer>
       </form>
     </div>, document.body,
@@ -321,13 +322,14 @@ function HostEditor({ host, onClose, onSaved }: {
 }
 
 function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteHosts" | "onRemoteHostsChange">) {
+  const { t } = useTranslation("accounts");
   const [rows, setRows] = useState<SshConfigHost[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState<"reading" | "importing" | undefined>("reading");
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
   const imported = new Set(remoteHosts.map(h => h.configHost?.toLowerCase()));
-  const available = (row: SshConfigHost) => !importWarning(row) && !imported.has(row.configHost.toLowerCase());
+  const available = (row: SshConfigHost) => !importWarning(row, t as (k: string) => string) && !imported.has(row.configHost.toLowerCase());
   const pending = rows.filter(row => available(row) && selected.includes(row.configHost));
   useEffect(() => {
     let active = true;
@@ -337,10 +339,10 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
     api.listSshConfigHosts().then(({ hosts }) => {
       if (active) setRows(hosts);
     }).catch(err => {
-      if (active) { setRows([]); setError(message(err)); }
+      if (active) { setRows([]); setError(message(err, t as (k: string) => string)); }
     }).finally(() => { if (active) setBusy(undefined); });
     return () => { active = false; };
-  }, [version]);
+  }, [version, t]);
 
   async function importSelected() {
     if (busy || !pending.length) return;
@@ -352,10 +354,10 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
         setSelected(prev => prev.filter(name => name !== fields.configHost));
       }
     } catch (err) {
-      setError("导入中断，已添加的主机会保留。" + message(err));
+      setError(t("remoteHosts.errors.importInterrupted", { error: message(err, t as (k: string) => string) }));
     } finally {
       try { await onRemoteHostsChange(); }
-      catch { setError("无法刷新主机列表，请刷新后检查导入结果。"); }
+      catch { setError(t("remoteHosts.errors.importRefreshFailed")); }
       setBusy(undefined);
     }
   }
@@ -363,13 +365,13 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
   return <section className="mcp-block">
     <header className="mcp-block-head row-between rh-heading">
       <div>
-        <h4>从 SSH 配置导入</h4>
-        <p>从 <code className="rh-code">~/.ssh/config</code> {busy === "reading" ? "读取主机中…" :
-          error && !rows.length ? "读取失败，请刷新重试。" :
-          "找到 " + rows.length + " 台主机。导入不会改动配置文件。"}</p>
+        <h4>{t("remoteHosts.import.title")}</h4>
+        <p>{t("remoteHosts.import.fromPrefix")} <code className="rh-code">~/.ssh/config</code> {busy === "reading" ? t("remoteHosts.import.reading") :
+          error && !rows.length ? t("remoteHosts.import.readFailed") :
+          t("remoteHosts.import.found", { count: rows.length })}</p>
       </div>
       <button type="button" className="btn-ghost sm" disabled={!!busy} onClick={() => setVersion(v => v + 1)}>
-        <IconRefresh size={13} />刷新
+        <IconRefresh size={13} />{t("remoteHosts.import.refresh")}
       </button>
     </header>
     {error && <div role="alert" className="rh-error">{error}</div>}
@@ -377,10 +379,10 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
       <div className="rh-import-list">
         {rows.map(row => {
           const exists = imported.has(row.configHost.toLowerCase());
-          const warning = importWarning(row);
+          const warning = importWarning(row, t as (k: string) => string);
           const name = row.configHost;
           return <label className="rh-import-row" key={name}>
-            <input type="checkbox" aria-label={"导入 " + name} disabled={!!busy || !available(row)}
+            <input type="checkbox" aria-label={t("remoteHosts.import.selectAria", { name })} disabled={!!busy || !available(row)}
               checked={available(row) && selected.includes(name)}
               onChange={e => setSelected(e.target.checked ? [...selected, name] : selected.filter(key => key !== name))} />
             <span className="rh-import-label">
@@ -388,13 +390,17 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
               {row.username && <span className="rh-code">{endpoint(row)}</span>}
               {warning && <span className="rh-warning">{warning}</span>}
             </span>
-            <span className="rh-hint">{exists ? "已导入" : warning ? "暂不支持" : methods[row.authMethod ?? "agent"]}</span>
+            <span className="rh-hint">{exists ? t("remoteHosts.import.imported") : warning ? t("remoteHosts.import.unsupported") : t(`remoteHosts.methods.${row.authMethod ?? "agent"}`)}</span>
           </label>;
         })}
       </div>
       <div className="rh-import-actions">
         <button className="btn sm" type="button" onClick={importSelected} disabled={!!busy || !pending.length}>
-          {busy === "importing" ? "导入中…" : "导入所选主机" + (pending.length ? "（" + pending.length + "）" : "")}
+          {busy === "importing"
+            ? t("remoteHosts.import.importing")
+            : pending.length
+              ? t("remoteHosts.import.actionWithCount", { count: pending.length })
+              : t("remoteHosts.import.action")}
         </button>
       </div>
     </>}
@@ -402,6 +408,7 @@ function ConfigImport({ remoteHosts, onRemoteHostsChange }: Pick<Props, "remoteH
 }
 
 export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, error, onRetry, onOpenTerminal, onAddProject }: Props) {
+  const { t } = useTranslation("accounts");
   const [editor, setEditor] = useState<RemoteHostSummary | "new">();
   const [notice, setNotice] = useState<{ text: string; tone: "error" | "success" }>({ text: "", tone: "error" });
   const [busyId, setBusyId] = useState("");
@@ -415,8 +422,8 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
   async function action(host: RemoteHostSummary, operation: "connect" | "disconnect" | "delete") {
     if (busyId) return;
     if (operation === "delete" && !await confirmDialog(
-      "删除「" + host.label + "」会同时清除它的主机密钥记录。已打开的终端会断开。",
-      { title: "删除远程主机", confirmLabel: "删除主机", danger: true },
+      t("remoteHosts.dialogs.deleteMessage", { label: host.label }),
+      { title: t("remoteHosts.dialogs.deleteTitle"), confirmLabel: t("remoteHosts.dialogs.deleteConfirm"), danger: true },
     )) return;
     setBusyId(host.id);
     setNotice({ text: "", tone: "error" });
@@ -425,40 +432,40 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
       else if (operation === "disconnect") await api.disconnectRemoteHost(host.id);
       else await api.connectRemoteHost(host.id);
       await onRemoteHostsChange();
-    } catch (err) { setNotice({ text: message(err), tone: "error" }); }
+    } catch (err) { setNotice({ text: message(err, t as (k: string) => string), tone: "error" }); }
     finally { setBusyId(""); }
   }
   function saved(warning: string, tone: "error" | "success" = "error") {
     setEditor(undefined);
     setNotice({ text: warning, tone });
-    void onRemoteHostsChange().catch(() => setNotice({ text: "主机已保存，请刷新主机列表。", tone: "error" }));
+    void onRemoteHostsChange().catch(() => setNotice({ text: t("remoteHosts.errors.savedRefreshFailed"), tone: "error" }));
   }
   const add = <button type="button" className="btn primary" onClick={() => {
     setNotice({ text: "", tone: "error" });
     setEditor("new");
-  }}><IconPlus size={14} />添加主机</button>;
+  }}><IconPlus size={14} />{t("remoteHosts.list.addHost")}</button>;
   return <div className="remote-hosts">
     <header className="mcp-page-header rh-heading">
       <div>
-        <h3>远程主机</h3>
-        <p>在桌面主窗口通过 SSH 连接 Linux 或 macOS 主机。</p>
+        <h3>{t("remoteHosts.title")}</h3>
+        <p>{t("remoteHosts.subtitle")}</p>
       </div>
       {ready && remoteHosts.length > 0 && add}
     </header>
     <div className="mcp-divider" />
     {(!ready || error) && <div className="rh-heading rh-unavailable">
-      <span role="status">{error || "正在连接桌面服务…"}</span>
-      <button type="button" className="btn sm" onClick={onRetry}>重试</button>
+      <span role="status">{error || t("remoteHosts.list.connectingDesktop")}</span>
+      <button type="button" className="btn sm" onClick={onRetry}>{t("remoteHosts.list.retry")}</button>
     </div>}
     {notice.text && <div role={notice.tone === "success" ? "status" : "alert"}
       className={notice.tone === "success" ? "rh-success" : "rh-error"}>{notice.text}</div>}
     {ready && <>
       {remoteHosts.length === 0 ? <div className="rh-empty">
         <span className="mcp-row-icon"><IconTerminal size={19} /></span>
-        <strong>还没有远程主机</strong>
-        <span className="rh-hint">添加并连接主机后，就能在侧边栏新建远程项目、运行远程 Agent 会话或打开远程终端。</span>
+        <strong>{t("remoteHosts.list.emptyTitle")}</strong>
+        <span className="rh-hint">{t("remoteHosts.list.emptyHint")}</span>
         {add}
-      </div> : <section className="mcp-block mcp-server-stack" aria-label="已添加的主机">
+      </div> : <section className="mcp-block mcp-server-stack" aria-label={t("remoteHosts.list.sectionAria")}>
         {remoteHosts.map(host => {
           const connected = host.state === "connected";
           const connecting = host.state === "connecting" || host.state === "reconnecting";
@@ -467,23 +474,23 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
             <div className="mcp-row-main">
               <div className="mcp-row-name-line">
                 <strong className="mcp-row-name">{host.label}</strong>
-                <span className="status-pill rh-status" data-state={host.state}>{states[host.state]}</span>
+                <span className="status-pill rh-status" data-state={host.state}>{t(`remoteHosts.states.${host.state}`)}</span>
               </div>
-              <div className="rh-meta"><span className="rh-code">{endpoint(host)}</span><span>{methods[host.authMethod]}</span></div>
+              <div className="rh-meta"><span className="rh-code">{endpoint(host)}</span><span>{t(`remoteHosts.methods.${host.authMethod}`)}</span></div>
               {host.error && <div role="status" className={connecting ? "rh-warning" : "rh-error"}>{host.error}</div>}
             </div>
             <div className="mcp-row-actions">
               {onAddProject && <button type="button" className="btn sm" disabled={!!busyId}
-                onClick={() => onAddProject(host)}><IconFolder size={13} />添加项目</button>}
+                onClick={() => onAddProject(host)}><IconFolder size={13} />{t("remoteHosts.list.addProject")}</button>}
               {connected && onOpenTerminal && <button type="button" className="btn sm rh-open" disabled={!!busyId}
-                onClick={() => onOpenTerminal(host)}><IconTerminal />打开终端</button>}
+                onClick={() => onOpenTerminal(host)}><IconTerminal />{t("remoteHosts.list.openTerminal")}</button>}
               <button type="button" className="btn sm" disabled={!!busyId}
                 onClick={() => action(host, connected || connecting ? "disconnect" : "connect")}>
-                {connected ? "断开" : connecting ? "取消连接" : "连接"}
+                {connected ? t("remoteHosts.list.disconnect") : connecting ? t("remoteHosts.list.cancelConnect") : t("remoteHosts.list.connect")}
               </button>
-              <button type="button" className="icon-btn" aria-label="编辑" title="编辑" disabled={!!busyId || connecting}
+              <button type="button" className="icon-btn" aria-label={t("remoteHosts.list.edit")} title={t("remoteHosts.list.edit")} disabled={!!busyId || connecting}
                 onClick={() => { setNotice({ text: "", tone: "error" }); setEditor(host); }}><IconEdit /></button>
-              <button type="button" className="icon-btn rh-delete" aria-label="删除" title="删除" disabled={!!busyId}
+              <button type="button" className="icon-btn rh-delete" aria-label={t("remoteHosts.list.delete")} title={t("remoteHosts.list.delete")} disabled={!!busyId}
                 onClick={() => action(host, "delete")}><IconTrash /></button>
             </div>
           </article>;

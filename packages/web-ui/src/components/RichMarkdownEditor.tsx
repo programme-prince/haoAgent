@@ -7,6 +7,8 @@ import { TableKit } from "@tiptap/extension-table";
 import { Markdown } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import {
   applyMarkdownSourceMeta,
   extractMarkdownSourceMeta,
@@ -103,6 +105,7 @@ export default function RichMarkdownEditor({
   onChange,
   onSave,
 }: RichMarkdownEditorProps) {
+  const { t } = useTranslation("editor");
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const isSyncingRef = useRef(false);
@@ -212,7 +215,7 @@ export default function RichMarkdownEditor({
         TableKit.configure({ table: { resizable: false } }),
         Image.configure({ inline: true, allowBase64: true }),
         Placeholder.configure({
-          placeholder: "开始输入 Markdown 内容…",
+          placeholder: () => i18n.t("editor:richMarkdown.placeholder"),
         }),
         FindAndReplace.configure({
           searchDebounceMs: 80,
@@ -394,13 +397,13 @@ export default function RichMarkdownEditor({
         }
       }}
     >
-      <div className="rich-md-toolbar" role="toolbar" aria-label="Markdown 格式工具栏">
+      <div className="rich-md-toolbar" role="toolbar" aria-label={t("richMarkdown.toolbarAria")}>
         <div className="rich-md-toolbar-group">
           <button
             type="button"
             className={toolbar.paragraph ? "active" : ""}
-            title="正文段落"
-            aria-label="正文段落"
+            title={t("richMarkdown.paragraph")}
+            aria-label={t("richMarkdown.paragraph")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().setParagraph().run())}
@@ -410,8 +413,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.h1 ? "active" : ""}
-            title="一级标题"
-            aria-label="一级标题"
+            title={t("richMarkdown.h1")}
+            aria-label={t("richMarkdown.h1")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleHeading({ level: 1 }).run())}
@@ -421,8 +424,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.h2 ? "active" : ""}
-            title="二级标题"
-            aria-label="二级标题"
+            title={t("richMarkdown.h2")}
+            aria-label={t("richMarkdown.h2")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleHeading({ level: 2 }).run())}
@@ -432,8 +435,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.h3 ? "active" : ""}
-            title="三级标题"
-            aria-label="三级标题"
+            title={t("richMarkdown.h3")}
+            aria-label={t("richMarkdown.h3")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleHeading({ level: 3 }).run())}
@@ -448,8 +451,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={`rich-md-btn-bold ${toolbar.bold ? "active" : ""}`}
-            title="粗体 (Ctrl+B)"
-            aria-label="粗体"
+            title={t("richMarkdown.boldTitle")}
+            aria-label={t("richMarkdown.bold")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleBold().run())}
@@ -459,8 +462,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={`rich-md-btn-italic ${toolbar.italic ? "active" : ""}`}
-            title="斜体 (Ctrl+I)"
-            aria-label="斜体"
+            title={t("richMarkdown.italicTitle")}
+            aria-label={t("richMarkdown.italic")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleItalic().run())}
@@ -470,8 +473,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={`rich-md-btn-strike ${toolbar.strike ? "active" : ""}`}
-            title="删除线"
-            aria-label="删除线"
+            title={t("richMarkdown.strike")}
+            aria-label={t("richMarkdown.strike")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleStrike().run())}
@@ -481,8 +484,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.code ? "active" : ""}
-            title="行内代码"
-            aria-label="行内代码"
+            title={t("richMarkdown.inlineCode")}
+            aria-label={t("richMarkdown.inlineCode")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleCode().run())}
@@ -499,8 +502,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.bulletList ? "active" : ""}
-            title="无序列表"
-            aria-label="无序列表"
+            title={t("richMarkdown.bulletList")}
+            aria-label={t("richMarkdown.bulletList")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleBulletList().run())}
@@ -515,8 +518,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.orderedList ? "active" : ""}
-            title="有序列表"
-            aria-label="有序列表"
+            title={t("richMarkdown.orderedList")}
+            aria-label={t("richMarkdown.orderedList")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleOrderedList().run())}
@@ -529,8 +532,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.taskList ? "active" : ""}
-            title="任务列表"
-            aria-label="任务列表"
+            title={t("richMarkdown.taskList")}
+            aria-label={t("richMarkdown.taskList")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleTaskList().run())}
@@ -550,8 +553,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.blockquote ? "active" : ""}
-            title="引用块"
-            aria-label="引用块"
+            title={t("richMarkdown.blockquote")}
+            aria-label={t("richMarkdown.blockquote")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleBlockquote().run())}
@@ -563,8 +566,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.codeBlock ? "active" : ""}
-            title="代码块"
-            aria-label="代码块"
+            title={t("richMarkdown.codeBlock")}
+            aria-label={t("richMarkdown.codeBlock")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().toggleCodeBlock().run())}
@@ -577,8 +580,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.link || linkPopoverOpen ? "active" : ""}
-            title="插入或编辑链接"
-            aria-label="链接"
+            title={t("richMarkdown.linkTitle")}
+            aria-label={t("richMarkdown.link")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={openLinkPopover}
@@ -591,8 +594,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={toolbar.table ? "active" : ""}
-            title="插入表格"
-            aria-label="表格"
+            title={t("richMarkdown.tableTitle")}
+            aria-label={t("richMarkdown.table")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() =>
@@ -608,8 +611,8 @@ export default function RichMarkdownEditor({
           </button>
           <button
             type="button"
-            title="分割线"
-            aria-label="分割线"
+            title={t("richMarkdown.divider")}
+            aria-label={t("richMarkdown.divider")}
             disabled={readOnly}
             onMouseDown={preventFocusLoss}
             onClick={() => runCommand((ed) => ed.chain().focus().setHorizontalRule().run())}
@@ -626,8 +629,8 @@ export default function RichMarkdownEditor({
           <button
             type="button"
             className={findOpen ? "active" : ""}
-            title="查找 (Ctrl+F)"
-            aria-label="查找"
+            title={t("richMarkdown.findTitle")}
+            aria-label={t("richMarkdown.find")}
             onMouseDown={preventFocusLoss}
             onClick={() => (findOpen ? closeFindBar(true) : openFindBar(false))}
           >
@@ -640,15 +643,15 @@ export default function RichMarkdownEditor({
       </div>
 
       {findOpen && (
-        <div className="rich-md-find-bar" role="search" aria-label="在文档中查找">
+        <div className="rich-md-find-bar" role="search" aria-label={t("richMarkdown.findAria")}>
           <div className="rich-md-find-row">
             <input
               ref={searchInputRef}
               type="text"
               className="rich-md-link-input rich-md-find-input"
               value={searchTerm}
-              placeholder="查找内容…"
-              aria-label="查找内容"
+              placeholder={t("richMarkdown.findPlaceholder")}
+              aria-label={t("richMarkdown.findInputAria")}
               onChange={(e) => {
                 const next = e.target.value;
                 setSearchTerm(next);
@@ -678,8 +681,8 @@ export default function RichMarkdownEditor({
             <button
               type="button"
               className={`btn btn-sm btn-ghost rich-md-find-toggle ${caseSensitive ? "active" : ""}`}
-              title="区分大小写"
-              aria-label="区分大小写"
+              title={t("richMarkdown.caseSensitive")}
+              aria-label={t("richMarkdown.caseSensitive")}
               aria-pressed={caseSensitive}
               onClick={() => {
                 const next = !caseSensitive;
@@ -692,8 +695,8 @@ export default function RichMarkdownEditor({
             <button
               type="button"
               className="btn btn-sm btn-ghost"
-              title="上一个 (Shift+Enter)"
-              aria-label="上一个匹配"
+              title={t("richMarkdown.prevMatchTitle")}
+              aria-label={t("richMarkdown.prevMatch")}
               disabled={searchMeta.count === 0}
               onClick={() => {
                 const editor = editorRef.current;
@@ -707,8 +710,8 @@ export default function RichMarkdownEditor({
             <button
               type="button"
               className="btn btn-sm btn-ghost"
-              title="下一个 (Enter)"
-              aria-label="下一个匹配"
+              title={t("richMarkdown.nextMatchTitle")}
+              aria-label={t("richMarkdown.nextMatch")}
               disabled={searchMeta.count === 0}
               onClick={() => {
                 const editor = editorRef.current;
@@ -723,19 +726,19 @@ export default function RichMarkdownEditor({
               <button
                 type="button"
                 className={`btn btn-sm btn-ghost rich-md-find-toggle ${replaceOpen ? "active" : ""}`}
-                title="替换 (Ctrl+H)"
-                aria-label="展开替换"
+                title={t("richMarkdown.replaceTitle")}
+                aria-label={t("richMarkdown.toggleReplaceAria")}
                 aria-expanded={replaceOpen}
                 onClick={() => setReplaceOpen((v) => !v)}
               >
-                替换
+                {t("richMarkdown.replace")}
               </button>
             )}
             <button
               type="button"
               className="btn btn-sm btn-ghost"
-              title="关闭 (Escape)"
-              aria-label="关闭查找"
+              title={t("richMarkdown.closeFindTitle")}
+              aria-label={t("richMarkdown.closeFindAria")}
               onClick={() => closeFindBar(true)}
             >
               ×
@@ -747,8 +750,8 @@ export default function RichMarkdownEditor({
                 type="text"
                 className="rich-md-link-input rich-md-find-input"
                 value={replaceTerm}
-                placeholder="替换为…"
-                aria-label="替换为"
+                placeholder={t("richMarkdown.replacePlaceholder")}
+                aria-label={t("richMarkdown.replacePlaceholder")}
                 onChange={(e) => {
                   const next = e.target.value;
                   setReplaceTerm(next);
@@ -780,7 +783,7 @@ export default function RichMarkdownEditor({
                   syncSearchMeta(editor);
                 }}
               >
-                替换
+                {t("richMarkdown.replace")}
               </button>
               <button
                 type="button"
@@ -794,7 +797,7 @@ export default function RichMarkdownEditor({
                   syncSearchMeta(editor);
                 }}
               >
-                全部替换
+                {t("richMarkdown.replaceAll")}
               </button>
             </div>
           )}
@@ -808,7 +811,7 @@ export default function RichMarkdownEditor({
             type="text"
             className="rich-md-link-input"
             value={linkDraft}
-            placeholder="输入链接地址（如 https://...，留空则移除链接）"
+            placeholder={t("richMarkdown.linkPlaceholder")}
             onChange={(e) => setLinkDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -822,7 +825,7 @@ export default function RichMarkdownEditor({
             }}
           />
           <button type="button" className="btn btn-sm" onClick={applyLink}>
-            应用
+            {t("richMarkdown.apply")}
           </button>
           <button
             type="button"
@@ -832,7 +835,7 @@ export default function RichMarkdownEditor({
               editorRef.current?.commands.focus();
             }}
           >
-            取消
+            {t("richMarkdown.cancel")}
           </button>
         </div>
       )}

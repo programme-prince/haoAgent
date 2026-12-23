@@ -9,7 +9,13 @@ import { Extension, InputRule, mergeAttributes, Node } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import katex from "katex";
+import { i18n } from "../i18n/index.js";
+import zhCNEditor from "../locales/zh-CN/editor.json";
 import { buildMentionRegex } from "./MarkdownContent.js";
+
+function editorText(getter: () => string, fallback: string): string {
+  return i18n.isInitialized ? getter() : fallback;
+}
 
 export interface MathEditRequest {
   pos: number;
@@ -20,7 +26,10 @@ export interface MathEditRequest {
 function renderKatexSafe(latex: string, displayMode: boolean): string {
   const trimmed = latex.trim();
   if (!trimmed) {
-    return `<span class="composer-math-empty">${displayMode ? "空块级公式" : "空公式"}</span>`;
+    const label = displayMode
+      ? editorText(() => i18n.t("editor:composerExtensions.emptyBlockMath"), zhCNEditor.composerExtensions.emptyBlockMath)
+      : editorText(() => i18n.t("editor:composerExtensions.emptyInlineMath"), zhCNEditor.composerExtensions.emptyInlineMath);
+    return `<span class="composer-math-empty">${label}</span>`;
   }
   try {
     return katex.renderToString(trimmed, {
@@ -88,7 +97,10 @@ export const InlineMath = Node.create<MathNodeOptions>({
       dom.setAttribute("data-type", "inline-math");
       dom.setAttribute("data-latex", String(node.attrs.latex || ""));
       dom.contentEditable = "false";
-      dom.title = "点击编辑公式";
+      dom.title = editorText(
+        () => i18n.t("editor:composerExtensions.editInlineMathTitle"),
+        zhCNEditor.composerExtensions.editInlineMathTitle
+      );
       dom.innerHTML = renderKatexSafe(String(node.attrs.latex || ""), false);
 
       let currentLatex = String(node.attrs.latex || "");
@@ -187,7 +199,10 @@ export const BlockMath = Node.create<MathNodeOptions>({
       dom.setAttribute("data-type", "block-math");
       dom.setAttribute("data-latex", String(node.attrs.latex || ""));
       dom.contentEditable = "false";
-      dom.title = "点击编辑块级公式";
+      dom.title = editorText(
+        () => i18n.t("editor:composerExtensions.editBlockMathTitle"),
+        zhCNEditor.composerExtensions.editBlockMathTitle
+      );
       dom.innerHTML = renderKatexSafe(String(node.attrs.latex || ""), true);
 
       let currentLatex = String(node.attrs.latex || "");

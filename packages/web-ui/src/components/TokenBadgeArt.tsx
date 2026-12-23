@@ -1,5 +1,18 @@
 import { useId } from "react";
 import type { TokenMilestoneId } from "@haoagent/shared";
+import { i18n } from "../i18n/index.js";
+import zhCNMisc from "../locales/zh-CN/misc.json";
+
+function tBadgeArt(key: string): string {
+  if (i18n.isInitialized) {
+    return (i18n.t as unknown as (k: string) => string)(`misc:${key}`);
+  }
+  let cur: unknown = zhCNMisc;
+  for (const part of key.split(".")) {
+    cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
+  }
+  return typeof cur === "string" ? cur : key;
+}
 
 export interface TokenBadgePalette {
   id: TokenMilestoneId;
@@ -162,18 +175,19 @@ export const TOKEN_BADGE_PALETTES: Record<TokenMilestoneId, TokenBadgePalette> =
   },
 };
 
-const TIER_NUMBER_LABEL: Record<TokenMilestoneId, { text: string; fontSize: number }> = {
-  "1m": { text: "100万", fontSize: 31 },
-  "10m": { text: "1000万", fontSize: 27 },
-  "100m": { text: "1亿", fontSize: 39 },
-  "1b": { text: "10亿", fontSize: 37 },
-  "10b": { text: "100亿", fontSize: 34 },
+const TIER_NUMBER_FONT_SIZE: Record<TokenMilestoneId, number> = {
+  "1m": 31,
+  "10m": 27,
+  "100m": 39,
+  "1b": 37,
+  "10b": 34,
 };
 
 function resolveHeroLabel(tierId: TokenMilestoneId, customLabel?: string): { text: string; fontSize: number } {
-  if (!customLabel) return TIER_NUMBER_LABEL[tierId];
+  const defaultLabel = tBadgeArt(`tokenBadge.milestones.${tierId}.shortValue`);
+  if (!customLabel) return { text: defaultLabel, fontSize: TIER_NUMBER_FONT_SIZE[tierId] };
   const text = customLabel.trim();
-  if (!text) return TIER_NUMBER_LABEL[tierId];
+  if (!text) return { text: defaultLabel, fontSize: TIER_NUMBER_FONT_SIZE[tierId] };
   const len = text.length;
   const fontSize = len <= 2 ? 39 : len === 3 ? 35 : len === 4 ? 31 : len === 5 ? 27 : 24;
   return { text, fontSize };

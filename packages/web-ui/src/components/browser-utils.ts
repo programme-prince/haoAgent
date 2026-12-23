@@ -1,4 +1,22 @@
 import type { BrowserHistoryEntry, BrowserProfileId } from "@haoagent/shared";
+import { i18n } from "../i18n/index.js";
+import zhCNBrowser from "../locales/zh-CN/browser.json";
+
+function interpolate(template: string, vars?: Record<string, string | number>): string {
+  if (!vars) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, k: string) =>
+    Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : `{{${k}}}`
+  );
+}
+
+function browserText(
+  getter: () => string,
+  fallback: string,
+  vars?: Record<string, string | number>
+): string {
+  if (i18n.isInitialized) return getter();
+  return interpolate(fallback, vars);
+}
 
 export interface ViewportPreset {
   id: "fit" | "desktop" | "tablet" | "mobile";
@@ -9,10 +27,10 @@ export interface ViewportPreset {
 }
 
 export const VIEWPORT_PRESETS: readonly ViewportPreset[] = [
-  { id: "fit", label: "适应宽度", width: null, height: null, meta: "100%" },
-  { id: "desktop", label: "桌面端", width: 1280, height: 800, meta: "1280×800" },
-  { id: "tablet", label: "平板", width: 768, height: 1024, meta: "768×1024" },
-  { id: "mobile", label: "手机", width: 390, height: 844, meta: "390×844" },
+  { id: "fit", get label() { return browserText(() => i18n.t("browser:viewports.fit"), zhCNBrowser.viewports.fit); }, width: null, height: null, meta: "100%" },
+  { id: "desktop", get label() { return browserText(() => i18n.t("browser:viewports.desktop"), zhCNBrowser.viewports.desktop); }, width: 1280, height: 800, meta: "1280×800" },
+  { id: "tablet", get label() { return browserText(() => i18n.t("browser:viewports.tablet"), zhCNBrowser.viewports.tablet); }, width: 768, height: 1024, meta: "768×1024" },
+  { id: "mobile", get label() { return browserText(() => i18n.t("browser:viewports.mobile"), zhCNBrowser.viewports.mobile); }, width: 390, height: 844, meta: "390×844" },
 ];
 
 export interface BrowserProfileOption {
@@ -22,9 +40,9 @@ export interface BrowserProfileOption {
 }
 
 export const BROWSER_PROFILES: readonly BrowserProfileOption[] = [
-  { id: "default", label: "默认", partition: "persist:haoagent-browser-default" },
-  { id: "work", label: "工作", partition: "persist:haoagent-browser-work" },
-  { id: "isolated", label: "临时无痕", partition: "haoagent-browser-isolated" },
+  { id: "default", get label() { return browserText(() => i18n.t("browser:profiles.default"), zhCNBrowser.profiles.default); }, partition: "persist:haoagent-browser-default" },
+  { id: "work", get label() { return browserText(() => i18n.t("browser:profiles.work"), zhCNBrowser.profiles.work); }, partition: "persist:haoagent-browser-work" },
+  { id: "isolated", get label() { return browserText(() => i18n.t("browser:profiles.isolated"), zhCNBrowser.profiles.isolated); }, partition: "haoagent-browser-isolated" },
 ];
 
 export type BrowserSearchEngine = "bing" | "google";
@@ -285,12 +303,16 @@ export function getTopSites(history: BrowserHistoryEntry[], limit = 8): Array<{
 }
 
 export function formatTabTitleFromUrl(url: string): string {
-  if (!url) return "新标签";
+  const webPageLabel = () =>
+    browserText(() => i18n.t("browser:tabs.webPage"), zhCNBrowser.tabs.webPage);
+  if (!url) {
+    return browserText(() => i18n.t("browser:tabs.newTab"), zhCNBrowser.tabs.newTab);
+  }
   try {
     const parsed = new URL(url);
-    return parsed.host.replace(/^www\./i, "") || parsed.pathname.split("/").pop() || "网页";
+    return parsed.host.replace(/^www\./i, "") || parsed.pathname.split("/").pop() || webPageLabel();
   } catch {
-    return url.slice(0, 32) || "网页";
+    return url.slice(0, 32) || webPageLabel();
   }
 }
 
@@ -448,15 +470,48 @@ export function formatGrabbedElementMarkdown(
     lines.push(options.note.trim());
     lines.push("");
   }
-  lines.push("已抓取网页元素信息：");
-  if (options?.sourcePath) {
-    lines.push(`- 文件：\`${options.sourcePath}\``);
-  } else if (element.pageUrl) {
-    lines.push(`- 页面：${element.pageUrl}`);
-  }
-  lines.push(`- 选择器：\`${element.selector}\``);
   lines.push(
-    `- 尺寸：\`${Math.round(element.rect.width)}×${Math.round(element.rect.height)}px\` (位置 \`${Math.round(element.rect.x)}, ${Math.round(element.rect.y)}\`)`
+    browserText(
+      () => i18n.t("browser:grab.markdown.heading"),
+      zhCNBrowser.grab.markdown.heading
+    )
+  );
+  if (options?.sourcePath) {
+    lines.push(
+      browserText(
+        () => i18n.t("browser:grab.markdown.file", { sourcePath: options.sourcePath }),
+        zhCNBrowser.grab.markdown.file,
+        { sourcePath: options.sourcePath }
+      )
+    );
+  } else if (element.pageUrl) {
+    lines.push(
+      browserText(
+        () => i18n.t("browser:grab.markdown.page", { pageUrl: element.pageUrl }),
+        zhCNBrowser.grab.markdown.page,
+        { pageUrl: element.pageUrl }
+      )
+    );
+  }
+  lines.push(
+    browserText(
+      () => i18n.t("browser:grab.markdown.selector", { selector: element.selector }),
+      zhCNBrowser.grab.markdown.selector,
+      { selector: element.selector }
+    )
+  );
+  const sizeVars = {
+    width: Math.round(element.rect.width),
+    height: Math.round(element.rect.height),
+    x: Math.round(element.rect.x),
+    y: Math.round(element.rect.y),
+  };
+  lines.push(
+    browserText(
+      () => i18n.t("browser:grab.markdown.size", sizeVars),
+      zhCNBrowser.grab.markdown.size,
+      sizeVars
+    )
   );
   const styleParts: string[] = [];
   if (element.styles.fontSize) styleParts.push(`font-size: ${element.styles.fontSize}`);
@@ -466,11 +521,24 @@ export function formatGrabbedElementMarkdown(
   }
   if (element.styles.display) styleParts.push(`display: ${element.styles.display}`);
   if (styleParts.length > 0) {
-    lines.push(`- 样式：\`${styleParts.join("; ")}\``);
+    const styles = styleParts.join("; ");
+    lines.push(
+      browserText(
+        () => i18n.t("browser:grab.markdown.styles", { styles }),
+        zhCNBrowser.grab.markdown.styles,
+        { styles }
+      )
+    );
   }
   if (element.text.trim()) {
     const compact = element.text.replace(/\s+/g, " ").trim().slice(0, 180);
-    lines.push(`- 文本：${compact}`);
+    lines.push(
+      browserText(
+        () => i18n.t("browser:grab.markdown.text", { text: compact }),
+        zhCNBrowser.grab.markdown.text,
+        { text: compact }
+      )
+    );
   }
   if (element.outerHTML.trim()) {
     const snippet = element.outerHTML.trim().slice(0, 600);

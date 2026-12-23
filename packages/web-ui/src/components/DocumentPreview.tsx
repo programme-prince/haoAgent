@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { DocumentFormat } from "../api.js";
 
 const SpreadsheetPreview = lazy(() => import("./SpreadsheetPreview.js"));
@@ -11,6 +12,7 @@ const surface = `<!doctype html><html><head>
 </head><body></body></html>`;
 
 export default function DocumentPreview({ format, url, name }: { format: DocumentFormat; url: string; name: string }) {
+  const { t } = useTranslation("inspector");
   const [workbook, setWorkbook] = useState<ArrayBuffer>();
   const [frame, setFrame] = useState<Document | null>(null);
   const [error, setError] = useState("");
@@ -26,7 +28,7 @@ export default function DocumentPreview({ format, url, name }: { format: Documen
     const { signal } = controller;
     const load = async () => {
       const response = await fetch(url, { signal, cache: "no-store" });
-      if (!response.ok) throw new Error("读取失败");
+      if (!response.ok) throw new Error(t("documentPreview.readFailed"));
       const bytes = await response.arrayBuffer();
       if (signal.aborted) return;
       if (!frame) return setWorkbook(bytes);
@@ -38,7 +40,7 @@ export default function DocumentPreview({ format, url, name }: { format: Documen
         if (signal.aborted) return;
         await renderAsync(bytes, target, undefined, { useBase64URL: true, renderAltChunks: false });
         const page = target.querySelector<HTMLElement>("section.docx");
-        if (!page) throw new Error("文档为空");
+        if (!page) throw new Error(t("documentPreview.emptyDoc"));
         const resize = () => setFit(Math.min(1, frame.documentElement.clientWidth / (page.offsetWidth + 32)));
         const observer = new ResizeObserver(resize);
         if (signal.aborted) return;
@@ -60,7 +62,7 @@ export default function DocumentPreview({ format, url, name }: { format: Documen
       if (!signal.aborted) setReady(true);
     };
     void load().catch(() => {
-      if (!signal.aborted) setError("无法预览此文件，请检查文件是否损坏或加密，或使用本地应用打开。");
+      if (!signal.aborted) setError(t("documentPreview.previewError"));
     });
     return () => {
       controller.abort();
@@ -77,15 +79,15 @@ export default function DocumentPreview({ format, url, name }: { format: Documen
 
   if (format === "pdf") return <iframe className="document-surface" title={name} src={`${url}#navpanes=0&view=FitH`} />;
   if (error) return <div className="file-pane-empty">{error}</div>;
-  const loading = <div className="file-pane-empty">正在读取 {name}…</div>;
+  const loading = <div className="file-pane-empty">{t("documentPreview.loading", { name })}</div>;
   if (!paged) return workbook
     ? <Suspense fallback={loading}><SpreadsheetPreview bytes={workbook} /></Suspense> : loading;
   return <>
     <div className="doc-controls">
-      <button aria-label="缩小" disabled={!ready || zoom <= 50} onClick={() => setZoom(zoom - 25)}>−</button>
-      <button title="恢复适应宽度" onClick={() => setZoom(100)}>{zoom === 100 ? "适应宽度" : `${zoom}%`}</button>
-      <button aria-label="放大" disabled={!ready || zoom >= 300} onClick={() => setZoom(zoom + 25)}>+</button>
-      {!ready && <span>正在排版…</span>}
+      <button aria-label={t("documentPreview.zoomOut")} disabled={!ready || zoom <= 50} onClick={() => setZoom(zoom - 25)}>−</button>
+      <button title={t("documentPreview.resetFitWidth")} onClick={() => setZoom(100)}>{zoom === 100 ? t("documentPreview.fitWidth") : `${zoom}%`}</button>
+      <button aria-label={t("documentPreview.zoomIn")} disabled={!ready || zoom >= 300} onClick={() => setZoom(zoom + 25)}>+</button>
+      {!ready && <span>{t("documentPreview.typesetting")}</span>}
     </div>
     <iframe className="document-surface" title={name} sandbox="allow-same-origin" srcDoc={surface}
       onLoad={e => setFrame(e.currentTarget.contentDocument)} />

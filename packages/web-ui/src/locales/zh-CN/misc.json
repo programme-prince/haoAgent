@@ -1,0 +1,341 @@
+{
+  "tokenBadge": {
+    "milestones": {
+      "1m": {
+        "shortValue": "100万",
+        "headlineNumber": "100 万",
+        "title": "百万 Token 纪念徽章",
+        "tierName": "青瓷启程"
+      },
+      "10m": {
+        "shortValue": "1000万",
+        "headlineNumber": "1000 万",
+        "title": "千万 Token 纪念徽章",
+        "tierName": "青石香槟"
+      },
+      "100m": {
+        "shortValue": "1亿",
+        "headlineNumber": "1 亿",
+        "title": "一亿 Token 纪念徽章",
+        "tierName": "墨玉鎏金"
+      },
+      "1b": {
+        "shortValue": "10亿",
+        "headlineNumber": "10 亿",
+        "title": "十亿 Token 纪念徽章",
+        "tierName": "曜石紫金"
+      },
+      "10b": {
+        "shortValue": "100亿",
+        "headlineNumber": "100 亿",
+        "title": "百亿 Token 纪念徽章",
+        "tierName": "星辰传奇"
+      }
+    },
+    "stars": {
+      "1": "一星精锻",
+      "2": "二星耀金",
+      "3": "三星满锻"
+    },
+    "format": {
+      "date": "{{year}} 年 {{month}} 月 {{day}} 日",
+      "compactYi": "{{value}} 亿",
+      "compactWan": "{{value}} 万",
+      "liveYi": "{{value}}亿",
+      "liveWan": "{{value}}万",
+      "etaWithinDay": "按近期节奏，预计 1 天内点亮",
+      "etaDays": "按近期节奏，预计约 {{days}} 天后点亮",
+      "etaMonths": "按近期节奏，预计约 {{months}} 个月后点亮",
+      "etaYears": "按近期节奏，预计约 {{years}} 年后点亮"
+    },
+    "export": {
+      "canvasError": "无法创建绘图上下文",
+      "blobError": "生成高清徽章图片失败",
+      "clipboardUnsupported": "当前环境不支持直接复制图片，请点击「保存徽章」下载 PNG",
+      "titleLive": "累计 {{total}} Token 战绩",
+      "greeting": "恭喜 你",
+      "leadLive": "你在 haoAgent 的跨平台累计使用量已达 {{total}} Token。",
+      "leadUnlocked": "你在 haoAgent 的跨平台累计使用量已突破 {{headline}} Token。",
+      "leadPreview": "跨平台累计突破 {{headline}} Token 后即可点亮此纪念徽章。",
+      "thanksLine1": "感谢你持续使用 haoAgent，",
+      "thanksLine2": "与多智能体一起探索、创作与实现更多可能。",
+      "dateLive": "{{date}} · 实时战绩",
+      "datePreview": "预览模式 · 累计 {{total}} Token",
+      "footer": "haoAgent · 跨平台多智能体工作台"
+    },
+    "modal": {
+      "toastSavedLive": "已保存「累计 {{total}} Token 战绩」高清 PNG",
+      "toastSavedMilestone": "已保存「{{title}}」高清 PNG",
+      "toastSaveFailed": "保存徽章失败",
+      "toastCopied": "已复制高清徽章图片到剪贴板，可直接粘贴发送",
+      "toastCopyFailed": "复制徽章图片失败，请尝试保存 PNG",
+      "previewChip": "预览 · {{tier}}",
+      "closeAria": "关闭纪念徽章弹窗",
+      "closeTitle": "关闭 (Esc)",
+      "modeSwitchAria": "切换徽章铸刻模式",
+      "modeLive": "实时战绩 · {{value}}",
+      "modeMilestone": "里程碑版 · {{value}}",
+      "prevAria": "上一档徽章",
+      "prevTitle": "查看上一档徽章 (←)",
+      "nextAria": "下一档徽章",
+      "nextTitle": "查看下一档徽章 (→)",
+      "liveCopyLead": "你在 haoAgent 的跨平台累计使用量已达",
+      "liveCopyTokenSuffix": "Token",
+      "liveCopyStarWrap": "（{{starLabel}}）",
+      "liveCopyNextStarBefore": "距下一颗精锻星（",
+      "liveCopyNextStarMiddle": "）还差",
+      "liveCopyNextStarAfter": "，继续与多智能体并肩创作。",
+      "liveCopyMaxStars": "已满锻当前档位全部星芒，正全速迈向下一座里程碑。",
+      "unlockedCopyBefore": "你在 haoAgent 的跨平台累计使用量已突破",
+      "unlockedCopyAfter": "Token。",
+      "previewCopyBefore": "跨平台累计使用量突破",
+      "previewCopyAfter": "Token 后即可正式点亮此徽章。",
+      "previewProgressBefore": "当前已累计",
+      "previewProgressMiddle": "Token（{{pct}}%），还差",
+      "previewProgressAfter": "。",
+      "platformsTitle": "跨平台总计 {{total}} Token",
+      "platformItemTitle": "{{label}}：{{tokens}} Token",
+      "dateLocked": "尚未解锁 · 进度 {{pct}}%",
+      "dotsAria": "切换徽章档位",
+      "dotTitleUnlocked": "{{title}}（已解锁）",
+      "dotTitlePreview": "{{title}}（点击预览）",
+      "saving": "生成中…",
+      "save": "保存徽章",
+      "copying": "复制中…",
+      "copied": "已复制图片",
+      "share": "分享纪念"
+    },
+    "wall": {
+      "aria": "Token 纪念徽章勋章墙",
+      "title": "Token 纪念勋章墙",
+      "count": "{{unlocked}} / {{total}} 已点亮",
+      "summaryNextBefore": "跨平台累计",
+      "summaryNextMiddle": "· 距 {{target}} 还差",
+      "summaryAllDone": "已达成全部 {{total}} 档里程碑 · 跨平台累计",
+      "cardTitleUnlocked": "{{title}}{{starSuffix}}（已于 {{date}} 点亮，点击打开毛玻璃弹窗）",
+      "cardTitleLocked": "{{title}}（当前进度 {{pct}}%，点击预览毛玻璃弹窗）",
+      "passedShort": "已越 {{value}}",
+      "unlockedFallback": "已解锁",
+      "preview": "预览",
+      "nextStarHint": "· 距下一颗精锻星（{{target}}）还差 {{remaining}}",
+      "footHint": "统计全部平台在 haoAgent 中的 Token 总和，点击任意勋章可打开毛玻璃纪念弹窗或保存分享",
+      "pillLive": "{{value}} 战绩",
+      "pillMilestone": "{{value}} 徽章",
+      "pillDefault": "纪念徽章",
+      "pillTitleUnlocked": "查看已点亮的「{{title}}」（跨平台累计 {{total}} Token）",
+      "pillTitleLocked": "跨平台累计 {{total}} Token，点击预览 Token 纪念徽章"
+    }
+  },
+  "modelPicker": {
+    "display": {
+      "remoteLoading": "探测远端 CLI…",
+      "remoteUnavailable": "远端 CLI 不可用",
+      "remoteStale": "远端模型待重选",
+      "remotePrefix": "远端 · {{label}}",
+      "remoteDefault": "远端 CLI 默认",
+      "cliDefault": "CLI 默认模型"
+    },
+    "badge": {
+      "plannerExecutor": "规划 + 执行",
+      "recommended": "推荐",
+      "recommendedTitle": "已设为推荐模型",
+      "hidden": "已隐藏",
+      "hiddenTitle": "已在模型治理中隐藏",
+      "default": "默认",
+      "details": "详情",
+      "defaultRemoteTitle": "远端 CLI 默认配置模型",
+      "defaultLocalTitle": "本机 CLI 默认配置模型"
+    },
+    "dialogAria": "选择模型与思考强度",
+    "head": {
+      "remote": "远端模型",
+      "local": "模型"
+    },
+    "searchPlaceholder": "搜索 {{count}} 个模型...",
+    "remoteStaleNotice": "原模型不在远端列表中，请重选或恢复远端 CLI 默认。",
+    "empty": {
+      "noMatch": "无匹配模型",
+      "remoteLoading": "正在探测远端 CLI…",
+      "remoteNoList": "远端未返回模型列表，仅可使用远端 CLI 默认模型。",
+      "localNoModels": "未探测到可用模型，请检查 CLI 登录状态后刷新"
+    },
+    "effort": {
+      "aria": "思考强度",
+      "unsupported": "当前模型不支持调节思考模式"
+    },
+    "footer": {
+      "hideOld": "收起已隐藏旧模型",
+      "showOld": "显示已隐藏旧模型 ({{count}})",
+      "hintHide": "隐藏",
+      "hintExpand": "展开",
+      "refreshRemote": "刷新远端 CLI",
+      "probing": "探测中…",
+      "reprobe": "重新探测",
+      "resetBotTitle": "清除固定的模型，改由本机 CLI 自己决定用哪个模型",
+      "resetBot": "恢复跟随 Bot 默认",
+      "resetLocalCli": "恢复跟随本机 CLI 默认"
+    },
+    "trigger": {
+      "customSuffix": "（不在当前模型列表中）",
+      "title": "{{prefix}}{{label}}{{custom}} — 点击切换模型与思考强度"
+    }
+  },
+  "orchestratorPicker": {
+    "roles": {
+      "planner": "规划模型",
+      "executor": "执行模型"
+    },
+    "effortGroupAria": "{{role}}思考强度",
+    "unavailable": "已选模型不可用",
+    "empty": "暂无可用模型",
+    "saveFailed": "保存失败，请重试",
+    "reselectHint": "请重新选择可用模型",
+    "scopeHint": "仅当前会话 · 下次发送生效",
+    "saving": "保存中…",
+    "applied": "已应用",
+    "apply": "应用组合"
+  },
+  "botAvatar": {
+    "animals": {
+      "cat": "小橘猫",
+      "shiba": "柴犬",
+      "panda": "熊猫",
+      "fox": "小狐狸",
+      "bear": "小棕熊",
+      "bunny": "小白兔",
+      "owl": "猫头鹰",
+      "penguin": "小企鹅",
+      "koala": "小考拉",
+      "frog": "小青蛙"
+    },
+    "readImageFailed": "读取图片失败",
+    "invalidImageType": "请选择图片文件（PNG / JPG / WebP / GIF）",
+    "imageTooLarge": "图片不能超过 10MB",
+    "processFailed": "图片处理失败",
+    "legend": "Bot 头像",
+    "replaceCustom": "更换自定义头像",
+    "uploadCustom": "上传自定义头像",
+    "customActiveTitle": "已使用自定义上传头像",
+    "customActiveHint": "点击上方「更换自定义头像」或直接点选下方卡通小动物切换"
+  },
+  "statusUsage": {
+    "toastRefreshed": "已刷新所有 AI 账户额度",
+    "toastRefreshFailed": "刷新额度失败：{{error}}",
+    "updatedJustNow": "刚刚更新",
+    "updatedMinutesAgo": "{{count}} 分钟前更新",
+    "updatedHoursAgo": "{{count}} 小时前更新",
+    "updatedDaysAgo": "{{count}} 天前更新",
+    "bucketTitle": "{{name}} · 剩余 {{pct}}%{{reset}}",
+    "triggerAria": "{{engine}} {{label}} 剩余 {{pct}}%",
+    "triggerTitle": "{{engine}} · {{label}} 剩余 {{pct}}%{{reset}}\n点击查看全部引擎用量",
+    "popoverAria": "各引擎用量",
+    "popoverTitle": "用量 · 所有智能体",
+    "refreshQuota": "刷新额度",
+    "manageAccountWithTokens": "管理 {{name}} 账户 · {{tokens}}",
+    "manageAccount": "管理 {{name}} 账户",
+    "usageDetails": "使用详情与历史",
+    "manageAccounts": "管理账户…"
+  },
+  "cliUpdate": {
+    "triggerUpdating": "正在更新智能体 CLI…",
+    "triggerBusy": "正在执行智能体 CLI 操作…",
+    "triggerUpdatesAvailable": "智能体 CLI 有 {{count}} 个更新可用",
+    "triggerFailed": "智能体 CLI 更新失败，点击查看详情",
+    "popoverTitle": "智能体 CLI 更新",
+    "updating": "更新中…",
+    "updateAll": "全部更新",
+    "close": "关闭",
+    "updated": "已更新",
+    "retry": "重试",
+    "downloadUpdate": "下载更新",
+    "dismiss": "忽略",
+    "sequentialHint": "逐个更新以避免全局安装冲突",
+    "openSettings": "前往设置"
+  },
+  "commandPalette": {
+    "reservations": {
+      "F": "全文搜索",
+      "T": "重新打开标签页",
+      "N": "新建群聊",
+      "V": "粘贴纯文本",
+      "R": "强制刷新",
+      "I": "开发者工具",
+      "Z": "重做",
+      "W": "关闭窗口",
+      "Q": "退出应用"
+    },
+    "shortcutError": {
+      "invalidLetter": "请输入一个英文字母",
+      "reserved": "快捷键已用于「{{label}}」，请换一个字母"
+    },
+    "newProjectSession": "新建项目会话",
+    "sessionCount": "{{count}} 个会话",
+    "appSettings": "应用设置",
+    "workItemsBoard": "工作事项看板",
+    "kind": {
+      "group": "会话组",
+      "project": "项目",
+      "action": "动作",
+      "new": "新建",
+      "run": "执行",
+      "settings": "设置",
+      "item": "工作项",
+      "session": "会话"
+    },
+    "sessionUnavailable": "目标会话已不可用",
+    "dialogAria": "命令面板",
+    "backAria": "返回全部命令",
+    "searchAria": "搜索命令",
+    "placeholderScoped": "筛选目标会话或目录",
+    "placeholderAll": "搜索项目、会话、会话组、设置、工作项或动作",
+    "closeAria": "关闭命令面板",
+    "scopePickDir": "选择执行目录",
+    "scopePickSession": "选择会话",
+    "resultsAria": "命令结果",
+    "empty": "没有匹配的命令",
+    "itemsLoadError": "无法加载工作项，请重新打开面板。",
+    "shortcutInputAria": "命令面板快捷键字母",
+    "saveShortcut": "保存快捷键",
+    "saveShortcutError": "无法写入本机设置",
+    "searchFullText": "搜索消息全文",
+    "footerHints": "↑↓ 选择　Enter 打开　Esc 返回",
+    "editShortcutAria": "修改命令面板快捷键"
+  },
+  "sshHostKey": {
+    "title": "核对主机密钥",
+    "description": "首次连接这台主机。请通过可信渠道向管理员核对以下指纹，确认一致后再接受。",
+    "submitError": "未能发送选择，请重试或取消连接。",
+    "reject": "拒绝",
+    "acceptOnce": "仅本次接受",
+    "acceptAndRemember": "接受并记住"
+  },
+  "sshPassphrase": {
+    "titles": {
+      "password": "输入主机密码",
+      "passphrase": "输入私钥口令",
+      "keyboard-interactive": "主机要求验证"
+    },
+    "labels": {
+      "password": "密码",
+      "passphrase": "私钥口令",
+      "keyboard-interactive": "验证回复"
+    },
+    "invalidReply": "回复包含无效字符或超过 16 KB。",
+    "submitError": "未能发送回复，请重试或取消连接。",
+    "ephemeralHint": "仅用于本次连接，不写入磁盘。",
+    "cancel": "取消连接",
+    "continue": "继续连接"
+  },
+  "inspectorSelect": {
+    "popoverAria": "选择选项",
+    "searchPlaceholder": "搜索选项...",
+    "emptyText": "无匹配项",
+    "collapseOptions": "收起候选项",
+    "expandOptions": "展开候选项",
+    "comboboxEmpty": "无预设匹配，可直接按输入值提交"
+  },
+  "panelResize": {
+    "resizeLeft": "调整左侧栏宽度",
+    "resizeRight": "调整右侧栏宽度"
+  }
+}

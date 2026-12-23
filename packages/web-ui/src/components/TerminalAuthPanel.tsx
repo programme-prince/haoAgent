@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import type {
   TerminalAccessAuditEntry,
   TerminalGrantRecord,
@@ -15,26 +17,26 @@ export interface TerminalAuthBotItem {
 
 const EMPTY_PERMS: TerminalPermissionSet = { read: false, write: false, execute: false };
 
-function summarizePerms(p: TerminalPermissionSet): string {
+function summarizePerms(p: TerminalPermissionSet, t: TFunction<"terminal">): string {
   const list: string[] = [];
-  if (p.read) list.push("读取");
-  if (p.write) list.push("写入");
-  if (p.execute) list.push("执行");
-  return list.length > 0 ? list.join(" / ") : "未授权";
+  if (p.read) list.push(t("auth.permRead"));
+  if (p.write) list.push(t("auth.permWrite"));
+  if (p.execute) list.push(t("auth.permExecute"));
+  return list.length > 0 ? list.join(" / ") : t("auth.permNone");
 }
 
-function decisionLabel(decision: TerminalAccessAuditEntry["decision"]): string {
+function decisionLabel(decision: TerminalAccessAuditEntry["decision"], t: TFunction<"terminal">): string {
   switch (decision) {
     case "allowed":
-      return "已放行";
+      return t("auth.decisions.allowed");
     case "approval_denied":
-      return "审批拒绝";
+      return t("auth.decisions.approval_denied");
     case "blocked_cross_scope":
-      return "拦截跨会话";
+      return t("auth.decisions.blocked_cross_scope");
     case "blocked_takeover":
-      return "接管拦截";
+      return t("auth.decisions.blocked_takeover");
     default:
-      return "已拒绝";
+      return t("auth.decisions.denied");
   }
 }
 
@@ -49,6 +51,7 @@ export function TerminalAuthPanel({
   onGrantsChanged?: (terminalId: string, grants: TerminalGrantRecord[]) => void;
   dismiss: () => void;
 }) {
+  const { t } = useTranslation("terminal");
   const [grants, setGrants] = useState<TerminalGrantRecord[]>([]);
   const [audit, setAudit] = useState<TerminalAccessAuditEntry[]>([]);
   const [drafts, setDrafts] = useState<Record<string, TerminalPermissionSet>>({});
@@ -71,11 +74,11 @@ export function TerminalAuthPanel({
       setDrafts(nextDrafts);
       onGrantsChanged?.(target.id, res.grants);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载终端授权信息失败");
+      setError(err instanceof Error ? err.message : t("auth.errors.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [target.id, channelBots, onGrantsChanged]);
+  }, [target.id, channelBots, onGrantsChanged, t]);
 
   useEffect(() => {
     void load();
@@ -97,7 +100,7 @@ export function TerminalAuthPanel({
       setGrants(res.grants);
       onGrantsChanged?.(target.id, res.grants);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存授权失败");
+      setError(err instanceof Error ? err.message : t("auth.errors.saveFailed"));
     } finally {
       setSavingBotId("");
     }
@@ -112,7 +115,7 @@ export function TerminalAuthPanel({
       setDrafts((prev) => ({ ...prev, [botId]: { ...EMPTY_PERMS } }));
       onGrantsChanged?.(target.id, res.grants);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "撤销授权失败");
+      setError(err instanceof Error ? err.message : t("auth.errors.revokeFailed"));
     } finally {
       setSavingBotId("");
     }
@@ -123,46 +126,49 @@ export function TerminalAuthPanel({
       className="term-options term-auth-panel"
       role="dialog"
       aria-modal="true"
-      aria-label="Bot 终端操作授权"
+      aria-label={t("auth.title")}
     >
       <header>
         <strong className="term-agent-title">
           <IconShield size={15} />
-          <span>Bot 终端操作授权</span>
+          <span>{t("auth.title")}</span>
         </strong>
         <div className="term-agent-head-actions">
           <button
             type="button"
             className="icon-btn"
-            title="刷新授权与审计记录"
-            aria-label="刷新授权与审计记录"
+            title={t("auth.refreshAria")}
+            aria-label={t("auth.refreshAria")}
             disabled={loading}
             onClick={() => void load()}
           >
             <IconRefresh size={14} />
           </button>
-          <button type="button" className="icon-btn" title="关闭" aria-label="关闭" onClick={dismiss}>
+          <button type="button" className="icon-btn" title={t("actions.close")} aria-label={t("actions.close")} onClick={dismiss}>
             <IconClose />
           </button>
         </div>
       </header>
 
       <div className="term-agent-relation" role="note">
-        <strong>默认禁止访问用户手动终端</strong>
+        <strong>{t("auth.noteTitle")}</strong>
         <span>
-          目标：{target.title}
-          {target.pid ? ` · PID ${target.pid}` : ""} · {target.cwd}。授权仅绑定当前终端与当前会话，关闭终端自动撤销，且严禁跨会话/跨工作区访问。
+          {t("auth.noteBody", {
+            title: target.title,
+            pidPart: target.pid ? ` · PID ${target.pid}` : "",
+            cwd: target.cwd,
+          })}
         </span>
       </div>
 
       {target.status !== "running" && (
-        <span role="alert">当前终端未处于运行状态，无法新增授权。</span>
+        <span role="alert">{t("auth.notRunningAlert")}</span>
       )}
       {error && <span role="alert">{error}</span>}
 
       <div className="term-auth-bots">
         {channelBots.length === 0 ? (
-          <div className="term-agent-loading">当前会话暂无可授权的 Bot。</div>
+          <div className="term-agent-loading">{t("auth.emptyBots")}</div>
         ) : (
           channelBots.map((bot) => {
             const activeGrant = grants.find((g) => g.botId === bot.id);
@@ -174,7 +180,7 @@ export function TerminalAuthPanel({
                   <div className="term-agent-card-meta">
                     <strong>{bot.name}</strong>
                     <span className={`term-agent-pill ${activeGrant ? "ok" : "missing"}`}>
-                      {activeGrant ? `已授权：${summarizePerms(activeGrant.permissions)}` : "默认禁止"}
+                      {activeGrant ? t("auth.grantedBadge", { perms: summarizePerms(activeGrant.permissions, t) }) : t("auth.deniedBadge")}
                     </span>
                   </div>
                   {activeGrant && (
@@ -184,7 +190,7 @@ export function TerminalAuthPanel({
                       disabled={busy}
                       onClick={() => void revokeBotGrant(bot.id)}
                     >
-                      撤销授权
+                      {t("auth.revoke")}
                     </button>
                   )}
                 </div>
@@ -193,32 +199,32 @@ export function TerminalAuthPanel({
                   <label className="term-auth-check">
                     <input
                       type="checkbox"
-                      aria-label={`${bot.name} 读取输出`}
+                      aria-label={t("auth.permReadAria", { name: bot.name })}
                       checked={draft.read}
                       disabled={busy || target.status !== "running"}
                       onChange={() => togglePerm(bot.id, "read")}
                     />
-                    <span>读取输出 (read)</span>
+                    <span>{t("auth.permReadLabel")}</span>
                   </label>
                   <label className="term-auth-check">
                     <input
                       type="checkbox"
-                      aria-label={`${bot.name} 写入输入`}
+                      aria-label={t("auth.permWriteAria", { name: bot.name })}
                       checked={draft.write}
                       disabled={busy || target.status !== "running"}
                       onChange={() => togglePerm(bot.id, "write")}
                     />
-                    <span>写入输入 (write)</span>
+                    <span>{t("auth.permWriteLabel")}</span>
                   </label>
                   <label className="term-auth-check">
                     <input
                       type="checkbox"
-                      aria-label={`${bot.name} 执行命令`}
+                      aria-label={t("auth.permExecuteAria", { name: bot.name })}
                       checked={draft.execute}
                       disabled={busy || target.status !== "running"}
                       onChange={() => togglePerm(bot.id, "execute")}
                     />
-                    <span>执行命令 (execute)</span>
+                    <span>{t("auth.permExecuteLabel")}</span>
                   </label>
                 </div>
 
@@ -229,7 +235,7 @@ export function TerminalAuthPanel({
                     disabled={busy || target.status !== "running"}
                     onClick={() => void saveBotGrant(bot.id)}
                   >
-                    {busy ? "保存中…" : "应用权限"}
+                    {busy ? t("auth.saving") : t("auth.apply")}
                   </button>
                 </div>
               </div>
@@ -240,12 +246,12 @@ export function TerminalAuthPanel({
 
       {audit.length > 0 && (
         <div className="term-auth-audit">
-          <strong>近期访问记录</strong>
+          <strong>{t("auth.auditTitle")}</strong>
           <div className="term-auth-audit-list">
             {audit.slice(-6).reverse().map((item) => (
               <div key={item.id} className="term-auth-audit-row" data-decision={item.decision}>
                 <span className={`term-source-tag ${item.decision === "allowed" ? "structured" : "heuristic"}`}>
-                  {decisionLabel(item.decision)}
+                  {decisionLabel(item.decision, t)}
                 </span>
                 <span className="term-auth-audit-text">
                   {item.botId} · {item.permission} · {item.reason}

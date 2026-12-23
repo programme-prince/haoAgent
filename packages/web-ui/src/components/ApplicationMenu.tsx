@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { IconChevronRight, IconMoreHorizontal } from "../icons.js";
 
 declare global {
@@ -7,7 +8,7 @@ declare global {
   }
 }
 
-type Action = { label: string; command: string; edit?: boolean } | { label: string; run: () => void };
+type Action = { key: string; label: string; command: string; edit?: boolean } | { key: string; label: string; run: () => void };
 
 export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onToggleSidebar, onToggleInspector }: {
   onCommands: () => void;
@@ -16,6 +17,7 @@ export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onTogg
   onToggleSidebar: () => void;
   onToggleInspector?: () => void;
 }) {
+  const { t } = useTranslation("menu");
   const popover = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLElement | null>(null);
   const [openGroup, setOpenGroup] = useState("");
@@ -31,39 +33,39 @@ export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onTogg
     return () => document.removeEventListener("focusin", rememberEditor);
   }, []);
 
-  const groups: { label: string; actions: Action[] }[] = [
-    { label: "文件", actions: [
-      { label: "新建 Bot", run: onCreateBot },
-      { label: "新建协作群聊", run: onCreateGroup },
-      { label: "退出 haoAgent", command: "quit" },
+  const groups: { key: string; label: string; actions: Action[] }[] = [
+    { key: "file", label: t("appMenu.groups.file"), actions: [
+      { key: "newBot", label: t("appMenu.actions.newBot"), run: onCreateBot },
+      { key: "newGroup", label: t("appMenu.actions.newGroup"), run: onCreateGroup },
+      { key: "quit", label: t("appMenu.actions.quit"), command: "quit" },
     ] },
-    { label: "编辑", actions: [
-      { label: "撤销", command: "undo", edit: true },
-      { label: "重做", command: "redo", edit: true },
-      { label: "剪切", command: "cut", edit: true },
-      { label: "复制", command: "copy", edit: true },
-      { label: "粘贴", command: "paste", edit: true },
-      { label: "粘贴并匹配样式", command: "pasteAndMatchStyle", edit: true },
-      { label: "全选", command: "selectAll", edit: true },
+    { key: "edit", label: t("appMenu.groups.edit"), actions: [
+      { key: "undo", label: t("appMenu.actions.undo"), command: "undo", edit: true },
+      { key: "redo", label: t("appMenu.actions.redo"), command: "redo", edit: true },
+      { key: "cut", label: t("appMenu.actions.cut"), command: "cut", edit: true },
+      { key: "copy", label: t("appMenu.actions.copy"), command: "copy", edit: true },
+      { key: "paste", label: t("appMenu.actions.paste"), command: "paste", edit: true },
+      { key: "pasteAndMatchStyle", label: t("appMenu.actions.pasteAndMatchStyle"), command: "pasteAndMatchStyle", edit: true },
+      { key: "selectAll", label: t("appMenu.actions.selectAll"), command: "selectAll", edit: true },
     ] },
-    { label: "查看", actions: [
-      { label: "命令面板", run: onCommands },
-      { label: "切换左侧栏", run: onToggleSidebar },
-      ...(onToggleInspector ? [{ label: "切换右侧检查器", run: onToggleInspector }] : []),
-      { label: "刷新", command: "reload" },
-      { label: "强制刷新", command: "forceReload" },
-      { label: "实际大小", command: "resetZoom" },
-      { label: "放大", command: "zoomIn" },
-      { label: "缩小", command: "zoomOut" },
-      { label: "切换全屏", command: "togglefullscreen" },
-      { label: "开发者工具", command: "toggleDevTools" },
+    { key: "view", label: t("appMenu.groups.view"), actions: [
+      { key: "commandPalette", label: t("appMenu.actions.commandPalette"), run: onCommands },
+      { key: "toggleSidebar", label: t("appMenu.actions.toggleSidebar"), run: onToggleSidebar },
+      ...(onToggleInspector ? [{ key: "toggleInspector", label: t("appMenu.actions.toggleInspector"), run: onToggleInspector }] : []),
+      { key: "reload", label: t("appMenu.actions.reload"), command: "reload" },
+      { key: "forceReload", label: t("appMenu.actions.forceReload"), command: "forceReload" },
+      { key: "resetZoom", label: t("appMenu.actions.resetZoom"), command: "resetZoom" },
+      { key: "zoomIn", label: t("appMenu.actions.zoomIn"), command: "zoomIn" },
+      { key: "zoomOut", label: t("appMenu.actions.zoomOut"), command: "zoomOut" },
+      { key: "toggleFullscreen", label: t("appMenu.actions.toggleFullscreen"), command: "togglefullscreen" },
+      { key: "toggleDevTools", label: t("appMenu.actions.toggleDevTools"), command: "toggleDevTools" },
     ] },
-    { label: "窗口", actions: [
-      { label: "最小化", command: "minimize" },
-      { label: "最大化 / 还原", command: "toggleMaximize" },
-      { label: "关闭窗口", command: "close" },
+    { key: "window", label: t("appMenu.groups.window"), actions: [
+      { key: "minimize", label: t("appMenu.actions.minimize"), command: "minimize" },
+      { key: "toggleMaximize", label: t("appMenu.actions.toggleMaximize"), command: "toggleMaximize" },
+      { key: "closeWindow", label: t("appMenu.actions.closeWindow"), command: "close" },
     ] },
-    { label: "帮助", actions: [{ label: "关于 haoAgent", command: "about" }] },
+    { key: "help", label: t("appMenu.groups.help"), actions: [{ key: "about", label: t("appMenu.actions.about"), command: "about" }] },
   ];
 
   const activate = (action: Action) => {
@@ -78,7 +80,7 @@ export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onTogg
 
   return (
     <>
-      <button className="chrome-button" popoverTarget="app-menu" aria-label="应用菜单" title="应用菜单">
+      <button className="chrome-button" popoverTarget="app-menu" aria-label={t("appMenu.ariaLabel")} title={t("appMenu.ariaLabel")}>
         <IconMoreHorizontal size={16} />
       </button>
       <div
@@ -87,24 +89,24 @@ export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onTogg
         id="app-menu"
         popover="auto"
         role="group"
-        aria-label="应用菜单"
+        aria-label={t("appMenu.ariaLabel")}
         onToggle={(event) => { if (!event.currentTarget.matches(":popover-open")) setOpenGroup(""); }}
       >
-        {groups.map(({ label, actions }, index) => {
+        {groups.map(({ key, label, actions }, index) => {
           const available = actions.filter((action) => "run" in action || runNativeCommand);
           if (!available.length) return null;
           const id = "app-submenu-" + index;
-          const open = openGroup === label;
+          const open = openGroup === key;
           return (
-            <div className="app-menu-group" key={label} onPointerEnter={() => setOpenGroup(label)}>
+            <div className="app-menu-group" key={key} onPointerEnter={() => setOpenGroup(key)}>
               <button
                 aria-expanded={open}
                 aria-controls={id}
-                onClick={() => setOpenGroup(label)}
+                onClick={() => setOpenGroup(key)}
                 onKeyDown={(event) => {
                   if (event.key !== "ArrowRight") return;
                   event.preventDefault();
-                  setOpenGroup(label);
+                  setOpenGroup(key);
                   requestAnimationFrame(() => document.getElementById(id)?.querySelector("button")?.focus());
                 }}
               >
@@ -125,7 +127,7 @@ export function ApplicationMenu({ onCommands, onCreateBot, onCreateGroup, onTogg
                 }}
               >
                 {available.map((action) => (
-                  <button key={action.label} onClick={() => activate(action)}>{action.label}</button>
+                  <button key={action.key} onClick={() => activate(action)}>{action.label}</button>
                 ))}
               </div>
             </div>
