@@ -408,8 +408,10 @@ function normalizeSessionApprovalPolicy(
 }
 
 function isDefaultSubsessionName(name: string): boolean {
-  return Object.values(RUNTIME_DISPLAY_LABELS).some(label => name === `${label} 新会话`) ||
-    /^(?:Codex|Claude Code)\s*会话\s*\d+$/i.test(name.trim());
+  const lower = name.trim().toLowerCase();
+  return Object.values(RUNTIME_DISPLAY_LABELS).some(
+    (label) => name === `${label} 新会话` || lower === `${label} new session`.toLowerCase()
+  ) || /^(?:Codex|Claude Code)\s*会话\s*\d+$/i.test(name.trim());
 }
 
 function deriveSessionTitleFromPrompt(raw: string): string {
@@ -773,6 +775,53 @@ export class CollabEngine implements HubBackendBridge {
     return row ? this.rowToChannel(row) : null;
   }
 
+  private currentUiLocale(): "zh-CN" | "en-US" {
+    const pref = this.settingsStore?.getSettings().uiLocale;
+    if (pref === "zh-CN" || pref === "en-US") return pref;
+    let systemLocaleHint = "";
+    try {
+      systemLocaleHint = Intl.DateTimeFormat().resolvedOptions().locale || "";
+    } catch {
+      systemLocaleHint = "";
+    }
+    return resolveUiLocale(pref, systemLocaleHint);
+  }
+
+  private defaultSessionName(runtimeType: string): string {
+    const label = RUNTIME_DISPLAY_LABELS[runtimeType] ?? runtimeType;
+    return this.currentUiLocale() === "en-US" ? `${label} new session` : `${label} 新会话`;
+  }
+
+  private defaultBranchName(label: string, index: number): string {
+    return this.currentUiLocale() === "en-US" ? `${label} branch ${index}` : `${label} 分支 ${index}`;
+  }
+
+  /** Translate auto-generated default session/branch titles to the current UI locale. */
+  private localizeDefaultSessionName(name: string): string {
+    const lower = name.toLowerCase();
+    let sessionLabel: string | null = null;
+    let branch: { label: string; index: string } | null = null;
+    for (const label of Object.values(RUNTIME_DISPLAY_LABELS)) {
+      if (name === `${label} 新会话` || lower === `${label} new session`.toLowerCase()) {
+        sessionLabel = label;
+        break;
+      }
+      for (const prefix of [`${label} 分支 `, `${label} branch `]) {
+        if (lower.startsWith(prefix.toLowerCase())) {
+          const rest = name.slice(prefix.length);
+          if (/^\d+$/.test(rest)) branch = { label, index: rest };
+        }
+      }
+      if (branch) break;
+    }
+    const suffix = sessionLabel || branch ? null : (/^(.+) · (?:分支|branch)$/i.exec(name));
+    if (!sessionLabel && !branch && !suffix) return name;
+    const isEn = this.currentUiLocale() === "en-US";
+    if (sessionLabel) return isEn ? `${sessionLabel} new session` : `${sessionLabel} 新会话`;
+    if (branch) return `${branch.label} ${isEn ? "branch" : "分支"} ${branch.index}`;
+    return `${suffix![1]} · ${isEn ? "branch" : "分支"}`;
+  }
+
   findReusableEmptyBotSession(
     botId: string,
     runtimeType: InteractiveRuntimeType,
@@ -802,7 +851,7 @@ export class CollabEngine implements HubBackendBridge {
     for (const ch of sorted) {
       const row = countStmt.get(ch.id) as { cnt: number } | undefined;
       if ((row?.cnt ?? 0) === 0) {
-        const name = `${RUNTIME_DISPLAY_LABELS[runtimeType]} 新会话`;
+        const name = this.defaultSessionName(runtimeType);
         if (isDefaultSubsessionName(ch.name) && ch.name !== name) return this.updateChannel(ch.id, { name });
         return ch;
       }
@@ -857,10 +906,9 @@ export class CollabEngine implements HubBackendBridge {
     this.db.exec("BEGIN");
     try {
       const effectiveRuntimeType = internalOptions?.runtimeType ?? input.runtimeType;
-      const label = RUNTIME_DISPLAY_LABELS[effectiveRuntimeType] ?? effectiveRuntimeType;
       const channel = this.createChannel({
         type: "dm",
-        name: input.name ?? `${label} 新会话`,
+        name: input.name ?? this.defaultSessionName(effectiveRuntimeType),
         masterBotId: botId,
         memberBotIds: [botId],
         workspaceRoot,
@@ -971,7 +1019,7 @@ export class CollabEngine implements HubBackendBridge {
             ch.memberBotIds[0] === botId &&
             ch.id !== `ch_dm_${botId}`
         ).length;
-        const branchName = options?.name?.trim() || `${label} 分支 ${existingCount + 1}`;
+        const branchName = options?.name?.trim() || this.defaultBranchName(label, existingCount + 1);
         newChannel = this.createChannel({
           type: "dm",
           name: branchName,
@@ -997,7 +1045,7 @@ export class CollabEngine implements HubBackendBridge {
         this.db.prepare("UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ?, host_id = ? WHERE id = ?")
           .run(source.session?.parentSessionId ?? null, source.projectId ?? null, source.worktreeBranch ?? null, source.hostId ?? null, newChannel.id);
       } else {
-        const branchName = options?.name?.trim() || `${source.name} · 分支`;
+        const branchName = options?.name?.trim() || `${source.name} · ${this.currentUiLocale() === "en-US" ? "branch" : "分支"}`;
         newChannel = this.createChannel({
           type: "group",
           name: branchName,
@@ -8554,16 +8602,7 @@ export class CollabEngine implements HubBackendBridge {
     remoteHealth?: RuntimeHealthInfo[],
     tunnelPort?: number
   ): Promise<string> {
-    let systemLocaleHint = "";
-    try {
-      systemLocaleHint = Intl.DateTimeFormat().resolvedOptions().locale || "";
-    } catch {
-      systemLocaleHint = "";
-    }
-    const promptLocale = resolveUiLocale(
-      this.settingsStore?.getSettings().uiLocale,
-      systemLocaleHint
-    );
+    const promptLocale = this.currentUiLocale();
     const parts: string[] = [
       buildSharedSystemPrompt(promptLocale),
       `## 当前身份与人设（SOUL.md，优先级低于用户当前明确请求）\n- Bot ID: \`${bot.id}\`\n- 名称: ${bot.name}\n- 角色定位: ${bot.role}\n\n${bot.persona}`,
@@ -8964,7 +9003,7 @@ export class CollabEngine implements HubBackendBridge {
         externalSessionRuntime: settings.saved_external_session_id ? (settings.saved_runtime ?? undefined) : undefined,
         externalSessionCwd: settings.saved_external_session_id ? (settings.saved_cwd || undefined) : undefined,
       } }),
-      name: row.name,
+      name: this.localizeDefaultSessionName(row.name),
       projectId: row.project_id ?? undefined,
       hostId: row.host_id ?? undefined,
       worktreeBranch: row.worktree_branch ?? undefined,

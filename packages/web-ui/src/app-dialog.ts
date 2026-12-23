@@ -1,3 +1,5 @@
+import { tr } from "./i18n/tr.js";
+
 export interface ConfirmDialogOptions {
   title?: string;
   confirmLabel?: string;
@@ -111,10 +113,10 @@ export function confirmDialog(message: string, options: ConfirmDialogOptions = {
   return enqueue<boolean>({
     id: nextDialogId++,
     kind: "confirm",
-    title: options.title ?? "确认操作",
+    title: options.title ?? tr("common:dialog.confirmTitle"),
     message,
-    confirmLabel: options.confirmLabel ?? "继续",
-    cancelLabel: options.cancelLabel ?? "取消",
+    confirmLabel: options.confirmLabel ?? tr("common:dialog.confirmAction"),
+    cancelLabel: options.cancelLabel ?? tr("common:actions.cancel"),
     danger: Boolean(options.danger),
     resolve: () => {},
   });
@@ -131,9 +133,9 @@ export function alertDialog(message: string, options: AlertDialogOptions = {}): 
   return enqueue<void>({
     id: nextDialogId++,
     kind: "alert",
-    title: options.title ?? "提示",
+    title: options.title ?? tr("common:dialog.alertTitle"),
     message,
-    confirmLabel: options.confirmLabel ?? "知道了",
+    confirmLabel: options.confirmLabel ?? tr("common:dialog.alertAction"),
     resolve: () => {},
   });
 }
@@ -152,12 +154,12 @@ export function promptDialog(
   return enqueue<string | null>({
     id: nextDialogId++,
     kind: "prompt",
-    title: options.title ?? "输入内容",
+    title: options.title ?? tr("common:dialog.promptTitle"),
     message,
     defaultValue,
     placeholder: options.placeholder ?? "",
-    confirmLabel: options.confirmLabel ?? "应用",
-    cancelLabel: options.cancelLabel ?? "取消",
+    confirmLabel: options.confirmLabel ?? tr("common:dialog.promptAction"),
+    cancelLabel: options.cancelLabel ?? tr("common:actions.cancel"),
     resolve: () => {},
   });
 }

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "./i18n/index.js";
 import {
   alertDialog,
   confirmDialog,
@@ -11,14 +12,42 @@ import {
 describe("app-dialog", () => {
   const unsubscribers: Array<() => void> = [];
 
-  afterEach(() => {
+  afterEach(async () => {
     while (getActiveAppDialog()) {
       dismissActiveAppDialog(null);
     }
     while (unsubscribers.length) {
       unsubscribers.pop()?.();
     }
+    await i18n.changeLanguage("zh-CN");
     vi.restoreAllMocks();
+  });
+
+  it("localizes default dialog titles and buttons", async () => {
+    unsubscribers.push(subscribeAppDialog(() => {}));
+    await i18n.changeLanguage("en-US");
+    const confirm = confirmDialog("Close?");
+    expect(getActiveAppDialog()).toMatchObject({
+      title: "Confirm action",
+      confirmLabel: "Continue",
+      cancelLabel: "Cancel",
+    });
+    dismissActiveAppDialog(false);
+    await expect(confirm).resolves.toBe(false);
+
+    const alert = alertDialog("Oops");
+    expect(getActiveAppDialog()).toMatchObject({ title: "Notice", confirmLabel: "OK" });
+    dismissActiveAppDialog();
+    await expect(alert).resolves.toBeUndefined();
+
+    const prompt = promptDialog("Name?");
+    expect(getActiveAppDialog()).toMatchObject({
+      title: "Enter text",
+      confirmLabel: "Apply",
+      cancelLabel: "Cancel",
+    });
+    dismissActiveAppDialog(null);
+    await expect(prompt).resolves.toBeNull();
   });
 
   it("queues confirm, alert, and prompt dialogs in FIFO order without native popups", async () => {

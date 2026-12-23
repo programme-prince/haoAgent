@@ -85,7 +85,13 @@
     "noAvailableAgent": "No available Agent detected"
   },
   "dialog": {
-    "closeAria": "Close dialog"
+    "closeAria": "Close dialog",
+    "confirmTitle": "Confirm action",
+    "confirmAction": "Continue",
+    "alertTitle": "Notice",
+    "alertAction": "OK",
+    "promptTitle": "Enter text",
+    "promptAction": "Apply"
   },
   "errorBoundary": {
     "unknownError": "Unknown rendering error",
