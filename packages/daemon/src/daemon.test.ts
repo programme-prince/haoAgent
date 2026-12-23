@@ -832,7 +832,11 @@ describe("haoAgent Daemon end-to-end", () => {
       const result = await engine.runBotTurn({ botId: bot.id, channel, prompt: "居中", traceId: "empty-dm-twice", parentMessageId: null, hopDepth: 0 });
       expect(turns).toBe(2);
       expect(result.message.status).toBe("error");
-      expect(result.message.content).toContain("自动重试一次后仍为空");
+      expect(result.message.content).toBe("");
+      expect(result.message.error).toMatchObject({
+        code: "EMPTY_REPLY",
+        params: { runtimeType: "claude-sdk", attempt: 2, unsafe: "0", wake: "0" },
+      });
       expect(db.prepare("SELECT attempt, action FROM empty_turns ORDER BY attempt").all())
         .toEqual([{ attempt: 1, action: "retry" }, { attempt: 2, action: "failed" }]);
     } finally { db.close(); }
@@ -869,7 +873,11 @@ describe("haoAgent Daemon end-to-end", () => {
       }
       if (mode === "exhaust") {
         expect(replies[0].status).toBe("error");
-        expect(replies[0].content).toContain("自动重试一次后仍为空");
+        expect(replies[0].content).toBe("");
+        expect(replies[0].error).toMatchObject({
+          code: "EMPTY_REPLY",
+          params: { attempt: 2, wake: "1" },
+        });
         expect(db.prepare("SELECT action FROM empty_turns ORDER BY attempt").all()).toEqual([{action:"retry"},{action:"failed"}]);
         engine.recoverCollaboration();
         await flushImmediate();

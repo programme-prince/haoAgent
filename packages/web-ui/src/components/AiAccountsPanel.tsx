@@ -48,6 +48,11 @@ import {
   remainingPercent,
 } from "./ai-account-shared.js";
 import { CustomApiAccountModal } from "./CustomApiAccountModal.js";
+import {
+  localizeAuthDetail,
+  localizePlanLabel,
+  localizeProviderSubtitle,
+} from "../i18n/daemon-compat.js";
 
 interface AiAccountsPanelProps {
   runtimes: RuntimeHealthInfo[];
@@ -482,7 +487,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         (acc) =>
           acc.displayName?.toLowerCase().includes(q) ||
           acc.email?.toLowerCase().includes(q) ||
-          acc.planLabel?.toLowerCase().includes(q)
+          acc.planLabel?.toLowerCase().includes(q) ||
+          localizePlanLabel(acc.planLabel)?.toLowerCase().includes(q)
       );
     });
   }, [searchQuery, snapshot]);
@@ -698,7 +704,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
 
                 {isOpen && (
                   <div className="ai-provider-body">
-                    <p className="ai-provider-subtitle">{group.subtitle}</p>
+                    <p className="ai-provider-subtitle">
+                      {localizeProviderSubtitle(group.provider, group.subtitle)}
+                    </p>
 
                     {!cliAvailable && (
                       <div className="ai-account-cli-missing">
@@ -871,7 +879,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 )}
                                 {group.systemDefaultStatus?.planLabel && (
                                   <span className="ai-account-badge plan">
-                                    {group.systemDefaultStatus.planLabel}
+                                    {localizePlanLabel(group.systemDefaultStatus.planLabel)}
                                   </span>
                                 )}
                                 {group.systemDefaultStatus && (
@@ -887,7 +895,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                               <div className="ai-account-sub">
                                 <span>
                                   {group.systemDefaultStatus?.email ||
-                                    group.systemDefaultStatus?.detail ||
+                                    localizeAuthDetail(group.systemDefaultStatus?.detail) ||
                                     t("panel.account.systemDefaultDesc")}
                                 </span>
                               </div>
@@ -934,7 +942,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             account.authDetail.includes(account.email)
                         );
                         const subDetail =
-                          !showSubEmail && !redundantDetail ? account.authDetail : null;
+                          !showSubEmail && !redundantDetail
+                            ? localizeAuthDetail(account.authDetail)
+                            : null;
                         const keyMask = isCustomApi ? account.customApi?.apiKeyMask : null;
                         const hasSubLine = Boolean(
                           showSubEmail || subDetail || keyMask || group.accounts.length > 1
@@ -957,7 +967,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     <span className="ai-account-badge current">{t("panel.account.currentBadge")}</span>
                                   )}
                                   {account.planLabel && (
-                                    <span className="ai-account-badge plan">{account.planLabel}</span>
+                                    <span className="ai-account-badge plan">
+                                      {localizePlanLabel(account.planLabel)}
+                                    </span>
                                   )}
                                   <span className={`ai-account-badge ${badge.tone}`}>
                                     {badge.label}

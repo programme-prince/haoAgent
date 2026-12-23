@@ -12,6 +12,7 @@ import {
 import { parseSystemSubsessionNotice, summarizeClientText } from "./components/SubsessionCard.js";
 import { extractMessagePlanSteps, normalizePlanStepStatus } from "./plan-steps.js";
 import { tr } from "./i18n/tr.js";
+import { formatMessageError, localizeRuntimeNotice } from "./i18n/daemon-compat.js";
 
 export type TimelineFilter = "all" | "collab" | "issues";
 
@@ -673,6 +674,7 @@ export function buildCollaborationTimeline(params: {
     const isCollabBotReply = isGroup && (msg.hopDepth > 0 || activeChannel.memberBotIds.length > 1);
     if (taskView && !isIssue && !isCollabBotReply) continue;
     const contentSummary = summarizeText(msg.content);
+    const errorSummary = contentSummary ? "" : summarizeText(formatMessageError(msg.error));
     const hasOnlyCollabBlocks = blocks.some(b => b.type === "subsession" || b.type === "bot_dispatch") && !contentSummary;
     const isStreaming = msg.status === "streaming" || msg.status === "queued";
     if (hasOnlyCollabBlocks && !isStreaming && !isIssue) {
@@ -700,12 +702,14 @@ export function buildCollaborationTimeline(params: {
       summary:
         contentSummary ||
         (isStreaming
-          ? msg.runtimeNotice || tr("activity:timelineLib.thinking")
-          : isIssue
+          ? localizeRuntimeNotice(msg.runtimeNotice, msg.runtimeNoticeMeta) ||
+            tr("activity:timelineLib.thinking")
+          : errorSummary || (isIssue
             ? tr("activity:timelineLib.replyInterrupted")
-            : tr("activity:timelineLib.noTextOutput")),
+            : tr("activity:timelineLib.noTextOutput"))),
       statusText: isStreaming
-        ? msg.runtimeNotice || tr("activity:timelineLib.generating")
+        ? localizeRuntimeNotice(msg.runtimeNotice, msg.runtimeNoticeMeta) ||
+          tr("activity:timelineLib.generating")
         : msg.status === "error"
           ? tr("activity:timelineLib.replyFailed")
           : msg.status === "blocked"

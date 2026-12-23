@@ -416,5 +416,32 @@
     "roundEndedUnfinished": "Turn ended · not wrapped up",
     "batchLabel": "{{title}} · {{finished}}/{{total}} finished",
     "defaultBatchTitle": "Dispatch task"
+  },
+  "daemonNotices": {
+    "waitingNext": "Waiting for next response",
+    "waitingResume": "Waiting to continue",
+    "waitingAfterInterjection": "Interjection received, waiting for next response",
+    "compacting": "Compacting context",
+    "stallTool": "Tool \"{{tool}}\" has been running for over 90 seconds without new progress (a full test or build may legitimately take this long; the native request is not interrupted automatically — stop manually if needed).",
+    "stallCompacting": "Context compaction has been running for over 90 seconds without a completion notice; the native request is not interrupted automatically — keep waiting or stop and retry manually.",
+    "stallModel": "No new output or progress for over 90 seconds — possibly a long reasoning step or a silently dropped upstream stream; the native request is not interrupted automatically — stop and retry manually if needed.",
+    "acpResumeFallback": "This ACP agent does not support resuming or the original session no longer exists; a new session was created.",
+    "claudeRetry": "Claude Code request failed ({{cause}}); retrying in {{delay}}s ({{attempt}}/{{max}}). Check your network or relay service.",
+    "codexReconnecting": "Codex is reconnecting — check your network or relay service. {{detail}}",
+    "codexRequestFailed": "Codex request failed",
+    "openCodeRetry": "OpenCode request failed ({{cause}}); retrying in {{delay}}s (attempt {{attempt}}). Check your network or relay service.",
+    "openCodeRetrying": "OpenCode is retrying (attempt {{attempt}}, in about {{delay}}s): {{message}}",
+    "openCodeUpstreamError": "upstream rate limit or network error",
+    "sshForwardUnavailable": "Remote SSH reverse forwarding is unavailable, so haoagent-hub tools cannot be used this turn. Check the sshd AllowTcpForwarding setting.",
+    "accountSwitched": "Account \"{{from}}\" reached its usage limit; switched to \"{{to}}\" and retrying…",
+    "accountSwitchRebuildFailed": "Switched to account \"{{to}}\", but rebuilding the session failed: {{error}}",
+    "accountSwitchSkipped": "Automatic account switch skipped: {{reason}}",
+    "failoverReasonAllCoolingDown": "All saved accounts are cooling down; continue after quota resets.",
+    "failoverReasonAllPaused": "Other accounts have auto-switch paused; resume them in Settings → AI Accounts.",
+    "failoverReasonNotSignedIn": "Other accounts have not finished signing in, so they cannot be switched to automatically.",
+    "failoverReasonNoOtherAccount": "Only one account is configured, so there is no other account to switch to.",
+    "failoverReasonSwitchFailed": "Failed to switch to another account.",
+    "emptyReplyRetryWake": "Main session returned an empty result; retrying sub-session report (1/1)…",
+    "emptyReplyRetry": "Turn returned an empty result; automatically retrying (1/1)…"
   }
 }

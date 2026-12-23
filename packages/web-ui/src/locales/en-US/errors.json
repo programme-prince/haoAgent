@@ -34,7 +34,17 @@
     "emptyReply": "Engine did not return a valid reply",
     "emptyReplyRuntime": "Engine did not return a valid reply ({{runtimeType}}). {{detail}}",
     "emptyReplyWakeRetained": "Sub-session callback result has been retained.",
+    "emptyReplyUnsafe": "Execution activity was detected, so automatic retry was skipped; review the result first.",
+    "emptyReplyAfterRetry": "Still empty after one automatic retry.",
+    "emptyReplyNoContent": "No assistant text was produced this turn.",
     "codexThreadBusy": "Session is currently in use by another Codex client",
-    "mainSessionEmptyRetry": "Main session returned an empty result, retrying…"
+    "codexThreadBusyWithThread": "Session is currently in use by another Codex client (thread {{threadId}})",
+    "codexThreadBusyHint": "This session is open in the Codex desktop app or CLI. Codex allows only one writer per session at a time. Close the session in the other client, then retry.",
+    "mainSessionEmptyRetry": "Main session returned an empty result, retrying…",
+    "accountSwitchRetryFailed": "Switched to account \"{{toLabel}}\", but rebuilding the session failed: {{detail}}",
+    "codexRequestFailed": "Codex request failed",
+    "openCodeQuota": "The current model's quota is exhausted. Switch to an available model in the main session and retry.",
+    "executionFailed": "Execution failed: {{detail}}",
+    "runtimeError": "Runtime error: {{code}}"
   }
 }

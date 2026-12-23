@@ -41,6 +41,7 @@ import {
   CreateAutomationInputSchema,
   CreateBotInputSchema,
   CreateChannelInputSchema,
+  CODEX_THREAD_BUSY_NOTICE,
   DEFAULT_MAX_BOT_TURNS,
   EMPTY_REPLY_NOTICE,
   NO_REPLY_TOKEN,
@@ -59,7 +60,8 @@ import {
   sideChatEngine,
   supportsRuntimeApprovalPolicy,
   supportsRuntimeNativeContext,
-  SHARED_SYSTEM_PROMPT_BASE,
+  buildSharedSystemPrompt,
+  resolveUiLocale,
   USER_MEMORY_SCOPE,
   botMemoryScope,
   validRemoteCwd,
@@ -106,6 +108,7 @@ import {
   type InteractiveRuntimeType,
   type McpServerConfig,
   type MemoryCategory,
+  type MessageErrorInfo,
   type MessageRecord,
   type MessageRevisionPatch,
   type MessageRevisionRecord,
@@ -213,6 +216,7 @@ interface MessageRow {
   tool_calls_json: string;
   blocks_json?: string;
   attachments_json: string;
+  error_json?: string | null;
   status: MessageRecord["status"];
   source_gateway: GatewaySource;
   created_at: string;
@@ -309,6 +313,41 @@ function isSilentReplyTurn(params: BotTurnParams): boolean {
 }
 
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
+
+/** Structured error codes that adapters may attach to thrown errors (as opposed to `code: "error"` events). */
+const STRUCTURED_ERROR_CODES = new Set([
+  "ACCOUNT_SWITCH_RETRY_FAILED",
+  "CODEX_THREAD_BUSY",
+  "CODEX_REQUEST_FAILED",
+  "OPENCODE_QUOTA_ERROR",
+]);
+
+/** Rebuild a plain-text diagnostic from a persisted structured message error (recovery/callback paths). */
+function describeMessageError(error: MessageErrorInfo | null | undefined): string {
+  if (!error) return "";
+  switch (error.code) {
+    case "EMPTY_REPLY":
+      return EMPTY_REPLY_NOTICE;
+    case "CODEX_THREAD_BUSY":
+      return CODEX_THREAD_BUSY_NOTICE;
+    case "CODEX_REQUEST_FAILED":
+      return "Codex 请求失败";
+    case "OPENCODE_QUOTA_ERROR":
+      return "当前模型额度已用尽，请在主会话切换可用模型后重试。";
+    default:
+      return error.detail || error.code;
+  }
+}
+
+function parseStoredMessageError(raw: unknown): MessageErrorInfo | undefined {
+  if (typeof raw !== "string" || !raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as MessageErrorInfo;
+    return parsed && typeof parsed.code === "string" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const RUNTIME_DISPLAY_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
 
@@ -971,8 +1010,8 @@ export class CollabEngine implements HubBackendBridge {
 
       const insertStmt = this.db.prepare(
         `INSERT INTO messages
-         (id, channel_id, trace_id, parent_message_id, sender_type, sender_bot_id, target_bot_id, hop_depth, content, thought, tool_calls_json, blocks_json, attachments_json, status, source_gateway, created_at, updated_at, group_reply_mode)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, channel_id, trace_id, parent_message_id, sender_type, sender_bot_id, target_bot_id, hop_depth, content, thought, tool_calls_json, blocks_json, attachments_json, error_json, status, source_gateway, created_at, updated_at, group_reply_mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const copiedIds = new Map<string, string>();
       const copyPrefix = makeSortableId("msg");
@@ -997,6 +1036,7 @@ export class CollabEngine implements HubBackendBridge {
           row.tool_calls_json,
           row.blocks_json ?? "[]",
           row.attachments_json,
+          row.error_json ?? null,
           status,
           row.source_gateway,
           row.created_at,
@@ -1331,6 +1371,7 @@ export class CollabEngine implements HubBackendBridge {
           targetBotId: msg.targetBotId,
           content: msg.content,
           status: msg.status,
+          ...(msg.error ? { error: msg.error } : {}),
           createdAt: msg.createdAt,
         })
       );
@@ -3226,7 +3267,10 @@ export class CollabEngine implements HubBackendBridge {
       return Boolean(row);
     };
 
-    const repositionBotMessageToTail = (status: MessageRecord["status"]): MessageRecord => {
+    const repositionBotMessageToTail = (
+      status: MessageRecord["status"],
+      error?: MessageErrorInfo | null
+    ): MessageRecord => {
       const oldId = botMessage.id;
       const fresh = this.writeTimelineTransaction(() => {
         const message = this.insertMessage({
@@ -3242,6 +3286,7 @@ export class CollabEngine implements HubBackendBridge {
           toolCalls: Array.from(toolCallsMap.values()),
           blocks: blocks.map((b) => ({ ...b })),
           attachments: botMessage.attachments,
+          ...(error ? { error } : {}),
           status,
           sourceGateway: botMessage.sourceGateway,
         }, { originalStart: botMessage.createdAt, publish: false });
@@ -3393,6 +3438,8 @@ export class CollabEngine implements HubBackendBridge {
     let emptyReply = false;
     let finalStatus: MessageRecord["status"] = "done";
     let lastTurnError = "";
+    let lastErrorDisplay = "";
+    let turnError: MessageErrorInfo | undefined;
     let lastPersistedAt = 0;
     let runtimeNotice: string | undefined;
     let runtimeNoticeMeta: RuntimeNoticeMeta | undefined;
@@ -3493,6 +3540,35 @@ export class CollabEngine implements HubBackendBridge {
         notice,
         ...(nextMeta ? { meta: nextMeta } : {}),
       });
+    };
+
+    const buildMessageError = (
+      ev: Extract<RuntimeEvent, { type: "error" }>
+    ): MessageErrorInfo => {
+      if (ev.code === "EMPTY_REPLY") {
+        return { code: "EMPTY_REPLY", ...(ev.params ? { params: ev.params } : {}) };
+      }
+      if (ev.code === "ACCOUNT_SWITCH_RETRY_FAILED") {
+        const params = { ...(ev.params ?? {}) };
+        const rawDetail = params.detail;
+        delete params.detail;
+        return {
+          code: "ACCOUNT_SWITCH_RETRY_FAILED",
+          ...(Object.keys(params).length > 0 ? { params } : {}),
+          ...(typeof rawDetail === "string" && rawDetail ? { detail: rawDetail } : {}),
+        };
+      }
+      if (ev.code === "CODEX_THREAD_BUSY" || ev.code === "OPENCODE_QUOTA_ERROR") {
+        return { code: ev.code, ...(ev.params ? { params: ev.params } : {}) };
+      }
+      if (ev.code === "CODEX_TURN_ERROR" && ev.message.trim() === "Codex 请求失败") {
+        return { code: "CODEX_REQUEST_FAILED" };
+      }
+      return {
+        code: ev.code || "RUNTIME_ERROR",
+        ...(ev.params ? { params: ev.params } : {}),
+        ...(ev.message ? { detail: ev.message } : {}),
+      };
     };
 
     const setLiveActivityPhase = (phase: "thinking" | "compacting", customMessage?: string) => {
@@ -4067,6 +4143,10 @@ export class CollabEngine implements HubBackendBridge {
                     type: "error",
                     code: "ACCOUNT_SWITCH_RETRY_FAILED",
                     message: `已切换至账号「${failover.toLabel}」，但重建会话失败：${switchErr instanceof Error ? switchErr.message : String(switchErr)}`,
+                    params: {
+                      toLabel: failover.toLabel ?? "",
+                      detail: switchErr instanceof Error ? switchErr.message : String(switchErr),
+                    },
                   };
                   yield { type: "turn_complete", stopReason: "error", finalText: "" };
                   return;
@@ -4110,7 +4190,17 @@ export class CollabEngine implements HubBackendBridge {
           if (!retry) {
             emptyReply = true;
             const detail = unsafe ? "检测到执行活动，未自动重试，请先核对执行结果。" : attempt > 1 ? "自动重试一次后仍为空。" : "本轮未生成正文。";
-            yield { type: "error", code: "EMPTY_REPLY", message: `${EMPTY_REPLY_NOTICE}（${runtimeType}）。${detail}${wake ? "分会话回报已保留。" : ""}` };
+            yield {
+              type: "error",
+              code: "EMPTY_REPLY",
+              message: `${EMPTY_REPLY_NOTICE}（${runtimeType}）。${detail}${wake ? "分会话回报已保留。" : ""}`,
+              params: {
+                runtimeType,
+                unsafe: unsafe ? "1" : "0",
+                attempt,
+                wake: wake ? "1" : "0",
+              },
+            };
             return;
           }
           yield { type: "runtime_notice", message: wake
@@ -4487,9 +4577,8 @@ export class CollabEngine implements HubBackendBridge {
           finalStatus = "error";
           lastTurnError = lastTurnError ? `${lastTurnError}\n${ev.message}` : ev.message;
           const errLine = `⚠️ ${ev.message}`;
-          content = content ? `${content}\n\n${errLine}` : errLine;
-          const lastBlock = blocks[blocks.length - 1];
-          appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
+          lastErrorDisplay = lastErrorDisplay ? `${lastErrorDisplay}\n\n${errLine}` : errLine;
+          turnError = turnError ?? buildMessageError(ev);
         } else if (ev.type === "turn_complete") {
           approvalLifetime.abort();
           clearStallTimer();
@@ -4511,9 +4600,23 @@ export class CollabEngine implements HubBackendBridge {
       if (!signal.aborted) {
         lastTurnError = lastTurnError ? `${lastTurnError}\n${msg}` : msg;
         const errLine = `⚠️ 执行失败: ${msg}`;
-        content = content ? `${content}\n\n${errLine}` : errLine;
-        const lastBlock = blocks[blocks.length - 1];
-        appendTimelineBlock(blocks, "text", lastBlock && lastBlock.type === "text" ? `\n\n${errLine}` : errLine);
+        lastErrorDisplay = lastErrorDisplay ? `${lastErrorDisplay}\n\n${errLine}` : errLine;
+        // Only adapters' explicit structured error codes should drive localized error rendering;
+        // generic thrown errors (e.g. Node errno codes like ENOENT) must keep their message as detail.
+        const errObj = err as { code?: unknown; params?: unknown } | null;
+        const errCode =
+          typeof errObj?.code === "string" && STRUCTURED_ERROR_CODES.has(errObj.code) ? errObj.code : "";
+        const errParams =
+          errObj?.params && typeof errObj.params === "object" && !Array.isArray(errObj.params)
+            ? (errObj.params as Record<string, string | number | boolean>)
+            : undefined;
+        turnError = turnError ?? (errCode && errParams
+          ? {
+              code: errCode,
+              params: errParams,
+              ...(errCode === "ACCOUNT_SWITCH_RETRY_FAILED" ? { detail: msg } : {}),
+            }
+          : { code: "EXECUTION_FAILED", detail: msg });
       }
     } finally {
       // A turn that ends without its authoritative roll-up (error, cancel, empty reply)
@@ -4653,14 +4756,19 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     const finalBlocks = blocks.map((b) => ({ ...b }));
+    const finalError: MessageErrorInfo | null =
+      finalStatus === "error"
+        ? (turnError ?? { code: "RUNTIME_ERROR", ...(lastTurnError ? { detail: lastTurnError } : {}) })
+        : null;
     const updated = !params.reservedReply && hasNewerChannelMessage(botMessage.id)
-      ? repositionBotMessageToTail(finalStatus)
+      ? repositionBotMessageToTail(finalStatus, finalError)
       : this.updateMessage(botMessage.id, {
           content,
           thought,
           toolCalls: Array.from(toolCallsMap.values()),
           blocks: finalBlocks,
           status: finalStatus,
+          error: finalError,
         });
     this.liveStreamingMessages.delete(botMessage.id);
     this.liveStreamingMessages.delete(updated.id);
@@ -4710,13 +4818,17 @@ export class CollabEngine implements HubBackendBridge {
       status: finalStatus,
       finalContent: content,
       blocks: finalBlocks,
+      ...(updated.error ? { error: updated.error } : {}),
     });
 
     if (params.channel.type === "group") {
       this.syncGroupChatLog(params.channel.id);
     }
 
-    return { message: updated, finalText: content, suppressed: false, emptyReply };
+    const failureText = finalStatus === "error" && lastErrorDisplay
+      ? (content ? `${content}\n\n${lastErrorDisplay}` : lastErrorDisplay)
+      : "";
+    return { message: updated, finalText: failureText || content, suppressed: false, emptyReply };
   }
 
   // ── HubBackendBridge 实现（供内置 Hub MCP Server 调用） ─────────
@@ -5339,12 +5451,14 @@ export class CollabEngine implements HubBackendBridge {
   private recoverBotDispatches(): void {
     for (const row of this.db.prepare("SELECT * FROM bot_dispatches WHERE terminal_json IS NULL").all() as unknown as DispatchRow[]) {
       const target = row.target_message_id
-        ? this.db.prepare("SELECT status, content, updated_at FROM messages WHERE id = ?").get(row.target_message_id)
+        ? this.db.prepare("SELECT status, content, error_json, updated_at FROM messages WHERE id = ?").get(row.target_message_id)
         : undefined;
       const targetFinished = target?.status === "done" || target?.status === "error" || target?.status === "cancelled";
       const status = target?.status === "done" ? "completed" : target?.status === "error" ? "error" : "cancelled";
       const sent = JSON.parse(row.sent_json) as BotDispatchTimelineBlock;
-      const rawText = targetFinished ? String(target.content) : "服务重启，Bot 委派执行中断";
+      const rawText = targetFinished
+        ? (String(target.content) || describeMessageError(parseStoredMessageError(target.error_json)) || "执行失败")
+        : "服务重启，Bot 委派执行中断";
       const text =
         targetFinished && sent.sessionMode && sent.sessionMode !== "inline"
           ? extractGroupResultSummary(rawText) || rawText
@@ -6709,10 +6823,15 @@ export class CollabEngine implements HubBackendBridge {
   recoverCollaboration(): void {
     this.recoverBotDispatches();
     for (const task of this.db.prepare("SELECT id, child_id FROM subsession_tasks WHERE state = 'running'").all()) {
-      const message = this.db.prepare(`SELECT status, content FROM messages WHERE trace_id = ? AND channel_id = ?
-        AND sender_type = 'bot' ORDER BY id DESC LIMIT 1`).get(task.id, task.child_id);
+      const message = this.db.prepare(`SELECT status, content, error_json FROM messages WHERE trace_id = ? AND channel_id = ?
+        AND sender_type = 'bot' ORDER BY id DESC LIMIT 1`).get(task.id, task.child_id) as
+        | { status: string; content: string; error_json?: string | null }
+        | undefined;
       const settled = message && message.status !== "streaming";
-      this.finishTask(String(task.id), settled ? String(message.status) : "cancelled", settled ? String(message.content) : "服务重启，分会话执行中断");
+      this.finishTask(String(task.id), settled ? String(message.status) : "cancelled",
+        settled
+          ? (String(message.content) || describeMessageError(parseStoredMessageError(message.error_json)) || "执行失败")
+          : "服务重启，分会话执行中断");
     }
     this.db.exec(`UPDATE subsession_tasks SET delivery = CASE WHEN EXISTS (
       SELECT 1 FROM messages WHERE channel_id = parent_id AND trace_id = COALESCE(wake_trace_id, 'wake_' || subsession_tasks.id)
@@ -8435,8 +8554,18 @@ export class CollabEngine implements HubBackendBridge {
     remoteHealth?: RuntimeHealthInfo[],
     tunnelPort?: number
   ): Promise<string> {
+    let systemLocaleHint = "";
+    try {
+      systemLocaleHint = Intl.DateTimeFormat().resolvedOptions().locale || "";
+    } catch {
+      systemLocaleHint = "";
+    }
+    const promptLocale = resolveUiLocale(
+      this.settingsStore?.getSettings().uiLocale,
+      systemLocaleHint
+    );
     const parts: string[] = [
-      SHARED_SYSTEM_PROMPT_BASE,
+      buildSharedSystemPrompt(promptLocale),
       `## 当前身份与人设（SOUL.md，优先级低于用户当前明确请求）\n- Bot ID: \`${bot.id}\`\n- 名称: ${bot.name}\n- 角色定位: ${bot.role}\n\n${bot.persona}`,
     ];
 
@@ -8604,8 +8733,8 @@ export class CollabEngine implements HubBackendBridge {
     this.db
       .prepare(
         `INSERT INTO messages
-         (id, channel_id, trace_id, parent_message_id, sender_type, sender_bot_id, target_bot_id, hop_depth, content, thought, tool_calls_json, blocks_json, attachments_json, status, source_gateway, created_at, updated_at, group_reply_mode)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (id, channel_id, trace_id, parent_message_id, sender_type, sender_bot_id, target_bot_id, hop_depth, content, thought, tool_calls_json, blocks_json, attachments_json, error_json, status, source_gateway, created_at, updated_at, group_reply_mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -8621,6 +8750,7 @@ export class CollabEngine implements HubBackendBridge {
         JSON.stringify(params.toolCalls),
         JSON.stringify(params.blocks ?? []),
         JSON.stringify(params.attachments),
+        params.error ? JSON.stringify(params.error) : null,
         params.status,
         params.sourceGateway,
         options?.originalStart ?? now,
@@ -8650,9 +8780,10 @@ export class CollabEngine implements HubBackendBridge {
 
   private startReservedReply(reply: MessageRecord): MessageRecord {
     const now = new Date().toISOString();
-    this.db.prepare("UPDATE messages SET status = 'streaming', created_at = ?, updated_at = ? WHERE id = ?")
+    this.db.prepare("UPDATE messages SET status = 'streaming', error_json = NULL, created_at = ?, updated_at = ? WHERE id = ?")
       .run(now, now, reply.id);
     const message: MessageRecord = { ...reply, status: "streaming", createdAt: now, updatedAt: now };
+    delete message.error;
     this.eventBus.emit(reply.channelId, reply.traceId, { type: "message.updated", message });
     return message;
   }
@@ -8665,13 +8796,14 @@ export class CollabEngine implements HubBackendBridge {
       toolCalls: ToolCallSnapshot[];
       blocks?: MessageTimelineBlock[];
       status: MessageRecord["status"];
+      error?: MessageErrorInfo | null;
     }
   ): MessageRecord {
     const now = new Date().toISOString();
     this.db
       .prepare(
         `UPDATE messages
-         SET content = ?, thought = ?, tool_calls_json = ?, blocks_json = ?, status = ?, updated_at = ?
+         SET content = ?, thought = ?, tool_calls_json = ?, blocks_json = ?, error_json = ?, status = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
@@ -8679,6 +8811,7 @@ export class CollabEngine implements HubBackendBridge {
         patch.thought,
         JSON.stringify(patch.toolCalls),
         JSON.stringify(patch.blocks ?? []),
+        patch.error ? JSON.stringify(patch.error) : null,
         patch.status,
         now,
         messageId
@@ -8899,6 +9032,7 @@ export class CollabEngine implements HubBackendBridge {
     let toolCalls: ToolCallSnapshot[] = [];
     let blocks: MessageTimelineBlock[] = [];
     let attachments: AttachmentRecord[] = [];
+    let error: MessageErrorInfo | undefined;
     try {
       toolCalls = JSON.parse(row.tool_calls_json) as ToolCallSnapshot[];
     } catch {
@@ -8913,6 +9047,14 @@ export class CollabEngine implements HubBackendBridge {
       attachments = JSON.parse(row.attachments_json) as AttachmentRecord[];
     } catch {
       attachments = [];
+    }
+    try {
+      if (row.error_json) {
+        const parsed = JSON.parse(row.error_json) as MessageErrorInfo;
+        if (parsed && typeof parsed.code === "string") error = parsed;
+      }
+    } catch {
+      error = undefined;
     }
     const live = row.status === "streaming" ? this.liveStreamingMessages.get(row.id) : undefined;
     const effectiveBlocks = live ? live.blocks.map((b) => ({ ...b })) : blocks;
@@ -8934,6 +9076,7 @@ export class CollabEngine implements HubBackendBridge {
       toolCalls: live ? live.toolCalls.map((tc) => ({ ...tc })) : toolCalls,
       ...(effectiveBlocks.length > 0 ? { blocks: effectiveBlocks } : {}),
       ...(revisions.length > 0 ? { revisions } : {}),
+      ...(error ? { error } : {}),
       attachments,
       status: row.status,
       sourceGateway: row.source_gateway,

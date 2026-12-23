@@ -672,11 +672,22 @@ export interface ReviseMessageResult {
   revision?: MessageRevisionRecord;
 }
 
+export interface MessageErrorInfo {
+  /** Stable error code rendered in the UI with locale-specific copy. */
+  code: string;
+  /** Structured params substituted into the localized error template. */
+  params?: Record<string, string | number | boolean>;
+  /** Raw upstream/runtime detail appended verbatim (may be English or technical text). */
+  detail?: string;
+}
+
 export interface MessageRecord {
   /** Live upstream status, available while the runtime is waiting or retrying. */
   runtimeNotice?: string;
   /** Optional structured metadata for runtimeNotice (stall detection / tool vs model waiting). */
   runtimeNoticeMeta?: RuntimeNoticeMeta;
+  /** Structured error for failed turns, rendered by web-ui in the current language. */
+  error?: MessageErrorInfo;
   id: string;
   channelId: string;
   traceId: string;

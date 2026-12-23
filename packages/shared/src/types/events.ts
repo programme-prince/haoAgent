@@ -123,7 +123,13 @@ export type RuntimeEvent =
       nativeTurns?: number;
       finalText: string;
     }
-  | { type: "error"; code: string; message: string };
+  | {
+      type: "error";
+      code: string;
+      message: string;
+      /** Structured parameters used to localize the error in the UI. */
+      params?: Record<string, string | number | boolean>;
+    };
 
 export interface RuntimeReasoningEffortOption {
   /** Native effort/mode value sent to the runtime (e.g. `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`). */
@@ -215,7 +221,7 @@ export type WsServerEvent =
       droppedChars: number;
     }
   | { type: "message.block"; messageId: string; botId: string; block: MessageTimelineBlock }
-  | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[] }
+  | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[]; error?: import("./channel.js").MessageErrorInfo }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "message.updated"; message: MessageRecord }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }

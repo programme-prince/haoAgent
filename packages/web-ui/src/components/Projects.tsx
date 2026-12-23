@@ -13,6 +13,7 @@ import {
 } from "@haoagent/shared";
 import { isRemoteCli, remoteChoices, useRemotePool, type SessionWorkspace } from "../remote-cli.js";
 import { api } from "../api.js";
+import { localizeAuthDetail } from "../i18n/daemon-compat.js";
 import { IconArrowDown, IconArrowUp, IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
@@ -687,7 +688,7 @@ export function WorkspaceDialog(props: {
   const effort = remoteEffortOptions.some(opt => opt.id === selectedEffort) ? selectedEffort : "";
   const authIssue = pool.runtimes
     .filter(r => r.authStatus === "unauthenticated")
-    .map(r => r.authDetail || t("workspace.authNeedsCredentials", { name: r.displayName }))
+    .map(r => localizeAuthDetail(r.authDetail) || t("workspace.authNeedsCredentials", { name: r.displayName }))
     .join(t("workspace.listSep"));
   const unavailableReason = pool.error || authIssue || t("workspace.noRemoteEngine");
   const [git, setGit] = useState<GitWorkspace>();

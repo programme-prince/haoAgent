@@ -46,16 +46,24 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+export interface CodexStructuredError extends Error {
+  code?: string;
+  params?: Record<string, string | number | boolean>;
+}
+
 export function toFriendlyCodexError(err: unknown, threadId?: string | null): Error {
   const message = err instanceof Error ? err.message : String(err);
   if (!/already has an active writer/i.test(message)) return err instanceof Error ? err : new Error(message);
   const reported = message.match(/thread\s+([^\s]+)\s+already has an active writer/i)?.[1];
   const id = reported ?? threadId ?? undefined;
-  return new Error(
+  const friendly = new Error(
     `${CODEX_THREAD_BUSY_NOTICE}${id ? `（thread ${id}）` : ""}\n` +
     `这个会话正被 Codex 官方桌面端或 CLI 打开。Codex 同一时间只允许一个客户端写入同一会话。\n` +
     `请先在另一个客户端关闭该会话，再点「重试」；若消息没有重试按钮，发送任意一条消息即可自动继续。`
-  );
+  ) as CodexStructuredError;
+  friendly.code = "CODEX_THREAD_BUSY";
+  if (id) friendly.params = { threadId: id };
+  return friendly;
 }
 
 export interface CodexModelListItem {
@@ -691,10 +699,13 @@ class CodexAppSession implements RuntimeSession {
         if (this.cancelled) void this.interrupt();
       })
       .catch((err: unknown) => {
+        const friendly = toFriendlyCodexError(err, this.externalSessionId) as CodexStructuredError;
+        const isBusyThread = friendly.code === "CODEX_THREAD_BUSY";
         queue.push({
           type: "error",
-          code: "CODEX_TURN_ERROR",
-          message: toFriendlyCodexError(err, this.externalSessionId).message,
+          code: isBusyThread ? "CODEX_THREAD_BUSY" : "CODEX_TURN_ERROR",
+          ...(isBusyThread && friendly.params ? { params: friendly.params } : {}),
+          message: friendly.message,
         });
         queue.push({
           type: "turn_complete",

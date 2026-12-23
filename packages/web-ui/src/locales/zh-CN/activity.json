@@ -416,5 +416,32 @@
     "roundEndedUnfinished": "回合已结束 · 未收尾",
     "batchLabel": "{{title}} · {{finished}}/{{total}} 已结束",
     "defaultBatchTitle": "派发任务"
+  },
+  "daemonNotices": {
+    "waitingNext": "等待下一步响应",
+    "waitingResume": "等待继续响应",
+    "waitingAfterInterjection": "已收到插话，等待下一步响应",
+    "compacting": "压缩上下文",
+    "stallTool": "工具「{{tool}}」已持续运行超过 90 秒，暂无新步骤推进（如正在执行全量测试或构建请耐心等待；不会自动中断原生请求，可按需手动停止）。",
+    "stallCompacting": "正在压缩上下文已超过 90 秒，尚未收到完成通知；不会自动中断原生请求，可继续等待或手动停止重试。",
+    "stallModel": "超过 90 秒未检测到新输出或步骤推进，可能是长思考或上游代理静默断流；不会自动中断原生请求，可按需手动停止重试。",
+    "acpResumeFallback": "ACP 智能体不支持续聊或原会话不存在，已新建会话。",
+    "claudeRetry": "Claude Code 请求未成功（{{cause}}），{{delay}} 秒后重试（{{attempt}}/{{max}}）。请检查网络或中转服务。",
+    "codexReconnecting": "Codex 正在重连，请检查网络或中转服务。{{detail}}",
+    "codexRequestFailed": "Codex 请求失败",
+    "openCodeRetry": "OpenCode 请求未成功（{{cause}}），{{delay}} 秒后重试（第 {{attempt}} 次）。请检查网络或中转服务。",
+    "openCodeRetrying": "OpenCode 正在重试（第 {{attempt}} 次，约 {{delay}} 秒后）：{{message}}",
+    "openCodeUpstreamError": "上游限流或网络异常",
+    "sshForwardUnavailable": "远端 SSH 反向转发不可用，本轮无法使用 haoagent-hub 工具。请检查 sshd 的 AllowTcpForwarding 设置。",
+    "accountSwitched": "账号「{{from}}」已达用量上限，已自动切换至「{{to}}」并重试…",
+    "accountSwitchRebuildFailed": "已切换至账号「{{to}}」，但重建会话失败：{{error}}",
+    "accountSwitchSkipped": "自动切换账号未执行：{{reason}}",
+    "failoverReasonAllCoolingDown": "所有已保存账号均处于冷却中，待额度恢复后可继续使用。",
+    "failoverReasonAllPaused": "其他账号已暂停自动切换，可在「设置 → AI 账户」中恢复。",
+    "failoverReasonNotSignedIn": "其他账号尚未完成登录，无法自动切换。",
+    "failoverReasonNoOtherAccount": "当前仅配置了一个账号，无其他可切换账号。",
+    "failoverReasonSwitchFailed": "未能切换至其他账号。",
+    "emptyReplyRetryWake": "主会话返回空结果，正在重试分会话回报（1/1）…",
+    "emptyReplyRetry": "本轮返回空结果，正在自动重试（1/1）…"
   }
 }

@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_calls_json     TEXT DEFAULT '[]',
     blocks_json         TEXT DEFAULT '[]',
     attachments_json    TEXT DEFAULT '[]',
+    error_json          TEXT,
     status              TEXT NOT NULL DEFAULT 'done',
     source_gateway      TEXT DEFAULT 'desktop',
     created_at          TEXT NOT NULL,
@@ -594,6 +595,9 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!messageCols.includes("group_reply_mode")) {
     db.exec("ALTER TABLE messages ADD COLUMN group_reply_mode TEXT");
+  }
+  if (!messageCols.includes("error_json")) {
+    db.exec("ALTER TABLE messages ADD COLUMN error_json TEXT");
   }
   const automationCols = (
     db.prepare("PRAGMA table_info(automations)").all() as Array<{ name: string }>
