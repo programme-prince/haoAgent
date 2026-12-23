@@ -31,6 +31,18 @@ function makeMsg(content: string): MessageRecord {
 }
 
 describe("ContextMeter", () => {
+  it("labels remote estimates without claiming a missing route for direct usage", () => {
+    const render = (remoteCli: boolean) => renderToStaticMarkup(React.createElement(ContextMeter, {
+      channelId: "ch1", messages: [makeMsg("hello")], busy: false, remoteCli, runtimeType: "codex-app",
+      runtime: { type: "codex-app", available: true, models: [{ id: "r", label: "r", isDefault: true, contextWindow: 32000 }] },
+    }));
+    expect(render(true)).toContain("远端上下文估算");
+    expect(render(true)).toContain("远端上下文不可用");
+    expect(render(true)).not.toContain("实际模型未知");
+    expect(render(true)).toContain("32K");
+    expect(render(false)).not.toContain("远端");
+  });
+
   it("formats token counts cleanly in K / M notation", () => {
     expect(formatTokenCount(0)).toBe("0");
     expect(formatTokenCount(850)).toBe("850");

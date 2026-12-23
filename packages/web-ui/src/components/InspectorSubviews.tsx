@@ -18,6 +18,7 @@ import {
   type SystemInfoResponse,
   type WorkItemRecord,
 } from "@haoagent/shared";
+import { isRemoteCli, remoteChoices, remoteRuntimePatch } from "../remote-cli.js";
 import { api } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import { MemoryPanel } from "./MemoryPanel.js";
@@ -1040,6 +1041,8 @@ export function InspectorBotSettingsSubview(props: {
       : "默认工作区");
 
   const activeRuntime = props.activeChannel?.session?.runtimeType ?? props.bot.runtimeType;
+  const remoteCli = isRemoteCli(props.activeChannel);
+  const availableRemote = remoteChoices(props.runtimes);
   const activePolicy = props.activeChannel?.session?.approvalPolicy ?? props.bot.approvalPolicy;
 
   const runtimeSelectOptions: InspectorSelectOption[] = [
@@ -1123,6 +1126,14 @@ export function InspectorBotSettingsSubview(props: {
   const handleRuntimeChange = async (nextRuntime: RuntimeType) => {
     setSaving(true);
     try {
+      if (remoteCli && props.activeChannel) {
+        const choice = availableRemote.find(r => r.type === nextRuntime);
+        if (!choice || nextRuntime === activeRuntime) return;
+        await api.updateSessionConfig(props.activeChannel.id, remoteRuntimePatch(choice.type));
+        await props.onRefresh();
+        props.onToast(`已切换至远端 ${choice.label}，使用远端 CLI 默认模型`);
+        return;
+      }
       await api.updateBot(props.bot.id, { runtimeType: nextRuntime });
       if (
         props.activeChannel?.type === "dm" &&
@@ -1148,7 +1159,7 @@ export function InspectorBotSettingsSubview(props: {
   const handleApprovalChange = async (nextPolicy: ApprovalPolicy) => {
     setSaving(true);
     try {
-      await api.updateBot(props.bot.id, { approvalPolicy: nextPolicy });
+      if (!remoteCli) await api.updateBot(props.bot.id, { approvalPolicy: nextPolicy });
       if (props.activeChannel?.type === "dm") {
         await api.updateSessionPermissions(props.activeChannel.id, nextPolicy);
       }
@@ -1210,10 +1221,12 @@ export function InspectorBotSettingsSubview(props: {
             value={activeRuntime}
             displayIcon={runtimeIcon}
             displayValue={RUNTIME_LABELS[activeRuntime] || activeRuntime}
-            options={runtimeSelectOptions}
-            popoverTitle="选择智能体引擎"
+            options={remoteCli
+              ? runtimeSelectOptions.filter(o => availableRemote.some(r => r.type === o.value))
+              : runtimeSelectOptions}
+            popoverTitle={remoteCli ? "选择远端引擎（仅当前会话）" : "选择智能体引擎"}
             popoverWidth={248}
-            disabled={saving}
+            disabled={saving || (remoteCli && !availableRemote.length)}
             onChange={(val) => void handleRuntimeChange(val as RuntimeType)}
           />
 

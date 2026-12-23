@@ -46,15 +46,21 @@ export async function readClaudeBaseline(sessionId: string, cwd: string,
       const { size } = await handle.stat();
       const buf = Buffer.alloc(Math.min(size, 256 * 1024));
       const { bytesRead } = await handle.read(buf, 0, buf.length, size - buf.length);
-      for (const line of buf.toString("utf8", 0, bytesRead).split("\n").reverse()) {
-        if (!line.includes('"cost-state"')) continue;
-        const row = JSON.parse(line);
-        if (row.type === "cost-state" && row.sessionId === sessionId) {
-          return completeSnapshot(row);
-        }
-      }
+      return parseClaudeBaseline(sessionId, buf.toString("utf8", 0, bytesRead));
     } finally { await handle.close(); }
   } catch { /* Optional native session log. */ }
+}
+
+export function parseClaudeBaseline(sessionId: string, text: string) {
+  try {
+    for (const line of text.split("\n").reverse()) {
+      if (!line.includes('"cost-state"')) continue;
+      const row = JSON.parse(line);
+      if (row.type === "cost-state" && row.sessionId === sessionId) {
+        return completeSnapshot(row);
+      }
+    }
+  } catch { /* Never subtract a partial or malformed snapshot. */ }
 }
 
 function difference(current: TokenUsage, prev: TokenUsage): TokenUsage | undefined {

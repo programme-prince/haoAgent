@@ -1,0 +1,197 @@
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { startDaemonServer, type DaemonInstance } from "./server.js";
+import type { SshGateway } from "./core/ssh/ssh-gateway.js";
+import { readRemoteLog, remoteContext, remoteMagpie } from "./core/ssh/remote-usage.js";
+
+const hostId = "rh_000000000001";
+const sid = "01234567-1234-1234-1234-0123456789ab";
+const botId = "ssh-test";
+const root = "/srv/my app";
+const model = "deepseek-v4-pro";
+const remote = { projectId: "remote", runtimeType: "claude-sdk", remoteExecutionMode: "remote-cli" } as const;
+let dir: string;
+let daemon: DaemonInstance;
+const result = (stdout: string) => ({ stdout, stderr: "", exitCode: 0, truncated: false });
+const execCommand = vi.fn<SshGateway["execCommand"]>();
+const probeRuntimes = vi.fn<SshGateway["probeRuntimes"]>();
+
+beforeEach(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-remote-cli-"));
+  const dbPath = path.join(dir, "test.db");
+  daemon = await startDaemonServer({ dataDir: dir, dbPath, port: 0, seedDefaults: false,
+    startAutomationScheduler: false, watchMemoryFiles: false });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare(`INSERT INTO remote_hosts (id,label,host,port,username,auth_method,source,created_at,updated_at)
+      VALUES (?, 'host','127.0.0.1',22,'dev','agent','manual',datetime('now'),datetime('now'))`).run(hostId);
+    db.prepare("INSERT INTO projects (id,name,root,host_id) VALUES ('remote','demo',?,?)").run(root, hostId);
+  } finally { db.close(); }
+  daemon.botRegistry.createBot({ id: botId, name: "test", avatar: "", role: "", persona: "",
+    runtimeType: "claude-sdk", runtimeConfig: { binary: "local-only", model: "group/local",
+      env: { ANTHROPIC_API_KEY: "local-only", ANTHROPIC_MODEL: "group/local" } },
+    workspaceRoot: dir, approvalPolicy: "ask-all", extraMcpServers: [] });
+  execCommand.mockReset().mockResolvedValue(result(""));
+  probeRuntimes.mockReset().mockResolvedValue({
+    runtimes: [{ type: "claude-sdk", available: true, models: [{ id: model, label: model, isDefault: true }] },
+      { type: "codex-app", available: true, models: [] }],
+    capabilities: { platform: "linux", hasGit: true, hasNode: true, hasTmux: false },
+  });
+  daemon.collabEngine.setSshGateway({
+    probeRuntimes, execCommand,
+    withSftp: async () => ({ isDirectory: true }),
+    createProcessTransport: () => ({ kind: "ssh", hostId }),
+    openReverseTunnel: async () => { throw new Error("disabled"); },
+  } as unknown as SshGateway);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await daemon.close();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+function fixture(usedModel = model) {
+  const engine = daemon.collabEngine;
+  const channel = engine.createBotSession(botId, remote);
+  const ctx = { botId, channelId: channel.id, traceId: "ssh", hopDepth: 0 };
+  const usage = { model: usedModel, input: 100, cached: 0, output: 20 };
+  const launch = vi.spyOn(daemon.runtimeManager.getAdapter("claude-sdk"), "createSession").mockResolvedValue({
+    id: "session",
+    async *sendTurn() {
+      yield { type: "session_ready", externalSessionId: sid };
+      yield { type: "usage", key: "test", usage, requests: [{ id: "req", genMs: 2000, usage }] };
+      yield { type: "turn_complete", finalText: "ok", stopReason: "end_turn" };
+    },
+    async resolveApproval() {}, async close() {}, async cancelTurn() {},
+  });
+  const run = () => engine.runBotTurn({ ...ctx, channel: engine.getChannel(channel.id)!, prompt: "hi", parentMessageId: null });
+  return { engine, channel, ctx, launch, run };
+}
+
+it("uses only remote health, keeps proxy discovery local and dispatches to the same POSIX workspace", async () => {
+  const { engine, channel, ctx, launch } = fixture();
+  vi.spyOn(daemon.runtimeManager, "getCachedHealth").mockReturnValue([
+    { type: "claude-sdk", available: true, models: [{ id: "group/local", label: "local" }] },
+  ]);
+  const proxy = engine.createBotSession(botId, { ...remote, remoteExecutionMode: "local-proxy", reuseEmpty: true });
+  expect(proxy.id).not.toBe(channel.id);
+  expect(await engine.listAvailableModels({ ...ctx, channelId: proxy.id }, {})).toContain("group/local");
+  expect(await engine.listAvailableModels(ctx, { runtimeType: "claude-sdk", refresh: true })).toContain(model);
+  expect(probeRuntimes).toHaveBeenCalledWith(hostId, true);
+  expect(await engine.listAvailableModels(ctx, {})).not.toContain("group/local");
+  expect(await engine.listSubsessions(ctx, { includeLastReply: false })).toMatchObject({
+    available_runtimes: expect.arrayContaining([expect.objectContaining({ default_model: model })]),
+  });
+  const task = { title: "test", task: "test", model, waitResult: true, notifyOnComplete: false, timeoutSec: 10 };
+  await expect(engine.dispatchSubsession(ctx, { ...task, model: "group/local" })).rejects.toThrow();
+  const child = await engine.dispatchSubsession(ctx, task);
+  expect(child.status).toBe("completed");
+  expect(engine.getChannel(String(child.session_id))).toMatchObject({ hostId, workspaceRoot: root,
+    session: { model, remoteExecutionMode: "remote-cli" } });
+  expect(launch.mock.calls[0][0]).toMatchObject({ cwd: root, runtimeConfig: { model }, transport: { kind: "ssh" } });
+  expect(engine.forkChannelSession(channel.id).channel).toMatchObject({ hostId, session: { remoteExecutionMode: "remote-cli" } });
+});
+
+it("never imports local defaults, credentials or account hooks and reads remote context after compaction", async () => {
+  const { engine, launch, run, channel } = fixture();
+  const prepare = vi.fn(async () => {});
+  daemon.runtimeManager.setBeforeCreateSession(prepare);
+  daemon.runtimeManager.setRuntimeEnvResolver(() => ({ ANTHROPIC_BASE_URL: "local-only" }));
+  expect((await run()).message.status).toBe("done");
+  const options = launch.mock.calls[0][0];
+  expect(prepare).not.toHaveBeenCalled();
+  expect(options.runtimeConfig.model).toBeUndefined();
+  expect(JSON.stringify(options.runtimeConfig)).not.toMatch(/local-only|group\/local/);
+  expect(options.systemPrompt).toContain("反向隧道");
+  expect(options.mcpServers.some(s => s.name === "haoagent-hub")).toBe(false);
+  expect(engine.getChannelStats(channel.id).totalCostUsd).toBeGreaterThan(0);
+  execCommand.mockResolvedValue(result([
+    { type: "assistant", sessionId: sid, message: { usage: { input_tokens: 9999 } } },
+    { type: "system", sessionId: sid, subtype: "compact_boundary", compactMetadata: { trigger: "auto", postTokens: 125 } },
+    { type: "assistant", sessionId: sid, isSidechain: true, message: { usage: { input_tokens: 999 } } },
+  ].map(o => JSON.stringify(o)).join("\n")));
+  expect(await engine.getChannelContextUsage(channel.id)).toMatchObject({ tokens: 125, lastCompaction: { automatic: true } });
+  expect(execCommand.mock.calls.at(-1)?.[2]).toContain("/projects/-srv-my-app/" + sid);
+  execCommand.mockRejectedValue(new Error("offline"));
+  expect(await engine.getChannelContextUsage(channel.id)).toBeNull();
+  await engine.updateSessionConfig(channel.id, { runtimeType: "codex-app" });
+  expect(engine.getChannel(channel.id)?.session?.remoteExecutionMode).toBe("remote-cli");
+  await engine.updateSessionConfig(channel.id, { remoteExecutionMode: "local-proxy" });
+  expect(engine.getChannel(channel.id)?.session?.model).toBeUndefined();
+});
+
+it("rejects unsupported CLI, stale aliases, unlisted models and missing remote keys before spawning", async () => {
+  const { engine, launch, run, channel } = fixture();
+  expect(() => engine.createBotSession(botId, { ...remote, runtimeType: "opencode" })).toThrow("不支持");
+  expect(() => engine.createBotSession(botId, { ...remote, runtimeType: "acp" })).toThrow("不支持");
+  expect(() => engine.createBotSession(botId, { ...remote, model: " Group/local " })).toThrow("路由别名");
+  await engine.updateSessionConfig(channel.id, { model: "local-only" });
+  expect((await run()).message.content).toContain("未检测到模型");
+  probeRuntimes.mockResolvedValue({ ...(await probeRuntimes(hostId)),
+    runtimes: [{ type: "claude-sdk", available: false, hint: "缺少远端凭据 TEST_API_KEY" }] });
+  expect((await run()).message.content).toContain("TEST_API_KEY");
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("accounts for native remote routing with log available=%s", async available => {
+  const { engine, channel, run } = fixture("group/native");
+  if (available) execCommand.mockImplementation(async () => result(JSON.stringify({
+    native_session: sid, t: new Date().toISOString(), status: 200, req: "group/native", served: model,
+    in: 100, out: 20, cache_read: 0, response_id: "req", ms: 600, ttft_ms: 100,
+  })));
+  await run();
+  const stats = engine.getChannelStats(channel.id);
+  expect(stats).toMatchObject({ totalInputTokens: 100, totalOutputTokens: 20, outputTps: available ? 40 : 10 });
+  if (available) {
+    expect(stats.byModel[0].model).toBe(model);
+    expect(stats.totalCostUsd).toBeGreaterThan(0);
+  } else {
+    expect(stats.unpricedModels).toContain("group/native");
+    expect(stats.totalCostUsd).toBeNull();
+  }
+});
+
+it("uses Codex post-compaction counters and rejects malformed session IDs before SSH", async () => {
+  execCommand.mockResolvedValue(result([
+    { type: "session_meta", payload: { id: sid } }, { type: "compacted" },
+    { type: "event_msg", payload: { type: "token_count", info: { model_context_window: 200000,
+      last_token_usage: { input_tokens: 0, total_tokens: 310 } } } },
+  ].map(o => JSON.stringify(o)).join("\n")));
+  expect(await remoteContext({ execCommand }, hostId, "codex-app", sid, root)).toMatchObject({
+    tokens: 310, window: 200000, lastCompaction: { tokens: 310 },
+  });
+  expect(await remoteContext({ execCommand }, hostId, "codex-app", "../bad", root)).toBeNull();
+  expect(execCommand).toHaveBeenCalledTimes(1);
+});
+
+const shell = process.platform === "win32" ? process.env.HAOAGENT_TEST_SH : "/bin/sh";
+it.skipIf(!shell)("runs the actual read-only POSIX commands against isolated CLI logs", async () => {
+  execCommand.mockImplementation(async (_, _cwd, command) => result(execFileSync(shell!, ["-c", command], {
+    cwd: dir, encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin", CLAUDE_CONFIG_DIR: "./Claude Home",
+      CODEX_HOME: "./Codex Home", MAGPIE_CONFIG_DIR: "./Magpie Home" },
+  })));
+  function put(parent: string, name: string, entries: unknown[]) {
+    fs.mkdirSync(path.join(dir, parent), { recursive: true });
+    fs.writeFileSync(path.join(dir, parent, name), entries.map(e => JSON.stringify(e)).join("\n") + "\n");
+  }
+  put("Claude Home/projects/-srv-my-app", sid + ".jsonl", [
+    { type: "assistant", sessionId: sid, message: { model: "test[1m]", usage: { input_tokens: 120, output_tokens: 10 } } },
+    { type: "cost-state", sessionId: sid, modelUsage: { a: { inputTokens: 1, outputTokens: 2 } } },
+  ]);
+  put("Codex Home/sessions/2026/12/23", "rollout-2026-" + sid + ".jsonl", [
+    { type: "session_meta", payload: { id: sid } },
+    { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { total_tokens: 300 } } } },
+  ]);
+  put("Magpie Home", "usage.jsonl", [{ native_session: sid, t: new Date().toISOString(), status: 200,
+    req: "group/native", served: model, in: 100, out: 20, response_id: "req", ms: 600, ttft_ms: 100 }]);
+  expect(await remoteContext({ execCommand }, hostId, "claude-sdk", sid, root)).toMatchObject({ tokens: 130, window: 1_000_000 });
+  expect(await remoteContext({ execCommand }, hostId, "codex-app", sid, root)).toMatchObject({ tokens: 300 });
+  expect(await readRemoteLog({ execCommand }, hostId, "baseline", sid, root)).toContain('"outputTokens":2');
+  const magpie = await remoteMagpie({ execCommand }, hostId, sid);
+  expect(magpie?.turnRequests(sid, 0, Date.now() + 1)).toMatchObject([{ genMs: 500, actualModel: model }]);
+});

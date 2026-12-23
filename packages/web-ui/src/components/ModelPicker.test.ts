@@ -50,6 +50,36 @@ const OPENCODE_RUNTIME: RuntimeHealthInfo = {
   ],
 };
 
+describe("remote CLI picker", () => {
+  function render(models: RuntimeHealthInfo["models"], selectedModel?: string) {
+    return renderToStaticMarkup(React.createElement(ModelPicker, {
+      bot: { ...MOCK_BOT, runtimeConfig: { model: "local-only", reasoningEffort: "high" } },
+      runtimeType: "codex-app",
+      runtime: { type: "codex-app", available: true, models },
+      remote: { host: "host-a", loading: false, issue: "" },
+      selectedModel,
+      onSelect: async () => {},
+    }));
+  }
+
+  it("does not invent a remote default or reasoning capabilities", () => {
+    for (const models of [[], [{ id: "first", label: "First model" }]]) {
+      const html = render(models);
+      expect(html).toContain("远端 CLI 默认");
+      expect(html).not.toMatch(/local-only|First model|ag-trigger-effort/);
+    }
+    const selected = render([{ id: "r", label: "Remote model" }], "r");
+    expect(selected).toContain("远端 · Remote model");
+    expect(selected).not.toContain("ag-trigger-effort");
+  });
+
+  it("marks a stale override for reselection without presenting it as an available model", () => {
+    const html = render([], "local-only");
+    expect(html).toContain("远端模型待重选");
+    expect(html).not.toContain("local-only");
+  });
+});
+
 describe("Antigravity session pairs", () => {
   const runtime: RuntimeHealthInfo = {
     type: "antigravity", available: true, displayName: "Antigravity CLI",

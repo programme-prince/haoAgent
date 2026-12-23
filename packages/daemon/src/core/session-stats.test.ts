@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { openDaemonDatabase } from "../db/schema.js";
 import { AntigravityTranscriptUsageResolver } from "./antigravity-usage.js";
+import { MagpieUsageResolver } from "./magpie-usage.js";
 import { ModelPricingService } from "./model-pricing.js";
 import { computeChannelSessionStats } from "./session-stats.js";
 
@@ -154,6 +155,43 @@ describe("session-stats", () => {
         expect(computeChannelSessionStats(db, pricing, channel).totalCostUsd)
           .toBeCloseTo(0.915 + 1.8225, 6);
       }
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps remote-prefixed group rows unresolved by the local Magpie log", () => {
+    const db = openDaemonDatabase(":memory:");
+    try {
+      const now = new Date().toISOString();
+      const sid = "11111111-2222-4333-8444-555555555555";
+      db.prepare(
+        `INSERT INTO bots (id, name, role, persona_path, memory_path, runtime_type, created_at, updated_at)
+         VALUES ('bot1', 'bot', 'coder', '/p', '/m', 'claude-sdk', ?, ?)`
+      ).run(now, now);
+      db.prepare(`INSERT INTO channels (id, type, name, created_at, updated_at) VALUES ('ch_remote', 'dm', 'remote', ?, ?)`).run(now, now);
+      db.prepare(
+        `INSERT INTO messages (id, channel_id, trace_id, sender_type, content, status, created_at, updated_at)
+         VALUES ('m_remote', 'ch_remote', 'tr_remote', 'bot', 'ok', 'done', ?, ?)`
+      ).run(now, now);
+      db.prepare(
+        `INSERT INTO runtime_sessions (id, bot_id, channel_id, runtime_type, external_session_id, cwd, status, created_at, last_active_at)
+         VALUES ('rs_remote', 'bot1', 'ch_remote', 'claude-sdk', ?, '/srv/app', 'active', ?, ?)`
+      ).run(sid, now, now);
+      const insert = (key: string) => db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, cache_write, reported_cost_usd, at)
+         VALUES ('m_remote', ?, 'ch_remote', 'bot1', 'claude-sdk', 'group/native', 100, 10, 0, 0, NULL, ?)`
+      ).run(key, now);
+      insert("live:remote:seq:0");
+      insert("remote:seq:1");
+      const magpie = MagpieUsageResolver.fromSnapshot(JSON.stringify({
+        native_session: sid, t: now, status: 200, req: "group/native", served: "actual-model",
+        in: 100, out: 10, cache_read: 0, response_id: "r1", ms: 600, ttft_ms: 100,
+      }) + "\n");
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      const stats = computeChannelSessionStats(db, pricing, "ch_remote", null, magpie);
+      expect(stats.byModel.map(m => m.model)).toEqual(["group/native"]);
+      expect(stats.totalInputTokens).toBe(200);
     } finally {
       db.close();
     }

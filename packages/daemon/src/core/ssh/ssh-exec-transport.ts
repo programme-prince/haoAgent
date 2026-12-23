@@ -11,6 +11,8 @@ import {
 } from "@haoagent/shared";
 import { quotePosixArg } from "./ssh-git.js";
 import { SshError } from "./ssh-errors.js";
+import { REMOTE_CONFIG_FALLBACK, REMOTE_MODEL_PROBE } from "./remote-model-probe.js";
+import type { RemoteShellEnv } from "./remote-shell-env.js";
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const BLOCKED_REMOTE_ENV_KEYS = new Set([
@@ -71,7 +73,17 @@ const REMOTE_PATH_PREAMBLE = [
   'export PATH',
 ].join("; ");
 
-export function buildRemoteSpawnCommand(spec: ProcessSpawnSpec): string {
+export function remotePathPreamble(shellPath?: string): string {
+  const extra = shellPath ? `; export PATH="$PATH":${quotePosixArg(shellPath)}` : "";
+  return `${REMOTE_PATH_PREAMBLE}${extra}`;
+}
+
+function remoteEnvAssignments(shellEnv?: RemoteShellEnv): string[] {
+  return Object.entries(sanitizeRemoteEnv(shellEnv?.env))
+    .map(([k, v]) => `${k}=${quotePosixArg(v)}`);
+}
+
+export function buildRemoteSpawnCommand(spec: ProcessSpawnSpec, shellEnv?: RemoteShellEnv): string {
   if (!validRemoteCwd(spec.cwd)) {
     throw new SshError("config", `非法的远程工作目录路径: ${spec.cwd}`);
   }
@@ -79,7 +91,13 @@ export function buildRemoteSpawnCommand(spec: ProcessSpawnSpec): string {
   if (!cmd || cmd.includes("\0") || looksLikeWindowsPath(cmd)) {
     throw new SshError("config", `非法的远程可执行命令: ${spec.command}`);
   }
-  const envVars = sanitizeRemoteEnv(spec.env);
+  // Exports from the user's remote shell (~/.bashrc, ~/.zshrc, ...) are merged
+  // first; explicit daemon-supplied env (bot config, hub tokens) wins.
+  const envVars = sanitizeRemoteEnv({ ...(shellEnv?.env ?? {}), ...spec.env });
+  if (Object.entries(envVars).some(([key, value]) =>
+    /^(?:ANTHROPIC_(?:.*_)?MODEL|OPENAI_MODEL|CODEX_MODEL)$/i.test(key) && /^group\//i.test(value.trim()))) {
+    throw new SshError("config", "远端 CLI 不能使用本机 group/ 路由别名，请选择远端实际模型");
+  }
   const envAssignments = Object.entries(envVars).map(
     ([k, v]) => `${k}=${quotePosixArg(v)}`
   );
@@ -90,7 +108,7 @@ export function buildRemoteSpawnCommand(spec: ProcessSpawnSpec): string {
     quotedCmd,
     ...quotedArgs,
   ];
-  return `${REMOTE_PATH_PREAMBLE}; cd -- ${quotePosixArg(spec.cwd)} && exec ${execParts.join(" ")}`;
+  return `${remotePathPreamble(shellEnv?.path)}; cd -- ${quotePosixArg(spec.cwd)} && exec ${execParts.join(" ")}`;
 }
 
 class SshSpawnedProcess extends EventEmitter implements SpawnedTransportProcess {
@@ -121,7 +139,8 @@ class SshSpawnedProcess extends EventEmitter implements SpawnedTransportProcess 
   constructor(
     client: Client,
     hostSignal: AbortSignal,
-    spec: ProcessSpawnSpec
+    spec: ProcessSpawnSpec,
+    shellEnv?: RemoteShellEnv
   ) {
     super();
     this.onHostAbort = () => this.finish(-1, null, new SshError("channel", "远程 SSH 连接已断开"));
@@ -141,7 +160,7 @@ class SshSpawnedProcess extends EventEmitter implements SpawnedTransportProcess 
 
     let command: string;
     try {
-      command = buildRemoteSpawnCommand(spec);
+      command = buildRemoteSpawnCommand(spec, shellEnv);
     } catch (error) {
       queueMicrotask(() => {
         this.finish(1, null, error instanceof Error ? error : new Error(String(error)));
@@ -257,13 +276,14 @@ class SshSpawnedProcess extends EventEmitter implements SpawnedTransportProcess 
 export function createSshProcessTransport(
   client: Client,
   signal: AbortSignal,
-  hostId: string
+  hostId: string,
+  getShellEnv?: () => RemoteShellEnv | undefined
 ): ProcessTransport {
   return {
     kind: "ssh",
     hostId,
     spawn(spec: ProcessSpawnSpec): SpawnedTransportProcess {
-      return new SshSpawnedProcess(client, signal, spec);
+      return new SshSpawnedProcess(client, signal, spec, getShellEnv?.());
     },
   };
 }
@@ -280,17 +300,37 @@ export interface RemoteRuntimesProbeResult {
   capabilities: RemoteHostCapabilities;
 }
 
-const PROBE_SCRIPT = [
-  REMOTE_PATH_PREAMBLE,
-  'printf "PLATFORM=%s\\n" "$(uname -s 2>/dev/null || echo unknown)"',
-  'for bin in claude codex claude-agent-acp pi opencode git tmux node; do',
-  '  p=$(command -v "$bin" 2>/dev/null || true)',
-  '  if [ -n "$p" ]; then',
-  '    v=$("$p" --version 2>/dev/null | head -n 1 | tr "\\r\\n" "  " || true)',
-  '    printf "BIN=%s\\t%s\\t%s\\n" "$bin" "$p" "$v"',
-  '  fi',
-  'done',
-].join("\n");
+export function buildRemoteProbeScript(shellEnv?: RemoteShellEnv): string {
+  const assignments = remoteEnvAssignments(shellEnv);
+  const envPrefix = assignments.length ? `env ${assignments.join(" ")} ` : "";
+  return [
+    remotePathPreamble(shellEnv?.path),
+    'printf "PLATFORM=%s\\n" "$(uname -s 2>/dev/null || echo unknown)"',
+    'set --',
+    'for bin in claude codex pi opencode git tmux node; do',
+    '  p=$(command -v "$bin" 2>/dev/null || true)',
+    '  if [ -n "$p" ]; then',
+    '    v=""',
+    '    case "$bin" in claude|codex|pi)',
+    '      set -- "$@" "$bin"',
+    '      if command -v timeout >/dev/null 2>&1; then',
+    '        v=$(timeout -k 1 1 "$p" --version 2>/dev/null | head -c 512 | grep -Eo "[0-9]+[.][0-9]+[.][0-9]+" | head -n 1)',
+    '      fi ;;',
+    '    esac',
+    '    printf "BIN=%s\\t%s\\t%s\\n" "$bin" "$p" "$v"',
+    '  fi',
+    'done',
+    'if [ "$#" -gt 0 ] && command -v node >/dev/null 2>&1; then',
+    `  ${envPrefix}node - "$@" 2>/dev/null <<'HAOAGENT_MODELS'`,
+    REMOTE_MODEL_PROBE,
+    'HAOAGENT_MODELS',
+    'elif [ "$#" -gt 0 ] && command -v python3 >/dev/null 2>&1; then',
+    `  ${envPrefix}python3 -I - "$@" 2>/dev/null <<'HAOAGENT_CONFIG'`,
+    REMOTE_CONFIG_FALLBACK,
+    'HAOAGENT_CONFIG',
+    'fi',
+  ].join("\n");
+}
 
 const PROBED_RUNTIMES: Array<{
   type: RuntimeType;
@@ -317,14 +357,6 @@ const PROBED_RUNTIMES: Array<{
     hint: "远程主机未检测到 codex CLI，请在远程终端安装并登录",
   },
   {
-    type: "acp",
-    bin: "claude-agent-acp",
-    installCommand: "npm install -g @zed-industries/claude-agent-acp",
-    loginCommand: "claude auth login",
-    docsUrl: "https://agentclientprotocol.com/",
-    hint: "远程主机未检测到 claude-agent-acp",
-  },
-  {
     type: "pi",
     bin: "pi",
     installCommand: "npm install -g @earendil-works/pi-coding-agent",
@@ -346,6 +378,9 @@ export function parseRemoteProbeOutput(stdout: string): RemoteRuntimesProbeResul
   let platform: RemoteHostCapabilities["platform"] = "unknown";
   const found = new Map<string, { path: string; version: string }>();
 
+  const models = new Map<string, Map<string, { id: string; label: string; isDefault: boolean }>>();
+  const missingEnv = new Map<string, string>();
+
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -358,23 +393,42 @@ export function parseRemoteProbeOutput(stdout: string): RemoteRuntimesProbeResul
       if (bin && binPath) {
         found.set(bin, { path: binPath.trim(), version: version.trim() });
       }
+    } else if (line.startsWith("MISSING_ENV=")) {
+      const [bin, key] = line.slice("MISSING_ENV=".length).split("\t");
+      if (key && key.length <= 128 && ENV_KEY_RE.test(key)) missingEnv.set(bin, key);
+    } else if (line.startsWith("MODEL=")) {
+      const [bin, id, flag] = line.slice("MODEL=".length).split("\t");
+      if (!id || !/^[\w][\w.\/:@+\[\]-]{0,119}$/.test(id) || /^(group\/|sk-)/i.test(id)) continue;
+      const options = models.get(bin) ?? new Map();
+      if (options.size < 96 && !options.has(id)) {
+        options.set(id, { id, label: id, isDefault: flag === "default" });
+        models.set(bin, options);
+      }
     }
   }
 
   const runtimes: RuntimeHealthInfo[] = PROBED_RUNTIMES.map((entry) => {
     const hit = found.get(entry.bin);
     const meta = RUNTIME_METADATA[entry.type];
+    const unsupported = entry.type === "opencode";
+    const key = hit && missingEnv.get(entry.bin);
+    const hint = unsupported
+      ? "远程 SSH 暂不支持 OpenCode，请选择其他智能体"
+      : !hit ? entry.hint
+      : key ? `${meta.shortLabel} 缺少环境变量 ${key}，请写入远程 shell 启动文件（如 ~/.bashrc、~/.zshrc）后重新检测` : undefined;
     return {
       type: entry.type,
       displayName: meta.displayName,
-      description: entry.hint,
-      available: Boolean(hit),
-      ...(hit ? { binaryPath: hit.path, version: hit.version || undefined } : { hint: entry.hint }),
+      description: hint ?? meta.displayName,
+      available: !hint,
+      ...(hit && { binaryPath: hit.path, version: hit.version || undefined }),
+      ...(hint && { hint }),
+      ...(key && !unsupported && { authStatus: "unauthenticated", authDetail: hint }),
       installCommand: entry.installCommand,
       loginCommand: entry.loginCommand,
       docsUrl: entry.docsUrl,
       isDebug: false,
-      models: [],
+      models: !hit || unsupported ? [] : Array.from(models.get(entry.bin)?.values() ?? []),
     };
   });
 
@@ -392,7 +446,8 @@ export function parseRemoteProbeOutput(stdout: string): RemoteRuntimesProbeResul
 export function probeRemoteRuntimes(
   client: Client,
   signal: AbortSignal,
-  timeoutMs = 15_000
+  timeoutMs = 15_000,
+  shellEnv?: RemoteShellEnv
 ): Promise<RemoteRuntimesProbeResult> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new SshError("channel", "远程连接已断开"));
@@ -419,14 +474,16 @@ export function probeRemoteRuntimes(
     signal.addEventListener("abort", onAbort, { once: true });
 
     try {
-      client.exec(PROBE_SCRIPT, (err, stream) => {
+      client.exec(buildRemoteProbeScript(shellEnv), (err, stream) => {
         if (err || !stream) {
           return finish(new SshError("channel", err?.message || "无法探测远程主机环境"));
         }
+        if (settled) return stream.close();
         streamRef = stream;
         stream.on("data", (chunk: Buffer) => {
           bytes += chunk.length;
-          if (bytes <= 128 * 1024) chunks.push(chunk);
+          if (bytes > 128 * 1024) return finish(new SshError("channel", "远程环境探测结果过大"));
+          chunks.push(chunk);
         });
         stream.stderr.resume();
         stream.once("error", () => finish(new SshError("channel", "远程环境探测通道异常")));

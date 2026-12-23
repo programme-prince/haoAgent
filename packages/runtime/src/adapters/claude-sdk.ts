@@ -1,5 +1,5 @@
 import { count } from "../usage.js";
-import { ClaudeTurnUsage, readClaudeBaseline } from "../claude-turn-usage.js";
+import { ClaudeTurnUsage, parseClaudeBaseline, readClaudeBaseline } from "../claude-turn-usage.js";
 import { probeClaudeAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -194,7 +194,7 @@ class ClaudeCodeSession implements RuntimeSession {
         canonicalizeAliases: true,
       });
       const thinkingOff = configuredEffort === "none" || configuredEffort === "off";
-      const reviewSettings = this.options.reviewOnly ? readClaudeReviewSettings() : undefined;
+      const reviewSettings = this.options.reviewOnly && !this.options.transport ? readClaudeReviewSettings() : undefined;
       const configuredModel =
         this.options.runtimeConfig.model?.trim() || reviewSettings?.model || undefined;
       const isRemoteTransport = Boolean(this.options.transport);
@@ -247,9 +247,11 @@ class ClaudeCodeSession implements RuntimeSession {
           canUseTool: async () => ({ behavior: "deny" as const, message: "只读问答不允许调用工具" }),
         }),
       };
-      const baseline = this.externalSessionId && !isRemoteTransport
-        ? await readClaudeBaseline(this.externalSessionId, this.options.cwd, options.env?.CLAUDE_CONFIG_DIR)
-        : undefined;
+      const baseline = !this.externalSessionId ? undefined
+        : isRemoteTransport
+          ? parseClaudeBaseline(this.externalSessionId,
+              await this.options.readClaudeCostState?.(this.externalSessionId).catch(() => undefined) ?? "")
+          : await readClaudeBaseline(this.externalSessionId, this.options.cwd, options.env?.CLAUDE_CONFIG_DIR);
       this.turnEnded = false;
       this.steeredSinceLastResult = false;
       if (this.options.reviewOnly) {

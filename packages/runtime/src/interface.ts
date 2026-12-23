@@ -30,6 +30,8 @@ export interface StartSessionOptions {
   cwd: string;
   hostId?: string;
   transport?: ProcessTransport;
+  /** Read the remote cost-state before a resumed Claude query can append to it. */
+  readClaudeCostState?: (sessionId: string) => Promise<string | undefined>;
   disallowedTools?: string[];
   systemPrompt: string;
   mcpServers: McpServerConfig[];

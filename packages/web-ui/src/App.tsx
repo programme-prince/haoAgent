@@ -14,7 +14,6 @@ import {
   type BotConfig,
   type ChannelRecord,
   type ChannelSessionStats,
-  type CreateBotSessionInput,
   type CreateGlobalMcpInput,
   type ProjectRecord,
   type GlobalMcpServerRecord,
@@ -152,6 +151,7 @@ import { CreateBotModal, CreateGroupModal } from "./components/Modals.js";
 import { AppDialogHost } from "./components/AppDialogHost.js";
 import { confirmDialog, promptDialog } from "./app-dialog.js";
 import { validRemoteCwd, type RemoteHostSummary } from "@haoagent/shared";
+import { isRemoteCli, remoteChoices, remoteRuntimeIssue, sessionInput, useRemotePool, useRemotePoolHosts, type SessionWorkspace } from "./remote-cli.js";
 import { useRemoteHosts } from "./use-remote-hosts.js";
 import { SshHostKeyDialog } from "./components/SshHostKeyDialog.js";
 import { SshPassphraseDialog } from "./components/SshPassphraseDialog.js";
@@ -757,6 +757,22 @@ export function App() {
   const activeChannelRemoteHost = activeChannel?.hostId
     ? remote.hosts.find((host) => host.id === activeChannel.hostId)
     : undefined;
+  useRemotePoolHosts(remote.hosts);
+  const remoteCli = isRemoteCli(activeChannel);
+  const activePool = useRemotePool(remoteCli ? activeChannelRemoteHost : undefined, activeChannelId);
+  const activeRuntime = activeChannel?.session?.runtimeType;
+  const sessionHealth = remoteCli ? activePool.runtimes : runtimes;
+  const activeHealth = sessionHealth.find(r => r.type === activeRuntime);
+  const remoteIssue = remoteCli && !activePool.loading
+    ? activePool.error || remoteRuntimeIssue(activeHealth)
+    : "";
+  const menuTarget = sidebarContextMenu?.target;
+  const menuChannel = menuTarget?.kind === "session" ? menuTarget.channel
+    : menuTarget?.kind === "bot" ? menuTarget.primary : undefined;
+  const parent = menuChannel && channelMap.get(menuChannel.id);
+  const childPool = useRemotePool(isRemoteCli(parent) && parent?.session?.primary
+    ? remote.hosts.find(h => h.id === parent.hostId) : undefined, parent?.id);
+  const remoteChildChoices = isRemoteCli(parent) ? remoteChoices(childPool.runtimes) : undefined;
   const activeTerminalDir = activeChannel?.worktreeBranch && !activeChannel.workspaceRoot ? "" : workspaceDir;
   const terminals = useTerminals(
     activeChannelId,
@@ -3339,6 +3355,15 @@ export function App() {
       });
       return;
     }
+    if (remoteCli && !remoteIssue && !activePool.loading && activeChannel?.session?.model &&
+        !activeHealth?.models?.some(m => m.id === activeChannel.session?.model)) {
+      showToastMsg("原模型不在远端列表中，请重选或恢复远端 CLI 默认。");
+      return;
+    }
+    if (remoteCli && (activePool.loading || remoteIssue)) {
+      showToastMsg(remoteIssue || "正在探测远端 CLI，请稍后发送。");
+      return;
+    }
     const mode: "normal" | "queue" | "steer" =
       explicitMode ?? (isStreaming ? "queue" : "normal");
     let references = "";
@@ -3878,17 +3903,16 @@ export function App() {
     .filter((offer) => offer.kind === "draft_issue" && offer.channelId === activeChannelId)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const topOffers = offers.filter((offer) => offer.kind !== "draft_issue");
-  const activeRuntime = activeChannel?.session?.runtimeType;
   const createSession = async (botId: string, runtimeType: InteractiveRuntimeType, parentSessionId?: string,
-    workspace?: Pick<CreateBotSessionInput, "projectId" | "worktree" | "sourceChannelId" | "remoteExecutionMode">) => {
+    workspace?: SessionWorkspace) => {
+    const parentSession = parentSessionId ? channelMap.get(parentSessionId) : undefined;
+    if (parentSessionId && !parentSession) return showToastMsg("父会话已不可用，请刷新后重试");
+    if (isRemoteCli(parentSession) && (parentSessionId !== parent?.id || !remoteChildChoices?.some(r => r.type === runtimeType))) {
+      return showToastMsg("远端引擎不可用，请刷新远端 CLI 后重试");
+    }
     setCreatingSession(true);
     try {
-      const { channel, reused, initialization } = await api.createBotSession(botId, {
-        ...workspace,
-        runtimeType,
-        parentSessionId,
-        reuseEmpty: true,
-      });
+      const { channel, reused, initialization } = await api.createBotSession(botId, sessionInput(runtimeType, workspace, parentSession));
       recordChannelUpsert(channel);
       setChannels((current) =>
         reused && current.some((item) => item.id === channel.id)
@@ -4600,7 +4624,8 @@ export function App() {
     .filter(type => runtimes.some(runtime => runtime.type === type && runtime.available))
     .map(type => ({ type, label: RUNTIME_SHORT_LABELS[type] }));
 
-  const availableRuntimes = runtimes
+  const showRemoteStatus = remoteCli && !showSettings && workspaceView === "chat";
+  const availableRuntimes = showRemoteStatus ? remoteChoices(activePool.runtimes) : runtimes
     .filter((r) => r.available && r.type !== "mock")
     .map((r) => ({
       type: r.type,
@@ -4609,7 +4634,7 @@ export function App() {
   const statusUsage = useStatusUsage(showToastMsg);
   // The bar attaches to the icon of the engine whose quota is closest to its limit,
   // so only engines that actually have an icon in the status bar are candidates.
-  const usageSummary = statusUsage.snapshot
+  const usageSummary = !showRemoteStatus && statusUsage.snapshot
     ? pickStatusUsageSummary(statusUsage.snapshot, availableRuntimes.map((r) => r.type))
     : null;
   const cliUpdates = useCliUpdates({
@@ -7295,6 +7320,14 @@ export function App() {
                     </div>
                   </div>
                 )}
+                {remoteIssue && activePool.connected && (
+                  <div className="composer-approval-stack" role="status">
+                    <div className="composer-remote-offline-card">
+                      <div className="composer-approval-text"><strong>{remoteIssue}</strong></div>
+                      <button className="btn xs" type="button" onClick={() => void activePool.refresh()}>刷新远端 CLI</button>
+                    </div>
+                  </div>
+                )}
                 {toolApprovals.length > 0 && (
                   <div className="composer-approval-stack" role="region" aria-label="待确认操作">
                     {toolApprovals.map((apr) => {
@@ -7739,7 +7772,7 @@ export function App() {
                         <SessionPermissions
                           key={activeChannel.id}
                           session={activeChannel.session}
-                          runtime={runtimes.find((item) => item.type === activeRuntime)}
+                          runtime={activeHealth}
                           onError={showToastMsg}
                           onSelect={async (policy) => {
                             const { channel } = await api.updateSessionPermissions(activeChannel.id, policy);
@@ -7794,21 +7827,32 @@ export function App() {
                     <div className="composer-right">
                       {activeDmBot && activeChannel.session ? (
                         <ModelPicker
-                          key={`${activeChannel.id}:${activeChannel.session.runtimeType}`}
+                          key={`${activeChannel.id}:${activeChannel.session.runtimeType}:${remoteCli ? activeChannel.hostId : "local"}`}
                           bot={activeDmBot}
                           runtimeType={activeChannel.session.runtimeType}
                           selectedModel={activeChannel.session.model}
                           selectedEffort={activeChannel.session.reasoningEffort}
-                          orchestrator={activeChannel.session.orchestrator}
+                          orchestrator={remoteCli ? undefined : activeChannel.session.orchestrator}
                           align="right"
-                          runtime={runtimes.find((r) => r.type === activeChannel.session?.runtimeType)}
-                          modelGovernance={systemInfo?.settings.subsessionRouting?.modelGovernance}
+                          runtime={remoteIssue ? undefined : activeHealth}
+                          remote={remoteCli ? {
+                            host: activeChannelRemoteHost?.label,
+                            issue: remoteIssue,
+                            loading: activePool.loading,
+                            refresh: activePool.connected ? activePool.refresh : undefined,
+                          } : undefined}
+                          modelGovernance={remoteCli ? undefined : systemInfo?.settings.subsessionRouting?.modelGovernance}
                           onSelect={async (patch) => {
                             const { channel } = await api.updateSessionConfig(activeChannel.id, {
+                              ...(remoteCli ? { remoteExecutionMode: "remote-cli" } : {}),
                               model: patch.model ?? null,
                               reasoningEffort: patch.reasoningEffort ?? null,
                               orchestrator: patch.orchestrator ?? null,
+                            }).catch(error => {
+                              showToastMsg(error instanceof Error ? error.message : "切换模型失败");
+                              throw error;
                             });
+                            recordChannelUpsert(channel);
                             setChannels((current) =>
                               current.map((item) => (item.id === channel.id ? channel : item))
                             );
@@ -7819,12 +7863,12 @@ export function App() {
                               showToastMsg("已应用 Orchestrator 组合（仅当前会话）");
                               return;
                             }
-                            if (!patch.model && activeChannel.session?.orchestrator) {
+                            if (!remoteCli && !patch.model && activeChannel.session?.orchestrator) {
                               showToastMsg("已恢复会话默认模型");
                               return;
                             }
                             if (
-                              activeChannel.id === `ch_dm_${activeDmBot.id}` &&
+                              !remoteCli && activeChannel.id === `ch_dm_${activeDmBot.id}` &&
                               activeChannel.session?.runtimeType === activeDmBot.runtimeType
                             ) {
                               await api.updateBot(activeDmBot.id, {
@@ -7836,9 +7880,9 @@ export function App() {
                               });
                               await refreshCore();
                             }
-                            const modelText = patch.model || "本机 CLI 默认";
+                            const modelText = patch.model || (remoteCli ? "远端 CLI 默认" : "本机 CLI 默认");
                             const effText = patch.reasoningEffort ? ` · ${patch.reasoningEffort}` : "";
-                            const scopeText = activeChannel.id === `ch_dm_${activeDmBot.id}` ? "" : "（仅当前会话）";
+                            const scopeText = !remoteCli && activeChannel.id === `ch_dm_${activeDmBot.id}` ? "" : "（仅当前会话）";
                             showToastMsg(`已切换模型：${modelText}${effText}${scopeText}`);
                           }}
                         />
@@ -7873,9 +7917,10 @@ export function App() {
                         busy={isStreaming}
                         messages={messages}
                         nativeContextEnabled={activeChannel.type === "group"}
+                        remoteCli={remoteCli}
                         modelId={
                           activeChannel.session?.model ||
-                          activeDmBot?.runtimeConfig.model ||
+                          (!remoteCli && activeDmBot?.runtimeConfig.model) ||
                           (activeChannel.type === "group"
                             ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeConfig.model
                             : undefined)
@@ -7887,7 +7932,7 @@ export function App() {
                             ? botMap.get(activeChannel.masterBotId ?? activeChannel.memberBotIds[0] ?? "")?.runtimeType
                             : undefined)
                         }
-                        runtime={runtimes.find(
+                        runtime={sessionHealth.find(
                           (item) =>
                             item.type ===
                             (activeRuntime ||
@@ -8096,6 +8141,7 @@ export function App() {
             bots={bots}
             projects={projects}
             runtimes={runtimes}
+            sessionRuntimes={sessionHealth}
             mcpServers={mcpServers}
             systemInfo={systemInfo}
             developerMode={systemInfo?.settings.developerMode ?? false}
@@ -8177,8 +8223,9 @@ export function App() {
           {availableRuntimes.length > 0 && (
             <span
               className="status-runtimes"
-              aria-label={`可用运行时：${availableRuntimes.map((runtime) => runtime.label).join("、")}`}
+              aria-label={`${showRemoteStatus ? "远端" : "本机"}可用运行时：${availableRuntimes.map((runtime) => runtime.label).join("、")}`}
             >
+              {showRemoteStatus && <span title={activeChannelRemoteHost?.label}>远端 CLI</span>}
               {availableRuntimes.map((runtime) => (
                 <span key={runtime.type} className="status-runtime" title={`${runtime.label} · 可用`}>
                   <RuntimeBrandIcon type={runtime.type} size={12} />
@@ -8287,6 +8334,8 @@ export function App() {
         }
         onCreateChild={(botId, parentId, rt) => void createSession(botId, rt, parentId)}
         sessionRuntimes={sessionRuntimes}
+        childRuntimes={remoteChildChoices}
+        childRuntimeHint={childPool.loading ? "正在探测远端 CLI…" : childPool.error || "无可用远端引擎"}
         creatingSession={creatingSession}
         onCreateSession={(bot, rt) => void createSession(bot.id, rt)}
         onWorktree={bot => setWorkspaceTarget({ kind: "bot", bot })}
