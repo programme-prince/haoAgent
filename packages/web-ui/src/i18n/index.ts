@@ -121,6 +121,10 @@ export function initI18n(options?: {
   const resolved = initLanguagePref();
   const pref = readLanguagePref();
   notifyDesktopLocale(pref);
+  // Sync the persisted preference on startup as well as on change: the daemon's
+  // DB may predate the locale sync (or come from another install), and default
+  // session/branch names are generated from the daemon-side uiLocale setting.
+  options?.onLocaleSync?.(pref);
   if (!initialized) {
     void i18n.use(initReactI18next).init({
       resources,

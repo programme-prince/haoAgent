@@ -5,6 +5,8 @@ import {
   isCustomApiPlanLabel,
   localizeAuthDetail,
   localizeAuthLabel,
+  localizeDaemonError,
+  localizeMcpDescription,
   localizePlanLabel,
   localizeProviderSubtitle,
   localizeRuntimeDescription,
@@ -84,6 +86,32 @@ describe("daemon compat localization", () => {
     expect(
       localizeRuntimeNotice("OpenCode 正在重试（第 2 次，约 5 秒后）：上游限流或网络异常")
     ).toBe("OpenCode is retrying (attempt 2, in about 5s): upstream rate limit or network error");
+  });
+
+  it("localizes legacy daemon remote and git error messages", async () => {
+    expect(localizeDaemonError("请先连接远程主机")).toBe("请先连接远程主机");
+    await i18n.changeLanguage("en-US");
+    expect(localizeDaemonError("请先连接远程主机")).toBe("Connect to the remote host first");
+    expect(localizeDaemonError("当前远程目录不是 Git 仓库")).toBe(
+      "The current remote directory is not a Git repository"
+    );
+    expect(localizeDaemonError("当前目录不是 Git 仓库")).toBe(
+      "The current directory is not a Git repository"
+    );
+    expect(localizeDaemonError("无法连接到主机，请检查网络或主机地址")).toBe(
+      "Unable to connect to the host. Check your network or host address."
+    );
+    expect(localizeDaemonError("some raw daemon error")).toBe("some raw daemon error");
+    expect(localizeDaemonError("")).toBe("");
+  });
+
+  it("localizes persisted MCP import descriptions in both directions", async () => {
+    expect(localizeMcpDescription("导入自 Claude, Codex")).toBe("导入自 Claude, Codex");
+    await i18n.changeLanguage("en-US");
+    expect(localizeMcpDescription("导入自 Claude, Codex")).toBe("Imported from Claude, Codex");
+    expect(localizeMcpDescription("自定义说明")).toBe("自定义说明");
+    await i18n.changeLanguage("zh-CN");
+    expect(localizeMcpDescription("Imported from Claude, Codex")).toBe("导入自 Claude, Codex");
   });
 
   it("formats structured message errors in the current language", async () => {

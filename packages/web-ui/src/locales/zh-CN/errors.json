@@ -30,6 +30,18 @@
   "internal": {
     "error": "服务内部错误：{{detail}}"
   },
+  "remote": {
+    "hostNotConnected": "请先连接远程主机",
+    "notGitRepository": "当前远程目录不是 Git 仓库",
+    "localNotGitRepository": "当前目录不是 Git 仓库",
+    "connectFailed": "无法连接到主机，请检查网络或主机地址",
+    "connectTimeout": "连接超时，请检查主机地址和端口",
+    "hostNotFound": "找不到主机，请检查主机地址",
+    "authFailed": "认证失败，请检查用户名、密钥或密码",
+    "sshFailed": "SSH 连接失败，请检查主机和认证设置",
+    "disconnected": "远程连接已断开",
+    "authCancelled": "已取消认证"
+  },
   "notice": {
     "emptyReply": "引擎未返回有效回复",
     "emptyReplyRuntime": "引擎未返回有效回复（{{runtimeType}}）。{{detail}}",

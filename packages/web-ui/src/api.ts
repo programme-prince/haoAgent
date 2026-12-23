@@ -1,5 +1,6 @@
 import type { ReorderDirection, SideChat, SideChatAction } from "@haoagent/shared";
 import { i18n, readLanguagePref, resolveLocale, type LanguagePref } from "./i18n/index.js";
+import { localizeDaemonError } from "./i18n/daemon-compat.js";
 import type {
   CreateRemoteHostInput,
   RemoteBrowseResult,
@@ -156,7 +157,7 @@ export function resolveApiErrorMessage(
       if (typeof result === "string" && result) return result;
     }
   }
-  return data.error || `HTTP ${status}`;
+  return localizeDaemonError(data.error) || `HTTP ${status}`;
 }
 
 export async function syncUiLocaleToDaemon(pref: LanguagePref): Promise<void> {

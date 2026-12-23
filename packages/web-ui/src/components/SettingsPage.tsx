@@ -91,6 +91,7 @@ import {
 import {
   localizeAuthDetail,
   localizeAuthLabel,
+  localizeMcpDescription,
   localizeRuntimeDescription,
   localizeRuntimeDisplayName,
 } from "../i18n/daemon-compat.js";
@@ -1839,7 +1840,7 @@ export function SettingsPage(props: {
                             ? `${srv.command || ""} ${(srv.args ?? []).join(" ")}`.trim()
                             : srv.url}
                         </div>
-                        {srv.description && <div className="mcp-row-desc">{srv.description}</div>}
+                        {srv.description && <div className="mcp-row-desc">{localizeMcpDescription(srv.description)}</div>}
                       </div>
 
                       <div className="mcp-row-actions">
