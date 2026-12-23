@@ -24,6 +24,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { containsDirectory, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
+import { stripTrailingNoReply } from "./no-reply.js";
 import {
   assertRemoteParentWithinRoot,
   assertRemotePathWithinRoot,
@@ -296,6 +297,15 @@ interface BotTurnParams {
   workspaceRoot?: string;
   sourceGateway?: GatewaySource;
   reservedReply?: MessageRecord;
+  /** 本轮提示词允许用 NO_REPLY 静默收口（wake/自动化/工作项回填等），可剥离正文尾缀的 NO_REPLY。 */
+  silentReply?: boolean;
+}
+
+function isSilentReplyTurn(params: BotTurnParams): boolean {
+  return Boolean(params.silentReply) ||
+    params.traceId.startsWith("wake_") ||
+    params.traceId.startsWith("trcauto_") ||
+    params.traceId.startsWith("sync_wake_");
 }
 
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
@@ -2780,6 +2790,7 @@ export class CollabEngine implements HubBackendBridge {
           prompt,
           parentMessageId: null,
           sourceGateway: "api",
+          silentReply: true,
         }).catch(() => {});
       }
     }
@@ -3022,6 +3033,7 @@ export class CollabEngine implements HubBackendBridge {
         prompt: `${lookAroundGuard}${automation.prompt}`,
         parentMessageId: null,
         sourceGateway: "api",
+        silentReply: true,
       });
 
       if (res.suppressed) {
@@ -3076,6 +3088,7 @@ export class CollabEngine implements HubBackendBridge {
       prompt,
       parentMessageId: null,
       sourceGateway: "api",
+      silentReply: true,
     }).catch(() => {});
   }
 
@@ -4577,6 +4590,24 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
 
+    // 静默语境下模型可能写出“正文 + 尾行 NO_REPLY”，剥离尾缀并保留正文，避免裸 NO_REPLY 进入消息流。
+    if (finalStatus === "done" && isSilentReplyTurn(params)) {
+      const stripped = stripTrailingNoReply(content);
+      if (stripped.stripped && stripped.text.trim()) {
+        content = stripped.text;
+        for (let i = blocks.length - 1; i >= 0; i--) {
+          const block = blocks[i];
+          if (block.type !== "text") continue;
+          const strippedBlock = stripTrailingNoReply(block.text);
+          if (strippedBlock.stripped) {
+            if (strippedBlock.text.trim()) block.text = strippedBlock.text;
+            else blocks.splice(i, 1);
+          }
+          break;
+        }
+      }
+    }
+
     // 静默收口时保留已写入的协作事件，普通占位消息可以删除。
     if (finalStatus === "done" && content.trim() === NO_REPLY_TOKEN) {
       this.liveStreamingMessages.delete(botMessage.id);
@@ -5287,6 +5318,7 @@ export class CollabEngine implements HubBackendBridge {
         dispatchCallbackId: first.row.id,
         dispatchCallbackIds: callbackIds,
         sourceGateway: "api",
+        silentReply: true,
       });
       delivered = result.message.status === "done";
     } finally {
@@ -5896,6 +5928,7 @@ export class CollabEngine implements HubBackendBridge {
         prompt: wakePrompt,
         parentMessageId: receiptMsg.id,
         sourceGateway: "api",
+        silentReply: true,
       });
       wakePromise.then(
         () => {
@@ -6589,7 +6622,7 @@ export class CollabEngine implements HubBackendBridge {
     let delivered = false;
     let paused = false;
     try {
-      const result = await this.runBotTurn({ botId, channel: parent, traceId, hopDepth: 0, parentMessageId: null, sourceGateway: "api", prompt });
+      const result = await this.runBotTurn({ botId, channel: parent, traceId, hopDepth: 0, parentMessageId: null, sourceGateway: "api", prompt, silentReply: true });
       delivered = result.message.status === "done";
       paused = Boolean(result.emptyReply) || result.message.status === "cancelled" || (!delivered && result.message.toolCalls.length > 0);
     } finally {
