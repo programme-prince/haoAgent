@@ -117,6 +117,7 @@ export function ModelPicker(props: {
   selectedEffort?: ReasoningEffort;
   orchestrator?: AntigravityOrchestrator;
   runtime?: RuntimeHealthInfo;
+  remote?: { host?: string; issue: string; loading: boolean; refresh?: () => Promise<void> };
   modelGovernance?: Record<string, ModelGovernanceEntry>;
   align?: "left" | "right";
   defaultOpen?: boolean;
@@ -139,17 +140,21 @@ export function ModelPicker(props: {
   const mountedRef = useRef(true);
 
   const effectiveRuntimeType = props.runtimeType ?? props.bot.runtimeType;
-  const configuredModel = props.runtimeType ? props.selectedModel : props.bot.runtimeConfig.model;
-  const configuredEffort = props.runtimeType ? props.selectedEffort : props.bot.runtimeConfig.reasoningEffort;
+  const remote = props.remote;
+  const configuredModel = props.runtimeType || remote ? props.selectedModel : props.bot.runtimeConfig.model;
+  const configuredEffort = props.runtimeType || remote ? props.selectedEffort : props.bot.runtimeConfig.reasoningEffort;
   const effectiveConfiguredModel = previewModel ? previewModel.model : configuredModel;
 
   const allModels = props.runtime?.models ?? [];
   const defaultModel = useMemo(
-    () => allModels.find((m) => m.isDefault) ?? allModels[0],
-    [allModels]
+    () => allModels.find((m) => m.isDefault) ?? (remote ? undefined : allModels[0]),
+    [allModels, remote]
   );
 
-  const activeModelId = effectiveConfiguredModel || defaultModel?.id || "";
+  const staleRemoteModel = remote && effectiveConfiguredModel && !allModels.some(m => m.id === effectiveConfiguredModel);
+  const activeModelId = remote
+    ? (staleRemoteModel ? "" : effectiveConfiguredModel ?? "")
+    : effectiveConfiguredModel || defaultModel?.id || "";
   // A session may still hold a model id the runtime no longer discovers (e.g. one saved
   // before the free-form input was removed). Keep it unresolved rather than falling back
   // to the default model, otherwise the trigger lies about which model actually runs.
@@ -160,8 +165,9 @@ export function ModelPicker(props: {
   const isCustomModel = Boolean(activeModelId) && allModels.length > 0 && !activeModelObj;
 
   const effortOptions = useMemo(
-    () => getModelReasoningEffortOptions(activeModelObj, effectiveRuntimeType),
-    [activeModelObj, effectiveRuntimeType]
+    () => remote && !activeModelObj?.reasoningEfforts && !activeModelObj?.reasoningEffortOptions
+      ? [] : getModelReasoningEffortOptions(activeModelObj, effectiveRuntimeType),
+    [activeModelObj, effectiveRuntimeType, remote]
   );
   const efforts = useMemo(() => effortOptions.map((o) => o.id), [effortOptions]);
   const supportsEffort = efforts.length > 0;
@@ -405,7 +411,10 @@ export function ModelPicker(props: {
   };
 
   const summary = pairSelected && props.orchestrator ? orchestratorSummary(allModels, props.orchestrator) : "";
-  const displayLabel = summary ? "Orchestrator · " + summary : activeModelObj?.label || activeModelId || "CLI 默认模型";
+  const displayLabel = remote
+    ? remote.loading ? "探测远端 CLI…" : remote.issue ? "远端 CLI 不可用"
+      : staleRemoteModel ? "远端模型待重选" : activeModelObj ? "远端 · " + activeModelObj.label : "远端 CLI 默认"
+    : summary ? "Orchestrator · " + summary : activeModelObj?.label || activeModelId || "CLI 默认模型";
   const activeProviderLabel = (activeModelObj?.providerLabel ?? "").trim();
   const labelProviders = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -445,7 +454,8 @@ export function ModelPicker(props: {
     const isRecommended = Boolean(gov?.recommended);
     const isHidden = Boolean(gov?.hidden);
     const customNote = gov?.note?.trim() || "";
-    const targetEffort = resolveEffortForModel(m, effectiveRuntimeType, activeEffort);
+    const targetEffort = remote && !m.reasoningEfforts && !m.reasoningEffortOptions
+      ? undefined : resolveEffortForModel(m, effectiveRuntimeType, activeEffort);
     const cleanDesc =
       customNote ||
       (m.description &&
@@ -500,7 +510,7 @@ export function ModelPicker(props: {
           {(m.isDefault || cleanDesc) && (
             <span
               className="ag-model-row-badge"
-              title={cleanDesc || "本机 CLI 默认配置模型"}
+              title={cleanDesc || (remote ? "远端 CLI 默认配置模型" : "本机 CLI 默认配置模型")}
             >
               {m.isDefault ? "默认" : customNote ? customNote.slice(0, 12) : "详情"}
               {cleanDesc && <span className="ag-info-dot">i</span>}
@@ -523,9 +533,9 @@ export function ModelPicker(props: {
           aria-label="选择模型与思考强度"
         >
           <div className="ag-model-head">
-            <span>模型</span>
-            <span className="ag-model-rt-tag">
-              {RUNTIME_LABELS[effectiveRuntimeType] || effectiveRuntimeType}
+            <span>{remote ? "远端模型" : "模型"}</span>
+            <span className="ag-model-rt-tag project-text" title={remote?.host}>
+              {remote?.host && remote.host + " · "}{RUNTIME_LABELS[effectiveRuntimeType] || effectiveRuntimeType}
             </span>
           </div>
 
@@ -541,9 +551,23 @@ export function ModelPicker(props: {
           )}
 
           <div className="ag-model-list">
+            {remote && !remote.issue && !remote.loading && (
+              <div className={`ag-model-row ${!effectiveConfiguredModel ? "selected" : ""}`}>
+                <button type="button" className="ag-model-row-btn"
+                  onClick={() => handleChooseModelAndEffort(undefined, undefined)}>
+                  <span className="ag-model-row-name">远端 CLI 默认</span>
+                  <span className="ag-model-row-tail">{!effectiveConfiguredModel && <IconCheck />}</span>
+                </button>
+              </div>
+            )}
+            {remote && staleRemoteModel && !remote.issue && !remote.loading && (
+              <div className="ag-model-empty" role="status">原模型不在远端列表中，请重选或恢复远端 CLI 默认。</div>
+            )}
             {filteredModels.length === 0 ? (
               <div className="ag-model-empty">
-                {allModels.length === 0 ? "未探测到可用模型，请检查 CLI 登录状态后刷新" : "无匹配模型"}
+                {allModels.length ? "无匹配模型" : remote
+                  ? remote.loading ? "正在探测远端 CLI…" : remote.issue || "远端未返回模型列表，仅可使用远端 CLI 默认模型。"
+                  : "未探测到可用模型，请检查 CLI 登录状态后刷新"}
               </div>
             ) : groupedByProvider ? (
               modelGroups.map((group) => (
@@ -685,7 +709,7 @@ export function ModelPicker(props: {
                 </div>
               </div>
             </div>
-          ) : (
+          ) : remote ? null : (
             <div className="ag-effort-section unsupported">
               <span className="ag-effort-unsupported-text">当前模型不支持调节思考模式</span>
             </div>
@@ -703,7 +727,13 @@ export function ModelPicker(props: {
                 <span className="ag-model-foot-hint">{showHiddenModels ? "隐藏" : "展开"}</span>
               </button>
             )}
-            {effectiveConfiguredModel && (
+            {remote?.refresh && (
+              <button type="button" className="ag-model-foot-row" disabled={remote.loading} onClick={() => void remote.refresh?.()}>
+                <span>刷新远端 CLI</span>
+                <span className="ag-model-foot-hint">{remote.loading ? "探测中…" : "重新探测"}</span>
+              </button>
+            )}
+            {!remote && effectiveConfiguredModel && (
               <button
                 type="button"
                 className="ag-model-foot-row"

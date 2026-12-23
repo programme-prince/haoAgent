@@ -71,6 +71,8 @@ export function SidebarContextMenu(props: {
   onCreateSession: (bot: BotConfig, runtime: InteractiveRuntimeType) => void;
   onWorktree: (bot: BotConfig) => void;
   sessionRuntimes: RuntimeChoice[];
+  childRuntimes?: RuntimeChoice[];
+  childRuntimeHint?: string;
   creatingSession: boolean;
   onOpenBotSettings: (bot: BotConfig) => void;
   onToggleBotEnabled: (bot: BotConfig) => void;
@@ -96,10 +98,11 @@ export function SidebarContextMenu(props: {
   const choicesRef = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
 
+  const choices = (key: string) => key === "child" && props.childRuntimes ? props.childRuntimes : props.sessionRuntimes;
   function openChoices(key: string, button: HTMLButtonElement, focus = false) {
     const box = button.getBoundingClientRect();
     const width = Math.min(168, window.innerWidth - 16);
-    const height = Math.max(props.sessionRuntimes.length, 1) * 33 + 12;
+    const height = Math.max(choices(key).length, 1) * 33 + 12;
     const left = box.right + width <= window.innerWidth - 8 ? box.right : Math.max(8, box.left - width);
     trigger.current = button;
     setSub({ key, left, top: Math.max(8, Math.min(box.top, window.innerHeight - height - 8)) });
@@ -407,12 +410,12 @@ export function SidebarContextMenu(props: {
             </button>
             {sub?.key === row.key && <div className="sidebar-context-menu session-runtime-menu"
               role="menu" aria-label={row.label} ref={choicesRef} style={{ left: sub.left, top: sub.top }}>
-              {props.sessionRuntimes.length ? props.sessionRuntimes.map(rt =>
+              {choices(row.key).length ? choices(row.key).map(rt =>
                 <button type="button" role="menuitem" className="sidebar-context-item" key={rt.type}
                   onClick={() => { onClose(); row.create(rt.type); }}>
                   <RuntimeBrandIcon type={rt.type} size={16} />{rt.label}
                 </button>
-              ) : <span className="session-runtime-empty">未检测到可用 Agent</span>}
+              ) : <span className="session-runtime-empty">{row.key === "child" && props.childRuntimes ? props.childRuntimeHint : "未检测到可用 Agent"}</span>}
             </div>}
           </div>
         ) : "type" in row ? (

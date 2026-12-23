@@ -83,6 +83,8 @@ export interface ResolveSubsessionDispatchInput {
   };
   routing?: SubsessionRoutingPreferences;
   availableRuntimes: RuntimeHealthInfo[];
+  /** On SSH, local presets and saved aliases must be present in the host catalog. */
+  remote?: boolean;
   /** Runtimes currently in failure cooldown (e.g. network unreachable / VPN off). */
   unavailableRuntimes?: Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>>;
 }
@@ -473,6 +475,7 @@ export function resolveSubsessionDispatchConfig(
   }
 
   const runtimeModels = findRuntimeModels(input.availableRuntimes, effectiveRuntime);
+  const onHost = (id: string) => !input.remote || runtimeModels.some(m => m.id === id);
   const freshnessMap = annotateFamilyFreshness(runtimeModels, routing, effectiveRuntime);
   const runtimeChangedOnReuse =
     Boolean(input.isReuse) &&
@@ -486,13 +489,13 @@ export function resolveSubsessionDispatchConfig(
 
   if (requestedModel) {
     // Cross-Agent sanity check: if the target runtime has a discovered model catalog, verify membership.
-    if (runtimeModels.length > 0) {
+    if (input.remote || runtimeModels.length > 0) {
       const exactMatch = runtimeModels.find((m) => m.id === requestedModel);
       const ciMatch =
         exactMatch ??
         runtimeModels.find((m) => m.id.toLowerCase() === requestedModel.toLowerCase());
       const isKnownConfigured =
-        requestedModel === input.primary.model && effectiveRuntime === input.primary.runtimeType;
+        !input.remote && requestedModel === input.primary.model && effectiveRuntime === input.primary.runtimeType;
 
       if (!ciMatch && !isKnownConfigured) {
         // Check whether this model actually belongs to a different available runtime!
@@ -531,7 +534,7 @@ export function resolveSubsessionDispatchConfig(
 
   if (!resolvedModel) {
     const presetModelMatchesRuntime =
-      preset?.model && (!preset.runtimeType || preset.runtimeType === effectiveRuntime);
+      preset?.model && onHost(preset.model) && (!preset.runtimeType || preset.runtimeType === effectiveRuntime);
     if (presetModelMatchesRuntime && !isModelHidden(routing, effectiveRuntime, preset.model)) {
       resolvedModel = preset.model;
     }
@@ -543,7 +546,7 @@ export function resolveSubsessionDispatchConfig(
     } else if (
       input.isReuse &&
       !runtimeChangedOnReuse &&
-      input.existing?.model &&
+      input.existing?.model && onHost(input.existing.model) &&
       !isModelHidden(routing, effectiveRuntime, input.existing.model)
     ) {
       resolvedModel = input.existing.model;
@@ -551,11 +554,11 @@ export function resolveSubsessionDispatchConfig(
       (profile === "inherit" || routing.inheritPrimaryModel) &&
       effectiveRuntime === input.primary.runtimeType
     ) {
-      if (input.primary.model && !isModelHidden(routing, effectiveRuntime, input.primary.model)) {
+      if (input.primary.model && onHost(input.primary.model) && !isModelHidden(routing, effectiveRuntime, input.primary.model)) {
         resolvedModel = input.primary.model;
       } else if (
         input.bot.runtimeType === effectiveRuntime &&
-        input.bot.model &&
+        input.bot.model && onHost(input.bot.model) &&
         !isModelHidden(routing, effectiveRuntime, input.bot.model)
       ) {
         resolvedModel = input.bot.model;
@@ -569,7 +572,7 @@ export function resolveSubsessionDispatchConfig(
 
   // Defaults, automatic successors and reused sessions must pass the same guard as explicit choices.
   if (routing.restrictToAllowedModels) {
-    const allowed = (id: string) => isModelExplicitlyAllowed(routing, effectiveRuntime, id, input.primary).allowed;
+    const allowed = (id: string) => onHost(id) && isModelExplicitlyAllowed(routing, effectiveRuntime, id, input.primary).allowed;
     if (!resolvedModel || !allowed(resolvedModel)) {
       const primary = effectiveRuntime === input.primary.runtimeType ? input.primary.model : undefined;
       const fallback = runtimeModels.find(m => allowed(m.id) && getGovernance(routing, effectiveRuntime, m.id)?.recommended)?.id
@@ -712,6 +715,7 @@ function formatCompactModelLine(item: EnrichedRuntimeModel): string {
  * stays well under CLI truncation thresholds and NEVER silently drops models.
  */
 export function formatAvailableModelsToolOutput(params: {
+  remote?: boolean;
   cachedRuntimes: RuntimeHealthInfo[];
   routing: SubsessionRoutingPreferences;
   primary?: { runtimeType: InteractiveRuntimeType; model?: string; reasoningEffort?: ReasoningEffort };
@@ -721,7 +725,7 @@ export function formatAvailableModelsToolOutput(params: {
   const { cachedRuntimes, routing, primary, unavailableRuntimes, query } = params;
 
   if (cachedRuntimes.length === 0) {
-    return "当前本机未探测到可用的交互式智能体引擎。";
+    return params.remote ? "当前远端未探测到可用的交互式智能体引擎。" : "当前本机未探测到可用的交互式智能体引擎。";
   }
 
   // Mode A: Overview across all available Agents (compact, always < 2 KB)
@@ -741,7 +745,7 @@ export function formatAvailableModelsToolOutput(params: {
     if (guardrails.length > 0) lines.push(`护栏：${guardrails.join("，")}`);
 
     lines.push("");
-    lines.push("## 本机可用 Agent 与上游模型池总览");
+    lines.push(params.remote ? "## 远端可用 Agent 与上游模型池总览" : "## 本机可用 Agent 与上游模型池总览");
 
     for (const r of cachedRuntimes) {
       const rt = r.type as InteractiveRuntimeType;
@@ -814,7 +818,7 @@ export function formatAvailableModelsToolOutput(params: {
   const targetRuntime = cachedRuntimes.find((r) => r.type === query.runtimeType);
   if (!targetRuntime) {
     const avail = cachedRuntimes.map((r) => `\`${r.type}\``).join(", ");
-    return `引擎 \`${query.runtimeType}\` 当前不可用。本机可用引擎：${avail}。`;
+    return `引擎 \`${query.runtimeType}\` 当前不可用。${params.remote ? "远端" : "本机"}可用引擎：${avail}。`;
   }
 
   const allEnriched = enrichAndRankModelsForRuntime(targetRuntime, routing, primary, {
@@ -921,6 +925,7 @@ export function formatAvailableModelsToolOutput(params: {
  * Tells the coordinator which Agents are online and teaches the dynamic 3-step selection flow.
  */
 export function buildLeanSubsessionPromptContext(params: {
+  remote?: boolean;
   cachedRuntimes: RuntimeHealthInfo[];
   routing: SubsessionRoutingPreferences;
   primary: { runtimeType: InteractiveRuntimeType; model?: string; reasoningEffort?: ReasoningEffort };
@@ -941,7 +946,7 @@ export function buildLeanSubsessionPromptContext(params: {
         return `\`${r.type}\`(${visibleCount > 0 ? `${visibleCount} 模型` : "CLI 默认"})`;
       })
       .join("、");
-    lines.push(`本机在线引擎：${agentSummary}（模型池不常驻提示词，派发前请按需用 \`list_available_models\` 查询）。`);
+    lines.push(`${params.remote ? "远端" : "本机"}在线引擎：${agentSummary}（模型池不常驻提示词，派发前请按需用 \`list_available_models\` 查询）。`);
   }
 
   if (routing.routingGuidance) {

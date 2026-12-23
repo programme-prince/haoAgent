@@ -88,8 +88,8 @@ export class SshGateway {
     return this.store.createProcessTransport(hostId);
   }
 
-  probeRuntimes(hostId: string): Promise<RemoteRuntimesProbeResult> {
-    return this.store.probeRuntimes(hostId);
+  probeRuntimes(hostId: string, refresh = false): Promise<RemoteRuntimesProbeResult> {
+    return this.store.probeRuntimes(hostId, refresh);
   }
 
   openReverseTunnel(hostId: string, localPort: number): Promise<SshReverseHttpTunnel> {
@@ -296,7 +296,7 @@ export class SshGateway {
           return send(res, 200, { leases: this.store.listLeases(id) });
         }
         if (action === "runtimes" && req.method === "GET") {
-          const result = await this.store.probeRuntimes(id);
+          const result = await this.store.probeRuntimes(id, true);
           return send(res, 200, result);
         }
         if (action === "browse" && req.method === "GET") {

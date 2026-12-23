@@ -1170,8 +1170,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const bucketKey = (r: RawUsageRow) =>
           `${r.botId}\0${r.channelId}\0${r.runtime}\0${r.model}\0${r.at}\0${r.cached === null}\0${r.reportedCostUsd === null}`;
         for (const r of rawNonGroupRows) hourlyBuckets.set(bucketKey(r), enrichRow(r));
+        const remoteCliChannels = new Set(db.prepare(
+          "SELECT channel_id FROM dm_session_settings WHERE remote_execution_mode = 'remote-cli'"
+        ).all().map(row => row.channel_id));
         const resolveVirtualUsage = (r: RawUsageRow) => {
           if (isRoutingGroupModel(r.model)) {
+            if (remoteCliChannels.has(r.channelId) || /^(live:)?remote:/.test(r.eventKey ?? "")) return null;
             return magpieUsage.resolveGroupUsage({
               sessionIds: getSessionIds(r.channelId, r.botId),
               reqModel: r.model,
@@ -2117,7 +2121,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           const binding = input.parentSessionId ? undefined : { projectId, workspaceRoot, worktreeBranch };
           const existingEmpty = input.reuseEmpty && !createdWorktree
-            ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, binding)
+            ? collabEngine.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, binding, input.remoteExecutionMode)
             : null;
           const channel = existingEmpty ?? collabEngine.createBotSession(
             botId,

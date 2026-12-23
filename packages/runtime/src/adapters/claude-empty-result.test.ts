@@ -201,3 +201,35 @@ it("commits only successful main-agent plans and clears them on empty TodoWrite"
     type: "tool_call", toolCall: expect.objectContaining({ callId: "child", status: "completed" }),
   }));
 });
+
+it.each([true, false])("reads the remote pre-query baseline when available=%s without charging previous turns", async available => {
+  const sid = "00000000-1234-5678-90ab-000000000001";
+  const readClaudeCostState = vi.fn(async () => {
+    if (!available) throw new Error("log unavailable");
+    return JSON.stringify({ type: "cost-state", sessionId: sid, modelUsage: {
+      "claude-test": { inputTokens: 500, outputTokens: 80, costUSD: 2 },
+    } });
+  });
+  vi.mocked(query).mockClear().mockReturnValue({
+    async *[Symbol.asyncIterator]() {
+      yield { type: "assistant", message: { id: "req", model: "claude-test", stop_reason: "end_turn",
+        usage: { input_tokens: 20, output_tokens: 5 }, content: [{ type: "text", text: "ok" }] } };
+      yield { type: "result", subtype: "success", num_turns: 1, modelUsage: {
+        "claude-test": { inputTokens: 530, outputTokens: 86, costUSD: 2.25 },
+      } };
+    },
+    close() {},
+  } as unknown as Query);
+  const session = await new ClaudeSdkAdapter().createSession({
+    botId: "bot", botName: "bot", channelId: "ch", cwd: "/remote", systemPrompt: "",
+    mcpServers: [], runtimeConfig: {}, approvalPolicy: "ask-all", resumeExternalSessionId: sid,
+    transport: { kind: "ssh", spawn: vi.fn() }, readClaudeCostState,
+  });
+  const bills = [];
+  for await (const event of session.sendTurn("continue")) {
+    if (event.type === "usage" && !event.live) bills.push(event.usage);
+  }
+  expect(readClaudeCostState).toHaveBeenCalledWith(sid);
+  expect(readClaudeCostState.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(query).mock.invocationCallOrder[0]);
+  expect(bills).toMatchObject([available ? { input: 30, output: 6, costUsd: 0.25 } : { input: 20, output: 5 }]);
+});

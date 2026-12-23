@@ -255,6 +255,7 @@ export function Inspector(props: {
   bots: BotConfig[];
   projects?: ProjectRecord[];
   runtimes: RuntimeHealthInfo[];
+  sessionRuntimes?: RuntimeHealthInfo[];
   mcpServers: GlobalMcpServerRecord[];
   systemInfo: SystemInfoResponse | null;
   developerMode?: boolean;
@@ -1061,7 +1062,7 @@ export function Inspector(props: {
           <InspectorBotSettingsSubview
             bot={bot}
             activeChannel={props.activeChannel}
-            runtimes={props.runtimes}
+            runtimes={props.sessionRuntimes ?? props.runtimes}
             systemInfo={props.systemInfo}
             memoryCount={globalMemoryCount}
             onRefresh={props.onRefresh}

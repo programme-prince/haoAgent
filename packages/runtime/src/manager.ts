@@ -1217,6 +1217,10 @@ export class RuntimeManager {
     type: RuntimeType,
     options: StartSessionOptions
   ): Promise<RuntimeSession> {
+    // SSH sessions use the remote CLI's account, credentials and provider settings.
+    if (options.transport?.kind === "ssh") {
+      return this.getAdapter(type).createSession(options);
+    }
     if (this.beforeCreateSessionHook) {
       await this.beforeCreateSessionHook(type);
     }

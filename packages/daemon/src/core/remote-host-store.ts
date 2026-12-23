@@ -23,6 +23,7 @@ import {
   type SshReverseHttpTunnel,
 } from "./ssh/ssh-exec-transport.js";
 import { openSshPty, type SshPty } from "./ssh/ssh-pty.js";
+import { resolveRemoteShellEnv, type RemoteShellEnv } from "./ssh/remote-shell-env.js";
 import { buildTmuxAttachCommand, killRemoteTmuxSession, remoteTmuxSessionAlive, SshPtyLeaseStore } from "./ssh/ssh-pty-leases.js";
 import {
   deployAuthorizedKey, generateIdentityKey, publicKeyFromIdentityFile, removeGeneratedKey,
@@ -435,13 +436,48 @@ export class RemoteHostStore {
   createProcessTransport(id: string): ProcessTransport {
     const transport = this.connections.get(id)?.connectedClient();
     if (!transport) throw new SshError("channel", "请先连接远程主机");
-    return createSshProcessTransport(transport.client, transport.signal, id);
+    return createSshProcessTransport(transport.client, transport.signal, id,
+      () => this.shellEnvs.get(transport.signal)?.value);
   }
 
-  probeRuntimes(id: string): Promise<RemoteRuntimesProbeResult> {
+  // Key by live connection, so reconnecting or editing a host cannot reuse its old model pool.
+  private readonly runtimeProbes = new WeakMap<AbortSignal, {
+    expires: number; result: Promise<RemoteRuntimesProbeResult>;
+  }>();
+
+  // Login/interactive shell environment of the remote user, resolved alongside
+  // each fresh probe. The last resolved value stays available while a refresh is
+  // in flight so CLI spawns never block on shell startup.
+  private readonly shellEnvs = new WeakMap<AbortSignal, {
+    promise: Promise<RemoteShellEnv>; value?: RemoteShellEnv;
+  }>();
+
+  private resolveShellEnv(client: Client, signal: AbortSignal): Promise<RemoteShellEnv> {
+    const prev = this.shellEnvs.get(signal);
+    const entry: { promise: Promise<RemoteShellEnv>; value?: RemoteShellEnv } = {
+      value: prev?.value,
+      promise: resolveRemoteShellEnv(client, signal),
+    };
+    this.shellEnvs.set(signal, entry);
+    entry.promise.then((value) => { entry.value = value; }).catch(() => { /* keep last value */ });
+    return entry.promise;
+  }
+
+  probeRuntimes(id: string, refresh = false): Promise<RemoteRuntimesProbeResult> {
     const transport = this.connections.get(id)?.connectedClient();
     if (!transport) return Promise.reject(new SshError("channel", "请先连接远程主机"));
-    return probeRemoteRuntimes(transport.client, transport.signal);
+    const { client, signal } = transport;
+    const cached = this.runtimeProbes.get(signal);
+    if (!refresh && cached && cached.expires > Date.now()) return cached.result;
+    const result = (async () => {
+      const shellEnv = await this.resolveShellEnv(client, signal);
+      return probeRemoteRuntimes(client, signal, 15_000, shellEnv);
+    })();
+    this.runtimeProbes.set(signal, { expires: Date.now() + 30_000, result });
+    result.catch(() => {
+      if (this.runtimeProbes.get(signal)?.result === result) this.runtimeProbes.delete(signal);
+    });
+    return result;
   }
 
   openReverseTunnel(id: string, localPort: number): Promise<SshReverseHttpTunnel> {

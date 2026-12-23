@@ -97,6 +97,14 @@ function applyEntry(state: CodexParseState, entry: CodexEntry, sessionId: string
   }
 }
 
+export function parseCodexContext(entries: readonly unknown[], sessionId: string): RuntimeContextUsage | null {
+  const state: CodexParseState = { matched: true, awaitingPostCompaction: false, usage: initialUsage() };
+  for (const raw of entries) {
+    if (raw && typeof raw === "object") applyEntry(state, raw as CodexEntry, sessionId);
+  }
+  return state.usage.tokens !== null || state.usage.lastCompaction ? state.usage : null;
+}
+
 const filePathCache = new Map<string, string>();
 const reader = new IncrementalJsonlReader<CodexParseState, string>({
   createInitial: () => ({

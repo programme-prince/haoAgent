@@ -35,6 +35,15 @@ function applyEntry(state: RuntimeContextUsage, entry: ClaudeEntry) {
   }
 }
 
+export function parseClaudeContext(entries: readonly unknown[], sessionId: string): RuntimeContextUsage | null {
+  const state = initial();
+  for (const raw of entries) {
+    const entry = raw as ClaudeEntry;
+    if (entry?.sessionId === sessionId && !entry.isSidechain) applyEntry(state, entry);
+  }
+  return state.tokens !== null || state.lastCompaction ? state : null;
+}
+
 const reader = new IncrementalJsonlReader<RuntimeContextUsage, string>({
   createInitial: initial,
   cloneState: (u) => ({

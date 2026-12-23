@@ -163,7 +163,7 @@ export function computeChannelSessionStats(
     // Expand virtual routing models (`group/*` via Magpie or Antigravity Orchestrator via local transcript)
     const sessionIds = channelSessionIdsByBot?.get(row.bot_id) ?? allChannelSessionIds;
     const expandedSegments =
-      magpieUsage && isRoutingGroupModel(row.model)
+      magpieUsage && !/^(live:)?remote:/.test(row.event_key ?? "") && isRoutingGroupModel(row.model)
         ? magpieUsage.resolveGroupUsage({
             sessionIds,
             reqModel: row.model,

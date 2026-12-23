@@ -206,20 +206,26 @@ interface MeterProps {
   currency?: CostCurrency;
   onToggleCurrency?: () => void;
   nativeContextEnabled?: boolean;
+  remoteCli?: boolean;
 }
 
 export function ContextMeter(props: MeterProps) {
-  const hasNativeContext =
+  const hasNativeContext = (
     Boolean(props.nativeContextEnabled) ||
-    supportsRuntimeNativeContext(props.runtimeType, props.runtime?.capabilities);
+    supportsRuntimeNativeContext(props.runtimeType, props.runtime?.capabilities)
+  );
+  const remoteWindow = props.remoteCli
+    ? props.runtime?.models?.find(m => props.modelId ? m.id === props.modelId : m.isDefault)?.contextWindow
+    : undefined;
   const { channelId, runtimeType } = props;
   const [nativeReading, setNativeReading] = useState<{
     channelId: string;
     runtimeType: string | undefined;
+    remoteCli?: boolean;
     usage: RuntimeContextUsage | null;
   } | null>(null);
   const usage =
-    hasNativeContext && nativeReading?.channelId === channelId && nativeReading.runtimeType === runtimeType
+    hasNativeContext && nativeReading?.channelId === channelId && nativeReading.runtimeType === runtimeType && nativeReading.remoteCli === props.remoteCli
       ? nativeReading.usage
       : null;
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -239,7 +245,7 @@ export function ContextMeter(props: MeterProps) {
 
   useEffect(() => {
     setNativeReading(null);
-  }, [hasNativeContext, channelId, runtimeType]);
+  }, [hasNativeContext, channelId, props.remoteCli, runtimeType]);
 
   useEffect(() => {
     if (!hasNativeContext) return;
@@ -248,7 +254,7 @@ export function ContextMeter(props: MeterProps) {
     const refresh = async () => {
       try {
         const result = await api.getClaudeContext(channelId);
-        if (current) setNativeReading({ channelId, runtimeType, usage: result.usage });
+        if (current) setNativeReading({ channelId, runtimeType, remoteCli: props.remoteCli, usage: result.usage });
       } catch {
         if (current) setNativeReading(null);
       } finally {
@@ -260,7 +266,7 @@ export function ContextMeter(props: MeterProps) {
       current = false;
       clearTimeout(timer);
     };
-  }, [hasNativeContext, channelId, runtimeType, props.busy, props.messages.length, lastNotice]);
+  }, [hasNativeContext, channelId, props.remoteCli, runtimeType, props.busy, props.messages.length, lastNotice]);
 
   const breakdown = useMemo(
     () =>
@@ -271,7 +277,7 @@ export function ContextMeter(props: MeterProps) {
         systemPromptText: props.systemPromptText,
         mcpServerCount: props.mcpServerCount,
         actualTokens: usage?.tokens ?? null,
-        declaredWindow: usage?.window ?? null,
+        declaredWindow: usage?.window ?? remoteWindow ?? null,
       }),
     [
       props.messages,
@@ -281,9 +287,12 @@ export function ContextMeter(props: MeterProps) {
       props.mcpServerCount,
       usage?.tokens,
       usage?.window,
+      remoteWindow,
     ]
   );
 
+  const remoteEstimate = props.remoteCli && !breakdown.isExactTotal;
+  const meterLabel = remoteEstimate ? "远端上下文估算" : props.remoteCli ? "远端上下文已用" : "上下文已用";
   const tone =
     breakdown.percent >= 85 ? "high" : breakdown.percent >= 65 ? "warn" : "ok";
   const circ = 2 * Math.PI * 6.2;
@@ -335,7 +344,7 @@ export function ContextMeter(props: MeterProps) {
     <div
       className={`ctx-meter tone-${tone} ${breakdown.hasActiveUsage ? "" : "ring-only"}`.trim()}
       tabIndex={0}
-      aria-label={`上下文已用 ${breakdown.percent}%`}
+      aria-label={`${meterLabel} ${breakdown.percent}%`}
     >
       <svg className="ctx-ring" width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
         <circle className="ctx-ring-track" cx="9" cy="9" r="6.2" />
@@ -352,13 +361,13 @@ export function ContextMeter(props: MeterProps) {
         )}
       </svg>
       {breakdown.hasActiveUsage && (
-        <span className="ctx-pct">{breakdown.percent}%</span>
+        <span className="ctx-pct">{remoteEstimate && "≈"}{breakdown.percent}%</span>
       )}
 
       <div className="ctx-tooltip" role="tooltip">
         <div className="ctx-tip-head">
           <span className="ctx-tip-heading">
-            <span className="ctx-tip-title">上下文已用</span>
+            <span className="ctx-tip-title">{meterLabel}</span>
             <strong className="ctx-tip-pct">{breakdown.percent}%</strong>
           </span>
           <span className="ctx-tip-quota">{quotaText}</span>
@@ -390,6 +399,16 @@ export function ContextMeter(props: MeterProps) {
             </div>
           ))}
         </div>
+
+        {remoteEstimate && breakdown.hasActiveUsage && (
+          <div className="ctx-tip-hint">远端上下文不可用，暂按消息估算，压缩后可能有偏差。</div>
+        )}
+        {props.remoteCli && breakdown.isExactTotal && !usage?.window && !remoteWindow && (
+          <div className="ctx-tip-hint">已用量来自远端 CLI，窗口大小为估算值。</div>
+        )}
+        {props.remoteCli && stats?.unpricedModels.some(id => /^group\//i.test(id)) && (
+          <div className="ctx-tip-hint">远端路由模型的实际模型未知，费用合计未包含这部分用量。</div>
+        )}
 
         {hasSessionStats && stats && (
           <div className="ctx-tip-metrics">

@@ -31,6 +31,7 @@ import {
   createRemoteWorkspaceFs,
   resolveSafeRemotePath,
 } from "./workspace-fs.js";
+import { readRemoteLog, remoteContext, remoteMagpie } from "./ssh/remote-usage.js";
 import type { SshGateway } from "./ssh/ssh-gateway.js";
 import type { SshReverseHttpTunnel } from "./ssh/ssh-exec-transport.js";
 import type { ProcessTransport } from "@haoagent/runtime";
@@ -115,6 +116,7 @@ import {
   type ReviseMessageResult,
   type RuntimeNoticeMeta,
   type RuntimeEvent,
+  type RuntimeHealthInfo,
   type RuntimeType,
   type SendMessageInput,
   type SteeringTimelineBlock,
@@ -299,6 +301,25 @@ interface BotTurnParams {
 type BotTurnResult = { message: MessageRecord; finalText: string; suppressed?: boolean; emptyReply?: boolean };
 
 const RUNTIME_DISPLAY_LABELS: Record<string, string> = RUNTIME_SHORT_LABELS;
+
+function remoteCliHost(channel?: ChannelRecord | null) {
+  return channel?.session?.remoteExecutionMode === "remote-cli" ? channel.hostId : undefined;
+}
+
+function assertRemoteSelection(type: RuntimeType, model?: string, health?: RuntimeHealthInfo[]) {
+  if (!["claude-sdk", "codex-app", "pi"].includes(type)) {
+    throw new Error(`引擎 ${type} 不支持远端 CLI，请切换引擎或使用本地代理`);
+  }
+  if (model && isRoutingGroupModel(model)) {
+    throw new Error("远端 CLI 不能使用本机 group/ 路由别名，请选择远端实际模型或 CLI 默认模型");
+  }
+  if (!health) return;
+  const runtime = health.find(r => r.type === type);
+  if (!runtime?.available) throw new Error(runtime?.hint || `远端引擎 ${type} 不可用，请检查安装与凭据配置`);
+  if (model && !runtime.models?.some(m => m.id === model)) {
+    throw new Error(`远端引擎 ${type} 未检测到模型「${model}」，请重新选择远端模型或使用 CLI 默认模型`);
+  }
+}
 
 function isInteractiveRuntime(rt: string | undefined): rt is InteractiveRuntimeType {
   return isInteractiveRuntimeType(rt);
@@ -707,7 +728,8 @@ export class CollabEngine implements HubBackendBridge {
     botId: string,
     runtimeType: InteractiveRuntimeType,
     parentSessionId?: string,
-    binding?: { projectId?: string; workspaceRoot: string; worktreeBranch?: string }
+    binding?: { projectId?: string; workspaceRoot: string; worktreeBranch?: string },
+    remoteMode?: CreateBotSessionInput["remoteExecutionMode"]
   ): ChannelRecord | null {
     const parent = parentSessionId ? this.getChannel(parentSessionId) : null;
     const root = binding?.workspaceRoot || parent?.workspaceRoot || this.botRegistry.getBot(botId)?.workspaceRoot ||
@@ -716,7 +738,8 @@ export class CollabEngine implements HubBackendBridge {
       (channel) =>
         channel.projectId === (binding?.projectId ?? parent?.projectId) &&
         channel.worktreeBranch === (binding?.worktreeBranch ?? parent?.worktreeBranch) &&
-        !path.relative(root, channel.workspaceRoot) &&
+        (!channel.hostId || channel.session?.remoteExecutionMode === (remoteMode ?? parent?.session?.remoteExecutionMode ?? "local-proxy")) &&
+        !(channel.hostId ? path.posix : path).relative(root, channel.workspaceRoot) &&
         channel.type === "dm" &&
         !channel.archived &&
         channel.memberBotIds[0] === botId &&
@@ -772,8 +795,14 @@ export class CollabEngine implements HubBackendBridge {
     } else if (projectId && !fs.statSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error("项目工作目录不存在");
     }
+    const effectiveRemoteExecMode = projectHostId
+      ? input.remoteExecutionMode ?? parent?.session?.remoteExecutionMode ?? "local-proxy" : null;
+    if (effectiveRemoteExecMode === "remote-cli") {
+      assertRemoteSelection(internalOptions?.runtimeType ?? input.runtimeType, input.model);
+    }
     if (input.reuseEmpty) {
-      const existing = this.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId, { projectId, workspaceRoot });
+      const existing = this.findReusableEmptyBotSession(botId, input.runtimeType, input.parentSessionId,
+        { projectId, workspaceRoot, worktreeBranch: internalOptions?.worktreeBranch }, input.remoteExecutionMode);
       if (existing) return existing;
     }
     this.db.exec("BEGIN");
@@ -806,9 +835,6 @@ export class CollabEngine implements HubBackendBridge {
         internalOptions?.approvalPolicy ?? input.approvalPolicy ?? defaultPolicy;
       const effectiveModel = input.model?.trim() || null;
       const effectiveEffort = input.reasoningEffort ?? null;
-      const effectiveRemoteExecMode = projectHostId
-        ? (input.remoteExecutionMode ?? "local-proxy")
-        : null;
       this.db
         .prepare(
           `INSERT INTO dm_session_settings (channel_id, runtime_type, remote_execution_mode, approval_policy, model, reasoning_effort)
@@ -907,8 +933,8 @@ export class CollabEngine implements HubBackendBridge {
         });
         this.db
           .prepare(
-            `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort, orchestrator_json)
-             VALUES (?, ?, COALESCE(?, 'ask-all'), ?, ?, ?)`
+            `INSERT INTO dm_session_settings (channel_id, runtime_type, approval_policy, model, reasoning_effort, orchestrator_json, remote_execution_mode)
+             VALUES (?, ?, COALESCE(?, 'ask-all'), ?, ?, ?, ?)`
           )
           .run(
             newChannel.id,
@@ -916,10 +942,11 @@ export class CollabEngine implements HubBackendBridge {
             source.session?.approvalPolicy ?? null,
             source.session?.model ?? null,
             source.session?.reasoningEffort ?? null,
-            source.session?.orchestrator ? JSON.stringify(source.session.orchestrator) : null
+            source.session?.orchestrator ? JSON.stringify(source.session.orchestrator) : null,
+            source.session?.remoteExecutionMode ?? null
           );
-        this.db.prepare("UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ? WHERE id = ?")
-          .run(source.session?.parentSessionId ?? null, source.projectId ?? null, source.worktreeBranch ?? null, newChannel.id);
+        this.db.prepare("UPDATE channels SET parent_session_id = ?, project_id = ?, worktree_branch = ?, host_id = ? WHERE id = ?")
+          .run(source.session?.parentSessionId ?? null, source.projectId ?? null, source.worktreeBranch ?? null, source.hostId ?? null, newChannel.id);
       } else {
         const branchName = options?.name?.trim() || `${source.name} · 分支`;
         newChannel = this.createChannel({
@@ -1043,7 +1070,9 @@ export class CollabEngine implements HubBackendBridge {
       throw new Error("此代理不支持完全权限");
     }
 
-    const runtimeChanged = nextRuntime !== channel.session.runtimeType;
+    const modeChanged = !!channel.hostId && patch.remoteExecutionMode !== undefined &&
+      (patch.remoteExecutionMode ?? "local-proxy") !== channel.session.remoteExecutionMode;
+    const runtimeChanged = nextRuntime !== channel.session.runtimeType || modeChanged;
     if (runtimeChanged && channel.session.busy) {
       throw new Error("当前会话正在运行，请等待或停止后再切换智能体引擎");
     }
@@ -1084,8 +1113,11 @@ export class CollabEngine implements HubBackendBridge {
     const storedRemoteExecMode = channel.hostId
       ? (patch.remoteExecutionMode !== undefined
           ? (patch.remoteExecutionMode ?? "local-proxy")
-          : runtimeChanged ? "local-proxy" : existingRow?.remote_execution_mode ?? "local-proxy")
+          : existingRow?.remote_execution_mode ?? "local-proxy")
       : null;
+    if (storedRemoteExecMode === "remote-cli" && (runtimeChanged || patch.model !== undefined)) {
+      assertRemoteSelection(nextRuntime, storedModel ?? undefined);
+    }
 
     this.db.exec("BEGIN");
     try {
@@ -1560,7 +1592,8 @@ export class CollabEngine implements HubBackendBridge {
       this.pricingService,
       channelId,
       activeTimers && activeTimers.size > 0 ? [...activeTimers] : undefined,
-      this.magpieUsage,
+      this.db.prepare("SELECT 1 FROM dm_session_settings WHERE channel_id = ? AND remote_execution_mode = 'remote-cli'")
+        .get(channelId) ? null : this.magpieUsage,
       this.antigravityUsage
     );
   }
@@ -1865,6 +1898,10 @@ export class CollabEngine implements HubBackendBridge {
       } | undefined;
     if (!row) return null;
     const bot = this.botRegistry.getBot(botId);
+    const host = remoteCliHost(channel);
+    if (host) return this.sshGateway
+      ? remoteContext(this.sshGateway, host, rt, row.external_session_id, row.cwd)
+      : null;
     const env = bot?.runtimeType === rt ? bot.runtimeConfig.env : undefined;
     return this.runtimeManager.readContextUsage(rt, {
       externalSessionId: row.external_session_id,
@@ -3226,7 +3263,7 @@ export class CollabEngine implements HubBackendBridge {
       return fresh;
     };
 
-    const systemPrompt = await this.assembleSystemPrompt(bot, params.channel, params.prompt, params.hopDepth);
+    const remoteHost = remoteCliHost(params.channel);
     if (this.dataDir) {
       try {
         syncBotSkills(getBotDir(bot.id, this.dataDir));
@@ -3266,10 +3303,6 @@ export class CollabEngine implements HubBackendBridge {
       if (srv.name !== hubMcpServer.name) mergedMcpMap.set(srv.name, srv);
     }
     const mcpServers = Array.from(mergedMcpMap.values());
-    const mcpContext = runtimeType === "codex-app"
-      ? `\n\n本轮 haoAgent 传给 Codex 的 MCP 名称（仅配置数据，不代表已连接）：${JSON.stringify(mcpServers.map(s => s.name))}`
-      : "";
-
     let cwd: string;
     const isRemoteChannel = Boolean(params.channel.hostId);
     const explicitWorkspaceOverride = params.workspaceRoot?.trim() || undefined;
@@ -3311,21 +3344,21 @@ export class CollabEngine implements HubBackendBridge {
         fs.mkdirSync(cwd, { recursive: true });
       }
     }
+    const workspacePath = isRemoteChannel ? path.posix : path;
     const shouldReuseExistingSession = Boolean(
       existingSession &&
-        (!explicitWorkspaceOverride || path.relative(existingSession.cwd, cwd) === "")
+        (!explicitWorkspaceOverride || workspacePath.relative(existingSession.cwd, cwd) === "")
     );
-    const shouldPersistRuntimeSession =
-      !explicitWorkspaceOverride || !existingSession || path.relative(existingSession.cwd, cwd) === "";
+    const shouldPersistRuntimeSession = !existingSession || shouldReuseExistingSession;
     const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
     if (activeTurn) activeTurn.cwd = cwd;
 
-    const baseRuntimeConfig = bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
-    const binaryOverride = appSettings?.runtimeBinaryOverrides?.[runtimeType];
+    const baseRuntimeConfig = !remoteHost && bot.runtimeType === runtimeType ? bot.runtimeConfig : {};
+    const binaryOverride = remoteHost ? undefined : appSettings?.runtimeBinaryOverrides?.[runtimeType];
     const sessionModel = params.channel.session?.model;
     const effectiveModel = sessionModel || baseRuntimeConfig.model;
     const rawEffort = params.channel.session?.reasoningEffort ?? baseRuntimeConfig.reasoningEffort;
-    const effectiveEffort = this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
+    const effectiveEffort = remoteHost ? rawEffort : this.resolveRuntimeEffortForModel(runtimeType, effectiveModel, rawEffort);
     const dispatchToken = params.channel.session?.primary ? crypto.randomBytes(32).toString("hex") : undefined;
     if (dispatchToken) this.dispatchTokens.set(dispatchToken, { botId: bot.id, channelId: params.channel.id, traceId: params.traceId, hopDepth: params.hopDepth, issuedAt: Date.now() });
     const effectiveRuntimeConfig = {
@@ -3538,6 +3571,7 @@ export class CollabEngine implements HubBackendBridge {
     let checkpoint: Awaited<ReturnType<Checkpoints["begin"]>>;
     let remoteTunnel: SshReverseHttpTunnel | undefined;
     let remoteTransport: ProcessTransport | undefined;
+    let remoteHealth: RuntimeHealthInfo[] | undefined;
     let effectiveMcpServers = mcpServers;
     let sessionCwd = cwd;
     let extraRemoteSystemPrompt = "";
@@ -3565,6 +3599,13 @@ export class CollabEngine implements HubBackendBridge {
             throw new Error(`远程工作目录不存在：${cwd}`);
           }
           if (remoteExecMode === "remote-cli") {
+            assertRemoteSelection(runtimeType, sessionModel);
+            remoteHealth = await this.runtimePool(params.channel);
+            assertRemoteSelection(runtimeType, sessionModel, remoteHealth);
+            effectiveRuntimeConfig.reasoningEffort = this.resolveRuntimeEffortForModel(
+              runtimeType, sessionModel, rawEffort, remoteHealth
+            );
+            signal.throwIfAborted();
             remoteTransport = this.sshGateway.createProcessTransport(hostId);
             // Reverse-forward local daemon HTTP port so remote CLI agents can call Hub MCP over 127.0.0.1.
             try {
@@ -3574,7 +3615,7 @@ export class CollabEngine implements HubBackendBridge {
                 remoteTunnel = await this.sshGateway.openReverseTunnel(hostId, localPort);
               }
             } catch {
-              // Remote sshd may disallow reverse TCP forwarding; continue without Hub MCP tunnel.
+              setRuntimeNotice("远端 SSH 反向转发不可用，本轮无法使用 haoagent-hub 工具。请检查 sshd 的 AllowTcpForwarding 设置。");
             }
             effectiveMcpServers = mcpServers
               .filter((srv) => srv.transport === "http")
@@ -3618,6 +3659,13 @@ export class CollabEngine implements HubBackendBridge {
       } else if ((params.channel.projectId || params.channel.worktreeBranch) && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
         throw new Error(`工作目录不存在，请检查项目或 Worktree：${cwd}`);
       }
+      if (remoteHost && !remoteTunnel) delete effectiveRuntimeConfig.env;
+      const systemPrompt = await this.assembleSystemPrompt(
+        bot, params.channel, params.prompt, params.hopDepth, remoteHealth, remoteTunnel?.remotePort
+      );
+      const mcpContext = runtimeType === "codex-app"
+        ? `\n\n本轮 haoAgent 传给 Codex 的 MCP 名称（仅配置数据，不代表已连接）：${JSON.stringify(effectiveMcpServers.map(s => s.name))}`
+        : "";
       checkpoint = await this.checkpoints.begin(params, cwd);
       signal.throwIfAborted();
       session = await this.runtimeManager.createSession(runtimeType, {
@@ -3626,7 +3674,10 @@ export class CollabEngine implements HubBackendBridge {
         channelId: params.channel.id,
         cwd: sessionCwd,
         ...(params.channel.hostId ? { hostId: params.channel.hostId } : {}),
-        ...(remoteTransport ? { transport: remoteTransport } : {}),
+        ...(remoteTransport ? {
+          transport: remoteTransport,
+          readClaudeCostState: (sid: string) => readRemoteLog(this.sshGateway!, remoteHost!, "baseline", sid, sessionCwd),
+        } : {}),
         ...(disallowedTools ? { disallowedTools } : {}),
         systemPrompt: systemPrompt + mcpContext + extraRemoteSystemPrompt,
         mcpServers: effectiveMcpServers,
@@ -3875,7 +3926,7 @@ export class CollabEngine implements HubBackendBridge {
       let runtimeSession = session;
       const wake = params.traceId.startsWith("wake_task_");
       const db = this.db;
-      const aiAccountStore = this.aiAccountStore;
+      const aiAccountStore = remoteHost ? undefined : this.aiAccountStore;
       const runtimeManager = this.runtimeManager;
       const eventBus = this.eventBus;
       const currentBotId = bot.id;
@@ -4126,7 +4177,13 @@ export class CollabEngine implements HubBackendBridge {
           const nowIso = new Date().toISOString();
           // Streamed provisional usage is stored under a `live:` key so the authoritative
           // roll-up can replace it, and never feeds the turn's own output metrics.
-          const keyPrefix = ev.live ? "live:" : "";
+          const groupModel = isRoutingGroupModel(recordedModel);
+          const keyPrefix = (ev.live ? "live:" : "") + (remoteHost && groupModel ? "remote:" : "");
+          // Read once per final group bill. Both pricing and TPS must use the same host snapshot.
+          const magpie = !remoteHost ? this.magpieUsage
+            : !ev.live && groupModel && currentExternalSessionId && this.sshGateway
+              ? await remoteMagpie(this.sshGateway, remoteHost, currentExternalSessionId)
+              : null;
           try {
             const insertStmt = this.db.prepare(`INSERT INTO token_usage (message_id,event_key,channel_id,bot_id,runtime,model,input,output,cached,cache_write,reported_cost_usd,aggregated,at)
               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id,event_key) DO UPDATE SET
@@ -4141,13 +4198,13 @@ export class CollabEngine implements HubBackendBridge {
                 this.db.prepare("DELETE FROM token_usage WHERE message_id = ? AND event_key LIKE 'live:%'").run(botMessage.id);
                 liveUsageRows = false;
               }
-              const routed = ev.requests && currentExternalSessionId && turnTimer && isRoutingGroupModel(recordedModel)
-                ? this.magpieUsage.turnRequests(currentExternalSessionId, turnTimer.startedAtMs, Date.now() + 1, recordedModel)
+              const routed = ev.requests && currentExternalSessionId && turnTimer && groupModel && magpie
+                ? magpie.turnRequests(currentExternalSessionId, turnTimer.startedAtMs, Date.now() + 1, recordedModel)
                 : [];
               generation.record(eventKey, ev, routed);
             }
-            const resolvedSegments = !ev.live && isRoutingGroupModel(recordedModel) && currentExternalSessionId
-                ? this.magpieUsage.resolveGroupUsage({
+            const resolvedSegments = !ev.live && groupModel && currentExternalSessionId && magpie
+                ? magpie.resolveGroupUsage({
                     sessionIds: [currentExternalSessionId],
                     reqModel: recordedModel,
                     atMs: Date.now(),
@@ -4181,7 +4238,7 @@ export class CollabEngine implements HubBackendBridge {
               for (const seg of resolvedSegments) {
                 insertStmt.run(
                   botMessage.id,
-                  `${keyPrefix}magpie:${seg.routeId}`,
+                  `magpie:${seg.routeId}`,
                   params.channel.id,
                   bot.id,
                   runtimeType,
@@ -4494,9 +4551,9 @@ export class CollabEngine implements HubBackendBridge {
       this.backfillOrchestratorUsageModels(botMessage.id, currentExternalSessionId, turnTimer?.startedAtMs);
     }
 
-    if (finalStatus === "error" && lastTurnError) {
+    if (!remoteHost && finalStatus === "error" && lastTurnError) {
       this.recordRuntimeFailure(runtimeType, lastTurnError);
-    } else if (finalStatus === "done" && !emptyReply) {
+    } else if (!remoteHost && finalStatus === "done" && !emptyReply) {
       this.clearRuntimeCooldown(runtimeType);
     }
 
@@ -6638,6 +6695,13 @@ export class CollabEngine implements HubBackendBridge {
     }
   }
 
+  private async runtimePool(channel?: ChannelRecord | null, refresh = false) {
+    const hostId = remoteCliHost(channel);
+    if (!hostId) return this.runtimeManager.getCachedHealth();
+    if (!this.sshGateway) throw new Error("SSH 远程网关未就绪，无法探测远端引擎");
+    return (await this.sshGateway.probeRuntimes(hostId, refresh)).runtimes;
+  }
+
   async dispatchSubsession(
     ctx: HubCallerContext,
     params: {
@@ -6673,15 +6737,16 @@ export class CollabEngine implements HubBackendBridge {
       ? callerChannel.session.runtimeType
       : "codex-app";
     const appSettings = this.settingsStore?.getSettings();
-    const cachedRuntimes = this.runtimeManager
-      .getCachedHealth()
+    const remote = remoteCliHost(callerChannel);
+    const pool = await this.runtimePool(callerChannel);
+    const cachedRuntimes = pool
       .filter((r) => r.available && isInteractiveRuntime(r.type));
     const primaryBaseline = {
       runtimeType: fallbackRuntime,
       model: callerChannel.session.model,
       reasoningEffort: callerChannel.session.reasoningEffort,
     };
-    const botBaseline = {
+    const botBaseline = remote ? primaryBaseline : {
       runtimeType: bot.runtimeType,
       model: bot.runtimeConfig.model,
       reasoningEffort: bot.runtimeConfig.reasoningEffort,
@@ -6701,12 +6766,14 @@ export class CollabEngine implements HubBackendBridge {
       );
     }
 
-    const bound = callerChannel.projectId || callerChannel.worktreeBranch;
+    const workspacePath = callerChannel.hostId ? path.posix : path;
+    const bound = callerChannel.hostId || callerChannel.projectId || callerChannel.worktreeBranch;
     const project = params.workspaceRoot?.trim() || (bound ? callerChannel.workspaceRoot : taskProject(params.task));
-    if (bound && project && path.relative(callerChannel.workspaceRoot, project)) {
+    if (bound && project && workspacePath.relative(callerChannel.workspaceRoot, project)) {
       throw new Error("请在当前项目或 Worktree 目录派发分会话，其他目录请另开主会话");
     }
-    if (project) {
+    if (callerChannel.hostId && project && !validRemoteCwd(project)) throw new Error("远程分会话目录无效");
+    if (project && !callerChannel.hostId) {
       // On Windows a lone "\" or "/" prefix depends on the daemon's current drive, so require a drive or UNC path.
       const complete = process.platform === "win32" ? /^(?:[a-z]:[\\/]|\\\\)/i.test(project) : path.isAbsolute(project);
       let exists = false;
@@ -6726,10 +6793,13 @@ export class CollabEngine implements HubBackendBridge {
       ) {
         throw new Error(`找不到属于当前主会话的可复用分会话: ${params.sessionId}`);
       }
+      if (existing.hostId !== callerChannel.hostId || remoteCliHost(existing) !== remote) {
+        throw new Error("该分会话的执行主机或模式与主会话不一致，请新建分会话");
+      }
       if (existing.session?.busy) {
         throw new Error(`分会话「${existing.name}」正在运行中，请先等待其完成或新建另一个分会话`);
       }
-      if (project && path.relative(existing.workspaceRoot, project) !== "") {
+      if (project && workspacePath.relative(existing.workspaceRoot, project) !== "") {
         throw new Error(`该分会话绑定 ${existing.workspaceRoot}，请为 ${project} 新建分会话`);
       }
       const reusePolicy = clampApprovalPolicy(params.approvalPolicy ?? existing.session.approvalPolicy, callerChannel.session.approvalPolicy);
@@ -6750,9 +6820,11 @@ export class CollabEngine implements HubBackendBridge {
         primary: primaryBaseline,
         bot: botBaseline,
         routing: appSettings?.subsessionRouting,
+        remote: !!remote,
         availableRuntimes: cachedRuntimes,
-        unavailableRuntimes: this.getUnavailableRuntimes(),
+        unavailableRuntimes: remote ? {} : this.getUnavailableRuntimes(),
       });
+      if (remote) assertRemoteSelection(resolved.runtimeType, resolved.model, pool);
       resolvedProfile = resolved.profile;
       resolvedSelectionReason = resolved.selectionReason;
       routingNote = resolved.routingNote;
@@ -6786,10 +6858,12 @@ export class CollabEngine implements HubBackendBridge {
         primary: primaryBaseline,
         bot: botBaseline,
         routing: appSettings?.subsessionRouting,
+        remote: !!remote,
         availableRuntimes: cachedRuntimes,
-        unavailableRuntimes: this.getUnavailableRuntimes(),
+        unavailableRuntimes: remote ? {} : this.getUnavailableRuntimes(),
       });
       effectiveRuntime = resolved.runtimeType;
+      if (remote) assertRemoteSelection(resolved.runtimeType, resolved.model, pool);
       resolvedProfile = resolved.profile;
       resolvedSelectionReason = resolved.selectionReason;
       routingNote = resolved.routingNote;
@@ -6895,7 +6969,7 @@ export class CollabEngine implements HubBackendBridge {
     void runPromise.then(
       res => this.finishTask(subTraceId, res.message.status, res.finalText),
       err => {
-        this.recordRuntimeFailure(effectiveRuntime, String(err));
+        if (!remote) this.recordRuntimeFailure(effectiveRuntime, String(err));
         this.finishTask(subTraceId, "error", String(err));
       },
     ).catch(err => console.error("Failed to persist subtask result", err));
@@ -7063,11 +7137,10 @@ export class CollabEngine implements HubBackendBridge {
       };
     });
 
-    const cachedRuntimes = this.runtimeManager
-      .getCachedHealth()
+    const cachedRuntimes = (await this.runtimePool(caller))
       .filter((r) => r.available && isInteractiveRuntime(r.type));
     const routing = this.settingsStore?.getSettings().subsessionRouting;
-    const unavailableRuntimes = this.getUnavailableRuntimes();
+    const unavailableRuntimes = remoteCliHost(caller) ? {} : this.getUnavailableRuntimes();
     const availableRuntimes = routing
       ? buildAvailableRuntimesSummaryForListSubsessions({ cachedRuntimes, routing, unavailableRuntimes })
       : cachedRuntimes.map((r) => {
@@ -7106,7 +7179,9 @@ export class CollabEngine implements HubBackendBridge {
     params: ListAvailableModelsParams & { refresh?: boolean }
   ): Promise<string> {
     const appSettings = this.settingsStore?.getSettings();
-    if (params.refresh && params.runtimeType) {
+    const caller = this.getChannel(ctx.channelId);
+    const remote = !!remoteCliHost(caller);
+    if (!remote && params.refresh && params.runtimeType) {
       const override = appSettings?.runtimeBinaryOverrides?.[params.runtimeType];
       try {
         await this.runtimeManager.checkHealth(params.runtimeType, override);
@@ -7114,16 +7189,15 @@ export class CollabEngine implements HubBackendBridge {
         // fallback to cached health
       }
     }
-    const cachedRuntimes = this.runtimeManager
-      .getCachedHealth()
+    const cachedRuntimes = (await this.runtimePool(caller, params.refresh))
       .filter((r) => r.available && isInteractiveRuntime(r.type));
-    const caller = this.getChannel(ctx.channelId);
     const rootId = caller?.session?.primary ? caller.id : caller?.session?.parentSessionId;
     const primaryChannel = caller?.session?.primary ? caller : rootId ? this.getChannel(rootId) : undefined;
     const primaryRuntime = isInteractiveRuntime(primaryChannel?.session?.runtimeType)
       ? primaryChannel!.session!.runtimeType
       : undefined;
     return formatAvailableModelsToolOutput({
+      remote,
       cachedRuntimes,
       routing: appSettings?.subsessionRouting ?? {
         routingGuidance: "",
@@ -7140,7 +7214,7 @@ export class CollabEngine implements HubBackendBridge {
             reasoningEffort: primaryChannel?.session?.reasoningEffort,
           }
         : undefined,
-      unavailableRuntimes: this.getUnavailableRuntimes(),
+      unavailableRuntimes: remote ? {} : this.getUnavailableRuntimes(),
       query: params,
     });
   }
@@ -8303,10 +8377,11 @@ export class CollabEngine implements HubBackendBridge {
   private resolveRuntimeEffortForModel(
     runtimeType: RuntimeType,
     modelId: string | undefined,
-    requestedEffort: ReasoningEffort | undefined
+    requestedEffort: ReasoningEffort | undefined,
+    health?: RuntimeHealthInfo[]
   ): ReasoningEffort | undefined {
     if (!requestedEffort) return undefined;
-    const runtime = this.runtimeManager.getCachedHealth().find((r) => r.type === runtimeType);
+    const runtime = (health ?? this.runtimeManager.getCachedHealth()).find((r) => r.type === runtimeType);
     const models = runtime?.models ?? [];
     if (models.length === 0) return requestedEffort;
     const modelOpt = modelId
@@ -8323,7 +8398,9 @@ export class CollabEngine implements HubBackendBridge {
     bot: BotConfig,
     channel: ChannelRecord,
     userPrompt: string,
-    hopDepth: number
+    hopDepth: number,
+    remoteHealth?: RuntimeHealthInfo[],
+    tunnelPort?: number
   ): Promise<string> {
     const parts: string[] = [
       SHARED_SYSTEM_PROMPT_BASE,
@@ -8436,8 +8513,7 @@ export class CollabEngine implements HubBackendBridge {
         `## 当前协作群聊上下文\n- 频道: ${channel.name} (\`${channel.id}\`)\n${projectLine}- 当前协作深度: ${hopDepth} / ${channel.maxHops}\n- 频道成员:\n${members.join("\n")}${coordHint}`
       );
     } else if (channel.type === "dm" && channel.session?.primary) {
-      const cachedRuntimes = this.runtimeManager
-        .getCachedHealth()
+      const cachedRuntimes = (remoteHealth ?? this.runtimeManager.getCachedHealth())
         .filter((r) => r.available && isInteractiveRuntime(r.type));
       const routing = this.settingsStore?.getSettings().subsessionRouting;
       const primaryRuntime: InteractiveRuntimeType = isInteractiveRuntime(channel.session.runtimeType)
@@ -8445,6 +8521,7 @@ export class CollabEngine implements HubBackendBridge {
         : "codex-app";
       const leanContext = routing
         ? buildLeanSubsessionPromptContext({
+            remote: !!remoteHealth,
             cachedRuntimes,
             routing,
             primary: {
@@ -8457,13 +8534,14 @@ export class CollabEngine implements HubBackendBridge {
       parts.push(
         `## 主会话编排能力（分会话动态派活）\n` +
           `你当前处于本 Bot 的**主会话（协调者）**。当任务适合并行拆分、跨 Agent 分工或隔离上下文时，请按以下**动态三步法**派发分会话：\n` +
-          `1. **先查实时引擎与模型池**：派发前先调用 \`list_available_models\`（不传参数看本机所有在线 Agent 及上游供应商总览；传 \`runtime_type\` 看该 Agent 的完整分页清单，支持 \`provider\`/\`query\`/\`latest_only\`/\`page\` 过滤，切勿凭记忆瞎猜模型，因为各 Agent 下可能挂载了中转站/DeepSeek/Kimi/GLM/新版本等动态模型）。\n` +
+          `1. **先查实时引擎与模型池**：派发前先调用 \`list_available_models\`（不传参数看当前执行主机所有在线 Agent 及上游供应商总览；传 \`runtime_type\` 看该 Agent 的完整分页清单，支持 \`provider\`/\`query\`/\`latest_only\`/\`page\` 过滤，切勿凭记忆瞎猜模型，因为各 Agent 下可能挂载了中转站/DeepSeek/Kimi/GLM/新版本等动态模型）。\n` +
           `2. **先选 Agent，再选模型，最后按该模型原生档位定思考模式**：\n` +
           `   - 根据任务复杂度与性价比动态匹配：轻量/探索/文档/小改动优先跨 Agent 挑便宜、快速或免费模型并选用低档思考；常规开发选均衡主力模型；架构规划、代码审查或长程复杂任务选用对应高阶档位（如 \`high\` / \`xhigh\` / \`max\` / \`persistent\` 等，**必须从 \`list_available_models\` 显示的该模型原生支持档位中选择，标注不支持调节思考时不要传**），代码审查可优先考虑异构 Agent/模型交叉验收；\n` +
           `   - **同系列模型优先选最新版本号**（清单中标注「同系最新」或「已有更新」时，除非用户明确指定，不要选已有新版的旧型号）。\n` +
           `3. **显式派发并附选型理由**：调用 \`dispatch_subsession\` 时显式传入 \`runtime_type\`、\`model\`、\`reasoning_effort\` 与简短 \`selection_reason\`（说明为何选此 Agent、模型与强度），审查或修改项目时传入 \`workspace_root\`（目标项目根目录绝对路径；不同项目请新建分会话）。\n` +
           `默认异步派发。同轮任务全部结束后，后台一次唤醒你并附上结果。派发后完成其他独立工作就结束本轮；开启自动回报时无需等待、列会话、读取子频道或执行命令检查进度。\n` +
-          `工具不可用时，向 ${this.getHubMcpUrl().replace(/\/mcp$/, "")}/api/v1/channels/${channel.id}/dispatch-subsession POST JSON {"title":"任务标题","task":"任务要求","runtimeType":"codex-app"}。Authorization 使用 Bearer 加环境变量 HAOAGENT_DISPATCH_AUTH，只放在请求头。此入口同样登记回报。\n` +
+          (remoteHealth && !tunnelPort ? "" :
+            `工具不可用时，向 ${tunnelPort ? `http://127.0.0.1:${tunnelPort}` : this.getHubMcpUrl().replace(/\/mcp$/, "")}/api/v1/channels/${channel.id}/dispatch-subsession POST JSON {"title":"任务标题","task":"任务要求","runtimeType":"codex-app"}。Authorization 使用 Bearer 加环境变量 HAOAGENT_DISPATCH_AUTH，只放在请求头。此入口同样登记回报。\n`) +
           leanContext +
           `拿到分会话返回的结果后，由你负责审查、整合、验证并继续推进后续工作。`
       );
@@ -8668,7 +8746,7 @@ export class CollabEngine implements HubBackendBridge {
     const isHome = row.id === `ch_dm_${botId}`;
     let fallbackBotModel: string | undefined;
     let fallbackBotEffort: ReasoningEffort | undefined;
-    if (settings && isHome && settings.bot_config_json) {
+    if (settings && isHome && settings.remote_execution_mode !== "remote-cli" && settings.bot_config_json) {
       try {
         const parsed = JSON.parse(settings.bot_config_json) as { model?: string; reasoningEffort?: ReasoningEffort };
         fallbackBotModel = parsed.model || undefined;

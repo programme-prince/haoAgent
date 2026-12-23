@@ -1,15 +1,13 @@
 import React, { useEffect, useState } from "react";
 import {
-  InteractiveRuntimeTypeSchema,
-  RUNTIME_SHORT_LABELS,
   type BotConfig,
   type ChannelRecord,
-  type CreateBotSessionInput,
   type GitWorkspace,
   type InteractiveRuntimeType,
   type ProjectRecord,
   type RemoteHostSummary,
 } from "@haoagent/shared";
+import { isRemoteCli, remoteChoices, useRemotePool, type SessionWorkspace } from "../remote-cli.js";
 import { api } from "../api.js";
 import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
@@ -157,6 +155,7 @@ export function ProjectSidebar(props: {
       const tooltipParts = [
         bot?.name,
         c.worktreeBranch,
+        c.hostId ? (isRemoteCli(c) ? "远端 CLI" : "本地代理") : undefined,
         c.name,
       ].filter(Boolean);
       const iconEl = inBotGroup ? (
@@ -530,7 +529,7 @@ export function WorkspaceDialog(props: {
   onProject: (project: ProjectRecord) => void;
   onOpenRemoteTerminal?: (project: ProjectRecord) => void;
   onAdded: (project: ProjectRecord) => void; onClose: () => void;
-  onCreate: (bot: string, runtime: InteractiveRuntimeType, options: Pick<CreateBotSessionInput, "projectId" | "sourceChannelId" | "worktree" | "remoteExecutionMode">) => Promise<void>;
+  onCreate: (bot: string, runtime: InteractiveRuntimeType, options: SessionWorkspace) => Promise<void>;
 }) {
   const { target, onClose, bots, runtimes, remoteHosts } = props;
   const choose = (window as Window & { __HAOAGENT_CHOOSE_PROJECT__?: () => Promise<string | null> }).__HAOAGENT_CHOOSE_PROJECT__;
@@ -576,14 +575,25 @@ export function WorkspaceDialog(props: {
   const isRemoteProject = Boolean(project?.hostId);
   const projectRemoteHost = project?.hostId ? remoteHosts.find(h => h.id === project.hostId) : undefined;
   const selectedAddHost = remoteHosts.find(h => h.id === selectedHostId);
-  const [remoteExecMode, setRemoteExecMode] = useState<"local-proxy" | "remote-cli">("local-proxy");
-  const [remoteRuntimes, setRemoteRuntimes] = useState<RuntimeChoice[] | null>(null);
-  const [remoteCapabilities, setRemoteCapabilities] = useState<{ platform: string; hasGit: boolean; hasTmux: boolean; hasNode: boolean } | null>(null);
-  const [probingRemoteRuntimes, setProbingRemoteRuntimes] = useState(false);
-  const hasRemoteCli = (remoteRuntimes?.length ?? 0) > 0;
-  const effectiveRuntimes = isRemoteProject && remoteExecMode === "remote-cli" ? (remoteRuntimes ?? []) : runtimes;
+  const [remoteExecMode, setRemoteExecMode] = useState<"local-proxy" | "remote-cli">(
+    target.kind === "channel" && isRemoteCli(target.channel) ? "remote-cli" : "local-proxy"
+  );
+  const [selectedModel, setSelectedModel] = useState("");
+  const pool = useRemotePool(projectRemoteHost);
+  const { capabilities: remoteCapabilities, loading: probingRemoteRuntimes } = pool;
+  const remoteRuntimes = remoteChoices(pool.runtimes);
+  const hasRemoteCli = remoteRuntimes.length > 0;
+  const useCli = isRemoteProject && remoteExecMode === "remote-cli";
+  const effectiveRuntimes = useCli ? remoteRuntimes : runtimes;
   const preferred = target.kind === "channel" ? target.channel.session?.runtimeType : bot?.runtimeType;
   const runtime = effectiveRuntimes.find(r => r.type === (selectedRuntime || preferred)) ?? effectiveRuntimes[0];
+  const remoteModels = useCli ? pool.runtimes.find(r => r.type === runtime?.type)?.models ?? [] : [];
+  const model = remoteModels.find(m => m.id === selectedModel)?.id;
+  const authIssue = pool.runtimes
+    .filter(r => r.authStatus === "unauthenticated")
+    .map(r => r.authDetail || `${r.displayName} 需要登录或配置凭据`)
+    .join("；");
+  const unavailableReason = pool.error || authIssue || "未检测到可用的远端引擎，目前支持 Codex、Claude 和 Pi。";
   const [git, setGit] = useState<GitWorkspace>();
   const [gitError, setGitError] = useState("");
 
@@ -618,42 +628,8 @@ export function WorkspaceDialog(props: {
   }, [target.kind, addSource, selectedHostId, selectedAddHost?.state]);
 
   useEffect(() => {
-    if (!isRemoteProject || !project?.hostId) {
-      setRemoteRuntimes(null);
-      setRemoteCapabilities(null);
-      setProbingRemoteRuntimes(false);
-      return;
-    }
-    if (projectRemoteHost?.state !== "connected") {
-      setRemoteRuntimes([]);
-      setRemoteCapabilities(null);
-      setProbingRemoteRuntimes(false);
-      return;
-    }
-    let live = true;
-    setProbingRemoteRuntimes(true);
-    api.listRemoteHostRuntimes(project.hostId).then(res => {
-      if (!live) return;
-      const available: RuntimeChoice[] = res.runtimes
-        .filter(r => r.available && InteractiveRuntimeTypeSchema.safeParse(r.type).success)
-        .map(r => ({
-          type: r.type as InteractiveRuntimeType,
-          label: RUNTIME_SHORT_LABELS[r.type as InteractiveRuntimeType] || r.displayName || r.type,
-        }));
-      setRemoteRuntimes(available);
-      setRemoteCapabilities(res.capabilities);
-      if (available.length === 0) setRemoteExecMode("local-proxy");
-    }).catch(e => {
-      if (live) {
-        setRemoteRuntimes([]);
-        setRemoteExecMode("local-proxy");
-        setError(e instanceof Error ? e.message : String(e));
-      }
-    }).finally(() => {
-      if (live) setProbingRemoteRuntimes(false);
-    });
-    return () => { live = false; };
-  }, [isRemoteProject, project?.hostId, projectRemoteHost?.state]);
+    setSelectedModel("");
+  }, [project?.hostId, remoteExecMode, runtime?.type, botId, pool.loading]);
 
   useEffect(() => {
     if (!id) {
@@ -717,6 +693,7 @@ export function WorkspaceDialog(props: {
           sourceChannelId,
           worktree,
           ...(isRemoteProject ? { remoteExecutionMode: remoteExecMode } : {}),
+          ...(model ? { model } : {}),
         });
       }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -933,7 +910,7 @@ export function WorkspaceDialog(props: {
                   options={target.kind === "bot" ? [{ value: "", label: "Bot 工作区", icon: <IconFolder /> }, ...sourceOptions] : sourceOptions}
                   onChange={value => {
                     if (target.kind === "project") props.onProject(sources.find(p => p.id === value)!);
-                    else { setSelectedProject(value); setMode("new"); setError(""); }
+                    else { setSelectedProject(value); setSelectedRuntime(""); setRemoteExecMode("local-proxy"); setMode("new"); setError(""); }
                   }} /> : <strong className="project-text">{project?.name || (target.kind === "channel" && target.channel.name)}</strong>}
               <div className="project-text project-location" title={directory}>
                 {project?.hostId && projectRemoteHost ? `${projectRemoteHost.label}:${directory}` : (directory || "Bot 工作区")}
@@ -970,7 +947,11 @@ export function WorkspaceDialog(props: {
                     {remoteCapabilities.hasNode && <span className="remote-cap-pill">Node</span>}
                   </>
                 )}
+                <button type="button" className="btn xs" disabled={probingRemoteRuntimes || busy} onClick={() => void pool.refresh()}>
+                  <IconRefresh size={12} /> 刷新远端 CLI
+                </button>
               </div>
+              {!probingRemoteRuntimes && (!hasRemoteCli || authIssue) && <div className="project-location" role="status">{unavailableReason}</div>}
               <div className="field">
                 <label>执行模式</label>
                 <div className="project-modes" role="group" aria-label="远程执行模式">
@@ -983,11 +964,11 @@ export function WorkspaceDialog(props: {
                     type="button"
                     aria-pressed={remoteExecMode === "remote-cli"}
                     disabled={!hasRemoteCli}
-                    title={hasRemoteCli ? "直接在远程服务器上运行已安装的 CLI" : "远程主机未检测到 claude / codex / opencode / pi CLI"}
+                    title={hasRemoteCli ? "直接在远程服务器上运行已安装的 CLI" : unavailableReason}
                     onClick={() => { setRemoteExecMode("remote-cli"); setSelectedRuntime(""); setError(""); }}
                   >
                     <span>远端 CLI</span>
-                    <small className="project-text">{probingRemoteRuntimes ? "探测中…" : hasRemoteCli ? `${remoteRuntimes?.length} 个可用` : "远端未安装"}</small>
+                    <small className="project-text">{probingRemoteRuntimes ? "探测中…" : hasRemoteCli ? `${remoteRuntimes.length} 个可用` : "暂无可用"}</small>
                     {remoteExecMode === "remote-cli" && <IconCheck />}
                   </button>
                 </div>
@@ -996,6 +977,7 @@ export function WorkspaceDialog(props: {
                     ? "使用本机 Agent + SSH 远程工具代理操作远端文件与命令，无需在服务器安装 CLI 或配置 API Key。"
                     : "直接在远程主机上启动已安装的 CLI 进程，并通过 SSH 隧道回连 haoAgent。"}
                 </div>
+                <div className="project-location">远程项目不支持检查点回滚。</div>
               </div>
             </>
           )}
@@ -1008,6 +990,18 @@ export function WorkspaceDialog(props: {
               disabled={!runtime} options={effectiveRuntimes.map(r => ({ value: r.type, label: r.label, icon: <RuntimeBrandIcon type={r.type} size={17} /> }))}
               onChange={setSelectedRuntime} /></div>
           </div>
+          {useCli && runtime && (
+            <div className="field">
+              <label>远端模型</label>
+              <InspectorCompactSelect ariaLabel="远端模型" value={model ?? ""} disabled={!remoteModels.length}
+                options={[
+                  { value: "", label: "远端 CLI 默认" },
+                  ...remoteModels.map(m => ({ value: m.id, label: m.label || m.id, sublabel: m.providerLabel || m.id })),
+                ]}
+                onChange={setSelectedModel} />
+              {!remoteModels.length && <div className="project-location">远端未返回模型列表，仅可使用远端 CLI 默认模型。</div>}
+            </div>
+          )}
           <div className="field">
             <label>工作目录</label>
             <div className="project-modes" role="group" aria-label="工作目录">

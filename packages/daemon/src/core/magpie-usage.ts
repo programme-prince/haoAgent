@@ -96,75 +96,7 @@ export class MagpieUsageResolver {
       this.offset += lastNewline + 1;
       this.size = stat.size;
 
-      for (const line of text.split(/\r?\n/)) {
-        if (!line) continue;
-        let raw: Record<string, unknown>;
-        try {
-          raw = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        const req = typeof raw.req === "string" ? raw.req.trim() : "";
-        if (!req.toLowerCase().startsWith("group/")) continue;
-
-        const actualModel =
-          (typeof raw.served === "string" && raw.served.trim()) ||
-          (typeof raw.model === "string" && raw.model.trim()) ||
-          "";
-        if (!actualModel) continue;
-
-        const session = typeof raw.session === "string" ? raw.session.trim() : "";
-        const nativeSession = typeof raw.native_session === "string" ? raw.native_session.trim() : "";
-        if (!session && !nativeSession) continue;
-
-        const tMs = typeof raw.t === "string" ? Date.parse(raw.t) : Number.NaN;
-        if (!Number.isFinite(tMs)) continue;
-        // A failed attempt and its successful retry can share a route id.
-        if (typeof raw.status === "number" && raw.status !== 200) continue;
-
-        const routeId =
-          raw.route_id !== undefined && raw.route_id !== null
-            ? String(raw.route_id)
-            : typeof raw.rid === "string" && raw.rid
-              ? raw.rid
-              : `${tMs}:${num(raw.in)}:${num(raw.out)}`;
-        if (this.seenRouteIds.has(routeId)) continue;
-        this.seenRouteIds.add(routeId);
-
-        const inUncached = num(raw.in);
-        const cacheRead = raw.cache_read === undefined || raw.cache_read === null ? null : num(raw.cache_read);
-        const cacheWrite = raw.cache_write === undefined || raw.cache_write === null ? null : num(raw.cache_write);
-        const inputFull = inUncached + (cacheRead ?? 0) + (cacheWrite ?? 0);
-        const output = num(raw.out);
-
-        const duration = num(raw.ms);
-        const ttft = num(raw.ttft_ms);
-        const entry: MagpieUsageEntry = {
-          routeId,
-          responseId: typeof raw.response_id === "string" ? raw.response_id : undefined,
-          status: num(raw.status),
-          genMs: ttft > 0 && duration > ttft ? duration - ttft : undefined,
-          tMs,
-          req: normalizeReq(req),
-          actualModel,
-          provider: typeof raw.provider === "string" ? raw.provider.trim() : undefined,
-          inputFull,
-          output,
-          cached: cacheRead,
-          cacheWrite,
-        };
-
-        const addToSession = (sid: string) => {
-          let list = this.bySession.get(sid);
-          if (!list) {
-            list = [];
-            this.bySession.set(sid, list);
-          }
-          list.push(entry);
-        };
-        if (session) addToSession(session);
-        if (nativeSession && nativeSession !== session) addToSession(nativeSession);
-      }
+      this.ingest(text);
     } catch {
       // Best-effort read of optional local Magpie usage log
     } finally {
@@ -175,6 +107,85 @@ export class MagpieUsageResolver {
           // ignore
         }
       }
+    }
+  }
+
+  /** Keep a remote log snapshot independent of local files and other hosts. */
+  static fromSnapshot(text: string): MagpieUsageResolver {
+    const resolver = new MagpieUsageResolver("");
+    resolver.ingest(text);
+    return resolver;
+  }
+
+  private ingest(text: string): void {
+    for (const line of text.split(/\r?\n/)) {
+      if (!line) continue;
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const req = typeof raw.req === "string" ? raw.req.trim() : "";
+      if (!req.toLowerCase().startsWith("group/")) continue;
+
+      const actualModel =
+        (typeof raw.served === "string" && raw.served.trim()) ||
+        (typeof raw.model === "string" && raw.model.trim()) ||
+        "";
+      if (!actualModel) continue;
+
+      const session = typeof raw.session === "string" ? raw.session.trim() : "";
+      const nativeSession = typeof raw.native_session === "string" ? raw.native_session.trim() : "";
+      if (!session && !nativeSession) continue;
+
+      const tMs = typeof raw.t === "string" ? Date.parse(raw.t) : Number.NaN;
+      if (!Number.isFinite(tMs)) continue;
+      // A failed attempt and its successful retry can share a route id.
+      if (typeof raw.status === "number" && raw.status !== 200) continue;
+
+      const routeId =
+        raw.route_id !== undefined && raw.route_id !== null
+          ? String(raw.route_id)
+          : typeof raw.rid === "string" && raw.rid
+            ? raw.rid
+            : `${tMs}:${num(raw.in)}:${num(raw.out)}`;
+      if (this.seenRouteIds.has(routeId)) continue;
+      this.seenRouteIds.add(routeId);
+
+      const inUncached = num(raw.in);
+      const cacheRead = raw.cache_read === undefined || raw.cache_read === null ? null : num(raw.cache_read);
+      const cacheWrite = raw.cache_write === undefined || raw.cache_write === null ? null : num(raw.cache_write);
+      const inputFull = inUncached + (cacheRead ?? 0) + (cacheWrite ?? 0);
+      const output = num(raw.out);
+
+      const duration = num(raw.ms);
+      const ttft = num(raw.ttft_ms);
+      const entry: MagpieUsageEntry = {
+        routeId,
+        responseId: typeof raw.response_id === "string" ? raw.response_id : undefined,
+        status: num(raw.status),
+        genMs: ttft > 0 && duration > ttft ? duration - ttft : undefined,
+        tMs,
+        req: normalizeReq(req),
+        actualModel,
+        provider: typeof raw.provider === "string" ? raw.provider.trim() : undefined,
+        inputFull,
+        output,
+        cached: cacheRead,
+        cacheWrite,
+      };
+
+      const addToSession = (sid: string) => {
+        let list = this.bySession.get(sid);
+        if (!list) {
+          list = [];
+          this.bySession.set(sid, list);
+        }
+        list.push(entry);
+      };
+      if (session) addToSession(session);
+      if (nativeSession && nativeSession !== session) addToSession(nativeSession);
     }
   }
 
