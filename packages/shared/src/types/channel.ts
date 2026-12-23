@@ -536,6 +536,12 @@ export interface ChannelSessionStats {
   avgTtftMs: number | null;
   /** Weighted output generation speed in tokens per second. */
   outputTps: number | null;
+  /** Accumulated model generation duration across recorded turns/steps (ms). */
+  genMs: number;
+  /** Accumulated tool execution duration (derived from totalDurationMs - genMs, ms). */
+  toolMs: number;
+  /** Accumulated human approval wait time excluded from totalDurationMs (ms). */
+  approvalWaitMs: number;
   /** Total accumulated input tokens across the session. */
   totalInputTokens: number;
   /** Total accumulated output tokens across the session. */

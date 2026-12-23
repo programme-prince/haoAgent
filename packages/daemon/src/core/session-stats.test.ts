@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openDaemonDatabase } from "../db/schema.js";
 import { AntigravityTranscriptUsageResolver } from "./antigravity-usage.js";
 import { ModelPricingService } from "./model-pricing.js";
@@ -48,6 +48,9 @@ describe("session-stats", () => {
       const stats = computeChannelSessionStats(db, pricing, "ch1");
 
       expect(stats.totalDurationMs).toBe(40_000);
+      expect(stats.genMs).toBe(15_000);
+      expect(stats.toolMs).toBe(25_000);
+      expect(stats.approvalWaitMs).toBe(5_000);
       expect(stats.avgTtftMs).toBe(4_000); // (3000 + 9000) / (1 + 2)
       expect(stats.outputTps).toBe(200); // (1000 + 2000) / (15s)
       expect(stats.totalInputTokens).toBe(200_000);
@@ -84,6 +87,26 @@ describe("session-stats", () => {
       expect(stats.activeTurnStartedAtMs).toBeNull();
       expect(stats.activeTurnPaused).toBe(true);
     } finally {
+      db.close();
+    }
+  });
+
+  it("includes in-progress active approval wait in approvalWaitMs without inflating total duration", () => {
+    const db = openDaemonDatabase(":memory:");
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    try {
+      const pricing = new ModelPricingService({ disableNetworkSync: true, opencodeCatalogPath: "" });
+      const stats = computeChannelSessionStats(db, pricing, "ch_empty", {
+        startedAtMs: 90_000,
+        pausedAtMs: 97_000,
+        pausedTotalMs: 1_500,
+      });
+      expect(stats.approvalWaitMs).toBe(4_500);
+      expect(stats.totalDurationMs).toBe(5_500);
+      expect(stats.activeTurnPaused).toBe(true);
+    } finally {
+      vi.useRealTimers();
       db.close();
     }
   });

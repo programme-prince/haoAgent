@@ -11,6 +11,56 @@ function formatCompactTokens(n: number): string {
   return String(Math.round(n));
 }
 
+export function GroupDigestEntry(props: {
+  channelId: string;
+  onOpen: () => void;
+}) {
+  const { channelId, onOpen } = props;
+  const [digest, setDigest] = useState<GroupContextDigest | null>(null);
+  const [archiveCount, setArchiveCount] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDigest(null);
+    setArchiveCount(0);
+    const load = async () => {
+      try {
+        const res = await api.getGroupDigest(channelId);
+        if (cancelled) return;
+        setDigest(res.digest);
+        setArchiveCount(res.archives.length);
+      } catch {
+        // keep the entry silent when digest is unavailable
+      }
+    };
+    void load();
+    const onDigestUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ channelId?: string }>).detail;
+      if (!detail?.channelId || detail.channelId !== channelId) return;
+      void load();
+    };
+    window.addEventListener("haoagent:group-digest-updated", onDigestUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("haoagent:group-digest-updated", onDigestUpdated);
+    };
+  }, [channelId]);
+
+  return (
+    <button
+      type="button"
+      className="btn xs group-digest-entry"
+      title="打开右侧群聊状态卡摘要（阶段归档与摘要）"
+      onClick={onOpen}
+    >
+      <span>{digest ? `状态卡 · Epoch #${digest.epoch}` : "状态卡"}</span>
+      {archiveCount > 0 && (
+        <span className="group-digest-entry-count">{archiveCount} 条归档</span>
+      )}
+    </button>
+  );
+}
+
 export function GroupDigestPanel(props: {
   channelId: string;
   onToast?: (msg: string) => void;

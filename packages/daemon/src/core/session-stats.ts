@@ -42,6 +42,7 @@ interface TokenUsageDbRow {
 interface TurnMetricsAggRow {
   legacyCount: number;
   totalDurationMs: number;
+  approvalWaitMs: number;
   ttftSumMs: number;
   ttftCount: number;
   genMs: number;
@@ -112,6 +113,7 @@ export function computeChannelSessionStats(
   const metricsRow = db
     .prepare(
       `SELECT COALESCE(SUM(duration_ms), 0) AS totalDurationMs,
+              COALESCE(SUM(approval_wait_ms), 0) AS approvalWaitMs,
               COALESCE(SUM(ttft_sum_ms), 0) AS ttftSumMs,
               COALESCE(SUM(ttft_count), 0) AS ttftCount,
               count(*) FILTER (WHERE request_timed=0) AS legacyCount,
@@ -275,6 +277,7 @@ export function computeChannelSessionStats(
   let liveTtftCount = 0;
   let liveGenMs = 0;
   let liveGenOutputTokens = 0;
+  let liveApprovalWaitMs = 0;
 
   const activeTimers = activeTurn
     ? Array.isArray(activeTurn)
@@ -294,6 +297,9 @@ export function computeChannelSessionStats(
         liveGenMs += Math.max(0, live.genMs || 0);
         liveGenOutputTokens += Math.max(0, live.genOutputTokens || 0);
       }
+      liveApprovalWaitMs +=
+        Math.max(0, timer.pausedTotalMs || 0) +
+        (timer.pausedAtMs !== null ? Math.max(0, now - timer.pausedAtMs) : 0);
       if (timer.pausedAtMs !== null) {
         const elapsedBeforePause = Math.max(
           0,
@@ -330,6 +336,8 @@ export function computeChannelSessionStats(
       ? Math.round((genOutputTokens / (genMs / 1000)) * 10) / 10
       : null;
 
+  const approvalWaitMs =
+    Math.max(0, Number(metricsRow?.approvalWaitMs) || 0) + liveApprovalWaitMs;
   const cacheHitRate =
     hasAnyCache && cacheKnownInput > 0
       ? Math.max(0, Math.min(1, totalCachedTokens / cacheKnownInput))
@@ -358,6 +366,9 @@ export function computeChannelSessionStats(
     activeTurnPaused,
     avgTtftMs,
     outputTps,
+    genMs,
+    toolMs: Math.max(0, totalDurationMs - genMs),
+    approvalWaitMs,
     totalInputTokens,
     totalOutputTokens,
     totalCachedTokens: hasAnyCache ? totalCachedTokens : null,
