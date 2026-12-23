@@ -31,6 +31,7 @@ interface BotRow {
   session_approval_policy: BotConfig["approvalPolicy"] | null;
   extra_mcp_json: string;
   enabled: number;
+  sort_order?: number;
   created_at: string;
   updated_at: string;
 }
@@ -139,9 +140,71 @@ export class BotRegistry {
 
   listBots(): BotConfig[] {
     const rows = this.db
-      .prepare("SELECT * FROM bots ORDER BY is_master DESC, created_at ASC")
+      .prepare("SELECT * FROM bots ORDER BY is_master DESC, sort_order ASC, created_at ASC")
       .all() as unknown as BotRow[];
     return rows.map((r) => this.rowToBot(r));
+  }
+
+  reorderBot(botId: string, direction: "up" | "down"): BotConfig[] {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const target = this.db
+        .prepare("SELECT id, is_master FROM bots WHERE id = ?")
+        .get(botId) as { id: string; is_master: number } | undefined;
+      if (!target) {
+        throw new Error("Bot 不存在");
+      }
+      if (target.is_master === 1) {
+        this.db.exec("COMMIT");
+        return this.listBots();
+      }
+      const siblings = this.db
+        .prepare("SELECT id FROM bots WHERE is_master = 0 ORDER BY sort_order ASC, created_at ASC")
+        .all() as Array<{ id: string }>;
+      const ids = siblings.map((row) => row.id);
+      const idx = ids.indexOf(botId);
+      const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+      if (idx >= 0 && swapIdx >= 0 && swapIdx < ids.length) {
+        const tmp = ids[idx];
+        ids[idx] = ids[swapIdx];
+        ids[swapIdx] = tmp;
+      }
+      const updateStmt = this.db.prepare("UPDATE bots SET sort_order = ? WHERE id = ?");
+      ids.forEach((id, index) => updateStmt.run(index, id));
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return this.listBots();
+  }
+
+  setBotsOrder(orderedIds: string[]): BotConfig[] {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const siblings = this.db
+        .prepare("SELECT id FROM bots WHERE is_master = 0 ORDER BY sort_order ASC, created_at ASC")
+        .all() as Array<{ id: string }>;
+      const known = new Set(siblings.map((row) => row.id));
+      const seen = new Set<string>();
+      const nextIds: string[] = [];
+      for (const id of orderedIds) {
+        if (known.has(id) && !seen.has(id)) {
+          seen.add(id);
+          nextIds.push(id);
+        }
+      }
+      for (const row of siblings) {
+        if (!seen.has(row.id)) nextIds.push(row.id);
+      }
+      const updateStmt = this.db.prepare("UPDATE bots SET sort_order = ? WHERE id = ?");
+      nextIds.forEach((id, index) => updateStmt.run(index, id));
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return this.listBots();
   }
 
   getBot(botId: string): BotConfig | null {
@@ -300,12 +363,16 @@ export class BotRegistry {
     if (input.isMaster) {
       this.db.prepare("UPDATE bots SET is_master = 0 WHERE is_master = 1").run();
     }
+    const maxOrderRow = this.db
+      .prepare("SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM bots WHERE is_master = 0")
+      .get() as { max_order: number } | undefined;
+    const nextSortOrder = input.isMaster ? 0 : (maxOrderRow?.max_order ?? -1) + 1;
 
     this.db
       .prepare(
         `INSERT INTO bots
-         (id, name, avatar, role, persona_path, memory_path, is_master, allow_cross_bot_search, runtime_type, runtime_config_json, workspace_root, approval_policy, session_approval_policy, extra_mcp_json, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+         (id, name, avatar, role, persona_path, memory_path, is_master, allow_cross_bot_search, runtime_type, runtime_config_json, workspace_root, approval_policy, session_approval_policy, extra_mcp_json, enabled, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
       )
       .run(
         id,
@@ -322,6 +389,7 @@ export class BotRegistry {
         input.approvalPolicy ?? "auto-safe",
         input.sessionApprovalPolicy ?? null,
         JSON.stringify(input.extraMcpServers ?? []),
+        nextSortOrder,
         now,
         now
       );
@@ -532,6 +600,7 @@ export class BotRegistry {
       sessionApprovalPolicy: row.session_approval_policy ?? null,
       extraMcpServers,
       enabled: row.enabled === 1,
+      sortOrder: typeof row.sort_order === "number" ? row.sort_order : 0,
       status: this.busyBots.has(row.id) ? "busy" : "idle",
       createdAt: row.created_at,
       updatedAt: row.updated_at,

@@ -10,6 +10,24 @@
   border-radius: var(--radius-md);
 }
 .project-row { gap: 0; padding-inline: var(--space-sm); }
+.project-group-wrap { position: relative; }
+.project-row.is-draggable { cursor: grab; }
+.project-row.is-draggable:active { cursor: grabbing; }
+.project-group-wrap.is-dragging { opacity: 0.48; }
+.project-group-wrap.drag-over-before::before,
+.project-group-wrap.drag-over-after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  pointer-events: none;
+  z-index: 4;
+}
+.project-group-wrap.drag-over-before::before { top: -1px; }
+.project-group-wrap.drag-over-after::after { bottom: -1px; }
 .project-row .project-name { font-weight: 600; }
 .project-name small { flex: none; color: var(--text-2); font-size: 11px; }
 :is(.project-mark, .project-colors button)[data-color="teal"] { --tint: var(--blue); }
@@ -305,6 +323,8 @@
 .side-actions-menu button span { flex: 1; }
 .side-actions-menu button svg { width: 15px; height: 15px; color: var(--text-2); }
 .side-actions-menu button:hover, .side-actions-menu button:focus-visible, .finder-result:hover, .finder-result:focus-visible { background: var(--bg-hover); outline: none; }
+.side-actions-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
+.side-actions-menu button:disabled:hover, .side-actions-menu button:disabled:focus-visible { background: transparent; }
 .side-actions-menu .danger { margin-top: var(--space-sm); color: var(--red); }
 .side-actions-menu .danger svg { color: inherit; }
 .side-actions-menu .danger:hover { background: var(--red-soft); }

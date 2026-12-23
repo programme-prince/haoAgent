@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS bots (
     session_approval_policy TEXT DEFAULT NULL,
     extra_mcp_json      TEXT NOT NULL DEFAULT '[]',
     enabled             INTEGER NOT NULL DEFAULT 1,
+    sort_order          INTEGER NOT NULL DEFAULT 0,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
 );
@@ -60,7 +61,8 @@ CREATE TABLE IF NOT EXISTS projects (
     name                TEXT NOT NULL,
     root                TEXT NOT NULL,
     host_id             TEXT REFERENCES remote_hosts(id),
-    preferences         TEXT NOT NULL DEFAULT '{}'
+    preferences         TEXT NOT NULL DEFAULT '{}',
+    sort_order          INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS project_runs (
@@ -501,6 +503,12 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
     }
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_host_root ON projects(COALESCE(host_id, ''), root)");
+  if (!db.prepare("PRAGMA table_info(projects)").all().some(column => column.name === "sort_order")) {
+    db.exec("ALTER TABLE projects ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0");
+    const existingProjects = db.prepare("SELECT id FROM projects ORDER BY rowid DESC").all() as Array<{ id: string }>;
+    const updateProjectOrder = db.prepare("UPDATE projects SET sort_order = ? WHERE id = ?");
+    existingProjects.forEach((row, index) => updateProjectOrder.run(index, row.id));
+  }
   // Older installations had exactly one coordinator per bot. Backfill only once.
   const channelCols = db.prepare("PRAGMA table_info(channels)").all();
   if (!channelCols.some(column => column.name === "worktree_branch")) {
@@ -569,6 +577,14 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   }
   if (!botCols.includes("allow_cross_bot_search")) {
     db.exec("ALTER TABLE bots ADD COLUMN allow_cross_bot_search INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!botCols.includes("sort_order")) {
+    db.exec("ALTER TABLE bots ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0");
+    const existingBots = db
+      .prepare("SELECT id FROM bots ORDER BY is_master DESC, created_at ASC")
+      .all() as Array<{ id: string }>;
+    const updateBotOrder = db.prepare("UPDATE bots SET sort_order = ? WHERE id = ?");
+    existingBots.forEach((row, index) => updateBotOrder.run(index, row.id));
   }
   const messageCols = (
     db.prepare("PRAGMA table_info(messages)").all() as Array<{ name: string }>

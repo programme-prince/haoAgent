@@ -101,11 +101,24 @@ export const UpdateProjectSchema = z.object({
   name: z.string().trim().min(1).max(100), preferences: ProjectPreferencesSchema,
 }).strict();
 export type ProjectPreferences = z.infer<typeof ProjectPreferencesSchema>;
+export const ReorderDirectionSchema = z.enum(["up", "down"]);
+export type ReorderDirection = z.infer<typeof ReorderDirectionSchema>;
+export const ReorderInputSchema = z.object({
+  id: z.string().min(1).max(128),
+  direction: ReorderDirectionSchema,
+}).strict();
+export type ReorderInput = z.infer<typeof ReorderInputSchema>;
+export const ReorderIdsSchema = z.object({
+  ids: z.array(z.string().min(1).max(128)).max(500),
+}).strict();
+export type ReorderIds = z.infer<typeof ReorderIdsSchema>;
+
 export interface ProjectRecord {
   id: string;
   name: string;
   root: string;
   hostId?: string | null;
+  sortOrder?: number;
   preferences?: ProjectPreferences;
 }
 

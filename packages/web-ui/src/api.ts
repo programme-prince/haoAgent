@@ -1,4 +1,4 @@
-import type { SideChat, SideChatAction } from "@haoagent/shared";
+import type { ReorderDirection, SideChat, SideChatAction } from "@haoagent/shared";
 import type {
   CreateRemoteHostInput,
   RemoteBrowseResult,
@@ -262,6 +262,16 @@ export const api = {
   messageContext: (channelId: string, messageId: string) => request<{ messages: MessageRecord[] }>(
     `/api/v1/channels/${encodeURIComponent(channelId)}/messages?around=${encodeURIComponent(messageId)}`),
   removeProject: (id: string) => request<{ deleted: boolean }>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  reorderProject: (id: string, direction: ReorderDirection) =>
+    request<{ projects: ProjectRecord[] }>("/api/v1/projects/reorder", {
+      method: "POST",
+      body: JSON.stringify({ id, direction }),
+    }),
+  setProjectsOrder: (ids: string[]) =>
+    request<{ projects: ProjectRecord[] }>("/api/v1/projects/order", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    }),
   gitWorkspace: (scope: "channels" | "projects" | "bots", id: string) =>
     request<GitWorkspace>(`/api/v1/${scope}/${encodeURIComponent(id)}/git`),
   addRemoteWorktree: (projectId: string, branch: string) =>
@@ -529,6 +539,16 @@ export const api = {
     }),
   deleteBot: (botId: string) =>
     request<{ deleted: boolean }>(`/api/v1/bots/${encodeURIComponent(botId)}`, { method: "DELETE" }),
+  reorderBot: (id: string, direction: ReorderDirection) =>
+    request<{ bots: BotConfig[] }>("/api/v1/bots/reorder", {
+      method: "POST",
+      body: JSON.stringify({ id, direction }),
+    }),
+  setBotsOrder: (ids: string[]) =>
+    request<{ bots: BotConfig[] }>("/api/v1/bots/order", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    }),
 
   getBotMemory: (botId: string) =>
     request<{ botId: string; items: MemoryItem[]; raw: string }>(

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
@@ -8,10 +9,11 @@ import {
   type InteractiveRuntimeType,
   type ProjectRecord,
   type RemoteHostSummary,
+  type ReorderDirection,
 } from "@haoagent/shared";
 import { isRemoteCli, remoteChoices, useRemotePool, type SessionWorkspace } from "../remote-cli.js";
 import { api } from "../api.js";
-import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { IconArrowDown, IconArrowUp, IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
@@ -62,7 +64,10 @@ export function ProjectSidebar(props: {
   onOpenRemoteTerminal?: (project: ProjectRecord) => void;
   onConnectRemoteHost?: (hostId: string) => void;
   onSearch: (id: string) => void; onVisibility: (project: ProjectRecord) => void;
+  onReorder?: (project: ProjectRecord, direction: ReorderDirection) => void;
+  onSetOrder?: (ids: string[]) => void;
 }) {
+  const { t } = useTranslation("common");
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
@@ -71,6 +76,8 @@ export function ProjectSidebar(props: {
   const [subsessionOverrides, setSubsessionOverrides] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [sort, setSort] = useState(false);
+  const [draggingProjectId, setDraggingProjectId] = useState<string | null>(null);
+  const [projectDragOver, setProjectDragOver] = useState<{ id: string; pos: "before" | "after" } | null>(null);
   const channelById = new Map(props.channels.map(c => [c.id, c]));
   const botById = new Map(props.bots.map(b => [b.id, b]));
   const remoteHostById = new Map((props.remoteHosts ?? []).map(h => [h.id, h]));
@@ -401,8 +408,64 @@ export function ProjectSidebar(props: {
     const projectTitle = remoteHost
       ? `${remoteHost.label} (${REMOTE_HOST_STATE_LABELS[remoteHost.state]}):${project.root}${projectHasBusy ? "\n有会话运行中" : ""}`
       : projectHasBusy ? `${project.root}\n有会话运行中` : project.root;
-    return [<div key={project.id}>
-      <div className={`project-row ${active?.projectId === project.id && !shown ? "active" : ""} ${projectHasBusy ? "is-busy" : ""} ${isRenamingProject ? "is-renaming" : ""}`}>
+    const canDragProject = Boolean(props.onSetOrder) && !sort && !isRenamingProject && !query && props.projects.length > 1;
+    const isDraggingThisProject = draggingProjectId === project.id;
+    const projectDropPos = projectDragOver?.id === project.id && draggingProjectId && draggingProjectId !== project.id ? projectDragOver.pos : null;
+    const moveProjectByDrop = (draggedId: string, targetId: string, pos: "before" | "after") => {
+      const ids = props.projects.map(p => p.id);
+      const fromIdx = ids.indexOf(draggedId);
+      const targetIdx = ids.indexOf(targetId);
+      if (fromIdx < 0 || targetIdx < 0 || draggedId === targetId) return;
+      const next = ids.slice();
+      next.splice(fromIdx, 1);
+      const insertBase = next.indexOf(targetId);
+      next.splice(pos === "before" ? insertBase : insertBase + 1, 0, draggedId);
+      if (next.some((id, i) => id !== ids[i])) props.onSetOrder?.(next);
+    };
+    return [<div
+      key={project.id}
+      className={`project-group-wrap ${isDraggingThisProject ? "is-dragging" : ""} ${projectDropPos === "before" ? "drag-over-before" : ""} ${projectDropPos === "after" ? "drag-over-after" : ""}`}
+      onDragOver={(e) => {
+        if (!draggingProjectId || sort || !props.onSetOrder || draggingProjectId === project.id) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const rect = e.currentTarget.getBoundingClientRect();
+        const pos = e.clientY - rect.top < Math.min(rect.height / 2, 24) ? "before" : "after";
+        setProjectDragOver(prev => (prev?.id === project.id && prev.pos === pos ? prev : { id: project.id, pos }));
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setProjectDragOver(prev => (prev?.id === project.id ? null : prev));
+        }
+      }}
+      onDrop={(e) => {
+        if (!draggingProjectId || sort || !props.onSetOrder) return;
+        e.preventDefault();
+        const pos = projectDragOver?.id === project.id ? projectDragOver.pos : "after";
+        const sourceId = draggingProjectId;
+        setDraggingProjectId(null);
+        setProjectDragOver(null);
+        moveProjectByDrop(sourceId, project.id, pos);
+      }}
+    >
+      <div
+        draggable={canDragProject}
+        onDragStart={(e) => {
+          if (!canDragProject) {
+            e.preventDefault();
+            return;
+          }
+          setDraggingProjectId(project.id);
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("application/x-haoagent-project-id", project.id);
+          e.dataTransfer.setData("text/plain", project.name);
+        }}
+        onDragEnd={() => {
+          setDraggingProjectId(null);
+          setProjectDragOver(null);
+        }}
+        className={`project-row ${canDragProject ? "is-draggable" : ""} ${active?.projectId === project.id && !shown ? "active" : ""} ${projectHasBusy ? "is-busy" : ""} ${isRenamingProject ? "is-renaming" : ""}`}
+      >
         {isRenamingProject ? (
           <div className="project-name">
             <span className="project-mark-wrap">
@@ -446,7 +509,7 @@ export function ProjectSidebar(props: {
                 <span className="project-text">{remoteHost?.label ?? "SSH"}</span>
               </span>
             )}
-            {project.preferences?.hidden && <small>已隐藏</small>}
+            {project.preferences?.hidden && <small>{t("sidebar.hidden", "已隐藏")}</small>}
           </button>
         )}
         {!shown && all.some(c => props.attention.has(c.id)) && <span className="session-unread-dot" />}
@@ -455,15 +518,39 @@ export function ProjectSidebar(props: {
           <IconChevronRight size={12} className={`disclosure-chevron ${shown ? "open" : ""}`} />
         </button>}
         <SidebarMenu className="project-action" title={`${project.name} 的更多操作`} icon={<IconMoreHorizontal />} entries={[
-          { label: "重命名", icon: <IconEdit />, run: () => props.onStartRenameProject(project) },
-          { label: "项目设置", icon: <IconSettings />, run: () => props.onSettings(project) },
+          { label: t("actions.rename", "重命名"), icon: <IconEdit />, run: () => props.onStartRenameProject(project) },
+          ...((props.onReorder || props.onSetOrder) && !sort && !query && visibleProjects.length > 1
+            ? (() => {
+                const visibleIndex = visibleProjects.findIndex(p => p.id === project.id);
+                const moveVisible = (dir: ReorderDirection) => {
+                  if (!showHidden && props.onSetOrder) {
+                    const swapVisIdx = dir === "up" ? visibleIndex - 1 : visibleIndex + 1;
+                    if (visibleIndex < 0 || swapVisIdx < 0 || swapVisIdx >= visibleProjects.length) return;
+                    const ids = props.projects.map(p => p.id);
+                    const fromIdx = ids.indexOf(project.id);
+                    const toIdx = ids.indexOf(visibleProjects[swapVisIdx].id);
+                    if (fromIdx < 0 || toIdx < 0) return;
+                    const next = ids.slice();
+                    [next[fromIdx], next[toIdx]] = [next[toIdx], next[fromIdx]];
+                    props.onSetOrder(next);
+                    return;
+                  }
+                  props.onReorder?.(project, dir);
+                };
+                return [
+                  { label: t("actions.moveUp", "上移"), icon: <IconArrowUp size={14} />, disabled: visibleIndex <= 0, run: () => moveVisible("up") },
+                  { label: t("actions.moveDown", "下移"), icon: <IconArrowDown size={14} />, disabled: visibleIndex < 0 || visibleIndex >= visibleProjects.length - 1, run: () => moveVisible("down") },
+                ];
+              })()
+            : []),
+          { label: t("sidebar.projectSettings", "项目设置"), icon: <IconSettings />, run: () => props.onSettings(project) },
           ...(project.hostId && remoteHost && remoteHost.state !== "connected" && props.onConnectRemoteHost
             ? [{ label: `连接 ${remoteHost.label}`, icon: <IconGlobe />, run: () => props.onConnectRemoteHost?.(remoteHost.id) }]
             : []),
           ...(project.hostId && props.onOpenRemoteTerminal ? [{ label: "打开远程终端", icon: <IconTerminal />, run: () => props.onOpenRemoteTerminal?.(project) }] : []),
-          { label: "搜索项目会话", icon: <IconSearch />, run: () => props.onSearch(project.id) },
-          { label: project.preferences?.hidden ? "在侧栏中显示" : "在侧栏中隐藏", icon: <IconEye />, run: () => props.onVisibility(project) },
-          { label: "移除项目", icon: <IconTrash />, danger: true, run: () => props.onRemove(project) },
+          { label: t("sidebar.searchProjectSessions", "搜索项目会话"), icon: <IconSearch />, run: () => props.onSearch(project.id) },
+          { label: project.preferences?.hidden ? t("sidebar.showInSidebar", "在侧栏中显示") : t("sidebar.hideInSidebar", "在侧栏中隐藏"), icon: <IconEye />, run: () => props.onVisibility(project) },
+          { label: t("sidebar.removeProject", "移除项目"), icon: <IconTrash />, danger: true, run: () => props.onRemove(project) },
         ]} />
         <button type="button" className="sec-add-btn project-action" title={`为 ${project.name} 新建会话`} aria-label={`为 ${project.name} 新建会话`} onClick={create}><IconPlus /></button>
       </div>
@@ -502,13 +589,13 @@ export function ProjectSidebar(props: {
   return <>
     <div className="sec-header">
       <button type="button" className="sec-toggle" aria-expanded={open || !!query} onClick={() => setOpen(!open)}>
-        <IconChevronRight size={12} className={`disclosure-chevron ${open || query ? "open" : ""}`} />项目
+        <IconChevronRight size={12} className={`disclosure-chevron ${open || query ? "open" : ""}`} />{t("sidebar.projects", "项目")}
       </button>
       <div className="sec-actions">
-        <SidebarMenu className="sec-hover-action" title="项目选项" icon={<IconFilter size={15} />} entries={[
-          { label: "按名称排序", checked: sort, icon: <IconListTree />, run: () => setSort(!sort) },
-          { label: "显示隐藏的项目", checked: showHidden, icon: <IconEye />, run: () => { setOpen(true); setShowHidden(!showHidden); } },
-          { label: anyExpanded ? "折叠所有项目" : "展开所有项目", icon: <IconChevronRight />, run: () => {
+        <SidebarMenu className="sec-hover-action" title={t("sidebar.projectOptions", "项目选项")} icon={<IconFilter size={15} />} entries={[
+          { label: t("sidebar.sortByName", "按名称排序"), checked: sort, icon: <IconListTree />, run: () => setSort(!sort) },
+          { label: t("sidebar.showHiddenProjects", "显示隐藏的项目"), checked: showHidden, icon: <IconEye />, run: () => { setOpen(true); setShowHidden(!showHidden); } },
+          { label: anyExpanded ? t("sidebar.collapseAllProjects", "折叠所有项目") : t("sidebar.expandAllProjects", "展开所有项目"), icon: <IconChevronRight />, run: () => {
             setOpen(true); setExpanded(anyExpanded ? {} : Object.fromEntries(visibleProjects.map(p => [p.id, true])));
           } },
         ]} />

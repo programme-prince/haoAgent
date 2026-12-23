@@ -1731,12 +1731,12 @@ body,
 
 /* Keep the native gutter and drag target stable while each pane is idle. */
 @media (forced-colors: none) {
-  :is(.sidebar-scroll, .canvas-scroll, .ins-scroll-body):not([data-scroll-active])::-webkit-scrollbar-thumb:vertical:not(:active) {
+  :is(.sidebar-scroll, .canvas-scroll, .ins-scroll-body, .ins-file-tree):not([data-scroll-active])::-webkit-scrollbar-thumb:vertical:not(:active) {
     background: transparent;
   }
 
   @supports not selector(::-webkit-scrollbar) {
-    :is(.sidebar-scroll, .canvas-scroll, .ins-scroll-body):not([data-scroll-active]) {
+    :is(.sidebar-scroll, .canvas-scroll, .ins-scroll-body, .ins-file-tree):not([data-scroll-active]) {
       scrollbar-color: transparent transparent;
     }
   }
@@ -8060,6 +8060,45 @@ textarea.input {
   box-shadow: 0 0 0 2px var(--color-accent-ring);
 }
 
+.rich-md-find-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-lg);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+  flex-shrink: 0;
+}
+.rich-md-find-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+}
+.rich-md-find-input {
+  max-width: 280px;
+}
+.rich-md-find-count {
+  min-width: 44px;
+  font-size: 12px;
+  color: var(--color-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.rich-md-find-toggle.active {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.rich-md-prose .find-and-replace-result {
+  background-color: var(--color-accent-soft);
+  border-radius: 2px;
+}
+.rich-md-prose .find-and-replace-result-current {
+  background-color: rgba(var(--ct-terracotta-rgb, 217, 119, 87), 0.42);
+  border-radius: 2px;
+  outline: 1px solid var(--color-accent);
+}
+
 .rich-md-scroll {
   flex: 1;
   min-height: 0;
@@ -10704,8 +10743,37 @@ textarea.input {
 
 /* Direct session navigation, collapsible bot sessions, and right-click context menu */
 .bot-session-list {
+  position: relative;
   display: flex;
   flex-direction: column;
+}
+
+.bot-row.is-draggable {
+  cursor: grab;
+}
+.bot-row.is-draggable:active {
+  cursor: grabbing;
+}
+.bot-session-list.is-dragging {
+  opacity: 0.48;
+}
+.bot-session-list.drag-over-before::before,
+.bot-session-list.drag-over-after::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-accent);
+  pointer-events: none;
+  z-index: 4;
+}
+.bot-session-list.drag-over-before::before {
+  top: -1px;
+}
+.bot-session-list.drag-over-after::after {
+  bottom: -1px;
 }
 
 .bot-session-list.paused .bot-card {
@@ -14448,6 +14516,13 @@ textarea.input {
   padding: 14px 14px 22px;
 }
 
+.ins-scroll-body.is-files-tab {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
 /* ── Overlapping Group Avatar ────────────────────────────────────────── */
 
 .group-avatar-stack {
@@ -16176,6 +16251,8 @@ textarea.input {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
+  min-height: 0;
 }
 
 .ins-files-head {
@@ -16183,6 +16260,7 @@ textarea.input {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .ins-files-root {
@@ -16211,6 +16289,7 @@ textarea.input {
   align-items: center;
   gap: 7px;
   color: #9ca3af;
+  flex-shrink: 0;
 }
 
 .ins-search-pill:focus-within {
@@ -16245,6 +16324,7 @@ textarea.input {
   color: var(--color-primary);
   font-size: 12px;
   min-width: 0;
+  flex-shrink: 0;
 }
 
 .ins-file-selection-count {
@@ -16272,6 +16352,11 @@ textarea.input {
   flex-direction: column;
   gap: 1px;
   outline: none;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 22px;
 }
 
 .ins-file-row {
@@ -16354,6 +16439,12 @@ textarea.input {
   color: var(--color-muted);
   font-style: italic;
   cursor: default;
+}
+
+.ins-file-loading.is-error {
+  color: var(--color-error);
+  font-style: normal;
+  cursor: pointer;
 }
 
 /* In-place rename keeps the row's metrics so the tree does not shift. */

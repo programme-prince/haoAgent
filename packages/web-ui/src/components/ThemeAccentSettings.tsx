@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   DEFAULT_THEME_ACCENT,
   THEME_ACCENT_PRESETS,
@@ -9,6 +10,7 @@ import {
 import "./theme-accent.css";
 
 export function ThemeAccentSettings() {
+  const { t } = useTranslation("common");
   const { prefs, tokens, selectPreset, selectCustomColor, reset } = useThemeAccent();
   const [hexDraft, setHexDraft] = useState(prefs.color);
   const [hexInvalid, setHexInvalid] = useState(false);
@@ -47,13 +49,15 @@ export function ThemeAccentSettings() {
   };
 
   const activePreset = THEME_ACCENT_PRESETS.find((item) => item.id === prefs.preset);
-  const badgeText = activePreset ? activePreset.label : `自定义 ${prefs.color}`;
+  const badgeText = activePreset
+    ? t(`settings.appearance.accent.presets.${activePreset.id}`, activePreset.label)
+    : t("settings.appearance.accent.customBadge", { color: prefs.color });
 
   return (
     <>
       <div className="cli-group-header">
         <div className="cli-group-title-wrap">
-          <h4>主题色</h4>
+          <h4>{t("settings.appearance.accent.sectionTitle")}</h4>
           <span className="status-pill muted">{badgeText}</span>
         </div>
       </div>
@@ -62,21 +66,23 @@ export function ThemeAccentSettings() {
         <div className="bgfx-setting-stack" style={{ marginTop: 0 }}>
           <div className="bgfx-setting-row" style={{ paddingTop: 0, borderTop: "none", display: "block" }}>
             <div className="bgfx-setting-copy" style={{ marginBottom: 10 }}>
-              <div className="bgfx-setting-label">预设主题色</div>
+              <div className="bgfx-setting-label">{t("settings.appearance.accent.presetLabel")}</div>
               <div className="bgfx-setting-desc">
-                选择一组预设强调色，全局应用到按钮、开关、选中状态、时间线与代码编辑器焦点。
+                {t("settings.appearance.accent.presetDesc")}
               </div>
             </div>
-            <div className="theme-accent-presets" role="group" aria-label="预设主题色">
+            <div className="theme-accent-presets" role="group" aria-label={t("settings.appearance.accent.presetLabel")}>
               {THEME_ACCENT_PRESETS.map((preset) => {
                 const active = prefs.preset === preset.id;
+                const presetLabel = t(`settings.appearance.accent.presets.${preset.id}`, preset.label);
+                const presetHint = t(`settings.appearance.accent.hints.${preset.id}`, preset.hint);
                 return (
                   <button
                     key={preset.id}
                     type="button"
                     className={`theme-accent-swatch-btn ${active ? "active" : ""}`}
                     aria-pressed={active}
-                    title={`${preset.label} (${preset.color}) · ${preset.hint}`}
+                    title={`${presetLabel} (${preset.color}) · ${presetHint}`}
                     onClick={() => selectPreset(preset.id)}
                   >
                     <span className="theme-accent-dot" style={{ background: preset.color }}>
@@ -97,7 +103,7 @@ export function ThemeAccentSettings() {
                         </svg>
                       )}
                     </span>
-                    <span className="theme-accent-swatch-label">{preset.label}</span>
+                    <span className="theme-accent-swatch-label">{presetLabel}</span>
                   </button>
                 );
               })}
@@ -106,21 +112,21 @@ export function ThemeAccentSettings() {
 
           <div className="bgfx-setting-row">
             <div className="bgfx-setting-copy">
-              <div className="bgfx-setting-label">自定义颜色</div>
+              <div className="bgfx-setting-label">{t("settings.appearance.accent.customLabel")}</div>
               <div className="bgfx-setting-desc">
-                打开色板自由选色或输入 Hex 色值；系统会自动适配文字与按钮对比度。
+                {t("settings.appearance.accent.customDesc")}
               </div>
             </div>
             <div className="theme-accent-custom-controls">
               <label
                 className="theme-accent-picker-wrap"
                 style={{ background: prefs.color }}
-                title="点击打开取色器"
+                title={t("settings.appearance.accent.pickerTitle")}
               >
                 <input
                   className="theme-accent-native-picker"
                   type="color"
-                  aria-label="选择自定义主题色"
+                  aria-label={t("settings.appearance.accent.pickerAria")}
                   value={prefs.color}
                   onChange={(e) => {
                     selectCustomColor(e.target.value);
@@ -133,7 +139,7 @@ export function ThemeAccentSettings() {
                 maxLength={7}
                 spellCheck={false}
                 placeholder={DEFAULT_THEME_ACCENT.color}
-                aria-label="自定义主题色十六进制色值"
+                aria-label={t("settings.appearance.accent.hexAria")}
                 value={hexDraft}
                 onChange={(e) => handleHexChange(e.target.value)}
                 onBlur={commitHexDraft}
@@ -153,13 +159,13 @@ export function ThemeAccentSettings() {
 
           <div className="theme-accent-preview-block">
             <div className="theme-accent-preview-head">
-              <div className="bgfx-setting-label">效果预览</div>
+              <div className="bgfx-setting-label">{t("settings.appearance.accent.previewLabel")}</div>
               <span className="theme-accent-preview-meta">
-                主色 {tokens.fill} · 文字 {tokens.accent}
+                {t("settings.appearance.accent.previewMeta", { fill: tokens.fill, accent: tokens.accent })}
               </span>
             </div>
             <div className="theme-accent-preview-bar" aria-hidden="true">
-              <span className="theme-accent-preview-cta">保存配置</span>
+              <span className="theme-accent-preview-cta">{t("settings.appearance.accent.previewCta")}</span>
               <span className="theme-accent-preview-send">
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                   <path
@@ -174,16 +180,16 @@ export function ThemeAccentSettings() {
               <span className="theme-accent-preview-switch">
                 <span className="theme-accent-preview-switch-knob" />
               </span>
-              <span className="theme-accent-preview-chip">已选中状态</span>
-              <span className="theme-accent-preview-link">强调链接</span>
+              <span className="theme-accent-preview-chip">{t("settings.appearance.accent.previewChip")}</span>
+              <span className="theme-accent-preview-link">{t("settings.appearance.accent.previewLink")}</span>
             </div>
           </div>
 
           <div className="bgfx-setting-row">
             <div className="bgfx-setting-copy">
-              <div className="bgfx-setting-label">重置主题色</div>
+              <div className="bgfx-setting-label">{t("settings.appearance.accent.resetLabel")}</div>
               <div className="bgfx-setting-desc">
-                恢复默认陶土橙（{DEFAULT_THEME_ACCENT.color}）
+                {t("settings.appearance.accent.resetDesc", { color: DEFAULT_THEME_ACCENT.color })}
               </div>
             </div>
             <button
@@ -192,7 +198,7 @@ export function ThemeAccentSettings() {
               disabled={isDefaultThemeAccent(prefs)}
               onClick={reset}
             >
-              重置
+              {t("actions.reset")}
             </button>
           </div>
         </div>

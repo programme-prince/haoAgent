@@ -70,6 +70,8 @@ export interface BotConfig {
   sessionApprovalPolicy?: ApprovalPolicy | null;
   extraMcpServers: McpServerConfig[];
   enabled: boolean;
+  /** Manual display ordering among non-master Bots (ascending). */
+  sortOrder?: number;
   status?: "idle" | "busy";
   createdAt: string;
   updatedAt: string;

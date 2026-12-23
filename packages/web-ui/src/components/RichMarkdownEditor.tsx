@@ -1,4 +1,5 @@
 import { Editor } from "@tiptap/core";
+import { FindAndReplace } from "@tiptap/extension-find-and-replace";
 import Image from "@tiptap/extension-image";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -117,6 +118,72 @@ export default function RichMarkdownEditor({
   const [linkDraft, setLinkDraft] = useState("");
   const linkInputRef = useRef<HTMLInputElement>(null);
 
+  const [findOpen, setFindOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [replaceTerm, setReplaceTerm] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [searchMeta, setSearchMeta] = useState<{ count: number; current: number | null }>({
+    count: 0,
+    current: null,
+  });
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const findOpenRef = useRef(findOpen);
+  findOpenRef.current = findOpen;
+
+  const syncSearchMeta = (editor: Editor | null) => {
+    const storage = editor?.storage.findAndReplace;
+    if (!storage) {
+      setSearchMeta({ count: 0, current: null });
+      return;
+    }
+    const count = storage.results.length;
+    const current = count > 0 ? storage.currentIndex : null;
+    setSearchMeta((prev) =>
+      prev.count === count && prev.current === current ? prev : { count, current }
+    );
+  };
+
+  const openFindBar = (withReplace = false) => {
+    const editor = editorRef.current;
+    if (editor) {
+      const { from, to, empty } = editor.state.selection;
+      if (!empty) {
+        const selected = editor.state.doc.textBetween(from, to, " ");
+        if (selected && !selected.includes("\n") && selected.length <= 120) {
+          setSearchTerm(selected);
+          editor.commands.setSearchTerm(selected);
+        }
+      } else if (searchTerm) {
+        editor.commands.setSearchTerm(searchTerm);
+      }
+      syncSearchMeta(editor);
+    }
+    setFindOpen(true);
+    if (withReplace && !readOnlyRef.current) setReplaceOpen(true);
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  };
+
+  const closeFindBar = (restoreFocus = true) => {
+    setFindOpen(false);
+    setReplaceOpen(false);
+    const editor = editorRef.current;
+    if (editor) {
+      editor.commands.clearSearch();
+      syncSearchMeta(editor);
+      if (restoreFocus) editor.commands.focus();
+    }
+  };
+  const openFindBarRef = useRef(openFindBar);
+  openFindBarRef.current = openFindBar;
+  const closeFindBarRef = useRef(closeFindBar);
+  closeFindBarRef.current = closeFindBar;
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -147,6 +214,10 @@ export default function RichMarkdownEditor({
         Placeholder.configure({
           placeholder: "开始输入 Markdown 内容…",
         }),
+        FindAndReplace.configure({
+          searchDebounceMs: 80,
+          injectCSS: false,
+        }),
         Markdown.configure({
           markedOptions: { gfm: true, breaks: false },
           indentation: { style: "space", size: 2 },
@@ -160,9 +231,26 @@ export default function RichMarkdownEditor({
           spellcheck: "false",
         },
         handleKeyDown: (_view, event) => {
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+          const mod = event.ctrlKey || event.metaKey;
+          const key = event.key.toLowerCase();
+          if (mod && key === "s") {
             event.preventDefault();
             callbacksRef.current.onSave?.();
+            return true;
+          }
+          if (mod && key === "f") {
+            event.preventDefault();
+            openFindBarRef.current(false);
+            return true;
+          }
+          if (mod && key === "h" && !readOnlyRef.current) {
+            event.preventDefault();
+            openFindBarRef.current(true);
+            return true;
+          }
+          if (event.key === "Escape" && findOpenRef.current) {
+            event.preventDefault();
+            closeFindBarRef.current(true);
             return true;
           }
           return false;
@@ -189,6 +277,14 @@ export default function RichMarkdownEditor({
       onTransaction: ({ editor: instance }) => {
         const next = readToolbarState(instance);
         setToolbar((prev) => (sameToolbarState(prev, next) ? prev : next));
+        const storage = instance.storage.findAndReplace;
+        if (storage) {
+          const count = storage.results.length;
+          const current = count > 0 ? storage.currentIndex : null;
+          setSearchMeta((prev) =>
+            prev.count === count && prev.current === current ? prev : { count, current }
+          );
+        }
       },
     });
 
@@ -208,6 +304,9 @@ export default function RichMarkdownEditor({
     if (!editor) return;
     if (editor.isEditable !== !readOnly) {
       editor.setEditable(!readOnly, false);
+    }
+    if (readOnly) {
+      setReplaceOpen(false);
     }
   }, [readOnly]);
 
@@ -278,7 +377,23 @@ export default function RichMarkdownEditor({
   const preventFocusLoss = (e: React.MouseEvent) => e.preventDefault();
 
   return (
-    <div className="rich-md-editor">
+    <div
+      className="rich-md-editor"
+      onKeyDown={(e) => {
+        const mod = e.ctrlKey || e.metaKey;
+        const key = e.key.toLowerCase();
+        if (mod && key === "f") {
+          e.preventDefault();
+          openFindBar(false);
+        } else if (mod && key === "h" && !readOnly) {
+          e.preventDefault();
+          openFindBar(true);
+        } else if (e.key === "Escape" && findOpen && e.target !== linkInputRef.current) {
+          e.preventDefault();
+          closeFindBar(true);
+        }
+      }}
+    >
       <div className="rich-md-toolbar" role="toolbar" aria-label="Markdown 格式工具栏">
         <div className="rich-md-toolbar-group">
           <button
@@ -504,7 +619,187 @@ export default function RichMarkdownEditor({
             </svg>
           </button>
         </div>
+
+        <span className="rich-md-toolbar-sep" aria-hidden="true" />
+
+        <div className="rich-md-toolbar-group">
+          <button
+            type="button"
+            className={findOpen ? "active" : ""}
+            title="查找 (Ctrl+F)"
+            aria-label="查找"
+            onMouseDown={preventFocusLoss}
+            onClick={() => (findOpen ? closeFindBar(true) : openFindBar(false))}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.2" />
+              <path d="m10.2 10.2 3.1 3.1" />
+            </svg>
+          </button>
+        </div>
       </div>
+
+      {findOpen && (
+        <div className="rich-md-find-bar" role="search" aria-label="在文档中查找">
+          <div className="rich-md-find-row">
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="rich-md-link-input rich-md-find-input"
+              value={searchTerm}
+              placeholder="查找内容…"
+              aria-label="查找内容"
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchTerm(next);
+                editorRef.current?.commands.setSearchTerm(next);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  const editor = editorRef.current;
+                  if (!editor || !searchTerm) return;
+                  if (e.shiftKey) editor.commands.goToPreviousResult();
+                  else editor.commands.goToNextResult();
+                  syncSearchMeta(editor);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  closeFindBar(true);
+                }
+              }}
+            />
+            <span className="rich-md-find-count" aria-live="polite">
+              {searchTerm
+                ? searchMeta.count > 0
+                  ? `${(searchMeta.current ?? 0) + 1} / ${searchMeta.count}`
+                  : "0 / 0"
+                : ""}
+            </span>
+            <button
+              type="button"
+              className={`btn btn-sm btn-ghost rich-md-find-toggle ${caseSensitive ? "active" : ""}`}
+              title="区分大小写"
+              aria-label="区分大小写"
+              aria-pressed={caseSensitive}
+              onClick={() => {
+                const next = !caseSensitive;
+                setCaseSensitive(next);
+                editorRef.current?.commands.setCaseSensitive(next);
+              }}
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              title="上一个 (Shift+Enter)"
+              aria-label="上一个匹配"
+              disabled={searchMeta.count === 0}
+              onClick={() => {
+                const editor = editorRef.current;
+                if (!editor) return;
+                editor.commands.goToPreviousResult();
+                syncSearchMeta(editor);
+              }}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              title="下一个 (Enter)"
+              aria-label="下一个匹配"
+              disabled={searchMeta.count === 0}
+              onClick={() => {
+                const editor = editorRef.current;
+                if (!editor) return;
+                editor.commands.goToNextResult();
+                syncSearchMeta(editor);
+              }}
+            >
+              ↓
+            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                className={`btn btn-sm btn-ghost rich-md-find-toggle ${replaceOpen ? "active" : ""}`}
+                title="替换 (Ctrl+H)"
+                aria-label="展开替换"
+                aria-expanded={replaceOpen}
+                onClick={() => setReplaceOpen((v) => !v)}
+              >
+                替换
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              title="关闭 (Escape)"
+              aria-label="关闭查找"
+              onClick={() => closeFindBar(true)}
+            >
+              ×
+            </button>
+          </div>
+          {replaceOpen && !readOnly && (
+            <div className="rich-md-find-row">
+              <input
+                type="text"
+                className="rich-md-link-input rich-md-find-input"
+                value={replaceTerm}
+                placeholder="替换为…"
+                aria-label="替换为"
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setReplaceTerm(next);
+                  editorRef.current?.commands.setReplaceTerm(next);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const editor = editorRef.current;
+                    if (!editor) return;
+                    editor.commands.setReplaceTerm(replaceTerm);
+                    editor.commands.replace();
+                    syncSearchMeta(editor);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    closeFindBar(true);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={searchMeta.count === 0}
+                onClick={() => {
+                  const editor = editorRef.current;
+                  if (!editor) return;
+                  editor.commands.setReplaceTerm(replaceTerm);
+                  editor.commands.replace();
+                  syncSearchMeta(editor);
+                }}
+              >
+                替换
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={searchMeta.count === 0}
+                onClick={() => {
+                  const editor = editorRef.current;
+                  if (!editor) return;
+                  editor.commands.setReplaceTerm(replaceTerm);
+                  editor.commands.replaceAll();
+                  syncSearchMeta(editor);
+                }}
+              >
+                全部替换
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {linkPopoverOpen && (
         <div className="rich-md-link-bar">

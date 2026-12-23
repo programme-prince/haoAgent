@@ -321,6 +321,11 @@ export function Inspector(props: {
   const fileDirPath = currentFiles?.dir ?? "";
   const [fileFilter, setFileFilter] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
+  const [loadingDirs, setLoadingDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const [failedDirs, setFailedDirs] = useState<Record<string, string>>({});
+  const lazyDirEpoch = useRef(0);
+  const lazyDirSeq = useRef(0);
+  const lazyDirRequests = useRef<Map<string, number>>(new Map());
   const [fileMenu, setFileMenu] = useState<FileTreeMenuTarget | null>(null);
   const [fileAction, setFileAction] = useState<{ action: FileTreeAction; node?: BotFileNode; nodes?: BotFileNode[] } | null>(null);
   const [selection, setSelection] = useState<FileTreeSelectionState>(EMPTY_FILE_TREE_SELECTION);
@@ -351,6 +356,15 @@ export function Inspector(props: {
     setRenaming(null);
     setSelection(EMPTY_FILE_TREE_SELECTION);
   }, [props.activeTab, props.activeChannel?.id, fileScope, inspectedBotId]);
+  // Reset directory expansion & lazy-load tracking whenever the active file source changes
+  // so stale expanded flags never trap freshly fetched lazy folders in "加载中…".
+  useEffect(() => {
+    lazyDirEpoch.current += 1;
+    lazyDirRequests.current.clear();
+    setExpandedDirs({});
+    setLoadingDirs(new Set());
+    setFailedDirs({});
+  }, [fileSource]);
 
   // Close popovers on outside click / Escape
   useEffect(() => {
@@ -387,6 +401,7 @@ export function Inspector(props: {
   });
   const { git } = props;
   const scrollRef = useIdleScrollbar();
+  const fileTreeScrollRef = useIdleScrollbar();
 
   // Data loaders
   const itemRequest = useRef(0);
@@ -469,6 +484,7 @@ export function Inspector(props: {
         ? result.groupDir === result.dir ? ["group.json", "transcript.jsonl"] : []
         : ["bot.json", "memory.md", "persona.md", "sessions", "memory"];
       setListedFiles({ source: fileSource, tree: result.tree, dir: result.dir, managed, remote: "hostId" in result && Boolean(result.hostId) });
+      setFailedDirs({});
     } catch {
       if (fileRequest.current === requestId) setListedFiles(null);
     }
@@ -517,22 +533,17 @@ export function Inspector(props: {
   };
 
   const toggleDir = (dirPath: string) => {
-    setExpandedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }));
-    if (!expandedDirs[dirPath]) void expandLazyDir(dirPath);
+    const isCurrentlyExpanded = Boolean(expandedDirs[dirPath]);
+    if (isCurrentlyExpanded) {
+      setExpandedDirs((prev) => ({ ...prev, [dirPath]: false }));
+      return;
+    }
+    setExpandedDirs((prev) => ({ ...prev, [dirPath]: true }));
+    void expandLazyDir(dirPath);
   };
 
   /** 展开标记为 lazy 的目录时按需加载其子树，再合并进当前树。 */
   const expandLazyDir = async (dirPath: string) => {
-    if (projectView) {
-      if (!props.onExpandProjectDir) return;
-      try {
-        await props.onExpandProjectDir(dirPath);
-      } catch {
-        props.onToast("目录内容加载失败");
-      }
-      return;
-    }
-    if (!listedFiles || listedFiles.source !== fileSource) return;
     const findNode = (nodes: BotFileNode[]): BotFileNode | null => {
       for (const node of nodes) {
         if (node.path === dirPath) return node;
@@ -543,23 +554,90 @@ export function Inspector(props: {
       }
       return null;
     };
-    if (!findNode(listedFiles.tree)?.lazy) return;
-    try {
-      if (groupFileId) {
-        const sub = await api.listChannelFiles(groupFileId, dirPath);
-        if (fileRequest.current && fileSourceRef.current !== fileSource) return;
-        setListedFiles(prev => prev && prev.source === fileSource && sub.dirPath != null
-          ? { ...prev, tree: mergeLazySubtree(prev.tree, sub.dirPath, sub.tree) }
-          : prev);
-      } else if (inspectedBotId) {
-        const sub = await api.listBotFiles(inspectedBotId, dirPath);
-        if (fileSourceRef.current !== fileSource) return;
-        setListedFiles(prev => prev && prev.source === fileSource && sub.dirPath != null
-          ? { ...prev, tree: mergeLazySubtree(prev.tree, sub.dirPath, sub.tree) }
-          : prev);
+    const markLoading = (loading: boolean) => {
+      setLoadingDirs((prev) => {
+        if (loading === prev.has(dirPath)) return prev;
+        const next = new Set(prev);
+        if (loading) next.add(dirPath);
+        else next.delete(dirPath);
+        return next;
+      });
+    };
+    const markFailed = (message: string | null) => {
+      setFailedDirs((prev) => {
+        if (message === null) {
+          if (!(dirPath in prev)) return prev;
+          const next = { ...prev };
+          delete next[dirPath];
+          return next;
+        }
+        return { ...prev, [dirPath]: message };
+      });
+    };
+
+    const source = fileSource;
+    const epoch = lazyDirEpoch.current;
+    const reqSeq = ++lazyDirSeq.current;
+    const isStale = () =>
+      lazyDirEpoch.current !== epoch ||
+      fileSourceRef.current !== source ||
+      lazyDirRequests.current.get(dirPath) !== reqSeq;
+
+    if (projectView) {
+      if (!props.onExpandProjectDir) return;
+      const target = findNode(props.project?.tree ?? []);
+      if (target && !target.lazy) return;
+      lazyDirRequests.current.set(dirPath, reqSeq);
+      markFailed(null);
+      markLoading(true);
+      try {
+        await props.onExpandProjectDir(dirPath);
+      } catch (err) {
+        if (!isStale()) {
+          const msg = err instanceof Error ? err.message : "目录内容加载失败";
+          markFailed(msg);
+          props.onToast(msg);
+        }
+      } finally {
+        if (!isStale()) markLoading(false);
       }
-    } catch {
-      props.onToast("目录内容加载失败");
+      return;
+    }
+
+    if (!listedFiles || listedFiles.source !== source) {
+      markFailed("目录状态已过期，请点击重试");
+      return;
+    }
+    if (!findNode(listedFiles.tree)?.lazy) return;
+
+    lazyDirRequests.current.set(dirPath, reqSeq);
+    markFailed(null);
+    markLoading(true);
+    try {
+      const sub = groupFileId
+        ? await api.listChannelFiles(groupFileId, dirPath)
+        : inspectedBotId
+          ? await api.listBotFiles(inspectedBotId, dirPath)
+          : null;
+      if (isStale()) return;
+      if (!sub || sub.dirPath == null) {
+        markFailed("目录内容加载失败");
+        props.onToast("目录内容加载失败");
+        return;
+      }
+      setListedFiles((prev) =>
+        prev && prev.source === source
+          ? { ...prev, tree: mergeLazySubtree(prev.tree, sub.dirPath!, sub.tree) }
+          : prev
+      );
+    } catch (err) {
+      if (!isStale()) {
+        const msg = err instanceof Error ? err.message : "目录内容加载失败";
+        markFailed(msg);
+        props.onToast(msg);
+      }
+    } finally {
+      if (!isStale()) markLoading(false);
     }
   };
 
@@ -829,7 +907,34 @@ export function Inspector(props: {
             </button>
           )}
           {isDir && isExpanded && (!node.children || node.children.length === 0) && node.lazy && (
-            <div className="ins-file-row ins-file-loading" style={rowStyle}>加载中…</div>
+            loadingDirs.has(node.path) ? (
+              <div className="ins-file-row ins-file-loading" style={rowStyle}>加载中…</div>
+            ) : failedDirs[node.path] ? (
+              <button
+                type="button"
+                className="ins-file-row ins-file-loading is-error"
+                style={rowStyle}
+                title={failedDirs[node.path]}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void expandLazyDir(node.path);
+                }}
+              >
+                加载失败，点击重试
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="ins-file-row ins-file-loading"
+                style={rowStyle}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void expandLazyDir(node.path);
+                }}
+              >
+                点击加载目录…
+              </button>
+            )
           )}
           {isDir && isExpanded && node.children && node.children.length > 0 && (
             <div>{renderTreeNodes(node.children, depth + 1)}</div>
@@ -1040,7 +1145,7 @@ export function Inspector(props: {
       )}
 
       {/* Body */}
-      <div className="ins-scroll-body" ref={scrollRef}>
+      <div className={`ins-scroll-body${!subview && effectiveTab === "files" ? " is-files-tab" : ""}`} ref={scrollRef}>
         {/* ── In-Panel Subviews ── */}
         {subview === "settings" && isGroup && props.activeChannel ? (
           <InspectorGroupSettingsSubview
@@ -1838,6 +1943,7 @@ export function Inspector(props: {
                 )}
 
                 <div
+                  ref={fileTreeScrollRef}
                   className="ins-file-tree"
                   role="tree"
                   aria-label="文件树"
