@@ -421,5 +421,9 @@
     "verifyingAndWriting": "正在核验并写入…",
     "confirmUndo": "确认撤销并写入",
     "confirmRestore": "确认备份并写入"
+  },
+  "gitLib": {
+    "renameEmpty": "名称不能为空",
+    "renameNoSlash": "名称不能包含斜杠"
   }
 }

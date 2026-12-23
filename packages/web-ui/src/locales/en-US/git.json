@@ -421,5 +421,9 @@
     "verifyingAndWriting": "Verifying and writing…",
     "confirmUndo": "Confirm undo & write",
     "confirmRestore": "Confirm backup & write"
+  },
+  "gitLib": {
+    "renameEmpty": "Name cannot be empty",
+    "renameNoSlash": "Name cannot contain a slash"
   }
 }

@@ -474,5 +474,66 @@
     "daemonStateChecking": "检测中",
     "hubMcpLabel": "Hub MCP 端点",
     "hubMcpState": "供 Bot 连接"
+  },
+  "storageLib": {
+    "needFullPathWindows": "需要填写完整路径，例如 D:\\Projects\\MyApp",
+    "illegalChars": "路径包含 Windows 不允许的字符：< > : \" | ? *",
+    "noTilde": "不支持 ~，请填写以 / 开头的完整路径",
+    "needAbsoluteUnix": "需要填写以 / 开头的完整路径",
+    "illegalCharGeneric": "路径包含非法字符",
+    "daemonOk": "运行中",
+    "daemonDown": "不可达",
+    "daemonChecking": "未检测",
+    "unknownVersion": "未知版本",
+    "unknown": "未知",
+    "unset": "未设置",
+    "platform": "平台",
+    "dataRoot": "数据根目录",
+    "database": "数据库",
+    "globalWorkspace": "全局默认工作区"
+  },
+  "settingsFontChoices": {
+    "fonts": {
+      "system": {
+        "label": "系统默认",
+        "hint": "跟随操作系统 UI 字体"
+      },
+      "microsoftYaHei": {
+        "label": "微软雅黑",
+        "hint": "Windows 中文界面默认字体"
+      },
+      "pingFang": {
+        "label": "苹方",
+        "hint": "macOS 中文界面默认字体"
+      },
+      "sourceHanSans": {
+        "label": "思源黑体",
+        "hint": "开源字体，跨平台一致"
+      },
+      "lxgwWenKai": {
+        "label": "霞鹜文楷",
+        "hint": "开源楷体风格，需自行安装"
+      },
+      "microsoftJhengHei": {
+        "label": "微软正黑体",
+        "hint": "Windows 繁体界面字体"
+      },
+      "simSun": {
+        "label": "宋体",
+        "hint": "经典衬线中文字体"
+      },
+      "simHei": {
+        "label": "黑体",
+        "hint": "经典无衬线中文字体"
+      },
+      "kaiTi": {
+        "label": "楷体",
+        "hint": "手写楷书风格"
+      },
+      "microsoftYaHeiLight": {
+        "label": "微软雅黑 Light",
+        "hint": "更细的雅黑字重"
+      }
+    }
   }
 }

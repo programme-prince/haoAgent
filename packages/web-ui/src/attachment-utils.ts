@@ -1,3 +1,5 @@
+import { tr } from "./i18n/tr.js";
+
 export const LARGE_IMAGE_WARN_BYTES = 5 * 1024 * 1024;
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
@@ -198,20 +200,20 @@ export function shouldAttachPastedFiles(params: {
   );
 }
 
-export function readFileAsDataUrl(file: Blob, label = "文件"): Promise<string> {
+export function readFileAsDataUrl(file: Blob, label?: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error(`读取「${label}」失败`));
+    reader.onerror = () => reject(new Error(tr("editor:editorLib.readFailed", { label: label ?? tr("activity:trace.toolSteps.defaultFile") })));
     reader.readAsDataURL(file);
   });
 }
 
 async function fetchImageBlob(src: string): Promise<Blob> {
   const response = await fetch(src);
-  if (!response.ok) throw new Error(`读取原图失败（HTTP ${response.status}）`);
+  if (!response.ok) throw new Error(tr("editor:editorLib.readOriginalFailed", { status: response.status }));
   const blob = await response.blob();
-  if (blob.size === 0) throw new Error("原图文件为空");
+  if (blob.size === 0) throw new Error(tr("editor:editorLib.originalEmpty"));
   return blob;
 }
 
@@ -224,19 +226,19 @@ async function convertImageToPngBlob(source: Blob): Promise<Blob> {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("图片解码失败"));
+      el.onerror = () => reject(new Error(tr("editor:editorLib.decodeFailed")));
       el.src = objectUrl;
     });
     const canvas = document.createElement("canvas");
     canvas.width = img.naturalWidth || img.width || 1;
     canvas.height = img.naturalHeight || img.height || 1;
     const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("无法创建画布上下文");
+    if (!ctx) throw new Error(tr("editor:editorLib.noCanvasContext"));
     ctx.drawImage(img, 0, 0);
     const pngBlob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((blob) => resolve(blob), "image/png")
     );
-    if (!pngBlob) throw new Error("无法导出 PNG 图片");
+    if (!pngBlob) throw new Error(tr("editor:editorLib.exportPngFailed"));
     return pngBlob;
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -245,7 +247,7 @@ async function convertImageToPngBlob(source: Blob): Promise<Blob> {
 
 export async function copyImageToClipboard(source: Blob | string): Promise<void> {
   if (typeof navigator === "undefined" || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-    throw new Error("当前环境不支持直接复制图片到剪贴板");
+    throw new Error(tr("editor:editorLib.clipboardUnsupported"));
   }
   // Start the clipboard write within the click gesture, while the bytes load independently.
   const pngBlob = (typeof source === "string" ? fetchImageBlob(source) : Promise.resolve(source)).then(convertImageToPngBlob);
@@ -365,7 +367,7 @@ export async function copyRichMessageToClipboard(params: {
     typeof ClipboardItem !== "undefined";
 
   if (imageSources.length === 0 || !canWriteRich) {
-    if (!text) throw new Error("当前环境不支持直接复制图片到剪贴板");
+    if (!text) throw new Error(tr("editor:editorLib.clipboardUnsupported"));
     await navigator.clipboard.writeText(text);
     return { copiedText: true, copiedImages: 0, skippedImages: imageSources.length };
   }
@@ -383,7 +385,7 @@ export async function copyRichMessageToClipboard(params: {
       const result = await load;
       if (result.ok) return result.value.pngBlob;
     }
-    throw new Error("读取原图失败");
+    throw new Error(tr("editor:editorLib.readOriginalFailedShort"));
   })();
   void firstPng.catch(() => {});
   const htmlBlob = Promise.all(loads).then((results) => {
@@ -430,7 +432,7 @@ export async function downloadImage(src: string, displayName?: string): Promise<
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = objectUrl;
-  link.download = displayName?.split(/[/\\]/).pop()?.trim() || `图片.${MIME_EXT_MAP[blob.type.toLowerCase()] ?? "png"}`;
+  link.download = displayName?.split(/[/\\]/).pop()?.trim() || `${tr("editor:editorLib.imageDownloadName")}.${MIME_EXT_MAP[blob.type.toLowerCase()] ?? "png"}`;
   document.body.appendChild(link);
   try {
     link.click();

@@ -441,5 +441,24 @@
     "copyBody": "复制正文",
     "fullEdit": "完整编辑 / 附图",
     "openGithub": "打开 GitHub"
+  },
+  "projectActionsLib": {
+    "resultNotSynced": "结果未同步，请刷新重连。{{error}}",
+    "noTerminalControl": "未获得终端控制权",
+    "terminalNotFound": "未找到原终端，请检查目录后重试",
+    "notSessionWindow": "请在会话所属窗口运行动作",
+    "desktopOnly": "请在桌面端运行项目动作",
+    "unavailable": "项目动作或会话不可用",
+    "runConfirm": "运行「{{name}}」？\n来源：本机项目设置 · {{project}}\n工作目录：{{cwd}}\n{{shell}} 命令：\n{{command}}",
+    "runTitle": "运行项目动作",
+    "runConfirmLabel": "运行命令",
+    "skipConfirm": "跳过「{{name}}」并继续发送排队消息？\n{{cwd}}",
+    "skipTitle": "跳过初始化动作",
+    "skipConfirmLabel": "跳过并发送",
+    "cancelDesktopOnly": "请在桌面端取消执行"
+  },
+  "projectsLib": {
+    "groupChat": "群聊",
+    "subsession": "分会话"
   }
 }

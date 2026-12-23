@@ -275,5 +275,19 @@
     "skip": "跳过",
     "prev": "上一题",
     "submitting": "提交中…"
+  },
+  "reviewGuideLib": {
+    "sessionPatch": "会话补丁 {{index}} · {{version}}"
+  },
+  "editorLib": {
+    "readFailed": "读取「{{label}}」失败",
+    "readOriginalFailed": "读取原图失败（HTTP {{status}}）",
+    "originalEmpty": "原图文件为空",
+    "decodeFailed": "图片解码失败",
+    "noCanvasContext": "无法创建画布上下文",
+    "exportPngFailed": "无法导出 PNG 图片",
+    "clipboardUnsupported": "当前环境不支持直接复制图片到剪贴板",
+    "readOriginalFailedShort": "读取原图失败",
+    "imageDownloadName": "图片"
   }
 }

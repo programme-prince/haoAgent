@@ -550,5 +550,10 @@
       "notFound": "本地桌面窗口未找到目标活跃终端",
       "wslMissing": "未检测到 WSL 发行版，请安装后重启或选择其他 Shell"
     }
+  },
+  "terminalLib": {
+    "exitReadonlySnapshot": "原终端已退出（只读历史快照）",
+    "exitReadonlyHistory": "原终端进程已结束（只读历史快照，不会自动重放历史命令）",
+    "systemMonoFont": "系统等宽"
   }
 }

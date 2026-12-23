@@ -505,5 +505,44 @@
     "cancel": "Cancel",
     "deleting": "Deleting...",
     "confirm": "Delete"
+  },
+  "archivedLib": {
+    "untitled": "Untitled session",
+    "justNow": "Just now",
+    "minutesAgo": "{{count}} min ago",
+    "hoursAgo": "{{count}} h ago",
+    "daysAgo": "{{count}} d ago",
+    "monthDay": "{{month}}/{{day}}",
+    "yearMonthDay": "{{year}}/{{month}}/{{day}}",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "week": "Last 7 days",
+    "earlier": "Earlier"
+  },
+  "sidebarSessions": {
+    "homeDir": "Home directory",
+    "collapseSubsessions": "Collapse sub-sessions ({{count}})",
+    "subsessionCount": "{{count}} sub-session(s)",
+    "attentionCount": "{{count}} awaiting action",
+    "busyCount": "{{count}} running",
+    "clickToExpand": "Click to expand"
+  },
+  "remoteCli": {
+    "unsupportedRuntime": "The current engine does not support remote CLI. Switch engines.",
+    "unauthenticated": "Sign in to the CLI in a remote terminal, then refresh.",
+    "notInstalled": "This engine is not installed remotely. Install it, then refresh.",
+    "hostDisconnected": "Remote host not connected",
+    "probeFailed": "Remote CLI probe failed. Check the SSH connection, then refresh."
+  },
+  "terminalClose": {
+    "paneCount": " · {{count}} pane(s)",
+    "resumeSuffix": " · resumed",
+    "singleRunning": "Close 1 running terminal? Commands running in it will stop.",
+    "multipleRunning": "Close {{count}} running terminals? Commands running in them will stop.",
+    "closePaneMessage": "Close this pane? Commands running in it will stop.",
+    "closePaneTitle": "Close terminal pane",
+    "closePaneConfirm": "Close pane",
+    "closeTitle": "Close terminals",
+    "closeConfirm": "Close terminals"
   }
 }

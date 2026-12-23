@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import type { ChannelRecord, DesktopTerminal, ProjectRecord, ProjectRun } from "@haoagent/shared";
 import { api } from "./api.js";
 import { confirmDialog } from "./app-dialog.js";
+import { tr } from "./i18n/tr.js";
 
 export function listProjectActions(project: ProjectRecord) {
   return project.preferences?.actions ?? [];
@@ -41,7 +42,9 @@ async function finish(view: View, code: number, error?: string) {
     const latest = views.get(channelId);
     if (latest?.id === id) publish({ ...run, log: latest.log });
   } catch (e) {
-    if (views.get(channelId)?.id === id) publish({ ...view, error: `结果未同步，请刷新重连。${String(e)}` });
+    if (views.get(channelId)?.id === id) {
+      publish({ ...view, error: tr("projects:projectActionsLib.resultNotSynced", { error: String(e) }) });
+    }
   }
 }
 let listening = false;
@@ -60,7 +63,7 @@ function listen(bridge: DesktopTerminal) {
 async function register(bridge: DesktopTerminal, run: ProjectRun) {
   const { terminal } = await api.registerTerminal({ id: run.id, title: run.action.name, cwd: run.cwd,
     channelId: run.channelId, isAgentCli: false, shell: bridge.windows ? "powershell" : "shell", alive: true, controlOwner: "human_takeover" });
-  if (terminal.controlOwner !== "human_takeover") throw new Error("未获得终端控制权");
+  if (terminal.controlOwner !== "human_takeover") throw new Error(tr("projects:projectActionsLib.noTerminalControl"));
 }
 
 // Reconnection only attaches to an existing attempt. A missing PTY never implies success.
@@ -85,7 +88,7 @@ export async function recoverProjectRuns() {
       publish(view);
       if (!active(run)) return;
       if (!snapshot.found || snapshot.status !== "running") {
-        await finish(view, snapshot.exitCode ?? -1, snapshot.error || (!snapshot.found ? "未找到原终端，请检查目录后重试" : undefined));
+        await finish(view, snapshot.exitCode ?? -1, snapshot.error || (!snapshot.found ? tr("projects:projectActionsLib.terminalNotFound") : undefined));
       } else if (run.status === "cancelling") bridge.send(id, { type: "stop" });
       else await register(bridge, run);
     } finally { attaching.delete(id); }
@@ -94,19 +97,28 @@ export async function recoverProjectRuns() {
 
 /** Shared by the composer and command palette. Always confirm the exact saved action and bound cwd. */
 export async function executeProjectAction(project: ProjectRecord, channel: ChannelRecord, actionId: string, initialization?: ProjectRun) {
-  if (!ownsSession(channel.id)) throw new Error("请在会话所属窗口运行动作");
+  if (!ownsSession(channel.id)) throw new Error(tr("projects:projectActionsLib.notSessionWindow"));
   if (initialization) publish(initialization);
   const bridge = window.__HAOAGENT_TERMINAL__;
-  if (!bridge) throw new Error("请在桌面端运行项目动作");
+  if (!bridge) throw new Error(tr("projects:projectActionsLib.desktopOnly"));
   if (starting.has(channel.id)) return;
   const action = listProjectActions(project).find(item => item.id === actionId);
-  if (!action || project.id !== channel.projectId || !channel.workspaceRoot) throw new Error("项目动作或会话不可用");
+  if (!action || project.id !== channel.projectId || !channel.workspaceRoot) throw new Error(tr("projects:projectActionsLib.unavailable"));
   const cwd = channel.workspaceRoot;
   const shell = bridge.windows ? "powershell" : "shell";
   if (
     !(await confirmDialog(
-      `运行「${action.name}」？\n来源：本机项目设置 · ${project.name}\n工作目录：${cwd}\n${bridge.windows ? "PowerShell" : "/bin/sh"} 命令：\n${action.command}`,
-      { title: "运行项目动作", confirmLabel: "运行命令" }
+      tr("projects:projectActionsLib.runConfirm", {
+        name: action.name,
+        project: project.name,
+        cwd,
+        shell: bridge.windows ? "PowerShell" : "/bin/sh",
+        command: action.command,
+      }),
+      {
+        title: tr("projects:projectActionsLib.runTitle"),
+        confirmLabel: tr("projects:projectActionsLib.runConfirmLabel"),
+      }
     ))
   ) {
     return;
@@ -127,9 +139,9 @@ export async function executeProjectAction(project: ProjectRecord, channel: Chan
 
 export async function skipInitialization(view: View) {
   if (
-    !(await confirmDialog(`跳过「${view.action.name}」并继续发送排队消息？\n${view.cwd}`, {
-      title: "跳过初始化动作",
-      confirmLabel: "跳过并发送",
+    !(await confirmDialog(tr("projects:projectActionsLib.skipConfirm", { name: view.action.name, cwd: view.cwd }), {
+      title: tr("projects:projectActionsLib.skipTitle"),
+      confirmLabel: tr("projects:projectActionsLib.skipConfirmLabel"),
     }))
   ) {
     return;
@@ -139,7 +151,7 @@ export async function skipInitialization(view: View) {
 }
 
 export async function cancelProjectRun(view: View) {
-  if (!window.__HAOAGENT_TERMINAL__) throw new Error("请在桌面端取消执行");
+  if (!window.__HAOAGENT_TERMINAL__) throw new Error(tr("projects:projectActionsLib.cancelDesktopOnly"));
   const { run } = await api.updateProjectRun({ type: "cancel", id: view.id });
   if (run.status !== "cancelling" || views.get(run.channelId)?.status !== "running") return;
   publish({ ...run, log: views.get(run.channelId)?.log });

@@ -523,5 +523,32 @@
       "confirmDeleteGroup": "Click again to confirm deleting group",
       "deleteGroup": "Delete group"
     }
+  },
+  "codeHighlightLib": {
+    "plainText": "Plain text",
+    "log": "Log"
+  },
+  "toolOutputsLib": {
+    "commandOutput": "Command output",
+    "chars": "{{count}} chars"
+  },
+  "codeReferencesLib": {
+    "indexBase": "Index",
+    "fragmentLine": " · fragment line {{count}}",
+    "addedSide": "added side",
+    "removedSide": "removed side",
+    "unsavedAtReference": "Unsaved when referenced",
+    "fragmentStale": "The original fragment may be stale",
+    "annotationTitle": "Diff note · {{location}} · base {{base}}",
+    "referenceTitle": "Code reference · {{location}}",
+    "workspace": "Workspace {{workspace}}",
+    "comment": "Note: {{comment}}"
+  },
+  "fileChangesLib": {
+    "pendingChange": "Pending change",
+    "write": "Write",
+    "edit": "Edit",
+    "delete": "Delete",
+    "editSingleSample": "Edit (single sample)"
   }
 }

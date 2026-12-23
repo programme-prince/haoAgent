@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComposerAssistPreferences, ComposerSuggestion, MessageRecord } from "@haoagent/shared";
 import { api } from "./api.js";
 import { filterSuggestions, readFeedback, recordFeedback, type FeedbackMap } from "./composer-feedback.js";
+import { tr } from "./i18n/tr.js";
 
 /** 草稿超过这个长度就不给增强了，daemon 侧同样以 4000 字为界。 */
 export const MAX_ENHANCE_DRAFT = 4000;
@@ -80,7 +81,7 @@ export function useComposerAssist({ channelId, draft, historyLoaded, isStreaming
     } catch (err) {
       if (controller.signal.aborted) return;
       setSuggestionsByChannel((prev) => ({ ...prev, [targetChannelId]: [] }));
-      if (manual) onToastRef.current(err instanceof Error ? err.message : "生成建议失败");
+      if (manual) onToastRef.current(err instanceof Error ? err.message : tr("misc:composerAssistLib.suggestFailed"));
     } finally {
       if (suggestionsAbortRef.current === controller) {
         suggestionsAbortRef.current = null;
@@ -167,16 +168,16 @@ export function useComposerAssist({ channelId, draft, historyLoaded, isStreaming
   const requestEnhance = useCallback(async () => {
     if (!channelId) return;
     if (!prefs.enhance) {
-      onToastRef.current("提示词增强已关闭，可在设置 → 外观中开启");
+      onToastRef.current(tr("misc:composerAssistLib.enhanceDisabled"));
       return;
     }
     const original = draft;
     if (!original.trim()) {
-      onToastRef.current("请先写下草稿，再按 Ctrl+J 增强");
+      onToastRef.current(tr("misc:composerAssistLib.emptyDraft"));
       return;
     }
     if (original.length > MAX_ENHANCE_DRAFT) {
-      onToastRef.current(`草稿超过 ${MAX_ENHANCE_DRAFT} 字，暂不支持增强`);
+      onToastRef.current(tr("misc:composerAssistLib.draftTooLong", { max: MAX_ENHANCE_DRAFT }));
       return;
     }
     enhanceAbortRef.current?.abort();
@@ -189,7 +190,7 @@ export function useComposerAssist({ channelId, draft, historyLoaded, isStreaming
       setEnhance({ channelId, original, enhanced: text, busy: false, error: "" });
     } catch (err) {
       if (controller.signal.aborted) return;
-      const message = err instanceof Error ? err.message : "增强失败";
+      const message = err instanceof Error ? err.message : tr("misc:composerAssistLib.enhanceFailed");
       setEnhance({ channelId, original, enhanced: "", busy: false, error: message });
     }
   }, [channelId, draft, prefs.enhance]);
@@ -198,7 +199,7 @@ export function useComposerAssist({ channelId, draft, historyLoaded, isStreaming
     if (!enhance || enhance.busy || !enhance.enhanced) return;
     // 预览期间草稿可能被继续修改，只在草稿没变时替换，避免覆盖用户新打的字。
     if (draft !== enhance.original) {
-      onToastRef.current("草稿在增强期间已修改，未替换；可复制下方结果手动粘贴");
+      onToastRef.current(tr("misc:composerAssistLib.draftChanged"));
       return;
     }
     setDraft(enhance.enhanced);

@@ -3,13 +3,14 @@ import type {
   DeployRemoteKeyResult, HostKeyDecision, RemoteHost, RemoteHostSummary, SshControlEvent, SshControlMessage, SshPrompt, TerminalBotOperationRequest,
 } from "@haoagent/shared";
 import { api, getApiBase, sshControlAccess } from "./api.js";
+import { tr } from "./i18n/tr.js";
 
 type NewMessage<T = SshControlMessage> = T extends SshControlMessage ? Omit<T, "id"> : never;
 type Submit = (msg: NewMessage, timeoutMs?: number) => Promise<unknown>;
 let submit: Submit | undefined;
 
 function send<T = void>(msg: NewMessage, timeoutMs?: number): Promise<T> {
-  if (!submit) return Promise.reject(new Error("认证通道已关闭，请重新连接"));
+  if (!submit) return Promise.reject(new Error(tr("misc:remoteHostsLib.channelClosedReconnect")));
   return submit(msg, timeoutMs) as Promise<T>;
 }
 
@@ -53,7 +54,7 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
         setError("");
       }
     } catch {
-      if (v === version.current) setError("无法读取远程主机，请重试");
+      if (v === version.current) setError(tr("misc:remoteHostsLib.readHostFailed"));
     }
   }, []);
 
@@ -62,9 +63,9 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
     let cancelled = false;
     const waiting = new Map<string, (error?: string, result?: unknown) => void>();
     const post: Submit = (msg, timeoutMs = 10_000) => new Promise((resolve, reject) => {
-      if (!socket || socket.readyState !== WebSocket.OPEN) return reject(new Error("认证通道已关闭"));
+      if (!socket || socket.readyState !== WebSocket.OPEN) return reject(new Error(tr("misc:remoteHostsLib.channelClosed")));
       const id = crypto.randomUUID();
-      const timer = window.setTimeout(() => finish("等待认证回复超时"), timeoutMs);
+      const timer = window.setTimeout(() => finish(tr("misc:remoteHostsLib.authTimeout")), timeoutMs);
       function finish(error?: string, result?: unknown) {
         waiting.delete(id);
         window.clearTimeout(timer);
@@ -73,11 +74,11 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
       }
       waiting.set(id, finish);
       try { socket.send(JSON.stringify({ ...msg, id })); }
-      catch { finish("无法发送认证回复"); }
+      catch { finish(tr("misc:remoteHostsLib.sendAuthFailed")); }
     });
     const reset = () => {
       if (submit === post) submit = undefined;
-      for (const finish of waiting.values()) finish("认证通道已断开");
+      for (const finish of waiting.values()) finish(tr("misc:remoteHostsLib.channelDisconnected"));
       ++version.current;
       setPrompts([]);
       setReady(false);
@@ -88,7 +89,7 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
       const control = await sshControlAccess();
       if (cancelled) return;
       if (!control) {
-        setError("请在启动后台服务的桌面主窗口使用远程主机。若刚更新，请完全退出并重新打开 haoAgent。");
+        setError(tr("misc:remoteHostsLib.desktopOnlyHint"));
         return;
       }
       socket = new WebSocket(getApiBase().replace(/^http:/, "ws:") + "/ssh/control");
@@ -124,16 +125,16 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
       ws.onclose = () => {
         if (!cancelled) {
           reset();
-          setError("认证通道已断开，请重新连接");
+          setError(tr("misc:remoteHostsLib.channelDisconnectedReconnect"));
         }
       };
     };
-    void connect().catch(() => { if (!cancelled) setError("无法打开认证通道，请重试"); });
+    void connect().catch(() => { if (!cancelled) setError(tr("misc:remoteHostsLib.openChannelFailed")); });
     return () => {
       cancelled = true;
       if (submit === post) submit = undefined;
       ++version.current;
-      for (const finish of waiting.values()) finish("认证通道已关闭");
+      for (const finish of waiting.values()) finish(tr("misc:remoteHostsLib.channelClosed"));
       socket?.close();
     };
   }, [attempt, refresh]);

@@ -1,4 +1,5 @@
 import type { ChannelRecord } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
 
 export interface ArchivedTitleParts {
   title: string;
@@ -19,7 +20,7 @@ const ABSOLUTE_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/;
  */
 export function deriveArchivedTitle(name: string): ArchivedTitleParts {
   const raw = name.trim();
-  if (!raw) return { title: "未命名会话", fullTitle: name, scheduled: false };
+  if (!raw) return { title: tr("chat:archivedLib.untitled"), fullTitle: name, scheduled: false };
 
   const scheduledMatch = raw.match(SCHEDULED_PREFIX);
   if (scheduledMatch) {
@@ -83,16 +84,19 @@ export function formatArchivedRelative(iso: string, now: number = Date.now()): s
   if (!Number.isFinite(ts)) return "";
   const diff = Math.max(0, now - ts);
   const minutes = Math.floor(diff / 60_000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1) return tr("chat:archivedLib.justNow");
+  if (minutes < 60) return tr("chat:archivedLib.minutesAgo", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
+  if (hours < 24) return tr("chat:archivedLib.hoursAgo", { count: hours });
   const days = Math.floor(hours / 24);
-  if (days < 30) return `${days} 天前`;
+  if (days < 30) return tr("chat:archivedLib.daysAgo", { count: days });
   const date = new Date(ts);
-  const label = `${date.getMonth() + 1}月${date.getDate()}日`;
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
   const nowYear = new Date(now).getFullYear();
-  return date.getFullYear() === nowYear ? label : `${date.getFullYear()}年${label}`;
+  return date.getFullYear() === nowYear
+    ? tr("chat:archivedLib.monthDay", { month, day })
+    : tr("chat:archivedLib.yearMonthDay", { year: date.getFullYear(), month, day });
 }
 
 export type ArchivedGroupKey = "today" | "yesterday" | "week" | "earlier";
@@ -103,12 +107,14 @@ export interface ArchivedGroup {
   rows: ChannelRecord[];
 }
 
-const ARCHIVED_GROUP_LABELS: Record<ArchivedGroupKey, string> = {
-  today: "今天",
-  yesterday: "昨天",
-  week: "近 7 天",
-  earlier: "更早",
-};
+/**
+ * Group headings, resolved per call so a language switch re-renders them.
+ * Kept out of a module-level constant for the same reason described in
+ * `i18n/tr.ts`: module bodies run before `initI18n()`.
+ */
+function archivedGroupLabel(key: ArchivedGroupKey): string {
+  return tr(`chat:archivedLib.${key}`);
+}
 
 /**
  * Sorts archived sessions by archive time (newest first) and buckets them into
@@ -147,5 +153,5 @@ export function groupArchivedChannels(
   const order: ArchivedGroupKey[] = ["today", "yesterday", "week", "earlier"];
   return order
     .filter((key) => buckets[key].length > 0)
-    .map((key) => ({ key, label: ARCHIVED_GROUP_LABELS[key], rows: buckets[key] }));
+    .map((key) => ({ key, label: archivedGroupLabel(key), rows: buckets[key] }));
 }

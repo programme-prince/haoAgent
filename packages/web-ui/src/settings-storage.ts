@@ -3,6 +3,8 @@
  * 放在组件外，便于单测；这里不做任何文件系统访问（是否存在需要 daemon 接口才能判断）。
  */
 
+import { tr } from "./i18n/tr.js";
+
 export type WorkspacePathCheck =
   | { ok: true; value: string }
   | { ok: false; reason: string };
@@ -32,11 +34,11 @@ export function checkWorkspacePath(raw: string, platform?: string): WorkspacePat
 
   if (isWindows) {
     if (!WINDOWS_DRIVE.test(value) && !WINDOWS_UNC.test(value)) {
-      return { ok: false, reason: "需要填写完整路径，例如 D:\\Projects\\MyApp" };
+      return { ok: false, reason: tr("settings:storageLib.needFullPathWindows") };
     }
     // 盘符后的冒号是合法的，其余冒号不是。
     if (WINDOWS_ILLEGAL.test(value.replace(/^[a-z]:/i, ""))) {
-      return { ok: false, reason: "路径包含 Windows 不允许的字符：< > : \" | ? *" };
+      return { ok: false, reason: tr("settings:storageLib.illegalChars") };
     }
     return { ok: true, value };
   }
@@ -45,11 +47,11 @@ export function checkWorkspacePath(raw: string, platform?: string): WorkspacePat
     return {
       ok: false,
       reason: value.startsWith("~")
-        ? "不支持 ~，请填写以 / 开头的完整路径"
-        : "需要填写以 / 开头的完整路径",
+        ? tr("settings:storageLib.noTilde")
+        : tr("settings:storageLib.needAbsoluteUnix"),
     };
   }
-  if (value.includes("\u0000")) return { ok: false, reason: "路径包含非法字符" };
+  if (value.includes("\u0000")) return { ok: false, reason: tr("settings:storageLib.illegalCharGeneric") };
   return { ok: true, value };
 }
 
@@ -94,15 +96,20 @@ export function buildDiagnosticsText(input: {
   dbPath?: string;
   defaultWorkspaceRoot?: string;
 }): string {
-  const daemonState = input.daemonStatus === "ok" ? "运行中" : input.daemonStatus === "down" ? "不可达" : "未检测";
+  const daemonState = input.daemonStatus === "ok"
+    ? tr("settings:storageLib.daemonOk")
+    : input.daemonStatus === "down"
+      ? tr("settings:storageLib.daemonDown")
+      : tr("settings:storageLib.daemonChecking");
+  const unknown = tr("settings:storageLib.unknown");
   return [
-    `haoAgent ${input.version || "未知版本"}`,
-    `平台: ${input.platform || "未知"}`,
-    `Node: ${input.nodeVersion || "未知"}`,
-    `Daemon: ${input.daemonUrl || "未知"} (${daemonState})`,
-    `Hub MCP: ${input.hubMcpUrl || "未知"}`,
-    `数据根目录: ${input.dataDir || "未知"}`,
-    `数据库: ${input.dbPath || "未知"}`,
-    `全局默认工作区: ${input.defaultWorkspaceRoot?.trim() || "未设置"}`,
+    `haoAgent ${input.version || tr("settings:storageLib.unknownVersion")}`,
+    `${tr("settings:storageLib.platform")}: ${input.platform || unknown}`,
+    `Node: ${input.nodeVersion || unknown}`,
+    `Daemon: ${input.daemonUrl || unknown} (${daemonState})`,
+    `Hub MCP: ${input.hubMcpUrl || unknown}`,
+    `${tr("settings:storageLib.dataRoot")}: ${input.dataDir || unknown}`,
+    `${tr("settings:storageLib.database")}: ${input.dbPath || unknown}`,
+    `${tr("settings:storageLib.globalWorkspace")}: ${input.defaultWorkspaceRoot?.trim() || tr("settings:storageLib.unset")}`,
   ].join("\n");
 }

@@ -1,4 +1,5 @@
 import type { ChannelRecord, ProjectPreferences, ProjectRecord } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
 
 export function resolveProjectSessionGrouping(
   preferences?: Pick<ProjectPreferences, "sessionGrouping">
@@ -241,7 +242,7 @@ export function buildProjectSidebarModel(params: {
         key,
         label: isWorktree
           ? row.worktreeBranch || workspaceBasename(row.workspaceRoot) || "Worktree"
-          : "主目录",
+          : tr("chat:sidebarSessions.homeDir"),
         workspaceRoot: isWorktree ? row.workspaceRoot : project.root,
         isWorktree,
         rows: [],
@@ -407,10 +408,10 @@ export function formatSubsessionToggleTitle(params: {
   attentionCount: number;
 }): string {
   const { count, isOpen, busyCount, attentionCount } = params;
-  if (isOpen) return `收起分会话 (${count})`;
-  const parts = [`${count} 个分会话`];
-  if (attentionCount > 0) parts.push(`${attentionCount} 个等待处理`);
-  if (busyCount > 0) parts.push(`${busyCount} 个运行中`);
-  parts.push("点击展开");
+  if (isOpen) return tr("chat:sidebarSessions.collapseSubsessions", { count });
+  const parts = [tr("chat:sidebarSessions.subsessionCount", { count })];
+  if (attentionCount > 0) parts.push(tr("chat:sidebarSessions.attentionCount", { count: attentionCount }));
+  if (busyCount > 0) parts.push(tr("chat:sidebarSessions.busyCount", { count: busyCount }));
+  parts.push(tr("chat:sidebarSessions.clickToExpand"));
   return parts.join(" · ");
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { api, type RuntimeInstallResult } from "./api.js";
+import { tr } from "./i18n/tr.js";
 
 export type CliUpdateCheckSummary =
   | { kind: "updates"; count: number; message: string }
@@ -9,7 +10,7 @@ export type CliUpdateCheckSummary =
   | { kind: "up-to-date"; count: 0; message: string };
 
 export function formatCliVersion(version?: string): string {
-  if (!version) return "已安装";
+  if (!version) return tr("misc:cliUpdateLib.installed");
   const match = version.match(/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\b/);
   return match ? `v${match[0]}` : version;
 }
@@ -34,7 +35,7 @@ export function summarizeCliUpdateCheck(runtimes: RuntimeHealthInfo[]): CliUpdat
     return {
       kind: "none-installed",
       count: 0,
-      message: "尚未检测到已安装的智能体 CLI",
+      message: tr("misc:cliUpdateLib.noneDetected"),
     };
   }
   const updatable = getUpdatableRuntimes(runtimes);
@@ -42,7 +43,7 @@ export function summarizeCliUpdateCheck(runtimes: RuntimeHealthInfo[]): CliUpdat
     return {
       kind: "updates",
       count: updatable.length,
-      message: `发现 ${updatable.length} 个智能体 CLI 可更新，可在右下角下载更新`,
+      message: tr("misc:cliUpdateLib.updatesAvailable", { count: updatable.length }),
     };
   }
   const hasAnyVersionMetadata = installed.some((rt) => Boolean(rt.latestVersion));
@@ -50,13 +51,13 @@ export function summarizeCliUpdateCheck(runtimes: RuntimeHealthInfo[]): CliUpdat
     return {
       kind: "unavailable",
       count: 0,
-      message: "未能获取最新版本信息，请检查网络或代理后重试",
+      message: tr("misc:cliUpdateLib.fetchFailed"),
     };
   }
   return {
     kind: "up-to-date",
     count: 0,
-    message: "已安装的智能体 CLI 均为最新版本",
+    message: tr("misc:cliUpdateLib.allLatest"),
   };
 }
 
@@ -133,7 +134,9 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
     opts?: CliUpdateRunOptions
   ): Promise<boolean> => {
     const name = rt.displayName || rt.type;
-    const actionLabel = action === "update" ? "更新" : "安装";
+    const actionLabel = action === "update"
+      ? tr("misc:cliUpdateLib.updateAction")
+      : tr("misc:cliUpdateLib.installAction");
     const entry: CliBusyRuntime = { type: rt.type, action };
     busyGuard = entry;
 
@@ -158,7 +161,7 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
           [rt.type]: {
             action,
             ok: res.ok,
-            text: res.output || (res.ok ? "执行完成" : "执行失败"),
+            text: res.output || (res.ok ? tr("misc:cliUpdateLib.execDone") : tr("misc:cliUpdateLib.execFailed")),
             visible: !res.ok,
           },
         },
@@ -174,8 +177,10 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
           });
         }
         if (!opts?.silentSuccess) {
-          const ver = res.runtime.version ? `（${formatCliVersion(res.runtime.version)}）` : "";
-          deps.onToast(`${name} ${actionLabel}完成${ver}`);
+          const ver = res.runtime.version
+            ? tr("misc:cliUpdateLib.versionSuffix", { version: formatCliVersion(res.runtime.version) })
+            : "";
+          deps.onToast(tr("misc:cliUpdateLib.updateDone", { name, action: actionLabel, version: ver }));
         }
         return true;
       }
@@ -183,8 +188,8 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
       const message =
         res.output ||
         (action === "update"
-          ? "更新未完成，请前往设置查看完整日志"
-          : "安装未完成，请查看执行日志");
+          ? tr("misc:cliUpdateLib.updateIncomplete")
+          : tr("misc:cliUpdateLib.installIncomplete"));
       if (action === "update") {
         deps.setState((prev) => ({
           ...prev,
@@ -194,7 +199,7 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
           },
         }));
       }
-      deps.onToast(`${name} ${actionLabel}未完成，请查看详情`);
+      deps.onToast(tr("misc:cliUpdateLib.actionIncomplete", { name, action: actionLabel }));
       return false;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -212,7 +217,7 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
               }
             : prev.rowStates,
       }));
-      deps.onToast(`${name} ${actionLabel}失败：${message}`);
+      deps.onToast(tr("misc:cliUpdateLib.actionFailed", { name, action: actionLabel, message }));
       return false;
     } finally {
       if (busyGuard === entry) {
@@ -249,10 +254,10 @@ export function createCliUpdateExecutor(deps: CliUpdateExecutorDeps) {
         if (ok) okCount += 1;
       }
       if (okCount === targets.length) {
-        deps.onToast(`已完成 ${okCount} 个智能体 CLI 更新`);
+        deps.onToast(tr("misc:cliUpdateLib.batchDone", { count: okCount }));
         return true;
       }
-      deps.onToast(`已更新 ${okCount}/${targets.length} 个智能体 CLI，部分更新失败请查看详情`);
+      deps.onToast(tr("misc:cliUpdateLib.batchPartial", { done: okCount, total: targets.length }));
       return false;
     } finally {
       updatingAllGuard = false;

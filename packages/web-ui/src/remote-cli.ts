@@ -9,6 +9,8 @@ import {
   type UpdateSessionConfigInput,
 } from "@haoagent/shared";
 import { api } from "./api.js";
+import { i18n } from "./i18n/index.js";
+import { tr } from "./i18n/tr.js";
 
 // Only these interactive adapters launch processes over the SSH transport.
 const remoteTypes = ["codex-app", "claude-sdk", "pi"] as const satisfies readonly InteractiveRuntimeType[];
@@ -27,9 +29,9 @@ export function remoteChoices(runtimes: RuntimeHealthInfo[]) {
 }
 
 export function remoteRuntimeIssue(runtime?: RuntimeHealthInfo) {
-  if (!runtime || !remoteTypes.some(type => type === runtime.type)) return "当前引擎不支持远端 CLI，请切换引擎。";
-  if (runtime.authStatus === "unauthenticated") return runtime.authDetail || "请在远程终端登录 CLI 后刷新。";
-  if (!runtime.available) return runtime.hint || "远端未安装此引擎，请安装后刷新。";
+  if (!runtime || !remoteTypes.some(type => type === runtime.type)) return tr("chat:remoteCli.unsupportedRuntime");
+  if (runtime.authStatus === "unauthenticated") return runtime.authDetail || tr("chat:remoteCli.unauthenticated");
+  if (!runtime.available) return runtime.hint || tr("chat:remoteCli.notInstalled");
   return "";
 }
 
@@ -62,7 +64,21 @@ type Probe = Awaited<ReturnType<typeof api.listRemoteHostRuntimes>>;
 type Snapshot = { loading: boolean; error: string; runtimes: RuntimeHealthInfo[]; capabilities?: Probe["capabilities"] };
 type Entry = { snapshot: Snapshot; expires: number; updatedAt: string };
 const pending: Snapshot = { loading: true, error: "", runtimes: [] };
-const offline: Snapshot = { loading: false, error: "远程主机未连接", runtimes: [] };
+
+// `useSyncExternalStore` compares snapshots with Object.is, so this must return a
+// referentially stable object between renders or React loops forever. The cache
+// is keyed by language: stable while the language is unchanged, rebuilt on switch.
+let offlineCache: { language: string; snapshot: Snapshot } | undefined;
+function offlineSnapshot(): Snapshot {
+  const language = i18n.language ?? "";
+  if (!offlineCache || offlineCache.language !== language) {
+    offlineCache = {
+      language,
+      snapshot: { loading: false, error: tr("chat:remoteCli.hostDisconnected"), runtimes: [] },
+    };
+  }
+  return offlineCache.snapshot;
+}
 
 // Dialog, composer and child menu share one request per connected host. Expiry
 // is checked on entry, never by polling or on incoming message updates.
@@ -86,7 +102,7 @@ export function createRemotePool(probe: typeof api.listRemoteHostRuntimes) {
   }
   function read(id: string, updatedAt: string) {
     const entry = entries.get(id);
-    return !id ? offline : entry?.updatedAt === updatedAt ? entry.snapshot : pending;
+    return !id ? offlineSnapshot() : entry?.updatedAt === updatedAt ? entry.snapshot : pending;
   }
   async function load(id: string, updatedAt: string, force = false) {
     if (!id) return;
@@ -100,7 +116,7 @@ export function createRemotePool(probe: typeof api.listRemoteHostRuntimes) {
       entry.snapshot = { ...result, loading: false, error: "" };
       entry.expires = Date.now() + 60_000;
     } catch {
-      entry.snapshot = { loading: false, error: "远端 CLI 探测失败，请检查 SSH 连接后刷新。", runtimes: [] };
+      entry.snapshot = { loading: false, error: tr("chat:remoteCli.probeFailed"), runtimes: [] };
       entry.expires = Date.now() + 5_000;
     }
     if (entries.get(id) === entry) notify();
@@ -117,7 +133,7 @@ export function useRemotePoolHosts(hosts: RemoteHostSummary[]) {
 export function useRemotePool(host?: RemoteHostSummary, sessionId?: string) {
   const id = host?.state === "connected" ? host.id : "";
   const updatedAt = host?.updatedAt ?? "";
-  const snapshot = useSyncExternalStore(pool.subscribe, () => pool.read(id, updatedAt), () => offline);
+  const snapshot = useSyncExternalStore(pool.subscribe, () => pool.read(id, updatedAt), offlineSnapshot);
   useEffect(() => { void pool.load(id, updatedAt); }, [id, updatedAt, sessionId]);
   return { ...snapshot, refresh: () => pool.load(id, updatedAt, true), connected: !!id };
 }

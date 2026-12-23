@@ -11,6 +11,7 @@ import {
 } from "@haoagent/shared";
 import { parseSystemSubsessionNotice, summarizeClientText } from "./components/SubsessionCard.js";
 import { extractMessagePlanSteps, normalizePlanStepStatus } from "./plan-steps.js";
+import { tr } from "./i18n/tr.js";
 
 export type TimelineFilter = "all" | "collab" | "issues";
 
@@ -101,7 +102,7 @@ export interface CollaborationTimelineData {
 }
 
 export function runtimeDisplayLabel(runtimeType?: RuntimeType): string {
-  if (!runtimeType) return "分会话";
+  if (!runtimeType) return tr("activity:timelineLib.defaultSubsession");
   return getRuntimeDisplayLabel(runtimeType);
 }
 
@@ -117,23 +118,31 @@ export function formatTimelineClock(iso?: string): string {
 
 export function formatTimelineDuration(ms?: number): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
-  if (ms < 1000) return "< 1 秒";
+  if (ms < 1000) return tr("activity:timelineLib.durationUnderSecond");
   const sec = Math.round(ms / 1000);
-  if (sec < 60) return `${sec} 秒`;
+  if (sec < 60) return tr("activity:timelineLib.durationSeconds", { count: sec });
   const min = Math.round(ms / 60_000);
-  if (min < 60) return `${Math.max(1, min)} 分钟`;
+  if (min < 60) return tr("activity:timelineLib.durationMinutes", { count: Math.max(1, min) });
   const hours = (ms / 3_600_000).toFixed(1).replace(/\.0$/, "");
-  return `${hours} 小时`;
+  return tr("activity:timelineLib.durationHours", { count: hours });
 }
+
+// Protocol prefixes written by the daemon. They must match the wire text verbatim,
+// so they are never localized here.
+const PROTOCOL_PREFIXES = [
+  /^\[主会话派发任务\]\s*/g,
+  /^\[异步协作回报\]\s*/g,
+  /^\[异步协作失败\]\s*/g,
+];
 
 function summarizeText(raw: string, maxLen = 72): string {
   const cleaned = raw
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/^>[^\n]*\n+/gm, "")
     .replace(/^\*\*@[^*]+\*\*\s*/g, "")
-    .replace(/^\[主会话派发任务\]\s*/g, "")
-    .replace(/^\[异步协作回报\]\s*/g, "")
-    .replace(/^\[异步协作失败\]\s*/g, "")
+    .replace(PROTOCOL_PREFIXES[0], "")
+    .replace(PROTOCOL_PREFIXES[1], "")
+    .replace(PROTOCOL_PREFIXES[2], "")
     .replace(/[#*_`]/g, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -141,7 +150,7 @@ function summarizeText(raw: string, maxLen = 72): string {
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
 }
 
-function runtimeAvatar(runtimeType?: RuntimeType, fallbackLabel = "分会话"): TimelineAvatar {
+function runtimeAvatar(runtimeType: RuntimeType | undefined, fallbackLabel: string): TimelineAvatar {
   if (runtimeType) {
     return {
       kind: "runtime",
@@ -194,7 +203,7 @@ function extractLegacySendToBotCalls(toolCalls: ToolCallSnapshot[]): Array<{
       message,
       waitReply: tc.args?.wait_reply !== false,
       status: tc.status,
-      error: tc.status === "error" ? (tc.resultPreview || "发送失败") : undefined,
+      error: tc.status === "error" ? (tc.resultPreview || tr("activity:timelineLib.sendFailed")) : undefined,
     });
   }
   return out;
@@ -363,7 +372,11 @@ export function buildCollaborationTimeline(params: {
     const duration = formatTimelineDuration(elapsed);
     start.node.tone = end.tone;
     start.node.statusTone = end.tone;
-    start.node.statusText = end.isIssue ? end.statusText : duration ? `已回复，用时 ${duration}` : "已回复";
+    start.node.statusText = end.isIssue
+      ? end.statusText
+      : duration
+        ? tr("activity:timelineLib.repliedWithDuration", { duration })
+        : tr("activity:timelineLib.replied");
     if (taskView) {
       folded.add(end.id);
       start.node.isIssue = end.isIssue;
@@ -372,7 +385,11 @@ export function buildCollaborationTimeline(params: {
       if (end.isIssue && end.kind === "subsession_report" && end.messageId !== start.node.messageId) {
         start.node.reportMessageId = end.messageId;
       }
-      if (!end.isIssue) start.node.statusText = duration ? "已完成 · " + duration : "已完成";
+      if (!end.isIssue) {
+        start.node.statusText = duration
+          ? tr("activity:timelineLib.doneWithDuration", { duration })
+          : tr("activity:timelineLib.done");
+      }
     }
     start.edge.kind = "roundtrip";
     start.edge.tone = end.tone;
@@ -388,7 +405,7 @@ export function buildCollaborationTimeline(params: {
     const channel = channelMap.get(block.sessionId);
     const runtime = block.runtimeType ?? channel?.session?.runtimeType;
     const rt = runtimeDisplayLabel(runtime);
-    const name = block.title || channel?.name || "分会话";
+    const name = block.title || channel?.name || tr("activity:timelineLib.defaultSubsession");
     const avatar = runtimeAvatar(runtime, name);
     const dispatch = block.kind === "dispatched" || block.kind === "reused";
     const blocker = block.kind === "blocker";
@@ -400,11 +417,24 @@ export function buildCollaborationTimeline(params: {
       id: `sub-${block.kind}-${msg.id}-${i}`,
       kind: dispatch ? "subsession_dispatch" : blocker ? "subsession_blocker" : "subsession_report",
       isCollab: true, isIssue: issue, tone, dotStyle: dispatch ? "hollow" : "solid",
-      title: dispatch ? (block.kind === "reused" ? "继续发给 " : "发给 ") + rt :
-        rt + (blocker ? " 报告任务阻碍" : cancelled ? " 已中断" : issue ? " 执行失败" : " 回复"),
-      subtitle: "分会话 · " + name,
-      summary: summarizeText(block.summary || fullText || (dispatch ? name : blocker ? "遇到阻断项" : "分会话已完成")),
-      statusText: dispatch ? "已派发" : blocker ? "任务阻碍" : cancelled ? "已中断" : issue ? "执行失败" : "已完成",
+      title: dispatch
+        ? tr(block.kind === "reused" ? "activity:timelineLib.reusedPrefix" : "activity:timelineLib.sentPrefix", { target: rt })
+        : rt + " " + tr(
+            blocker ? "activity:timelineLib.blockerSuffix"
+              : cancelled ? "activity:timelineLib.cancelledSuffix"
+              : issue ? "activity:timelineLib.errorSuffix"
+              : "activity:timelineLib.replySuffix"
+          ),
+      subtitle: tr("activity:timelineLib.subsessionSubtitle", { name }),
+      summary: summarizeText(block.summary || fullText || (dispatch ? name : blocker
+        ? tr("activity:timelineLib.blockerSummary")
+        : tr("activity:timelineLib.subsessionDoneSummary"))),
+      statusText: dispatch
+        ? tr("activity:timelineLib.dispatched")
+        : blocker ? tr("activity:timelineLib.blockerStatus")
+          : cancelled ? tr("activity:timelineLib.cancelledStatus")
+            : issue ? tr("activity:timelineLib.errorStatus")
+              : tr("activity:timelineLib.doneStatus"),
       statusTone: tone, timestamp, timeLabel: formatTimelineClock(timestamp), messageId: msg.id,
       sessionId: block.sessionId || undefined, taskId: block.taskId, taskState: block.state, avatar,
     });
@@ -437,9 +467,10 @@ export function buildCollaborationTimeline(params: {
     const waiting = Boolean(block?.waitReply);
     const node = pushNode({
       id: "bot-sent-" + dispatchId, kind: "bot_dispatch_sent", isCollab: true, isIssue: false,
-      tone: waiting ? "accent" : "success", dotStyle: "hollow", title: "发给 " + (botMap.get(targetId)?.name || targetId),
-      summary: summarizeText(block?.summary || mirror?.content || msg.content) || "协作消息",
-      statusText: waiting ? "等待回复…" : "已送达", statusTone: waiting ? "accent" : "success",
+      tone: waiting ? "accent" : "success", dotStyle: "hollow",
+      title: tr("activity:timelineLib.sentPrefix", { target: botMap.get(targetId)?.name || targetId }),
+      summary: summarizeText(block?.summary || mirror?.content || msg.content) || tr("activity:timelineLib.collabMessage"),
+      statusText: waiting ? tr("activity:timelineLib.waitingReply") : tr("activity:timelineLib.delivered"), statusTone: waiting ? "accent" : "success",
       timestamp, timeLabel: formatTimelineClock(timestamp), avatar,
       messageId: block?.targetMessageId && index.byId.has(block.targetMessageId) ? block.targetMessageId : msg.id,
     });
@@ -459,8 +490,11 @@ export function buildCollaborationTimeline(params: {
     const node = pushNode({
       id: "bot-result-" + dispatchId, kind: failed ? "bot_dispatch_failed" : "bot_dispatch_reply",
       isCollab: true, isIssue: failed, tone, dotStyle: "solid",
-      title: failed ? name + " 协作异常" : name + " 回复",
-      summary: summarizeText(block?.summary || target?.content || "") || (failed ? "协作异常" : "已回复"),
+      title: failed
+        ? tr("activity:timelineLib.collabErrorTitle", { name })
+        : tr("activity:timelineLib.collabReplyTitle", { name }),
+      summary: summarizeText(block?.summary || target?.content || "") ||
+        (failed ? tr("activity:timelineLib.collabErrorSummary") : tr("activity:timelineLib.replied")),
       statusTone: tone, timestamp, timeLabel: formatTimelineClock(timestamp), avatar,
       messageId: block?.targetMessageId && target?.id === block.targetMessageId ? target.id : msg.id,
     });
@@ -488,7 +522,7 @@ export function buildCollaborationTimeline(params: {
           isIssue: msg.status === "error",
           tone: msg.status === "error" ? "error" : "muted",
           dotStyle: "subtle",
-          title: "系统通知",
+          title: tr("activity:timelineLib.systemNotice"),
           summary: sysSummary,
           timestamp: msg.createdAt,
           timeLabel,
@@ -500,15 +534,18 @@ export function buildCollaborationTimeline(params: {
 
     // 2. User messages
     if (msg.senderType === "user") {
+      // Protocol prefix written by the daemon; matched verbatim, never localized.
       const isParentDispatch = msg.content.trim().startsWith("[主会话派发任务]");
       if (taskView && !isParentDispatch) continue;
-      const summary = summarizeText(msg.content) || (msg.attachments.length > 0 ? "(附件消息)" : "(空消息)");
+      const summary = summarizeText(msg.content) || (msg.attachments.length > 0
+        ? tr("activity:timelineLib.attachmentMessage")
+        : tr("activity:timelineLib.emptyMessage"));
 
       if (isParentDispatch) {
         const parentChannel = activeChannel.session?.parentSessionId
           ? channelMap.get(activeChannel.session.parentSessionId)
           : undefined;
-        const avatar = runtimeAvatar(parentChannel?.session?.runtimeType, "主会话");
+        const avatar = runtimeAvatar(parentChannel?.session?.runtimeType, tr("activity:timelineLib.mainSession"));
         const node = pushNode({
           id: `parent-dispatch-${msg.id}`,
           kind: "incoming_notice",
@@ -516,7 +553,9 @@ export function buildCollaborationTimeline(params: {
           isIssue: false,
           tone: "accent",
           dotStyle: "solid",
-          title: parentChannel ? `${parentChannel.name} 派发` : "主会话派发",
+          title: parentChannel
+            ? tr("activity:timelineLib.parentDispatchTitle", { name: parentChannel.name })
+            : tr("activity:timelineLib.parentDispatchFallback"),
           summary,
           timestamp: msg.createdAt,
           timeLabel,
@@ -542,8 +581,8 @@ export function buildCollaborationTimeline(params: {
           isIssue: false,
           tone: "neutral",
           dotStyle: "subtle",
-          title: "你",
-          subtitle: msg.groupReplyMode === "parallel" ? "并行唤醒群成员" : undefined,
+          title: tr("activity:timelineLib.userTitle"),
+          subtitle: msg.groupReplyMode === "parallel" ? tr("activity:timelineLib.parallelWake") : undefined,
           summary,
           timestamp: msg.createdAt,
           timeLabel,
@@ -586,9 +625,12 @@ export function buildCollaborationTimeline(params: {
           isIssue: true,
           tone: "error",
           dotStyle: "hollow",
-          title: `发给 ${targetName}`,
-          summary: summarizeText(lc.message || "协作消息"),
-          statusText: `没有送达：${summarizeText(lc.error || "发送失败", 64)}`,
+          title: tr("activity:timelineLib.sentPrefix", { target: targetName }),
+          summary: summarizeText(lc.message || tr("activity:timelineLib.collabMessage")),
+          statusText: tr("activity:timelineLib.notDeliveredWithReason", {
+            label: tr("activity:timelineLib.notDelivered"),
+            reason: summarizeText(lc.error || tr("activity:timelineLib.sendFailed"), 64),
+          }),
           statusTone: "error",
           timestamp: msg.createdAt,
           timeLabel,
@@ -653,23 +695,23 @@ export function buildCollaborationTimeline(params: {
       isIssue,
       tone,
       dotStyle: isCollabBotReply ? "solid" : "subtle",
-      title: isGroup ? `${senderName} 回复` : senderName,
-      subtitle: msg.hopDepth > 0 ? `接力第 ${msg.hopDepth} 跳` : undefined,
+      title: isGroup ? tr("activity:timelineLib.collabReplyTitle", { name: senderName }) : senderName,
+      subtitle: msg.hopDepth > 0 ? tr("activity:timelineLib.relayHop", { count: msg.hopDepth }) : undefined,
       summary:
         contentSummary ||
         (isStreaming
-          ? msg.runtimeNotice || "正在思考与生成回复…"
+          ? msg.runtimeNotice || tr("activity:timelineLib.thinking")
           : isIssue
-            ? "回复中断或发生错误"
-            : "(无文本输出)"),
+            ? tr("activity:timelineLib.replyInterrupted")
+            : tr("activity:timelineLib.noTextOutput")),
       statusText: isStreaming
-        ? msg.runtimeNotice || "生成中…"
+        ? msg.runtimeNotice || tr("activity:timelineLib.generating")
         : msg.status === "error"
-          ? "回复失败"
+          ? tr("activity:timelineLib.replyFailed")
           : msg.status === "blocked"
-            ? "等待审批或人工处理"
+            ? tr("activity:timelineLib.waitingApproval")
             : msg.status === "cancelled"
-              ? "已中断"
+              ? tr("activity:timelineLib.cancelledStatus")
               : undefined,
       statusTone: isIssue ? "error" : isStreaming ? "accent" : undefined,
       timestamp: msg.createdAt,
@@ -699,16 +741,20 @@ export function buildCollaborationTimeline(params: {
     const start = botStarts.get(dispatchId);
     if (!start) continue;
     start.node.tone = start.node.statusTone = start.edge.tone = "accent";
-    start.node.statusText = reply.status === "queued" ? "等待目标开始…" : "正在回复…";
+    start.node.statusText = reply.status === "queued"
+      ? tr("activity:timelineLib.waitingTargetStart")
+      : tr("activity:timelineLib.replying");
     start.edge.kind = "running";
     start.edge.runningSince = Date.parse(start.node.timestamp);
   }
   for (const { node, dispatchId, durationMs, status, reason, delivered } of botResults) {
     const start = botStarts.get(dispatchId);
     if (node.isIssue) {
-      const label = status === "timeout" ? "回复超时" : status === "cancelled" ? "已取消" :
-        start || delivered || status === "blocked" ? "执行失败" : "没有送达";
-      node.statusText = reason ? label + "：" + reason : label;
+      const label = status === "timeout" ? tr("activity:timelineLib.replyTimeout")
+        : status === "cancelled" ? tr("activity:timelineLib.cancelled")
+          : start || delivered || status === "blocked" ? tr("activity:timelineLib.errorStatus")
+            : tr("activity:timelineLib.notDelivered");
+      node.statusText = reason ? tr("activity:timelineLib.notDeliveredWithReason", { label, reason }) : label;
     }
     if (start) connect(start, node, durationMs);
     else {
@@ -754,8 +800,14 @@ export function buildCollaborationTimeline(params: {
     start.node.tone = start.node.statusTone = start.edge.tone = tone;
     start.node.isIssue = issue;
     start.node.taskState = state;
-    start.node.statusText = running ? (!taskView && progress?.activity ? "运行中 · " + progress.activity : "运行中…") :
-      cancelled ? "已中断" : issue ? "执行失败" : state === "done" ? "已完成" : "已派发";
+    start.node.statusText = running
+      ? (!taskView && progress?.activity
+          ? tr("activity:timelineLib.runningWithActivity", { activity: progress.activity })
+          : tr("activity:timelineLib.running"))
+      : cancelled ? tr("activity:timelineLib.cancelledStatus")
+        : issue ? tr("activity:timelineLib.errorStatus")
+          : state === "done" ? tr("activity:timelineLib.doneStatus")
+            : tr("activity:timelineLib.dispatched");
     start.edge.kind = running ? "running" : issue ? "failed" : "roundtrip";
     if (start.edge.kind === "roundtrip") start.edge.foldedEnd = true;
     if (running) start.edge.runningSince = Date.parse(progress?.createdAt || start.node.timestamp);
@@ -793,11 +845,15 @@ export function buildCollaborationTimeline(params: {
         isIssue: Boolean(failed || cancelled || needsInput),
         tone,
         dotStyle: "hollow",
-        title: taskView ? child.name : "你",
-        subtitle: `分会话 · ${child.name}`,
-        summary: taskView ? "" : progress?.activity || `${runtimeDisplayLabel(rt)} 独立分会话`,
-        statusText: needsInput ? "等待你处理" : isBusy ? "分会话运行中" : !taskView ? undefined :
-          failed ? "执行失败" : progress?.state === "done" ? "已完成" : "已中断",
+        title: taskView ? child.name : tr("activity:timelineLib.taskViewTitle"),
+        subtitle: tr("activity:timelineLib.taskViewSubtitle", { name: child.name }),
+        summary: taskView ? "" : progress?.activity || tr("activity:timelineLib.standaloneSubsession", { runtime: runtimeDisplayLabel(rt) }),
+        statusText: needsInput ? tr("activity:timelineLib.needsInput")
+          : isBusy ? tr("activity:timelineLib.subsessionRunning")
+            : !taskView ? undefined
+              : failed ? tr("activity:timelineLib.errorStatus")
+                : progress?.state === "done" ? tr("activity:timelineLib.doneStatus")
+                  : tr("activity:timelineLib.cancelledStatus"),
         statusTone: tone,
         timestamp,
         timeLabel: formatTimelineClock(timestamp),
@@ -833,7 +889,7 @@ export function buildCollaborationTimeline(params: {
         task.finding = node.summary;
         task.findingMessageId = node.messageId;
         task.isIssue = true;
-        if (task.taskState === "running") task.statusText = "仍在执行";
+        if (task.taskState === "running") task.statusText = tr("activity:timelineLib.stillRunning");
         folded.add(node.id);
       }
     }
@@ -841,14 +897,20 @@ export function buildCollaborationTimeline(params: {
       const progress = channelMap.get(sessionId)?.session?.taskProgress;
       const current = progress?.taskId ? taskStarts.get(progress.taskId) : starts.length === 1 ? starts[0] : undefined;
       if (current && !matchedTasks.has(current) && progress?.state === "running" && taskView.attentionChannels?.has(sessionId)) {
-        current.node.statusText = "等待你处理";
+        current.node.statusText = tr("activity:timelineLib.needsInput");
         current.node.statusTone = "warning";
         current.node.isIssue = true;
       }
     }
     for (const item of taskView.items ?? []) {
       if (item.channelId !== activeChannel.id) continue;
-      const labels = { in_progress: "进行中", waiting: "等待外部", needs_you: "等待你处理", done: "已完成", cancelled: "已取消" };
+      const labels = {
+        in_progress: tr("activity:timelineLib.stepInProgress"),
+        waiting: tr("activity:timelineLib.stepWaitingExternal"),
+        needs_you: tr("activity:timelineLib.stepNeedsYou"),
+        done: tr("activity:timelineLib.stepDone"),
+        cancelled: tr("activity:timelineLib.stepCancelled"),
+      };
       const tone = item.status === "needs_you" ? "warning" : item.status === "done" ? "success" : "neutral";
       pushNode({ id: "work-" + item.id, kind: "local_task", isCollab: false, isIssue: item.status === "needs_you",
         title: item.title, summary: item.waitingNote || item.closeReason || item.description, statusText: labels[item.status],
@@ -867,8 +929,13 @@ export function buildCollaborationTimeline(params: {
         const unfinished = status === "in_progress" && msg.status === "done";
         const tone = failed || interrupted ? "warning" : done ? "success" : active ? "accent" : "muted";
         pushNode({ id: "plan-" + msg.id + "-" + i, kind: "local_task", isCollab: false, isIssue: failed || interrupted,
-          title: step.title, summary: "", statusText: failed ? "执行失败" : interrupted ? "已中断" : done ? "已完成" : skipped ? "已跳过" : active ? "进行中" :
-            unfinished ? "回合已结束 · 未收尾" : "待执行",
+          title: step.title, summary: "", statusText: failed ? tr("activity:timelineLib.errorStatus")
+            : interrupted ? tr("activity:timelineLib.cancelledStatus")
+              : done ? tr("activity:timelineLib.stepDone")
+                : skipped ? tr("activity:timelineLib.stepSkipped")
+                  : active ? tr("activity:timelineLib.stepInProgress")
+                    : unfinished ? tr("activity:timelineLib.roundEndedUnfinished")
+                      : tr("activity:timelineLib.stepPending"),
           tone, statusTone: tone, dotStyle: "solid", messageId: msg.id, timestamp: msg.createdAt, timeLabel: formatTimelineClock(msg.createdAt) });
       }
     }
@@ -925,7 +992,11 @@ export function buildCollaborationTimeline(params: {
       const request = parentId ? index.byId.get(parentId) : undefined;
       const title = request?.senderType === "user" ? summarizeText(request.content, 40) : "";
       const finished = batch.filter(node => node.taskState && node.taskState !== "running").length;
-      first.batchLabel = (title || "派发任务") + " · " + finished + "/" + batch.length + " 已结束";
+      first.batchLabel = tr("activity:timelineLib.batchLabel", {
+        title: title || tr("activity:timelineLib.defaultBatchTitle"),
+        finished,
+        total: batch.length,
+      });
     }
   }
 

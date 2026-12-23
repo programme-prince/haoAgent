@@ -1,4 +1,5 @@
 import type { BotConfig, ChannelRecord, ProjectRecord } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
 
 export interface SessionGroup {
   id: string;
@@ -41,7 +42,7 @@ export function toggleMember(ids: string[], id: string) {
 }
 
 export function sessionSource(channel: ChannelRecord, bots: ReadonlyMap<string, BotConfig>, projects: ReadonlyMap<string, ProjectRecord>) {
-  const bot = channel.type === "group" ? "群聊" : bots.get(channel.memberBotIds[0])?.name;
+  const bot = channel.type === "group" ? tr("projects:projectsLib.groupChat") : bots.get(channel.memberBotIds[0])?.name;
   return [bot, projects.get(channel.projectId ?? "")?.name, channel.worktreeBranch,
-    channel.session?.parentSessionId && "分会话", channel.workspaceRoot].filter(Boolean).join(" · ");
+    channel.session?.parentSessionId && tr("projects:projectsLib.subsession"), channel.workspaceRoot].filter(Boolean).join(" · ");
 }

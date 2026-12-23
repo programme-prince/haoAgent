@@ -441,5 +441,24 @@
     "copyBody": "Copy body",
     "fullEdit": "Full edit / Attach",
     "openGithub": "Open GitHub"
+  },
+  "projectActionsLib": {
+    "resultNotSynced": "Result not synced. Refresh and reconnect. {{error}}",
+    "noTerminalControl": "Terminal control not acquired",
+    "terminalNotFound": "Original terminal not found. Check the directory, then retry",
+    "notSessionWindow": "Run the action in the window that owns this session",
+    "desktopOnly": "Run project actions in the desktop app",
+    "unavailable": "Project action or session unavailable",
+    "runConfirm": "Run \"{{name}}\"?\nSource: local project settings · {{project}}\nWorking directory: {{cwd}}\n{{shell}} command:\n{{command}}",
+    "runTitle": "Run project action",
+    "runConfirmLabel": "Run command",
+    "skipConfirm": "Skip \"{{name}}\" and send the queued messages?\n{{cwd}}",
+    "skipTitle": "Skip initialization action",
+    "skipConfirmLabel": "Skip and send",
+    "cancelDesktopOnly": "Cancel execution in the desktop app"
+  },
+  "projectsLib": {
+    "groupChat": "Group chat",
+    "subsession": "Sub-session"
   }
 }

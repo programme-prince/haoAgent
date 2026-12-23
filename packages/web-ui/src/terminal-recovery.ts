@@ -5,6 +5,7 @@ import type {
 } from "@haoagent/shared";
 import type { Layout } from "./terminal-layout.js";
 import type { TerminalPaneAgent } from "./use-terminals.js";
+import { tr } from "./i18n/tr.js";
 
 export const RECOVERY_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_LOCAL_HISTORY_CHARS = 32 * 1024;
@@ -171,7 +172,7 @@ export function reconcilePaneRecovery(
       error:
         daemonSession?.error ??
         pane.error ??
-        "原终端进程已结束（只读历史快照，不会自动重放历史命令）",
+        tr("terminal:terminalLib.exitReadonlyHistory"),
       historyTruncated: daemonSession?.bufferTruncated || pane.historyTruncated,
     },
     recoveryKind: "readonly_history",

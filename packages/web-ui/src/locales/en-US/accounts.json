@@ -714,5 +714,16 @@
       "overview": "Avg {{avg}} tokens per active day",
       "openAll": "All Bots · Usage details"
     }
+  },
+  "botReasoningEffort": {
+    "modelDefault": "Model default",
+    "unsupported": "The current model cannot be adjusted",
+    "followModelDefault": "Follow the model default effort (currently {{effort}})",
+    "followCliDefault": "Follow the model / CLI default effort",
+    "noEffortOptions": "The current model offers no effort levels",
+    "unavailableConfigured": "{{effort}} (not declared by the current model; pick again)",
+    "currentBadge": "Current",
+    "defaultBadge": "Default",
+    "modelDefaultWithEffort": "Model default ({{effort}})"
   }
 }
