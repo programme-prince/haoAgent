@@ -374,12 +374,20 @@ const PROBED_RUNTIMES: Array<{
   },
 ];
 
+const EFFORT_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+const normalizeProbeEffort = (value: string | undefined): string | undefined => {
+  const effort = (value ?? "").trim().toLowerCase();
+  return EFFORT_RE.test(effort) ? effort : undefined;
+};
+
 export function parseRemoteProbeOutput(stdout: string): RemoteRuntimesProbeResult {
   let platform: RemoteHostCapabilities["platform"] = "unknown";
   const found = new Map<string, { path: string; version: string }>();
 
   const models = new Map<string, Map<string, { id: string; label: string; isDefault: boolean }>>();
   const missingEnv = new Map<string, string>();
+  const defaultEfforts = new Map<string, string>();
+  const modelEfforts = new Map<string, Map<string, { defaultEffort?: string; efforts?: string[] }>>();
 
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -404,6 +412,26 @@ export function parseRemoteProbeOutput(stdout: string): RemoteRuntimesProbeResul
         options.set(id, { id, label: id, isDefault: flag === "default" });
         models.set(bin, options);
       }
+    } else if (line.startsWith("EFFORT=")) {
+      const [bin, effort] = line.slice("EFFORT=".length).split("\t");
+      const normalized = normalizeProbeEffort(effort);
+      if (bin && normalized) defaultEfforts.set(bin, normalized);
+    } else if (line.startsWith("MODEL_EFFORT=")) {
+      const [bin, id, effort = "", list = ""] = line.slice("MODEL_EFFORT=".length).split("\t");
+      if (!bin || !id || !/^[\w][\w.\/:@+\[\]-]{0,119}$/.test(id) || /^(group\/|sk-)/i.test(id)) continue;
+      const normalized = normalizeProbeEffort(effort);
+      const efforts: string[] = [];
+      for (const raw of list.split(",")) {
+        const item = normalizeProbeEffort(raw);
+        if (item && !efforts.includes(item) && efforts.length < 40) efforts.push(item);
+      }
+      if (!normalized && efforts.length === 0) continue;
+      const byModel = modelEfforts.get(bin) ?? new Map();
+      byModel.set(id, {
+        ...(normalized ? { defaultEffort: normalized } : {}),
+        ...(efforts.length > 0 ? { efforts } : {}),
+      });
+      modelEfforts.set(bin, byModel);
     }
   }
 
@@ -416,6 +444,17 @@ export function parseRemoteProbeOutput(stdout: string): RemoteRuntimesProbeResul
       ? "远程 SSH 暂不支持 OpenCode，请选择其他智能体"
       : !hit ? entry.hint
       : key ? `${meta.shortLabel} 缺少环境变量 ${key}，请写入远程 shell 启动文件（如 ~/.bashrc、~/.zshrc）后重新检测` : undefined;
+    const runtimeEffort = defaultEfforts.get(entry.bin);
+    const effortsFor = modelEfforts.get(entry.bin);
+    const probedModels = Array.from(models.get(entry.bin)?.values() ?? []).map((model) => {
+      const info = effortsFor?.get(model.id);
+      const defaultReasoningEffort = info?.defaultEffort ?? runtimeEffort;
+      return {
+        ...model,
+        ...(info?.efforts ? { reasoningEfforts: info.efforts } : {}),
+        ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+      };
+    });
     return {
       type: entry.type,
       displayName: meta.displayName,
@@ -428,7 +467,7 @@ export function parseRemoteProbeOutput(stdout: string): RemoteRuntimesProbeResul
       loginCommand: entry.loginCommand,
       docsUrl: entry.docsUrl,
       isDebug: false,
-      models: !hit || unsupported ? [] : Array.from(models.get(entry.bin)?.values() ?? []),
+      models: !hit || unsupported ? [] : probedModels,
     };
   });
 
