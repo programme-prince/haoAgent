@@ -1,10 +1,9 @@
 {
   "description": "Baseline of non-comment, non-test lines containing Han characters in packages/web-ui/src/**/*.{ts,tsx}. This count may only decrease.",
-  "total": 207,
-  "fileCount": 18,
+  "total": 199,
+  "fileCount": 17,
   "files": {
     "api.ts": 7,
-    "app-dialog.ts": 8,
     "App.tsx": 14,
     "archived-sessions.ts": 1,
     "chat-appearance.ts": 2,

@@ -85,7 +85,13 @@
     "noAvailableAgent": "未检测到可用 Agent"
   },
   "dialog": {
-    "closeAria": "关闭对话框"
+    "closeAria": "关闭对话框",
+    "confirmTitle": "确认操作",
+    "confirmAction": "继续",
+    "alertTitle": "提示",
+    "alertAction": "知道了",
+    "promptTitle": "输入内容",
+    "promptAction": "应用"
   },
   "errorBoundary": {
     "unknownError": "未知渲染错误",

@@ -91,4 +91,36 @@ describe("daemon i18n locale support", () => {
     expect(daemon.botRegistry.getBot("bot_master")?.name).toBe("Hao Master (Main Bot)");
     expect(daemon.collabEngine.getChannel("ch_grp_default")?.name).toBe("Multi-Bot Collaboration");
   });
+
+  it("localizes default session and branch names in the current UI locale", () => {
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
+    const bot = daemon.botRegistry.createBot({
+      id: "locale-naming-bot",
+      name: "Locale Bot",
+      avatar: "",
+      role: "",
+      persona: "",
+      runtimeType: "codex-app",
+      runtimeConfig: {},
+      workspaceRoot: tmpDir,
+      extraMcpServers: [],
+      isMaster: false,
+      approvalPolicy: "ask-all",
+    });
+    const zhSession = daemon.collabEngine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    expect(zhSession.name).toBe("Codex 新会话");
+
+    daemon.settingsStore.updateSettings({ uiLocale: "en-US" });
+    expect(daemon.collabEngine.getChannel(zhSession.id)?.name).toBe("Codex new session");
+    expect(daemon.collabEngine.createBotSession(bot.id, { runtimeType: "claude-sdk" }).name)
+      .toBe("Claude Code new session");
+    expect(daemon.collabEngine.createBotSession(bot.id, { runtimeType: "opencode" }).name)
+      .toBe("OpenCode CLI new session");
+    const forked = daemon.collabEngine.forkChannelSession(zhSession.id).channel;
+    expect(forked.name).toMatch(/^Codex branch \d+$/);
+
+    daemon.settingsStore.updateSettings({ uiLocale: "zh-CN" });
+    expect(daemon.collabEngine.getChannel(zhSession.id)?.name).toBe("Codex 新会话");
+    expect(daemon.collabEngine.getChannel(forked.id)?.name).toMatch(/^Codex 分支 \d+$/);
+  });
 });
