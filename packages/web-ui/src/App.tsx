@@ -256,7 +256,6 @@ import {
   IconImport,
   IconPaperclip,
   IconPlus,
-  IconPrimarySession,
   IconRefresh,
   IconReply,
   IconRotateCcw,
@@ -5604,50 +5603,18 @@ export function App() {
                               })
                             }
                           >
-                            {opts?.childCount && opts.childCount > 0 && !q && opts.onToggleRoot ? (
-                              <button
-                                type="button"
-                                className={`session-type-icon primary session-toggle ${opts.isRootCollapsed ? "is-collapsed" : ""}`}
-                                aria-expanded={!opts.isRootCollapsed}
-                                aria-label={`${opts.isRootCollapsed ? "展开" : "收起"}「${displayName}」的 ${opts.childCount} 个分会话`}
-                                title={formatSubsessionToggleTitle({
-                                  count: opts.childCount,
-                                  isOpen: !opts.isRootCollapsed,
-                                  busyCount: opts.childBusyCount ?? 0,
-                                  attentionCount: opts.childAttentionCount ?? 0,
-                                })}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  opts.onToggleRoot!();
-                                }}
-                                onKeyDown={(e) => e.stopPropagation()}
-                              >
-                                <span className="session-toggle-icon" aria-hidden="true">
-                                  {opts.isHome ? (
-                                    <IconHome size={13.5} />
-                                  ) : (
-                                    <IconPrimarySession size={13.5} />
-                                  )}
-                                </span>
-                                <IconChevronRight
-                                  size={12}
-                                  className={`session-toggle-chevron disclosure-chevron ${!opts.isRootCollapsed ? "open" : ""}`}
-                                />
-                              </button>
-                            ) : (
+                            {opts?.isHome || !isPrimary ? (
                               <span
                                 className={`session-type-icon ${isPrimary ? "primary" : "sub"}`}
                                 aria-hidden="true"
                               >
                                 {opts?.isHome ? (
                                   <IconHome size={13.5} />
-                                ) : isPrimary ? (
-                                  <IconPrimarySession size={13.5} />
                                 ) : (
                                   <IconSubSession size={13} />
                                 )}
                               </span>
-                            )}
+                            ) : null}
                             <span className="bot-session-name">
                               {isRenamingSession ? (
                                 <InlineRenameInput
@@ -5677,15 +5644,15 @@ export function App() {
                               className="bot-session-meta"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {opts?.childCount && opts.childCount > 0 && !q && opts.isRootCollapsed && opts.onToggleRoot ? (
+                              {opts?.childCount && opts.childCount > 0 && !q && opts.onToggleRoot ? (
                                 <button
                                   type="button"
-                                  className={`bot-session-count is-toggle ${opts.hasActiveDescendant ? "has-active" : ""} ${(opts.childAttentionCount ?? 0) > 0 ? "has-attention" : (opts.childBusyCount ?? 0) > 0 ? "has-busy" : ""}`}
-                                  aria-expanded={false}
-                                  aria-label={`展开「${displayName}」的 ${opts.childCount} 个分会话`}
+                                  className={`bot-session-count is-toggle ${!opts.isRootCollapsed ? "is-open" : ""} ${opts.hasActiveDescendant ? "has-active" : ""} ${(opts.childAttentionCount ?? 0) > 0 ? "has-attention" : (opts.childBusyCount ?? 0) > 0 ? "has-busy" : ""}`}
+                                  aria-expanded={!opts.isRootCollapsed}
+                                  aria-label={`${opts.isRootCollapsed ? "展开" : "收起"}「${displayName}」的 ${opts.childCount} 个分会话`}
                                   title={formatSubsessionToggleTitle({
                                     count: opts.childCount,
-                                    isOpen: false,
+                                    isOpen: !opts.isRootCollapsed,
                                     busyCount: opts.childBusyCount ?? 0,
                                     attentionCount: opts.childAttentionCount ?? 0,
                                   })}
@@ -5693,6 +5660,7 @@ export function App() {
                                     e.stopPropagation();
                                     opts.onToggleRoot!();
                                   }}
+                                  onKeyDown={(e) => e.stopPropagation()}
                                 >
                                   {((opts.childAttentionCount ?? 0) > 0 || (opts.childBusyCount ?? 0) > 0) && (
                                     <span
