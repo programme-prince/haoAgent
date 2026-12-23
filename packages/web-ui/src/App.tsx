@@ -43,6 +43,7 @@ import {
   type WsServerEnvelope,
 } from "@haoagent/shared";
 import { parseGroupMentions } from "@haoagent/shared/mentions";
+import { isHiddenNoReplyMessage, shouldKeepLocalOnlyMessage } from "./message-sync.js";
 import {
   api,
   connectDaemonWs,
@@ -520,6 +521,11 @@ export function App() {
     () => orderTaskNotices(messageRows.filter((message) => message.channelId === activeChannelId)),
     [messageRows, activeChannelId]
   );
+  // 渲染层防御：静默收口的裸 NO_REPLY 消息即使删除事件丢失也不显示
+  const visibleMessages = useMemo(
+    () => messages.filter((message) => !isHiddenNoReplyMessage(message)),
+    [messages]
+  );
 
   const [creatingSession, setCreatingSession] = useState(false);
   const { list: approvals, update: setApprovals, refresh: refreshApprovals } = useLiveList<ApprovalRecord>();
@@ -681,6 +687,8 @@ export function App() {
   }, [messages, dismissedPlanIds]);
   const activeChannelRef = useRef(activeChannelId);
   activeChannelRef.current = activeChannelId;
+  const messageRowsRef = useRef(messageRows);
+  messageRowsRef.current = messageRows;
   const showSidebarRef = useRef(showSidebar);
   showSidebarRef.current = showSidebar;
   const showSettingsRef = useRef(showSettings);
@@ -1294,6 +1302,22 @@ export function App() {
     setActiveChannelId(channelId);
   };
   openChannelTabRef.current = openChannelTab;
+  // 关闭会话视图：仅隐藏中间区的聊天界面并回到默认工作区首页，会话本身保留在侧边栏，
+  // 草稿、未读、通知与后台任务均不受影响；重新点击会话即可恢复视图。
+  const closeSessionView = () => {
+    if (child) return host?.focus(activeChannelId);
+    if (!activeChannelId) return;
+    saveVisibleChatScroll();
+    closeSettings();
+    setWorkspaceView("chat");
+    terminals.setExpanded("");
+    toolOutputs.setExpanded("");
+    setShowMentionMenu(false);
+    setMentionQuery("");
+    setMentionSelectedIdx(0);
+    activeChannelRef.current = "";
+    setActiveChannelId("");
+  };
   const openNotificationChannel = (channelId: string, approvalId?: string) => {
     if (!ownsSession(channelId)) return host?.focus(channelId);
     if (approvalId) setSelectedQuestionId(approvalId);
@@ -2616,6 +2640,13 @@ export function App() {
     channelId: string,
     options?: { markLoaded?: boolean; notifyOnError?: boolean }
   ) => {
+    // 记录请求发起前本地已有的消息 id：只有这些“旧消息”才允许按服务端快照清理，
+    // 请求在途期间新到达的消息要保留，避免快照竞态把流式气泡误删。
+    const existedBeforeSync = new Set(
+      messageRowsRef.current
+        .filter((message) => message.channelId === channelId)
+        .map((message) => message.id)
+    );
     try {
       const [msgRes, queueRes, statsRes] = await Promise.all([
         api.listMessages(channelId),
@@ -2629,10 +2660,13 @@ export function App() {
       }
       setMessages((previous) => {
         const snapshot = new Map(msgRes.messages.map((message) => [message.id, message]));
+        const snapshotOldestId = msgRes.messages[0]?.id;
         for (const localMsg of previous.filter((item) => item.channelId === channelId)) {
           const serverMsg = snapshot.get(localMsg.id);
           if (!serverMsg) {
-            snapshot.set(localMsg.id, localMsg);
+            if (shouldKeepLocalOnlyMessage(localMsg, existedBeforeSync.has(localMsg.id), snapshotOldestId)) {
+              snapshot.set(localMsg.id, localMsg);
+            }
           } else if (serverMsg.groupReplyMode && (
             localMsg.updatedAt > serverMsg.updatedAt ||
             (localMsg.updatedAt === serverMsg.updatedAt && (
@@ -6624,6 +6658,17 @@ export function App() {
                   );
                 })()}
               <div ref={chatStageRef} className={`chat-stage ${chatFxVisualOn ? "bgfx-on" : ""}`}>
+                {activeChannel && !child && (
+                  <button
+                    type="button"
+                    className="session-view-close"
+                    aria-label={`关闭会话视图 ${activeChannel.name}`}
+                    title="关闭会话视图（会话保留在侧边栏）"
+                    onClick={() => closeSessionView()}
+                  >
+                    <IconClose size={13} />
+                  </button>
+                )}
                 {chatOnlyFxActive && (
                   <BackgroundFxLayer
                     prefs={bgfxPrefs}
@@ -6637,7 +6682,7 @@ export function App() {
                   className="canvas-scroll"
                   onScroll={handleChatScroll}
                 >
-                {messages.length === 0 && !olderMessages.length ? (
+                {visibleMessages.length === 0 && !olderMessages.length ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
                       <GroupAvatar members={activeGroupBots} size="lg" />
@@ -6702,7 +6747,7 @@ export function App() {
                         </div>)}
                       <div className="search-history-end">搜索上下文结束 · 以下为最近消息</div>
                     </>}
-                    <GroupReplyList messages={messages} grouped={activeChannel.type === "group"} bots={botMap} renderMessage={(m, msgIndex, waitingFor) => {
+                    <GroupReplyList messages={visibleMessages} grouped={activeChannel.type === "group"} bots={botMap} renderMessage={(m, msgIndex, waitingFor) => {
                       if (m.senderType === "user") {
                         return (
                           <div
@@ -6884,8 +6929,8 @@ export function App() {
                       const target = m.targetBotId ? botMap.get(m.targetBotId) : null;
                       const displayStatus = effectiveMessageStatus(m);
                       const parentId = m.groupReplyMode && m.parentMessageId &&
-                        messages.some((message) => message.id === m.parentMessageId) ? m.parentMessageId : null;
-                      const hasPrevUserMsg = parentId || messages
+                        visibleMessages.some((message) => message.id === m.parentMessageId) ? m.parentMessageId : null;
+                      const hasPrevUserMsg = parentId || visibleMessages
                         .slice(0, msgIndex)
                         .some((prev) => prev.senderType === "user");
                       return (
@@ -7030,13 +7075,13 @@ export function App() {
                                   displayStatus === "streaming" && activeChannel
                                     ? () => {
                                         const chId = activeChannel.id;
-                                        const idx = messages.findIndex((item) => item.id === m.id);
+                                        const idx = visibleMessages.findIndex((item) => item.id === m.id);
                                         const parentMsg =
                                           (m.parentMessageId
-                                            ? messages.find((item) => item.id === m.parentMessageId)
+                                            ? visibleMessages.find((item) => item.id === m.parentMessageId)
                                             : undefined) ??
                                           (idx > 0
-                                            ? [...messages.slice(0, idx)].reverse().find((item) => item.senderType === "user")
+                                            ? [...visibleMessages.slice(0, idx)].reverse().find((item) => item.senderType === "user")
                                             : undefined);
                                         void (async () => {
                                           try {
@@ -8381,6 +8426,11 @@ export function App() {
         mutedChannelIds={notificationPrefs.mutedChannelIds}
         onToggleMuteChannel={(channelId) => void handleToggleMuteChannel(channelId)}
         onTogglePinChannel={(channel) => void handleTogglePinChannel(channel)}
+        onCloseSessionView={(channelId) => {
+          // 仅当该会话正占据中间区视图时才需要收起；未打开的会话无视图可关，
+          // 也不应为了“关闭”而切换用户当前正在看的其他会话。
+          if (activeChannelRef.current === channelId) closeSessionView();
+        }}
       />
 
       <NotificationCenter

@@ -17,6 +17,7 @@ import {
   IconRefresh,
   IconSettings,
   IconTrash,
+  IconXCircle,
   RuntimeBrandIcon,
 } from "../icons.js";
 
@@ -89,6 +90,7 @@ export function SidebarContextMenu(props: {
   mutedChannelIds?: string[];
   onToggleMuteChannel?: (channelId: string) => void;
   onTogglePinChannel?: (channel: ChannelRecord) => void;
+  onCloseSessionView?: (channelId: string) => void;
 }) {
   const { menu, onClose } = props;
   const menuRef = useRef<HTMLDivElement>(null);
@@ -237,6 +239,14 @@ export function SidebarContextMenu(props: {
   } else if (target.kind === "session") {
     const { channel } = target;
     const isHomeSession = channel.id === `ch_dm_${channel.memberBotIds[0]}`;
+    if (!channel.archived && props.onCloseSessionView) {
+      rows.push({
+        key: "close-session-view",
+        label: "关闭会话视图",
+        icon: <IconXCircle size={14} />,
+        onClick: () => props.onCloseSessionView?.(channel.id),
+      });
+    }
     if (!channel.archived && (channel.session?.primary || isHomeSession)) {
       addChildActions(channel.memberBotIds[0], channel.id);
     }

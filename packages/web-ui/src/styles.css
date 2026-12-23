@@ -321,6 +321,33 @@ body,
   flex-basis: 112px;
 }
 
+/* 关闭会话视图：聊天区右上角悬浮按钮，仅隐藏聊天界面、会话保留在侧边栏 */
+.session-view-close {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 22;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--muted);
+  opacity: 0.55;
+  transition: opacity var(--motion-state-change-duration) var(--motion-state-change-easing),
+    background var(--motion-state-change-duration) var(--motion-state-change-easing),
+    color var(--motion-state-change-duration) var(--motion-state-change-easing);
+}
+
+.session-view-close:hover {
+  opacity: 1;
+  background: var(--color-surface-hover);
+  color: var(--text);
+}
+
 .tab-pin-btn {
   display: grid;
   place-items: center;
