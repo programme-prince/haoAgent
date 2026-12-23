@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { isCommandText, loadFavorites, saveFavorites } from "../terminal-favorites.js";
 import type { Pane } from "../use-terminals.js";
 import { IconClose, IconEdit, IconFolder, IconPlay, IconTerminal, IconTrash, IconZap } from "../icons.js";
 
 export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: () => void }) {
+  const { t } = useTranslation("terminal");
   const [commands, setCommands] = useState(loadFavorites);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState(-1);
@@ -11,7 +13,7 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
 
   function save(next: string[]) {
     if (!saveFavorites(next)) {
-      setError("收藏保存失败，请检查本地存储");
+      setError(t("commands.errors.saveFailed"));
       return;
     }
     setCommands(next);
@@ -31,7 +33,7 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
       className="term-options term-commands"
       role="dialog"
       aria-modal="true"
-      aria-label="快捷命令"
+      aria-label={t("commands.title")}
     >
       <header className="term-dialog-head">
         <div className="term-dialog-title-group">
@@ -39,11 +41,11 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
             <IconZap size={15} />
           </span>
           <div className="term-dialog-heading">
-            <strong>快捷命令</strong>
-            <span className="term-dialog-sub">收藏常用命令并一键发送到当前终端</span>
+            <strong>{t("commands.title")}</strong>
+            <span className="term-dialog-sub">{t("commands.subtitle")}</span>
           </div>
         </div>
-        <button type="button" className="icon-btn" title="关闭快捷命令" aria-label="关闭快捷命令" onClick={dismiss}>
+        <button type="button" className="icon-btn" title={t("commands.closeAria")} aria-label={t("commands.closeAria")} onClick={dismiss}>
           <IconClose />
         </button>
       </header>
@@ -57,7 +59,7 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
             />
             <strong className="term-cmd-target-name">{target.title}</strong>
             <span className="term-cmd-pid">PID {target.pid ?? "—"}</span>
-            {target.status !== "running" && <span className="term-cmd-state-tag">未运行</span>}
+            {target.status !== "running" && <span className="term-cmd-state-tag">{t("commands.notRunning")}</span>}
           </div>
           <div className="term-cmd-cwd-row" title={target.cwd}>
             <IconFolder size={12} />
@@ -68,9 +70,9 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
         <form className="term-cmd-composer" onSubmit={submitDraft}>
           <input
             maxLength={4096}
-            aria-label="收藏命令"
+            aria-label={t("commands.inputAria")}
             value={draft}
-            placeholder={editing < 0 ? "输入单行命令，回车添加收藏…" : "修改命令后回车保存…"}
+            placeholder={editing < 0 ? t("commands.inputPlaceholderAdd") : t("commands.inputPlaceholderEdit")}
             onChange={(e) => setDraft(e.target.value)}
           />
           {editing >= 0 && (
@@ -82,23 +84,23 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
                 setDraft("");
               }}
             >
-              取消
+              {t("actions.cancel")}
             </button>
           )}
           <button type="submit" className="btn primary sm" disabled={!isCommandText(draft)}>
-            {editing < 0 ? "添加收藏" : "保存修改"}
+            {editing < 0 ? t("commands.addButton") : t("commands.saveButton")}
           </button>
         </form>
 
-        <p className="term-field-hint">执行会向当前前台程序输入命令并回车。收藏仅保存在本机，请勿保存密钥。</p>
+        <p className="term-field-hint">{t("commands.hint")}</p>
 
         {commands.length === 0 ? (
           <div className="term-cmd-empty">
             <span className="term-cmd-empty-icon" aria-hidden="true">
               <IconTerminal size={18} />
             </span>
-            <strong>暂无收藏命令</strong>
-            <span>在上方输入常用构建、测试或巡检命令，保存后即可一键发送。</span>
+            <strong>{t("commands.emptyTitle")}</strong>
+            <span>{t("commands.emptyHint")}</span>
           </div>
         ) : (
           <div className="term-cmd-list">
@@ -112,8 +114,8 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
                   <button
                     type="button"
                     className="icon-btn"
-                    title="编辑命令"
-                    aria-label="编辑命令"
+                    title={t("commands.editAria")}
+                    aria-label={t("commands.editAria")}
                     onClick={() => {
                       setDraft(command);
                       setEditing(i);
@@ -124,8 +126,8 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
                   <button
                     type="button"
                     className="icon-btn term-cmd-del-btn"
-                    title="删除命令"
-                    aria-label="删除命令"
+                    title={t("commands.deleteAria")}
+                    aria-label={t("commands.deleteAria")}
                     onClick={() => save(commands.filter((_, n) => n !== i))}
                   >
                     <IconTrash size={13} />
@@ -136,10 +138,10 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
                     disabled={target.status !== "running" || target.controlOwner === "agent" || editing !== -1}
                     title={
                       target.controlOwner === "agent"
-                        ? "Bot 正在主导该终端，请先在终端点「人工接管」"
+                        ? t("shared.lockedByBotHint")
                         : target.status !== "running"
-                          ? "当前终端未运行"
-                          : "发送到当前终端并回车执行"
+                          ? t("shared.notRunning")
+                          : t("shared.runTitle")
                     }
                     onClick={() => {
                       if (target.controlOwner === "agent") return;
@@ -148,7 +150,7 @@ export function TerminalCommands({ target, dismiss }: { target: Pane; dismiss: (
                     }}
                   >
                     <IconPlay size={11} />
-                    <span>执行</span>
+                    <span>{t("shared.run")}</span>
                   </button>
                 </div>
               </div>

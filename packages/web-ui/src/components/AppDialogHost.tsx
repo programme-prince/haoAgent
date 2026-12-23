@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import {
   dismissActiveAppDialog,
   getActiveAppDialog,
@@ -10,6 +11,7 @@ import { IconClose } from "../icons.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 
 function ActiveAppDialog({ request }: { request: AppDialogRequest }) {
+  const { t } = useTranslation("common");
   const [draft, setDraft] = useState(request.kind === "prompt" ? request.defaultValue : "");
   const inputRef = useRef<HTMLInputElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
@@ -70,7 +72,7 @@ function ActiveAppDialog({ request }: { request: AppDialogRequest }) {
           <button
             type="button"
             className="icon-btn"
-            aria-label="关闭对话框"
+            aria-label={t("dialog.closeAria")}
             onClick={cancel}
           >
             <IconClose size={14} />

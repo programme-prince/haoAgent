@@ -1,4 +1,5 @@
 import type { ReorderDirection, SideChat, SideChatAction } from "@haoagent/shared";
+import { i18n, readLanguagePref, resolveLocale, type LanguagePref } from "./i18n/index.js";
 import type {
   CreateRemoteHostInput,
   RemoteBrowseResult,
@@ -131,7 +132,46 @@ export function resolveApiUrl(pathOrUrl: string): string {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code?: string,
+    readonly params?: Record<string, string | number>
+  ) {
+    super(message);
+  }
+}
+
+export function resolveApiErrorMessage(
+  data: { code?: string; params?: Record<string, string | number>; error?: string },
+  status: number
+): string {
+  if (data.code && i18n.isInitialized) {
+    const key = `errors:${data.code}`;
+    if (i18n.exists(key)) {
+      const result = (i18n.t as unknown as (k: string, opts?: Record<string, string | number>) => unknown)(
+        key,
+        data.params
+      );
+      if (typeof result === "string" && result) return result;
+    }
+  }
+  return data.error || `HTTP ${status}`;
+}
+
+export async function syncUiLocaleToDaemon(pref: LanguagePref): Promise<void> {
+  try {
+    await fetch(`${getApiBase()}/api/v1/settings`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-HaoAgent-Locale": resolveLocale(pref),
+      },
+      body: JSON.stringify({ uiLocale: pref }),
+    });
+  } catch {
+    // Offline/startup race — localStorage stays authoritative on the client.
+  }
 }
 
 export async function sshControlAccess() {
@@ -143,18 +183,24 @@ export async function sshControlAccess() {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/git(?:\/|$|\?))|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
     ? await sshControlAccess() : null;
+  const resolvedLocale = resolveLocale(readLanguagePref());
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
     ...(control ? { redirect: "error" } : {}),
     headers: {
       "Content-Type": "application/json",
+      "X-HaoAgent-Locale": resolvedLocale,
       ...(control ? { Authorization: "Bearer " + control } : {}),
       ...(init?.headers ?? {}),
     },
   });
-  const data = (await res.json()) as T & { error?: string };
+  const data = (await res.json()) as T & {
+    error?: string;
+    code?: string;
+    params?: Record<string, string | number>;
+  };
   if (!res.ok) {
-    throw new ApiError(res.status, data.error || `HTTP ${res.status}`);
+    throw new ApiError(res.status, resolveApiErrorMessage(data, res.status), data.code, data.params);
   }
   return data;
 }

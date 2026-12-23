@@ -1,5 +1,6 @@
 import { type Annotate, type DiffAnchor, contentVersion, diffLabel, gitBases } from "../code-references.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { GitChange, GitCompareResult } from "@haoagent/shared";
 import { api } from "../api.js";
 import {
@@ -44,6 +45,7 @@ export interface GitChangesPaneProps {
 const MAX_RENDERED_LINES = 3000;
 
 export function GitChangesPane(props: GitChangesPaneProps) {
+  const { t } = useTranslation("git");
   const { channelId, git, scope, baseRef, focusPath, focusNonce, hidden } = props;
   const [compareData, setCompareData] = useState<GitCompareResult | null>(null);
   const [compareError, setCompareError] = useState("");
@@ -74,12 +76,12 @@ export function GitChangesPane(props: GitChangesPaneProps) {
         if (live) setCompareData(res);
       })
       .catch((err) => {
-        if (live) setCompareError(err instanceof Error ? err.message : "分支比较失败");
+        if (live) setCompareError(err instanceof Error ? err.message : t("common.branchCompareFailed"));
       });
     return () => {
       live = false;
     };
-  }, [channelId, scope, baseRef, compareRev, git.git]);
+  }, [channelId, scope, baseRef, compareRev, git.git, t]);
 
   const changes: GitChange[] = useMemo(() => {
     if (scope === "compare") return compareData?.changes ?? [];
@@ -183,7 +185,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
           if (revision !== diffRevision.current) return;
           setDiffs((prev) => ({
             ...prev,
-            [filePath]: { error: err instanceof Error ? err.message : "加载差异失败" },
+            [filePath]: { error: err instanceof Error ? err.message : t("changesPane.loadDiffFailed") },
           }));
         });
     }
@@ -219,7 +221,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
           : await api.gitStage(channelId, [change.path]);
       git.applyGit(next);
     } catch (err) {
-      props.onToast?.(err instanceof Error ? err.message : "操作失败");
+      props.onToast?.(err instanceof Error ? err.message : t("changesPane.operationFailed"));
     } finally {
       setBusyPath(null);
     }
@@ -232,19 +234,19 @@ export function GitChangesPane(props: GitChangesPaneProps) {
 
   const scopeTitle =
     scope === "compare" && baseRef
-      ? `对比 ${baseRef}`
+      ? t("common.compareRef", { ref: baseRef })
       : scope === "staged"
-        ? "已暂存更改"
+        ? t("common.stagedChanges")
         : scope === "unstaged"
-          ? "未暂存更改"
-          : "所有更改";
+          ? t("common.unstagedChanges")
+          : t("common.allChanges");
 
   return (
     <div className="git-changes-pane" hidden={hidden}>
       <div className="git-changes-toolbar">
         <div className="git-changes-summary">
           <IconGitFork size={14} />
-          <span>{changes.length} 个已更改文件</span>
+          <span>{t(changes.length === 1 ? "changesPane.changedFilesOne" : "changesPane.changedFilesOther", { count: changes.length })}</span>
           <span className="pill-tag">{scopeTitle}</span>
           {(totals.additions > 0 || totals.deletions > 0) && (
             <span className="git-stat-pair">
@@ -265,7 +267,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
             disabled={changes.length === 0}
             onClick={toggleExpandAll}
           >
-            {allExpanded ? "全部折叠" : "全部展开"}
+            {allExpanded ? t("changesPane.collapseAll") : t("changesPane.expandAll")}
           </button>
           <button
             type="button"
@@ -274,7 +276,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
             onClick={() => setSideBySide((v) => !v)}
           >
             <IconColumns size={13} />
-            <span>{sideBySide ? "行内" : "并排"}</span>
+            <span>{sideBySide ? t("changesPane.inline") : t("changesPane.sideBySide")}</span>
           </button>
           <button
             type="button"
@@ -283,7 +285,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
             onClick={() => setWordWrap((v) => !v)}
           >
             <IconWrapText size={13} />
-            <span>{wordWrap ? "关闭换行" : "开启换行"}</span>
+            <span>{wordWrap ? t("changesPane.disableWrap") : t("changesPane.enableWrap")}</span>
           </button>
           <button
             type="button"
@@ -291,13 +293,13 @@ export function GitChangesPane(props: GitChangesPaneProps) {
             aria-pressed={showWhitespace}
             onClick={() => setShowWhitespace((v) => !v)}
           >
-            <span>{showWhitespace ? "关闭空白字符显示" : "显示空白字符"}</span>
+            <span>{showWhitespace ? t("changesPane.hideWhitespace") : t("changesPane.showWhitespace")}</span>
           </button>
           <button
             type="button"
             className="icon-btn"
-            title="刷新更改"
-            aria-label="刷新更改"
+            title={t("changesPane.refreshChanges")}
+            aria-label={t("changesPane.refreshChanges")}
             onClick={handleRefresh}
           >
             <IconRefresh size={14} />
@@ -306,9 +308,9 @@ export function GitChangesPane(props: GitChangesPaneProps) {
       </div>
 
       <div className="review-controls">
-        {scope === "compare" ? `磁盘相对 ${baseRef} 的净变化 · 不含未跟踪文件` :
-          scope === "all" ? "Git 暂存与未暂存分段统计 · 非磁盘净变化" : scopeTitle}
-        <span className="review-count">已读 {progress.count}/{changes.length}{progress.temporary && " · 仅本次"}</span>
+        {scope === "compare" ? t("changesPane.netCompareNote", { ref: baseRef }) :
+          scope === "all" ? t("changesPane.sectionsNote") : scopeTitle}
+        <span className="review-count">{t("changesPane.readProgress", { read: progress.count, total: changes.length })}{progress.temporary && ` · ${t("changesPane.thisSessionOnly")}`}</span>
       </div>
       {changes.length > 0 && !hidden && <ReviewGuide key={progressKey} channelId={channelId}
         files={guideFiles} onAnnotate={props.onAnnotate}
@@ -323,7 +325,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
           </div>
         )}
         {!compareError && changes.length === 0 && (
-          <div className="git-empty-state">当前范围没有更改文件</div>
+          <div className="git-empty-state">{t("changesPane.empty")}</div>
         )}
         {changes.map((change) => {
           const isOpen = expanded.has(change.path);
@@ -378,13 +380,13 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                       disabled={busyPath === change.path}
                       title={
                         scope === "staged" || (change.staged && !change.unstaged)
-                          ? "取消暂存"
-                          : "暂存文件"
+                          ? t("common.unstage")
+                          : t("changesPane.stageFile")
                       }
                       aria-label={
                         scope === "staged" || (change.staged && !change.unstaged)
-                          ? "取消暂存"
-                          : "暂存文件"
+                          ? t("common.unstage")
+                          : t("changesPane.stageFile")
                       }
                       onClick={(e) => void handleStageToggle(change, e)}
                     >
@@ -399,8 +401,8 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                     <button
                       type="button"
                       className="icon-btn"
-                      title="打开文件"
-                      aria-label={`打开 ${change.path}`}
+                      title={t("common.openFile")}
+                      aria-label={t("common.openPathAria", { path: change.path })}
                       onClick={() => props.onOpenFile(change.path)}
                     >
                       <IconExternalLink size={13} />
@@ -409,8 +411,8 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                   <button
                     type="button"
                     className="icon-btn"
-                    title={isOpen ? "折叠差异" : "展开差异"}
-                    aria-label={isOpen ? "折叠差异" : "展开差异"}
+                    title={isOpen ? t("changesPane.collapseDiff") : t("changesPane.expandDiff")}
+                    aria-label={isOpen ? t("changesPane.collapseDiff") : t("changesPane.expandDiff")}
                     onClick={() => toggleFile(change.path)}
                   >
                     {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
@@ -450,6 +452,7 @@ function DiffCardBody(props: {
   wordWrap: boolean;
   showWhitespace: boolean;
 }) {
+  const { t } = useTranslation("git");
   const { loading, text, error, sideBySide, wordWrap, showWhitespace } = props;
   const parsed = useMemo(() => (text ? parseUnifiedDiff(text) : []), [text]);
   const truncated = parsed.length > MAX_RENDERED_LINES;
@@ -469,13 +472,13 @@ function DiffCardBody(props: {
     if (!props.onAnnotate || !line || (kind !== "del" && kind !== "add")) return line ?? "";
     const anchor: DiffAnchor = { path: props.path, git: props.git, side: kind === "del" ? "remove" : "add",
       line, text: raw, version, base: bases[idx] };
-    return <button className="diff-annotate" data-anchor={anchorKey(anchor)} type="button" title="添加行批注" aria-label={`批注 ${diffLabel(anchor)}`}
+    return <button className="diff-annotate" data-anchor={anchorKey(anchor)} type="button" title={t("common.addLineAnnotation")} aria-label={t("common.annotateLine", { label: diffLabel(anchor) })}
       onClick={() => props.onAnnotate?.(anchor)}>{line}</button>;
   };
 
-  if (loading) return <div className="git-diff-loading">正在加载差异…</div>;
+  if (loading) return <div className="git-diff-loading">{t("common.loadingDiff")}</div>;
   if (error) return <div className="git-diff-loading">{error}</div>;
-  if (!text) return <div className="git-diff-loading">没有可显示的文本差异</div>;
+  if (!text) return <div className="git-diff-loading">{t("common.noTextDiff")}</div>;
 
   const formatCode = (value: string) => (showWhitespace ? renderVisibleWhitespace(value) : value);
 
@@ -592,7 +595,7 @@ function DiffCardBody(props: {
         </table>
       )}
       {truncated && (
-        <div className="git-diff-loading">仅显示前 {MAX_RENDERED_LINES} 行差异</div>
+        <div className="git-diff-loading">{t("changesPane.truncatedLines", { max: MAX_RENDERED_LINES })}</div>
       )}
     </div>
   );

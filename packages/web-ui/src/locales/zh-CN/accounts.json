@@ -1,0 +1,718 @@
+{
+  "shared": {
+    "activeSummary": {
+      "unselected": "未选定",
+      "unsaved": "未保存",
+      "systemDefault": "系统默认",
+      "systemDefaultWithEmail": "系统默认 ({{email}})"
+    },
+    "compactTokens": "今日 {{value}} tok",
+    "resetTime": {
+      "soon": "即将重置",
+      "inMinutes": "{{mins}}m 后重置",
+      "inHours": "{{hrs}}h 后重置",
+      "inHoursMinutes": "{{hrs}}h {{rem}}m 后重置",
+      "atDate": "{{mm}}/{{dd}} {{hh}}:{{min}} 重置"
+    },
+    "status": {
+      "loggedIn": "已登录",
+      "loggedOut": "未登录",
+      "customApi": "自定义接口",
+      "credentialsConfigured": "已配置凭证"
+    }
+  },
+  "customApi": {
+    "modelPlaceholder": {
+      "claude": "例如：claude-sonnet-4-20250514",
+      "codex": "例如：gpt-5",
+      "default": "例如：deepseek-chat / gpt-5"
+    },
+    "validation": {
+      "baseUrlRequired": "请填写 Base URL",
+      "baseUrlProtocol": "Base URL 必须是 http:// 或 https:// 地址",
+      "baseUrlInvalid": "Base URL 格式无效",
+      "apiKeyBeforeTest": "请先填写 API Key",
+      "nameRequired": "请填写账户名称",
+      "apiKeyRequired": "请填写 API Key"
+    },
+    "dialog": {
+      "ariaEdit": "编辑第三方 API 账户（{{provider}}）",
+      "ariaCreate": "接入第三方 API（{{provider}}）",
+      "titleEdit": "编辑第三方 API · {{provider}}",
+      "titleCreate": "接入第三方 API · {{provider}}",
+      "close": "关闭"
+    },
+    "fields": {
+      "nameLabel": "账户名称",
+      "namePlaceholder": "例如：中转站 A / 公司网关",
+      "baseUrlLabel": "Base URL",
+      "apiKeyLabel": "API Key",
+      "apiKeyKeepPlaceholder": "留空保留当前 Key（{{mask}}）",
+      "hideApiKey": "隐藏 API Key",
+      "showApiKey": "显示 API Key",
+      "apiKeyHint": "仅保存在本机隔离目录（权限 0600），界面与接口只展示脱敏掩码。",
+      "claudeAuthLabel": "认证方式",
+      "claudeAuthAria": "Claude 认证方式",
+      "claudeAuthToken": "Auth Token（中转站常用）",
+      "claudeApiKey": "API Key（x-api-key）",
+      "codexWireLabel": "API 协议",
+      "codexWireAria": "Codex API 协议",
+      "codexResponses": "Responses API（默认）",
+      "codexChat": "Chat Completions",
+      "openCodeProtocolLabel": "兼容协议",
+      "openCodeProtocolAria": "OpenCode 兼容协议",
+      "openCodeOpenai": "OpenAI 兼容",
+      "openCodeAnthropic": "Anthropic 兼容",
+      "defaultModelLabel": "默认模型（可选）",
+      "modelsLabel": "可用模型列表（可选，逗号或换行分隔）",
+      "selectAfterSave": "保存后立即切换为当前使用账户"
+    },
+    "test": {
+      "sampleModels": "示例模型：{{models}}",
+      "moreModels": " 等 {{count}} 个",
+      "testing": "测试中…",
+      "action": "测试连接"
+    },
+    "actions": {
+      "cancel": "取消",
+      "saving": "保存中…",
+      "saveEdit": "保存修改",
+      "saveCreate": "保存接入"
+    }
+  },
+  "panel": {
+    "title": "AI 账户",
+    "description": "同时登录多个 OpenAI Codex、Claude Code、Antigravity (Google/Gemini) 或 OpenCode 账号，支持随时一键切换与达到限额时自动切换。",
+    "authBadge": {
+      "authenticated": "已登录",
+      "configured": "已配置",
+      "expired": "凭证过期",
+      "unauthenticated": "未登录",
+      "unknown": "未知"
+    },
+    "quota": {
+      "remaining": "剩余 {{percent}}%",
+      "trackAria": "{{label}} 剩余 {{percent}}%",
+      "headerTooltip": "当前激活账号的周期剩余额度",
+      "refreshProviderTitle": "刷新 {{provider}} 额度",
+      "refreshing": "查询额度中...",
+      "refresh": "刷新额度"
+    },
+    "toggles": {
+      "autoSwitchTitle": "自动切换账户",
+      "beta": "测试版",
+      "autoSwitchDesc": "默认关闭。开启后，仅当回合遇到用量上限/速率限制时，将当前账号标记为冷却并按优先级切换至下一个可用账户。建议仅用于个人多订阅或工作/个人账号正常切换，请勿用于高频自动化刷额度。",
+      "shareCodexTitle": "Codex 多账号共享对话历史",
+      "shareCodexDesc": "开启后，托管 Codex 账号将链接到系统 ~/.codex 的 sessions 目录，切换账号后仍可延续历史会话与技能配置。"
+    },
+    "toolbar": {
+      "searchPlaceholder": "搜索所有提供商和账户…",
+      "refreshing": "刷新中...",
+      "refreshAll": "刷新状态与额度"
+    },
+    "loading": "正在读取本机 AI 账户状态…",
+    "provider": {
+      "countTitle": "已保存的托管账号数",
+      "addAccountTitle": "添加 {{provider}} 账号",
+      "collapse": "收起",
+      "expand": "展开",
+      "cliMissing": "此主机上尚未检测到 {{provider}} CLI，可在「设置 → 智能体 CLI」中一键安装。",
+      "recheck": "再次检查"
+    },
+    "native": {
+      "currentPrefix": "本机当前 agy 登录：",
+      "defaultGoogle": "Google 账号",
+      "unsavedSuffix": "（尚未保存到多账号列表）",
+      "notDetectedBefore": "尚未检测到本机 agy 登录凭证。要添加账户，请点击下方「启动 agy 登录新账户」或在 agy 中运行 ",
+      "notDetectedAfter": " 重新登录后点击「保存当前登录」。",
+      "saving": "保存中...",
+      "saveCurrent": "保存当前登录"
+    },
+    "login": {
+      "statusSuccess": "账号授权登录成功",
+      "statusFailed": "账号登录未完成",
+      "statusWaiting": "正在等待新账号完成授权…",
+      "closeTitle": "关闭/取消登录",
+      "copyCommand": "复制命令",
+      "copyCommandLabel": "登录命令",
+      "copyCode": "复制",
+      "copyCodeLabel": "设备验证码",
+      "openBrowser": "打开浏览器登录",
+      "copyLink": "复制链接",
+      "copyLinkLabel": "登录链接",
+      "doneAndRefresh": "已完成登录，刷新状态",
+      "doneAndSave": "登录完成后保存",
+      "cancel": "取消"
+    },
+    "account": {
+      "systemDefault": "系统默认",
+      "systemDefaultDesc": "使用本机默认 CLI 配置文件",
+      "currentBadge": "当前使用",
+      "pausedBadge": "已暂停自动切换",
+      "cooldownTitle": "已达用量上限冷却中",
+      "cooldownBadge": "冷却中 · 约 {{time}}",
+      "priority": "优先级 #{{index}}",
+      "switchTo": "切换使用",
+      "importManaged": "导入为托管配置",
+      "importManagedTitle": "将系统默认 API Key 配置复制为一个独立的托管配置",
+      "clearCooldown": "解除冷却",
+      "testTitle": "测试第三方 API 连通性与鉴权",
+      "testing": "测试中…",
+      "test": "测试连接",
+      "editTitle": "编辑第三方 API 配置",
+      "edit": "编辑",
+      "reloginTitle": "重新登录或刷新此账号的凭证",
+      "relogin": "重新登录",
+      "moveUpTitle": "提高自动切换优先级",
+      "moveDownTitle": "降低自动切换优先级",
+      "renameTitle": "重命名别名",
+      "resumeTitle": "恢复参与自动切换",
+      "pauseTitle": "暂停参与自动切换",
+      "removeTitle": "移除此账号"
+    },
+    "footer": {
+      "agyLogin": "启动 agy 登录新账户",
+      "addAccount": "添加新账号",
+      "connectCustomApi": "接入第三方 API",
+      "deviceLogin": "设备码登录",
+      "terminalLogin": "在终端登录"
+    },
+    "dialogs": {
+      "renameMessage": "为账号「{{account}}」设置别名（留空则恢复显示邮箱）",
+      "renameTitle": "重命名 AI 账户",
+      "renameConfirm": "保存",
+      "removeMessage": "确定移除托管账号「{{account}}」吗？\n{{detail}}",
+      "removeDetailNative": "这仅会从 haoAgent 凭据库中删除该快照，不会影响 Google 账号本身。",
+      "removeDetailIsolated": "这会删除该账号在 haoAgent 内的独立登录目录与本地凭证。",
+      "removeTitle": "移除 AI 账户",
+      "removeConfirm": "移除"
+    },
+    "toasts": {
+      "loadFailed": "读取 AI 账户失败：{{error}}",
+      "quotaRefreshed": "已刷新额度信息",
+      "quotaRefreshFailed": "刷新额度失败：{{error}}",
+      "refreshAllDone": "已刷新所有 AI 账户状态与额度",
+      "refreshFailed": "刷新失败：{{error}}",
+      "loginSuccessAutoSwitch": "新账号授权登录成功，已自动设为当前使用账号",
+      "loginDone": "账号授权登录已完成",
+      "loginStartFailed": "启动账号登录失败：{{error}}",
+      "loginCancelFailed": "取消登录失败：{{error}}",
+      "loginStatusRefreshed": "已刷新账号登录状态",
+      "autoSwitchEnabled": "已开启自动切换账户（达到用量上限时自动故障转移）",
+      "autoSwitchDisabled": "已关闭自动切换账户",
+      "codexHistoryEnabled": "已开启 Codex 多账号共享对话历史",
+      "codexHistoryDisabled": "已关闭 Codex 历史共享（各账号独立历史）",
+      "updateSettingsFailed": "更新设置失败：{{error}}",
+      "savedAntigravity": "已保存当前 Antigravity 账户：{{label}}",
+      "importedManaged": "已将当前系统账号导入为托管账户：{{label}}",
+      "switchedAccount": "已将 {{provider}} 切换至「{{label}}」",
+      "switchFailed": "切换账号失败：{{error}}",
+      "testResult": "「{{label}}」{{message}}",
+      "testFailed": "测试连接失败：{{error}}",
+      "renamed": "已更新账号名称",
+      "renameFailed": "重命名失败：{{error}}",
+      "resumed": "已恢复该账号参与自动切换",
+      "paused": "已暂停该账号（自动切换时将跳过）",
+      "actionFailed": "操作失败：{{error}}",
+      "cooldownCleared": "已解除该账号的冷却状态",
+      "cooldownClearFailed": "解除冷却失败：{{error}}",
+      "reorderFailed": "调整优先级失败：{{error}}",
+      "removed": "已移除账号「{{label}}」",
+      "removeFailed": "移除账号失败：{{error}}",
+      "copied": "已复制{{label}}",
+      "copyFailed": "复制{{label}}失败",
+      "customApiUpdated": "已更新第三方 API 账户「{{label}}」",
+      "customApiCreated": "已接入第三方 API 账户「{{label}}」"
+    }
+  },
+  "remoteHosts": {
+    "title": "远程主机",
+    "subtitle": "在桌面主窗口通过 SSH 连接 Linux 或 macOS 主机。",
+    "methods": {
+      "key": "密钥",
+      "agent": "SSH Agent",
+      "password": "密码",
+      "keyboard-interactive": "交互认证"
+    },
+    "states": {
+      "disconnected": "未连接",
+      "connecting": "连接中",
+      "connected": "已连接",
+      "reconnecting": "重连中",
+      "reconnection-failed": "重连失败",
+      "auth-failed": "认证失败",
+      "error": "连接失败"
+    },
+    "errors": {
+      "generic": "操作失败，请重试",
+      "missingIdentityFile": "配置中缺少 IdentityFile，请补充私钥路径或手动添加主机。",
+      "unsafeProxyCommand": "ProxyCommand 含不支持的字符或换行，请修改后重试。",
+      "chooseFileFailed": "无法选择私钥文件，请手动填写路径",
+      "passwordRequiredBeforeDeploy": "请先在上方填写登录密码，再配置密钥登录",
+      "deployKeyFileRequired": "请选择或填写私钥文件路径",
+      "identityFileRequired": "请选择私钥文件",
+      "invalidHostInput": "请检查名称、地址、用户名和配置别名，端口应在 1 到 65535 之间。",
+      "invalidSecret": "密码或口令格式不正确，不能超过 16 KB。",
+      "tempCredentialsLost": "主机配置已保存，临时凭据未送达。请在连接时重新输入。",
+      "importInterrupted": "导入中断，已添加的主机会保留。{{error}}",
+      "importRefreshFailed": "无法刷新主机列表，请刷新后检查导入结果。",
+      "savedRefreshFailed": "主机已保存，请刷新主机列表。"
+    },
+    "editor": {
+      "titleEdit": "编辑主机",
+      "titleCreate": "添加主机",
+      "close": "关闭",
+      "connectedWarning": "更改连接地址或认证配置会断开这台主机上已打开的终端。",
+      "label": "名称",
+      "labelPlaceholder": "实验室服务器",
+      "host": "主机地址",
+      "hostPlaceholder": "IP 地址或域名",
+      "port": "端口",
+      "username": "用户名",
+      "usernamePlaceholder": "远程登录用户名",
+      "authMethod": "认证方式",
+      "identityFile": "私钥文件",
+      "optionalSuffix": "（可选）",
+      "chooseFile": "选择文件",
+      "passphrase": "私钥口令",
+      "password": "密码",
+      "secretPlaceholderEdit": "留空则保持不变",
+      "secretPlaceholderCreate": "留空则在连接时按需输入",
+      "secretHint": "仅用于本次连接，不写入磁盘。",
+      "secretHintEdit": "更换登录目标后需重新输入。",
+      "deployTitle": "改用密钥登录",
+      "deployDesc": "使用上方填写的登录密码把公钥写入远端 ~/.ssh/authorized_keys，成功后自动切换为密钥认证；密码不会保存。",
+      "keySourceAria": "密钥来源",
+      "keySourceGenerate": "生成新密钥",
+      "keySourceExisting": "使用已有私钥",
+      "generateKeyHint": "将在本机 ~/.ssh 目录生成新的 ed25519 密钥对。",
+      "deployPassphrase": "私钥口令（如有）",
+      "deploying": "正在部署密钥…",
+      "deployAction": "用密码部署密钥并切换",
+      "deploySuccessGenerated": "已为「{{label}}」生成并部署新密钥，主机已切换为密钥登录。私钥保存在 {{path}}",
+      "deploySuccessExisting": "已将公钥部署到「{{label}}」，主机已切换为密钥登录（私钥：{{path}}）",
+      "deployAfterSaveHint": "保存主机后，可在编辑主机中用登录密码一键配置密钥登录。",
+      "interactiveHint": "连接时按主机提示输入验证码或其他认证信息。",
+      "advanced": "高级设置",
+      "configHost": "SSH 配置别名",
+      "configHostPlaceholder": "~/.ssh/config 中的 Host",
+      "identityAgent": "IdentityAgent",
+      "identitiesOnly": "仅使用指定密钥",
+      "agentForward": "转发 SSH Agent（用于远程 git push）",
+      "persistTerminals": "使用 tmux 保持远程终端存活（断线重连后可恢复会话）",
+      "tunnelHint": "支持通过跳板主机（ProxyJump）或 ProxyCommand 建立 SSH 隧道。",
+      "jumpHost": "跳板主机",
+      "jumpHostPlaceholder": "例如 bastion 或 user@jump.example.com:22",
+      "proxyCommand": "ProxyCommand",
+      "proxyCommandPlaceholder": "例如 ssh -W %h:%p bastion",
+      "reuseConnection": "复用系统 SSH 连接",
+      "cancel": "取消",
+      "saving": "保存中…",
+      "save": "保存主机"
+    },
+    "import": {
+      "title": "从 SSH 配置导入",
+      "fromPrefix": "从",
+      "reading": "读取主机中…",
+      "readFailed": "读取失败，请刷新重试。",
+      "found": "找到 {{count}} 台主机。导入不会改动配置文件。",
+      "refresh": "刷新",
+      "selectAria": "导入 {{name}}",
+      "imported": "已导入",
+      "unsupported": "暂不支持",
+      "importing": "导入中…",
+      "action": "导入所选主机",
+      "actionWithCount": "导入所选主机（{{count}}）"
+    },
+    "list": {
+      "addHost": "添加主机",
+      "connectingDesktop": "正在连接桌面服务…",
+      "retry": "重试",
+      "emptyTitle": "还没有远程主机",
+      "emptyHint": "添加并连接主机后，就能在侧边栏新建远程项目、运行远程 Agent 会话或打开远程终端。",
+      "sectionAria": "已添加的主机",
+      "addProject": "添加项目",
+      "openTerminal": "打开终端",
+      "disconnect": "断开",
+      "cancelConnect": "取消连接",
+      "connect": "连接",
+      "edit": "编辑",
+      "delete": "删除"
+    },
+    "dialogs": {
+      "deleteMessage": "删除「{{label}}」会同时清除它的主机密钥记录。已打开的终端会断开。",
+      "deleteTitle": "删除远程主机",
+      "deleteConfirm": "删除主机"
+    }
+  },
+  "routing": {
+    "title": "分会话动态选型与模型治理",
+    "descriptionBefore": "主会话派活前会通过 ",
+    "descriptionAfter": " 动态查询各 Agent 实时模型池（含中转站与新版本），按任务难度与性价比自主决策；这里用于配置你的选型原则、安全护栏与模型备注。",
+    "refreshing": "刷新中...",
+    "refreshModels": "刷新模型列表",
+    "refreshFailedToast": "刷新失败，无法连接 Daemon 或查询运行时状态",
+    "refreshSuccessToast": "已刷新各引擎可用模型列表",
+    "saveFailedToast": "保存分会话路由设置失败",
+    "guidance": {
+      "title": "分会话选型偏好（自然语言策略）",
+      "configured": "已配置",
+      "defaultPolicy": "使用系统默认策略",
+      "desc": "用自然语言告诉主会话你的成本与分工偏好（无需写死具体版本号，新模型上线自动生效）。将直接作为主会话动态选型的决策依据。",
+      "placeholder": "例如：\n- 小任务/改文档/写简单单测优先派给 OpenCode 或 Claude Code 里的便宜或免费模型（DeepSeek / GLM / Kimi 等）\n- 代码审查优先用 Codex 下同系最新主力模型 + high，或与编码不同的 Agent 交叉审查",
+      "clear": "清空",
+      "clearedToast": "已清空自定义选型偏好",
+      "save": "保存偏好",
+      "savedToast": "已保存分会话选型偏好",
+      "templates": {
+        "latest": {
+          "label": "+ 同系优先最新",
+          "text": "同系列模型优先选用最新版本号，避免选用已被新版本替代的旧型号。"
+        },
+        "cheap": {
+          "label": "+ 小任务省钱跨引擎",
+          "text": "搜索、改文档、简单单测、局部小改等轻量任务，优先派给 OpenCode 或 Claude Code 下性价比高/免费的轻量模型（如 DeepSeek、GLM、Kimi 等）+ low/medium。"
+        },
+        "crossReview": {
+          "label": "+ 异构交叉审查",
+          "text": "代码审查（Code Review）优先选用与编写代码不同的 Agent 或同系最新主力模型 + high，避免同源盲区。"
+        }
+      }
+    },
+    "guardrails": {
+      "maxEffortTitle": "分会话最高思考强度上限",
+      "maxEffortAria": "分会话最高思考强度上限",
+      "unlimited": "不限制",
+      "maxEffortDesc": "防止主会话并发派活时过度消耗高阶推理额度；超出上限的请求会自动降档并标注提示。",
+      "maxEffortSetToast": "分会话最高思考强度已限制为 {{value}}",
+      "maxEffortClearedToast": "已取消分会话思考强度上限",
+      "allowlistTitle": "仅允许推荐 / 主会话模型被自动派发",
+      "allowlistAria": "切换模型白名单限制",
+      "allowlistStrict": "严格白名单",
+      "allowlistFree": "自由动态选型",
+      "allowlistDesc": "默认关闭以允许主会话在所有可用模型（含新上线模型）中自由选型；开启后仅放行下方标为「推荐」的模型或主会话当前模型。",
+      "allowlistOnToast": "已开启分会话模型白名单护栏",
+      "allowlistOffToast": "已切回自由动态选型模式",
+      "inheritTitle": "同引擎未指定模型时兜底继承主会话模型",
+      "inheritAria": "切换同引擎兜底继承主会话模型",
+      "inheritOn": "已开启",
+      "inheritOff": "已关闭（推荐）",
+      "inheritDesc": "默认关闭：跨引擎派发绝不套用主会话模型，未传 model 时交由目标 Agent 默认处理。仅在你希望“同引擎漏传 model 时沿用主会话模型”时开启。",
+      "inheritOnToast": "已开启同引擎兜底继承主会话模型",
+      "inheritOffToast": "已关闭同引擎兜底继承"
+    },
+    "governance": {
+      "title": "模型治理与性价比备注",
+      "counts": "{{recommended}} 推荐 · {{hidden}} 已隐藏",
+      "descBefore": "备注会随 ",
+      "descAfter": " 直接提供给主会话（特别适合给中转站/Magpie 自定义模型标注“免费 / 便宜快 / 审查最强”）；隐藏的旧模型会被屏蔽且自动升级或拦截。",
+      "runtimeTabsAria": "按引擎查看模型",
+      "searchPlaceholder": "筛选模型 ID / 供应商 / 备注...",
+      "filters": {
+        "all": "全部",
+        "recommended": "已推荐",
+        "hidden": "已隐藏"
+      },
+      "emptyFiltered": "当前筛选条件下没有匹配的模型。",
+      "emptyRuntime": "尚未探测到 {{runtime}} 的模型列表，可先点击右上角「刷新模型列表」。",
+      "freeBadge": "免费",
+      "cliDefaultBadge": "CLI 默认",
+      "recommendedBadge": "推荐",
+      "hiddenBadge": "已隐藏",
+      "modesSupported": "支持模式：{{modes}}",
+      "modesUnsupported": "不支持调节思考模式",
+      "contextWindow": "上下文 {{size}}k",
+      "notePlaceholder": "用途/性价比备注（如：免费、便宜快、代码审查主力）",
+      "noteSavedToast": "已保存 {{model}} 备注",
+      "noteClearedToast": "已清除 {{model}} 备注",
+      "recommendHiddenTitle": "隐藏模型不可设为推荐",
+      "recommendTitle": "设为推荐模型（在查询列表与选择器中置顶）",
+      "recommendOn": "已推荐",
+      "recommendOff": "推荐",
+      "recommendOnToast": "已将 {{model}} 标为推荐",
+      "recommendOffToast": "已取消 {{model}} 推荐",
+      "hideTitle": "隐藏后不会出现在查询清单与默认选择器，派发时也会被自动拦截或升级到同系新版",
+      "hideOn": "已隐藏",
+      "hideOff": "隐藏",
+      "hideOnToast": "已隐藏旧模型 {{model}}",
+      "hideOffToast": "已恢复显示 {{model}}"
+    },
+    "advanced": {
+      "summary": "高级：可选档位固定覆写（默认留空，由主会话动态选型）",
+      "countFixed": "已固定 {{count}} 项",
+      "countDynamic": "全动态",
+      "descBefore": "仅当你明确希望某个 ",
+      "descAfter": "（fast / coding / deep）在未显式指定模型时固定落到某引擎/模型时才配置；平时保持留空，以免新模型发布后被旧配置锁死。",
+      "runtimeAria": "{{title}} 引擎",
+      "runtimePopover": "{{title}} · 选择引擎",
+      "runtimeAny": "不固定引擎（动态选择）",
+      "runtimeUnavailable": "未就绪",
+      "runtimeUpdatedToast": "已更新 {{preset}} 档位引擎",
+      "modelAria": "{{title}} 模型",
+      "modelPopover": "{{title}} · 选择模型",
+      "modelSearchPlaceholder": "搜索模型名称或 ID...",
+      "modelAny": "不固定模型（动态选择）",
+      "customBadge": "自定义",
+      "modelUpdatedToast": "已更新 {{preset}} 档位模型",
+      "effortAria": "{{title}} 思考强度",
+      "effortPopover": "{{title}} · 思考强度",
+      "effortUnsupported": "当前模型不支持调节思考",
+      "effortDefault": "默认 ({{effort}})",
+      "savedBadge": "当前已存",
+      "effortUpdatedToast": "已更新 {{preset}} 档位思考强度",
+      "reset": "重置",
+      "resetToast": "已取消 {{preset}} 档位固定覆写"
+    },
+    "presets": {
+      "fast": {
+        "title": "轻量 / 探索",
+        "desc": "可选固定覆写：搜索代码、梳理文档、简单单测"
+      },
+      "coding": {
+        "title": "常规开发实现",
+        "desc": "可选固定覆写：常规功能开发、修 Bug 与重构"
+      },
+      "deep": {
+        "title": "架构规划 / 代码审查",
+        "desc": "可选固定覆写：方案设计、Code Review 与深度审计"
+      }
+    }
+  },
+  "mcp": {
+    "categories": {
+      "all": "全部",
+      "coding": "编程",
+      "monitoring": "监控",
+      "docs": "文档与项目",
+      "more": "更多",
+      "custom": "自定义"
+    },
+    "presets": {
+      "context7": "检索最新开发库与框架官方文档",
+      "playwright": "浏览器自动化、网页截图与端到端交互",
+      "filesystem": "安全访问本地指定目录的文件系统",
+      "github": "仓库、Issue、Pull Request 与代码搜索",
+      "sentry": "线上异常追踪、堆栈排查与性能监控",
+      "postgres": "只读查询 PostgreSQL 表结构与数据",
+      "notion": "搜索、读取并协作编辑 Notion 页面",
+      "linear": "项目管理、Issue 跟踪与研发迭代",
+      "fetch": "抓取网页内容并转换为清晰 Markdown",
+      "sequential-thinking": "结构化分步推理与复杂问题拆解",
+      "brave-search": "联网检索实时网页与本地资讯"
+    },
+    "catalog": {
+      "title": "添加 MCP 服务器",
+      "close": "关闭",
+      "searchPlaceholder": "搜索服务器",
+      "customButton": "自定义服务器",
+      "customTitle": "自定义服务器",
+      "customSubtitle": "URL、启动命令或配置",
+      "addedTag": "已添加",
+      "addAgain": "继续添加",
+      "add": "添加",
+      "empty": "未找到匹配的内置服务器模板，你可以点击右上角「+ 自定义服务器」直接粘贴 URL、启动命令或 JSON 配置。"
+    },
+    "custom": {
+      "titleEdit": "编辑自定义服务器",
+      "titleCreate": "自定义服务器",
+      "close": "关闭",
+      "quickLabel": "服务器 URL、启动命令或配置",
+      "quickPlaceholder": "https://... 或 npx ...",
+      "quickHelper": "粘贴服务器 URL、启动命令或配置，也可以自己填写详细信息",
+      "detectedMulti": "已从 JSON 识别 {{count}} 个服务器：{{names}}",
+      "detectedSingle": "已识别为 {{transport}} · 名称：",
+      "detailsToggle": "编辑详细信息",
+      "nameLabel": "服务器名称 *",
+      "namePlaceholder": "例如：filesystem / github / context7",
+      "transportLabel": "传输协议 *",
+      "transportAria": "传输协议",
+      "transportPopover": "选择 MCP 传输协议",
+      "stdioSublabel": "本地子进程命令",
+      "httpSublabel": "HTTP / Streamable HTTP",
+      "descLabel": "说明（可选）",
+      "descPlaceholder": "简述该 MCP 提供的工具能力",
+      "commandLabel": "启动命令 (command) *",
+      "commandPlaceholder": "例如：npx、uvx 或 node",
+      "argsLabel": "命令参数（每行一个参数）",
+      "envLabel": "环境变量（每行 KEY=VALUE）",
+      "urlLabel": "服务 URL *",
+      "headersLabel": "请求头（可选，每行 Key: Value）",
+      "cancel": "取消",
+      "saving": "保存中...",
+      "save": "保存",
+      "addBatch": "添加 {{count}} 个服务器",
+      "add": "添加",
+      "errors": {
+        "nameRequired": "请填写服务器名称，或在上方粘贴 URL / 启动命令 / JSON 配置",
+        "commandRequired": "请填写启动命令 (command)",
+        "urlRequired": "请填写服务器 URL"
+      }
+    }
+  },
+  "skills": {
+    "title": "本机技能库",
+    "totalBadge": "{{count}} Skills",
+    "subtitle": "统一浏览与同步本机及 Bot 工作区中的 SKILL.md 定义",
+    "scannedSources": "已扫描 {{count}} 个来源",
+    "sourcesBarAria": "扫描来源目录",
+    "sourcesLabel": "按来源筛选：",
+    "allSources": "全部来源",
+    "scanning": "扫描中...",
+    "refreshScan": "刷新扫描",
+    "syncing": "同步中...",
+    "syncBots": "同步 Bot 技能",
+    "sourceFiltersAria": "按技能类型筛选",
+    "sourceLabels": {
+      "all": "全部",
+      "bot": "Bot 专属",
+      "global": "用户全局",
+      "builtin": "内置技能"
+    },
+    "clearSourceTitle": "点击清除来源筛选",
+    "searchPlaceholder": "搜索技能名称、简介或来源...",
+    "searchAria": "搜索技能",
+    "clearSearchAria": "清空搜索",
+    "listAria": "技能列表",
+    "countAll": "共 {{count}} 项",
+    "countFiltered": "显示 {{shown}} / {{total}} 项",
+    "sortAria": "排序方式",
+    "sortName": "名称",
+    "sortUpdated": "最近更新",
+    "emptyScanning": "正在扫描本机技能目录...",
+    "emptyNone": "暂未发现本机 Skill，可在 ~/.agents/skills、~/.claude/skills 或 Bot 的 skills/ 目录下添加含 SKILL.md 的文件夹。",
+    "emptyFiltered": "当前筛选条件下没有匹配的技能。",
+    "clearFilters": "清空筛选条件",
+    "noDesc": "暂无简介，点击查看 SKILL.md 详细说明",
+    "detailAria": "技能详情",
+    "detailEmpty": "选择左侧任意技能，查看完整 SKILL.md 文档与本机路径",
+    "viewModeAria": "查看模式",
+    "modePreview": "预览",
+    "modeRaw": "原文",
+    "copied": "已复制",
+    "copyContent": "复制原文",
+    "copyPath": "复制路径",
+    "loadingContent": "正在读取 SKILL.md...",
+    "summaryLabel": "技能简介",
+    "time": {
+      "justNow": "刚刚",
+      "minutesAgo": "{{count}} 分钟前",
+      "hoursAgo": "{{count}} 小时前",
+      "daysAgo": "{{count}} 天前"
+    },
+    "toasts": {
+      "loadFailed": "加载本机 Skills 失败",
+      "noBotsToSync": "暂无可同步的 Bot",
+      "syncDone": "已完成 {{bots}} 个 Bot 的技能同步（新增链接 {{linked}} 项）",
+      "syncFailed": "同步技能失败",
+      "pathCopied": "已复制技能路径",
+      "contentCopied": "已复制 SKILL.md 原文",
+      "copyFailed": "复制失败"
+    }
+  },
+  "usage": {
+    "title": "用量",
+    "periods": {
+      "24h": "24 小时",
+      "7d": "7 天",
+      "30d": "30 天",
+      "12w": "12 周",
+      "12m": "12 个月",
+      "all": "全部",
+      "custom": "自定义"
+    },
+    "compactTabs": {
+      "overview": "概览",
+      "models": "模型"
+    },
+    "currency": {
+      "cnyName": "人民币 ¥",
+      "usdName": "美元 $",
+      "switchTitle": "当前按{{currency}}显示，点击切换"
+    },
+    "refreshTitle": "刷新用量",
+    "dateRange": {
+      "startAria": "开始日期",
+      "endAria": "结束日期",
+      "to": "至",
+      "invalid": "请选择有效日期范围"
+    },
+    "loading": "正在读取用量…",
+    "loadError": "暂时无法读取用量",
+    "empty": "此时段暂无 Token 用量记录",
+    "cost": {
+      "tooltip": "按官方标价折算：{{primary}}（{{secondary}}）{{unpricedNote}}\n点击切换 ¥ / $",
+      "unpricedNote": "\n部分模型暂无官方单价，未计入",
+      "noPriced": "当前时段暂无匹配到官方单价的模型",
+      "tablePricedTitle": "官方标价（点击切换 ¥ / $）",
+      "tableUnpricedTitle": "未收录该模型官方单价"
+    },
+    "peak": {
+      "noon": "中午 12 点",
+      "midnight": "凌晨 0 点",
+      "am": "上午 {{hour}} 点",
+      "pm": "下午 {{hour}} 点"
+    },
+    "metrics": {
+      "sessions": "会话数",
+      "officialCost": "官方费用",
+      "totalTokens": "Token 总量",
+      "activeDays": "活跃天数",
+      "peakHour": "高峰时段",
+      "topModel": "用量最高模型",
+      "cacheHitRate": "缓存命中率",
+      "output": "输出",
+      "records": "用量记录"
+    },
+    "ranking": {
+      "model": "模型",
+      "bot": "Bot",
+      "other": "其他",
+      "tooltipWithCost": "{{name}} · {{tokens}} Token · 费用 {{cost}}",
+      "tooltip": "{{name}} · {{tokens}} Token"
+    },
+    "trend": {
+      "title": "Token 趋势 · 按{{unit}}",
+      "unitHour": "小时",
+      "unitYear": "年",
+      "unitMonth": "月",
+      "unitDay": "天",
+      "byBot": "按 Bot",
+      "byModel": "按模型",
+      "dailyAria": "最近 {{days}} 天各模型每日 Token 用量",
+      "heatAria": "最近 {{days}} 天每日 Token 用量"
+    },
+    "axis": {
+      "hour": "{{value}}时",
+      "year": "{{value}}年",
+      "month": "{{value}}月",
+      "monthDay": "{{month}}月{{day}}日"
+    },
+    "models": {
+      "tooltipWithCost": "{{name}} · 输入 {{input}} · 输出 {{output}} · 费用 {{cost}}",
+      "tooltip": "{{name}} · 输入 {{input}} · 输出 {{output}}",
+      "collapse": "收起",
+      "showMore": "再显示 {{count}} 个"
+    },
+    "details": {
+      "title": "用量明细",
+      "prevPage": "上一页",
+      "nextPage": "下一页",
+      "columns": {
+        "time": "时间",
+        "botChannel": "Bot / 会话",
+        "engineModel": "引擎 / 模型",
+        "input": "输入",
+        "cached": "缓存读取",
+        "output": "输出",
+        "total": "总计",
+        "cost": "费用"
+      }
+    },
+    "footnote": "仅统计引擎已上报的记录。输入包含缓存读取；费用按各模型官方标价自动计算（点击金额可切换 ¥ / $）。",
+    "compactFoot": {
+      "models": "近 {{days}} 天趋势 · {{period}}占比",
+      "overview": "活跃日平均用量 {{avg}} Token",
+      "openAll": "全部 Bot · 用量明细"
+    }
+  }
+}

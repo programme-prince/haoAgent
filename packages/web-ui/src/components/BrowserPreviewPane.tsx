@@ -1,4 +1,5 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   BrowserAutofillMatch,
   BrowserControlOwner,
@@ -94,6 +95,19 @@ function getDesktopBrowserBridge(): DesktopBrowserBridge | null {
   return bridge?.supported ? bridge : null;
 }
 
+const PROFILE_LABEL_KEYS: Record<BrowserProfileOption["id"], "profiles.default" | "profiles.work" | "profiles.isolated"> = {
+  default: "profiles.default",
+  work: "profiles.work",
+  isolated: "profiles.isolated",
+};
+
+const VIEWPORT_LABEL_KEYS: Record<ViewportPreset["id"], "viewports.fit" | "viewports.desktop" | "viewports.tablet" | "viewports.mobile"> = {
+  fit: "viewports.fit",
+  desktop: "viewports.desktop",
+  tablet: "viewports.tablet",
+  mobile: "viewports.mobile",
+};
+
 export const BrowserPreviewPane = forwardRef<
   BrowserPreviewPaneHandle,
   {
@@ -129,6 +143,9 @@ export const BrowserPreviewPane = forwardRef<
     onToast: (msg: string) => void;
   }
 >(function BrowserPreviewPane(props, ref) {
+  const { t } = useTranslation("browser");
+  const tRef = useRef(t);
+  tRef.current = t;
   const mode = props.mode ?? "preview";
   const isBrowserMode = mode === "browser";
   const desktopBridge = getDesktopBrowserBridge();
@@ -149,7 +166,7 @@ export const BrowserPreviewPane = forwardRef<
     getBrowserProfileById(props.initialProfileId)
   );
   const [currentUrl, setCurrentUrl] = useState(props.initialUrl);
-  const [pageTitle, setPageTitle] = useState(props.initialUrl ? props.fileName : "新标签");
+  const [pageTitle, setPageTitle] = useState(props.initialUrl ? props.fileName : t("tabs.newTab"));
   const [pageFavicon, setPageFavicon] = useState<string | undefined>(undefined);
   const [addressInput, setAddressInput] = useState(() =>
     props.initialUrl
@@ -256,14 +273,14 @@ export const BrowserPreviewPane = forwardRef<
     if (!onMetaChangeRef.current) return;
     onMetaChangeRef.current({
       url: currentUrl,
-      title: isNewTab ? "新标签" : pageTitle || formatTabTitleFromUrl(currentUrl),
+      title: isNewTab ? t("tabs.newTab") : pageTitle || formatTabTitleFromUrl(currentUrl),
       favicon: pageFavicon,
       guestId: guestIdRef.current,
       loading: isLoading,
       profileId: profile.id,
       profilePartition: profile.partition,
     });
-  }, [currentUrl, pageTitle, pageFavicon, isLoading, isNewTab, profile.id, profile.partition, webviewReady]);
+  }, [currentUrl, pageTitle, pageFavicon, isLoading, isNewTab, profile.id, profile.partition, webviewReady, t]);
 
   const resolveReadyWaiters = useCallback((id: number | undefined) => {
     const waiters = readyWaitersRef.current.splice(0, readyWaitersRef.current.length);
@@ -425,7 +442,12 @@ export const BrowserPreviewPane = forwardRef<
       const fail = event as Event & { errorCode?: number; errorDescription?: string; isMainFrame?: boolean };
       if (fail.isMainFrame === false || fail.errorCode === -3) return; // Ignore subframes and benign aborts
       setIsLoading(false);
-      setLoadError(`页面加载失败 (${fail.errorCode ?? "ERR"}): ${fail.errorDescription || "无法访问目标地址"}`);
+      setLoadError(
+        tRef.current("pane.loadFailed", {
+          code: fail.errorCode ?? "ERR",
+          description: fail.errorDescription || tRef.current("pane.loadFailedFallbackDesc"),
+        })
+      );
     };
 
     const onFoundInPage = (event: Event) => {
@@ -531,7 +553,7 @@ export const BrowserPreviewPane = forwardRef<
           return url ? { kind: "url" as const, url } : null;
         })();
     if (!resolved) {
-      props.onToast("请输入有效的网页地址（http://、https://、localhost 或 file:///）");
+      props.onToast(t("pane.invalidUrlToast"));
       return;
     }
     const normalized = resolved.url;
@@ -565,7 +587,7 @@ export const BrowserPreviewPane = forwardRef<
         iframeRef.current.src = normalized;
       }
     }
-  }, [isBrowserMode, searchEngine, props.localFileUrl, props.initialUrl, props.onToast, isElectron, webviewSrc, webviewReady, recordHistory]);
+  }, [isBrowserMode, searchEngine, props.localFileUrl, props.initialUrl, props.onToast, isElectron, webviewSrc, webviewReady, recordHistory, t]);
 
   useImperativeHandle(
     ref,
@@ -640,7 +662,11 @@ export const BrowserPreviewPane = forwardRef<
         await webviewRef.current.executeJavaScript(buildElementGrabberScript(), true);
         setGrabActive(true);
       } catch (err) {
-        props.onToast(`无法启动元素抓取：${err instanceof Error ? err.message : String(err)}`);
+        props.onToast(
+          t("pane.grabStartFailed", {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
       }
       return;
     }
@@ -650,14 +676,14 @@ export const BrowserPreviewPane = forwardRef<
     try {
       const doc = iframe?.contentDocument;
       const win = iframe?.contentWindow;
-      if (!doc || !win) throw new Error("跨域页面仅支持在桌面端抓取元素");
+      if (!doc || !win) throw new Error(t("pane.grabCrossOriginError"));
       const script = doc.createElement("script");
       script.textContent = buildElementGrabberScript();
       doc.documentElement.appendChild(script);
       script.remove();
       setGrabActive(true);
     } catch {
-      props.onToast("当前页面受浏览器同源限制，请在桌面端使用元素抓取");
+      props.onToast(t("pane.grabSameOriginToast"));
     }
   };
 
@@ -688,7 +714,7 @@ export const BrowserPreviewPane = forwardRef<
     setMenuOpen(false);
     setMenuSubpanel("none");
     if (!isElectron || !desktopBridge || !webviewRef.current || !webviewReady) {
-      props.onToast("「在截图上绘制」需要桌面端原生截图能力，请在桌面端使用");
+      props.onToast(t("pane.annotateDesktopOnlyToast"));
       return;
     }
     try {
@@ -696,7 +722,7 @@ export const BrowserPreviewPane = forwardRef<
       const pngDataUrl = await desktopBridge.capturePage(guestId);
       setAnnotatorImage(pngDataUrl);
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "截取网页画面失败");
+      props.onToast(err instanceof Error ? err.message : t("pane.captureFailedToast"));
     }
   };
 
@@ -704,13 +730,13 @@ export const BrowserPreviewPane = forwardRef<
     setMenuOpen(false);
     setMenuSubpanel("none");
     if (!isElectron || !desktopBridge || !webviewRef.current || !webviewReady) {
-      props.onToast("独立开发者工具仅在桌面端可用");
+      props.onToast(t("pane.devToolsDesktopOnlyToast"));
       return;
     }
     try {
       await desktopBridge.openDevTools(webviewRef.current.getWebContentsId());
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "无法打开浏览器开发工具");
+      props.onToast(err instanceof Error ? err.message : t("pane.devToolsOpenFailedToast"));
     }
   };
 
@@ -718,7 +744,7 @@ export const BrowserPreviewPane = forwardRef<
     setMenuOpen(false);
     setMenuSubpanel("none");
     if (!currentUrl) {
-      props.onToast("当前新标签页尚未打开网页");
+      props.onToast(t("pane.openExternalEmptyToast"));
       return;
     }
     const targetUrl =
@@ -727,7 +753,7 @@ export const BrowserPreviewPane = forwardRef<
       try {
         await desktopBridge.openExternal(targetUrl);
       } catch (err) {
-        props.onToast(err instanceof Error ? err.message : "无法在默认浏览器中打开");
+        props.onToast(err instanceof Error ? err.message : t("pane.openExternalFailedToast"));
       }
     } else {
       window.open(currentUrl, "_blank", "noopener,noreferrer");
@@ -743,10 +769,10 @@ export const BrowserPreviewPane = forwardRef<
     try {
       await navigator.clipboard.writeText(text);
       setCopiedUrl(true);
-      props.onToast("已复制页面地址");
+      props.onToast(t("pane.copyUrlSuccessToast"));
       setTimeout(() => setCopiedUrl(false), 1800);
     } catch {
-      props.onToast("复制失败，请手动复制地址栏内容");
+      props.onToast(t("pane.copyUrlFailedToast"));
     }
   };
 
@@ -755,7 +781,7 @@ export const BrowserPreviewPane = forwardRef<
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
       if (!isElectron) {
-        props.onToast("页内查找在桌面端内置浏览器中可用");
+        props.onToast(t("pane.findDesktopOnlyToast"));
         return;
       }
       setFindOpen(true);
@@ -852,9 +878,9 @@ export const BrowserPreviewPane = forwardRef<
     });
     try {
       await navigator.clipboard.writeText(text);
-      props.onToast("已复制元素信息");
+      props.onToast(t("pane.copyElementSuccessToast"));
     } catch {
-      props.onToast("复制失败");
+      props.onToast(t("pane.copyFailedToast"));
     }
   };
 
@@ -878,18 +904,18 @@ export const BrowserPreviewPane = forwardRef<
           className="browser-pip-header"
           onPointerDown={props.onPipHeaderPointerDown}
           onDoubleClick={() => props.onSetLayoutMode?.("split")}
-          title="拖动调整位置，双击回到分屏视图"
+          title={t("pip.headerTitle")}
         >
           <div className="browser-pip-title-wrap">
             {props.agentControlled && <span className="browser-tab-agent-dot" aria-hidden="true" />}
-            <span className="browser-pip-title">{pageTitle || formatTabTitleFromUrl(currentUrl) || "浏览器"}</span>
+            <span className="browser-pip-title">{pageTitle || formatTabTitleFromUrl(currentUrl) || t("pane.browserFallbackTitle")}</span>
           </div>
           <div className="browser-pip-actions">
             <button
               type="button"
               className="browser-inline-btn"
-              title="回到分屏（左对话 · 右浏览器）"
-              aria-label="回到分屏"
+              title={t("pip.backToSplitTitle")}
+              aria-label={t("pip.backToSplitAriaLabel")}
               onClick={() => props.onSetLayoutMode?.("split")}
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -900,8 +926,8 @@ export const BrowserPreviewPane = forwardRef<
             <button
               type="button"
               className="browser-inline-btn"
-              title="展开全屏浏览"
-              aria-label="展开全屏"
+              title={t("pip.expandFullTitle")}
+              aria-label={t("pip.expandFullAriaLabel")}
               onClick={() => props.onSetLayoutMode?.("full")}
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -915,8 +941,8 @@ export const BrowserPreviewPane = forwardRef<
               <button
                 type="button"
                 className="browser-inline-btn"
-                title="关闭浏览器标签"
-                aria-label="关闭浏览器标签"
+                title={t("pip.closeTabAriaLabel")}
+                aria-label={t("pip.closeTabAriaLabel")}
                 onClick={props.onCloseTab}
               >
                 <IconClose size={12} />
@@ -932,8 +958,8 @@ export const BrowserPreviewPane = forwardRef<
           <button
             type="button"
             className="icon-btn"
-            title="后退"
-            aria-label="后退"
+            title={t("toolbar.back")}
+            aria-label={t("toolbar.back")}
             disabled={!isElectron || !canGoBack}
             onClick={() => webviewRef.current?.goBack()}
           >
@@ -945,8 +971,8 @@ export const BrowserPreviewPane = forwardRef<
           <button
             type="button"
             className="icon-btn"
-            title="前进"
-            aria-label="前进"
+            title={t("toolbar.forward")}
+            aria-label={t("toolbar.forward")}
             disabled={!isElectron || !canGoForward}
             onClick={() => webviewRef.current?.goForward()}
           >
@@ -958,8 +984,8 @@ export const BrowserPreviewPane = forwardRef<
           <button
             type="button"
             className="icon-btn"
-            title={isLoading ? "停止加载" : "刷新 (Shift+点击硬刷新)"}
-            aria-label={isLoading ? "停止加载" : "刷新"}
+            title={isLoading ? t("toolbar.stopLoading") : t("toolbar.reloadTitle")}
+            aria-label={isLoading ? t("toolbar.stopLoading") : t("toolbar.reloadAriaLabel")}
             onClick={(e) => {
               if (isLoading && isElectron && webviewRef.current) {
                 webviewRef.current.stop();
@@ -992,8 +1018,8 @@ export const BrowserPreviewPane = forwardRef<
             ref={addressInputRef}
             type="text"
             className="browser-address-input mono"
-            aria-label="浏览器地址栏"
-            placeholder={isBrowserMode ? "输入网址或搜索关键词…" : undefined}
+            aria-label={t("toolbar.addressAriaLabel")}
+            placeholder={isBrowserMode ? t("toolbar.addressPlaceholder") : undefined}
             value={addressInput}
             onFocus={(e) => {
               setEditingAddress(true);
@@ -1020,7 +1046,7 @@ export const BrowserPreviewPane = forwardRef<
             }}
           />
           {addressSuggestions.length > 0 && (
-            <div className="browser-address-suggest" role="listbox" aria-label="历史记录建议">
+            <div className="browser-address-suggest" role="listbox" aria-label={t("toolbar.suggestionsAriaLabel")}>
               {addressSuggestions.map((item) => (
                 <button
                   key={item.url}
@@ -1042,8 +1068,8 @@ export const BrowserPreviewPane = forwardRef<
               <button
                 type="button"
                 className="browser-inline-btn"
-                title="打开源文件"
-                aria-label="打开源文件"
+                title={t("toolbar.openSource")}
+                aria-label={t("toolbar.openSource")}
                 onClick={props.onOpenSource}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -1057,8 +1083,8 @@ export const BrowserPreviewPane = forwardRef<
             <button
               type="button"
               className="browser-inline-btn"
-              title={copiedUrl ? "已复制地址" : "复制页面地址"}
-              aria-label="复制页面地址"
+              title={copiedUrl ? t("toolbar.copiedUrl") : t("toolbar.copyUrl")}
+              aria-label={t("toolbar.copyUrl")}
               onClick={() => void handleCopyUrl()}
             >
               {copiedUrl ? (
@@ -1084,20 +1110,20 @@ export const BrowserPreviewPane = forwardRef<
               className={`browser-agent-pill ${props.controlOwner === "human_takeover" ? "is-paused" : "is-active"}`}
               title={
                 props.controlOwner === "human_takeover"
-                  ? "已人工接管：点击交还给 AI 继续操作"
-                  : "AI 正在操控此标签页：点击暂停并人工接管"
+                  ? t("toolbar.agentTakeoverTitle")
+                  : t("toolbar.agentControllingTitle")
               }
               onClick={props.onToggleTakeover}
             >
               {props.controlOwner === "human_takeover" ? (
                 <>
                   <IconPlay size={11} />
-                  <span>已接管 · 恢复</span>
+                  <span>{t("toolbar.agentTakenOverLabel")}</span>
                 </>
               ) : (
                 <>
                   <IconBot size={12} />
-                  <span>AI 操控中</span>
+                  <span>{t("toolbar.agentControllingLabel")}</span>
                   <IconPause size={11} />
                 </>
               )}
@@ -1117,8 +1143,8 @@ export const BrowserPreviewPane = forwardRef<
           <button
             type="button"
             className={`icon-btn browser-grab-btn ${grabActive ? "active" : ""}`}
-            title="注释、抓取或绘制 (Alt+C)"
-            aria-label="抓取页面元素"
+            title={t("toolbar.grabTitle")}
+            aria-label={t("toolbar.grabAriaLabel")}
             aria-pressed={grabActive}
             onClick={() => (grabActive ? void cancelGrabMode() : void startGrabMode())}
           >
@@ -1132,12 +1158,12 @@ export const BrowserPreviewPane = forwardRef<
           </button>
 
           {isBrowserMode && props.onSetLayoutMode && (
-            <div className="browser-layout-group" role="group" aria-label="浏览器布局模式">
+            <div className="browser-layout-group" role="group" aria-label={t("toolbar.layoutAriaLabel")}>
               <button
                 type="button"
                 className="icon-btn"
-                title={layoutMode === "split" ? "展开为全屏浏览器" : "切换为分屏（左对话 · 右浏览器）"}
-                aria-label={layoutMode === "split" ? "全屏浏览" : "分屏浏览"}
+                title={layoutMode === "split" ? t("toolbar.expandFullBrowserTitle") : t("toolbar.switchSplitTitle")}
+                aria-label={layoutMode === "split" ? t("toolbar.fullView") : t("toolbar.splitView")}
                 onClick={() => props.onSetLayoutMode?.(layoutMode === "split" ? "full" : "split")}
               >
                 {layoutMode === "split" ? (
@@ -1157,8 +1183,8 @@ export const BrowserPreviewPane = forwardRef<
               <button
                 type="button"
                 className="icon-btn"
-                title="收起为画中画小窗（不遮挡对话）"
-                aria-label="收起为画中画"
+                title={t("toolbar.pipTitle")}
+                aria-label={t("toolbar.pipAriaLabel")}
                 onClick={() => props.onSetLayoutMode?.("pip")}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -1173,8 +1199,8 @@ export const BrowserPreviewPane = forwardRef<
             <button
               type="button"
               className={`icon-btn ${menuOpen ? "active" : ""}`}
-              title="浏览器菜单"
-              aria-label="浏览器菜单"
+              title={t("toolbar.menu")}
+              aria-label={t("toolbar.menu")}
               aria-expanded={menuOpen}
               onClick={() => {
                 setMenuOpen((v) => !v);
@@ -1198,27 +1224,30 @@ export const BrowserPreviewPane = forwardRef<
                       role="menuitem"
                       onClick={() => setMenuSubpanel((s) => (s === "profile" ? "none" : "profile"))}
                     >
-                      <span>配置文件</span>
-                      <span className="browser-menu-meta">{profile.label} ›</span>
+                      <span>{t("menu.profile")}</span>
+                      <span className="browser-menu-meta">{t(PROFILE_LABEL_KEYS[profile.id])} ›</span>
                     </button>
                     {menuSubpanel === "profile" && (
                       <div className="browser-menu-sublist">
-                        {BROWSER_PROFILES.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={`browser-menu-subitem ${profile.id === item.id ? "active" : ""}`}
-                            onClick={() => {
-                              setProfile(item);
-                              setMenuOpen(false);
-                              setMenuSubpanel("none");
-                              props.onToast(`已切换浏览器配置文件：${item.label}`);
-                            }}
-                          >
-                            <span>{item.label}</span>
-                            {profile.id === item.id && <IconCheck size={12} />}
-                          </button>
-                        ))}
+                        {BROWSER_PROFILES.map((item) => {
+                          const itemLabel = t(PROFILE_LABEL_KEYS[item.id]);
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`browser-menu-subitem ${profile.id === item.id ? "active" : ""}`}
+                              onClick={() => {
+                                setProfile(item);
+                                setMenuOpen(false);
+                                setMenuSubpanel("none");
+                                props.onToast(t("menu.profileSwitchedToast", { label: itemLabel }));
+                              }}
+                            >
+                              <span>{itemLabel}</span>
+                              {profile.id === item.id && <IconCheck size={12} />}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                     <div className="browser-menu-divider" />
@@ -1226,7 +1255,7 @@ export const BrowserPreviewPane = forwardRef<
                 )}
 
                 <button type="button" className="browser-menu-item" role="menuitem" onClick={() => void startGrabMode()}>
-                  <span>抓取页面元素</span>
+                  <span>{t("menu.grabElement")}</span>
                   <span className="browser-menu-kbd">Alt+C</span>
                 </button>
                 <button
@@ -1235,8 +1264,8 @@ export const BrowserPreviewPane = forwardRef<
                   role="menuitem"
                   onClick={() => void openScreenshotAnnotator()}
                 >
-                  <span>在截图上绘制</span>
-                  {!isElectron && <span className="browser-menu-meta">仅桌面端</span>}
+                  <span>{t("menu.annotateScreenshot")}</span>
+                  {!isElectron && <span className="browser-menu-meta">{t("menu.desktopOnly")}</span>}
                 </button>
 
                 <div className="browser-menu-divider" />
@@ -1252,17 +1281,17 @@ export const BrowserPreviewPane = forwardRef<
                     setTimeout(() => findInputRef.current?.focus(), 0);
                   }}
                 >
-                  <span>在页面中查找</span>
+                  <span>{t("menu.findInPage")}</span>
                   <span className="browser-menu-kbd">Ctrl+F</span>
                 </button>
 
                 <div className="browser-menu-zoom-row">
-                  <span>缩放</span>
+                  <span>{t("menu.zoom")}</span>
                   <div className="browser-zoom-controls">
                     <button
                       type="button"
                       className="browser-zoom-btn"
-                      title="缩小"
+                      title={t("menu.zoomOut")}
                       onClick={() => setZoomFactor((z) => stepZoomFactor(z, "out"))}
                     >
                       −
@@ -1271,7 +1300,7 @@ export const BrowserPreviewPane = forwardRef<
                     <button
                       type="button"
                       className="browser-zoom-btn"
-                      title="放大"
+                      title={t("menu.zoomIn")}
                       onClick={() => setZoomFactor((z) => stepZoomFactor(z, "in"))}
                     >
                       +
@@ -1279,7 +1308,7 @@ export const BrowserPreviewPane = forwardRef<
                     <button
                       type="button"
                       className="browser-zoom-btn"
-                      title="重置缩放"
+                      title={t("menu.zoomReset")}
                       onClick={() => setZoomFactor(1)}
                     >
                       <IconRefresh size={11} />
@@ -1297,7 +1326,7 @@ export const BrowserPreviewPane = forwardRef<
                     setMenuOpen(false);
                   }}
                 >
-                  <span>适应宽度</span>
+                  <span>{t("menu.fitWidth")}</span>
                   {viewportId === "fit" && <IconCheck size={12} />}
                 </button>
 
@@ -1307,7 +1336,7 @@ export const BrowserPreviewPane = forwardRef<
                   role="menuitem"
                   onClick={() => setMenuSubpanel((s) => (s === "viewport" ? "none" : "viewport"))}
                 >
-                  <span>视口尺寸</span>
+                  <span>{t("menu.viewportSize")}</span>
                   <span className="browser-menu-meta">{viewportPreset.meta} ›</span>
                 </button>
                 {menuSubpanel === "viewport" && (
@@ -1323,7 +1352,7 @@ export const BrowserPreviewPane = forwardRef<
                           setMenuSubpanel("none");
                         }}
                       >
-                        <span>{preset.label}</span>
+                        <span>{t(VIEWPORT_LABEL_KEYS[preset.id])}</span>
                         <span className="browser-menu-meta mono">{preset.meta}</span>
                       </button>
                     ))}
@@ -1336,8 +1365,10 @@ export const BrowserPreviewPane = forwardRef<
                   role="menuitem"
                   onClick={() => setMenuSubpanel((s) => (s === "appearance" ? "none" : "appearance"))}
                 >
-                  <span>外观</span>
-                  <span className="browser-menu-meta">{appearance === "porcelain" ? "宣纸" : "深墨"} ›</span>
+                  <span>{t("menu.appearance")}</span>
+                  <span className="browser-menu-meta">
+                    {appearance === "porcelain" ? t("menu.appearancePorcelainShort") : t("menu.appearanceInkShort")} ›
+                  </span>
                 </button>
                 {menuSubpanel === "appearance" && (
                   <div className="browser-menu-sublist">
@@ -1350,7 +1381,7 @@ export const BrowserPreviewPane = forwardRef<
                         setMenuSubpanel("none");
                       }}
                     >
-                      <span>宣纸画布</span>
+                      <span>{t("menu.appearancePorcelain")}</span>
                       {appearance === "porcelain" && <IconCheck size={12} />}
                     </button>
                     <button
@@ -1362,7 +1393,7 @@ export const BrowserPreviewPane = forwardRef<
                         setMenuSubpanel("none");
                       }}
                     >
-                      <span>深墨画布</span>
+                      <span>{t("menu.appearanceInk")}</span>
                       {appearance === "ink" && <IconCheck size={12} />}
                     </button>
                   </div>
@@ -1379,7 +1410,7 @@ export const BrowserPreviewPane = forwardRef<
                     handleReload(true);
                   }}
                 >
-                  <span>硬刷新</span>
+                  <span>{t("menu.hardReload")}</span>
                   <span className="browser-menu-kbd">Ctrl+Shift+R</span>
                 </button>
                 <button
@@ -1389,7 +1420,7 @@ export const BrowserPreviewPane = forwardRef<
                   disabled={!isElectron}
                   onClick={() => void handleOpenDevTools()}
                 >
-                  <span>打开浏览器开发工具</span>
+                  <span>{t("menu.openDevTools")}</span>
                 </button>
                 <button
                   type="button"
@@ -1397,7 +1428,7 @@ export const BrowserPreviewPane = forwardRef<
                   role="menuitem"
                   onClick={() => void handleOpenExternal()}
                 >
-                  <span>在默认浏览器中打开</span>
+                  <span>{t("menu.openExternal")}</span>
                 </button>
 
                 <div className="browser-menu-divider" />
@@ -1416,7 +1447,7 @@ export const BrowserPreviewPane = forwardRef<
                     >
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <IconImport size={13} />
-                        导入浏览器数据…
+                        {t("menu.importData")}
                       </span>
                     </button>
                     <div className="browser-menu-divider" />
@@ -1431,7 +1462,7 @@ export const BrowserPreviewPane = forwardRef<
                       role="menuitem"
                       onClick={() => setMenuSubpanel((s) => (s === "search" ? "none" : "search"))}
                     >
-                      <span>搜索引擎</span>
+                      <span>{t("menu.searchEngine")}</span>
                       <span className="browser-menu-meta">{searchEngine === "google" ? "Google" : "Bing"} ›</span>
                     </button>
                     {menuSubpanel === "search" && (
@@ -1464,7 +1495,7 @@ export const BrowserPreviewPane = forwardRef<
                   role="menuitem"
                   onClick={() => setMenuSubpanel((s) => (s === "history" ? "none" : "history"))}
                 >
-                  <span>历史记录</span>
+                  <span>{t("menu.history")}</span>
                   <span className="browser-menu-meta">{mergedHistory.length} ›</span>
                 </button>
                 {menuSubpanel === "history" && (
@@ -1500,7 +1531,7 @@ export const BrowserPreviewPane = forwardRef<
             ref={findInputRef}
             type="text"
             className="browser-find-input"
-            placeholder="在页面中查找…"
+            placeholder={t("find.placeholder")}
             value={findQuery}
             onChange={(e) => {
               const next = e.target.value;
@@ -1523,7 +1554,7 @@ export const BrowserPreviewPane = forwardRef<
           <button
             type="button"
             className="icon-btn"
-            title="上一个 (Shift+Enter)"
+            title={t("find.prev")}
             disabled={!findQuery.trim()}
             onClick={() => runFind(findQuery, false, true)}
           >
@@ -1532,13 +1563,13 @@ export const BrowserPreviewPane = forwardRef<
           <button
             type="button"
             className="icon-btn"
-            title="下一个 (Enter)"
+            title={t("find.next")}
             disabled={!findQuery.trim()}
             onClick={() => runFind(findQuery, true, true)}
           >
             <IconChevronDown size={13} />
           </button>
-          <button type="button" className="icon-btn" title="关闭查找 (Esc)" onClick={closeFindBar}>
+          <button type="button" className="icon-btn" title={t("find.close")} onClick={closeFindBar}>
             <IconClose size={13} />
           </button>
         </div>
@@ -1547,9 +1578,9 @@ export const BrowserPreviewPane = forwardRef<
       {/* Active Element-Grab Banner */}
       {!isPip && grabActive && (
         <div className="browser-grab-banner">
-          <span>元素抓取模式：悬停网页高亮节点，点击任意元素即可抓取（按 Esc 取消）</span>
+          <span>{t("grab.bannerText")}</span>
           <button type="button" className="btn" onClick={() => void cancelGrabMode()}>
-            取消抓取
+            {t("grab.cancel")}
           </button>
         </div>
       )}
@@ -1568,11 +1599,11 @@ export const BrowserPreviewPane = forwardRef<
                 className="btn sm"
                 onClick={() => props.onOpenImport?.(profile.partition)}
               >
-                导入浏览器 Cookie
+                {t("assist.importCookies")}
               </button>
             )}
             {props.onDismissAuthNotice && (
-              <button type="button" className="icon-btn" title="关闭提示" onClick={props.onDismissAuthNotice}>
+              <button type="button" className="icon-btn" title={t("assist.dismiss")} onClick={props.onDismissAuthNotice}>
                 <IconClose size={12} />
               </button>
             )}
@@ -1585,7 +1616,7 @@ export const BrowserPreviewPane = forwardRef<
         <div className="browser-autofill-bar">
           <div className="browser-autofill-info">
             <IconKey size={13} />
-            <span>使用已保存密码填充（{props.autofillMatch.origin}）</span>
+            <span>{t("autofill.barLabel", { origin: props.autofillMatch.origin })}</span>
           </div>
           <div className="browser-autofill-actions">
             {props.autofillMatch.entries.slice(0, 3).map((entry) => (
@@ -1595,10 +1626,10 @@ export const BrowserPreviewPane = forwardRef<
                 className="btn sm primary"
                 onClick={() => props.onFillPassword?.(entry.id)}
               >
-                填充 {entry.username || "账号"}
+                {t("autofill.fillButton", { username: entry.username || t("autofill.defaultAccount") })}
               </button>
             ))}
-            <button type="button" className="icon-btn" title="忽略" onClick={props.onDismissAutofill}>
+            <button type="button" className="icon-btn" title={t("autofill.dismiss")} onClick={props.onDismissAutofill}>
               <IconClose size={12} />
             </button>
           </div>
@@ -1610,7 +1641,7 @@ export const BrowserPreviewPane = forwardRef<
         {isNewTab ? (
           <BrowserNewTabPage
             history={mergedHistory}
-            profileLabel={profile.label}
+            profileLabel={t(PROFILE_LABEL_KEYS[profile.id])}
             canImport={Boolean(props.onOpenImport)}
             onNavigate={navigateTo}
             onOpenImport={props.onOpenImport ? () => props.onOpenImport?.(profile.partition) : undefined}
@@ -1676,11 +1707,11 @@ export const BrowserPreviewPane = forwardRef<
                 <div className="browser-error-title">{loadError}</div>
                 <div className="browser-error-actions">
                   <button type="button" className="btn" onClick={() => handleReload(true)}>
-                    重新加载
+                    {t("error.reload")}
                   </button>
                   {props.onOpenSource && (
                     <button type="button" className="btn" onClick={props.onOpenSource}>
-                      打开源文件
+                      {t("toolbar.openSource")}
                     </button>
                   )}
                 </div>
@@ -1693,7 +1724,7 @@ export const BrowserPreviewPane = forwardRef<
           <div className="browser-grab-result-card">
             <div className="browser-grab-result-head">
               <div className="browser-grab-result-title">
-                <span className="pill-tag">已抓取元素</span>
+                <span className="pill-tag">{t("grab.resultBadge")}</span>
                 <code className="mono">{grabbedElement.selector}</code>
                 <span className="browser-grab-result-dim mono">
                   {Math.round(grabbedElement.rect.width)}×{Math.round(grabbedElement.rect.height)}px
@@ -1702,7 +1733,7 @@ export const BrowserPreviewPane = forwardRef<
               <button
                 type="button"
                 className="icon-btn"
-                title="关闭"
+                title={t("grab.close")}
                 onClick={() => {
                   setGrabbedElement(null);
                   setGrabbedThumb(null);
@@ -1713,7 +1744,7 @@ export const BrowserPreviewPane = forwardRef<
             </div>
             <div className="browser-grab-result-body">
               {grabbedThumb && (
-                <img src={grabbedThumb} alt="元素截图" className="browser-grab-thumb" />
+                <img src={grabbedThumb} alt={t("grab.thumbAlt")} className="browser-grab-thumb" />
               )}
               <div className="browser-grab-result-info">
                 {grabbedElement.text && (
@@ -1722,7 +1753,7 @@ export const BrowserPreviewPane = forwardRef<
                 <input
                   type="text"
                   className="field"
-                  placeholder="补充修改需求（可选），例如：把这个卡片间距收紧一点…"
+                  placeholder={t("grab.notePlaceholder")}
                   value={grabNote}
                   onChange={(e) => setGrabNote(e.target.value)}
                   onKeyDown={(e) => {
@@ -1736,14 +1767,14 @@ export const BrowserPreviewPane = forwardRef<
             </div>
             <div className="browser-grab-result-actions">
               <button type="button" className="btn" onClick={() => void startGrabMode()}>
-                重新抓取
+                {t("grab.repick")}
               </button>
               <button type="button" className="btn" onClick={() => void copyGrabbedInfo()}>
-                复制元素信息
+                {t("grab.copyInfo")}
               </button>
               {props.onSendToChat && (
                 <button type="button" className="btn primary" onClick={sendGrabbedToChat}>
-                  附带到当前对话
+                  {t("grab.attachToChat")}
                 </button>
               )}
             </div>
@@ -1769,8 +1800,8 @@ export const BrowserPreviewPane = forwardRef<
             if (note.trim()) textLines.push(note.trim());
             textLines.push(
               props.sourceRelPath
-                ? `（网页批注截图，来源文件：\`${props.sourceRelPath}\`）`
-                : `（网页批注截图，来源：${displayUrl}）`
+                ? t("annotator.sourceFileNote", { sourcePath: props.sourceRelPath })
+                : t("annotator.sourceUrlNote", { url: displayUrl })
             );
             props.onSendToChat({
               text: textLines.join("\n"),

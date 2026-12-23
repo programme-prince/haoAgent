@@ -1,9 +1,9 @@
 import React, { useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { IconGroup, IconUpload } from "../icons.js";
 
 const animalDesigns = {
   cat: {
-    label: "小橘猫",
     bg: "#FFF3E0",
     art: (
       <>
@@ -35,7 +35,6 @@ const animalDesigns = {
     ),
   },
   shiba: {
-    label: "柴犬",
     bg: "#FEF3C7",
     art: (
       <>
@@ -66,7 +65,6 @@ const animalDesigns = {
     ),
   },
   panda: {
-    label: "熊猫",
     bg: "#ECFDF5",
     art: (
       <>
@@ -93,7 +91,6 @@ const animalDesigns = {
     ),
   },
   fox: {
-    label: "小狐狸",
     bg: "#FFEDD5",
     art: (
       <>
@@ -119,7 +116,6 @@ const animalDesigns = {
     ),
   },
   bear: {
-    label: "小棕熊",
     bg: "#F5EFE6",
     art: (
       <>
@@ -147,7 +143,6 @@ const animalDesigns = {
     ),
   },
   bunny: {
-    label: "小白兔",
     bg: "#FCE7F3",
     art: (
       <>
@@ -173,7 +168,6 @@ const animalDesigns = {
     ),
   },
   owl: {
-    label: "猫头鹰",
     bg: "#EDE9FE",
     art: (
       <>
@@ -198,7 +192,6 @@ const animalDesigns = {
     ),
   },
   penguin: {
-    label: "小企鹅",
     bg: "#E0F2FE",
     art: (
       <>
@@ -220,7 +213,6 @@ const animalDesigns = {
     ),
   },
   koala: {
-    label: "小考拉",
     bg: "#F1F5F9",
     art: (
       <>
@@ -248,7 +240,6 @@ const animalDesigns = {
     ),
   },
   frog: {
-    label: "小青蛙",
     bg: "#DCFCE7",
     art: (
       <>
@@ -408,11 +399,11 @@ export function GroupAvatar({
   );
 }
 
-async function compressAvatarFile(file: File): Promise<string> {
+async function compressAvatarFile(file: File, readErrorMsg: string): Promise<string> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("读取图片失败"));
+    reader.onerror = () => reject(new Error(readErrorMsg));
     reader.readAsDataURL(file);
   });
 
@@ -451,6 +442,7 @@ export function AvatarPicker({
   value: string;
   onChange: (value: string) => void;
 }) {
+  const { t } = useTranslation("misc");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadError, setUploadError] = useState("");
   const isCustom = isCustomAvatarUrl(value);
@@ -461,32 +453,32 @@ export function AvatarPicker({
     e.target.value = "";
     if (!file) return;
     if (!file.type.startsWith("image/")) {
-      setUploadError("请选择图片文件（PNG / JPG / WebP / GIF）");
+      setUploadError(t("botAvatar.invalidImageType"));
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
-      setUploadError("图片不能超过 10MB");
+      setUploadError(t("botAvatar.imageTooLarge"));
       return;
     }
     setUploadError("");
     try {
-      const compressed = await compressAvatarFile(file);
+      const compressed = await compressAvatarFile(file, t("botAvatar.readImageFailed"));
       onChange(compressed);
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "图片处理失败");
+      setUploadError(err instanceof Error ? err.message : t("botAvatar.processFailed"));
     }
   };
 
   return (
     <fieldset className="avatar-picker">
       <div className="avatar-picker-head">
-        <legend>Bot 头像</legend>
+        <legend>{t("botAvatar.legend")}</legend>
         <button
           type="button"
           className="avatar-upload-link"
           onClick={() => fileInputRef.current?.click()}
         >
-          <IconUpload size={12} /> {isCustom ? "更换自定义头像" : "上传自定义头像"}
+          <IconUpload size={12} /> {isCustom ? t("botAvatar.replaceCustom") : t("botAvatar.uploadCustom")}
         </button>
         <input
           ref={fileInputRef}
@@ -501,8 +493,8 @@ export function AvatarPicker({
         <div className="avatar-custom-preview">
           <BotAvatar value={value} size="lg" />
           <div className="avatar-custom-meta">
-            <strong>已使用自定义上传头像</strong>
-            <span>点击上方「更换自定义头像」或直接点选下方卡通小动物切换</span>
+            <strong>{t("botAvatar.customActiveTitle")}</strong>
+            <span>{t("botAvatar.customActiveHint")}</span>
           </div>
         </div>
       )}
@@ -523,7 +515,7 @@ export function AvatarPicker({
               }}
             />
             <BotAvatar value={id} />
-            <span>{animalDesigns[id].label}</span>
+            <span>{t(`botAvatar.animals.${id}`)}</span>
           </label>
         ))}
       </div>

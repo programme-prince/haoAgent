@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import {
   buildPastedImageName,
   copyImageToClipboard,
@@ -26,6 +27,7 @@ const GITHUB_WEB_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 export function FeedbackDialog({ initial, onClose, onOpen }: {
   initial: FeedbackDraft; onClose: () => void; onOpen: () => void;
 }) {
+  const { t } = useTranslation("projects");
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
@@ -83,12 +85,12 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
     if (added.length > 0) {
       setImages((prev) => [...prev, ...added]);
       if (overGitHubLimit > 0) {
-        setNotice(`已添加 ${added.length} 张截图（其中 ${overGitHubLimit} 张超过 10MB，GitHub 网页端可能拒收，建议先压缩）`);
+        setNotice(t("feedback.addedOverLimit", { count: added.length, over: overGitHubLimit }));
       } else {
-        setNotice(`已添加 ${added.length} 张截图，打开 GitHub 后可点击缩略图「复制」再粘贴进正文`);
+        setNotice(t("feedback.addedOk", { count: added.length }));
       }
     } else if (skippedNonImage > 0) {
-      setNotice("反馈附件仅支持图片格式（PNG / JPG / WebP / GIF）");
+      setNotice(t("feedback.onlyImages"));
     }
   };
 
@@ -107,9 +109,9 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
       setImages((prev) =>
         prev.map((img) => (img.id === item.id ? { ...img, copied: true } : img))
       );
-      setNotice(`已复制「${item.name}」，请切换到 GitHub Issue 编辑框按 Ctrl+V 粘贴`);
+      setNotice(t("feedback.copiedImage", { name: item.name }));
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "复制图片失败，请尝试手动拖拽文件到 GitHub");
+      setNotice(err instanceof Error ? err.message : t("feedback.copyImageFailed"));
     }
   };
 
@@ -178,22 +180,22 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
       onDrop={handleDrop}
     >
       <div className="modal-header">
-        <h3 id="feedback-heading">反馈 haoAgent 问题</h3>
-        <button className="icon-btn" aria-label="关闭" onClick={onClose}>
+        <h3 id="feedback-heading">{t("feedback.heading")}</h3>
+        <button className="icon-btn" aria-label={t("feedback.closeAria")} onClick={onClose}>
           <IconClose size={14} />
         </button>
       </div>
       <div className="modal-body">
         <label className="field">
-          Issue 标题
+          {t("feedback.issueTitleLabel")}
           <input autoFocus maxLength={160} value={title} onChange={e => setTitle(e.target.value)} />
         </label>
         <label className="field">
-          反馈正文
+          {t("feedback.bodyLabel")}
           <textarea
             rows={8}
             value={body}
-            placeholder="描述复现步骤、现象或建议；可直接 Ctrl+V 粘贴或拖拽截图到此窗口"
+            placeholder={t("feedback.bodyPlaceholder")}
             onChange={e => setBody(e.target.value)}
           />
         </label>
@@ -201,7 +203,7 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
         <div className={`feedback-images-section ${dragOver ? "drag-over" : ""}`}>
           <div className="feedback-images-head">
             <span className="feedback-images-label">
-              附图预览{images.length > 0 ? `（${images.length} 张）` : ""}
+              {images.length > 0 ? t("feedback.imagesCount", { count: images.length }) : t("feedback.imagesLabel")}
             </span>
             <input
               ref={fileInputRef}
@@ -219,17 +221,17 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
               className="btn xs"
               onClick={() => fileInputRef.current?.click()}
             >
-              <IconPaperclip size={12} /> 选择图片
+              <IconPaperclip size={12} /> {t("feedback.chooseImage")}
             </button>
           </div>
 
           {images.length === 0 ? (
             <div className="feedback-images-empty">
-              支持 <strong>Ctrl+V 粘贴截图</strong>、<strong>拖拽图片到此处</strong> 或点击「选择图片」。
+              <Trans i18nKey="feedback.imagesEmpty" ns="projects" components={{ strong: <strong /> }} />
             </div>
           ) : (
             <>
-              <div className="feedback-images-strip" aria-label="反馈截图预览列表">
+              <div className="feedback-images-strip" aria-label={t("feedback.imagesAria")}>
                 {images.map((item, idx) => {
                   const sizeLabel = formatFileSize(item.size);
                   const overLimit = item.size > GITHUB_WEB_IMAGE_MAX_BYTES;
@@ -242,7 +244,7 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
                       <button
                         type="button"
                         className="feedback-img-thumb-btn"
-                        title={`点击查看大图：${item.name}${sizeLabel ? ` (${sizeLabel})` : ""}`}
+                        title={t("feedback.thumbTitle", { name: item.name, size: sizeLabel ? ` (${sizeLabel})` : "" })}
                         onClick={() => setLightboxIdx(idx)}
                       >
                         <img
@@ -254,8 +256,8 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
                       <button
                         type="button"
                         className="composer-att-card-remove"
-                        aria-label={`移除 ${item.name}`}
-                        title="移除截图"
+                        aria-label={t("feedback.removeAria", { name: item.name })}
+                        title={t("feedback.removeTitle")}
                         onClick={() => removeImage(item.id)}
                       >
                         <IconClose size={11} />
@@ -263,16 +265,16 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
                       <div className="feedback-img-foot">
                         <span className="feedback-img-size" title={item.name}>
                           {sizeLabel}
-                          {overLimit ? " · 超10MB" : large ? " · 较大" : ""}
+                          {overLimit ? t("feedback.overLimitTag") : large ? t("feedback.largeTag") : ""}
                         </span>
                         <button
                           type="button"
                           className={`feedback-img-copy-btn ${item.copied ? "copied" : ""}`}
-                          title="复制此图到剪贴板，在 GitHub 正文按 Ctrl+V 粘贴"
+                          title={t("feedback.copyImgTitle")}
                           onClick={() => void handleCopyImage(item)}
                         >
                           {item.copied ? <IconCheck size={11} /> : <IconCopy size={11} />}
-                          <span>{item.copied ? "已复制" : "复制"}</span>
+                          <span>{item.copied ? t("feedback.copied") : t("feedback.copy")}</span>
                         </button>
                       </div>
                     </div>
@@ -280,14 +282,14 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
                 })}
               </div>
               <p className="feedback-images-guide">
-                提示：客户端通过浏览器链接打开 GitHub 新建 Issue（不存储 GitHub 凭据，保护隐私）。打开页面后，点击上方缩略图的「复制」并在 GitHub 正文框按 <kbd>Ctrl+V</kbd> 即可上传图片。
+                <Trans i18nKey="feedback.imagesGuide" ns="projects" components={{ kbd: <kbd /> }} />
               </p>
             </>
           )}
         </div>
 
-        <p>提交到 programme-prince/haoAgent。请检查公开内容，打开 GitHub 后确认提交。</p>
-        {long && <p>正文较长，请先复制正文，再到 GitHub 粘贴。</p>}
+        <p>{t("feedback.submitNotice")}</p>
+        {long && <p>{t("feedback.longBodyNotice")}</p>}
         <span className="feedback-notice" role="status">{notice}</span>
         <div className="modal-footer">
           <button
@@ -296,21 +298,21 @@ export function FeedbackDialog({ initial, onClose, onOpen }: {
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(body);
-                setNotice("已复制正文");
+                setNotice(t("feedback.copiedBody"));
               } catch {
-                setNotice("请选中正文并手动复制");
+                setNotice(t("feedback.copyBodyManual"));
               }
             }}
           >
-            复制正文
+            {t("feedback.copyBody")}
           </button>
           {title.trim() && body.trim() ? (
             <a className="btn primary" href={url.href} target="_blank" rel="noreferrer" onClick={onOpen}>
-              打开 GitHub
+              {t("feedback.openGithub")}
             </a>
           ) : (
             <button type="button" disabled className="btn primary">
-              打开 GitHub
+              {t("feedback.openGithub")}
             </button>
           )}
         </div>

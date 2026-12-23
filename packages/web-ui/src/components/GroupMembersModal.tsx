@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, ChannelRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
@@ -12,6 +13,7 @@ export function GroupMembersModal(props: {
   onDeleted: (channelId: string) => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("projects");
   const [name, setName] = useState(props.channel.name);
   const [selectedIds, setSelectedIds] = useState<string[]>(props.channel.memberBotIds);
   const [saving, setSaving] = useState(false);
@@ -42,7 +44,7 @@ export function GroupMembersModal(props: {
     setSelectedIds((prev) => {
       if (prev.includes(botId)) {
         if (prev.length <= 1) {
-          props.onToast("协作群聊至少保留 1 个 Bot");
+          props.onToast(t("groupMembers.minOneBot"));
           return prev;
         }
         return prev.filter((id) => id !== botId);
@@ -53,7 +55,7 @@ export function GroupMembersModal(props: {
 
   const handleSave = async () => {
     if (selectedIds.length === 0) {
-      props.onToast("请至少选择 1 个 Bot");
+      props.onToast(t("groupMembers.selectAtLeastOne"));
       return;
     }
     setSaving(true);
@@ -68,10 +70,10 @@ export function GroupMembersModal(props: {
         masterBotId: nextMaster,
       });
       await props.onSaved();
-      props.onToast("群成员与名称已更新");
+      props.onToast(t("groupMembers.updatedToast"));
       props.onClose();
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "保存失败");
+      props.onToast(err instanceof Error ? err.message : t("groupMembers.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -88,10 +90,10 @@ export function GroupMembersModal(props: {
       await api.deleteChannel(id);
       props.onDeleted(id);
       await props.onSaved();
-      props.onToast("已删除该协作群聊");
+      props.onToast(t("groupMembers.deletedToast"));
       props.onClose();
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "删除失败");
+      props.onToast(err instanceof Error ? err.message : t("groupMembers.deleteFailed"));
     } finally {
       setSaving(false);
     }
@@ -102,7 +104,7 @@ export function GroupMembersModal(props: {
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="管理成员"
+      aria-label={t("groupMembers.title")}
       onClick={(e) => {
         if (e.target === e.currentTarget) props.onClose();
       }}
@@ -110,13 +112,13 @@ export function GroupMembersModal(props: {
       <div className="modal gm-modal">
         <div className="gm-header">
           <div>
-            <h3>管理成员</h3>
-            <p className="gm-sub">群组中的 Bots 共用同一个聊天室与共享工作区</p>
+            <h3>{t("groupMembers.title")}</h3>
+            <p className="gm-sub">{t("groupMembers.subtitle")}</p>
           </div>
           <button
             type="button"
             className="ins-icon-btn"
-            aria-label="关闭"
+            aria-label={t("groupMembers.closeAria")}
             onClick={props.onClose}
           >
             <IconClose size={15} />
@@ -129,15 +131,15 @@ export function GroupMembersModal(props: {
             className="gm-name-input"
             value={name}
             maxLength={80}
-            placeholder="输入群聊名称"
+            placeholder={t("groupMembers.namePlaceholder")}
             onChange={(e) => setName(e.target.value)}
           />
         </div>
 
         <div className="gm-list-section">
           <div className="gm-list-head">
-            <span>成员</span>
-            <span className="gm-count">已选择 {selectedIds.length} 个</span>
+            <span>{t("groupMembers.membersLabel")}</span>
+            <span className="gm-count">{t("groupMembers.selectedCount", { count: selectedIds.length })}</span>
           </div>
           <div className="gm-member-list">
             {props.bots.map((bot) => {
@@ -174,7 +176,7 @@ export function GroupMembersModal(props: {
             disabled={saving}
             onClick={() => void handleDelete()}
           >
-            {confirmDelete ? "再次点击确认删除" : "删除群组"}
+            {confirmDelete ? t("groupMembers.confirmDelete") : t("groupMembers.deleteGroup")}
           </button>
           <div className="gm-footer-actions">
             <button
@@ -183,7 +185,7 @@ export function GroupMembersModal(props: {
               disabled={saving}
               onClick={props.onClose}
             >
-              取消
+              {t("groupMembers.cancel")}
             </button>
             <button
               type="button"
@@ -191,7 +193,7 @@ export function GroupMembersModal(props: {
               disabled={saving || selectedIds.length === 0}
               onClick={() => void handleSave()}
             >
-              {saving ? "保存中…" : "保存"}
+              {saving ? t("groupMembers.saving") : t("groupMembers.save")}
             </button>
           </div>
         </div>

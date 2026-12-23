@@ -32,4 +32,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
   },
+  test: {
+    setupFiles: ["./src/test-setup.ts"],
+  },
 });

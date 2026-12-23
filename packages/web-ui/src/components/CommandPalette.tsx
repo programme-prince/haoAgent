@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { ProjectRecord, WorkItemRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { buildCommands, commandLabels, findCommands, isPaletteKey, shortcutError, shortcutStorage,
@@ -58,6 +59,8 @@ type Props = Catalog & {
 };
 
 export function CommandPalette(props: Props) {
+  const { t } = useTranslation("misc");
+  const { t: tCommon } = useTranslation("common");
   const { palette, channels, bots, projects, groups } = props;
   const [scope, setScope] = useState<{ target: Scope; title: string; query: string }>();
   const [input, setInput] = useState(props.initialQuery ?? "");
@@ -78,8 +81,15 @@ export function CommandPalette(props: Props) {
     }, () => { if (alive) setItemsError(true); });
     return () => { alive = false; };
   }, []);
-  const commands = useMemo(() => buildCommands({ channels, bots, projects, groups }, SETTINGS_TAB_LABELS, items, scope?.target),
-    [channels, bots, projects, groups, items, scope]);
+  const settingsTabLabels = useMemo(() => {
+    const out = {} as Record<SettingsTab, string>;
+    for (const id of Object.keys(SETTINGS_TAB_LABELS) as SettingsTab[]) {
+      out[id] = tCommon(`settings.nav.tabs.${id}`);
+    }
+    return out;
+  }, [tCommon]);
+  const commands = useMemo(() => buildCommands({ channels, bots, projects, groups }, settingsTabLabels, items, scope?.target),
+    [channels, bots, projects, groups, settingsTabLabels, items, scope]);
   const results = useMemo(() => findCommands(commands, input), [commands, input]);
   const current = Math.max(0, Math.min(index, results.length - 1));
   useEffect(() => {
@@ -108,14 +118,14 @@ export function CommandPalette(props: Props) {
     } else if (dest.kind === "run") {
       const channel = channels.get(dest.id);
       const project = projects.find(p => p.id === channel?.projectId);
-      if (!project || !channel) return props.toast("目标会话已不可用");
+      if (!project || !channel) return props.toast(t("commandPalette.sessionUnavailable"));
       props.onOpen(channel.id);
       void executeProjectAction(project, channel, dest.actionId).catch(e => props.toast(e.message));
     }
   };
   const conflict = shortcutError(key);
   return <div className="modal-backdrop" onClick={e => { if (e.target === e.currentTarget) palette.close(); }}>
-    <section ref={dialog} tabIndex={-1} className="modal session-finder command-palette" role="dialog" aria-label="命令面板" aria-modal="true"
+    <section ref={dialog} tabIndex={-1} className="modal session-finder command-palette" role="dialog" aria-label={t("commandPalette.dialogAria")} aria-modal="true"
       onKeyDown={e => {
         if (e.nativeEvent.isComposing || composing.current || e.keyCode === 229) { e.stopPropagation(); return; }
         if (e.key === "Escape") {
@@ -134,16 +144,16 @@ export function CommandPalette(props: Props) {
         }
       }}>
       <div className="finder-input">
-        {scope ? <button className="icon-btn" aria-label="返回全部命令" onClick={back}><IconArrowLeft /></button> : <IconSearch size={18} />}
-        <input ref={search} autoFocus role="combobox" aria-label="搜索命令" aria-controls="command-results" aria-expanded="true"
+        {scope ? <button className="icon-btn" aria-label={t("commandPalette.backAria")} onClick={back}><IconArrowLeft /></button> : <IconSearch size={18} />}
+        <input ref={search} autoFocus role="combobox" aria-label={t("commandPalette.searchAria")} aria-controls="command-results" aria-expanded="true"
           aria-activedescendant={results.length ? "command-" + current : undefined} value={input} maxLength={128}
-          placeholder={scope ? "筛选目标会话或目录" : "搜索项目、会话、会话组、设置、工作项或动作"}
+          placeholder={scope ? t("commandPalette.placeholderScoped") : t("commandPalette.placeholderAll")}
           onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
           onChange={e => reset(e.target.value)} />
-        <button className="icon-btn" aria-label="关闭命令面板" onClick={() => palette.close()}><IconClose /></button>
+        <button className="icon-btn" aria-label={t("commandPalette.closeAria")} onClick={() => palette.close()}><IconClose /></button>
       </div>
-      {scope && <strong className="cp-scope project-text">{scope.title} · {scope.target.kind === "action" ? "选择执行目录" : "选择会话"}</strong>}
-      <div className="finder-results" id="command-results" role="listbox" aria-label="命令结果">
+      {scope && <strong className="cp-scope project-text">{scope.title} · {scope.target.kind === "action" ? t("commandPalette.scopePickDir") : t("commandPalette.scopePickSession")}</strong>}
+      <div className="finder-results" id="command-results" role="listbox" aria-label={t("commandPalette.resultsAria")}>
         {results.map((row, i) => {
           const Icon = symbols[row.target.kind];
           return <button type="button" className="finder-result" tabIndex={-1} key={JSON.stringify(row.target)} role="option"
@@ -153,23 +163,23 @@ export function CommandPalette(props: Props) {
             <span className="pill-tag">{commandLabels[row.target.kind]}</span>
           </button>;
         })}
-        {!results.length && <div className="finder-empty">没有匹配的命令</div>}
+        {!results.length && <div className="finder-empty">{t("commandPalette.empty")}</div>}
       </div>
-      {itemsError && <div className="project-error" role="alert">无法加载工作项，请重新打开面板。</div>}
+      {itemsError && <div className="project-error" role="alert">{t("commandPalette.itemsLoadError")}</div>}
       {editing && <div className="cp-edit">
-        <label>Ctrl / ⌘ + Shift + <input autoFocus aria-label="命令面板快捷键字母" maxLength={1} value={key}
+        <label>Ctrl / ⌘ + Shift + <input autoFocus aria-label={t("commandPalette.shortcutInputAria")} maxLength={1} value={key}
           onFocus={e => e.target.select()} onChange={e => setKey(e.target.value.toUpperCase())} /></label>
         <button className="btn" disabled={!!conflict} onClick={() => {
           try { localStorage.setItem(shortcutStorage, key); }
-          catch { setError("无法写入本机设置"); return; }
+          catch { setError(t("commandPalette.saveShortcutError")); return; }
           palette.setShortcut(key); setEditing(false); search.current?.focus();
-        }}>保存快捷键</button>
+        }}>{t("commandPalette.saveShortcut")}</button>
         {(conflict || error) && <span role="alert" className="project-error">{conflict || error}</span>}
       </div>}
       <div className="cp-foot">
-        <button className="btn-ghost" onClick={() => { palette.close(false); props.onSearch(input); }}>搜索消息全文</button>
-        <span>↑↓ 选择　Enter 打开　Esc 返回</span>
-        <button className="btn-ghost" aria-label="修改命令面板快捷键" onClick={() => { setKey(palette.shortcut); setEditing(!editing); }}>Ctrl ⇧ {palette.shortcut}</button>
+        <button className="btn-ghost" onClick={() => { palette.close(false); props.onSearch(input); }}>{t("commandPalette.searchFullText")}</button>
+        <span>{t("commandPalette.footerHints")}</span>
+        <button className="btn-ghost" aria-label={t("commandPalette.editShortcutAria")} onClick={() => { setKey(palette.shortcut); setEditing(!editing); }}>Ctrl ⇧ {palette.shortcut}</button>
       </div>
     </section>
   </div>;

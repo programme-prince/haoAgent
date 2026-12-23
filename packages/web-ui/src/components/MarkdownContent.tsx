@@ -1,11 +1,14 @@
 import React, { memo, useMemo, useRef, useState } from "react";
 import type { MessageRevisionRecord } from "@haoagent/shared";
+import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { IconCheck } from "../icons.js";
+import { i18n } from "../i18n/index.js";
+import zhCNEditor from "../locales/zh-CN/editor.json";
 import { remarkChatFiles, type ChatFiles } from "../chat-files.js";
 import { rehypeRevisionHighlights } from "./revision-highlight.js";
 
@@ -273,6 +276,7 @@ function extractTextFromReactNode(node: React.ReactNode): string {
 }
 
 function CodeBlockPre(props: React.HTMLAttributes<HTMLPreElement>) {
+  const { t } = useTranslation("editor");
   const [copied, setCopied] = useState(false);
 
   const codeElement = React.Children.toArray(props.children).find((child) =>
@@ -294,6 +298,9 @@ function CodeBlockPre(props: React.HTMLAttributes<HTMLPreElement>) {
     }
   };
 
+  const copiedLabel = i18n.isInitialized ? t("markdown.copied") : zhCNEditor.markdown.copied;
+  const copyLabel = i18n.isInitialized ? t("markdown.copy") : zhCNEditor.markdown.copy;
+
   return (
     <div className="md-code-shell">
       <div className="md-code-bar">
@@ -301,10 +308,10 @@ function CodeBlockPre(props: React.HTMLAttributes<HTMLPreElement>) {
         <button type="button" className="md-code-copy-btn" onClick={() => void handleCopy()}>
           {copied ? (
             <>
-              <IconCheck size={12} /> 已复制
+              <IconCheck size={12} /> {copiedLabel}
             </>
           ) : (
-            "复制"
+            copyLabel
           )}
         </button>
       </div>

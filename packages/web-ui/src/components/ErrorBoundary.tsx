@@ -1,4 +1,5 @@
 import React from "react";
+import { i18n } from "../i18n/index.js";
 
 export interface ErrorBoundaryProps {
   variant?: "app" | "pane";
@@ -20,7 +21,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     return {
-      error: error instanceof Error ? error : new Error(String(error ?? "未知渲染错误")),
+      error: error instanceof Error ? error : new Error(String(error ?? i18n.t("errorBoundary.unknownError"))),
     };
   }
 
@@ -45,12 +46,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
     const variant = this.props.variant ?? "pane";
     const title =
-      this.props.title ?? (variant === "app" ? "界面遇到异常，已自动拦截白屏" : "该文件视图渲染异常");
+      this.props.title ?? (variant === "app" ? i18n.t("errorBoundary.appTitle") : i18n.t("errorBoundary.paneTitle"));
     const description =
       this.props.description ??
       (variant === "app"
-        ? "你可以重试恢复，或清空已打开的文件标签页后重新加载界面（不会丢失会话记录）。"
-        : "可能是文件过大、格式异常或编辑器加载失败导致。其他会话与功能不受影响。");
+        ? i18n.t("errorBoundary.appDesc")
+        : i18n.t("errorBoundary.paneDesc"));
 
     return (
       <div className={`error-boundary-shell is-${variant}`} role="alert">
@@ -60,21 +61,21 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           <pre className="error-boundary-detail mono">{error.message || String(error)}</pre>
           <div className="error-boundary-actions">
             <button type="button" className="btn primary" onClick={this.handleRetry}>
-              重试
+              {i18n.t("actions.retry")}
             </button>
             {this.props.onClose && (
               <button type="button" className="btn" onClick={this.props.onClose}>
-                关闭此标签
+                {i18n.t("errorBoundary.closeTab")}
               </button>
             )}
             {this.props.onResetWorkspace && (
               <button type="button" className="btn" onClick={this.props.onResetWorkspace}>
-                关闭文件标签并重载
+                {i18n.t("errorBoundary.resetWorkspace")}
               </button>
             )}
             {variant === "app" && (
               <button type="button" className="btn" onClick={() => window.location.reload()}>
-                重新加载窗口
+                {i18n.t("errorBoundary.reloadWindow")}
               </button>
             )}
           </div>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../api.js";
 import { type Annotate, type DiffAnchor, diffLabel } from "../code-references.js";
 import { anchorKey, type GuideFile, guideAllowed, guideExcerpts } from "../review-guide.js";
@@ -20,6 +21,7 @@ export function ReviewGuide({ channelId, files, onJump, onAnnotate }: {
   onJump: (anchor: DiffAnchor) => void;
   onAnnotate?: Annotate;
 }) {
+  const { t } = useTranslation("editor");
   const [open, setOpen] = useState(false);
   const [paths, setPaths] = useState<string[]>([]);
   const [result, setResult] = useState<{ version: string; steps: Step[] }>();
@@ -51,24 +53,24 @@ export function ReviewGuide({ channelId, files, onJump, onAnnotate }: {
       if (request.signal.aborted || active.current !== request) return;
       setResult({ version, steps: steps.map(({ file, row, question }) => ({ anchor: chosen[file].anchors[row], question })) });
     } catch (err) {
-      if (!request.signal.aborted) setError(err instanceof Error ? err.message : "生成失败");
+      if (!request.signal.aborted) setError(err instanceof Error ? err.message : t("reviewGuide.generateFailed"));
     } finally {
       if (active.current === request) setPending(false);
     }
   }
 
   return <div className="review-guide">
-    <button type="button" className="btn xs" aria-expanded={open} onClick={() => setOpen(!open)}>AI 审查导览</button>
-    {stale && <span className="review-warning" role="status"> 导览已过期，请核对所选差异后重新生成。</span>}
+    <button type="button" className="btn xs" aria-expanded={open} onClick={() => setOpen(!open)}>{t("reviewGuide.toggle")}</button>
+    {stale && <span className="review-warning" role="status">{t("reviewGuide.stale")}</span>}
     {pending && <button type="button" className="btn xs" onClick={() => {
       active.current?.abort();
       setPending(false);
-      setError("已取消导览");
-    }}>取消生成</button>}
+      setError(t("reviewGuide.cancelled"));
+    }}>{t("reviewGuide.cancel")}</button>}
     {open && <>
-      <p>仅将勾选的相对路径与增删行发送给 Claude SDK。每次最多 6 个文件，每文件取前 40 个增删行，每行最多 300 字符。单轮预算 0.25 美元。</p>
+      <p>{t("reviewGuide.description")}</p>
       {missing.length > 0 && <button className="btn xs" type="button"
-        onClick={() => setPaths(prev => prev.filter(path => !missing.includes(path)))}>移除已消失的文件</button>}
+        onClick={() => setPaths(prev => prev.filter(path => !missing.includes(path)))}>{t("reviewGuide.removeMissing")}</button>}
       <div className="review-options">
         {files.map(file => {
           const checked = paths.includes(file.path);
@@ -76,23 +78,23 @@ export function ReviewGuide({ channelId, files, onJump, onAnnotate }: {
           return <label key={file.path}>
             <input type="checkbox" checked={checked} disabled={pending || blocked || (!checked && (!file.anchors.length || paths.length >= 6))}
               onChange={() => setPaths(prev => checked ? prev.filter(p => p !== file.path) : [...prev, file.path])} />
-            {file.path}{blocked ? "（受限路径）" : !file.anchors.length ? "（请展开差异或检查增删行）" : ""}
+            {file.path}{blocked ? t("reviewGuide.restrictedPath") : !file.anchors.length ? t("reviewGuide.expandDiffHint") : ""}
           </label>;
         })}
       </div>
       {paths.length > 0 && <details>
-        <summary>预览发送内容 · {size}/12000 字符</summary>
+        <summary>{t("reviewGuide.previewSummary", { size })}</summary>
         <pre>{excerpts.map(f => [f.path, ...f.lines].join("\n")).join("\n\n")}</pre>
       </details>}
-      {size > 12000 && <p className="review-warning">片段过长，请减少文件数量。</p>}
+      {size > 12000 && <p className="review-warning">{t("reviewGuide.tooLarge")}</p>}
       {error && <p role="status" className="review-warning">{error}</p>}
       {!pending && <button type="button" className="btn xs" disabled={!ready} onClick={generate}>
-        {error ? "重试生成" : result ? "重新生成" : "确认并生成导览"}
+        {error ? t("reviewGuide.retry") : result ? t("reviewGuide.regenerate") : t("reviewGuide.generate")}
       </button>}
       {result && !stale && <ol>
         {result.steps.map(({ anchor, question }) => <li key={anchor.path}>
           <button type="button" className="btn-link" onClick={() => onJump(anchor)}>{diffLabel(anchor)}</button>
-          {onAnnotate && <button type="button" className="btn xs" onClick={() => onAnnotate(anchor)}>批注</button>}
+          {onAnnotate && <button type="button" className="btn xs" onClick={() => onAnnotate(anchor)}>{t("reviewGuide.annotate")}</button>}
           <div>{question}</div>
         </li>)}
       </ol>}

@@ -1,0 +1,349 @@
+{
+  "compaction": {
+    "before": "before {{count}}",
+    "after": "after {{count}}",
+    "divider": "Context compacted",
+    "dividerWithDetail": "Context compacted · {{detail}} tokens"
+  },
+  "trace": {
+    "legacySubsessionTitle": "Sub-session task",
+    "defaultSender": "User",
+    "toolSteps": {
+      "waitSubsessionsRunning": "Waiting for sub-session result",
+      "subsessionStillRunning": "Sub-session still running",
+      "planProgress": "{{done}}/{{total}} done",
+      "updatePlan": "Update execution steps",
+      "updateFocus": "Update status",
+      "readFile": "Read file",
+      "editFile": "Edit file",
+      "writeFile": "Write file",
+      "deleteFile": "Delete file",
+      "pendingChange": "Pending change",
+      "editSingleSample": "Edit (single sample)",
+      "defaultFile": "file",
+      "runCommand": "Run command",
+      "defaultCommand": "terminal command",
+      "listDir": "List directory",
+      "search": "Search",
+      "defaultCodebase": "codebase",
+      "webSearch": "Web search",
+      "defaultWeb": "web",
+      "webFetch": "Fetch URL",
+      "defaultHistory": "conversation history",
+      "historyHits": "{{count}} hits",
+      "performAction": "Run action",
+      "hub": {
+        "search_memory": "Search memory",
+        "save_memory": "Save memory",
+        "forget_memory": "Forget memory",
+        "search_memories": "Search memories",
+        "search_experiences": "Search experiences",
+        "list_facts": "List facts",
+        "list_experiences": "List experiences",
+        "save_fact": "Save fact",
+        "edit_fact": "Edit fact",
+        "delete_fact": "Delete fact",
+        "save_experience": "Save experience",
+        "delete_experience": "Delete experience",
+        "create_candidate": "Submit memory candidate",
+        "list_candidates": "List memory candidates",
+        "memory_history": "View memory history",
+        "list_bots": "List Bots",
+        "send_to_bot": "Delegate to",
+        "list_available_models": "List available models",
+        "dispatch_subsession": "Dispatch sub-session",
+        "wait_subsessions": "Wait for sub-session result",
+        "list_subsessions": "List sub-sessions",
+        "post_to_channel": "Post to channel",
+        "get_channel_context": "Get channel context",
+        "list_channels": "List active channels",
+        "read_channel_messages": "Read other channel",
+        "search_conversations": "Search conversation history",
+        "create_item": "Create work item",
+        "update_item": "Update work item",
+        "get_item": "View work item",
+        "list_items": "List work items",
+        "close_item": "Close work item",
+        "propose_action": "Propose confirmation card",
+        "send_artifact": "Deliver file",
+        "create_automation": "Create automation",
+        "list_automations": "List automations"
+      }
+    },
+    "summary": {
+      "thoughtCount_one": "{{count}} thought",
+      "thoughtCount_other": "{{count}} thoughts",
+      "toolCount_one": "{{count}} tool call",
+      "toolCount_other": "{{count}} tool calls",
+      "joinSep": ", ",
+      "fallback": "Activity"
+    },
+    "copy": {
+      "copied": "Copied",
+      "copyTitle": "Copy content",
+      "copy": "Copy"
+    },
+    "row": {
+      "failed": "Failed"
+    },
+    "images": {
+      "stripAria": "{{count}} images read in this turn",
+      "thumbTitle": "Click to view full image: {{name}}",
+      "thumbAria": "View image {{name}}"
+    },
+    "fileChange": {
+      "lineCount": "{{count}} lines",
+      "wrap": "Wrap",
+      "collapseMiddle": "Collapse middle lines",
+      "expandRemaining": "Expand remaining {{count}} lines"
+    },
+    "connection": {
+      "reconnecting": "Disconnected, reconnecting (attempt {{attempt}}/{{maxAttempts}})…",
+      "reconnectNow": "Reconnect now",
+      "disconnectedTitle": "Connection lost — unable to receive live output",
+      "disconnectedDesc": "Automatic reconnection failed. If the server is still working, progress will catch up after reconnecting or refreshing.",
+      "reconnect": "Reconnect",
+      "refreshProgress": "Refresh progress",
+      "copyPartial": "Copy partial content",
+      "hideDetail": "Hide details",
+      "showDetail": "Show details",
+      "reason": "Reason: {{reason}}",
+      "defaultReason": "WebSocket connection interrupted",
+      "disconnectedAt": "Disconnected at: {{time}}",
+      "elapsedRunning": "running {{elapsed}}",
+      "elapsedSilent": "silent {{elapsed}}",
+      "stop": "Stop",
+      "stopAndRetry": "Stop and retry"
+    },
+    "thought": {
+      "thinking": "Thinking",
+      "thought": "Thought"
+    },
+    "command": {
+      "liveOutput": "Live output",
+      "viewLiveOutput": "View live output",
+      "viewOutput": "View output",
+      "openInTerminalTitle": "View command output in read-only terminal panel",
+      "openLiveInTerminalTitle": "View live command output in read-only terminal panel",
+      "exitCode": "Exit {{code}}",
+      "terminalInlineTitle": "Open in read-only terminal panel",
+      "terminalView": "Terminal view",
+      "outputClippedWithBytes": "Output truncated (first {{bytes}} omitted); showing tail preview",
+      "outputClipped": "Output truncated; showing tail preview. Click Terminal view for full colored output.",
+      "waitingLive": "Command running, waiting for live output…",
+      "waitingNoLive": "Command running… Live streaming is not supported by this runtime; output preview will appear on completion.",
+      "args": "Arguments",
+      "inputArgs": "Input arguments",
+      "outputPreview": "Output preview"
+    },
+    "convHits": {
+      "aria": "Conversation history matches",
+      "jumpTitle": "Jump to this message in \"{{channel}}\"",
+      "archived": "Archived",
+      "semantic": "Semantic"
+    },
+    "streaming": {
+      "waitingAgent": "Waiting for agent response…"
+    },
+    "milestone": {
+      "archivedCount": "{{count}} messages archived"
+    },
+    "outcome": {
+      "error": "Failed",
+      "cancelled": "Interrupted",
+      "empty": "No reply generated"
+    },
+    "actions": {
+      "retrying": "Retrying…",
+      "retryTurn": "Retry turn",
+      "retry": "Retry",
+      "resuming": "Resuming…",
+      "resumeTask": "Resume task"
+    }
+  },
+  "timeline": {
+    "userTitle": "You",
+    "selectChannelEmpty": "Select a session or collaboration group to view the timeline",
+    "durationTitle": "Duration {{duration}}",
+    "filterAria": "Timeline filters",
+    "filters": {
+      "all": "Tasks",
+      "collab": "Collaboration",
+      "issues": "Attention"
+    },
+    "empty": {
+      "collabTitle": "No collaboration branches in loaded history",
+      "issuesTitle": "No issues in loaded history",
+      "allTitle": "No tasks in this session yet",
+      "collabDesc": "Sub-session dispatches, cross-Bot delegations, and group handoffs will appear here.",
+      "issuesDesc": "Blockers, execution errors, and pending items will appear here.",
+      "allDesc": "Work items, execution plans, and dispatched tasks will appear here.",
+      "viewAll": "View all {{count}} records"
+    },
+    "blockerPrefix": "Blocker · {{finding}}",
+    "actions": {
+      "viewBlocker": "↳ View blocker source",
+      "viewReport": "↳ View report source",
+      "viewMessage": "↳ View original message",
+      "enterSubsession": "↳ Open sub-session"
+    }
+  },
+  "dispatch": {
+    "status": {
+      "running": "Running",
+      "waitingInput": "Awaiting answer",
+      "waitingApproval": "Awaiting approval",
+      "completed": "Completed",
+      "error": "Failed",
+      "timeout": "Timed out",
+      "cancelled": "Cancelled",
+      "dispatched": "Dispatched"
+    },
+    "defaultTitle": "Collaboration task",
+    "reusedSession": "Reused session",
+    "gitFilesChanged": "{{count}} files changed",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "enterMainSession": "Open main session ↗",
+    "promptLabel": "Lead Bot dispatch prompt",
+    "pendingApprovalsLabel": "Pending approvals / questions ({{count}})",
+    "allow": "Allow",
+    "deny": "Deny",
+    "resultLabel": "Delivery summary",
+    "errorLabel": "Error",
+    "openFullMainSession": "Open project main session for full trace ↗",
+    "rework": "Send back for rework",
+    "cancelling": "Stopping…",
+    "cancel": "Stop run"
+  },
+  "subsession": {
+    "action": {
+      "default": "Sub-session",
+      "dispatched": "Dispatched",
+      "reused": "Reused",
+      "blocker": "Blocker",
+      "error": "Failed",
+      "cancelled": "Interrupted",
+      "report": "Sub-session report"
+    },
+    "live": {
+      "stillRunning": "Still running",
+      "runningWithActivity": "Running · {{activity}}",
+      "running": "Running",
+      "done": "Completed",
+      "error": "Failed",
+      "cancelled": "Interrupted"
+    },
+    "tooltipJump": "Jump to sub-session \"{{title}}\"{{suffix}}",
+    "tooltipMissing": "Sub-session \"{{title}}\" no longer exists or is archived",
+    "pill": {
+      "profile": "Profile: {{value}}",
+      "model": "Model: {{value}}",
+      "effort": "Reasoning effort: {{value}}",
+      "reason": "Selection reason: {{value}}",
+      "routingNote": "Policy override: {{value}}"
+    },
+    "routingAdjusted": "Policy adjusted",
+    "reasonPrefix": "Selected: {{reason}}",
+    "collapseReport": "Collapse full report",
+    "expandReport": "Expand full report inline",
+    "collapse": "Collapse",
+    "expandFull": "Expand",
+    "archived": "Archived",
+    "footJump": "Open sub-session for full context",
+    "strip": {
+      "groupAria": "{{count}} sub-sessions",
+      "running": "Running",
+      "needsAttention": "Needs attention",
+      "openAria": "Open sub-session {{name}}{{suffix}}",
+      "openAriaStatus": " ({{status}})",
+      "collapse": "Collapse sub-sessions",
+      "expandMore": "Show {{count}} more sub-sessions"
+    }
+  },
+  "contextMeter": {
+    "remoteEstimate": "Remote context (est.)",
+    "remoteUsed": "Remote context used",
+    "localUsed": "Context used",
+    "segments": {
+      "system": "System prompt",
+      "tools": "Tool definitions",
+      "messages": "Messages"
+    },
+    "baselineQuota": "Baseline ~{{baseline}} / {{limit}}",
+    "remoteUnavailableHint": "Remote context unavailable; estimated from messages and may drift after compaction.",
+    "remoteWindowEstimateHint": "Usage comes from remote CLI; window size is estimated.",
+    "remoteRoutedModelHint": "Actual model for routed remote model is unknown; excluded from cost total.",
+    "totalDuration": "Total time",
+    "totalDurationTitle": "Sum of all turn durations: includes generation and tool execution, excluding approval waits and queue time",
+    "durationBreakdown": "Gen {{gen}} + Tools {{tool}} + Approval {{approval}}",
+    "ttft": "Avg TTFT",
+    "ttftTitle": "Average time from request start to first token per step (TTFT)",
+    "tps": "Output speed (TPS)",
+    "cost": "Cost",
+    "cacheHit": "Cache hit",
+    "modelsInvolved": "Models used",
+    "modelCount": "{{count}}",
+    "lastAutoCompaction": "After last auto-compaction",
+    "lastCompaction": "After last compaction",
+    "notReported": "Not reported",
+    "highUsageHint": "Context usage is high — start a new session anytime to free up space"
+  },
+  "planDock": {
+    "unclosedHint": "This turn completed normally; the agent did not update this step's status (this does not indicate failure or require action).",
+    "headline": {
+      "allDoneClosing": "All steps completed, wrapping up…",
+      "stepFailed": "Step failed · {{title}}",
+      "inProgress": "Execution plan in progress",
+      "allDone": "All steps completed",
+      "interruptedWithTitle": "Interrupted · {{title}}",
+      "interrupted": "Execution plan interrupted",
+      "turnEndedWithTitle": "Turn ended · {{title}}",
+      "default": "Execution plan"
+    },
+    "badges": {
+      "failed": "Failed",
+      "skipped": "Skipped",
+      "interrupted": "Interrupted",
+      "inProgress": "In progress",
+      "unfinished": "Unclosed"
+    },
+    "aria": "Current execution steps",
+    "collapseTitle": "Collapse execution steps",
+    "expandTitleWithHint": "{{hint}} (click to expand)",
+    "expandTitle": "Expand to view all steps",
+    "dismiss": "Hide steps bar"
+  },
+  "suggestions": {
+    "aria": "Next step suggestions",
+    "label": "Suggested next",
+    "loading": "Generating suggestions…",
+    "chipTitleWithReason": "Based on: {{reason}}\nClick to fill the composer; edit before sending",
+    "chipTitle": "Click to fill the composer; edit before sending",
+    "refresh": "Regenerate suggestions",
+    "dismiss": "Dismiss suggestions"
+  },
+  "workspace": {
+    "mainWorktree": "Main worktree",
+    "linkedWorktree": "Linked worktree",
+    "detachedHead": "Detached HEAD",
+    "aria": "Current workspace and session stats",
+    "copyPathTitle": "{{path}}\nClick to copy full path",
+    "openGitTitle": "{{branch}}\nView Git changes",
+    "statsAria": "Session usage and cost",
+    "inputTokensTitle": "Total input: {{count}} tokens",
+    "outputTokensTitle": "Total output: {{count}} tokens",
+    "cacheHitTitle": "Cache hit: {{cached}} / {{input}} tokens",
+    "pendingTitle": "No usage reported yet; updates automatically while running",
+    "pending": "Measuring…"
+  },
+  "enhance": {
+    "aria": "Prompt enhancement preview",
+    "title": "Enhance prompt",
+    "accept": "Replace draft",
+    "discard": "Keep original",
+    "originalLabel": "Original",
+    "enhancedLabel": "Enhanced",
+    "loading": "Rewriting with context…"
+  }
+}

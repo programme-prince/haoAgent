@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   AiAccountLoginResult,
   AiAccountProvider,
@@ -67,22 +68,26 @@ function formatCooldownRemaining(cooldownUntil: number | null): string | null {
   return `${mins}m`;
 }
 
-function authStateBadge(state: AiAccountRecord["authState"]): { label: string; tone: "ok" | "warn" | "err" | "muted" } {
+function authStateBadge(
+  state: AiAccountRecord["authState"],
+  t: (key: string) => string
+): { label: string; tone: "ok" | "warn" | "err" | "muted" } {
   switch (state) {
     case "authenticated":
-      return { label: "已登录", tone: "ok" };
+      return { label: t("panel.authBadge.authenticated"), tone: "ok" };
     case "configured":
-      return { label: "已配置", tone: "ok" };
+      return { label: t("panel.authBadge.configured"), tone: "ok" };
     case "expired":
-      return { label: "凭证过期", tone: "err" };
+      return { label: t("panel.authBadge.expired"), tone: "err" };
     case "unauthenticated":
-      return { label: "未登录", tone: "warn" };
+      return { label: t("panel.authBadge.unauthenticated"), tone: "warn" };
     default:
-      return { label: "未知", tone: "muted" };
+      return { label: t("panel.authBadge.unknown"), tone: "muted" };
   }
 }
 
 const QuotaDetailsStrip: React.FC<{ quota?: AiAccountQuotaSnapshot | null }> = ({ quota }) => {
+  const { t } = useTranslation("accounts");
   if (!quota) return null;
   if (quota.status !== "ok" || quota.buckets.length === 0) {
     if (!quota.error) return null;
@@ -93,15 +98,16 @@ const QuotaDetailsStrip: React.FC<{ quota?: AiAccountQuotaSnapshot | null }> = (
       {quota.buckets.map((bucket) => {
         const tone = quotaTone(bucket.usedPercent);
         const resetLabel = formatResetTime(bucket.resetsAt);
+        const pct = formatRemainingPercent(bucket);
         return (
           <div key={bucket.id} className="ai-quota-item">
             <div className="ai-quota-item-head">
               <span className="ai-quota-label">{bucket.label}</span>
               <span className="ai-quota-values">
-                剩余 {formatRemainingPercent(bucket)}%
+                {t("panel.quota.remaining", { percent: pct })}
               </span>
             </div>
-            <div className="ai-quota-track" aria-label={`${bucket.label} 剩余 ${formatRemainingPercent(bucket)}%`}>
+            <div className="ai-quota-track" aria-label={t("panel.quota.trackAria", { label: bucket.label, percent: pct })}>
               <div
                 className={`ai-quota-fill ${tone}`}
                 style={{ width: `${remainingPercent(bucket)}%` }}
@@ -120,6 +126,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
   onRefreshRuntimes,
   onToast,
 }) => {
+  const { t } = useTranslation("accounts");
   const [snapshot, setSnapshot] = useState<AiAccountsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -147,13 +154,13 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       setSnapshot(data);
     } catch (err) {
       if (!silent) {
-        onToast(`读取 AI 账户失败：${err instanceof Error ? err.message : String(err)}`);
+        onToast(t("panel.toasts.loadFailed", { error: err instanceof Error ? err.message : String(err) }));
       }
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [onToast]);
+  }, [onToast, t]);
 
   const handleRefreshProviderQuota = useCallback(
     async (provider: AiAccountProvider, force = true) => {
@@ -161,16 +168,16 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       try {
         const data = await api.refreshProviderQuota(provider, { force });
         setSnapshot(data);
-        if (force) onToast("已刷新额度信息");
+        if (force) onToast(t("panel.toasts.quotaRefreshed"));
       } catch (err) {
         if (force) {
-          onToast(`刷新额度失败：${err instanceof Error ? err.message : String(err)}`);
+          onToast(t("panel.toasts.quotaRefreshFailed", { error: err instanceof Error ? err.message : String(err) }));
         }
       } finally {
         setQuotaLoading((prev) => ({ ...prev, [provider]: false }));
       }
     },
-    [onToast]
+    [onToast, t]
   );
 
   useEffect(() => {
@@ -218,7 +225,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             await loadSnapshot(true);
             if (login.status === "success") {
               await onRefreshRuntimes(true);
-              onToast("新账号授权登录成功，已自动设为当前使用账号");
+              onToast(t("panel.toasts.loginSuccessAutoSwitch"));
             }
           }
         } catch {
@@ -227,7 +234,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       }, 1800);
       pollTimersRef.current[provider] = timer;
     },
-    [loadSnapshot, onRefreshRuntimes, onToast, stopPolling]
+    [loadSnapshot, onRefreshRuntimes, onToast, stopPolling, t]
   );
 
   const handleToggleAutoSwitch = async () => {
@@ -237,9 +244,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     try {
       const updated = await api.updateAiAccountsSettings({ autoSwitchEnabled: next });
       setSnapshot(updated);
-      onToast(next ? "已开启自动切换账户（达到用量上限时自动故障转移）" : "已关闭自动切换账户");
+      onToast(next ? t("panel.toasts.autoSwitchEnabled") : t("panel.toasts.autoSwitchDisabled"));
     } catch (err) {
-      onToast(`更新设置失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.updateSettingsFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -252,9 +259,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     try {
       const updated = await api.updateAiAccountsSettings({ shareCodexHistory: next });
       setSnapshot(updated);
-      onToast(next ? "已开启 Codex 多账号共享对话历史" : "已关闭 Codex 历史共享（各账号独立历史）");
+      onToast(next ? t("panel.toasts.codexHistoryEnabled") : t("panel.toasts.codexHistoryDisabled"));
     } catch (err) {
-      onToast(`更新设置失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.updateSettingsFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -274,12 +281,12 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       } else if (result.status === "success") {
         await loadSnapshot(true);
         await onRefreshRuntimes(true);
-        onToast("账号授权登录已完成");
+        onToast(t("panel.toasts.loginDone"));
       } else if (result.mode === "terminal") {
         onToast(result.message);
       }
     } catch (err) {
-      onToast(`启动账号登录失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.loginStartFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -296,7 +303,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       });
       await loadSnapshot(true);
     } catch (err) {
-      onToast(`取消登录失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.loginCancelFailed", { error: err instanceof Error ? err.message : String(err) }));
     }
   };
 
@@ -308,8 +315,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       await onRefreshRuntimes(true);
       onToast(
         provider === "antigravity"
-          ? `已保存当前 Antigravity 账户：${accountPrimaryLabel(account)}`
-          : `已将当前系统账号导入为托管账户：${accountPrimaryLabel(account)}`
+          ? t("panel.toasts.savedAntigravity", { label: accountPrimaryLabel(account) })
+          : t("panel.toasts.importedManaged", { label: accountPrimaryLabel(account) })
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -329,10 +336,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         ? group?.accounts.find((a) => a.id === accountId)
           ? accountPrimaryLabel(group.accounts.find((a) => a.id === accountId)!)
           : accountId
-        : "系统默认";
-      onToast(`已将 ${group?.displayName ?? provider} 切换至「${label}」`);
+        : t("panel.account.systemDefault");
+      onToast(t("panel.toasts.switchedAccount", { provider: group?.displayName ?? provider, label }));
     } catch (err) {
-      onToast(`切换账号失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.switchFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -346,9 +353,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     try {
       const res = await api.testCustomApiConnection(provider, { accountId: account.id });
       const label = accountPrimaryLabel(account);
-      onToast(res.ok ? `「${label}」${res.message}` : `「${label}」${res.message}`);
+      onToast(t("panel.toasts.testResult", { label, message: res.message }));
     } catch (err) {
-      onToast(`测试连接失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.testFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -356,9 +363,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
 
   const handleRenameAccount = async (provider: AiAccountProvider, account: AiAccountRecord) => {
     const nextName = await promptDialog(
-      `为账号「${account.email || account.id}」设置别名（留空则恢复显示邮箱）`,
+      t("panel.dialogs.renameMessage", { account: account.email || account.id }),
       account.displayName ?? "",
-      { title: "重命名 AI 账户", confirmLabel: "保存" }
+      { title: t("panel.dialogs.renameTitle"), confirmLabel: t("panel.dialogs.renameConfirm") }
     );
     if (nextName === null) return;
     setBusyKey(`rename:${account.id}`);
@@ -367,9 +374,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         displayName: nextName.trim() || null,
       });
       setSnapshot(nextSnapshot);
-      onToast("已更新账号名称");
+      onToast(t("panel.toasts.renamed"));
     } catch (err) {
-      onToast(`重命名失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.renameFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -382,9 +389,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         paused: !account.paused,
       });
       setSnapshot(nextSnapshot);
-      onToast(account.paused ? "已恢复该账号参与自动切换" : "已暂停该账号（自动切换时将跳过）");
+      onToast(account.paused ? t("panel.toasts.resumed") : t("panel.toasts.paused"));
     } catch (err) {
-      onToast(`操作失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.actionFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -397,9 +404,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         clearCooldown: true,
       });
       setSnapshot(nextSnapshot);
-      onToast("已解除该账号的冷却状态");
+      onToast(t("panel.toasts.cooldownCleared"));
     } catch (err) {
-      onToast(`解除冷却失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.cooldownClearFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -421,7 +428,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       const nextSnapshot = await api.reorderAiAccounts(provider, ids);
       setSnapshot(nextSnapshot);
     } catch (err) {
-      onToast(`调整优先级失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.reorderFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -429,12 +436,14 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
 
   const handleRemoveAccount = async (provider: AiAccountProvider, account: AiAccountRecord) => {
     const ok = await confirmDialog(
-      `确定移除托管账号「${accountPrimaryLabel(account)}」吗？\n${
-        provider === "antigravity"
-          ? "这仅会从 haoAgent 凭据库中删除该快照，不会影响 Google 账号本身。"
-          : "这会删除该账号在 haoAgent 内的独立登录目录与本地凭证。"
-      }`,
-      { title: "移除 AI 账户", confirmLabel: "移除", danger: true }
+      t("panel.dialogs.removeMessage", {
+        account: accountPrimaryLabel(account),
+        detail:
+          provider === "antigravity"
+            ? t("panel.dialogs.removeDetailNative")
+            : t("panel.dialogs.removeDetailIsolated"),
+      }),
+      { title: t("panel.dialogs.removeTitle"), confirmLabel: t("panel.dialogs.removeConfirm"), danger: true }
     );
     if (!ok) return;
     setBusyKey(`remove:${account.id}`);
@@ -442,9 +451,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       const { snapshot: nextSnapshot } = await api.removeAiAccount(provider, account.id);
       setSnapshot(nextSnapshot);
       await onRefreshRuntimes(true);
-      onToast(`已移除账号「${accountPrimaryLabel(account)}」`);
+      onToast(t("panel.toasts.removed", { label: accountPrimaryLabel(account) }));
     } catch (err) {
-      onToast(`移除账号失败：${err instanceof Error ? err.message : String(err)}`);
+      onToast(t("panel.toasts.removeFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
       setBusyKey(null);
     }
@@ -453,9 +462,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
   const copyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      onToast(`已复制${label}`);
+      onToast(t("panel.toasts.copied", { label }));
     } catch {
-      onToast(`复制${label}失败`);
+      onToast(t("panel.toasts.copyFailed", { label }));
     }
   };
 
@@ -482,23 +491,20 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     <div className="settings-section ai-accounts-panel">
       <div className="settings-section-head">
         <div>
-          <h3>AI 账户</h3>
-          <p>
-            同时登录多个 OpenAI Codex、Claude Code、Antigravity (Google/Gemini) 或 OpenCode 账号，支持随时一键切换与达到限额时自动切换。
-          </p>
+          <h3>{t("panel.title")}</h3>
+          <p>{t("panel.description")}</p>
         </div>
       </div>
 
-      {/* Top controls matching Orca's clean cards */}
       <div className="ai-accounts-top-grid">
         <div className="ai-accounts-toggle-card">
           <div className="ai-accounts-toggle-meta">
             <div className="ai-accounts-toggle-title-row">
-              <span className="ai-accounts-toggle-title">自动切换账户</span>
-              <span className="ai-accounts-beta-pill">测试版</span>
+              <span className="ai-accounts-toggle-title">{t("panel.toggles.autoSwitchTitle")}</span>
+              <span className="ai-accounts-beta-pill">{t("panel.toggles.beta")}</span>
             </div>
             <p className="ai-accounts-toggle-desc">
-              默认关闭。开启后，仅当回合遇到用量上限/速率限制时，将当前账号标记为冷却并按优先级切换至下一个可用账户。建议仅用于个人多订阅或工作/个人账号正常切换，请勿用于高频自动化刷额度。
+              {t("panel.toggles.autoSwitchDesc")}
             </p>
           </div>
           <button
@@ -506,7 +512,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             className={`switch-btn ${snapshot?.autoSwitchEnabled ? "on" : ""}`}
             disabled={loading || busyKey === "settings:autoSwitch"}
             onClick={() => void handleToggleAutoSwitch()}
-            aria-label="自动切换账户"
+            aria-label={t("panel.toggles.autoSwitchTitle")}
           >
             <span className="switch-knob" />
           </button>
@@ -515,10 +521,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         <div className="ai-accounts-toggle-card">
           <div className="ai-accounts-toggle-meta">
             <div className="ai-accounts-toggle-title-row">
-              <span className="ai-accounts-toggle-title">Codex 多账号共享对话历史</span>
+              <span className="ai-accounts-toggle-title">{t("panel.toggles.shareCodexTitle")}</span>
             </div>
             <p className="ai-accounts-toggle-desc">
-              开启后，托管 Codex 账号将链接到系统 ~/.codex 的 sessions 目录，切换账号后仍可延续历史会话与技能配置。
+              {t("panel.toggles.shareCodexDesc")}
             </p>
           </div>
           <button
@@ -526,14 +532,13 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             className={`switch-btn ${snapshot?.shareCodexHistory !== false ? "on" : ""}`}
             disabled={loading || busyKey === "settings:shareCodexHistory"}
             onClick={() => void handleToggleCodexHistory()}
-            aria-label="Codex 多账号共享对话历史"
+            aria-label={t("panel.toggles.shareCodexTitle")}
           >
             <span className="switch-knob" />
           </button>
         </div>
       </div>
 
-      {/* Search & Refresh bar */}
       <div className="ai-accounts-toolbar">
         <div className="ai-accounts-search-wrap">
           <span className="ai-accounts-search-icon">
@@ -542,7 +547,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
           <input
             type="text"
             className="input ai-accounts-search-input"
-            placeholder="搜索所有提供商和账户…"
+            placeholder={t("panel.toolbar.searchPlaceholder")}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -559,22 +564,21 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                 onRefreshRuntimes(true),
               ]);
               setSnapshot(data);
-              onToast("已刷新所有 AI 账户状态与额度");
+              onToast(t("panel.toasts.refreshAllDone"));
             } catch (err) {
-              onToast(`刷新失败：${err instanceof Error ? err.message : String(err)}`);
+              onToast(t("panel.toasts.refreshFailed", { error: err instanceof Error ? err.message : String(err) }));
             } finally {
               setRefreshing(false);
             }
           }}
         >
-          <IconRefresh size={13} /> {refreshing ? "刷新中..." : "刷新状态与额度"}
+          <IconRefresh size={13} /> {refreshing ? t("panel.toolbar.refreshing") : t("panel.toolbar.refreshAll")}
         </button>
       </div>
 
-      {/* Provider accordions */}
       {loading && !snapshot ? (
         <div className="settings-card subtle">
-          <p className="settings-card-desc">正在读取本机 AI 账户状态…</p>
+          <p className="settings-card-desc">{t("panel.loading")}</p>
         </div>
       ) : (
         <div className="ai-accounts-provider-stack">
@@ -615,7 +619,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                       <RuntimeBrandIcon type={group.provider} size={16} />
                     </span>
                     <span className="ai-provider-name">{group.displayName}</span>
-                    <span className="ai-provider-count" title="已保存的托管账号数">
+                    <span className="ai-provider-count" title={t("panel.provider.countTitle")}>
                       <IconUser size={12} />
                       {group.accounts.length}
                     </span>
@@ -629,7 +633,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     onClick={(e) => e.stopPropagation()}
                   >
                     {headerQuotaBuckets.length > 0 ? (
-                      <div className="ai-header-quota-stack" title="当前激活账号的周期剩余额度">
+                      <div className="ai-header-quota-stack" title={t("panel.quota.headerTooltip")}>
                         {headerQuotaBuckets.map((b) => (
                           <div key={b.id} className="ai-header-quota-row">
                             <span className="ai-header-quota-label">{b.label}</span>
@@ -639,7 +643,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 style={{ width: `${remainingPercent(b)}%` }}
                               />
                             </span>
-                            <span className="ai-header-quota-pct">剩余 {formatRemainingPercent(b)}%</span>
+                            <span className="ai-header-quota-pct">{t("panel.quota.remaining", { percent: formatRemainingPercent(b) })}</span>
                           </div>
                         ))}
                       </div>
@@ -656,7 +660,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                       <button
                         type="button"
                         className="icon-btn ai-provider-icon-btn"
-                        title={`刷新 ${group.displayName} 额度`}
+                        title={t("panel.quota.refreshProviderTitle", { provider: group.displayName })}
                         disabled={isProviderQuotaLoading}
                         onClick={() => void handleRefreshProviderQuota(group.provider, true)}
                       >
@@ -667,7 +671,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     <button
                       type="button"
                       className="icon-btn ai-provider-icon-btn"
-                      title={`添加 ${group.displayName} 账号`}
+                      title={t("panel.provider.addAccountTitle", { provider: group.displayName })}
                       disabled={Boolean(busyKey)}
                       onClick={() =>
                         void handleStartLogin(
@@ -682,7 +686,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     <button
                       type="button"
                       className="icon-btn ai-provider-icon-btn"
-                      aria-label={isOpen ? "收起" : "展开"}
+                      aria-label={isOpen ? t("panel.provider.collapse") : t("panel.provider.expand")}
                       onClick={() =>
                         setExpanded((prev) => ({ ...prev, [group.provider]: !prev[group.provider] }))
                       }
@@ -699,19 +703,18 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     {!cliAvailable && (
                       <div className="ai-account-cli-missing">
                         <span>
-                          此主机上尚未检测到 {group.displayName} CLI，可在「设置 → 智能体 CLI」中一键安装。
+                          {t("panel.provider.cliMissing", { provider: group.displayName })}
                         </span>
                         <button
                           type="button"
                           className="btn sm"
                           onClick={() => void onRefreshRuntimes(true)}
                         >
-                          再次检查
+                          {t("panel.provider.recheck")}
                         </button>
                       </div>
                     )}
 
-                    {/* Antigravity live host credential notice (only show when unsigned or not yet saved) */}
                     {group.isolationMode === "native-vault" &&
                       (!group.currentNativeAccount || !group.currentNativeAccount.matchedAccountId) && (
                         <div className="ai-account-native-card">
@@ -719,17 +722,18 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             <div className="ai-account-native-text">
                               {group.currentNativeAccount ? (
                                 <>
-                                  <strong>本机当前 agy 登录：</strong>
-                                  {group.currentNativeAccount.email || "Google 账号"}
+                                  <strong>{t("panel.native.currentPrefix")}</strong>
+                                  {group.currentNativeAccount.email || t("panel.native.defaultGoogle")}
                                   {group.currentNativeAccount.tierLabel
                                     ? ` · ${group.currentNativeAccount.tierLabel}`
                                     : ""}
-                                  （尚未保存到多账号列表）
+                                  {t("panel.native.unsavedSuffix")}
                                 </>
                               ) : (
                                 <>
-                                  尚未检测到本机 agy 登录凭证。要添加账户，请点击下方「启动 agy 登录新账户」或在 agy 中运行{" "}
-                                  <code>/logout</code> 重新登录后点击「保存当前登录」。
+                                  {t("panel.native.notDetectedBefore")}
+                                  <code>/logout</code>
+                                  {t("panel.native.notDetectedAfter")}
                                 </>
                               )}
                             </div>
@@ -740,7 +744,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                               onClick={() => void handleImportCurrent("antigravity")}
                             >
                               <IconKey size={13} />{" "}
-                              {busyKey === "import:antigravity" ? "保存中..." : "保存当前登录"}
+                              {busyKey === "import:antigravity" ? t("panel.native.saving") : t("panel.native.saveCurrent")}
                             </button>
                           </div>
                           {group.currentNativeAccount && (
@@ -749,21 +753,20 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                         </div>
                       )}
 
-                    {/* Active login progress card */}
                     {activeLogin && (
                       <div className="ai-account-login-box">
                         <div className="ai-account-login-head">
                           <span className="ai-account-login-title">
                             {activeLogin.status === "success"
-                              ? "账号授权登录成功"
+                              ? t("panel.login.statusSuccess")
                               : activeLogin.status === "failed"
-                                ? "账号登录未完成"
-                                : "正在等待新账号完成授权…"}
+                                ? t("panel.login.statusFailed")
+                                : t("panel.login.statusWaiting")}
                           </span>
                           <button
                             type="button"
                             className="icon-btn"
-                            title="关闭/取消登录"
+                            title={t("panel.login.closeTitle")}
                             onClick={() => void handleCancelLogin(group.provider)}
                           >
                             <IconClose size={13} />
@@ -777,9 +780,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             <button
                               type="button"
                               className="btn sm"
-                              onClick={() => void copyText(activeLogin.command, "登录命令")}
+                              onClick={() => void copyText(activeLogin.command, t("panel.login.copyCommandLabel"))}
                             >
-                              <IconCopy size={12} /> 复制命令
+                              <IconCopy size={12} /> {t("panel.login.copyCommand")}
                             </button>
                           </div>
                         )}
@@ -790,9 +793,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             <button
                               type="button"
                               className="btn-ghost sm"
-                              onClick={() => void copyText(activeLogin.userCode!, "设备验证码")}
+                              onClick={() => void copyText(activeLogin.userCode!, t("panel.login.copyCodeLabel"))}
                             >
-                              <IconCopy size={12} /> 复制
+                              <IconCopy size={12} /> {t("panel.login.copyCode")}
                             </button>
                           </div>
                         )}
@@ -806,14 +809,14 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 rel="noreferrer"
                                 className="btn primary sm"
                               >
-                                <IconExternalLink size={12} /> 打开浏览器登录
+                                <IconExternalLink size={12} /> {t("panel.login.openBrowser")}
                               </a>
                               <button
                                 type="button"
                                 className="btn sm"
-                                onClick={() => void copyText(activeLogin.loginUrl!, "登录链接")}
+                                onClick={() => void copyText(activeLogin.loginUrl!, t("panel.login.copyLinkLabel"))}
                               >
-                                <IconCopy size={12} /> 复制链接
+                                <IconCopy size={12} /> {t("panel.login.copyLink")}
                               </button>
                             </>
                           )}
@@ -828,10 +831,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                   delete next[group.provider];
                                   return next;
                                 });
-                                onToast("已刷新账号登录状态");
+                                onToast(t("panel.toasts.loginStatusRefreshed"));
                               }}
                             >
-                              <IconCheck size={12} /> 已完成登录，刷新状态
+                              <IconCheck size={12} /> {t("panel.login.doneAndRefresh")}
                             </button>
                           )}
                           {group.isolationMode === "native-vault" && (
@@ -840,7 +843,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                               className="btn sm"
                               onClick={() => void handleImportCurrent("antigravity")}
                             >
-                              <IconCheck size={12} /> 登录完成后保存
+                              <IconCheck size={12} /> {t("panel.login.doneAndSave")}
                             </button>
                           )}
                           {activeLogin.status === "waiting" && (
@@ -849,24 +852,22 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                               className="btn-ghost sm"
                               onClick={() => void handleCancelLogin(group.provider)}
                             >
-                              取消
+                              {t("panel.login.cancel")}
                             </button>
                           )}
                         </div>
                       </div>
                     )}
 
-                    {/* Account rows */}
                     <div className="ai-account-list">
-                      {/* System default row for env-isolated providers */}
                       {group.isolationMode === "env-home" && (
                         <div className={`ai-account-row ${isSystemDefaultActive ? "active" : ""}`}>
                           <div className="ai-account-row-top">
                             <div className="ai-account-main">
                               <div className="ai-account-title-row">
-                                <span className="ai-account-title">系统默认</span>
+                                <span className="ai-account-title">{t("panel.account.systemDefault")}</span>
                                 {isSystemDefaultActive && (
-                                  <span className="ai-account-badge current">当前使用</span>
+                                  <span className="ai-account-badge current">{t("panel.account.currentBadge")}</span>
                                 )}
                                 {group.systemDefaultStatus?.planLabel && (
                                   <span className="ai-account-badge plan">
@@ -876,10 +877,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 {group.systemDefaultStatus && (
                                   <span
                                     className={`ai-account-badge ${
-                                      authStateBadge(group.systemDefaultStatus.authState).tone
+                                      authStateBadge(group.systemDefaultStatus.authState, t as (k: string) => string).tone
                                     }`}
                                   >
-                                    {authStateBadge(group.systemDefaultStatus.authState).label}
+                                    {authStateBadge(group.systemDefaultStatus.authState, t as (k: string) => string).label}
                                   </span>
                                 )}
                               </div>
@@ -887,7 +888,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 <span>
                                   {group.systemDefaultStatus?.email ||
                                     group.systemDefaultStatus?.detail ||
-                                    "使用本机默认 CLI 配置文件"}
+                                    t("panel.account.systemDefaultDesc")}
                                 </span>
                               </div>
                             </div>
@@ -899,7 +900,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                   disabled={Boolean(busyKey)}
                                   onClick={() => void handleSelectAccount(group.provider, null)}
                                 >
-                                  切换使用
+                                  {t("panel.account.switchTo")}
                                 </button>
                               )}
                               {group.provider === "opencode" &&
@@ -908,10 +909,10 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     type="button"
                                     className="btn sm"
                                     disabled={busyKey === `import:${group.provider}`}
-                                    title="将系统默认 API Key 配置复制为一个独立的托管配置"
+                                    title={t("panel.account.importManagedTitle")}
                                     onClick={() => void handleImportCurrent(group.provider)}
                                   >
-                                    导入为托管配置
+                                    {t("panel.account.importManaged")}
                                   </button>
                                 )}
                             </div>
@@ -920,10 +921,9 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                         </div>
                       )}
 
-                      {/* Managed accounts */}
                       {group.accounts.map((account, idx) => {
                         const isActive = group.activeAccountId === account.id;
-                        const badge = authStateBadge(account.authState);
+                        const badge = authStateBadge(account.authState, t as (k: string) => string);
                         const cooldownText = formatCooldownRemaining(account.cooldownUntil);
                         const title = accountPrimaryLabel(account);
                         const showSubEmail = Boolean(account.displayName && account.email);
@@ -954,7 +954,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     {title}
                                   </span>
                                   {isActive && (
-                                    <span className="ai-account-badge current">当前使用</span>
+                                    <span className="ai-account-badge current">{t("panel.account.currentBadge")}</span>
                                   )}
                                   {account.planLabel && (
                                     <span className="ai-account-badge plan">{account.planLabel}</span>
@@ -963,14 +963,14 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     {badge.label}
                                   </span>
                                   {account.paused && (
-                                    <span className="ai-account-badge muted">已暂停自动切换</span>
+                                    <span className="ai-account-badge muted">{t("panel.account.pausedBadge")}</span>
                                   )}
                                   {cooldownText && (
                                     <span
                                       className="ai-account-badge warn"
-                                      title={account.cooldownReason || "已达用量上限冷却中"}
+                                      title={account.cooldownReason || t("panel.account.cooldownTitle")}
                                     >
-                                      冷却中 · 约 {cooldownText}
+                                      {t("panel.account.cooldownBadge", { time: cooldownText })}
                                     </span>
                                   )}
                                 </div>
@@ -979,7 +979,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     {showSubEmail && <span>{account.email}</span>}
                                     {subDetail && <span>{subDetail}</span>}
                                     {keyMask && <span className="mono">{keyMask}</span>}
-                                    {group.accounts.length > 1 && <span>优先级 #{idx + 1}</span>}
+                                    {group.accounts.length > 1 && <span>{t("panel.account.priority", { index: idx + 1 })}</span>}
                                   </div>
                                 )}
                               </div>
@@ -992,7 +992,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     disabled={Boolean(busyKey)}
                                     onClick={() => void handleSelectAccount(group.provider, account.id)}
                                   >
-                                    切换使用
+                                    {t("panel.account.switchTo")}
                                   </button>
                                 )}
                                 {cooldownText && (
@@ -1002,7 +1002,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     disabled={busyKey === `cooldown:${account.id}`}
                                     onClick={() => void handleClearCooldown(group.provider, account)}
                                   >
-                                    解除冷却
+                                    {t("panel.account.clearCooldown")}
                                   </button>
                                 )}
                                 {isCustomApi ? (
@@ -1011,18 +1011,18 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                       type="button"
                                       className="btn-ghost sm"
                                       disabled={Boolean(busyKey)}
-                                      title="测试第三方 API 连通性与鉴权"
+                                      title={t("panel.account.testTitle")}
                                       onClick={() =>
                                         void handleTestCustomApiAccount(group.provider, account)
                                       }
                                     >
-                                      {busyKey === `test:${account.id}` ? "测试中…" : "测试连接"}
+                                      {busyKey === `test:${account.id}` ? t("panel.account.testing") : t("panel.account.test")}
                                     </button>
                                     <button
                                       type="button"
                                       className="btn-ghost sm"
                                       disabled={Boolean(busyKey)}
-                                      title="编辑第三方 API 配置"
+                                      title={t("panel.account.editTitle")}
                                       onClick={() =>
                                         setCustomApiModal({
                                           provider: group.provider,
@@ -1031,7 +1031,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                         })
                                       }
                                     >
-                                      编辑
+                                      {t("panel.account.edit")}
                                     </button>
                                   </>
                                 ) : (
@@ -1040,7 +1040,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                       type="button"
                                       className="btn-ghost sm"
                                       disabled={Boolean(busyKey)}
-                                      title="重新登录或刷新此账号的凭证"
+                                      title={t("panel.account.reloginTitle")}
                                       onClick={() =>
                                         void handleStartLogin(group.provider, {
                                           accountId: account.id,
@@ -1048,7 +1048,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                         })
                                       }
                                     >
-                                      重新登录
+                                      {t("panel.account.relogin")}
                                     </button>
                                   )
                                 )}
@@ -1057,7 +1057,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     <button
                                       type="button"
                                       className="icon-btn ai-provider-icon-btn"
-                                      title="提高自动切换优先级"
+                                      title={t("panel.account.moveUpTitle")}
                                       disabled={idx === 0 || Boolean(busyKey)}
                                       onClick={() =>
                                         void handleMoveAccount(group.provider, group.accounts, idx, -1)
@@ -1068,7 +1068,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     <button
                                       type="button"
                                       className="icon-btn ai-provider-icon-btn"
-                                      title="降低自动切换优先级"
+                                      title={t("panel.account.moveDownTitle")}
                                       disabled={idx === group.accounts.length - 1 || Boolean(busyKey)}
                                       onClick={() =>
                                         void handleMoveAccount(group.provider, group.accounts, idx, 1)
@@ -1081,7 +1081,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 <button
                                   type="button"
                                   className="icon-btn ai-provider-icon-btn"
-                                  title="重命名别名"
+                                  title={t("panel.account.renameTitle")}
                                   disabled={Boolean(busyKey)}
                                   onClick={() => void handleRenameAccount(group.provider, account)}
                                 >
@@ -1090,7 +1090,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 <button
                                   type="button"
                                   className="icon-btn ai-provider-icon-btn"
-                                  title={account.paused ? "恢复参与自动切换" : "暂停参与自动切换"}
+                                  title={account.paused ? t("panel.account.resumeTitle") : t("panel.account.pauseTitle")}
                                   disabled={Boolean(busyKey)}
                                   onClick={() => void handleTogglePause(group.provider, account)}
                                 >
@@ -1099,7 +1099,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                 <button
                                   type="button"
                                   className="icon-btn ai-provider-icon-btn danger"
-                                  title="移除此账号"
+                                  title={t("panel.account.removeTitle")}
                                   disabled={Boolean(busyKey)}
                                   onClick={() => void handleRemoveAccount(group.provider, account)}
                                 >
@@ -1113,7 +1113,6 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                       })}
                     </div>
 
-                    {/* Footer quick actions */}
                     <div className="ai-account-footer-actions">
                       <button
                         type="button"
@@ -1128,8 +1127,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                       >
                         <IconPlus size={13} />{" "}
                         {group.isolationMode === "native-vault"
-                          ? "启动 agy 登录新账户"
-                          : "添加新账号"}
+                          ? t("panel.footer.agyLogin")
+                          : t("panel.footer.addAccount")}
                       </button>
 
                       {group.supportsCustomApi && (
@@ -1145,7 +1144,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             })
                           }
                         >
-                          <IconPlug size={13} /> 接入第三方 API
+                          <IconPlug size={13} /> {t("panel.footer.connectCustomApi")}
                         </button>
                       )}
 
@@ -1158,7 +1157,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             void handleStartLogin(group.provider, { mode: "device" })
                           }
                         >
-                          <IconKey size={13} /> 设备码登录
+                          <IconKey size={13} /> {t("panel.footer.deviceLogin")}
                         </button>
                       )}
 
@@ -1171,7 +1170,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             void handleStartLogin(group.provider, { mode: "terminal" })
                           }
                         >
-                          <IconTerminal size={13} /> 在终端登录
+                          <IconTerminal size={13} /> {t("panel.footer.terminalLogin")}
                         </button>
                       )}
 
@@ -1182,7 +1181,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                           disabled={isProviderQuotaLoading}
                           onClick={() => void handleRefreshProviderQuota(group.provider, true)}
                         >
-                          <IconRefresh size={13} /> {isProviderQuotaLoading ? "查询额度中..." : "刷新额度"}
+                          <IconRefresh size={13} /> {isProviderQuotaLoading ? t("panel.quota.refreshing") : t("panel.quota.refresh")}
                         </button>
                       )}
                     </div>
@@ -1206,8 +1205,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             void onRefreshRuntimes(true);
             onToast(
               isEdit
-                ? `已更新第三方 API 账户「${accountPrimaryLabel(savedAccount)}」`
-                : `已接入第三方 API 账户「${accountPrimaryLabel(savedAccount)}」`
+                ? t("panel.toasts.customApiUpdated", { label: accountPrimaryLabel(savedAccount) })
+                : t("panel.toasts.customApiCreated", { label: accountPrimaryLabel(savedAccount) })
             );
           }}
         />

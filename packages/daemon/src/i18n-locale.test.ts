@@ -1,0 +1,94 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startDaemonServer, type DaemonInstance } from "./server.js";
+
+describe("daemon i18n locale support", () => {
+  let tmpDir: string;
+  let daemon: DaemonInstance;
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "haoagent-i18n-"));
+    daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tmpDir,
+      dbPath: path.join(tmpDir, "haoagent.db"),
+      seedDefaults: false,
+      watchMemoryFiles: false,
+      warmupRuntimes: false,
+    });
+  });
+
+  afterEach(async () => {
+    await daemon.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("persists uiLocale via PATCH /api/v1/settings", async () => {
+    const patchRes = await fetch(`${daemon.baseUrl}/api/v1/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ uiLocale: "en-US" }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as { settings: { uiLocale?: string } };
+    expect(patchBody.settings.uiLocale).toBe("en-US");
+
+    const infoRes = await fetch(`${daemon.baseUrl}/api/v1/system/info`);
+    expect(infoRes.status).toBe(200);
+    const infoBody = (await infoRes.json()) as { settings: { uiLocale?: string } };
+    expect(infoBody.settings.uiLocale).toBe("en-US");
+  });
+
+  it("returns coded API errors localized by X-HaoAgent-Locale header", async () => {
+    const enRes = await fetch(`${daemon.baseUrl}/api/v1/channels/missing-channel/side-chats`, {
+      headers: { "X-HaoAgent-Locale": "en-US" },
+    });
+    expect(enRes.status).toBe(404);
+    const enBody = (await enRes.json()) as { code?: string; error?: string };
+    expect(enBody.code).toBe("session.parentNotFound");
+    expect(enBody.error).toBe("Parent session no longer exists");
+
+    const zhRes = await fetch(`${daemon.baseUrl}/api/v1/channels/missing-channel/side-chats`, {
+      headers: { "X-HaoAgent-Locale": "zh-CN" },
+    });
+    expect(zhRes.status).toBe(404);
+    const zhBody = (await zhRes.json()) as { code?: string; error?: string };
+    expect(zhBody.code).toBe("session.parentNotFound");
+    expect(zhBody.error).toBe("父会话已不存在");
+  });
+
+  it("returns CodedError for reserved MCP server name in request locale", async () => {
+    const res = await fetch(`${daemon.baseUrl}/api/v1/mcp-servers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-HaoAgent-Locale": "en-US",
+      },
+      body: JSON.stringify({
+        name: "haoagent-hub",
+        transport: "http",
+        url: "http://127.0.0.1:9999/mcp",
+      }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code?: string; error?: string };
+    expect(body.code).toBe("mcp.reservedName");
+    expect(body.error).toContain("reserved for the built-in hub service");
+  });
+
+  it("seeds defaults in the requested locale only when DB is empty", () => {
+    daemon.botRegistry.seedDefaultsIfEmpty("en-US");
+    const bots = daemon.botRegistry.listBots();
+    const master = bots.find((b) => b.id === "bot_master");
+    expect(master?.name).toBe("Hao Master (Main Bot)");
+    const group = daemon.collabEngine.getChannel("ch_grp_default");
+    expect(group?.name).toBe("Multi-Bot Collaboration");
+
+    // Calling again with a different locale must NOT overwrite existing rows.
+    daemon.botRegistry.seedDefaultsIfEmpty("zh-CN");
+    expect(daemon.botRegistry.getBot("bot_master")?.name).toBe("Hao Master (Main Bot)");
+    expect(daemon.collabEngine.getChannel("ch_grp_default")?.name).toBe("Multi-Bot Collaboration");
+  });
+});

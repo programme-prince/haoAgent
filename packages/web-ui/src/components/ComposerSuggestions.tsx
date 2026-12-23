@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { ComposerSuggestion } from "@haoagent/shared";
 import { IconClose, IconRefresh, IconSparkles } from "../icons.js";
 
@@ -14,15 +15,16 @@ export interface ComposerSuggestionsProps {
  * 点击只把文本填进输入框、不直接发送；「×」把整组建议记为忽略并隐藏。
  */
 export function ComposerSuggestions({ suggestions, loading, onPick, onDismiss, onRefresh }: ComposerSuggestionsProps) {
+  const { t } = useTranslation("activity");
   if (!loading && suggestions.length === 0) return null;
   return (
-    <div className="composer-suggestions" role="group" aria-label="下一步建议">
+    <div className="composer-suggestions" role="group" aria-label={t("suggestions.aria")}>
       <span className="composer-suggestions-label">
         <IconSparkles size={12} />
-        <span>接下来可以</span>
+        <span>{t("suggestions.label")}</span>
       </span>
       {loading ? (
-        <span className="composer-suggestions-loading">正在根据上下文生成…</span>
+        <span className="composer-suggestions-loading">{t("suggestions.loading")}</span>
       ) : (
         <div className="composer-suggestions-list">
           {suggestions.map((item) => (
@@ -30,7 +32,11 @@ export function ComposerSuggestions({ suggestions, loading, onPick, onDismiss, o
               key={item.text}
               type="button"
               className="composer-suggestion-chip"
-              title={item.reason ? `依据：${item.reason}\n点击填入输入框，可继续编辑后发送` : "点击填入输入框，可继续编辑后发送"}
+              title={
+                item.reason
+                  ? t("suggestions.chipTitleWithReason", { reason: item.reason })
+                  : t("suggestions.chipTitle")
+              }
               onClick={() => onPick(item.text)}
             >
               <span className="composer-suggestion-text">{item.text}</span>
@@ -43,8 +49,8 @@ export function ComposerSuggestions({ suggestions, loading, onPick, onDismiss, o
         <button
           type="button"
           className="composer-suggestions-icon-btn"
-          title="重新生成建议"
-          aria-label="重新生成建议"
+          title={t("suggestions.refresh")}
+          aria-label={t("suggestions.refresh")}
           disabled={loading}
           onClick={onRefresh}
         >
@@ -53,8 +59,8 @@ export function ComposerSuggestions({ suggestions, loading, onPick, onDismiss, o
         <button
           type="button"
           className="composer-suggestions-icon-btn"
-          title="忽略这组建议"
-          aria-label="忽略这组建议"
+          title={t("suggestions.dismiss")}
+          aria-label={t("suggestions.dismiss")}
           onClick={onDismiss}
         >
           <IconClose size={12} />

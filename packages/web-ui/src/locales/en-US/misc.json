@@ -1,0 +1,341 @@
+{
+  "tokenBadge": {
+    "milestones": {
+      "1m": {
+        "shortValue": "1M",
+        "headlineNumber": "1M",
+        "title": "1M Token Badge",
+        "tierName": "Celadon Dawn"
+      },
+      "10m": {
+        "shortValue": "10M",
+        "headlineNumber": "10M",
+        "title": "10M Token Badge",
+        "tierName": "Champagne Stone"
+      },
+      "100m": {
+        "shortValue": "100M",
+        "headlineNumber": "100M",
+        "title": "100M Token Badge",
+        "tierName": "Gilded Jade"
+      },
+      "1b": {
+        "shortValue": "1B",
+        "headlineNumber": "1B",
+        "title": "1B Token Badge",
+        "tierName": "Obsidian Amethyst"
+      },
+      "10b": {
+        "shortValue": "10B",
+        "headlineNumber": "10B",
+        "title": "10B Token Badge",
+        "tierName": "Astral Legend"
+      }
+    },
+    "stars": {
+      "1": "1-Star Forged",
+      "2": "2-Star Gilded",
+      "3": "3-Star Masterwork"
+    },
+    "format": {
+      "date": "{{month}} {{day}}, {{year}}",
+      "compactYi": "{{value}}B",
+      "compactWan": "{{value}}M",
+      "liveYi": "{{value}}B",
+      "liveWan": "{{value}}M",
+      "etaWithinDay": "At your recent pace, unlocks within 1 day",
+      "etaDays": "At your recent pace, unlocks in ~{{days}} days",
+      "etaMonths": "At your recent pace, unlocks in ~{{months}} months",
+      "etaYears": "At your recent pace, unlocks in ~{{years}} years"
+    },
+    "export": {
+      "canvasError": "Unable to create canvas context",
+      "blobError": "Failed to render high-resolution badge image",
+      "clipboardUnsupported": "Direct image copy is not supported here. Click \"Save badge\" to download PNG.",
+      "titleLive": "{{total}} Total Tokens",
+      "greeting": "Congratulations",
+      "leadLive": "Your cross-platform usage in haoAgent has reached {{total}} tokens.",
+      "leadUnlocked": "Your cross-platform usage in haoAgent has surpassed {{headline}} tokens.",
+      "leadPreview": "Surpass {{headline}} cross-platform tokens to unlock this commemorative badge.",
+      "thanksLine1": "Thank you for continuing to use haoAgent,",
+      "thanksLine2": "exploring, creating, and achieving more with multi-agents.",
+      "dateLive": "{{date}} · Live stats",
+      "datePreview": "Preview · {{total}} tokens total",
+      "footer": "haoAgent · Cross-platform multi-agent workbench"
+    },
+    "modal": {
+      "toastSavedLive": "Saved \"{{total}} Total Tokens\" HD PNG",
+      "toastSavedMilestone": "Saved \"{{title}}\" HD PNG",
+      "toastSaveFailed": "Failed to save badge",
+      "toastCopied": "Copied HD badge image to clipboard — ready to paste",
+      "toastCopyFailed": "Failed to copy badge image. Please try saving as PNG.",
+      "previewChip": "Preview · {{tier}}",
+      "closeAria": "Close commemorative badge dialog",
+      "closeTitle": "Close (Esc)",
+      "modeSwitchAria": "Switch badge display mode",
+      "modeLive": "Live · {{value}}",
+      "modeMilestone": "Milestone · {{value}}",
+      "prevAria": "Previous badge tier",
+      "prevTitle": "View previous badge tier (←)",
+      "nextAria": "Next badge tier",
+      "nextTitle": "View next badge tier (→)",
+      "liveCopyLead": "Your cross-platform usage in haoAgent has reached",
+      "liveCopyTokenSuffix": "tokens",
+      "liveCopyStarWrap": " ({{starLabel}})",
+      "liveCopyNextStarBefore": "Until next forging star (",
+      "liveCopyNextStarMiddle": "):",
+      "liveCopyNextStarAfter": " remaining — keep creating with multi-agents.",
+      "liveCopyMaxStars": "All stars forged for this tier — racing toward the next milestone.",
+      "unlockedCopyBefore": "Your cross-platform usage in haoAgent has surpassed",
+      "unlockedCopyAfter": "tokens.",
+      "previewCopyBefore": "Reach",
+      "previewCopyAfter": "cross-platform tokens to unlock this badge.",
+      "previewProgressBefore": "Currently at",
+      "previewProgressMiddle": "tokens ({{pct}}%),",
+      "previewProgressAfter": " remaining.",
+      "platformsTitle": "Cross-platform total: {{total}} tokens",
+      "platformItemTitle": "{{label}}: {{tokens}} tokens",
+      "dateLocked": "Locked · {{pct}}% complete",
+      "dotsAria": "Switch badge tier",
+      "dotTitleUnlocked": "{{title}} (Unlocked)",
+      "dotTitlePreview": "{{title}} (Click to preview)",
+      "saving": "Rendering…",
+      "save": "Save badge",
+      "copying": "Copying…",
+      "copied": "Copied",
+      "share": "Share"
+    },
+    "wall": {
+      "aria": "Token commemorative badge wall",
+      "title": "Token Badge Wall",
+      "count": "{{unlocked}} / {{total}} unlocked",
+      "summaryNextBefore": "Cross-platform total",
+      "summaryNextMiddle": "· {{target}} in",
+      "summaryAllDone": "All {{total}} milestones achieved · Cross-platform total",
+      "cardTitleUnlocked": "{{title}}{{starSuffix}} (Unlocked {{date}}, click to view)",
+      "cardTitleLocked": "{{title}} ({{pct}}% progress, click to preview)",
+      "passedShort": "Past {{value}}",
+      "unlockedFallback": "Unlocked",
+      "preview": "Preview",
+      "nextStarHint": "· {{remaining}} to next forging star ({{target}})",
+      "footHint": "Counts total tokens across all platforms in haoAgent. Click any badge to view or share.",
+      "pillLive": "{{value}} total",
+      "pillMilestone": "{{value}} badge",
+      "pillDefault": "Badges",
+      "pillTitleUnlocked": "View unlocked \"{{title}}\" ({{total}} cross-platform tokens)",
+      "pillTitleLocked": "{{total}} cross-platform tokens — click to preview token badges"
+    }
+  },
+  "modelPicker": {
+    "display": {
+      "remoteLoading": "Probing remote CLI…",
+      "remoteUnavailable": "Remote CLI unavailable",
+      "remoteStale": "Reselect remote model",
+      "remotePrefix": "Remote · {{label}}",
+      "remoteDefault": "Remote CLI default",
+      "cliDefault": "CLI default model"
+    },
+    "badge": {
+      "plannerExecutor": "Plan + Exec",
+      "recommended": "Recommended",
+      "recommendedTitle": "Marked as recommended model",
+      "hidden": "Hidden",
+      "hiddenTitle": "Hidden in model governance",
+      "default": "Default",
+      "details": "Info",
+      "defaultRemoteTitle": "Remote CLI default model",
+      "defaultLocalTitle": "Local CLI default model"
+    },
+    "dialogAria": "Select model and reasoning effort",
+    "head": {
+      "remote": "Remote models",
+      "local": "Models"
+    },
+    "searchPlaceholder": "Search {{count}} models...",
+    "remoteStaleNotice": "Previous model is not in the remote list. Choose another or reset to remote CLI default.",
+    "empty": {
+      "noMatch": "No matching models",
+      "remoteLoading": "Probing remote CLI…",
+      "remoteNoList": "Remote returned no model list. Only the remote CLI default is available.",
+      "localNoModels": "No available models detected. Check CLI login status and refresh."
+    },
+    "effort": {
+      "aria": "Reasoning effort",
+      "unsupported": "This model does not support reasoning effort adjustment"
+    },
+    "footer": {
+      "hideOld": "Hide hidden models",
+      "showOld": "Show hidden models ({{count}})",
+      "hintHide": "Hide",
+      "hintExpand": "Show",
+      "refreshRemote": "Refresh remote CLI",
+      "probing": "Probing…",
+      "reprobe": "Re-probe",
+      "resetBotTitle": "Clear pinned model and let the local CLI choose",
+      "resetBot": "Follow Bot default",
+      "resetLocalCli": "Follow local CLI default"
+    },
+    "trigger": {
+      "customSuffix": " (not in current model list)",
+      "title": "{{prefix}}{{label}}{{custom}} — Click to switch model and reasoning effort"
+    }
+  },
+  "orchestratorPicker": {
+    "roles": {
+      "planner": "Planner",
+      "executor": "Executor"
+    },
+    "effortGroupAria": "{{role}} reasoning effort",
+    "unavailable": "Selected model unavailable",
+    "empty": "No available models",
+    "saveFailed": "Failed to save, please try again",
+    "reselectHint": "Please select available models",
+    "scopeHint": "This session only · Applies on next send",
+    "saving": "Saving…",
+    "applied": "Applied",
+    "apply": "Apply pair"
+  },
+  "botAvatar": {
+    "animals": {
+      "cat": "Orange Cat",
+      "shiba": "Shiba",
+      "panda": "Panda",
+      "fox": "Fox",
+      "bear": "Bear",
+      "bunny": "Bunny",
+      "owl": "Owl",
+      "penguin": "Penguin",
+      "koala": "Koala",
+      "frog": "Frog"
+    },
+    "readImageFailed": "Failed to read image",
+    "invalidImageType": "Please select an image file (PNG / JPG / WebP / GIF)",
+    "imageTooLarge": "Image must be under 10 MB",
+    "processFailed": "Failed to process image",
+    "legend": "Bot Avatar",
+    "replaceCustom": "Replace custom avatar",
+    "uploadCustom": "Upload custom avatar",
+    "customActiveTitle": "Using custom uploaded avatar",
+    "customActiveHint": "Click \"Replace custom avatar\" above or pick an animal below"
+  },
+  "statusUsage": {
+    "toastRefreshed": "Refreshed quotas for all AI accounts",
+    "toastRefreshFailed": "Failed to refresh quotas: {{error}}",
+    "updatedJustNow": "Updated just now",
+    "updatedMinutesAgo": "Updated {{count}}m ago",
+    "updatedHoursAgo": "Updated {{count}}h ago",
+    "updatedDaysAgo": "Updated {{count}}d ago",
+    "bucketTitle": "{{name}} · {{pct}}% left{{reset}}",
+    "triggerAria": "{{engine}} {{label}} {{pct}}% remaining",
+    "triggerTitle": "{{engine}} · {{label}} {{pct}}% left{{reset}}\nClick to view all engines",
+    "popoverAria": "Usage across engines",
+    "popoverTitle": "Usage · All agents",
+    "refreshQuota": "Refresh quotas",
+    "manageAccountWithTokens": "Manage {{name}} accounts · {{tokens}}",
+    "manageAccount": "Manage {{name}} accounts",
+    "usageDetails": "Usage details & history",
+    "manageAccounts": "Manage accounts…"
+  },
+  "cliUpdate": {
+    "triggerUpdating": "Updating agent CLI…",
+    "triggerBusy": "Running agent CLI operation…",
+    "triggerUpdatesAvailable": "{{count}} agent CLI update(s) available",
+    "triggerFailed": "Agent CLI update failed — click for details",
+    "popoverTitle": "Agent CLI Updates",
+    "updating": "Updating…",
+    "updateAll": "Update all",
+    "close": "Close",
+    "updated": "Updated",
+    "retry": "Retry",
+    "downloadUpdate": "Update",
+    "dismiss": "Dismiss",
+    "sequentialHint": "Updates run sequentially to avoid global install conflicts",
+    "openSettings": "Open Settings"
+  },
+  "commandPalette": {
+    "reservations": {
+      "F": "Full-text search",
+      "T": "Reopen tab",
+      "N": "New group chat",
+      "V": "Paste plain text",
+      "R": "Force reload",
+      "I": "Developer tools",
+      "Z": "Redo",
+      "W": "Close window",
+      "Q": "Quit app"
+    },
+    "shortcutError": {
+      "invalidLetter": "Enter a single English letter",
+      "reserved": "Shortcut is reserved for \"{{label}}\". Choose another letter."
+    },
+    "newProjectSession": "New project session",
+    "sessionCount": "{{count}} sessions",
+    "appSettings": "App settings",
+    "workItemsBoard": "Work items board",
+    "kind": {
+      "group": "Group",
+      "project": "Project",
+      "action": "Action",
+      "new": "New",
+      "run": "Run",
+      "settings": "Settings",
+      "item": "Work item",
+      "session": "Session"
+    },
+    "sessionUnavailable": "Target session is unavailable",
+    "dialogAria": "Command palette",
+    "backAria": "Back to all commands",
+    "searchAria": "Search commands",
+    "placeholderScoped": "Filter target session or directory",
+    "placeholderAll": "Search projects, sessions, groups, settings, work items, or actions",
+    "closeAria": "Close command palette",
+    "scopePickDir": "Select directory",
+    "scopePickSession": "Select session",
+    "resultsAria": "Command results",
+    "empty": "No matching commands",
+    "itemsLoadError": "Unable to load work items. Reopen the palette.",
+    "shortcutInputAria": "Command palette shortcut letter",
+    "saveShortcut": "Save shortcut",
+    "saveShortcutError": "Unable to save local setting",
+    "searchFullText": "Search all messages",
+    "footerHints": "↑↓ Select · Enter Open · Esc Back",
+    "editShortcutAria": "Change command palette shortcut"
+  },
+  "sshHostKey": {
+    "title": "Verify Host Key",
+    "description": "First connection to this host. Verify the fingerprint below with your administrator via a trusted channel before accepting.",
+    "submitError": "Failed to send decision. Retry or cancel connection.",
+    "reject": "Reject",
+    "acceptOnce": "Accept once",
+    "acceptAndRemember": "Accept & remember"
+  },
+  "sshPassphrase": {
+    "titles": {
+      "password": "Enter Host Password",
+      "passphrase": "Enter Key Passphrase",
+      "keyboard-interactive": "Host Verification Required"
+    },
+    "labels": {
+      "password": "Password",
+      "passphrase": "Passphrase",
+      "keyboard-interactive": "Response"
+    },
+    "invalidReply": "Response contains invalid characters or exceeds 16 KB.",
+    "submitError": "Failed to send response. Retry or cancel connection.",
+    "ephemeralHint": "Used only for this connection and never written to disk.",
+    "cancel": "Cancel",
+    "continue": "Continue"
+  },
+  "inspectorSelect": {
+    "popoverAria": "Select option",
+    "searchPlaceholder": "Search options...",
+    "emptyText": "No matches",
+    "collapseOptions": "Collapse options",
+    "expandOptions": "Expand options",
+    "comboboxEmpty": "No preset matches — press Enter to use typed value"
+  },
+  "panelResize": {
+    "resizeLeft": "Resize left sidebar",
+    "resizeRight": "Resize right panel"
+  }
+}

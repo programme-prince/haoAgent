@@ -2,6 +2,8 @@ import { codeSelection, type CodeSelection } from "../code-references.js";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import { buildMonacoModelPath, detectMonacoLanguage } from "./monaco-language.js";
 import { ensureMonacoConfigured, HAOAGENT_MONACO_THEME } from "./monaco-setup.js";
 
@@ -38,6 +40,7 @@ function MonacoCodeEditorImpl({
   onSave,
   onReference,
 }: MonacoCodeEditorProps) {
+  const { t } = useTranslation("editor");
   const safeValue = typeof value === "string" ? value : "";
   const isLargeFile = safeValue.length > LARGE_FILE_CHAR_THRESHOLD;
   const editorRef = useRef<MonacoEditorNS.IStandaloneCodeEditor | null>(null);
@@ -89,7 +92,7 @@ function MonacoCodeEditorImpl({
     if (jumpRef.current) reveal(editor, jumpRef.current.line);
     editor.addAction({
       id: "haoagent.referenceSelection",
-      label: "引用到会话草稿",
+      label: i18n.t("editor:monaco.referenceSelection"),
       precondition: "editorHasSelection",
       contextMenuGroupId: "navigation",
       contextMenuOrder: 0,
@@ -189,7 +192,7 @@ function MonacoCodeEditorImpl({
         defaultValue={safeValue}
         theme={HAOAGENT_MONACO_THEME}
         options={options}
-        loading={<div className="file-pane-empty">正在加载编辑器…</div>}
+        loading={<div className="file-pane-empty">{t("monaco.loading")}</div>}
         onMount={handleMount}
         onChange={handleEditorChange}
       />

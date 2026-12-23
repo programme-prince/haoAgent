@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   GroupContextDigest,
   GroupEpochArchive,
@@ -16,6 +17,7 @@ export function GroupDigestEntry(props: {
   onOpen: () => void;
 }) {
   const { channelId, onOpen } = props;
+  const { t } = useTranslation("projects");
   const [digest, setDigest] = useState<GroupContextDigest | null>(null);
   const [archiveCount, setArchiveCount] = useState(0);
 
@@ -50,12 +52,12 @@ export function GroupDigestEntry(props: {
     <button
       type="button"
       className="btn xs group-digest-entry"
-      title="打开右侧群聊状态卡摘要（阶段归档与摘要）"
+      title={t("digest.entryTitle")}
       onClick={onOpen}
     >
-      <span>{digest ? `状态卡 · Epoch #${digest.epoch}` : "状态卡"}</span>
+      <span>{digest ? t("digest.entryWithEpoch", { epoch: digest.epoch }) : t("digest.entryLabel")}</span>
       {archiveCount > 0 && (
-        <span className="group-digest-entry-count">{archiveCount} 条归档</span>
+        <span className="group-digest-entry-count">{t("digest.archiveCount", { count: archiveCount })}</span>
       )}
     </button>
   );
@@ -67,6 +69,7 @@ export function GroupDigestPanel(props: {
   onJumpToMessage?: (messageId: string) => void;
 }) {
   const { channelId, onToast, onJumpToMessage } = props;
+  const { t } = useTranslation("projects");
   const [digest, setDigest] = useState<GroupContextDigest | null>(null);
   const [archives, setArchives] = useState<GroupEpochArchive[]>([]);
   const [archivesOpen, setArchivesOpen] = useState(false);
@@ -124,9 +127,9 @@ export function GroupDigestPanel(props: {
       });
       setDigest(res.digest);
       setEditing(false);
-      onToast?.("已保存群聊状态卡（L1）");
+      onToast?.(t("digest.savedToast"));
     } catch (err) {
-      onToast?.(err instanceof Error ? err.message : "保存失败");
+      onToast?.(err instanceof Error ? err.message : t("digest.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -139,27 +142,27 @@ export function GroupDigestPanel(props: {
       setDigest(res.digest);
       setDraftMarkdown(res.digest.digestMarkdown);
       setArchives((prev) => [res.archive, ...prev]);
-      onToast?.(`已归档至 Epoch #${res.archive.epoch} 并开启新阶段`);
+      onToast?.(t("digest.archivedToast", { epoch: res.archive.epoch }));
     } catch (err) {
-      onToast?.(err instanceof Error ? err.message : "阶段归档失败");
+      onToast?.(err instanceof Error ? err.message : t("digest.archiveFailed"));
     } finally {
       setArchiving(false);
     }
   };
 
   return (
-    <section className="ins-section group-digest-panel" aria-label="群聊上下文状态">
+    <section className="ins-section group-digest-panel" aria-label={t("digest.panelAria")}>
       <div className="group-digest-meter">
         <div className="group-digest-meter-row">
-          <span>上下文状态</span>
+          <span>{t("digest.contextState")}</span>
           <span>Epoch #{epoch}</span>
         </div>
         <div className="group-digest-meter-row">
-          <span>主 Bot 水位</span>
+          <span>{t("digest.masterWatermark")}</span>
           <span className="mono">
             {usage?.tokens != null
               ? `${formatCompactTokens(tokens)} / ${formatCompactTokens(windowLimit)} (${percent}%)`
-              : "未连接原生窗口"}
+              : t("digest.notConnected")}
           </span>
         </div>
         <div className="group-digest-bar" aria-hidden="true">
@@ -176,7 +179,7 @@ export function GroupDigestPanel(props: {
             className="group-digest-editor"
             value={draftMarkdown}
             onChange={(e) => setDraftMarkdown(e.target.value)}
-            placeholder="填写当前目标、已敲定决策、里程碑与未决项…"
+            placeholder={t("digest.placeholder")}
           />
           <div className="group-digest-actions">
             <button
@@ -185,7 +188,7 @@ export function GroupDigestPanel(props: {
               disabled={saving}
               onClick={() => void handleSave()}
             >
-              {saving ? "保存中…" : "保存状态卡"}
+              {saving ? t("digest.saving") : t("digest.save")}
             </button>
             <button
               type="button"
@@ -195,7 +198,7 @@ export function GroupDigestPanel(props: {
                 setEditing(false);
               }}
             >
-              取消
+              {t("digest.cancel")}
             </button>
           </div>
         </>
@@ -203,8 +206,8 @@ export function GroupDigestPanel(props: {
         <>
           <div className="dispatch-capsule-prompt">
             {loading && !digest
-              ? "加载中…"
-              : digest?.digestMarkdown || "暂无 L1 状态卡，积累讨论或手动归档后自动生成。"}
+              ? t("digest.loading")
+              : digest?.digestMarkdown || t("digest.empty")}
           </div>
           <div className="group-digest-actions">
             <button
@@ -215,7 +218,7 @@ export function GroupDigestPanel(props: {
                 setEditing(true);
               }}
             >
-              编辑状态卡
+              {t("digest.edit")}
             </button>
             <button
               type="button"
@@ -223,7 +226,7 @@ export function GroupDigestPanel(props: {
               disabled={archiving}
               onClick={() => void handleMilestone()}
             >
-              {archiving ? "归档中…" : "阶段归档 / 新开议题"}
+              {archiving ? t("digest.archiving") : t("digest.milestone")}
             </button>
           </div>
         </>
@@ -239,7 +242,7 @@ export function GroupDigestPanel(props: {
             style={{ background: "none", border: 0, padding: 0, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, width: "100%", textAlign: "left" }}
           >
             <span>{archivesOpen ? "▾" : "▸"}</span>
-            <span>历史阶段归档（{archives.length}）</span>
+            <span>{t("digest.historyHeader", { count: archives.length })}</span>
           </button>
           {archivesOpen && (
             <div className="group-digest-archive-list" style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
@@ -247,10 +250,10 @@ export function GroupDigestPanel(props: {
                 const isOpen = expandedArchiveId === item.id;
                 const reasonLabel =
                   item.triggerReason === "auto_watermark"
-                    ? "自动"
+                    ? t("digest.reasonAuto")
                     : item.triggerReason === "project_switch"
-                      ? "切换项目"
-                      : "手动";
+                      ? t("digest.reasonProjectSwitch")
+                      : t("digest.reasonManual");
                 return (
                   <div
                     key={item.id}
@@ -273,7 +276,7 @@ export function GroupDigestPanel(props: {
                     {isOpen && (
                       <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6 }}>
                         <div className="dispatch-capsule-prompt" style={{ margin: 0 }}>
-                          {item.summaryMarkdown || "（无摘要内容）"}
+                          {item.summaryMarkdown || t("digest.noSummary")}
                         </div>
                         {item.dividerMessageId && onJumpToMessage && (
                           <button
@@ -282,7 +285,7 @@ export function GroupDigestPanel(props: {
                             style={{ alignSelf: "flex-start" }}
                             onClick={() => onJumpToMessage(item.dividerMessageId!)}
                           >
-                            跳转分隔消息 ↗
+                            {t("digest.jumpToDivider")}
                           </button>
                         )}
                       </div>

@@ -1,5 +1,6 @@
 import { fileDrag, fileListDrag } from "../terminal-files.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   RUNTIME_SHORT_LABELS,
   type AutomationRecord,
@@ -161,6 +162,7 @@ function InlineRename({ node, style, expanded, onSubmit, onCancel, onError }: {
   onCancel: () => void;
   onError: (message: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
   const inputRef = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState(node.name);
   const [busy, setBusy] = useState(false);
@@ -188,7 +190,7 @@ function InlineRename({ node, style, expanded, onSubmit, onCancel, onError }: {
       // Keep the editor open so the typed name is not lost on a rejected rename.
       settled.current = false;
       setBusy(false);
-      onError(error instanceof Error ? error.message : "重命名失败");
+      onError(error instanceof Error ? error.message : t("inspector.renameFailed"));
       inputRef.current?.focus({ preventScroll: true });
     }
   };
@@ -205,7 +207,7 @@ function InlineRename({ node, style, expanded, onSubmit, onCancel, onError }: {
         className="ins-file-rename-input"
         value={value}
         disabled={busy}
-        aria-label={`重命名 ${node.name}`}
+        aria-label={t("inspector.renameAria", { name: node.name })}
         onChange={event => setValue(event.target.value)}
         onBlur={() => void submit()}
         onKeyDown={event => {
@@ -224,7 +226,7 @@ function InlineRename({ node, style, expanded, onSubmit, onCancel, onError }: {
   );
 }
 
-function formatNextRunShort(automations: AutomationRecord[]): string {
+function formatNextRunShort(automations: AutomationRecord[], label: (time: string) => string): string {
   const upcoming = automations
     .filter((a) => a.enabled && a.nextRunAt)
     .map((a) => Date.parse(a.nextRunAt))
@@ -234,7 +236,7 @@ function formatNextRunShort(automations: AutomationRecord[]): string {
   const dt = new Date(upcoming[0]);
   const hh = String(dt.getHours()).padStart(2, "0");
   const mm = String(dt.getMinutes()).padStart(2, "0");
-  return `下次 ${hh}:${mm}`;
+  return label(`${hh}:${mm}`);
 }
 
 export function Inspector(props: {
@@ -279,6 +281,7 @@ export function Inspector(props: {
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("inspector");
   const botMap = useMemo(() => new Map(props.bots.map((b) => [b.id, b])), [props.bots]);
   const isGroup = props.activeChannel?.type === "group";
 
@@ -512,12 +515,12 @@ export function Inspector(props: {
     }
   }, [effectiveTab, loadFiles]);
 
-  const copyText = async (text: string, label = "已复制") => {
+  const copyText = async (text: string, label = t("inspector.copied")) => {
     try {
       await navigator.clipboard.writeText(text);
       props.onToast(label);
     } catch {
-      props.onToast("复制失败");
+      props.onToast(t("inspector.copyFailed"));
     }
   };
 
@@ -526,9 +529,9 @@ export function Inspector(props: {
     try {
       await api.resetChannelSession(props.activeChannel.id, "inspector_menu");
       await props.onRefresh();
-      props.onToast("已重置当前会话");
+      props.onToast(t("inspector.resetSuccess"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "重置会话失败");
+      props.onToast(err instanceof Error ? err.message : t("inspector.resetFailed"));
     }
   };
 
@@ -594,7 +597,7 @@ export function Inspector(props: {
         await props.onExpandProjectDir(dirPath);
       } catch (err) {
         if (!isStale()) {
-          const msg = err instanceof Error ? err.message : "目录内容加载失败";
+          const msg = err instanceof Error ? err.message : t("inspector.dirLoadFailed");
           markFailed(msg);
           props.onToast(msg);
         }
@@ -605,7 +608,7 @@ export function Inspector(props: {
     }
 
     if (!listedFiles || listedFiles.source !== source) {
-      markFailed("目录状态已过期，请点击重试");
+      markFailed(t("inspector.dirStateStale"));
       return;
     }
     if (!findNode(listedFiles.tree)?.lazy) return;
@@ -621,8 +624,8 @@ export function Inspector(props: {
           : null;
       if (isStale()) return;
       if (!sub || sub.dirPath == null) {
-        markFailed("目录内容加载失败");
-        props.onToast("目录内容加载失败");
+        markFailed(t("inspector.dirLoadFailed"));
+        props.onToast(t("inspector.dirLoadFailed"));
         return;
       }
       setListedFiles((prev) =>
@@ -632,7 +635,7 @@ export function Inspector(props: {
       );
     } catch (err) {
       if (!isStale()) {
-        const msg = err instanceof Error ? err.message : "目录内容加载失败";
+        const msg = err instanceof Error ? err.message : t("inspector.dirLoadFailed");
         markFailed(msg);
         props.onToast(msg);
       }
@@ -708,7 +711,7 @@ export function Inspector(props: {
       : { kind: "bots", id: inspectedBotId };
   /** Runs one tree mutation, then refreshes whichever tree owns this view. */
   const runFileTreeAction = async (action: FileTreeAction, node: BotFileNode | undefined, name = "") => {
-    if (action !== "delete" && (!name || /[\\/]/.test(name))) throw new Error("请输入单个文件或文件夹名称");
+    if (action !== "delete" && (!name || /[\\/]/.test(name))) throw new Error(t("inspector.singleNameRequired"));
     const nodePath = node?.path ?? "";
     const parent = nodePath.slice(0, nodePath.lastIndexOf("/") + 1);
     const destination = parent + name;
@@ -757,13 +760,13 @@ export function Inspector(props: {
     if (projectView) props.onRefreshProject?.();
     else void loadFiles();
     if (result.failed === 0) {
-      props.onToast(action === "delete" ? `已删除 ${result.succeeded} 项` : `已创建 ${result.succeeded} 个副本`);
+      props.onToast(action === "delete" ? t("inspector.deletedBatch", { count: result.succeeded }) : t("inspector.duplicatedBatch", { count: result.succeeded }));
     } else {
-      const firstError = result.results.find(entry => !entry.ok)?.error || "部分操作失败";
+      const firstError = result.results.find(entry => !entry.ok)?.error || t("inspector.partialFailure");
       if (result.succeeded > 0) {
-        props.onToast(`成功 ${result.succeeded} 项，失败 ${result.failed} 项：${firstError}`);
+        props.onToast(t("inspector.batchSummary", { succeeded: result.succeeded, failed: result.failed, error: firstError }));
       } else {
-        props.onToast(`${action === "delete" ? "删除" : "创建副本"}失败：${firstError}`);
+        props.onToast(t("inspector.batchFailed", { action: t(action === "delete" ? "inspector.actionDelete" : "inspector.actionDuplicate"), error: firstError }));
       }
     }
   };
@@ -778,19 +781,19 @@ export function Inspector(props: {
     const result = await runFileTreeAction(action, node, name);
     setFileAction(null);
     if (action === "create-file" || action === "duplicate") openTreeFile(result.path, true);
-    if (action === "delete") props.onToast(`已删除「${node?.name ?? result.path}」`);
+    if (action === "delete") props.onToast(t("inspector.deletedItem", { name: node?.name ?? result.path }));
   };
   const commitRename = async (node: BotFileNode, name: string) => {
     if (name === node.name) { setRenaming(null); return; }
     await runFileTreeAction("rename", node, name);
     setRenaming(null);
-    props.onToast(`已重命名为「${name}」`);
+    props.onToast(t("inspector.renamedTo", { name }));
   };
   const openDeleteForNodes = (nodes: BotFileNode[]) => {
     if (filesReadOnly) return;
     const deletable = dedupeNestedNodes(nodes.filter(item => !isManagedNode(item)));
     if (deletable.length === 0) {
-      props.onToast("受管理文件不可删除");
+      props.onToast(t("inspector.managedDeleteDenied"));
       return;
     }
     if (deletable.length === 1) setFileAction({ action: "delete", node: deletable[0] });
@@ -803,7 +806,7 @@ export function Inspector(props: {
       return;
     }
     const text = nodes.map(item => (relative ? item.path : fileMenuAbsolutePath(item.path))).join("\n");
-    void copyText(text, `已复制 ${nodes.length} 个${relative ? "相对" : ""}路径`);
+    void copyText(text, t(relative ? "inspector.copiedRelPaths" : "inspector.copiedPaths", { count: nodes.length }));
   };
 
   const renderTreeNodes = (nodes: BotFileNode[], depth = 0): React.ReactNode => {
@@ -835,7 +838,7 @@ export function Inspector(props: {
               aria-expanded={isDir ? isExpanded : undefined}
               className={`ins-file-row${isSelected ? " selected" : ""}${isActive ? " active" : ""}`}
               style={rowStyle}
-              title={isDir ? node.name : `${node.path}（单击预览 · 双击固定 · Ctrl/Shift 多选）`}
+              title={isDir ? node.name : t("inspector.rowTitle", { path: node.path })}
               onClick={event => {
                 const modKey = event.ctrlKey || event.metaKey;
                 if (event.shiftKey) {
@@ -908,7 +911,7 @@ export function Inspector(props: {
           )}
           {isDir && isExpanded && (!node.children || node.children.length === 0) && node.lazy && (
             loadingDirs.has(node.path) ? (
-              <div className="ins-file-row ins-file-loading" style={rowStyle}>加载中…</div>
+              <div className="ins-file-row ins-file-loading" style={rowStyle}>{t("inspector.loading")}</div>
             ) : failedDirs[node.path] ? (
               <button
                 type="button"
@@ -920,7 +923,7 @@ export function Inspector(props: {
                   void expandLazyDir(node.path);
                 }}
               >
-                加载失败，点击重试
+                {t("inspector.loadFailedRetry")}
               </button>
             ) : (
               <button
@@ -932,7 +935,7 @@ export function Inspector(props: {
                   void expandLazyDir(node.path);
                 }}
               >
-                点击加载目录…
+                {t("inspector.clickToLoad")}
               </button>
             )
           )}
@@ -960,7 +963,7 @@ export function Inspector(props: {
       props.systemInfo?.settings.defaultWorkspaceRoot ||
       (props.systemInfo?.botsDir
         ? `${props.systemInfo.botsDir}\\${bot.id}\\workspace`
-        : "默认工作区")
+        : t("inspector.defaultWorkspace"))
     : "";
 
   const groupEffectiveWorkspace =
@@ -968,7 +971,7 @@ export function Inspector(props: {
       ? props.activeChannel.workspaceRoot ||
         (props.systemInfo?.groupsDir
           ? `${props.systemInfo.groupsDir}\\${props.activeChannel.id}\\workspace`
-          : "群共享工作区")
+          : t("inspector.groupWorkspace"))
       : "";
 
   const joinedGroups = useMemo(
@@ -989,7 +992,10 @@ export function Inspector(props: {
   );
 
   const enabledAutoCount = automations.filter((a) => a.enabled).length;
-  const nextAutoLabel = useMemo(() => formatNextRunShort(automations), [automations]);
+  const nextAutoLabel = useMemo(
+    () => formatNextRunShort(automations, (time) => t("inspector.nextRunShort", { time })),
+    [automations, t]
+  );
 
   const botSkillCount = useMemo(() => {
     if (!bot) return 0;
@@ -1011,9 +1017,9 @@ export function Inspector(props: {
     isGroup && props.activeChannel ? props.activeChannel.name : bot?.name ?? "";
 
   const subviewTitleMap: Record<Exclude<InspectorSubview, null>, string> = {
-    settings: "设置",
-    memory: "记忆",
-    automations: "自动化",
+    settings: t("inspector.subviews.settings"),
+    memory: t("inspector.subviews.memory"),
+    automations: t("inspector.subviews.automations"),
   };
 
   const botRuntimeLabel = bot
@@ -1023,7 +1029,7 @@ export function Inspector(props: {
 
   const groupSubtitle = useMemo(() => {
     if (!isGroup || !props.activeChannel) return "";
-    const parts: string[] = [busyGroupBot ? `${busyGroupBot.name} 运行中` : "空闲"];
+    const parts: string[] = [busyGroupBot ? t("inspector.running", { name: busyGroupBot.name }) : t("inspector.idle")];
     if (nextAutoLabel) parts.push(nextAutoLabel);
     const master = props.activeChannel.masterBotId
       ? botMap.get(props.activeChannel.masterBotId)?.name
@@ -1031,10 +1037,10 @@ export function Inspector(props: {
     if (master) {
       parts.push(master);
     } else {
-      parts.push(`${props.activeChannel.memberBotIds.length} 名成员`);
+      parts.push(t("inspector.memberCount", { count: props.activeChannel.memberBotIds.length }));
     }
     return parts.join(" · ");
-  }, [isGroup, props.activeChannel, busyGroupBot, nextAutoLabel, botMap]);
+  }, [isGroup, props.activeChannel, busyGroupBot, nextAutoLabel, botMap, t]);
 
   const botSubtitle = useMemo(() => {
     if (!bot) return "";
@@ -1044,10 +1050,10 @@ export function Inspector(props: {
 
   const hasActiveFilter = Boolean(filterBotId) || onlyNeedsYou;
 
-  const fileScopeLabel = projectView ? fileDirPath.split(/[\\/]/).filter(Boolean).pop() || "会话工作区" :
+  const fileScopeLabel = projectView ? fileDirPath.split(/[\\/]/).filter(Boolean).pop() || t("inspector.sessionWorkspace") :
     isGroup && fileScope === "group" && props.activeChannel
       ? props.activeChannel.name
-      : bot?.id || "文件";
+      : bot?.id || t("inspector.filesFallback");
 
   return (
     <aside className="inspector ins-v2" ref={asideRef}>
@@ -1073,7 +1079,7 @@ export function Inspector(props: {
               type="button"
               role="tab"
               aria-selected={effectiveTab === "overview"}
-              title="主页" aria-label="主页"
+              title={t("inspector.tabs.home")} aria-label={t("inspector.tabs.home")}
               className={`ins-pill-tab ${effectiveTab === "overview" ? "active" : ""}`}
               onClick={() => {
                 setSubview(null);
@@ -1082,14 +1088,14 @@ export function Inspector(props: {
               }}
             >
               <IconHome size={14} />
-              <span>主页</span>
+              <span>{t("inspector.tabs.home")}</span>
             </button>
             {(projectSession || !isGroup) && (
               <button
                 type="button"
                 role="tab"
                 aria-selected={effectiveTab === "files"}
-                title="文件" aria-label="文件"
+                title={t("inspector.tabs.files")} aria-label={t("inspector.tabs.files")}
                 className={`ins-pill-tab ${effectiveTab === "files" ? "active" : ""}`}
                 onClick={() => {
                   setSubview(null);
@@ -1097,14 +1103,14 @@ export function Inspector(props: {
                 }}
               >
                 <IconFile size={14} />
-                <span>文件</span>
+                <span>{t("inspector.tabs.files")}</span>
               </button>
             )}
             <button
               type="button"
               role="tab"
               aria-selected={effectiveTab === "timeline"}
-              title="时间线" aria-label="时间线"
+              title={t("inspector.tabs.timeline")} aria-label={t("inspector.tabs.timeline")}
               className={`ins-pill-tab ${effectiveTab === "timeline" ? "active" : ""}`}
               onClick={() => {
                 setSubview(null);
@@ -1112,14 +1118,14 @@ export function Inspector(props: {
               }}
             >
               <IconTimeline size={14} />
-              <span>时间线</span>
+              <span>{t("inspector.tabs.timeline")}</span>
             </button>
             {isGroup && !projectSession && (
               <button
                 type="button"
                 role="tab"
                 aria-selected={effectiveTab === "files"}
-                title="文件" aria-label="文件"
+                title={t("inspector.tabs.files")} aria-label={t("inspector.tabs.files")}
                 className={`ins-pill-tab ${effectiveTab === "files" ? "active" : ""}`}
                 onClick={() => {
                   setSubview(null);
@@ -1127,15 +1133,15 @@ export function Inspector(props: {
                 }}
               >
                 <IconFile size={14} />
-                <span>文件</span>
+                <span>{t("inspector.tabs.files")}</span>
               </button>
             )}
             {gitChannel && <>
-              <button role="tab" aria-label="Git 更改" title="Git 更改" aria-selected={effectiveTab === "git"}
+              <button role="tab" aria-label={t("inspector.tabs.gitChanges")} title={t("inspector.tabs.gitChanges")} aria-selected={effectiveTab === "git"}
                 className={`ins-pill-tab ${effectiveTab === "git" ? "active" : ""}`} onClick={() => props.onTabChange("git")}>
                 <IconGitFork size={15} /><span>Git</span>
               </button>
-              <button role="tab" aria-label="拉取请求" title="拉取请求" aria-selected={effectiveTab === "pr"}
+              <button role="tab" aria-label={t("inspector.tabs.pullRequests")} title={t("inspector.tabs.pullRequests")} aria-selected={effectiveTab === "pr"}
                 className={`ins-pill-tab ${effectiveTab === "pr" ? "active" : ""}`} onClick={() => props.onTabChange("pr")}>
                 <IconCheckSquare size={15} /><span>PR</span>
               </button>
@@ -1256,8 +1262,8 @@ export function Inspector(props: {
                       className={`ins-icon-btn ${
                         openPopover === "filter" || hasActiveFilter ? "active" : ""
                       }`}
-                      title="筛选事项"
-                      aria-label="筛选事项"
+                      title={t("inspector.filterItems")}
+                      aria-label={t("inspector.filterItems")}
                       onClick={() =>
                         setOpenPopover((v) => (v === "filter" ? null : "filter"))
                       }
@@ -1296,7 +1302,7 @@ export function Inspector(props: {
                             setOpenPopover(null);
                           }}
                         >
-                          <span className="ins-popover-item-label">只看需要你</span>
+                          <span className="ins-popover-item-label">{t("inspector.needsYouOnly")}</span>
                           <span className="ins-popover-count">{needsYouCount}</span>
                         </button>
                       </div>
@@ -1307,8 +1313,8 @@ export function Inspector(props: {
                   <button
                     type="button"
                     className="ins-icon-btn"
-                    title="群聊设置"
-                    aria-label="群聊设置"
+                    title={t("inspector.groupSettings")}
+                    aria-label={t("inspector.groupSettings")}
                     onClick={() => {
                       setOpenPopover(null);
                       setSubview("settings");
@@ -1322,8 +1328,8 @@ export function Inspector(props: {
                     <button
                       type="button"
                       className={`ins-icon-btn ${openPopover === "more" ? "active" : ""}`}
-                      title="更多"
-                      aria-label="更多"
+                      title={t("inspector.more")}
+                      aria-label={t("inspector.more")}
                       onClick={() =>
                         setOpenPopover((v) => (v === "more" ? null : "more"))
                       }
@@ -1341,7 +1347,7 @@ export function Inspector(props: {
                           }}
                         >
                           <IconPlus size={14} />
-                          <span className="ins-popover-item-label">新建工作事项</span>
+                          <span className="ins-popover-item-label">{t("inspector.createWorkItem")}</span>
                         </button>
                         <button
                           type="button"
@@ -1352,7 +1358,7 @@ export function Inspector(props: {
                           }}
                         >
                           <IconGroup size={14} />
-                          <span className="ins-popover-item-label">管理成员…</span>
+                          <span className="ins-popover-item-label">{t("inspector.manageMembers")}</span>
                         </button>
                         <button
                           type="button"
@@ -1363,7 +1369,7 @@ export function Inspector(props: {
                           }}
                         >
                           <IconRefresh size={14} />
-                          <span className="ins-popover-item-label">重置群会话</span>
+                          <span className="ins-popover-item-label">{t("inspector.resetGroupSession")}</span>
                         </button>
                         <div className="ins-popover-sep" />
                         <button
@@ -1375,7 +1381,7 @@ export function Inspector(props: {
                           }}
                         >
                           <IconTrash size={14} />
-                          <span className="ins-popover-item-label">删除群组…</span>
+                          <span className="ins-popover-item-label">{t("inspector.deleteGroup")}</span>
                         </button>
                       </div>
                     )}
@@ -1392,7 +1398,7 @@ export function Inspector(props: {
                       className="ins-active-filter-chip"
                       onClick={() => setFilterBotId("")}
                     >
-                      Bot: {botMap.get(filterBotId)?.name || filterBotId} ×
+                      {t("inspector.botLabel", { name: botMap.get(filterBotId)?.name || filterBotId })}
                     </button>
                   )}
                   {onlyNeedsYou && (
@@ -1401,7 +1407,7 @@ export function Inspector(props: {
                       className="ins-active-filter-chip"
                       onClick={() => setOnlyNeedsYou(false)}
                     >
-                      只看需要你 ×
+                      {t("inspector.needsYouChip")}
                     </button>
                   )}
                 </div>
@@ -1435,7 +1441,7 @@ export function Inspector(props: {
                   onClick={() => setSubview("automations")}
                 >
                   <span className="ins-drill-left">
-                    <span>自动化</span>
+                    <span>{t("inspector.automations")}</span>
                     {enabledAutoCount > 0 && (
                       <span className="ins-muted-count">{enabledAutoCount}</span>
                     )}
@@ -1449,7 +1455,7 @@ export function Inspector(props: {
                 >
                   <span className="ins-drill-left">
                     <IconBrain size={13} className="ins-drill-icon" />
-                    <span>长期记忆</span>
+                    <span>{t("inspector.longTermMemory")}</span>
                     {globalMemoryCount > 0 && (
                       <span className="ins-muted-count">{globalMemoryCount}</span>
                     )}
@@ -1466,7 +1472,7 @@ export function Inspector(props: {
                   <BotAvatar value={bot.avatar} size="md" />
                   <span
                     className={`ins-avatar-dot ${bot.status === "busy" ? "busy" : "idle"}`}
-                    title={bot.status === "busy" ? "运行中" : "空闲"}
+                    title={bot.status === "busy" ? t("inspector.runningSimple") : t("inspector.idle")}
                   />
                 </div>
                 <div className="ins-entity-meta">
@@ -1476,8 +1482,8 @@ export function Inspector(props: {
                   <button
                     type="button"
                     className="ins-entity-sub clickable"
-                    title={`点击复制工作区路径：${botEffectiveWorkspace}`}
-                    onClick={() => void copyText(botEffectiveWorkspace, "已复制工作区路径")}
+                    title={t("inspector.copyWorkspaceTitle", { path: botEffectiveWorkspace })}
+                    onClick={() => void copyText(botEffectiveWorkspace, t("inspector.workspaceCopied"))}
                   >
                     {botSubtitle}
                   </button>
@@ -1491,8 +1497,8 @@ export function Inspector(props: {
                       className={`ins-icon-btn ${
                         openPopover === "filter" || onlyNeedsYou ? "active" : ""
                       }`}
-                      title="筛选事项"
-                      aria-label="筛选事项"
+                      title={t("inspector.filterItems")}
+                      aria-label={t("inspector.filterItems")}
                       onClick={() =>
                         setOpenPopover((v) => (v === "filter" ? null : "filter"))
                       }
@@ -1509,7 +1515,7 @@ export function Inspector(props: {
                             setOpenPopover(null);
                           }}
                         >
-                          <span className="ins-popover-item-label">全部事项</span>
+                          <span className="ins-popover-item-label">{t("inspector.allItems")}</span>
                           {!onlyNeedsYou && <IconCheck size={13} />}
                         </button>
                         <button
@@ -1520,7 +1526,7 @@ export function Inspector(props: {
                             setOpenPopover(null);
                           }}
                         >
-                          <span className="ins-popover-item-label">只看需要你</span>
+                          <span className="ins-popover-item-label">{t("inspector.needsYouOnly")}</span>
                           <span className="ins-popover-count">{needsYouCount}</span>
                         </button>
                       </div>
@@ -1531,8 +1537,8 @@ export function Inspector(props: {
                   <button
                     type="button"
                     className="ins-icon-btn"
-                    title="Bot 设置"
-                    aria-label="Bot 设置"
+                    title={t("inspector.botSettings")}
+                    aria-label={t("inspector.botSettings")}
                     onClick={() => {
                       setOpenPopover(null);
                       setSubview("settings");
@@ -1546,8 +1552,8 @@ export function Inspector(props: {
                     <button
                       type="button"
                       className={`ins-icon-btn ${openPopover === "more" ? "active" : ""}`}
-                      title="更多"
-                      aria-label="更多"
+                      title={t("inspector.more")}
+                      aria-label={t("inspector.more")}
                       onClick={() =>
                         setOpenPopover((v) => (v === "more" ? null : "more"))
                       }
@@ -1565,18 +1571,18 @@ export function Inspector(props: {
                           }}
                         >
                           <IconPlus size={14} />
-                          <span className="ins-popover-item-label">新建工作事项</span>
+                          <span className="ins-popover-item-label">{t("inspector.createWorkItem")}</span>
                         </button>
                         <button
                           type="button"
                           className="ins-popover-item"
                           onClick={() => {
                             setOpenPopover(null);
-                            void copyText(botEffectiveWorkspace, "已复制工作区路径");
+                            void copyText(botEffectiveWorkspace, t("inspector.workspaceCopied"));
                           }}
                         >
                           <IconCopy size={14} />
-                          <span className="ins-popover-item-label">复制工作区路径</span>
+                          <span className="ins-popover-item-label">{t("inspector.copyWorkspacePath")}</span>
                         </button>
                         {props.activeChannel && (
                           <button
@@ -1588,7 +1594,7 @@ export function Inspector(props: {
                             }}
                           >
                             <IconRefresh size={14} />
-                            <span className="ins-popover-item-label">重置当前会话</span>
+                            <span className="ins-popover-item-label">{t("inspector.resetSession")}</span>
                           </button>
                         )}
                         <div className="ins-popover-sep" />
@@ -1601,7 +1607,7 @@ export function Inspector(props: {
                           }}
                         >
                           <IconExternalLink size={14} />
-                          <span className="ins-popover-item-label">在完整设置中编辑</span>
+                          <span className="ins-popover-item-label">{t("inspector.editInFullSettings")}</span>
                         </button>
                       </div>
                     )}
@@ -1617,7 +1623,7 @@ export function Inspector(props: {
                     className="ins-active-filter-chip"
                     onClick={() => setOnlyNeedsYou(false)}
                   >
-                    只看需要你 ×
+                    {t("inspector.needsYouChip")}
                   </button>
                 </div>
               )}
@@ -1645,7 +1651,7 @@ export function Inspector(props: {
                 >
                   <span className="ins-drill-left">
                     <IconZap size={13} className="ins-drill-icon" />
-                    <span>自动化</span>
+                    <span>{t("inspector.automations")}</span>
                     {enabledAutoCount > 0 && (
                       <span className="ins-muted-count">{enabledAutoCount}</span>
                     )}
@@ -1660,7 +1666,7 @@ export function Inspector(props: {
                 >
                   <span className="ins-drill-left">
                     <IconBrain size={13} className="ins-drill-icon" />
-                    <span>长期记忆</span>
+                    <span>{t("inspector.longTermMemory")}</span>
                     {globalMemoryCount > 0 && (
                       <span className="ins-muted-count">{globalMemoryCount}</span>
                     )}
@@ -1672,12 +1678,12 @@ export function Inspector(props: {
                   <button
                     type="button"
                     className="ins-drill-row"
-                    title="打开本机技能库"
+                    title={t("inspector.openSkillsTitle")}
                     onClick={() => props.onOpenSkills?.()}
                   >
                     <span className="ins-drill-left">
                       <IconSparkles size={13} className="ins-drill-icon" />
-                      <span>技能</span>
+                      <span>{t("inspector.skills")}</span>
                       {botSkillCount > 0 && (
                         <span className="ins-muted-count">{botSkillCount}</span>
                       )}
@@ -1689,12 +1695,12 @@ export function Inspector(props: {
                 <button
                   type="button"
                   className="ins-drill-row"
-                  title="打开 MCP 服务器设置"
+                  title={t("inspector.openMcpTitle")}
                   onClick={() => props.onOpenSettings?.("mcp")}
                 >
                   <span className="ins-drill-left">
                     <IconPlug size={13} className="ins-drill-icon" />
-                    <span>MCP 服务</span>
+                    <span>{t("inspector.mcpServers")}</span>
                     {enabledMcpCount > 0 && (
                       <span className="ins-muted-count">{enabledMcpCount}</span>
                     )}
@@ -1704,7 +1710,7 @@ export function Inspector(props: {
 
                 {joinedGroups.length > 0 && (
                   <div className="ins-home-groups">
-                    <div className="ins-section-label">协作群聊</div>
+                    <div className="ins-section-label">{t("inspector.groupChats")}</div>
                     {joinedGroups.map((g) => (
                       <button
                         key={g.id}
@@ -1729,7 +1735,7 @@ export function Inspector(props: {
               </div>
             </div>
           ) : (
-            <div className="ins-empty">选中一个 Bot 或协作群聊查看详情</div>
+            <div className="ins-empty">{t("inspector.emptySelection")}</div>
           )
         ) : effectiveTab === "timeline" ? (
           /* ── Tab 2: 时间线 (Collaboration Timeline) ── */
@@ -1748,13 +1754,13 @@ export function Inspector(props: {
           /* ── Tab 3 (Group Tab 2): 文件 (Minimal File Tree) ── */
           <div className="ins-files">
             {!(isGroup && fileScope === "group" && props.activeChannel) && !bot ? (
-              <div className="ins-empty">选择一个 Bot 或群聊以浏览工作区文件</div>
+              <div className="ins-empty">{t("inspector.filesEmpty")}</div>
             ) : (
               <>
                 <div className="ins-files-head">
                   <span className="ins-files-root" title={fileDirPath || fileScopeLabel}>
                     {fileScopeLabel}
-                    {listedFiles?.remote && <small className="ins-files-remote" style={{ marginLeft: 6, fontSize: 10, opacity: 0.7 }} title="远程主机项目">远程</small>}
+                    {listedFiles?.remote && <small className="ins-files-remote" style={{ marginLeft: 6, fontSize: 10, opacity: 0.7 }} title={t("inspector.remoteTitle")}>{t("inspector.remote")}</small>}
                   </span>
                   <div className="ins-files-actions">
                     {/* Scope / Expand switcher */}
@@ -1764,8 +1770,8 @@ export function Inspector(props: {
                         className={`ins-icon-btn sm ${
                           openPopover === "fileScope" ? "active" : ""
                         }`}
-                        title={isGroup ? "切换群共享区或成员目录" : "切换会话工作区或 Bot 目录"}
-                        aria-label="切换目录"
+                        title={isGroup ? t("inspector.switchGroupScopeTitle") : t("inspector.switchBotScopeTitle")}
+                        aria-label={t("inspector.switchDirAria")}
                         onClick={() =>
                           setOpenPopover((v) => (v === "fileScope" ? null : "fileScope"))
                         }
@@ -1777,7 +1783,7 @@ export function Inspector(props: {
                           {!isGroup && props.activeChannel && (
                             <button type="button" className={`ins-popover-item ${projectView ? "selected" : ""}`}
                               title={props.project?.dir} onClick={() => { setFileScope("project"); setOpenPopover(null); }}>
-                              <IconFolder size={13} /><span className="ins-popover-item-label">会话工作区</span>
+                              <IconFolder size={13} /><span className="ins-popover-item-label">{t("inspector.sessionWorkspace")}</span>
                               {projectView && <IconCheck size={13} />}
                             </button>
                           )}
@@ -1794,13 +1800,13 @@ export function Inspector(props: {
                                 }}
                               >
                                 <IconGroup size={13} />
-                                <span className="ins-popover-item-label">群共享工作区</span>
+                                <span className="ins-popover-item-label">{t("inspector.groupSharedWorkspace")}</span>
                                 {fileScope === "group" && <IconCheck size={13} />}
                               </button>
                               <div className="ins-popover-sep" />
                             </>
                           )}
-                          <div className="ins-popover-section-label">Bot 目录</div>
+                          <div className="ins-popover-section-label">{t("inspector.botDir")}</div>
                           {(isGroup ? groupMembers : props.bots).map((b) => {
                             const active =
                               fileScope === "bot" &&
@@ -1829,8 +1835,8 @@ export function Inspector(props: {
                     <button
                       type="button"
                       className="ins-icon-btn sm"
-                      title="刷新文件树"
-                      aria-label="刷新文件树"
+                      title={t("inspector.refreshTree")}
+                      aria-label={t("inspector.refreshTree")}
                       onClick={() => projectView ? props.onRefreshProject?.() : void loadFiles()}
                     >
                       <IconRefresh size={13} />
@@ -1842,8 +1848,8 @@ export function Inspector(props: {
                         className={`ins-icon-btn sm ${
                           openPopover === "fileMore" ? "active" : ""
                         }`}
-                        title="更多文件操作"
-                        aria-label="更多文件操作"
+                        title={t("inspector.moreFileOps")}
+                        aria-label={t("inspector.moreFileOps")}
                         onClick={() =>
                           setOpenPopover((v) => (v === "fileMore" ? null : "fileMore"))
                         }
@@ -1854,7 +1860,7 @@ export function Inspector(props: {
                         <div className="ins-popover align-right">
                           <button type="button" className="ins-popover-item" onClick={(event) => showFileMenu(event)}>
                             <IconFolder size={13} />
-                            <span className="ins-popover-item-label">目录操作</span>
+                            <span className="ins-popover-item-label">{t("inspector.dirOps")}</span>
                           </button>
                           {fileDirPath && (
                             <button
@@ -1862,11 +1868,11 @@ export function Inspector(props: {
                               className="ins-popover-item"
                               onClick={() => {
                                 setOpenPopover(null);
-                                void copyText(fileDirPath, "已复制目录路径");
+                                void copyText(fileDirPath, t("inspector.dirPathCopied"));
                               }}
                             >
                               <IconCopy size={13} />
-                              <span className="ins-popover-item-label">复制目录路径</span>
+                              <span className="ins-popover-item-label">{t("inspector.copyDirPath")}</span>
                             </button>
                           )}
                           <button
@@ -1878,7 +1884,7 @@ export function Inspector(props: {
                               setOpenPopover(null);
                             }}
                           >
-                            <span className="ins-popover-item-label">展开全部文件夹</span>
+                            <span className="ins-popover-item-label">{t("inspector.expandAllFolders")}</span>
                           </button>
                           <button
                             type="button"
@@ -1888,7 +1894,7 @@ export function Inspector(props: {
                               setOpenPopover(null);
                             }}
                           >
-                            <span className="ins-popover-item-label">折叠全部文件夹</span>
+                            <span className="ins-popover-item-label">{t("inspector.collapseAllFolders")}</span>
                           </button>
                         </div>
                       )}
@@ -1899,7 +1905,7 @@ export function Inspector(props: {
                 <div className="ins-search-pill">
                   <IconSearch size={13} />
                   <input
-                    placeholder="搜索"
+                    placeholder={t("inspector.searchPlaceholder")}
                     value={fileFilter}
                     onChange={(e) => setFileFilter(e.target.value)}
                   />
@@ -1907,13 +1913,13 @@ export function Inspector(props: {
 
                 {selectedNodes.length > 1 && (
                   <div className="ins-file-selection-bar" role="status" aria-live="polite">
-                    <span className="ins-file-selection-count">已选 {selectedNodes.length} 项</span>
+                    <span className="ins-file-selection-count">{t("inspector.selectedCount", { count: selectedNodes.length })}</span>
                     <div className="ins-file-selection-actions">
                       <button
                         type="button"
                         className="ins-icon-btn sm"
-                        title={`复制 ${selectedNodes.length} 个路径`}
-                        aria-label={`复制 ${selectedNodes.length} 个路径`}
+                        title={t("inspector.copyPathsTitle", { count: selectedNodes.length })}
+                        aria-label={t("inspector.copyPathsTitle", { count: selectedNodes.length })}
                         onClick={() => copySelectedPaths(selectedNodes, false)}
                       >
                         <IconCopy size={13} />
@@ -1922,8 +1928,8 @@ export function Inspector(props: {
                         <button
                           type="button"
                           className="ins-icon-btn sm danger"
-                          title={`删除 ${deletableSelectedNodes.length} 项`}
-                          aria-label={`删除 ${deletableSelectedNodes.length} 项`}
+                          title={t("inspector.deleteItemsTitle", { count: deletableSelectedNodes.length })}
+                          aria-label={t("inspector.deleteItemsTitle", { count: deletableSelectedNodes.length })}
                           onClick={() => openDeleteForNodes(deletableSelectedNodes)}
                         >
                           <IconTrash size={13} />
@@ -1932,8 +1938,8 @@ export function Inspector(props: {
                       <button
                         type="button"
                         className="ins-icon-btn sm"
-                        title="取消选择 (Esc)"
-                        aria-label="取消选择"
+                        title={t("inspector.clearSelectionTitle")}
+                        aria-label={t("inspector.clearSelectionAria")}
                         onClick={() => setSelection(EMPTY_FILE_TREE_SELECTION)}
                       >
                         <IconClose size={12} />
@@ -1946,7 +1952,7 @@ export function Inspector(props: {
                   ref={fileTreeScrollRef}
                   className="ins-file-tree"
                   role="tree"
-                  aria-label="文件树"
+                  aria-label={t("inspector.fileTreeAria")}
                   aria-multiselectable="true"
                   tabIndex={0}
                   onContextMenu={event => showFileMenu(event)}
@@ -1968,7 +1974,7 @@ export function Inspector(props: {
                   }}
                 >
                   {filteredTree.length === 0 ? (
-                    <div className="ins-quiet-note">暂无匹配文件</div>
+                    <div className="ins-quiet-note">{t("inspector.noMatchingFiles")}</div>
                   ) : (
                     renderTreeNodes(filteredTree)
                   )}
@@ -1998,7 +2004,7 @@ export function Inspector(props: {
               openDeleteForNodes(nodes);
             } else {
               void runBatchFileTreeAction("duplicate", nodes).catch(error =>
-                props.onToast(error instanceof Error ? error.message : "创建副本失败")
+                props.onToast(error instanceof Error ? error.message : t("inspector.duplicateFailed"))
               );
             }
           }}
@@ -2014,7 +2020,7 @@ export function Inspector(props: {
             else if (node) openTreeFile(node.path, true);
           }}
           onReveal={revealFile ? () => {
-            void revealFile(fileMenuAbsolutePath(fileMenu.node?.path)).catch(() => props.onToast("无法在文件资源管理器中定位"));
+            void revealFile(fileMenuAbsolutePath(fileMenu.node?.path)).catch(() => props.onToast(t("inspector.revealFailed")));
           } : undefined}
         />
       )}

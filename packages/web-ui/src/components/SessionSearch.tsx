@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, ChannelRecord, MessageHit, ProjectRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconChat, IconClose, IconSearch } from "../icons.js";
@@ -42,6 +43,7 @@ export function SidebarMessageSearch({
   onOpenHit: (channelId: string, messageId: string) => void;
   onOpenAll: () => void;
 }) {
+  const { t } = useTranslation("projects");
   const [hits, setHits] = useState<MessageHit[]>([]);
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -67,7 +69,7 @@ export function SidebarMessageSearch({
         setMore(page.more);
       } catch (e) {
         if (!controller.signal.aborted) {
-          setError(e instanceof Error ? e.message : "搜索失败");
+          setError(e instanceof Error ? e.message : t("search.searchFailed"));
           setHits([]);
           setMore(false);
         }
@@ -89,10 +91,10 @@ export function SidebarMessageSearch({
   const hasMore = visibleHits.length > SIDEBAR_INLINE_HIT_LIMIT || more;
 
   return (
-    <section className="sidebar-msg-search" aria-label="匹配的消息内容">
+    <section className="sidebar-msg-search" aria-label={t("search.matchedMessagesAria")}>
       <div className="sidebar-msg-head">
         <span className="sidebar-msg-label">
-          消息内容
+          {t("search.messagesHeading")}
           {!loading && visibleHits.length > 0 && (
             <span className="sidebar-msg-count">
               {more ? `${visibleHits.length}+` : visibleHits.length}
@@ -100,15 +102,15 @@ export function SidebarMessageSearch({
           )}
         </span>
         {loading ? (
-          <span className="activity-spinner" aria-label="正在搜索消息" />
+          <span className="activity-spinner" aria-label={t("search.searchingAria")} />
         ) : visibleHits.length > 0 ? (
           <button
             type="button"
             className="sidebar-msg-all-link"
             onClick={onOpenAll}
-            title="在筛选弹窗中查看全部匹配消息（Enter）"
+            title={t("search.filterAllTitle")}
           >
-            筛选全部
+            {t("search.filterAll")}
           </button>
         ) : null}
       </div>
@@ -121,7 +123,7 @@ export function SidebarMessageSearch({
             const channel = channels.get(hit.channelId)!;
             const project = channel.projectId ? projectMap.get(channel.projectId) : undefined;
             const sender =
-              hit.senderType === "user" ? "我" : bots.get(hit.senderBotId ?? "")?.name ?? "Bot";
+              hit.senderType === "user" ? t("search.me") : bots.get(hit.senderBotId ?? "")?.name ?? t("search.botFallback");
             const dateLabel = new Date(hit.createdAt).toLocaleDateString();
             return (
               <button
@@ -146,7 +148,7 @@ export function SidebarMessageSearch({
                     <time className="sidebar-msg-time">{dateLabel}</time>
                   </span>
                   <span className="sidebar-msg-snippet">
-                    <span className="sidebar-msg-sender">{sender}：</span>
+                    <span className="sidebar-msg-sender">{sender}{t("search.senderSep")}</span>
                     <Highlight text={hit.snippet} query={trimmed} />
                   </span>
                 </span>
@@ -155,12 +157,12 @@ export function SidebarMessageSearch({
           })}
           {hasMore && (
             <button type="button" className="sidebar-msg-more" onClick={onOpenAll}>
-              查看全部消息结果
+              {t("search.viewAllResults")}
             </button>
           )}
         </div>
       ) : !loading ? (
-        <div className="sidebar-quiet">无匹配消息内容</div>
+        <div className="sidebar-quiet">{t("search.noMatchingMessages")}</div>
       ) : null}
     </section>
   );
@@ -172,6 +174,7 @@ export function SessionSearch({ initialQuery = "", channels, projects, bots, act
   active: ChannelRecord | null; initialScope: string; onClose: () => void;
   onOpen: (channel: ChannelRecord, messageId?: string) => void;
 }) {
+  const { t } = useTranslation("projects");
   const [input, setInput] = useState(initialQuery);
   const [scope, setScope] = useState(initialScope);
   const [hits, setHits] = useState<MessageHit[]>([]);
@@ -200,7 +203,7 @@ export function SessionSearch({ initialQuery = "", channels, projects, bots, act
         setHits(prev => before ? [...prev, ...page.hits] : page.hits);
         setMore(page.more);
       } catch (e) {
-        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "搜索失败");
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : t("search.searchFailed"));
       } finally { if (!controller.signal.aborted) setLoading(false); }
     }, before ? 0 : 220);
     return () => { window.clearTimeout(timer); controller.abort(); };
@@ -209,23 +212,23 @@ export function SessionSearch({ initialQuery = "", channels, projects, bots, act
   const byId = new Map(scoped.map(c => [c.id, c]));
   const projectMap = new Map(projects.map(p => [p.id, p]));
   const source = (c: ChannelRecord) => [projectMap.get(c.projectId ?? "")?.name, c.worktreeBranch,
-    c.type === "group" ? "群聊" : bots.get(c.memberBotIds[0])?.name].filter(Boolean).join(" · ");
+    c.type === "group" ? t("search.groupLabel") : bots.get(c.memberBotIds[0])?.name].filter(Boolean).join(" · ");
   const titles = scoped.filter(c => !query || `${c.name} ${source(c)}`.toLowerCase().includes(query.toLowerCase()))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, query ? 4 : 8);
   const row = (c: ChannelRecord, hit?: MessageHit) => {
     const project = c.projectId && projectMap.get(c.projectId);
-    const sender = hit?.senderType === "user" ? "我" : bots.get(hit?.senderBotId ?? "")?.name ?? "Bot";
+    const sender = hit?.senderType === "user" ? t("search.me") : bots.get(hit?.senderBotId ?? "")?.name ?? t("search.botFallback");
     return <button key={hit?.id ?? c.id} className="finder-result" title={c.workspaceRoot} onClick={() => onOpen(c, hit?.id)}>
       {project ? <ProjectMark project={project} /> : c.type === "group" ? <IconChat /> : <BotAvatar value={bots.get(c.memberBotIds[0])?.avatar} size="sm" />}
       <span className="finder-copy">
         <span className="finder-title"><strong className="project-text"><Highlight text={c.name} query={query} /></strong>
           <small className="project-text">{source(c)}</small><time>{new Date(hit?.createdAt ?? c.updatedAt).toLocaleDateString()}</time></span>
-        {hit && <span className="finder-snippet">{sender}：<Highlight text={hit.snippet} query={query} /></span>}
+        {hit && <span className="finder-snippet">{sender}{t("search.senderSep")}<Highlight text={hit.snippet} query={query} /></span>}
       </span>
     </button>;
   };
   return <div className="modal-backdrop" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-    <section ref={dialog} tabIndex={-1} className="modal session-finder" role="dialog" aria-modal="true" aria-label="搜索会话" onKeyDown={e => {
+    <section ref={dialog} tabIndex={-1} className="modal session-finder" role="dialog" aria-modal="true" aria-label={t("search.dialogAria")} onKeyDown={e => {
       if (e.nativeEvent.isComposing) return;
       if (!["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
       const buttons = Array.from(results.current?.querySelectorAll<HTMLButtonElement>(".finder-result") ?? []);
@@ -239,22 +242,22 @@ export function SessionSearch({ initialQuery = "", channels, projects, bots, act
       }
     }}>
       <div className="finder-input"><IconSearch size={19} />
-        <input ref={inputRef} autoFocus placeholder="搜索会话名称或消息内容" aria-label="搜索会话名称或消息内容" maxLength={128} value={input}
+        <input ref={inputRef} autoFocus placeholder={t("search.inputPlaceholder")} aria-label={t("search.inputPlaceholder")} maxLength={128} value={input}
           onChange={e => { if (query !== e.target.value.trim()) reset(); setInput(e.target.value); }} />
-        <button className="icon-btn" aria-label="关闭搜索" onClick={onClose}><IconClose /></button>
+        <button className="icon-btn" aria-label={t("search.closeSearchAria")} onClick={onClose}><IconClose /></button>
       </div>
-      <div className="finder-scope"><InspectorCompactSelect ariaLabel="搜索范围" value={scope}
-        options={[{ value: "", label: "全部会话" }, ...(active ? [{ value: "current", label: "当前会话", sublabel: active.name }] : []),
+      <div className="finder-scope"><InspectorCompactSelect ariaLabel={t("search.scopeAria")} value={scope}
+        options={[{ value: "", label: t("search.allSessions") }, ...(active ? [{ value: "current", label: t("search.currentSession"), sublabel: active.name }] : []),
           ...projects.map(p => ({ value: p.id, label: p.name, sublabel: p.root, icon: <ProjectMark project={p} /> }))]}
         onChange={value => { if (scope !== value) { reset(); setScope(value); } inputRef.current?.focus(); }} />
         {loading && <span className="activity-spinner" />}
       </div>
       <div className="finder-results" ref={results}>
-        {!!titles.length && <><h4>{query ? "相关会话" : "最近会话"}</h4>{titles.map(c => row(c))}</>}
-        {!!hits.length && <><h4>消息内容</h4>{hits.map(hit => { const c = byId.get(hit.channelId); return c && row(c, hit); })}</>}
+        {!!titles.length && <><h4>{query ? t("search.relatedSessions") : t("search.recentSessions")}</h4>{titles.map(c => row(c))}</>}
+        {!!hits.length && <><h4>{t("search.messagesHeading")}</h4>{hits.map(hit => { const c = byId.get(hit.channelId); return c && row(c, hit); })}</>}
         {error ? <div className="project-error" role="alert">{error}</div> : !titles.length && !hits.length && !loading &&
-          <div className="finder-empty">{query ? "没有匹配的会话或消息" : "暂无会话"}</div>}
-        {more && !error && <button className="btn-ghost" disabled={loading} onClick={() => setBefore(hits.at(-1)?.id)}>加载更多消息</button>}
+          <div className="finder-empty">{query ? t("search.noMatches") : t("search.noSessions")}</div>}
+        {more && !error && <button className="btn-ghost" disabled={loading} onClick={() => setBefore(hits.at(-1)?.id)}>{t("search.loadMore")}</button>}
       </div>
     </section>
   </div>;

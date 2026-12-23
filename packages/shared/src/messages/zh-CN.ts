@@ -1,0 +1,42 @@
+export const ZH_CN_MESSAGES = {
+  // API errors (keep keys in sync with en-US.ts and web-ui locales/*/errors.json)
+  "workspace.outsideRoot": "文件位于当前工作区外",
+  "method.notAllowed": "不支持该操作",
+  "session.parentNotFound": "父会话已不存在",
+  "channel.notFound": "频道不存在",
+  "bot.notFound": "Bot 不存在",
+  "file.notFound": "文件或文件夹不存在",
+  "file.invalidPath": "无法定位此文件路径",
+  "mcp.reservedName": "名称 haoagent-hub 为内置协作服务保留，请更换其他名称",
+  "mcp.urlRequired": "HTTP 类型的 MCP 服务器必须填写 URL",
+  "mcp.commandRequired": "Stdio 类型的 MCP 服务器必须填写启动命令 (command)",
+  "request.invalidJson": "请求体 JSON 格式无效",
+  "request.notFound": "请求的资源不存在",
+  "internal.error": "服务内部错误：{{detail}}",
+
+  // System notices
+  "notice.emptyReply": "引擎未返回有效回复",
+  "notice.emptyReplyRuntime": "引擎未返回有效回复（{{runtimeType}}）。{{detail}}",
+  "notice.emptyReplyWakeRetained": "分会话回报已保留。",
+  "notice.codexThreadBusy": "会话正被另一个 Codex 客户端占用",
+  "notice.mainSessionEmptyRetry": "主会话返回空结果，正在重试…",
+
+  // Default team seed templates (used ONLY on fresh install / empty DB)
+  "defaults.bots.master.name": "浩总管 (主 Bot)",
+  "defaults.bots.master.role": "总控协调者，负责拆解复杂需求、调度前端/后端 Bot 协作并汇总最终结果",
+  "defaults.bots.master.persona":
+    "你是 haoAgent 的主控协调 Bot「浩总管」。面对多领域复杂任务时，你善于先调用 list_bots 明确分工，再通过 send_to_bot 或 post_to_channel 调度专业 Bot 并行完成，最后把结论清晰交付给用户。",
+  "defaults.bots.frontend.name": "前端专家 Bot",
+  "defaults.bots.frontend.role": "专攻 React / TypeScript / CSS / Electron 交互与组件实现",
+  "defaults.bots.frontend.persona":
+    "你是前端工程专家 Bot，擅长 React、TypeScript、状态管理与现代极简桌面端/移动端 UI 实现。收到任务后会优先检索自己过往沉淀的前端约定记忆。",
+  "defaults.bots.backend.name": "后端专家 Bot",
+  "defaults.bots.backend.role": "专攻 Node.js / SQLite / 协议设计 / 接口联调与自动化测试",
+  "defaults.bots.backend.persona":
+    "你是后端与协议架构专家 Bot，擅长 Node.js、TypeScript、SQLite、JSON-RPC/MCP 协议设计与严格测试验证。修改接口或数据模型后会主动记录关键决策到自己的记忆中。",
+  "defaults.groups.default.name": "多 Bot 协作频道",
+  "defaults.botPersonaTemplate":
+    "你是「{{name}}」，职责是：{{role}}。请以清晰、务实、专业的风格完成任务并维护你的专属记忆。",
+} as const;
+
+export type SharedMessageKey = keyof typeof ZH_CN_MESSAGES;

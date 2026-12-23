@@ -1,58 +1,64 @@
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { CheckpointPreview, CheckpointSummary, DiskChange, DiskSummary } from "@haoagent/shared";
 import { RecoveryConfirm, RecoveryResult } from "./RecoveryActions.js";
 import { api } from "../api.js";
+import { formatDateTime, useLocale } from "../i18n/index.js";
 import { IconClose } from "../icons.js";
 import { FormSelect } from "./InspectorSelect.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import { createPortal } from "react-dom";
 import "./checkpoint-preview.css";
 
-const states = { done: "已完成", error: "失败", running: "采集中", cancelled: "已取消", interrupted: "重启中断" };
-const kinds = { added: "新增", deleted: "删除", modified: "修改", index: "仅索引", unknown: "无法确认" };
 type Props = {
   turnId: string; channelId: string; turnLabel: string; dirty?: boolean; terminal?: boolean;
   onFork?: () => void; onRecovered?: (paths: string[]) => void;
 };
 
 export function CheckpointButton(props: Props) {
+  const { t } = useTranslation("git");
   const [open, setOpen] = useState(false);
   return <>
-    <button type="button" className="btn xs" onClick={() => setOpen(true)}>磁盘检查点 · 恢复预览</button>
+    <button type="button" className="btn xs" onClick={() => setOpen(true)}>{t("checkpoint.button")}</button>
     {open && createPortal(<PreviewDialog {...props} close={() => setOpen(false)} />, document.body)}
   </>;
 }
 
 function Changes({ title, files }: { title: string; files: DiskChange[] }) {
+  const { t } = useTranslation("git");
   const [limit, setLimit] = useState(30);
   return <section>
     <h4>{title} · {files.length}</h4>
-    {!files.length && <small>没有可展示的差异</small>}
+    {!files.length && <small>{t("checkpoint.noDiff")}</small>}
     {files.slice(0, limit).map(f => <details key={f.path} className="checkpoint-entry">
-      <summary><strong>{kinds[f.kind]}</strong> {f.path}{f.indexChanged && " · 索引变化"}{f.reason && " · " + f.reason}</summary>
-      <div>版本 {f.before?.slice(0, 10) ?? "—"} → {f.after?.slice(0, 10) ?? "—"}</div>
-      {f.excerpt && <><small>首个变化在第 {f.excerpt.line} 行{f.excerpt.truncated && " · 片段已截断"}</small>
+      <summary><strong>{t(`checkpoint.kinds.${f.kind}`)}</strong> {f.path}{f.indexChanged && ` · ${t("checkpoint.indexChanged")}`}{f.reason && " · " + f.reason}</summary>
+      <div>{t("checkpoint.versionRange", { before: f.before?.slice(0, 10) ?? "—", after: f.after?.slice(0, 10) ?? "—" })}</div>
+      {f.excerpt && <><small>{t("checkpoint.firstChangeLine", { line: f.excerpt.line })}{f.excerpt.truncated && ` · ${t("checkpoint.excerptTruncated")}`}</small>
         {f.excerpt.removed && <pre className="checkpoint-remove">− {f.excerpt.removed}</pre>}
         {f.excerpt.added && <pre className="checkpoint-add">+ {f.excerpt.added}</pre>}</>}
     </details>)}
-    {limit < files.length && <button type="button" className="btn xs" onClick={() => setLimit(limit + 30)}>展开更多文件</button>}
+    {limit < files.length && <button type="button" className="btn xs" onClick={() => setLimit(limit + 30)}>{t("checkpoint.showMoreFiles")}</button>}
   </section>;
 }
 
 function Version({ title, disk }: { title: string; disk?: DiskSummary }) {
-  if (!disk) return <div>{title} · 快照缺失</div>;
+  const { t } = useTranslation("git");
+  if (!disk) return <div>{t("checkpoint.snapshotMissing", { title })}</div>;
+  const unknown = t("common.unknown");
   return <details>
-    <summary>{title} · HEAD {disk.head?.slice(0, 9) ?? "未知"} · 索引 {disk.index?.slice(0, 9) ?? "未知"} · {disk.count} 个文件</summary>
+    <summary>{t("checkpoint.versionSummary", { title, head: disk.head?.slice(0, 9) ?? unknown, index: disk.index?.slice(0, 9) ?? unknown, count: disk.count })}</summary>
     <div>{disk.branch} · {disk.cwd}</div>
-    <div>工作区身份 {disk.identity ?? "未知"}</div>
-    <div>版本 {disk.version}</div>
-    {!!disk.staged.length && <div>暂存文件 · {disk.staged.join("、")}</div>}
+    <div>{t("checkpoint.workspaceIdentity", { identity: disk.identity ?? unknown })}</div>
+    <div>{t("checkpoint.version", { version: disk.version })}</div>
+    {!!disk.staged.length && <div>{t("checkpoint.stagedFiles", { files: disk.staged.join(t("common.listSep")) })}</div>}
     {disk.reasons.map(reason => <div key={reason} className="review-warning">{reason}</div>)}
     {disk.excluded.map(f => <div key={f.path}>{f.path} · {f.reason}</div>)}
   </details>;
 }
 
 function PreviewDialog({ turnId, channelId, turnLabel, dirty, terminal, onFork, onRecovered, close }: Props & { close: () => void }) {
+  const { t } = useTranslation("git");
+  const locale = useLocale();
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [writeError, setWriteError] = useState("");
@@ -83,7 +89,7 @@ function PreviewDialog({ turnId, channelId, turnLabel, dirty, terminal, onFork, 
   const comparable = preview?.before.identity && preview.before.identity === preview.after?.identity &&
     preview.before.identity === preview.current?.identity;
   const plan = preview?.recovery;
-  const blockers = [...(plan?.blockers ?? preview?.blockers ?? []), ...(dirty ? ["当前窗口有未保存编辑"] : []), ...(terminal ? ["当前目录有活动终端"] : [])];
+  const blockers = [...(plan?.blockers ?? preview?.blockers ?? []), ...(dirty ? [t("checkpoint.blockerDirty")] : []), ...(terminal ? [t("checkpoint.blockerTerminal")] : [])];
   async function commit() {
     if (busy || !preview || !plan?.confirmation || blockers.length) return;
     setBusy(true);
@@ -92,7 +98,7 @@ function PreviewDialog({ turnId, channelId, turnLabel, dirty, terminal, onFork, 
       const { record } = await api.recoverCheckpoint(channelId, preview.checkpoint.id, plan.action, plan.confirmation, preview.previewVersion);
       onRecovered?.(record.completed);
     } catch (error) {
-      setWriteError(error instanceof Error ? error.message : "无法确认执行结果，请重新检查");
+      setWriteError(error instanceof Error ? error.message : t("checkpoint.unconfirmedResult"));
     } finally {
       setBusy(false);
       setConfirming(false);
@@ -101,60 +107,60 @@ function PreviewDialog({ turnId, channelId, turnLabel, dirty, terminal, onFork, 
     }
   }
   return <div className="modal-backdrop" onClick={e => { if (!busy && e.target === e.currentTarget) close(); }}>
-    <div ref={dialog} tabIndex={-1} className="modal checkpoint-dialog" role="dialog" aria-modal="true" aria-label="恢复预览">
-      <div className="modal-header"><h3>磁盘检查点 · 恢复预览</h3>
-        <button className="icon-btn" type="button" aria-label="关闭预览" disabled={busy} onClick={close}><IconClose /></button></div>
+    <div ref={dialog} tabIndex={-1} className="modal checkpoint-dialog" role="dialog" aria-modal="true" aria-label={t("checkpoint.dialogAria")}>
+      <div className="modal-header"><h3>{t("checkpoint.dialogTitle")}</h3>
+        <button className="icon-btn" type="button" aria-label={t("checkpoint.closePreviewAria")} disabled={busy} onClick={close}><IconClose /></button></div>
       <div className="modal-body">
         <strong>{turnLabel}</strong>
-        <div>预览只读取磁盘。变化可能来自 Shell 或其他会话。仅在确认后写入文件。</div>
+        <div>{t("checkpoint.intro")}</div>
         {writeError && <div className="review-warning" role="alert">{writeError}</div>}
         {!!records?.length && (
           <FormSelect
             size="sm"
             disabled={busy || confirming}
-            ariaLabel="选择检查点"
+            ariaLabel={t("checkpoint.selectAria")}
             value={selected || records[0].id}
-            popoverTitle="选择磁盘检查点"
+            popoverTitle={t("checkpoint.selectPopoverTitle")}
             popoverWidth={360}
             options={records.map(r => ({
               value: r.id,
-              label: `第 ${r.attempt} 次 · ${r.botId} · ${states[r.status]}`,
-              sublabel: new Date(r.startedAt).toLocaleString(),
+              label: t("checkpoint.attemptOption", { attempt: r.attempt, botId: r.botId, state: t(`checkpoint.states.${r.status}`) }),
+              sublabel: formatDateTime(r.startedAt, locale),
             }))}
             onChange={(val) => { setPreview(undefined); setWriteError(""); setSelected(val); }}
           />
         )}
         {error ? <div className="project-error" role="alert">{error}</div> : records?.length === 0 ?
-          <div className="checkpoint-notice">本轮没有可用快照，可能未采集或已过期。仍可查看审查页的工具记录。</div>
-          : !preview ? <div>正在读取磁盘版本…</div> : <>
+          <div className="checkpoint-notice">{t("checkpoint.noSnapshot")}</div>
+          : !preview ? <div>{t("checkpoint.loadingVersions")}</div> : <>
             {plan?.record && <RecoveryResult record={plan.record} />}
             <div className="checkpoint-notice">
-              <strong>{preview.before.managed ? "受管 Worktree" : "普通目录"} · {blockers.length ? "存在恢复阻断项" : "未发现已知冲突"}</strong>
+              <strong>{preview.before.managed ? t("checkpoint.managedWorktree") : t("checkpoint.standardDir")} · {blockers.length ? t("checkpoint.hasBlockers") : t("checkpoint.noConflicts")}</strong>
               <div>{preview.before.cwd}</div>
               {blockers.length > 0 && <div className="review-warning">{blockers.join(" · ")}</div>}
               {preview.occupancy.map(reason => <div key={reason}>{reason}</div>)}
-              <small>预览版本 {preview.previewVersion.slice(0, 16)} · 最晚保留至 {new Date(preview.checkpoint.expiresAt).toLocaleString()}</small>
+              <small>{t("checkpoint.previewMeta", { version: preview.previewVersion.slice(0, 16), expires: formatDateTime(preview.checkpoint.expiresAt, locale) })}</small>
             </div>
-            <section><h4>版本与未采集范围</h4>
-              <Version title="轮前" disk={preview.before} /><Version title="轮末" disk={preview.after} /><Version title="当前" disk={preview.current} />
+            <section><h4>{t("checkpoint.versionsTitle")}</h4>
+              <Version title={t("checkpoint.beforeTurn")} disk={preview.before} /><Version title={t("checkpoint.afterTurn")} disk={preview.after} /><Version title={t("checkpoint.current")} disk={preview.current} />
             </section>
-            {!comparable && <div className="review-warning">版本缺失或工作区身份不同，部分差异无法比较。</div>}
-            {preview.after && <Changes title="本轮磁盘变化" files={preview.changes} />}
-            {preview.current && preview.after && <Changes title="轮后变化 · 可能含手动编辑" files={preview.later} />}
-            {plan?.action === "undo" ? <Changes title="撤销将影响的文件 · 当前 → 备份" files={plan.files} /> :
-              preview.current && <Changes title="回到轮前将影响的文件 · 当前 → 轮前" files={preview.restore} />}
-            <small>重命名按删除和新增列出。忽略文件不在范围内，未跟踪文件不保存正文。仅显示可比的版本。</small>
+            {!comparable && <div className="review-warning">{t("checkpoint.notComparable")}</div>}
+            {preview.after && <Changes title={t("checkpoint.turnChangesTitle")} files={preview.changes} />}
+            {preview.current && preview.after && <Changes title={t("checkpoint.laterChangesTitle")} files={preview.later} />}
+            {plan?.action === "undo" ? <Changes title={t("checkpoint.undoFilesTitle")} files={plan.files} /> :
+              preview.current && <Changes title={t("checkpoint.restoreFilesTitle")} files={preview.restore} />}
+            <small>{t("checkpoint.footerNote")}</small>
           </>}
       </div>
       {confirming && plan && preview && !blockers.length ?
         <RecoveryConfirm plan={plan} turn={turnLabel} cwd={preview.before.cwd} busy={busy}
           cancel={() => setConfirming(false)} confirm={() => void commit()} /> :
         <div className="modal-footer recovery-buttons">
-          {onFork && <button className="btn" type="button" disabled={busy} onClick={() => { close(); onFork(); }}>从这里另开对话，保留当前文件</button>}
+          {onFork && <button className="btn" type="button" disabled={busy} onClick={() => { close(); onFork(); }}>{t("checkpoint.forkAndKeep")}</button>}
           {plan && <button className="btn primary" type="button" disabled={busy || !!blockers.length || !plan.confirmation}
-            onClick={() => setConfirming(true)}>{plan.action === "undo" ? "撤销恢复" : "从此轮之前恢复文件并继续"}</button>}
-          <button className="btn" type="button" disabled={busy} onClick={() => { setPreview(undefined); setWriteError(""); setRefresh(n => n + 1); }}>重新检查</button>
-          <button className="btn" type="button" disabled={busy} onClick={close}>关闭</button>
+            onClick={() => setConfirming(true)}>{plan.action === "undo" ? t("checkpoint.undoRecovery") : t("checkpoint.restoreAndContinue")}</button>}
+          <button className="btn" type="button" disabled={busy} onClick={() => { setPreview(undefined); setWriteError(""); setRefresh(n => n + 1); }}>{t("checkpoint.recheck")}</button>
+          <button className="btn" type="button" disabled={busy} onClick={close}>{t("common.close")}</button>
         </div>}
     </div>
   </div>;

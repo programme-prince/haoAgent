@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { BrowserHistoryEntry } from "@haoagent/shared";
 import { IconClose, IconGlobe, IconImport, IconSearch } from "../icons.js";
 import {
@@ -21,6 +22,7 @@ export function BrowserNewTabPage(props: {
   onNavigate: (input: string) => void;
   onOpenImport?: () => void;
 }) {
+  const { t } = useTranslation("browser");
   const [query, setQuery] = useState("");
   const [hintDismissed, setHintDismissed] = useState(() => isImportHintDismissed());
 
@@ -46,9 +48,9 @@ export function BrowserNewTabPage(props: {
           <div className="browser-ntp-emblem" aria-hidden="true">
             <IconGlobe size={28} />
           </div>
-          <h1 className="browser-ntp-title">新标签</h1>
+          <h1 className="browser-ntp-title">{t("tabs.newTab")}</h1>
           <p className="browser-ntp-sub">
-            输入网址或关键词开始浏览；当前配置为「{props.profileLabel}」
+            {t("newTab.subtitle", { profileLabel: props.profileLabel })}
           </p>
         </div>
 
@@ -59,13 +61,13 @@ export function BrowserNewTabPage(props: {
           <input
             type="text"
             className="browser-ntp-search-input"
-            placeholder="输入网址（如 github.com、localhost:5173）或搜索关键词…"
+            placeholder={t("newTab.searchPlaceholder")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            aria-label="输入网址或搜索关键词"
+            aria-label={t("newTab.searchAriaLabel")}
           />
           <button type="submit" className="btn primary sm" disabled={!query.trim()}>
-            前往
+            {t("newTab.go")}
           </button>
         </form>
 
@@ -77,14 +79,14 @@ export function BrowserNewTabPage(props: {
               onClick={props.onOpenImport}
             >
               <IconImport size={14} />
-              <span>导入浏览器数据</span>
-              <span className="browser-ntp-import-meta">Chrome / Edge / Brave / Firefox · Cookie 文件</span>
+              <span>{t("newTab.importData")}</span>
+              <span className="browser-ntp-import-meta">{t("newTab.importMeta")}</span>
             </button>
             <button
               type="button"
               className="icon-btn browser-ntp-import-dismiss"
-              title="不再提示（仍可从右上角菜单打开）"
-              aria-label="关闭导入提示"
+              title={t("newTab.dismissImportTitle")}
+              aria-label={t("newTab.dismissImportAriaLabel")}
               onClick={() => {
                 setImportHintDismissed(true);
                 setHintDismissed(true);
@@ -98,7 +100,7 @@ export function BrowserNewTabPage(props: {
         <div className="browser-ntp-section">
           <div className="browser-ntp-section-head">
             <span className="browser-ntp-section-title">
-              {isFromHistory ? "常用网站" : "快捷入口"}
+              {isFromHistory ? t("newTab.topSites") : t("newTab.quickLinks")}
             </span>
             {props.canImport && props.onOpenImport && hintDismissed && (
               <button
@@ -107,7 +109,7 @@ export function BrowserNewTabPage(props: {
                 onClick={props.onOpenImport}
               >
                 <IconImport size={12} />
-                <span>导入浏览器数据</span>
+                <span>{t("newTab.importData")}</span>
               </button>
             )}
           </div>

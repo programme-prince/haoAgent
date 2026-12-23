@@ -5,10 +5,12 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   getBotDir,
   getBotWorkspaceDir,
+  getDefaultTeamTemplates,
   slugifyBotId,
   type BotConfig,
   type CreateBotInput,
   type McpServerConfig,
+  type ResolvedUiLocale,
   type RuntimeConfig,
   type UpdateBotInput,
 } from "@haoagent/shared";
@@ -498,19 +500,21 @@ export class BotRegistry {
   }
 
   /**
-   * 首次启动时初始化默认 Bot 团队与一个默认「多 Bot 协作群」，开箱即可体验
+   * 首次启动时初始化默认 Bot 团队与一个默认「多 Bot 协作群」，开箱即可体验。
+   * 仅在数据库为空时按 locale 写入；已有数据库记录永远不会被覆盖或改写。
    */
-  seedDefaultsIfEmpty(): void {
+  seedDefaultsIfEmpty(locale?: ResolvedUiLocale): void {
     const countRow = this.db.prepare("SELECT COUNT(*) as cnt FROM bots").get() as { cnt: number };
     if (countRow.cnt > 0) return;
 
+    const templates = getDefaultTeamTemplates(locale ?? "zh-CN");
+
     const master = this.createBot({
-      id: "bot_master",
-      name: "浩总管 (主 Bot)",
+      id: templates.master.id,
+      name: templates.master.name,
       avatar: "🧭",
-      role: "总控协调者，负责拆解复杂需求、调度前端/后端 Bot 协作并汇总最终结果",
-      persona:
-        "你是 haoAgent 的主控协调 Bot「浩总管」。面对多领域复杂任务时，你善于先调用 list_bots 明确分工，再通过 send_to_bot 或 post_to_channel 调度专业 Bot 并行完成，最后把结论清晰交付给用户。",
+      role: templates.master.role,
+      persona: templates.master.persona,
       isMaster: true,
       runtimeType: "claude-sdk",
       runtimeConfig: {},
@@ -520,12 +524,11 @@ export class BotRegistry {
     });
 
     const fe = this.createBot({
-      id: "bot_frontend",
-      name: "前端专家 Bot",
+      id: templates.frontend.id,
+      name: templates.frontend.name,
       avatar: "🎨",
-      role: "专攻 React / TypeScript / CSS / Electron 交互与组件实现",
-      persona:
-        "你是前端工程专家 Bot，擅长 React、TypeScript、状态管理与现代极简桌面端/移动端 UI 实现。收到任务后会优先检索自己过往沉淀的前端约定记忆。",
+      role: templates.frontend.role,
+      persona: templates.frontend.persona,
       isMaster: false,
       runtimeType: "claude-sdk",
       runtimeConfig: {},
@@ -535,12 +538,11 @@ export class BotRegistry {
     });
 
     const be = this.createBot({
-      id: "bot_backend",
-      name: "后端专家 Bot",
+      id: templates.backend.id,
+      name: templates.backend.name,
       avatar: "⚙️",
-      role: "专攻 Node.js / SQLite / 协议设计 / 接口联调与自动化测试",
-      persona:
-        "你是后端与协议架构专家 Bot，擅长 Node.js、TypeScript、SQLite、JSON-RPC/MCP 协议设计与严格测试验证。修改接口或数据模型后会主动记录关键决策到自己的记忆中。",
+      role: templates.backend.role,
+      persona: templates.backend.persona,
       isMaster: false,
       runtimeType: "codex-app",
       runtimeConfig: {},
@@ -550,13 +552,13 @@ export class BotRegistry {
     });
 
     const now = new Date().toISOString();
-    const groupId = "ch_grp_default";
+    const groupId = templates.defaultGroup.id;
     this.db
       .prepare(
         `INSERT OR IGNORE INTO channels (id, type, name, master_bot_id, workspace_root, max_hops, archived, created_at, updated_at)
-         VALUES (?, 'group', '多 Bot 协作频道', ?, '', 4, 0, ?, ?)`
+         VALUES (?, 'group', ?, ?, '', 4, 0, ?, ?)`
       )
-      .run(groupId, master.id, now, now);
+      .run(groupId, templates.defaultGroup.name, master.id, now, now);
 
     for (const bot of [master, fe, be]) {
       this.db

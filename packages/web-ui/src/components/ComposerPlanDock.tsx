@@ -1,4 +1,7 @@
 import React, { useState } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import {
   IconCheckCircle,
   IconChevronDown,
@@ -11,9 +14,10 @@ import {
 } from "../icons.js";
 import type { ActiveChannelPlan, NormalizedPlanStep } from "../plan-steps.js";
 
-const UNCLOSED_STEP_HINT = "本轮已正常结束，Agent 未回写此步骤状态（不代表执行失败或需要你确认）";
-
-function resolveHeadline(plan: ActiveChannelPlan): {
+function resolveHeadline(
+  plan: ActiveChannelPlan,
+  t: TFunction<"activity">
+): {
   text: string;
   tone: "running" | "done" | "warn" | "error" | "idle";
   hint?: string;
@@ -29,29 +33,36 @@ function resolveHeadline(plan: ActiveChannelPlan): {
       return { text: plan.pendingStep.title, tone: "running" };
     }
     if (plan.allCompleted) {
-      return { text: "全部步骤已完成，正在收尾…", tone: "done" };
+      return { text: t("planDock.headline.allDoneClosing"), tone: "done" };
     }
     if (plan.failedStep) {
-      return { text: `步骤失败 · ${plan.failedStep.title}`, tone: "error" };
+      return { text: t("planDock.headline.stepFailed", { title: plan.failedStep.title }), tone: "error" };
     }
-    return { text: "执行计划进行中", tone: "running" };
+    return { text: t("planDock.headline.inProgress"), tone: "running" };
   }
 
   if (plan.failedStep) {
-    return { text: `步骤失败 · ${plan.failedStep.title}`, tone: "error" };
+    return { text: t("planDock.headline.stepFailed", { title: plan.failedStep.title }), tone: "error" };
   }
   if (plan.allCompleted) {
-    return { text: "已完成全部步骤", tone: "done" };
+    return { text: t("planDock.headline.allDone"), tone: "done" };
   }
   if (isInterrupted) {
     const active = plan.inProgressStep ?? plan.pendingStep;
-    return { text: active ? `已中断 · ${active.title}` : "执行计划已中断", tone: "warn" };
+    return {
+      text: active
+        ? t("planDock.headline.interruptedWithTitle", { title: active.title })
+        : t("planDock.headline.interrupted"),
+      tone: "warn",
+    };
   }
   const remaining = plan.inProgressStep ?? plan.pendingStep;
   return {
-    text: remaining ? `回合已结束 · ${remaining.title}` : "执行计划",
+    text: remaining
+      ? t("planDock.headline.turnEndedWithTitle", { title: remaining.title })
+      : t("planDock.headline.default"),
     tone: "idle",
-    hint: remaining ? UNCLOSED_STEP_HINT : undefined,
+    hint: remaining ? t("planDock.unclosedHint") : undefined,
   };
 }
 
@@ -61,13 +72,17 @@ export function resolveStepBadge(
   isInterrupted: boolean
 ): { label: string; cls: string; title?: string } | null {
   if (step.status === "done") return null;
-  if (step.status === "failed") return { label: "失败", cls: "is-error" };
-  if (step.status === "skipped") return { label: "已跳过", cls: "is-muted" };
-  if (isInterrupted) return { label: "已中断", cls: "is-warn" };
+  if (step.status === "failed") return { label: i18n.t("activity:planDock.badges.failed"), cls: "is-error" };
+  if (step.status === "skipped") return { label: i18n.t("activity:planDock.badges.skipped"), cls: "is-muted" };
+  if (isInterrupted) return { label: i18n.t("activity:planDock.badges.interrupted"), cls: "is-warn" };
   if (step.status === "in_progress") {
     return isStreaming
-      ? { label: "进行中", cls: "is-running" }
-      : { label: "未收尾", cls: "is-muted", title: UNCLOSED_STEP_HINT };
+      ? { label: i18n.t("activity:planDock.badges.inProgress"), cls: "is-running" }
+      : {
+          label: i18n.t("activity:planDock.badges.unfinished"),
+          cls: "is-muted",
+          title: i18n.t("activity:planDock.unclosedHint"),
+        };
   }
   return null;
 }
@@ -79,10 +94,11 @@ export function ComposerPlanDock({
   plan: ActiveChannelPlan;
   onDismiss?: () => void;
 }) {
+  const { t } = useTranslation("activity");
   const [expanded, setExpanded] = useState(false);
   const isStreaming = plan.messageStatus === "streaming";
   const isInterrupted = plan.messageStatus === "cancelled" || plan.messageStatus === "error";
-  const { text, tone, hint } = resolveHeadline(plan);
+  const { text, tone, hint } = resolveHeadline(plan, t);
   const completedTotal = plan.doneCount + plan.skippedCount;
   const pct = plan.totalCount > 0 ? Math.min(100, Math.round((completedTotal / plan.totalCount) * 100)) : 0;
 
@@ -90,7 +106,7 @@ export function ComposerPlanDock({
     <div
       className={`composer-plan-dock tone-${tone}${expanded ? " is-expanded" : ""}`}
       role="region"
-      aria-label="当前执行步骤"
+      aria-label={t("planDock.aria")}
     >
       <div className="composer-plan-head">
         <button
@@ -98,7 +114,13 @@ export function ComposerPlanDock({
           className="composer-plan-toggle"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          title={expanded ? "收起执行步骤" : hint ? `${hint}（点击展开）` : "展开查看全部步骤"}
+          title={
+            expanded
+              ? t("planDock.collapseTitle")
+              : hint
+                ? t("planDock.expandTitleWithHint", { hint })
+                : t("planDock.expandTitle")
+          }
         >
           <span className={`composer-plan-status-icon tone-${tone}`} aria-hidden="true">
             {tone === "running" ? (
@@ -127,8 +149,8 @@ export function ComposerPlanDock({
           <button
             type="button"
             className="composer-plan-dismiss"
-            aria-label="隐藏步骤栏"
-            title="隐藏步骤栏"
+            aria-label={t("planDock.dismiss")}
+            title={t("planDock.dismiss")}
             onClick={onDismiss}
           >
             <IconClose size={12} />

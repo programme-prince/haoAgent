@@ -52,6 +52,7 @@ it("keeps the lightbox controls clear of the picture and only offers a real zoom
         if (id !== join(root, "fixture.js").replaceAll("\\", "/") && id !== join(root, "fixture.js")) return;
         return `
           import React from "react";
+          import "./src/test-setup.ts";
           import { createRoot } from "react-dom/client";
           import { flushSync } from "react-dom";
           import { ImageLightbox } from "./src/components/ImageLightbox.tsx";

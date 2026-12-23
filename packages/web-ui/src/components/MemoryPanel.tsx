@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   USER_MEMORY_SCOPE,
   botMemoryScope,
@@ -43,65 +44,68 @@ const FACT_CATEGORY_ORDER: MemoryCategory[] = [
   "lesson",
 ];
 
-const CATEGORY_LABELS: Record<MemoryCategory, string> = {
-  identity: "身份",
-  preference: "偏好",
-  decision: "决策",
-  general: "通用",
-  lesson: "教训",
-};
+const CATEGORY_LABEL_KEYS = {
+  identity: "panel.categories.identity",
+  preference: "panel.categories.preference",
+  decision: "panel.categories.decision",
+  general: "panel.categories.general",
+  lesson: "panel.categories.lesson",
+} as const satisfies Record<MemoryCategory, string>;
 
-const HISTORY_ACTION_LABELS: Record<string, string> = {
-  created: "新增",
-  deleted: "删除",
-  edited: "编辑",
-  restored: "恢复",
-  superseded: "被替代",
-  quality_changed: "质量修改",
-  candidate_rejected: "拒绝候选",
-  imported: "导入",
-  experience_saved: "保存经历",
-  experience_grouped: "归入经历",
-  experience_deleted: "删除经历",
-  privatized: "归入隐私",
-  unprivatized: "移出隐私",
-  privacy_accessed: "隐私访问",
-};
+const HISTORY_ACTION_LABEL_KEYS = {
+  created: "panel.historyActions.created",
+  deleted: "panel.historyActions.deleted",
+  edited: "panel.historyActions.edited",
+  restored: "panel.historyActions.restored",
+  superseded: "panel.historyActions.superseded",
+  quality_changed: "panel.historyActions.quality_changed",
+  candidate_rejected: "panel.historyActions.candidate_rejected",
+  imported: "panel.historyActions.imported",
+  experience_saved: "panel.historyActions.experience_saved",
+  experience_grouped: "panel.historyActions.experience_grouped",
+  experience_deleted: "panel.historyActions.experience_deleted",
+  privatized: "panel.historyActions.privatized",
+  unprivatized: "panel.historyActions.unprivatized",
+  privacy_accessed: "panel.historyActions.privacy_accessed",
+} as const;
 
-const AUDIT_DECISION_LABELS: Record<string, string> = {
-  allowed: "已放行",
-  denied: "已拒绝",
-  manual_grant: "手动授权",
-  revoked: "已收回",
-};
+const AUDIT_DECISION_LABEL_KEYS = {
+  allowed: "panel.auditDecisions.allowed",
+  denied: "panel.auditDecisions.denied",
+  manual_grant: "panel.auditDecisions.manual_grant",
+  revoked: "panel.auditDecisions.revoked",
+} as const;
 
 const REVEAL_AUTO_HIDE_MS = 30_000;
 
-function guessPrivacyLabel(text: string): string {
+type PrivacyLabelKind =
+  | "defaultLabel"
+  | "idCard"
+  | "phone"
+  | "email"
+  | "bankCard"
+  | "address"
+  | "wechat"
+  | "secret";
+
+function detectPrivacyLabel(text: string): { kind: PrivacyLabelKind } | { custom: string } {
   const clean = (text || "").trim();
-  if (!clean) return "隐私信息";
+  if (!clean) return { kind: "defaultLabel" };
   if (/(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/.test(clean)) {
-    return "身份证号";
+    return { kind: "idCard" };
   }
-  if (/(?<!\d)1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/.test(clean)) return "手机号";
-  if (/\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/.test(clean)) return "个人邮箱";
-  if (/(?:银行卡|卡号|信用卡|储蓄卡)/i.test(clean)) return "银行卡号";
-  if (/(?:家庭住址|居住地址|详细地址|收货地址|现居地址)/i.test(clean)) return "家庭住址";
-  if (/(?:微信号|wechat|vx)\s*[:：=]/i.test(clean)) return "微信号";
-  if (/(?:sk-[a-zA-Z0-9_-]{20,}|api[_-]?key|password|密码|口令)/i.test(clean)) return "密钥/密码";
+  if (/(?<!\d)1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/.test(clean)) return { kind: "phone" };
+  if (/\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/.test(clean)) return { kind: "email" };
+  if (/(?:银行卡|卡号|信用卡|储蓄卡)/i.test(clean)) return { kind: "bankCard" };
+  if (/(?:家庭住址|居住地址|详细地址|收货地址|现居地址)/i.test(clean)) return { kind: "address" };
+  if (/(?:微信号|wechat|vx)\s*[:：=]/i.test(clean)) return { kind: "wechat" };
+  if (/(?:sk-[a-zA-Z0-9_-]{20,}|api[_-]?key|password|密码|口令)/i.test(clean)) return { kind: "secret" };
   const prefix = clean.match(/^([^\s:：=]{1,14})\s*[:：=]/);
   if (prefix && prefix[1]) {
     const label = prefix[1].replace(/^我的/, "").trim();
-    if (label.length >= 1 && label.length <= 16) return label;
+    if (label.length >= 1 && label.length <= 16) return { custom: label };
   }
-  return "隐私信息";
-}
-
-function formatRemainingMinutes(expiresAt: string): string {
-  const diffMs = Date.parse(expiresAt) - Date.now();
-  if (!Number.isFinite(diffMs) || diffMs <= 0) return "即将过期";
-  const mins = Math.max(1, Math.ceil(diffMs / 60_000));
-  return `${mins} 分钟`;
+  return { kind: "defaultLabel" };
 }
 
 const PREFERENCE_STALE_MS = 180 * 86_400_000;
@@ -178,6 +182,43 @@ export function MemoryPanel(props: {
   onChanged?: () => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("memory");
+
+  const getCategoryLabel = (cat: string): string => {
+    if (Object.prototype.hasOwnProperty.call(CATEGORY_LABEL_KEYS, cat)) {
+      return t(CATEGORY_LABEL_KEYS[cat as MemoryCategory]);
+    }
+    return cat;
+  };
+
+  const getHistoryActionLabel = (action: string): string => {
+    if (Object.prototype.hasOwnProperty.call(HISTORY_ACTION_LABEL_KEYS, action)) {
+      return t(HISTORY_ACTION_LABEL_KEYS[action as keyof typeof HISTORY_ACTION_LABEL_KEYS]);
+    }
+    return action;
+  };
+
+  const getAuditDecisionLabel = (decision: string): string => {
+    if (Object.prototype.hasOwnProperty.call(AUDIT_DECISION_LABEL_KEYS, decision)) {
+      return t(AUDIT_DECISION_LABEL_KEYS[decision as keyof typeof AUDIT_DECISION_LABEL_KEYS]);
+    }
+    return decision;
+  };
+
+  const guessPrivacyLabel = (text: string): string => {
+    const detected = detectPrivacyLabel(text);
+    if ("custom" in detected) return detected.custom;
+    if (detected.kind === "defaultLabel") return t("panel.privacy.defaultLabel");
+    return t(`panel.privacy.labels.${detected.kind}`);
+  };
+
+  const formatRemainingMinutes = (expiresAt: string): string => {
+    const diffMs = Date.parse(expiresAt) - Date.now();
+    if (!Number.isFinite(diffMs) || diffMs <= 0) return t("panel.privacy.remainingSoon");
+    const mins = Math.max(1, Math.ceil(diffMs / 60_000));
+    return t("panel.privacy.remainingMins", { mins });
+  };
+
   const [scopeMode, setScopeMode] = useState<"user" | "bot">("user");
   const selectableBots = props.bots && props.bots.length > 0 ? props.bots : props.bot ? [props.bot] : [];
   const isMultiBot = selectableBots.length > 1;
@@ -328,9 +369,9 @@ export function MemoryPanel(props: {
       const res = await api.getMemoryPrivacyAudit(80);
       setAuditEntries(res.entries ?? []);
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "读取隐私审计日志失败");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.loadAudit"));
     }
-  }, [props.onToast]);
+  }, [props.onToast, t]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -341,11 +382,11 @@ export function MemoryPanel(props: {
         await loadGrants();
       }
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "读取记忆失败");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.loadMemory"));
     } finally {
       setLoading(false);
     }
-  }, [activeScope, loadGrants, props.onToast]);
+  }, [activeScope, loadGrants, props.onToast, t]);
 
   useEffect(() => {
     setSelecting(false);
@@ -451,7 +492,7 @@ export function MemoryPanel(props: {
         }, REVEAL_AUTO_HIDE_MS)
       );
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "解密预览失败");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.decryptPreview"));
     }
   };
 
@@ -485,7 +526,7 @@ export function MemoryPanel(props: {
         }, REVEAL_AUTO_HIDE_MS)
       );
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "解密预览失败");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.decryptPreview"));
     }
   };
 
@@ -541,7 +582,7 @@ export function MemoryPanel(props: {
       props.onChanged?.();
       if (successMsg) props.onToast(successMsg);
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "操作失败");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.operationFailed"));
     } finally {
       setBusy(false);
     }
@@ -578,10 +619,12 @@ export function MemoryPanel(props: {
         const revealed = await api.revealPrivateMemoryFact(fact.id);
         setFormText(revealed.text);
         setFormCategory(fact.category);
-        setFormPrivateLabel(revealed.privateLabel || fact.privateLabel || "隐私信息");
+        setFormPrivateLabel(
+          revealed.privateLabel || fact.privateLabel || t("panel.privacy.defaultLabel")
+        );
         setModal({ kind: "edit-fact", fact });
       } catch (err) {
-        props.onToast(err instanceof Error ? err.message : "解密失败，无法编辑");
+        props.onToast(err instanceof Error ? err.message : t("panel.errors.decryptForEdit"));
       } finally {
         setBusy(false);
       }
@@ -626,9 +669,9 @@ export function MemoryPanel(props: {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      props.onToast("已导出 JSON 记忆备份（兼容 DSH v3 格式）");
+      props.onToast(t("panel.toasts.exportDone"));
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "导出失败");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.exportFailed"));
     }
   };
 
@@ -636,7 +679,7 @@ export function MemoryPanel(props: {
     try {
       await api.openMemoryFolder();
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "无法打开记忆文件夹");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.openFolderFailed"));
     }
   };
 
@@ -650,7 +693,7 @@ export function MemoryPanel(props: {
       });
       setModal({ kind: "import-preview", preview, source: "dsh", mode });
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "无法读取 DSH 记忆文件");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.readDshFailed"));
     } finally {
       setBusy(false);
     }
@@ -661,7 +704,7 @@ export function MemoryPanel(props: {
     e.target.value = "";
     if (!file) return;
     if (file.size > 4 * 1024 * 1024) {
-      props.onToast("文件过大（最大 4 MB）");
+      props.onToast(t("panel.errors.fileTooLarge"));
       return;
     }
     setBusy(true);
@@ -681,7 +724,7 @@ export function MemoryPanel(props: {
         mode: "merge",
       });
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "备份文件解析失败");
+      props.onToast(err instanceof Error ? err.message : t("panel.errors.parseBackupFailed"));
     } finally {
       setBusy(false);
     }
@@ -691,7 +734,7 @@ export function MemoryPanel(props: {
     if (selectedNonPrivateFactIds.length === 0) return;
     setModal({
       kind: "confirm",
-      title: `将把已选的 ${selectedNonPrivateFactIds.length} 条记忆加密归入「全局隐私信息」并从普通检索与自动注入中移除。确认归并？`,
+      title: t("panel.confirms.batchPrivatize", { count: selectedNonPrivateFactIds.length }),
       onConfirm: async () => {
         await runMutation(async () => {
           await api.batchPrivatizeMemories({
@@ -703,14 +746,14 @@ export function MemoryPanel(props: {
           setSelectedExps(new Set());
           setScopeMode("user");
           setOpenedGroups((prev) => new Set(prev).add("privacy"));
-        }, "已加密归入全局隐私信息");
+        }, t("panel.toasts.batchPrivatized"));
       },
     });
   };
 
   const handleGrantFactForSession = async (fact: MemoryFact) => {
     if (!props.channelId || !props.bot) {
-      props.onToast("请在具体对话会话中使用临时授权");
+      props.onToast(t("panel.errors.grantRequiresSession"));
       return;
     }
     await runMutation(async () => {
@@ -720,7 +763,10 @@ export function MemoryPanel(props: {
         factIds: [fact.id],
         ttlMinutes: 30,
       });
-    }, `已临时授权「${fact.privateLabel || "隐私信息"}」给 ${props.bot.name}（30 分钟）`);
+    }, t("panel.toasts.tempGranted", {
+      label: fact.privateLabel || t("panel.privacy.defaultLabel"),
+      botName: props.bot.name,
+    }));
   };
 
   const handleRevokeGrants = async (factId?: string) => {
@@ -731,20 +777,23 @@ export function MemoryPanel(props: {
         botId: props.bot?.id,
         factId,
       });
-    }, factId ? "已收回该条隐私授权" : "已收回当前对话的全部隐私授权");
+    }, factId ? t("panel.toasts.revokedOne") : t("panel.toasts.revokedAll"));
   };
 
   const handleUnprivatizeFact = (fact: MemoryFact) => {
     setModal({
       kind: "confirm",
-      title: `确定将「${fact.privateLabel || "隐私信息"}」移出隐私区？移出后将以明文恢复到「${CATEGORY_LABELS[fact.category] || "通用"}」分组，Agent 可再次正常检索。`,
+      title: t("panel.confirms.unprivatize", {
+        label: fact.privateLabel || t("panel.privacy.defaultLabel"),
+        category: getCategoryLabel(fact.category),
+      }),
       onConfirm: async () => {
         await runMutation(async () => {
           await api.setMemoryFactPrivacy(fact.id, {
             scope: USER_MEMORY_SCOPE,
             isPrivate: false,
           });
-        }, "已移出隐私信息");
+        }, t("panel.toasts.unprivatized"));
       },
     });
   };
@@ -754,7 +803,10 @@ export function MemoryPanel(props: {
     setModal({
       kind: "confirm",
       danger: true,
-      title: `将删除已选的 ${selectedFacts.size} 条事实和 ${selectedExps.size} 段经历（含全部细节）。确认删除？`,
+      title: t("panel.confirms.deleteSelected", {
+        facts: selectedFacts.size,
+        experiences: selectedExps.size,
+      }),
       onConfirm: async () => {
         await runMutation(async () => {
           await api.deleteSelectedMemories({
@@ -765,18 +817,20 @@ export function MemoryPanel(props: {
           setSelecting(false);
           setSelectedFacts(new Set());
           setSelectedExps(new Set());
-        }, "已批量删除所选记忆");
+        }, t("panel.toasts.batchDeleted"));
       },
     });
   };
 
   const handleClearAll = () => {
     const scopeName =
-      scopeMode === "bot" && props.bot ? `「${props.bot.name}」的专属记忆` : "全局个人记忆";
+      scopeMode === "bot" && props.bot
+        ? t("panel.confirms.scopeBot", { botName: props.bot.name })
+        : t("panel.confirms.scopeUser");
     setModal({
       kind: "confirm",
       danger: true,
-      title: `确定清空全部${scopeName}？事实、经历、候选和历史记录都会被清空，此操作不可恢复。如只想清空历史记录，请到「历史与撤销」使用「清空历史」。`,
+      title: t("panel.confirms.clearAll", { scope: scopeName }),
       onConfirm: async () => {
         await runMutation(async () => {
           await api.clearMemoryScope(activeScope);
@@ -784,7 +838,7 @@ export function MemoryPanel(props: {
           setSelectedFacts(new Set());
           setSelectedExps(new Set());
           setOpenedExps(new Set());
-        }, "已清空全部记忆");
+        }, t("panel.toasts.clearedAll"));
       },
     });
   };
@@ -814,18 +868,18 @@ export function MemoryPanel(props: {
             category: formCategory,
             source: "manual",
           });
-        }, "已直接保存为长期事实");
+        }, t("panel.toasts.savedDirect"));
       } else {
         await runMutation(async () => {
           await api.createMemoryCandidate({
             scope: activeScope,
             text,
             category: formCategory,
-            reason: formReason.trim() || "手动新增",
-            sourceTurn: formSourceTurn.trim() || "面板手动提交",
+            reason: formReason.trim() || t("panel.defaults.manualReason"),
+            sourceTurn: formSourceTurn.trim() || t("panel.defaults.manualSourceTurn"),
           });
           setOpenedGroups((prev) => new Set(prev).add("candidates"));
-        }, "已提交到待确认候选");
+        }, t("panel.toasts.submittedCandidate"));
       }
       return;
     }
@@ -845,7 +899,7 @@ export function MemoryPanel(props: {
           privateLabel: label,
         });
         setOpenedGroups((prev) => new Set(prev).add("privacy"));
-      }, `已加密存入隐私信息（${label}）`);
+      }, t("panel.toasts.savedPrivate", { label }));
       return;
     }
 
@@ -863,7 +917,7 @@ export function MemoryPanel(props: {
           setScopeMode("user");
         }
         setOpenedGroups((prev) => new Set(prev).add("privacy"));
-      }, `已加密归入全局隐私信息（${label}）`);
+      }, t("panel.toasts.privatized", { label }));
       return;
     }
 
@@ -880,14 +934,14 @@ export function MemoryPanel(props: {
           category: formCategory,
           ...(target.isPrivate ? { privateLabel: nextPrivateLabel } : {}),
         });
-      }, target.isPrivate ? "已更新并重新加密隐私信息" : "已更新事实");
+      }, target.isPrivate ? t("panel.toasts.updatedPrivate") : t("panel.toasts.updatedFact"));
       return;
     }
 
     if (modal.kind === "quality") {
       const confidence = Number(formConfidence);
       if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-        props.onToast("置信度须在 0–1 之间");
+        props.onToast(t("panel.errors.confidenceRange"));
         return;
       }
       const target = modal.fact;
@@ -901,7 +955,7 @@ export function MemoryPanel(props: {
           alwaysInject: target.category === "identity" ? formAlwaysInject : undefined,
           confirmed: formConfirmed,
         });
-      }, "已更新质量设置");
+      }, t("panel.toasts.updatedQuality"));
       return;
     }
 
@@ -912,7 +966,7 @@ export function MemoryPanel(props: {
         .map((l) => l.trim())
         .filter(Boolean);
       if (!title || details.length === 0) {
-        props.onToast("请填写经历标题与至少 1 条细节");
+        props.onToast(t("panel.errors.experienceRequired"));
         return;
       }
       const editing = modal.experience;
@@ -926,7 +980,7 @@ export function MemoryPanel(props: {
           details,
         });
         setOpenedGroups((prev) => new Set(prev).add("experiences"));
-      }, editing ? "已更新经历" : "已保存经历");
+      }, editing ? t("panel.toasts.updatedExp") : t("panel.toasts.savedExp"));
       return;
     }
 
@@ -941,11 +995,12 @@ export function MemoryPanel(props: {
           data: payload,
         });
         const r = res.result;
+        const skipped = r.skippedFacts + r.skippedExperiences;
         props.onToast(
-          `导入完成：新增 ${r.importedFacts} 条事实、${r.importedExperiences} 段经历` +
-            (r.skippedFacts + r.skippedExperiences > 0
-              ? `（跳过重复 ${r.skippedFacts + r.skippedExperiences} 项）`
-              : "")
+          t("panel.toasts.importedSummary", {
+            facts: r.importedFacts,
+            experiences: r.importedExperiences,
+          }) + (skipped > 0 ? t("panel.toasts.importedSkipped", { skipped }) : "")
         );
       });
     }
@@ -956,15 +1011,15 @@ export function MemoryPanel(props: {
       {/* Compact Header — stays clean even in narrow sidebars */}
       <div className="mem-head">
         <div className="mem-head-top">
-          <h3 className="mem-title">长期记忆</h3>
+          <h3 className="mem-title">{t("panel.header.title")}</h3>
           <div className="mem-head-right" ref={headActionsRef}>
-            {/* Add Menu (+): 新增候选 / 新增经历 */}
+            {/* Add Menu (+) */}
             <div className="ins-popover-anchor">
               <button
                 type="button"
                 className={`mem-icon-btn ${openMenu === "add" ? "active" : ""}`}
-                title="新增记忆"
-                aria-label="新增记忆"
+                title={t("panel.header.addMemory")}
+                aria-label={t("panel.header.addMemory")}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "add"}
                 disabled={busy}
@@ -973,7 +1028,7 @@ export function MemoryPanel(props: {
                 <IconPlus size={15} />
               </button>
               {openMenu === "add" && (
-                <div className="ins-popover align-right" role="menu" aria-label="新增记忆">
+                <div className="ins-popover align-right" role="menu" aria-label={t("panel.header.addMemory")}>
                   <button
                     type="button"
                     role="menuitem"
@@ -984,7 +1039,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconSparkles size={14} />
-                    <span className="ins-popover-item-label">新增候选 / 事实</span>
+                    <span className="ins-popover-item-label">{t("panel.header.addCandidate")}</span>
                   </button>
                   <button
                     type="button"
@@ -996,7 +1051,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconListTree size={14} />
-                    <span className="ins-popover-item-label">新增经历</span>
+                    <span className="ins-popover-item-label">{t("panel.header.addExperience")}</span>
                   </button>
                   {scopeMode === "user" && (
                     <button
@@ -1009,7 +1064,7 @@ export function MemoryPanel(props: {
                       }}
                     >
                       <IconLock size={14} />
-                      <span className="ins-popover-item-label">新增隐私信息</span>
+                      <span className="ins-popover-item-label">{t("panel.header.addPrivate")}</span>
                     </button>
                   )}
                 </div>
@@ -1020,8 +1075,8 @@ export function MemoryPanel(props: {
             <button
               type="button"
               className="mem-icon-btn"
-              title="刷新"
-              aria-label="刷新"
+              title={t("panel.header.refresh")}
+              aria-label={t("panel.header.refresh")}
               disabled={loading || busy}
               onClick={() => {
                 setOpenMenu(null);
@@ -1036,8 +1091,8 @@ export function MemoryPanel(props: {
               <button
                 type="button"
                 className={`mem-icon-btn ${openMenu === "more" ? "active" : ""}`}
-                title="更多操作"
-                aria-label="更多操作"
+                title={t("panel.header.moreActions")}
+                aria-label={t("panel.header.moreActions")}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "more"}
                 onClick={() => setOpenMenu((m) => (m === "more" ? null : "more"))}
@@ -1045,7 +1100,7 @@ export function MemoryPanel(props: {
                 <IconMoreHorizontal size={15} />
               </button>
               {openMenu === "more" && (
-                <div className="ins-popover align-right" role="menu" aria-label="更多操作">
+                <div className="ins-popover align-right" role="menu" aria-label={t("panel.header.moreActions")}>
                   <button
                     type="button"
                     role="menuitem"
@@ -1056,7 +1111,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconClock size={14} />
-                    <span className="ins-popover-item-label">历史与撤销</span>
+                    <span className="ins-popover-item-label">{t("panel.header.history")}</span>
                     {history.length > 0 && (
                       <span className="ins-popover-count">{history.length}</span>
                     )}
@@ -1071,7 +1126,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconShield size={14} />
-                    <span className="ins-popover-item-label">隐私访问审计</span>
+                    <span className="ins-popover-item-label">{t("panel.header.audit")}</span>
                   </button>
                   <button
                     type="button"
@@ -1084,7 +1139,7 @@ export function MemoryPanel(props: {
                   >
                     <IconCheckSquare size={14} />
                     <span className="ins-popover-item-label">
-                      {selecting ? "退出多选" : "多选管理"}
+                      {selecting ? t("panel.header.exitSelect") : t("panel.header.selectMode")}
                     </span>
                   </button>
                   <div className="ins-popover-sep" />
@@ -1098,7 +1153,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconFolder size={14} />
-                    <span className="ins-popover-item-label">打开记忆文件夹</span>
+                    <span className="ins-popover-item-label">{t("panel.header.openFolder")}</span>
                   </button>
                   <button
                     type="button"
@@ -1110,7 +1165,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconArrowDown size={14} />
-                    <span className="ins-popover-item-label">导出备份</span>
+                    <span className="ins-popover-item-label">{t("panel.header.exportBackup")}</span>
                   </button>
                   <button
                     type="button"
@@ -1123,7 +1178,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconUpload size={14} />
-                    <span className="ins-popover-item-label">导入备份</span>
+                    <span className="ins-popover-item-label">{t("panel.header.importBackup")}</span>
                   </button>
                   <div className="ins-popover-sep" />
                   <button
@@ -1137,7 +1192,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <IconTrash size={14} />
-                    <span className="ins-popover-item-label">清空全部</span>
+                    <span className="ins-popover-item-label">{t("panel.header.clearAll")}</span>
                   </button>
                 </div>
               )}
@@ -1145,10 +1200,10 @@ export function MemoryPanel(props: {
           </div>
         </div>
 
-        {/* Dual-Scope Switcher (defaults to 全局个人记忆) */}
+        {/* Dual-Scope Switcher */}
         {activeBot && (
           <>
-            <div className="mem-scope-bar" role="tablist" aria-label="记忆作用域">
+            <div className="mem-scope-bar" role="tablist" aria-label={t("panel.scope.ariaLabel")}>
               <button
                 type="button"
                 role="tab"
@@ -1156,7 +1211,7 @@ export function MemoryPanel(props: {
                 className={`mem-scope-tab ${scopeMode === "user" ? "active" : ""}`}
                 onClick={() => setScopeMode("user")}
               >
-                全局个人记忆
+                {t("panel.scope.global")}
               </button>
               <button
                 type="button"
@@ -1165,7 +1220,9 @@ export function MemoryPanel(props: {
                 className={`mem-scope-tab ${scopeMode === "bot" ? "active" : ""}`}
                 onClick={() => setScopeMode("bot")}
               >
-                {isMultiBot ? "Bot 专属记忆" : `${activeBot.name} 专属`}
+                {isMultiBot
+                  ? t("panel.scope.botMulti")
+                  : t("panel.scope.botNamed", { botName: activeBot.name })}
               </button>
             </div>
             {isMultiBot && scopeMode === "bot" && (
@@ -1173,9 +1230,9 @@ export function MemoryPanel(props: {
                 <FormSelect
                   size="sm"
                   showIcon
-                  ariaLabel="切换查看成员 Bot 专属记忆"
+                  ariaLabel={t("panel.scope.pickerAria")}
                   value={activeBot.id}
-                  popoverTitle="选择要查看专属记忆的 Bot"
+                  popoverTitle={t("panel.scope.pickerPopoverTitle")}
                   popoverWidth={240}
                   options={selectableBots.map((b) => ({
                     value: b.id,
@@ -1200,7 +1257,9 @@ export function MemoryPanel(props: {
                 disabled={totalSelectable === 0}
                 onClick={toggleSelectAll}
               >
-                {totalSelectable > 0 && selectedCount === totalSelectable ? "取消全选" : "全选"}
+                {totalSelectable > 0 && selectedCount === totalSelectable
+                  ? t("panel.contextBar.unselectAll")
+                  : t("panel.contextBar.selectAll")}
               </button>
               <button
                 type="button"
@@ -1208,7 +1267,7 @@ export function MemoryPanel(props: {
                 disabled={selectedCount === 0}
                 onClick={handleDeleteSelected}
               >
-                删除已选 ({selectedCount})
+                {t("panel.contextBar.deleteSelected", { count: selectedCount })}
               </button>
               {selectedNonPrivateFactIds.length > 0 && (
                 <button
@@ -1217,12 +1276,12 @@ export function MemoryPanel(props: {
                   disabled={busy}
                   onClick={handleBatchPrivatize}
                 >
-                  归入隐私 ({selectedNonPrivateFactIds.length})
+                  {t("panel.contextBar.privatizeSelected", { count: selectedNonPrivateFactIds.length })}
                 </button>
               )}
             </div>
             <button type="button" className="mem-pill-btn" onClick={toggleSelectMode}>
-              完成
+              {t("panel.contextBar.done")}
             </button>
           </div>
         )}
@@ -1230,7 +1289,7 @@ export function MemoryPanel(props: {
         {view === "history" && (
           <div className="mem-context-bar">
             <button type="button" className="mem-pill-btn" onClick={() => setView("main")}>
-              ← 返回列表
+              {t("panel.contextBar.backToList")}
             </button>
             <button
               type="button"
@@ -1240,17 +1299,16 @@ export function MemoryPanel(props: {
                 setModal({
                   kind: "confirm",
                   danger: true,
-                  title:
-                    "确定清空全部历史记录？记忆（事实、经历、候选）会保留，但已删除记录将无法再撤销。",
+                  title: t("panel.confirms.clearHistory"),
                   onConfirm: async () => {
                     await runMutation(async () => {
                       await api.clearMemoryHistory(activeScope);
-                    }, "已清空历史记录");
+                    }, t("panel.toasts.clearedHistory"));
                   },
                 })
               }
             >
-              清空历史
+              {t("panel.contextBar.clearHistory")}
             </button>
           </div>
         )}
@@ -1258,7 +1316,7 @@ export function MemoryPanel(props: {
         {view === "audit" && (
           <div className="mem-context-bar">
             <button type="button" className="mem-pill-btn" onClick={() => setView("main")}>
-              ← 返回列表
+              {t("panel.contextBar.backToList")}
             </button>
             <button
               type="button"
@@ -1266,7 +1324,7 @@ export function MemoryPanel(props: {
               disabled={busy}
               onClick={() => void loadAudit()}
             >
-              刷新审计
+              {t("panel.contextBar.refreshAudit")}
             </button>
           </div>
         )}
@@ -1286,10 +1344,12 @@ export function MemoryPanel(props: {
         snapshot?.dshMigrationAvailable && (
           <div className="mem-migrate-bar">
             <div className="mem-migrate-info">
-              <span className="mem-migrate-title">检测到 DSH 记忆库</span>
+              <span className="mem-migrate-title">{t("panel.migration.detected")}</span>
               <span className="mem-migrate-sub">
-                {snapshot.dshMigrationAvailable.factCount} 条事实 ·{" "}
-                {snapshot.dshMigrationAvailable.experienceCount} 段经历
+                {t("panel.migration.counts", {
+                  facts: snapshot.dshMigrationAvailable.factCount,
+                  experiences: snapshot.dshMigrationAvailable.experienceCount,
+                })}
               </span>
             </div>
             <button
@@ -1298,7 +1358,7 @@ export function MemoryPanel(props: {
               disabled={busy}
               onClick={() => void handlePreviewDshImport("merge")}
             >
-              一键迁移
+              {t("panel.migration.migrateNow")}
             </button>
           </div>
         )}
@@ -1306,10 +1366,10 @@ export function MemoryPanel(props: {
       {/* Body Area */}
       <div className="mem-body" ref={bodyRef}>
         {loading && !snapshot ? (
-          <div className="mem-status">正在加载记忆…</div>
+          <div className="mem-status">{t("panel.status.loading")}</div>
         ) : view === "history" ? (
           history.length === 0 ? (
-            <div className="mem-status">暂无历史记录。</div>
+            <div className="mem-status">{t("panel.status.emptyHistory")}</div>
           ) : (
             <div className="mem-history-list">
               {history.map((ev) => {
@@ -1319,19 +1379,19 @@ export function MemoryPanel(props: {
                   <div key={ev.id} className="mem-item-card">
                     <div className="mem-history-head">
                       <span className="mem-badge">
-                        {HISTORY_ACTION_LABELS[ev.action] || ev.action}
+                        {getHistoryActionLabel(ev.action)}
                       </span>
                       <span className="mem-item-meta">{formatShortTime(ev.at)}</span>
                     </div>
                     {factText && <div className="mem-item-text">{factText}</div>}
                     {ev.newText && (
-                      <div className="mem-item-sub">修改为：{ev.newText}</div>
+                      <div className="mem-item-sub">{t("panel.history.modifiedTo", { text: ev.newText })}</div>
                     )}
                     {ev.replacedBy && (
-                      <div className="mem-item-sub">被替代为：{ev.replacedBy}</div>
+                      <div className="mem-item-sub">{t("panel.history.replacedBy", { text: ev.replacedBy })}</div>
                     )}
                     {typeof ev.count === "number" && (
-                      <div className="mem-item-sub">共导入 {ev.count} 项</div>
+                      <div className="mem-item-sub">{t("panel.history.importedCount", { count: ev.count })}</div>
                     )}
                     {ev.action === "deleted" && !ev.restored && !ev.fact?.isPrivate && (
                       <div className="mem-item-actions">
@@ -1342,14 +1402,14 @@ export function MemoryPanel(props: {
                           onClick={() =>
                             void runMutation(async () => {
                               await api.restoreMemoryEvent(ev.id, activeScope);
-                            }, "已撤销删除并恢复事实")
+                            }, t("panel.toasts.restoredDeleted"))
                           }
                         >
-                          撤销删除
+                          {t("panel.history.undoDelete")}
                         </button>
                       </div>
                     )}
-                    {ev.restored && <div className="mem-item-sub">已恢复</div>}
+                    {ev.restored && <div className="mem-item-sub">{t("panel.history.restored")}</div>}
                   </div>
                 );
               })}
@@ -1357,7 +1417,7 @@ export function MemoryPanel(props: {
           )
         ) : view === "audit" ? (
           auditEntries.length === 0 ? (
-            <div className="mem-status">暂无隐私访问记录。</div>
+            <div className="mem-status">{t("panel.status.emptyAudit")}</div>
           ) : (
             <div className="mem-history-list">
               {auditEntries.map((entry) => (
@@ -1372,18 +1432,18 @@ export function MemoryPanel(props: {
                             : "muted"
                       }`}
                     >
-                      {AUDIT_DECISION_LABELS[entry.decision] || entry.decision}
+                      {getAuditDecisionLabel(entry.decision)}
                     </span>
                     <span className="mem-item-meta">{formatShortTime(entry.at)}</span>
                   </div>
                   <div className="mem-item-text">
                     {entry.privateLabel}
                     {entry.grantMode
-                      ? ` · ${entry.grantMode === "session" ? "本会话授权" : "单次放行"}`
+                      ? ` · ${entry.grantMode === "session" ? t("panel.audit.grantSession") : t("panel.audit.grantOnce")}`
                       : ""}
                   </div>
                   <div className="mem-item-meta">
-                    Bot: {entry.botId}
+                    {t("panel.audit.botPrefix", { botId: entry.botId })}
                     {entry.reason ? ` · ${entry.reason}` : ""}
                   </div>
                 </div>
@@ -1404,7 +1464,7 @@ export function MemoryPanel(props: {
                   aria-expanded={openedGroups.has("candidates")}
                   onClick={() => toggleGroup("candidates")}
                 >
-                  <span className="mem-group-title">待确认候选</span>
+                  <span className="mem-group-title">{t("panel.candidates.title")}</span>
                   <span className="mem-group-count accent">{candidates.length}</span>
                   <span className="mem-chevron">
                     <IconChevronRight size={14} />
@@ -1423,13 +1483,24 @@ export function MemoryPanel(props: {
                           {isPrivCand ? (
                             <div className="mem-private-head">
                               <span className="mem-badge accent">
-                                <IconLock size={11} /> 疑似隐私 · {cand.privateLabel || "隐私信息"}
+                                <IconLock size={11} />{" "}
+                                {t("panel.candidates.suspectedPrivacy", {
+                                  label: cand.privateLabel || t("panel.privacy.defaultLabel"),
+                                })}
                               </span>
                               <button
                                 type="button"
                                 className="mem-icon-btn"
-                                title={revealedText !== undefined ? "隐藏明文" : "本地查看明文"}
-                                aria-label={revealedText !== undefined ? "隐藏明文" : "本地查看明文"}
+                                title={
+                                  revealedText !== undefined
+                                    ? t("panel.candidates.hidePlaintext")
+                                    : t("panel.candidates.revealPlaintext")
+                                }
+                                aria-label={
+                                  revealedText !== undefined
+                                    ? t("panel.candidates.hidePlaintext")
+                                    : t("panel.candidates.revealPlaintext")
+                                }
                                 onClick={() => void toggleRevealCandidate(cand.id)}
                               >
                                 {revealedText !== undefined ? (
@@ -1444,9 +1515,9 @@ export function MemoryPanel(props: {
                             {isPrivCand ? (revealedText ?? "••••••••") : cand.text}
                           </div>
                           <div className="mem-item-meta">
-                            {CATEGORY_LABELS[cand.category] || cand.category}
+                            {getCategoryLabel(cand.category)}
                             {cand.reason ? ` · ${cand.reason}` : ""}
-                            {cand.sourceTurn ? ` · 来源: ${cand.sourceTurn}` : ""}
+                            {cand.sourceTurn ? t("panel.candidates.sourcePrefix", { source: cand.sourceTurn }) : ""}
                           </div>
                           <div className="mem-item-actions">
                             <button
@@ -1465,10 +1536,10 @@ export function MemoryPanel(props: {
                                   if (isPrivCand) {
                                     setOpenedGroups((prev) => new Set(prev).add("privacy"));
                                   }
-                                }, isPrivCand ? "已加密存入全局隐私信息" : "已确认保存为长期事实")
+                                }, isPrivCand ? t("panel.toasts.acceptedPrivate") : t("panel.toasts.acceptedFact"))
                               }
                             >
-                              {isPrivCand ? "加密存入隐私库" : "确认保存"}
+                              {isPrivCand ? t("panel.candidates.savePrivate") : t("panel.candidates.confirmSave")}
                             </button>
                             <button
                               type="button"
@@ -1480,10 +1551,10 @@ export function MemoryPanel(props: {
                                     scope: activeScope,
                                     accept: false,
                                   });
-                                }, isPrivCand ? "已拒绝并销毁隐私候选" : "已拒绝候选")
+                                }, isPrivCand ? t("panel.toasts.rejectedPrivate") : t("panel.toasts.rejectedCandidate"))
                               }
                             >
-                              {isPrivCand ? "拒绝销毁" : "拒绝"}
+                              {isPrivCand ? t("panel.candidates.rejectDestroy") : t("panel.candidates.reject")}
                             </button>
                           </div>
                         </div>
@@ -1494,7 +1565,7 @@ export function MemoryPanel(props: {
               </div>
             )}
 
-            {/* 隐私信息 Accordion Row — Global user scope ONLY, full-masked & encrypted */}
+            {/* Private Info Accordion Row — Global user scope ONLY, full-masked & encrypted */}
             {scopeMode === "user" && (
               <div
                 ref={(el) => setGroupRef("privacy", el)}
@@ -1508,11 +1579,13 @@ export function MemoryPanel(props: {
                 >
                   <span className="mem-group-title mem-privacy-title">
                     <IconLock size={13} />
-                    <span>隐私信息</span>
+                    <span>{t("panel.privacy.title")}</span>
                   </span>
                   <span className="mem-group-count">{privateFacts.length}</span>
                   {activeGrants.length > 0 && (
-                    <span className="mem-group-count accent">已授权 {activeGrants.length}</span>
+                    <span className="mem-group-count accent">
+                      {t("panel.privacy.grantedCount", { count: activeGrants.length })}
+                    </span>
                   )}
                   <span className="mem-chevron">
                     <IconChevronRight size={14} />
@@ -1522,14 +1595,16 @@ export function MemoryPanel(props: {
                   <div className="mem-group-body">
                     {snapshot?.vaultStatus && !snapshot.vaultStatus.unlocked && (
                       <div className="mem-privacy-banner warn">
-                        本地隐私保险库当前已锁定，请通过 haoAgent 桌面端打开以解锁加密存储。
+                        {t("panel.privacy.bannerLocked")}
                       </div>
                     )}
                     {activeGrants.length > 0 && props.channelId && (
                       <div className="mem-privacy-banner accent">
                         <span>
-                          已向当前对话临时授权 {activeGrants.length} 项（剩余{" "}
-                          {formatRemainingMinutes(activeGrants[0].expiresAt)}）
+                          {t("panel.privacy.bannerGranted", {
+                            count: activeGrants.length,
+                            remaining: formatRemainingMinutes(activeGrants[0].expiresAt),
+                          })}
                         </span>
                         <button
                           type="button"
@@ -1537,16 +1612,16 @@ export function MemoryPanel(props: {
                           disabled={busy}
                           onClick={() => void handleRevokeGrants()}
                         >
-                          立即收回
+                          {t("panel.privacy.revokeNow")}
                         </button>
                       </div>
                     )}
                     <div className="mem-privacy-hint">
-                      本地加密存储 · 默认全遮罩且禁止工具调用 · 右键其他记忆可归入此处
+                      {t("panel.privacy.hint")}
                     </div>
                     {privateFacts.length === 0 ? (
                       <div className="mem-empty-group">
-                        暂无隐私信息（右键任意记忆选择「归入隐私信息」，或点右上角 + 新增）
+                        {t("panel.privacy.empty")}
                       </div>
                     ) : (
                       privateFacts.map((fact) => {
@@ -1564,7 +1639,9 @@ export function MemoryPanel(props: {
                                 type="checkbox"
                                 className="mem-select-box"
                                 checked={checked}
-                                aria-label={`选择隐私：${fact.privateLabel || "隐私信息"}`}
+                                aria-label={t("panel.privacy.selectAria", {
+                                  label: fact.privateLabel || t("panel.privacy.defaultLabel"),
+                                })}
                                 onChange={(e) => {
                                   setSelectedFacts((prev) => {
                                     const next = new Set(prev);
@@ -1578,13 +1655,21 @@ export function MemoryPanel(props: {
                             <div className="mem-private-head">
                               <span className="mem-private-label">
                                 <IconLock size={11} />
-                                {fact.privateLabel || "隐私信息"}
+                                {fact.privateLabel || t("panel.privacy.defaultLabel")}
                               </span>
                               <button
                                 type="button"
                                 className="mem-icon-btn"
-                                title={revealedText !== undefined ? "隐藏明文" : "本地查看明文（30秒后自动遮罩）"}
-                                aria-label={revealedText !== undefined ? "隐藏明文" : "本地查看明文"}
+                                title={
+                                  revealedText !== undefined
+                                    ? t("panel.privacy.hidePlaintext")
+                                    : t("panel.privacy.revealPlaintextHint")
+                                }
+                                aria-label={
+                                  revealedText !== undefined
+                                    ? t("panel.privacy.hidePlaintext")
+                                    : t("panel.privacy.revealPlaintext")
+                                }
                                 onClick={() => void toggleRevealFact(fact.id)}
                               >
                                 {revealedText !== undefined ? (
@@ -1601,14 +1686,18 @@ export function MemoryPanel(props: {
                             </div>
                             <div className="mem-badge-row">
                               <span className="mem-badge muted">
-                                原分类：{CATEGORY_LABELS[fact.category] || fact.category}
+                                {t("panel.privacy.originalCategory", {
+                                  category: getCategoryLabel(fact.category),
+                                })}
                               </span>
                               {grant ? (
                                 <span className="mem-badge accent">
-                                  本会话已授权 · 剩余 {formatRemainingMinutes(grant.expiresAt)}
+                                  {t("panel.privacy.grantedSession", {
+                                    remaining: formatRemainingMinutes(grant.expiresAt),
+                                  })}
                                 </span>
                               ) : (
-                                <span className="mem-badge muted">已锁定</span>
+                                <span className="mem-badge muted">{t("panel.privacy.locked")}</span>
                               )}
                             </div>
                             <div className="mem-item-actions">
@@ -1620,7 +1709,7 @@ export function MemoryPanel(props: {
                                     disabled={busy}
                                     onClick={() => void handleRevokeGrants(fact.id)}
                                   >
-                                    收回授权
+                                    {t("panel.privacy.revokeGrant")}
                                   </button>
                                 ) : (
                                   <button
@@ -1629,7 +1718,7 @@ export function MemoryPanel(props: {
                                     disabled={busy}
                                     onClick={() => void handleGrantFactForSession(fact)}
                                   >
-                                    临时授权
+                                    {t("panel.privacy.tempGrant")}
                                   </button>
                                 )
                               )}
@@ -1639,7 +1728,7 @@ export function MemoryPanel(props: {
                                 disabled={busy}
                                 onClick={() => void openEditFactModal(fact)}
                               >
-                                编辑
+                                {t("panel.privacy.edit")}
                               </button>
                               <button
                                 type="button"
@@ -1647,7 +1736,7 @@ export function MemoryPanel(props: {
                                 disabled={busy}
                                 onClick={() => handleUnprivatizeFact(fact)}
                               >
-                                移出隐私
+                                {t("panel.privacy.unprivatize")}
                               </button>
                             </div>
                           </div>
@@ -1659,7 +1748,7 @@ export function MemoryPanel(props: {
               </div>
             )}
 
-            {/* 经历 Accordion Row — first row matching screenshot */}
+            {/* Experiences Accordion Row */}
             <div
               ref={(el) => setGroupRef("experiences", el)}
               className={`mem-group ${openedGroups.has("experiences") ? "open" : ""}`}
@@ -1670,7 +1759,7 @@ export function MemoryPanel(props: {
                 aria-expanded={openedGroups.has("experiences")}
                 onClick={() => toggleGroup("experiences")}
               >
-                <span className="mem-group-title">经历</span>
+                <span className="mem-group-title">{t("panel.experiences.title")}</span>
                 <span className="mem-group-count">{experiences.length}</span>
                 <span className="mem-chevron">
                   <IconChevronRight size={14} />
@@ -1679,7 +1768,7 @@ export function MemoryPanel(props: {
               {openedGroups.has("experiences") && (
                 <div className="mem-group-body">
                   {experiences.length === 0 ? (
-                    <div className="mem-empty-group">暂无经历记录</div>
+                    <div className="mem-empty-group">{t("panel.experiences.empty")}</div>
                   ) : (
                     experiences.map((exp) => {
                       const expOpen = openedExps.has(exp.id);
@@ -1694,7 +1783,7 @@ export function MemoryPanel(props: {
                               type="checkbox"
                               className="mem-select-box"
                               checked={checked}
-                              aria-label={`选择：${exp.title}`}
+                              aria-label={t("panel.experiences.selectAria", { title: exp.title })}
                               onChange={(e) => {
                                 setSelectedExps((prev) => {
                                   const next = new Set(prev);
@@ -1712,7 +1801,9 @@ export function MemoryPanel(props: {
                             onClick={() => toggleExp(exp.id)}
                           >
                             <span className="mem-exp-title">{exp.title}</span>
-                            <span className="mem-group-count">{exp.details.length} 条细节</span>
+                            <span className="mem-group-count">
+                              {t("panel.experiences.detailsCount", { count: exp.details.length })}
+                            </span>
                             <span className="mem-chevron">
                               <IconChevronRight size={13} />
                             </span>
@@ -1727,7 +1818,7 @@ export function MemoryPanel(props: {
                                 ))}
                               </ul>
                               <div className="mem-item-meta">
-                                更新于 {formatShortTime(exp.updatedAt)}
+                                {t("panel.experiences.updatedAt", { time: formatShortTime(exp.updatedAt) })}
                               </div>
                               <div className="mem-item-actions">
                                 <button
@@ -1735,7 +1826,7 @@ export function MemoryPanel(props: {
                                   className="mem-mini-btn"
                                   onClick={() => openExperienceModal(exp)}
                                 >
-                                  编辑
+                                  {t("panel.experiences.edit")}
                                 </button>
                                 <button
                                   type="button"
@@ -1744,16 +1835,16 @@ export function MemoryPanel(props: {
                                     setModal({
                                       kind: "confirm",
                                       danger: true,
-                                      title: `确定删除整段经历「${exp.title}」及其全部细节？此操作不可撤销。`,
+                                      title: t("panel.confirms.deleteExperience", { title: exp.title }),
                                       onConfirm: async () => {
                                         await runMutation(async () => {
                                           await api.deleteMemoryExperience(exp.id, activeScope);
-                                        }, "已删除经历");
+                                        }, t("panel.toasts.deletedExp"));
                                       },
                                     })
                                   }
                                 >
-                                  删除
+                                  {t("panel.experiences.delete")}
                                 </button>
                               </div>
                             </div>
@@ -1766,7 +1857,7 @@ export function MemoryPanel(props: {
               )}
             </div>
 
-            {/* Fact Category Accordion Rows: 身份 / 偏好 / 决策 / 通用 (/ 教训) */}
+            {/* Fact Category Accordion Rows */}
             {visibleCategories.map((cat) => {
               const list = groupedFacts[cat] ?? [];
               const isOpen = openedGroups.has(cat);
@@ -1782,7 +1873,7 @@ export function MemoryPanel(props: {
                     aria-expanded={isOpen}
                     onClick={() => toggleGroup(cat)}
                   >
-                    <span className="mem-group-title">{CATEGORY_LABELS[cat]}</span>
+                    <span className="mem-group-title">{getCategoryLabel(cat)}</span>
                     <span className="mem-group-count">{list.length}</span>
                     <span className="mem-chevron">
                       <IconChevronRight size={14} />
@@ -1792,7 +1883,9 @@ export function MemoryPanel(props: {
                   {isOpen && (
                     <div className="mem-group-body">
                       {list.length === 0 ? (
-                        <div className="mem-empty-group">暂无{CATEGORY_LABELS[cat]}记忆</div>
+                        <div className="mem-empty-group">
+                          {t("panel.facts.empty", { category: getCategoryLabel(cat) })}
+                        </div>
                       ) : (
                         list.map((fact) => {
                           const stale = isStalePreference(fact);
@@ -1808,7 +1901,7 @@ export function MemoryPanel(props: {
                                   type="checkbox"
                                   className="mem-select-box"
                                   checked={checked}
-                                  aria-label={`选择：${fact.text}`}
+                                  aria-label={t("panel.facts.selectAria", { text: fact.text })}
                                   onChange={(e) => {
                                     setSelectedFacts((prev) => {
                                       const next = new Set(prev);
@@ -1823,19 +1916,21 @@ export function MemoryPanel(props: {
                               {(fact.alwaysInject || !fact.proactive || stale) && (
                                 <div className="mem-badge-row">
                                   {fact.alwaysInject && (
-                                    <span className="mem-badge accent">核心身份</span>
+                                    <span className="mem-badge accent">{t("panel.facts.alwaysInject")}</span>
                                   )}
                                   {!fact.proactive && (
-                                    <span className="mem-badge muted">不主动注入</span>
+                                    <span className="mem-badge muted">{t("panel.facts.notProactive")}</span>
                                   )}
                                   {stale && (
-                                    <span className="mem-badge warn">偏好待重新确认</span>
+                                    <span className="mem-badge warn">{t("panel.facts.stalePreference")}</span>
                                   )}
                                 </div>
                               )}
                               <div className="mem-item-meta">
-                                重要度 {fact.importance.toFixed(2)} · 更新于{" "}
-                                {formatShortTime(fact.updatedAt)}
+                                {t("panel.facts.meta", {
+                                  importance: fact.importance.toFixed(2),
+                                  time: formatShortTime(fact.updatedAt),
+                                })}
                               </div>
                               <div className="mem-item-actions">
                                 <button
@@ -1843,14 +1938,14 @@ export function MemoryPanel(props: {
                                   className="mem-mini-btn"
                                   onClick={() => void openEditFactModal(fact)}
                                 >
-                                  编辑
+                                  {t("panel.facts.edit")}
                                 </button>
                                 <button
                                   type="button"
                                   className="mem-mini-btn"
                                   onClick={() => openQualityModal(fact)}
                                 >
-                                  质量设置
+                                  {t("panel.facts.quality")}
                                 </button>
                                 <button
                                   type="button"
@@ -1859,16 +1954,16 @@ export function MemoryPanel(props: {
                                     setModal({
                                       kind: "confirm",
                                       danger: true,
-                                      title: "确定删除这条记忆？（可在「历史与撤销」中恢复）",
+                                      title: t("panel.confirms.deleteFact"),
                                       onConfirm: async () => {
                                         await runMutation(async () => {
                                           await api.deleteMemoryFact(fact.id, activeScope);
-                                        }, "已删除事实");
+                                        }, t("panel.toasts.deletedFact"));
                                       },
                                     })
                                   }
                                 >
-                                  删除
+                                  {t("panel.facts.delete")}
                                 </button>
                               </div>
                             </div>
@@ -1897,7 +1992,7 @@ export function MemoryPanel(props: {
           <form className="mem-dialog-box" onSubmit={(e) => void handleModalSubmit(e)}>
             {modal.kind === "confirm" && (
               <>
-                <h4 className="mem-dialog-title">确认操作</h4>
+                <h4 className="mem-dialog-title">{t("panel.dialogs.confirmTitle")}</h4>
                 <p className="mem-dialog-desc">{modal.title}</p>
                 <div className="mem-dialog-actions">
                   <button
@@ -1905,14 +2000,14 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button
                     type="submit"
                     className={`mem-pill-btn ${modal.danger ? "danger" : "primary"}`}
                     disabled={busy}
                   >
-                    确认
+                    {t("panel.dialogs.confirm")}
                   </button>
                 </div>
               </>
@@ -1920,26 +2015,26 @@ export function MemoryPanel(props: {
 
             {modal.kind === "propose" && (
               <>
-                <h4 className="mem-dialog-title">新增候选 / 记忆</h4>
+                <h4 className="mem-dialog-title">{t("panel.dialogs.propose.title")}</h4>
                 <label className="mem-field">
-                  <span>内容</span>
+                  <span>{t("panel.dialogs.propose.contentLabel")}</span>
                   <textarea
                     required
                     maxLength={500}
                     value={formText}
                     onChange={(e) => setFormText(e.target.value)}
-                    placeholder="输入一条简明、独立的事实或偏好…"
+                    placeholder={t("panel.dialogs.propose.contentPlaceholder")}
                   />
                 </label>
                 <div className="mem-field">
-                  <span>分类</span>
+                  <span>{t("panel.dialogs.propose.categoryLabel")}</span>
                   <FormSelect
-                    ariaLabel="记忆分类"
+                    ariaLabel={t("panel.dialogs.propose.categoryAria")}
                     value={formCategory}
-                    popoverTitle="选择记忆分类"
+                    popoverTitle={t("panel.dialogs.propose.categoryPopoverTitle")}
                     options={FACT_CATEGORY_ORDER.map((c) => ({
                       value: c,
-                      label: CATEGORY_LABELS[c],
+                      label: getCategoryLabel(c),
                     }))}
                     onChange={(val) => setFormCategory(val as MemoryCategory)}
                   />
@@ -1947,7 +2042,7 @@ export function MemoryPanel(props: {
                 {!formSaveDirect && (
                   <>
                     <label className="mem-field">
-                      <span>提取原因（可选）</span>
+                      <span>{t("panel.dialogs.propose.reasonLabel")}</span>
                       <input
                         type="text"
                         maxLength={300}
@@ -1956,7 +2051,7 @@ export function MemoryPanel(props: {
                       />
                     </label>
                     <label className="mem-field">
-                      <span>来源对话（可选）</span>
+                      <span>{t("panel.dialogs.propose.sourceTurnLabel")}</span>
                       <input
                         type="text"
                         maxLength={500}
@@ -1972,7 +2067,7 @@ export function MemoryPanel(props: {
                     checked={formSaveDirect}
                     onChange={(e) => setFormSaveDirect(e.target.checked)}
                   />
-                  <span>跳过待确认箱，直接保存为长期事实</span>
+                  <span>{t("panel.dialogs.propose.saveDirect")}</span>
                 </label>
                 <div className="mem-dialog-actions">
                   <button
@@ -1980,10 +2075,10 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button type="submit" className="mem-pill-btn primary" disabled={busy}>
-                    保存
+                    {t("panel.dialogs.save")}
                   </button>
                 </div>
               </>
@@ -1991,39 +2086,39 @@ export function MemoryPanel(props: {
 
             {modal.kind === "create-private" && (
               <>
-                <h4 className="mem-dialog-title">新增隐私信息</h4>
+                <h4 className="mem-dialog-title">{t("panel.dialogs.createPrivate.title")}</h4>
                 <p className="mem-dialog-desc">
-                  将使用本地 AES-256-GCM 加密存入全局隐私库，侧边栏默认全遮罩且禁止 Agent 直接调用。
+                  {t("panel.dialogs.createPrivate.desc")}
                 </p>
                 <label className="mem-field">
-                  <span>标签（对外脱敏名称）</span>
+                  <span>{t("panel.dialogs.createPrivate.labelField")}</span>
                   <input
                     type="text"
                     maxLength={80}
                     value={formPrivateLabel}
                     onChange={(e) => setFormPrivateLabel(e.target.value)}
-                    placeholder="如：手机号、个人邮箱、家庭住址（留空自动识别）"
+                    placeholder={t("panel.dialogs.createPrivate.labelPlaceholder")}
                   />
                 </label>
                 <label className="mem-field">
-                  <span>隐私内容</span>
+                  <span>{t("panel.dialogs.createPrivate.contentLabel")}</span>
                   <textarea
                     required
                     maxLength={1000}
                     value={formText}
                     onChange={(e) => setFormText(e.target.value)}
-                    placeholder="输入敏感内容，如：手机号 138-xxxx-xxxx"
+                    placeholder={t("panel.dialogs.createPrivate.contentPlaceholder")}
                   />
                 </label>
                 <div className="mem-field">
-                  <span>原属分类（移出隐私时恢复）</span>
+                  <span>{t("panel.dialogs.createPrivate.categoryLabel")}</span>
                   <FormSelect
-                    ariaLabel="原属分类"
+                    ariaLabel={t("panel.dialogs.createPrivate.categoryAria")}
                     value={formCategory}
-                    popoverTitle="选择原属分类"
+                    popoverTitle={t("panel.dialogs.createPrivate.categoryPopoverTitle")}
                     options={FACT_CATEGORY_ORDER.map((c) => ({
                       value: c,
-                      label: CATEGORY_LABELS[c],
+                      label: getCategoryLabel(c),
                     }))}
                     onChange={(val) => setFormCategory(val as MemoryCategory)}
                   />
@@ -2034,10 +2129,10 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button type="submit" className="mem-pill-btn primary" disabled={busy}>
-                    加密保存
+                    {t("panel.dialogs.createPrivate.submit")}
                   </button>
                 </div>
               </>
@@ -2046,20 +2141,22 @@ export function MemoryPanel(props: {
             {modal.kind === "privatize" && (
               <>
                 <h4 className="mem-dialog-title">
-                  {scopeMode === "bot" ? "移入全局隐私信息" : "归入隐私信息"}
+                  {scopeMode === "bot"
+                    ? t("panel.dialogs.privatize.titleBot")
+                    : t("panel.dialogs.privatize.titleUser")}
                 </h4>
                 <p className="mem-dialog-desc">
-                  归入后将加密存储、从自动注入与普通检索中移除，并在侧边栏以全遮罩方式展示；仅在你明确授权后 Agent 才可临时读取。
+                  {t("panel.dialogs.privatize.desc")}
                 </p>
                 <label className="mem-field">
-                  <span>隐私标签（仅此标签用于索引与授权提示）</span>
+                  <span>{t("panel.dialogs.privatize.labelField")}</span>
                   <input
                     type="text"
                     required
                     maxLength={80}
                     value={formPrivateLabel}
                     onChange={(e) => setFormPrivateLabel(e.target.value)}
-                    placeholder="如：手机号、个人邮箱、家庭住址"
+                    placeholder={t("panel.dialogs.privatize.labelPlaceholder")}
                   />
                 </label>
                 <div className="mem-dialog-actions">
@@ -2068,10 +2165,10 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button type="submit" className="mem-pill-btn primary" disabled={busy}>
-                    确认归入隐私
+                    {t("panel.dialogs.privatize.submit")}
                   </button>
                 </div>
               </>
@@ -2080,11 +2177,13 @@ export function MemoryPanel(props: {
             {modal.kind === "edit-fact" && (
               <>
                 <h4 className="mem-dialog-title">
-                  {modal.fact.isPrivate ? "编辑隐私信息" : "编辑事实"}
+                  {modal.fact.isPrivate
+                    ? t("panel.dialogs.editFact.titlePrivate")
+                    : t("panel.dialogs.editFact.titleNormal")}
                 </h4>
                 {modal.fact.isPrivate && (
                   <label className="mem-field">
-                    <span>隐私标签</span>
+                    <span>{t("panel.dialogs.editFact.labelField")}</span>
                     <input
                       type="text"
                       required
@@ -2095,7 +2194,11 @@ export function MemoryPanel(props: {
                   </label>
                 )}
                 <label className="mem-field">
-                  <span>{modal.fact.isPrivate ? "隐私内容（保存后重新加密）" : "事实内容"}</span>
+                  <span>
+                    {modal.fact.isPrivate
+                      ? t("panel.dialogs.editFact.contentPrivate")
+                      : t("panel.dialogs.editFact.contentNormal")}
+                  </span>
                   <textarea
                     required
                     maxLength={1000}
@@ -2104,14 +2207,14 @@ export function MemoryPanel(props: {
                   />
                 </label>
                 <div className="mem-field">
-                  <span>分类</span>
+                  <span>{t("panel.dialogs.editFact.categoryLabel")}</span>
                   <FormSelect
-                    ariaLabel="记忆分类"
+                    ariaLabel={t("panel.dialogs.editFact.categoryAria")}
                     value={formCategory}
-                    popoverTitle="选择记忆分类"
+                    popoverTitle={t("panel.dialogs.editFact.categoryPopoverTitle")}
                     options={FACT_CATEGORY_ORDER.map((c) => ({
                       value: c,
-                      label: CATEGORY_LABELS[c],
+                      label: getCategoryLabel(c),
                     }))}
                     onChange={(val) => setFormCategory(val as MemoryCategory)}
                   />
@@ -2122,10 +2225,10 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button type="submit" className="mem-pill-btn primary" disabled={busy}>
-                    保存
+                    {t("panel.dialogs.save")}
                   </button>
                 </div>
               </>
@@ -2133,9 +2236,9 @@ export function MemoryPanel(props: {
 
             {modal.kind === "quality" && (
               <>
-                <h4 className="mem-dialog-title">质量设置</h4>
+                <h4 className="mem-dialog-title">{t("panel.dialogs.quality.title")}</h4>
                 <label className="mem-field">
-                  <span>来源</span>
+                  <span>{t("panel.dialogs.quality.sourceLabel")}</span>
                   <input
                     type="text"
                     maxLength={300}
@@ -2144,7 +2247,7 @@ export function MemoryPanel(props: {
                   />
                 </label>
                 <label className="mem-field">
-                  <span>置信度（0–1）</span>
+                  <span>{t("panel.dialogs.quality.confidenceLabel")}</span>
                   <input
                     type="number"
                     min="0"
@@ -2161,7 +2264,7 @@ export function MemoryPanel(props: {
                     checked={formProactive}
                     onChange={(e) => setFormProactive(e.target.checked)}
                   />
-                  <span>允许主动注入</span>
+                  <span>{t("panel.dialogs.quality.proactive")}</span>
                 </label>
                 {modal.fact.category === "identity" && (
                   <label className="mem-field checkbox">
@@ -2170,7 +2273,7 @@ export function MemoryPanel(props: {
                       checked={formAlwaysInject}
                       onChange={(e) => setFormAlwaysInject(e.target.checked)}
                     />
-                    <span>核心身份（勾选后优先常驻注入，最多 2 条）</span>
+                    <span>{t("panel.dialogs.quality.alwaysInject")}</span>
                   </label>
                 )}
                 <label className="mem-field checkbox">
@@ -2179,7 +2282,7 @@ export function MemoryPanel(props: {
                     checked={formConfirmed}
                     onChange={(e) => setFormConfirmed(e.target.checked)}
                   />
-                  <span>我已确认此事实仍准确（刷新确认时间）</span>
+                  <span>{t("panel.dialogs.quality.confirmed")}</span>
                 </label>
                 <div className="mem-dialog-actions">
                   <button
@@ -2187,10 +2290,10 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button type="submit" className="mem-pill-btn primary" disabled={busy}>
-                    保存
+                    {t("panel.dialogs.save")}
                   </button>
                 </div>
               </>
@@ -2199,37 +2302,39 @@ export function MemoryPanel(props: {
             {modal.kind === "experience" && (
               <>
                 <h4 className="mem-dialog-title">
-                  {modal.experience ? "编辑经历" : "新增经历"}
+                  {modal.experience
+                    ? t("panel.dialogs.experience.titleEdit")
+                    : t("panel.dialogs.experience.titleNew")}
                 </h4>
                 <label className="mem-field">
-                  <span>经历名称（含年份与角色）</span>
+                  <span>{t("panel.dialogs.experience.nameLabel")}</span>
                   <input
                     type="text"
                     required
                     maxLength={100}
                     value={formExpTitle}
                     onChange={(e) => setFormExpTitle(e.target.value)}
-                    placeholder="如：2026 haoAgent 桌面工作台（负责人）"
+                    placeholder={t("panel.dialogs.experience.namePlaceholder")}
                   />
                 </label>
                 <label className="mem-field">
-                  <span>概述</span>
+                  <span>{t("panel.dialogs.experience.summaryLabel")}</span>
                   <input
                     type="text"
                     maxLength={200}
                     value={formExpSummary}
                     onChange={(e) => setFormExpSummary(e.target.value)}
-                    placeholder="一句话背景与职责概述"
+                    placeholder={t("panel.dialogs.experience.summaryPlaceholder")}
                   />
                 </label>
                 <label className="mem-field">
-                  <span>职责与成果（每行一条，最多 40 条，每条 ≤ 400 字）</span>
+                  <span>{t("panel.dialogs.experience.detailsLabel")}</span>
                   <textarea
                     required
                     rows={5}
                     value={formExpDetails}
                     onChange={(e) => setFormExpDetails(e.target.value)}
-                    placeholder={"每行写一条具体细节或成果…"}
+                    placeholder={t("panel.dialogs.experience.detailsPlaceholder")}
                   />
                 </label>
                 <div className="mem-dialog-actions">
@@ -2238,10 +2343,10 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button type="submit" className="mem-pill-btn primary" disabled={busy}>
-                    保存
+                    {t("panel.dialogs.save")}
                   </button>
                 </div>
               </>
@@ -2250,15 +2355,23 @@ export function MemoryPanel(props: {
             {modal.kind === "import-preview" && (
               <>
                 <h4 className="mem-dialog-title">
-                  {modal.source === "dsh" ? "从 DSH 记忆库迁移" : "导入备份预览"}
+                  {modal.source === "dsh"
+                    ? t("panel.dialogs.importPreview.titleDsh")
+                    : t("panel.dialogs.importPreview.titleUpload")}
                 </h4>
                 <p className="mem-dialog-desc">
-                  来源：{modal.preview.sourceLabel || "JSON 备份"}
+                  {t("panel.dialogs.importPreview.sourceLabel")}
+                  {modal.preview.sourceLabel || t("panel.dialogs.importPreview.defaultSource")}
                   <br />
-                  包含 <strong>{modal.preview.factCount}</strong> 条事实、
-                  <strong>{modal.preview.experienceCount}</strong> 段经历、
-                  <strong>{modal.preview.candidateCount}</strong> 条候选、
-                  <strong>{modal.preview.historyCount}</strong> 条历史。
+                  {t("panel.dialogs.importPreview.containsPrefix")}{" "}
+                  <strong>{modal.preview.factCount}</strong>{" "}
+                  {t("panel.dialogs.importPreview.factsUnit")}
+                  <strong>{modal.preview.experienceCount}</strong>{" "}
+                  {t("panel.dialogs.importPreview.experiencesUnit")}
+                  <strong>{modal.preview.candidateCount}</strong>{" "}
+                  {t("panel.dialogs.importPreview.candidatesUnit")}
+                  <strong>{modal.preview.historyCount}</strong>{" "}
+                  {t("panel.dialogs.importPreview.historyUnit")}
                 </p>
                 {modal.preview.sample.length > 0 && (
                   <ul className="mem-preview-sample">
@@ -2268,7 +2381,7 @@ export function MemoryPanel(props: {
                   </ul>
                 )}
                 <div className="mem-field">
-                  <span>导入方式</span>
+                  <span>{t("panel.dialogs.importPreview.modeLabel")}</span>
                   <div className="mem-radio-row">
                     <label>
                       <input
@@ -2277,7 +2390,7 @@ export function MemoryPanel(props: {
                         checked={modal.mode === "merge"}
                         onChange={() => setModal({ ...modal, mode: "merge" })}
                       />
-                      合并去重（保留现有记忆）
+                      {t("panel.dialogs.importPreview.modeMerge")}
                     </label>
                     <label>
                       <input
@@ -2286,7 +2399,7 @@ export function MemoryPanel(props: {
                         checked={modal.mode === "replace"}
                         onChange={() => setModal({ ...modal, mode: "replace" })}
                       />
-                      覆盖替换（清空当前作用域）
+                      {t("panel.dialogs.importPreview.modeReplace")}
                     </label>
                   </div>
                 </div>
@@ -2296,14 +2409,14 @@ export function MemoryPanel(props: {
                     className="mem-pill-btn"
                     onClick={() => setModal(null)}
                   >
-                    取消
+                    {t("panel.dialogs.cancel")}
                   </button>
                   <button
                     type="submit"
                     className={`mem-pill-btn ${modal.mode === "replace" ? "danger" : "primary"}`}
                     disabled={busy}
                   >
-                    确认导入
+                    {t("panel.dialogs.importPreview.submit")}
                   </button>
                 </div>
               </>
@@ -2340,7 +2453,9 @@ export function MemoryPanel(props: {
                   )}
                 </span>
                 <span className="sidebar-context-label">
-                  {revealedFacts[contextMenu.fact.id] !== undefined ? "隐藏明文" : "查看明文"}
+                  {revealedFacts[contextMenu.fact.id] !== undefined
+                    ? t("panel.contextMenu.hidePlaintext")
+                    : t("panel.contextMenu.revealPlaintext")}
                 </span>
               </button>
               {props.channelId && props.bot && (
@@ -2356,7 +2471,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <span className="sidebar-context-icon"><IconLock size={14} /></span>
-                    <span className="sidebar-context-label">收回当前对话授权</span>
+                    <span className="sidebar-context-label">{t("panel.contextMenu.revokeGrant")}</span>
                   </button>
                 ) : (
                   <button
@@ -2370,7 +2485,7 @@ export function MemoryPanel(props: {
                     }}
                   >
                     <span className="sidebar-context-icon"><IconUnlock size={14} /></span>
-                    <span className="sidebar-context-label">临时授权给当前对话</span>
+                    <span className="sidebar-context-label">{t("panel.contextMenu.tempGrant")}</span>
                   </button>
                 )
               )}
@@ -2385,7 +2500,7 @@ export function MemoryPanel(props: {
                 }}
               >
                 <span className="sidebar-context-icon"><IconUnlock size={14} /></span>
-                <span className="sidebar-context-label">移出隐私信息</span>
+                <span className="sidebar-context-label">{t("panel.contextMenu.unprivatize")}</span>
               </button>
               <div className="sidebar-context-divider" />
               <button
@@ -2399,7 +2514,7 @@ export function MemoryPanel(props: {
                 }}
               >
                 <span className="sidebar-context-icon"><IconSparkles size={14} /></span>
-                <span className="sidebar-context-label">编辑隐私信息</span>
+                <span className="sidebar-context-label">{t("panel.contextMenu.editPrivate")}</span>
               </button>
               <button
                 type="button"
@@ -2411,17 +2526,19 @@ export function MemoryPanel(props: {
                   setModal({
                     kind: "confirm",
                     danger: true,
-                    title: `确定永久删除隐私信息「${target.privateLabel || "隐私信息"}」？删除后无法从历史恢复。`,
+                    title: t("panel.confirms.deletePrivate", {
+                      label: target.privateLabel || t("panel.privacy.defaultLabel"),
+                    }),
                     onConfirm: async () => {
                       await runMutation(async () => {
                         await api.deleteMemoryFact(target.id, USER_MEMORY_SCOPE);
-                      }, "已删除隐私信息");
+                      }, t("panel.toasts.deletedPrivate"));
                     },
                   });
                 }}
               >
                 <span className="sidebar-context-icon"><IconTrash size={14} /></span>
-                <span className="sidebar-context-label">删除</span>
+                <span className="sidebar-context-label">{t("panel.contextMenu.delete")}</span>
               </button>
             </>
           ) : (
@@ -2438,7 +2555,9 @@ export function MemoryPanel(props: {
               >
                 <span className="sidebar-context-icon"><IconLock size={14} /></span>
                 <span className="sidebar-context-label">
-                  {scopeMode === "bot" ? "移入全局隐私信息" : "归入隐私信息"}
+                  {scopeMode === "bot"
+                    ? t("panel.contextMenu.privatizeBot")
+                    : t("panel.contextMenu.privatize")}
                 </span>
               </button>
               <div className="sidebar-context-divider" />
@@ -2453,7 +2572,7 @@ export function MemoryPanel(props: {
                 }}
               >
                 <span className="sidebar-context-icon"><IconSparkles size={14} /></span>
-                <span className="sidebar-context-label">编辑</span>
+                <span className="sidebar-context-label">{t("panel.contextMenu.edit")}</span>
               </button>
               <button
                 type="button"
@@ -2466,7 +2585,7 @@ export function MemoryPanel(props: {
                 }}
               >
                 <span className="sidebar-context-icon"><IconShield size={14} /></span>
-                <span className="sidebar-context-label">质量设置</span>
+                <span className="sidebar-context-label">{t("panel.contextMenu.quality")}</span>
               </button>
               <button
                 type="button"
@@ -2478,17 +2597,17 @@ export function MemoryPanel(props: {
                   setModal({
                     kind: "confirm",
                     danger: true,
-                    title: "确定删除这条记忆？（可在「历史与撤销」中恢复）",
+                    title: t("panel.confirms.deleteFact"),
                     onConfirm: async () => {
                       await runMutation(async () => {
                         await api.deleteMemoryFact(target.id, activeScope);
-                      }, "已删除事实");
+                      }, t("panel.toasts.deletedFact"));
                     },
                   });
                 }}
               >
                 <span className="sidebar-context-icon"><IconTrash size={14} /></span>
-                <span className="sidebar-context-label">删除</span>
+                <span className="sidebar-context-label">{t("panel.contextMenu.delete")}</span>
               </button>
             </>
           )}

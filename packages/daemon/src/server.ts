@@ -41,8 +41,10 @@ import {
   BatchPrivatizeInputSchema,
   CelebrateTokenMilestoneInputSchema,
   CloseWorkItemInputSchema,
+  CodedError,
   CommentWorkItemInputSchema,
   CreateAutomationInputSchema,
+  formatMessage,
   CreateBotInputSchema,
   CreateBotSessionInputSchema,
   CreateCandidateInputSchema,
@@ -113,6 +115,9 @@ import {
   type BrowserTabDescriptor,
   type TerminalPermissionSet,
   type WorkItemStatus,
+  type ResolvedUiLocale,
+  type SharedMessageKey,
+  resolveUiLocale,
   type WsClientMessage,
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
@@ -320,9 +325,40 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review, X-HaoAgent-Locale",
   });
   res.end(body);
+}
+
+function getSystemLocaleHint(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale || "";
+  } catch {
+    return "";
+  }
+}
+
+function parseLocaleHeader(req?: IncomingMessage): ResolvedUiLocale | undefined {
+  const raw = req?.headers["x-haoagent-locale"];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (val === "zh-CN" || val === "en-US") return val;
+  return undefined;
+}
+
+function sendError(
+  res: ServerResponse,
+  req: IncomingMessage | undefined,
+  statusCode: number,
+  code: SharedMessageKey,
+  params?: Record<string, string | number>,
+  fallbackLocale?: ResolvedUiLocale
+): void {
+  const locale = parseLocaleHeader(req) ?? fallbackLocale ?? resolveUiLocale("system", getSystemLocaleHint());
+  sendJson(res, statusCode, {
+    code,
+    ...(params ? { params } : {}),
+    error: formatMessage(code, locale, params),
+  });
 }
 
 /** 单次树请求递归的最大深度与节点总数，超出部分标记 lazy 由前端按需展开。 */
@@ -454,7 +490,7 @@ function documentFormat(filePath: string): string | undefined {
 }
 
 function sendDocument(req: IncomingMessage, res: ServerResponse, root: string, fullPath: string, stat: fs.Stats, format: string) {
-  if (!isWithinRealDir(root, fullPath, stat)) return sendJson(res, 403, { error: "文件位于当前工作区外" });
+  if (!isWithinRealDir(root, fullPath, stat)) return sendError(res, req, 403, "workspace.outsideRoot");
   if (stat.size > MAX_PREVIEW_FILE_BYTES) return sendJson(res, 413, { error: "文档超过 50 MB，请在桌面端定位查看" });
   const origin = req.headers.origin;
   if (origin === "null" || (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -867,7 +903,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   collabEngine.setSshGateway(ssh);
 
   if (options.seedDefaults === true) {
-    botRegistry.seedDefaultsIfEmpty();
+    const initialLocale = resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint());
+    botRegistry.seedDefaultsIfEmpty(initialLocale);
   }
   // 一次性幂等迁移旧版各 Bot 的 MEMORY.md 到 SQLite（SQLite 为唯一真相源）
   memoryStore.migrateAllLegacyMarkdown(botRegistry.listBots().map((b) => b.id));
@@ -964,13 +1001,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
   }
 
+  function resolveRequestLocale(req: IncomingMessage): ResolvedUiLocale {
+    return (
+      parseLocaleHeader(req) ??
+      resolveUiLocale(settingsStore.getSettings().uiLocale, getSystemLocaleHint())
+    );
+  }
+
   const server = http.createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
         // 必须包含前端实际会发送的自定义头，否则浏览器预检失败、请求直接被拦掉。
-        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review, X-HaoAgent-Locale",
       });
       res.end();
       return;
@@ -984,10 +1028,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (side) {
         const id = decodeURIComponent(side[1]);
         const channel = collabEngine.getChannel(id);
-        if (!channel) return sendJson(res, 404, { error: "父会话已不存在" });
+        if (!channel) return sendError(res, req, 404, "session.parentNotFound", undefined, resolveRequestLocale(req));
         const chats = collabEngine.sideChats;
         if (req.method === "GET") return sendJson(res, 200, { chats: chats.list(id) });
-        if (req.method !== "POST") return sendJson(res, 405, { error: "不支持该操作" });
+        if (req.method !== "POST") return sendError(res, req, 405, "method.notAllowed", undefined, resolveRequestLocale(req));
         const input = await readJsonBody(req) as Record<string, unknown> | null;
         if (!input || typeof input !== "object") return sendJson(res, 400, { error: "旁聊参数无效" });
         try {
@@ -2710,7 +2754,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const format = documentFormat(fullPath);
         if (format) return sendDocument(req, res, botDir, fullPath, stat, format);
         if (!isWithinRealDir(botDir, fullPath, stat)) {
-          return sendJson(res, 403, { error: "文件位于当前工作区外" });
+          return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
         }
         if (stat.size > MAX_PREVIEW_FILE_BYTES) {
           return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
@@ -2764,7 +2808,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const model3d = getModel3dInfo(fullPath);
           if (model3d || format) {
             if (format && !isWithinRealDir(botDir, fullPath, stat)) {
-              return sendJson(res, 403, { error: "文件位于当前工作区外" });
+              return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
             }
             if (stat.size > MAX_PREVIEW_FILE_BYTES) {
               return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
@@ -3095,7 +3139,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const format = documentFormat(fullPath);
         if (format && containmentDir) return sendDocument(req, res, containmentDir, fullPath, stat, format);
         if (workspaceFile && containmentDir && !isWithinRealDir(containmentDir, fullPath, stat)) {
-          return sendJson(res, 403, { error: "文件位于当前工作区外" });
+          return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
         }
         if (workspaceFile && stat.size > MAX_PREVIEW_FILE_BYTES) {
           return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
@@ -3277,7 +3321,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           if (workspaceFile) {
             const relative = path.relative(fs.realpathSync(browseDir), fs.realpathSync(fullPath));
             if (relative.startsWith(".." + path.sep) || relative === ".." || path.isAbsolute(relative) || !stat.isFile()) {
-              return sendJson(res, 403, { error: "文件位于当前工作区外" });
+              return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
             }
             const maxBytes = getImageMime(fullPath) || model3d || format ? MAX_PREVIEW_FILE_BYTES : MAX_WORKSPACE_FILE_BYTES;
             if (stat.size > maxBytes) return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
@@ -3308,7 +3352,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           }
           if (model3d || format) {
             if (format && !isWithinRealDir(browseDir, fullPath, stat)) {
-              return sendJson(res, 403, { error: "文件位于当前工作区外" });
+              return sendError(res, req, 403, "workspace.outsideRoot", undefined, resolveRequestLocale(req));
             }
             if (stat.size > MAX_PREVIEW_FILE_BYTES) {
               return sendJson(res, 413, { error: "文件过大，请在桌面端定位查看" });
@@ -3998,6 +4042,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
       sendJson(res, 404, { error: `Not found: ${req.method} ${pathname}` });
     } catch (err) {
+      if (err instanceof CodedError) {
+        sendError(res, req, err.statusCode, err.code, err.params, resolveRequestLocale(req));
+        return;
+      }
       console.error("[daemon] HTTP request failed:", err);
       const message = err instanceof Error && err.message ? err.message : "Request failed";
       sendJson(res, 400, { error: message });

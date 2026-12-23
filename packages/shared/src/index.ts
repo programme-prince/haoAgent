@@ -17,6 +17,8 @@ export * from "./types/user-question.js";
 export * from "./types/notification.js";
 export * from "./types/subsession-routing.js";
 export * from "./types/settings.js";
+export * from "./types/api-error.js";
+export * from "./messages/index.js";
 export * from "./types/composer-assist.js";
 export * from "./types/milestones.js";
 export * from "./mcp-parser.js";

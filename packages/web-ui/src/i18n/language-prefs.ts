@@ -1,11 +1,17 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 /**
- * User-selectable UI language preference stored in localStorage.
- *
- * Mirrors `theme-accent.ts`: pure client rendering preference (never sent to
- * daemon AppSettings), synced across windows via the `storage` event.
+ * User-selectable UI language preference stored in localStorage for instant
+ * flicker-free rendering, and synchronized to daemon `AppSettings.uiLocale`
+ * (via registered sync handler + `X-HaoAgent-Locale` header) and Electron's
+ * main process (via `__HAOAGENT_SET_LOCALE__`).
  */
+
+declare global {
+  interface Window {
+    readonly __HAOAGENT_SET_LOCALE__?: (locale: LanguagePref) => Promise<unknown>;
+  }
+}
 
 export const LOCALE_STORAGE_KEY = "haoagent:locale";
 
@@ -53,6 +59,24 @@ let memoryOnly = false;
 
 const listeners = new Set<() => void>();
 let storageBound = false;
+let syncHandler: ((pref: LanguagePref) => void) | null = null;
+
+export function registerLocaleSyncHandler(handler: ((pref: LanguagePref) => void) | null): void {
+  syncHandler = handler;
+}
+
+export function notifyDesktopLocale(pref: LanguagePref): void {
+  try {
+    const fn = typeof window !== "undefined" ? window.__HAOAGENT_SET_LOCALE__ : undefined;
+    if (typeof fn === "function") {
+      void fn(pref).catch(() => {
+        // Ignore IPC failures in headless/browser mode.
+      });
+    }
+  } catch {
+    // Ignore missing desktop bridge.
+  }
+}
 
 function notifyListeners(): void {
   for (const listener of listeners) {
@@ -125,6 +149,12 @@ export function writeLanguagePref(nextInput: LanguagePref): LanguagePref {
   }
   applyLocaleToDocument(resolveLocale(next));
   if (changed) {
+    notifyDesktopLocale(next);
+    try {
+      syncHandler?.(next);
+    } catch {
+      // Best-effort sync only.
+    }
     notifyListeners();
   }
   return next;
@@ -175,5 +205,6 @@ export function _resetLanguagePrefCacheForTest(): void {
   cachedPref = null;
   cachedRaw = undefined;
   memoryOnly = false;
+  syncHandler = null;
   listeners.clear();
 }

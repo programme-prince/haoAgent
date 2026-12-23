@@ -43,6 +43,7 @@ describe("daemon CORS preflight", () => {
     expect(res.status).toBe(204);
     const allowed = (res.headers.get("access-control-allow-headers") ?? "").toLowerCase();
     expect(allowed).toContain("x-haoagent-review");
+    expect(allowed).toContain("x-haoagent-locale");
     expect(allowed).toContain("content-type");
   });
 
@@ -51,5 +52,6 @@ describe("daemon CORS preflight", () => {
     expect(res.status).toBe(200);
     const allowed = (res.headers.get("access-control-allow-headers") ?? "").toLowerCase();
     expect(allowed).toContain("x-haoagent-review");
+    expect(allowed).toContain("x-haoagent-locale");
   });
 });

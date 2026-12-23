@@ -1,0 +1,38 @@
+{
+  "appMenu": {
+    "ariaLabel": "应用菜单",
+    "groups": {
+      "file": "文件",
+      "edit": "编辑",
+      "view": "查看",
+      "window": "窗口",
+      "help": "帮助"
+    },
+    "actions": {
+      "newBot": "新建 Bot",
+      "newGroup": "新建协作群聊",
+      "quit": "退出 haoAgent",
+      "undo": "撤销",
+      "redo": "重做",
+      "cut": "剪切",
+      "copy": "复制",
+      "paste": "粘贴",
+      "pasteAndMatchStyle": "粘贴并匹配样式",
+      "selectAll": "全选",
+      "commandPalette": "命令面板",
+      "toggleSidebar": "切换左侧栏",
+      "toggleInspector": "切换右侧检查器",
+      "reload": "刷新",
+      "forceReload": "强制刷新",
+      "resetZoom": "实际大小",
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "toggleFullscreen": "切换全屏",
+      "toggleDevTools": "开发者工具",
+      "minimize": "最小化",
+      "toggleMaximize": "最大化 / 还原",
+      "closeWindow": "关闭窗口",
+      "about": "关于 haoAgent"
+    }
+  }
+}

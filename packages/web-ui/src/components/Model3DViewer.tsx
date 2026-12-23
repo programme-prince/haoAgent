@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -117,6 +118,7 @@ export default function Model3DViewer(props: {
   fileSize?: number;
   hidden?: boolean;
 }) {
+  const { t } = useTranslation("inspector");
   const stageRef = useRef<HTMLDivElement | null>(null);
   const hiddenRef = useRef(Boolean(props.hidden));
   hiddenRef.current = Boolean(props.hidden);
@@ -181,7 +183,7 @@ export default function Model3DViewer(props: {
       });
     } catch (err) {
       setLoading(false);
-      setError(`当前环境无法初始化 WebGL 渲染器：${err instanceof Error ? err.message : String(err)}`);
+      setError(t("model3DViewer.webglInitError", { error: err instanceof Error ? err.message : String(err) }));
       return;
     }
 
@@ -275,7 +277,7 @@ export default function Model3DViewer(props: {
     const handleContextLost = (e: Event) => {
       e.preventDefault();
       if (!disposed) {
-        setError("WebGL 渲染上下文已丢失，请点击右上角重新加载按钮恢复预览。");
+        setError(t("model3DViewer.contextLost"));
       }
     };
     renderer.domElement.addEventListener("webglcontextlost", handleContextLost, false);
@@ -410,7 +412,7 @@ export default function Model3DViewer(props: {
         if (disposed || abortController.signal.aborted) return;
         setLoading(false);
         const detail = err instanceof Error ? err.message : String(err);
-        setError(`3D 模型解析失败：${detail}`);
+        setError(t("model3DViewer.parseError", { error: detail }));
       }
     };
 
@@ -472,11 +474,11 @@ export default function Model3DViewer(props: {
 
   return (
     <div className={`model3d-wrap ${backdrop === "ink" ? "is-ink" : ""}`}>
-      <div className="model3d-stage" ref={stageRef} aria-label={`3D 模型预览：${props.fileName}`} />
+      <div className="model3d-stage" ref={stageRef} aria-label={t("model3DViewer.stageAria", { name: props.fileName })} />
 
       {loading && !error && (
         <div className="model3d-overlay">
-          <div className="model3d-status-card">正在解析 {props.fileName}…</div>
+          <div className="model3d-status-card">{t("model3DViewer.loading", { name: props.fileName })}</div>
         </div>
       )}
 
@@ -490,13 +492,13 @@ export default function Model3DViewer(props: {
         <>
           <div className="model3d-hud-meta">
             <span className="model3d-format-badge">{props.format.toUpperCase()}</span>
-            <span className="model3d-meta-item mono">{formatModelCount(stats.meshes)} 网格</span>
+            <span className="model3d-meta-item mono">{t("model3DViewer.meshes", { count: formatModelCount(stats.meshes) })}</span>
             <span className="model3d-meta-sep" aria-hidden="true">·</span>
-            <span className="model3d-meta-item mono">{formatModelCount(stats.triangles)} 面</span>
+            <span className="model3d-meta-item mono">{t("model3DViewer.triangles", { count: formatModelCount(stats.triangles) })}</span>
             {dimText && (
               <>
                 <span className="model3d-meta-sep" aria-hidden="true">·</span>
-                <span className="model3d-meta-item mono" title="原始包围盒尺寸 (宽 × 高 × 深)">
+                <span className="model3d-meta-item mono" title={t("model3DViewer.dimensionsTitle")}>
                   {dimText}
                 </span>
               </>
@@ -509,49 +511,49 @@ export default function Model3DViewer(props: {
             )}
           </div>
 
-          <div className="model3d-hud-controls" role="toolbar" aria-label="3D 视图控制">
+          <div className="model3d-hud-controls" role="toolbar" aria-label={t("model3DViewer.controlsAria")}>
             <button
               type="button"
               className="model3d-ctrl-btn"
               onClick={() => sceneRefs.current?.resetView()}
-              title="重置相机视角"
+              title={t("model3DViewer.resetViewTitle")}
             >
-              重置视角
+              {t("model3DViewer.resetView")}
             </button>
             <button
               type="button"
               className={`model3d-ctrl-btn ${autoRotate ? "active" : ""}`}
               aria-pressed={autoRotate}
               onClick={() => setAutoRotate((v) => !v)}
-              title="切换自动旋转"
+              title={t("model3DViewer.autoRotateTitle")}
             >
-              自动旋转
+              {t("model3DViewer.autoRotate")}
             </button>
             <button
               type="button"
               className={`model3d-ctrl-btn ${wireframe ? "active" : ""}`}
               aria-pressed={wireframe}
               onClick={() => setWireframe((v) => !v)}
-              title="切换线框模式"
+              title={t("model3DViewer.wireframeTitle")}
             >
-              线框
+              {t("model3DViewer.wireframe")}
             </button>
             <button
               type="button"
               className={`model3d-ctrl-btn ${showGrid ? "active" : ""}`}
               aria-pressed={showGrid}
               onClick={() => setShowGrid((v) => !v)}
-              title="显示或隐藏参考网格"
+              title={t("model3DViewer.gridTitle")}
             >
-              网格
+              {t("model3DViewer.grid")}
             </button>
             <button
               type="button"
               className="model3d-ctrl-btn"
               onClick={() => setBackdrop((b) => (b === "porcelain" ? "ink" : "porcelain"))}
-              title="切换背景色（宣纸 / 深墨）"
+              title={t("model3DViewer.backdropTitle")}
             >
-              {backdrop === "porcelain" ? "深墨背景" : "宣纸背景"}
+              {backdrop === "porcelain" ? t("model3DViewer.backdropInk") : t("model3DViewer.backdropPorcelain")}
             </button>
             {stats.animationCount > 0 && (
               <button
@@ -559,14 +561,14 @@ export default function Model3DViewer(props: {
                 className={`model3d-ctrl-btn ${playingAnim ? "active" : ""}`}
                 aria-pressed={playingAnim}
                 onClick={() => setPlayingAnim((v) => !v)}
-                title="播放或暂停模型动画"
+                title={t("model3DViewer.animTitle")}
               >
-                {playingAnim ? "暂停动画" : "播放动画"}
+                {playingAnim ? t("model3DViewer.pauseAnim") : t("model3DViewer.playAnim")}
               </button>
             )}
           </div>
 
-          <div className="model3d-hud-hint">左键旋转 · 右键平移 · 滚轮缩放</div>
+          <div className="model3d-hud-hint">{t("model3DViewer.hint")}</div>
         </>
       )}
     </div>

@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import type {
   AiAccountProvider,
   AiAccountRecord,
@@ -27,10 +29,10 @@ function baseUrlPlaceholder(provider: AiAccountProvider, openCodeProtocol: OpenC
   return "https://your-relay.example.com/v1";
 }
 
-function modelPlaceholder(provider: AiAccountProvider): string {
-  if (provider === "claude-sdk") return "例如：claude-sonnet-4-20250514";
-  if (provider === "codex-app") return "例如：gpt-5";
-  return "例如：deepseek-chat / gpt-5";
+function modelPlaceholder(provider: AiAccountProvider, t: TFunction<"accounts">): string {
+  if (provider === "claude-sdk") return t("customApi.modelPlaceholder.claude");
+  if (provider === "codex-app") return t("customApi.modelPlaceholder.codex");
+  return t("customApi.modelPlaceholder.default");
 }
 
 function parseModelList(raw: string): string[] {
@@ -51,6 +53,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
   onClose,
   onSaved,
 }) => {
+  const { t } = useTranslation("accounts");
   const isEdit = Boolean(account);
   const existing = account?.customApi;
 
@@ -86,15 +89,15 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
 
   const validateBaseUrl = (value: string): string | null => {
     const trimmed = value.trim();
-    if (!trimmed) return "请填写 Base URL";
+    if (!trimmed) return t("customApi.validation.baseUrlRequired");
     try {
       const parsed = new URL(trimmed);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return "Base URL 必须是 http:// 或 https:// 地址";
+        return t("customApi.validation.baseUrlProtocol");
       }
       return null;
     } catch {
-      return "Base URL 格式无效";
+      return t("customApi.validation.baseUrlInvalid");
     }
   };
 
@@ -106,7 +109,12 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
       return;
     }
     if (!apiKey.trim() && !isEdit) {
-      setTestResult({ ok: false, latencyMs: 0, endpoint: "", message: "请先填写 API Key" });
+      setTestResult({
+        ok: false,
+        latencyMs: 0,
+        endpoint: "",
+        message: t("customApi.validation.apiKeyBeforeTest"),
+      });
       return;
     }
     setTesting(true);
@@ -139,7 +147,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
     setErrorMsg(null);
     const name = displayName.trim();
     if (!name) {
-      setErrorMsg("请填写账户名称");
+      setErrorMsg(t("customApi.validation.nameRequired"));
       return;
     }
     const urlErr = validateBaseUrl(baseUrl);
@@ -148,7 +156,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
       return;
     }
     if (!isEdit && !apiKey.trim()) {
-      setErrorMsg("请填写 API Key");
+      setErrorMsg(t("customApi.validation.apiKeyRequired"));
       return;
     }
 
@@ -185,7 +193,9 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={isEdit ? `编辑第三方 API 账户（${providerDisplayName}）` : `接入第三方 API（${providerDisplayName}）`}
+      aria-label={isEdit
+        ? t("customApi.dialog.ariaEdit", { provider: providerDisplayName })
+        : t("customApi.dialog.ariaCreate", { provider: providerDisplayName })}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
@@ -195,14 +205,16 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
           <div className="ai-custom-api-modal-title">
             <IconPlug size={15} />
             <strong>
-              {isEdit ? `编辑第三方 API · ${providerDisplayName}` : `接入第三方 API · ${providerDisplayName}`}
+              {isEdit
+                ? t("customApi.dialog.titleEdit", { provider: providerDisplayName })
+                : t("customApi.dialog.titleCreate", { provider: providerDisplayName })}
             </strong>
           </div>
           <button
             type="button"
             className="icon-btn"
-            aria-label="关闭"
-            title="关闭"
+            aria-label={t("customApi.dialog.close")}
+            title={t("customApi.dialog.close")}
             disabled={saving}
             onClick={onClose}
           >
@@ -212,12 +224,12 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
 
         <form className="ai-custom-api-form" onSubmit={(e) => void handleSubmit(e)}>
           <div className="ai-custom-api-field">
-            <label htmlFor="custom-api-name">账户名称</label>
+            <label htmlFor="custom-api-name">{t("customApi.fields.nameLabel")}</label>
             <input
               id="custom-api-name"
               type="text"
               className="input"
-              placeholder="例如：中转站 A / 公司网关"
+              placeholder={t("customApi.fields.namePlaceholder")}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               autoFocus
@@ -225,7 +237,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
           </div>
 
           <div className="ai-custom-api-field">
-            <label htmlFor="custom-api-url">Base URL</label>
+            <label htmlFor="custom-api-url">{t("customApi.fields.baseUrlLabel")}</label>
             <input
               id="custom-api-url"
               type="url"
@@ -240,7 +252,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
           </div>
 
           <div className="ai-custom-api-field">
-            <label htmlFor="custom-api-key">API Key</label>
+            <label htmlFor="custom-api-key">{t("customApi.fields.apiKeyLabel")}</label>
             <div className="ai-custom-api-key-wrap">
               <input
                 id="custom-api-key"
@@ -249,7 +261,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                 autoComplete="off"
                 placeholder={
                   isEdit && existing?.apiKeyMask
-                    ? `留空保留当前 Key（${existing.apiKeyMask}）`
+                    ? t("customApi.fields.apiKeyKeepPlaceholder", { mask: existing.apiKeyMask })
                     : "sk-..."
                 }
                 value={apiKey}
@@ -261,22 +273,22 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
               <button
                 type="button"
                 className="icon-btn ai-custom-api-eye"
-                aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
-                title={showKey ? "隐藏 API Key" : "显示 API Key"}
+                aria-label={showKey ? t("customApi.fields.hideApiKey") : t("customApi.fields.showApiKey")}
+                title={showKey ? t("customApi.fields.hideApiKey") : t("customApi.fields.showApiKey")}
                 onClick={() => setShowKey((v) => !v)}
               >
                 {showKey ? <IconEyeOff size={14} /> : <IconEye size={14} />}
               </button>
             </div>
             <span className="ai-custom-api-hint">
-              仅保存在本机隔离目录（权限 0600），界面与接口只展示脱敏掩码。
+              {t("customApi.fields.apiKeyHint")}
             </span>
           </div>
 
           {provider === "claude-sdk" && (
             <div className="ai-custom-api-field">
-              <span className="ai-custom-api-label">认证方式</span>
-              <div className="ai-custom-api-seg" role="radiogroup" aria-label="Claude 认证方式">
+              <span className="ai-custom-api-label">{t("customApi.fields.claudeAuthLabel")}</span>
+              <div className="ai-custom-api-seg" role="radiogroup" aria-label={t("customApi.fields.claudeAuthAria")}>
                 <button
                   type="button"
                   role="radio"
@@ -287,7 +299,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                     setTestResult(null);
                   }}
                 >
-                  Auth Token（中转站常用）
+                  {t("customApi.fields.claudeAuthToken")}
                 </button>
                 <button
                   type="button"
@@ -299,7 +311,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                     setTestResult(null);
                   }}
                 >
-                  API Key（x-api-key）
+                  {t("customApi.fields.claudeApiKey")}
                 </button>
               </div>
             </div>
@@ -307,8 +319,8 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
 
           {provider === "codex-app" && (
             <div className="ai-custom-api-field">
-              <span className="ai-custom-api-label">API 协议</span>
-              <div className="ai-custom-api-seg" role="radiogroup" aria-label="Codex API 协议">
+              <span className="ai-custom-api-label">{t("customApi.fields.codexWireLabel")}</span>
+              <div className="ai-custom-api-seg" role="radiogroup" aria-label={t("customApi.fields.codexWireAria")}>
                 <button
                   type="button"
                   role="radio"
@@ -316,7 +328,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                   className={`ai-custom-api-seg-btn${codexWireApi === "responses" ? " active" : ""}`}
                   onClick={() => setCodexWireApi("responses")}
                 >
-                  Responses API（默认）
+                  {t("customApi.fields.codexResponses")}
                 </button>
                 <button
                   type="button"
@@ -325,7 +337,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                   className={`ai-custom-api-seg-btn${codexWireApi === "chat" ? " active" : ""}`}
                   onClick={() => setCodexWireApi("chat")}
                 >
-                  Chat Completions
+                  {t("customApi.fields.codexChat")}
                 </button>
               </div>
             </div>
@@ -333,8 +345,8 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
 
           {provider === "opencode" && (
             <div className="ai-custom-api-field">
-              <span className="ai-custom-api-label">兼容协议</span>
-              <div className="ai-custom-api-seg" role="radiogroup" aria-label="OpenCode 兼容协议">
+              <span className="ai-custom-api-label">{t("customApi.fields.openCodeProtocolLabel")}</span>
+              <div className="ai-custom-api-seg" role="radiogroup" aria-label={t("customApi.fields.openCodeProtocolAria")}>
                 <button
                   type="button"
                   role="radio"
@@ -345,7 +357,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                     setTestResult(null);
                   }}
                 >
-                  OpenAI 兼容
+                  {t("customApi.fields.openCodeOpenai")}
                 </button>
                 <button
                   type="button"
@@ -357,19 +369,19 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                     setTestResult(null);
                   }}
                 >
-                  Anthropic 兼容
+                  {t("customApi.fields.openCodeAnthropic")}
                 </button>
               </div>
             </div>
           )}
 
           <div className="ai-custom-api-field">
-            <label htmlFor="custom-api-model">默认模型（可选）</label>
+            <label htmlFor="custom-api-model">{t("customApi.fields.defaultModelLabel")}</label>
             <input
               id="custom-api-model"
               type="text"
               className="input mono"
-              placeholder={modelPlaceholder(provider)}
+              placeholder={modelPlaceholder(provider, t)}
               value={defaultModel}
               onChange={(e) => setDefaultModel(e.target.value)}
             />
@@ -377,7 +389,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
 
           {provider === "opencode" && (
             <div className="ai-custom-api-field">
-              <label htmlFor="custom-api-models">可用模型列表（可选，逗号或换行分隔）</label>
+              <label htmlFor="custom-api-models">{t("customApi.fields.modelsLabel")}</label>
               <textarea
                 id="custom-api-models"
                 className="input mono ai-custom-api-textarea"
@@ -395,7 +407,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
               checked={selectAfterSave}
               onChange={(e) => setSelectAfterSave(e.target.checked)}
             />
-            <span>保存后立即切换为当前使用账户</span>
+            <span>{t("customApi.fields.selectAfterSave")}</span>
           </label>
 
           {testResult && (
@@ -406,9 +418,11 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
               <div className="ai-custom-api-test-msg">{testResult.message}</div>
               {testResult.ok && testResult.sampleModels && testResult.sampleModels.length > 0 && (
                 <div className="ai-custom-api-test-models mono">
-                  示例模型：{testResult.sampleModels.join("、")}
+                  {t("customApi.test.sampleModels", {
+                    models: testResult.sampleModels.join(", "),
+                  })}
                   {testResult.modelCount && testResult.modelCount > testResult.sampleModels.length
-                    ? ` 等 ${testResult.modelCount} 个`
+                    ? t("customApi.test.moreModels", { count: testResult.modelCount })
                     : ""}
                 </div>
               )}
@@ -432,7 +446,7 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
               onClick={() => void handleTest()}
             >
               <IconRefresh size={13} className={testing ? "ai-custom-api-spin" : undefined} />
-              {testing ? "测试中…" : "测试连接"}
+              {testing ? t("customApi.test.testing") : t("customApi.test.action")}
             </button>
             <div className="ai-custom-api-footer-right">
               <button
@@ -441,10 +455,14 @@ export const CustomApiAccountModal: React.FC<CustomApiAccountModalProps> = ({
                 disabled={saving}
                 onClick={onClose}
               >
-                取消
+                {t("customApi.actions.cancel")}
               </button>
               <button type="submit" className="btn sm primary" disabled={saving || testing}>
-                {saving ? "保存中…" : isEdit ? "保存修改" : "保存接入"}
+                {saving
+                  ? t("customApi.actions.saving")
+                  : isEdit
+                    ? t("customApi.actions.saveEdit")
+                    : t("customApi.actions.saveCreate")}
               </button>
             </div>
           </div>

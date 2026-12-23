@@ -3,7 +3,9 @@ import {
   DEFAULT_LANGUAGE_PREF,
   LOCALE_STORAGE_KEY,
   _resetLanguagePrefCacheForTest,
+  notifyDesktopLocale,
   readLanguagePref,
+  registerLocaleSyncHandler,
   resolveLocale,
   sanitizeLanguagePref,
   subscribeLanguagePref,
@@ -91,5 +93,29 @@ describe("language prefs", () => {
     expect(notified).toBe(2);
 
     unsubscribe();
+  });
+
+  it("invokes sync handler and desktop IPC bridge on locale change", () => {
+    const synced: string[] = [];
+    const ipcCalls: string[] = [];
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        localStorage: storage,
+        addEventListener() {},
+        removeEventListener() {},
+        __HAOAGENT_SET_LOCALE__: async (pref: string) => {
+          ipcCalls.push(pref);
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    registerLocaleSyncHandler((pref) => synced.push(pref));
+
+    writeLanguagePref("en-US");
+    notifyDesktopLocale("zh-CN");
+
+    expect(synced).toEqual(["en-US"]);
+    expect(ipcCalls).toEqual(["en-US", "zh-CN"]);
   });
 });

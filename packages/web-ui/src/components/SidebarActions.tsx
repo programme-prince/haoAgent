@@ -65,14 +65,14 @@ export function BotActions(props: {
 }) {
   const { t } = useTranslation("common");
   return <div className="sec-actions">
-    <SidebarMenu className="sec-hover-action" title={t("sidebar.botOptions", "Bot 选项")} icon={<IconFilter size={15} />} entries={[
-      { label: t("sidebar.sortByName", "按名称排序"), icon: <IconListTree />, checked: props.sorted, run: props.toggleSort },
-      { label: t("sidebar.hidePausedBots", "隐藏已暂停的 Bot"), icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
-      { label: props.collapsed ? t("sidebar.expandAllSessions", "展开所有会话") : t("sidebar.collapseAllSessions", "折叠所有会话"), icon: <IconBot />, run: props.toggleAll },
+    <SidebarMenu className="sec-hover-action" title={t("sidebar.botOptions")} icon={<IconFilter size={15} />} entries={[
+      { label: t("sidebar.sortByName"), icon: <IconListTree />, checked: props.sorted, run: props.toggleSort },
+      { label: t("sidebar.hidePausedBots"), icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
+      { label: props.collapsed ? t("sidebar.expandAllSessions") : t("sidebar.collapseAllSessions"), icon: <IconBot />, run: props.toggleAll },
     ]} />
-    <SidebarMenu title={t("sidebar.createBotOrGroup", "新建 Bot 或群聊")} icon={<IconPlus />} entries={[
-      { label: t("sidebar.createBot", "创建 Bot"), icon: <IconBot />, run: props.addBot },
-      { label: t("sidebar.createGroup", "新建协作群聊"), icon: <IconGroup />, run: props.addGroup },
+    <SidebarMenu title={t("sidebar.createBotOrGroup")} icon={<IconPlus />} entries={[
+      { label: t("sidebar.createBot"), icon: <IconBot />, run: props.addBot },
+      { label: t("sidebar.createGroup"), icon: <IconGroup />, run: props.addGroup },
     ]} />
   </div>;
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { RuntimeHealthInfo, RuntimeType } from "@haoagent/shared";
 import { IconCheck, IconClose, IconImport, IconRefresh, RuntimeBrandIcon } from "../icons.js";
 import {
@@ -25,6 +26,7 @@ export function CliUpdateStatusBar(props: {
   onOpenSettings: () => void;
   defaultOpen?: boolean;
 }) {
+  const { t } = useTranslation("misc");
   const { updates } = props;
   const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const rootRef = useRef<HTMLDivElement>(null);
@@ -80,12 +82,12 @@ export function CliUpdateStatusBar(props: {
   };
 
   const triggerTitle = isUpdating
-    ? "正在更新智能体 CLI…"
+    ? t("cliUpdate.triggerUpdating")
     : isBusy
-      ? "正在执行智能体 CLI 操作…"
+      ? t("cliUpdate.triggerBusy")
       : updatable.length > 0
-        ? `智能体 CLI 有 ${updatable.length} 个更新可用`
-        : "智能体 CLI 更新失败，点击查看详情";
+        ? t("cliUpdate.triggerUpdatesAvailable", { count: updatable.length })
+        : t("cliUpdate.triggerFailed");
 
   return (
     <div className="cli-update-status" ref={rootRef}>
@@ -108,10 +110,10 @@ export function CliUpdateStatusBar(props: {
         <div
           className="cli-update-popover"
           role="dialog"
-          aria-label="智能体 CLI 更新"
+          aria-label={t("cliUpdate.popoverTitle")}
         >
           <header className="cli-update-head">
-            <strong>智能体 CLI 更新</strong>
+            <strong>{t("cliUpdate.popoverTitle")}</strong>
             <div className="cli-update-head-actions">
               {updatable.length > 1 && (
                 <button
@@ -120,14 +122,14 @@ export function CliUpdateStatusBar(props: {
                   disabled={isBusy}
                   onClick={() => void handleUpdateAll()}
                 >
-                  {updates.updatingAll ? "更新中…" : "全部更新"}
+                  {updates.updatingAll ? t("cliUpdate.updating") : t("cliUpdate.updateAll")}
                 </button>
               )}
               <button
                 type="button"
                 className="icon-btn"
-                title="关闭"
-                aria-label="关闭"
+                title={t("cliUpdate.close")}
+                aria-label={t("cliUpdate.close")}
                 onClick={() => setOpen(false)}
               >
                 <IconClose size={12} />
@@ -165,7 +167,7 @@ export function CliUpdateStatusBar(props: {
                     <div className="cli-update-row-action">
                       {rowDone ? (
                         <span className="cli-update-done-pill">
-                          <IconCheck size={12} /> 已更新
+                          <IconCheck size={12} /> {t("cliUpdate.updated")}
                         </span>
                       ) : (
                         <>
@@ -175,7 +177,7 @@ export function CliUpdateStatusBar(props: {
                             disabled={isBusy}
                             onClick={() => void updates.runInstallOrUpdate(rt, "update")}
                           >
-                            {rowUpdating ? "更新中…" : rowError ? "重试" : "下载更新"}
+                            {rowUpdating ? t("cliUpdate.updating") : rowError ? t("cliUpdate.retry") : t("cliUpdate.downloadUpdate")}
                           </button>
                           {rowError && !updatable.some((u) => u.type === rt.type) && (
                             <button
@@ -183,7 +185,7 @@ export function CliUpdateStatusBar(props: {
                               className="btn-ghost sm"
                               onClick={() => updates.dismissRowState(rt.type)}
                             >
-                              忽略
+                              {t("cliUpdate.dismiss")}
                             </button>
                           )}
                         </>
@@ -201,7 +203,7 @@ export function CliUpdateStatusBar(props: {
           </div>
 
           <footer className="cli-update-foot">
-            <span>逐个更新以避免全局安装冲突</span>
+            <span>{t("cliUpdate.sequentialHint")}</span>
             <button
               type="button"
               className="cli-update-link-btn"
@@ -210,7 +212,7 @@ export function CliUpdateStatusBar(props: {
                 props.onOpenSettings();
               }}
             >
-              前往设置
+              {t("cliUpdate.openSettings")}
             </button>
           </footer>
         </div>

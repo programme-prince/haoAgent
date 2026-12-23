@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import {
   isInteractiveRuntimeType,
   type ChannelRecord,
@@ -70,8 +72,15 @@ type CompactionItem = { kind: "compaction"; key: string; block: CompactionBlock 
 function renderCompaction({ key, block: { before, after } }: CompactionItem) {
   const format = (n: number) => n >= 1000 ? `${Number((n / 1000).toFixed(1))}k` : String(n);
   const detail = before != null && after != null ? `${format(before)} → ${format(after)}`
-    : before != null ? `压缩前 ${format(before)}` : after != null ? `压缩后 ${format(after)}` : "";
-  return <div key={key} className="context-compaction">上下文已压缩{detail && ` · ${detail} 个 token`}</div>;
+    : before != null ? i18n.t("activity:compaction.before", { count: format(before) })
+    : after != null ? i18n.t("activity:compaction.after", { count: format(after) }) : "";
+  return (
+    <div key={key} className="context-compaction">
+      {detail
+        ? i18n.t("activity:compaction.dividerWithDetail", { detail })
+        : i18n.t("activity:compaction.divider")}
+    </div>
+  );
 }
 
 type SteeringItem = { kind: "steering"; key: string; block: SteeringTimelineBlock };
@@ -180,7 +189,7 @@ function extractLegacySubsessionBlock(tc: ToolCallSnapshot): SubsessionTimelineB
     kind: pickStr(tc.args ?? {}, ["session_id", "sessionId"]) ? "reused" : "dispatched",
     sessionId,
     taskId,
-    title: title || "分会话任务",
+    title: title || i18n.t("activity:trace.legacySubsessionTitle"),
     runtimeType,
     model,
     reasoningEffort,
@@ -327,7 +336,7 @@ function parseHitsPayload(parsed: unknown): ParsedConvSearchHit[] {
       channelId,
       channelName: typeof item.channel_name === "string" && item.channel_name ? item.channel_name : channelId,
       archived: item.archived === true,
-      senderName: typeof item.sender_name === "string" && item.sender_name ? item.sender_name : "用户",
+      senderName: typeof item.sender_name === "string" && item.sender_name ? item.sender_name : "",
       createdAt: typeof item.created_at === "string" ? item.created_at : "",
       snippet,
       matchedBy: Array.isArray(item.matched_by) ? item.matched_by.map(String) : [],
@@ -369,6 +378,44 @@ export function parseConversationSearchResult(tc: ToolCallSnapshot): ParsedConvS
   return { hits, totalFound };
 }
 
+const HUB_TOOL_META: Record<string, { verbKey: string; keys: string[]; cat: ToolCategory }> = {
+  search_memory: { verbKey: "activity:trace.toolSteps.hub.search_memory", keys: ["query"], cat: "memory" },
+  save_memory: { verbKey: "activity:trace.toolSteps.hub.save_memory", keys: ["content"], cat: "memory" },
+  forget_memory: { verbKey: "activity:trace.toolSteps.hub.forget_memory", keys: ["query", "id"], cat: "memory" },
+  search_memories: { verbKey: "activity:trace.toolSteps.hub.search_memories", keys: ["query"], cat: "memory" },
+  search_experiences: { verbKey: "activity:trace.toolSteps.hub.search_experiences", keys: ["query"], cat: "memory" },
+  list_facts: { verbKey: "activity:trace.toolSteps.hub.list_facts", keys: ["category", "scope"], cat: "memory" },
+  list_experiences: { verbKey: "activity:trace.toolSteps.hub.list_experiences", keys: ["scope"], cat: "memory" },
+  save_fact: { verbKey: "activity:trace.toolSteps.hub.save_fact", keys: ["text"], cat: "memory" },
+  edit_fact: { verbKey: "activity:trace.toolSteps.hub.edit_fact", keys: ["text", "id"], cat: "memory" },
+  delete_fact: { verbKey: "activity:trace.toolSteps.hub.delete_fact", keys: ["text", "id"], cat: "memory" },
+  save_experience: { verbKey: "activity:trace.toolSteps.hub.save_experience", keys: ["title"], cat: "memory" },
+  delete_experience: { verbKey: "activity:trace.toolSteps.hub.delete_experience", keys: ["id"], cat: "memory" },
+  create_candidate: { verbKey: "activity:trace.toolSteps.hub.create_candidate", keys: ["text"], cat: "memory" },
+  list_candidates: { verbKey: "activity:trace.toolSteps.hub.list_candidates", keys: ["scope"], cat: "memory" },
+  memory_history: { verbKey: "activity:trace.toolSteps.hub.memory_history", keys: ["scope"], cat: "memory" },
+  list_bots: { verbKey: "activity:trace.toolSteps.hub.list_bots", keys: [], cat: "collab" },
+  send_to_bot: { verbKey: "activity:trace.toolSteps.hub.send_to_bot", keys: ["target_bot_id", "message"], cat: "collab" },
+  list_available_models: { verbKey: "activity:trace.toolSteps.hub.list_available_models", keys: ["runtime_type", "provider", "query"], cat: "read" },
+  dispatch_subsession: { verbKey: "activity:trace.toolSteps.hub.dispatch_subsession", keys: ["title", "runtime_type", "model", "reasoning_effort"], cat: "collab" },
+  wait_subsessions: { verbKey: "activity:trace.toolSteps.hub.wait_subsessions", keys: [], cat: "collab" },
+  list_subsessions: { verbKey: "activity:trace.toolSteps.hub.list_subsessions", keys: [], cat: "read" },
+  post_to_channel: { verbKey: "activity:trace.toolSteps.hub.post_to_channel", keys: ["content"], cat: "collab" },
+  get_channel_context: { verbKey: "activity:trace.toolSteps.hub.get_channel_context", keys: [], cat: "read" },
+  list_channels: { verbKey: "activity:trace.toolSteps.hub.list_channels", keys: [], cat: "read" },
+  read_channel_messages: { verbKey: "activity:trace.toolSteps.hub.read_channel_messages", keys: ["channel_id", "around_message_id"], cat: "read" },
+  search_conversations: { verbKey: "activity:trace.toolSteps.hub.search_conversations", keys: ["query"], cat: "search" },
+  create_item: { verbKey: "activity:trace.toolSteps.hub.create_item", keys: ["title"], cat: "collab" },
+  update_item: { verbKey: "activity:trace.toolSteps.hub.update_item", keys: ["status", "item_id"], cat: "collab" },
+  get_item: { verbKey: "activity:trace.toolSteps.hub.get_item", keys: ["item_id"], cat: "read" },
+  list_items: { verbKey: "activity:trace.toolSteps.hub.list_items", keys: [], cat: "read" },
+  close_item: { verbKey: "activity:trace.toolSteps.hub.close_item", keys: ["item_id"], cat: "collab" },
+  propose_action: { verbKey: "activity:trace.toolSteps.hub.propose_action", keys: ["title", "kind"], cat: "collab" },
+  send_artifact: { verbKey: "activity:trace.toolSteps.hub.send_artifact", keys: ["path", "filename"], cat: "deliver" },
+  create_automation: { verbKey: "activity:trace.toolSteps.hub.create_automation", keys: ["name"], cat: "collab" },
+  list_automations: { verbKey: "activity:trace.toolSteps.hub.list_automations", keys: [], cat: "read" },
+};
+
 function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   const rawName = (tc.toolName || "tool").trim();
   const shortName = rawName.replace(/^mcp__[^_]+__/, "").replace(/^mcp__.*__/, "");
@@ -377,7 +424,13 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   const itemType = typeof args.type === "string" ? args.type.toLowerCase() : "";
   if (lower === "wait_subsessions" && tc.status === "completed") {
     const result = tc.resultPreview || JSON.stringify(args.result ?? "");
-    if (result.includes("分会话仍在运行")) return { verb: "等待分会话结果", target: "分会话仍在运行", category: "collab" };
+    if (result.includes("分会话仍在运行")) {
+      return {
+        verb: i18n.t("activity:trace.toolSteps.waitSubsessionsRunning"),
+        target: i18n.t("activity:trace.toolSteps.subsessionStillRunning"),
+        category: "collab",
+      };
+    }
   }
 
   if (PLAN_TOOL_NAME_RE.test(shortName)) {
@@ -388,18 +441,33 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
       planSteps.length > 0
         ? active
           ? `${done}/${planSteps.length} · ${active.title}`
-          : `${done}/${planSteps.length} 已完成`
+          : i18n.t("activity:trace.toolSteps.planProgress", { done, total: planSteps.length })
         : "";
-    return { verb: "更新执行步骤", target, fullTarget: target || undefined, category: "other" };
+    return {
+      verb: i18n.t("activity:trace.toolSteps.updatePlan"),
+      target,
+      fullTarget: target || undefined,
+      category: "other",
+    };
   }
   if (FOCUS_TOOL_NAME_RE.test(shortName)) {
     const focus = pickStr(args, ["focus"]);
-    return { verb: "更新当前状态", target: focus, fullTarget: focus || undefined, category: "other" };
+    return {
+      verb: i18n.t("activity:trace.toolSteps.updateFocus"),
+      target: focus,
+      fullTarget: focus || undefined,
+      category: "other",
+    };
   }
 
   if (lower === "read" || lower === "read_file" || lower === "view_file") {
     const p = pickStr(args, ["file_path", "path", "Path", "target_file", "TargetFile", "AbsolutePath"]);
-    return { verb: "读取文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "read" };
+    return {
+      verb: i18n.t("activity:trace.toolSteps.readFile"),
+      target: p ? basenameOf(p) : i18n.t("activity:trace.toolSteps.defaultFile"),
+      fullTarget: p || undefined,
+      category: "read",
+    };
   }
 
   if (
@@ -410,11 +478,21 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     lower === "multi_replace_file_content"
   ) {
     const p = pickStr(args, ["file_path", "path", "Path", "target_file", "TargetFile", "AbsolutePath"]);
-    return { verb: "编辑文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
+    return {
+      verb: i18n.t("activity:trace.toolSteps.editFile"),
+      target: p ? basenameOf(p) : i18n.t("activity:trace.toolSteps.defaultFile"),
+      fullTarget: p || undefined,
+      category: "write",
+    };
   }
   if (lower === "write" || lower === "write_file" || lower === "write_to_file" || lower === "filechange" || itemType === "filechange") {
     const p = pickStr(args, ["file_path", "path", "Path", "target_file", "TargetFile", "AbsolutePath"]);
-    return { verb: "写入文件", target: p ? basenameOf(p) : "文件", fullTarget: p || undefined, category: "write" };
+    return {
+      verb: i18n.t("activity:trace.toolSteps.writeFile"),
+      target: p ? basenameOf(p) : i18n.t("activity:trace.toolSteps.defaultFile"),
+      fullTarget: p || undefined,
+      category: "write",
+    };
   }
 
   if (
@@ -430,8 +508,10 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
     const unwrapped = unwrapShellCommand(cmd);
     const preview = unwrapped || cmd.replace(/\s+/g, " ");
     return {
-      verb: "运行命令",
-      target: preview ? (preview.length > 140 ? `${preview.slice(0, 140)}…` : preview) : "终端命令",
+      verb: i18n.t("activity:trace.toolSteps.runCommand"),
+      target: preview
+        ? (preview.length > 140 ? `${preview.slice(0, 140)}…` : preview)
+        : i18n.t("activity:trace.toolSteps.defaultCommand"),
       fullTarget: cmd || undefined,
       displayCommand: unwrapped || cmd || undefined,
       category: "cmd",
@@ -440,62 +520,44 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
 
   if (lower === "ls" || lower === "list_dir" || lower === "listdir") {
     const p = pickStr(args, ["path", "Path", "dir", "directory", "DirectoryPath"]);
-    return { verb: "查看目录", target: p ? basenameOf(p) : ".", fullTarget: p || undefined, category: "read" };
+    return {
+      verb: i18n.t("activity:trace.toolSteps.listDir"),
+      target: p ? basenameOf(p) : ".",
+      fullTarget: p || undefined,
+      category: "read",
+    };
   }
   if (lower === "grep" || lower === "glob" || lower === "search" || lower === "find_by_name" || lower === "grep_search") {
     const pat = pickStr(args, ["pattern", "Pattern", "query", "Query", "regex"]);
     const p = pickStr(args, ["path", "Path", "dir", "SearchPath", "SearchDirectory"]);
-    const label = pat ? `"${pat.slice(0, 48)}"${p ? ` · ${basenameOf(p)}` : ""}` : p ? basenameOf(p) : "代码库";
-    return { verb: "搜索", target: label, fullTarget: pat || p || undefined, category: "search" };
+    const label = pat
+      ? `"${pat.slice(0, 48)}"${p ? ` · ${basenameOf(p)}` : ""}`
+      : p
+        ? basenameOf(p)
+        : i18n.t("activity:trace.toolSteps.defaultCodebase");
+    return {
+      verb: i18n.t("activity:trace.toolSteps.search"),
+      target: label,
+      fullTarget: pat || p || undefined,
+      category: "search",
+    };
   }
 
   if (lower === "websearch" || lower === "search_web") {
     const q = pickStr(args, ["query", "Query", "q"]);
-    return { verb: "检索网页", target: q ? q.slice(0, 64) : "网络信息", fullTarget: q || undefined, category: "search" };
+    return {
+      verb: i18n.t("activity:trace.toolSteps.webSearch"),
+      target: q ? q.slice(0, 64) : i18n.t("activity:trace.toolSteps.defaultWeb"),
+      fullTarget: q || undefined,
+      category: "search",
+    };
   }
   if (lower === "webfetch" || lower === "fetch" || lower === "read_url_content") {
     const u = pickStr(args, ["url", "Url"]);
-    return { verb: "抓取网页", target: u ? u.slice(0, 72) : "URL", fullTarget: u || undefined, category: "read" };
+    return { verb: i18n.t("activity:trace.toolSteps.webFetch"), target: u ? u.slice(0, 72) : "URL", fullTarget: u || undefined, category: "read" };
   }
 
-  const hubMap: Record<string, { verb: string; keys: string[]; cat: ToolCategory }> = {
-    search_memory: { verb: "检索记忆", keys: ["query"], cat: "memory" },
-    save_memory: { verb: "保存记忆", keys: ["content"], cat: "memory" },
-    forget_memory: { verb: "遗忘记忆", keys: ["query", "id"], cat: "memory" },
-    search_memories: { verb: "检索记忆", keys: ["query"], cat: "memory" },
-    search_experiences: { verb: "检索经历", keys: ["query"], cat: "memory" },
-    list_facts: { verb: "列出事实", keys: ["category", "scope"], cat: "memory" },
-    list_experiences: { verb: "列出经历", keys: ["scope"], cat: "memory" },
-    save_fact: { verb: "保存事实", keys: ["text"], cat: "memory" },
-    edit_fact: { verb: "编辑事实", keys: ["text", "id"], cat: "memory" },
-    delete_fact: { verb: "删除事实", keys: ["text", "id"], cat: "memory" },
-    save_experience: { verb: "保存经历", keys: ["title"], cat: "memory" },
-    delete_experience: { verb: "删除经历", keys: ["id"], cat: "memory" },
-    create_candidate: { verb: "提交记忆候选", keys: ["text"], cat: "memory" },
-    list_candidates: { verb: "查看记忆候选", keys: ["scope"], cat: "memory" },
-    memory_history: { verb: "查看记忆历史", keys: ["scope"], cat: "memory" },
-    list_bots: { verb: "查看协作 Bot", keys: [], cat: "collab" },
-    send_to_bot: { verb: "委派给", keys: ["target_bot_id", "message"], cat: "collab" },
-    list_available_models: { verb: "查询可用模型", keys: ["runtime_type", "provider", "query"], cat: "read" },
-    dispatch_subsession: { verb: "派发分会话", keys: ["title", "runtime_type", "model", "reasoning_effort"], cat: "collab" },
-    wait_subsessions: { verb: "等待分会话结果", keys: [], cat: "collab" },
-    list_subsessions: { verb: "查看分会话列表", keys: [], cat: "read" },
-    post_to_channel: { verb: "发布频道消息", keys: ["content"], cat: "collab" },
-    get_channel_context: { verb: "读取频道上下文", keys: [], cat: "read" },
-    list_channels: { verb: "查看活跃频道", keys: [], cat: "read" },
-    read_channel_messages: { verb: "读取其他频道", keys: ["channel_id", "around_message_id"], cat: "read" },
-    search_conversations: { verb: "检索历史会话", keys: ["query"], cat: "search" },
-    create_item: { verb: "创建工作项", keys: ["title"], cat: "collab" },
-    update_item: { verb: "更新工作项", keys: ["status", "item_id"], cat: "collab" },
-    get_item: { verb: "查看工作项", keys: ["item_id"], cat: "read" },
-    list_items: { verb: "列出工作项", keys: [], cat: "read" },
-    close_item: { verb: "关闭工作项", keys: ["item_id"], cat: "collab" },
-    propose_action: { verb: "发起确认卡片", keys: ["title", "kind"], cat: "collab" },
-    send_artifact: { verb: "交付文件", keys: ["path", "filename"], cat: "deliver" },
-    create_automation: { verb: "创建自动化", keys: ["name"], cat: "collab" },
-    list_automations: { verb: "查看自动化列表", keys: [], cat: "read" },
-  };
-  const hub = hubMap[lower];
+  const hub = HUB_TOOL_META[lower];
   if (hub) {
     let val = pickStr(args, hub.keys);
     if (lower === "search_conversations") {
@@ -507,11 +569,15 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
       // total_found is the backend count; the card list itself is capped at 6,
       // so report the backend total when present instead of hits.length.
       const hitCount = totalFound ?? (hits.length > 0 ? hits.length : null);
-      const hitLabel = hitCount !== null ? ` · 命中 ${hitCount} 条` : "";
-      val = combined ? `${combined}${hitLabel}` : hitLabel ? `命中 ${hitCount} 条` : "历史会话";
+      const hitLabel = hitCount !== null ? ` · ${i18n.t("activity:trace.toolSteps.historyHits", { count: hitCount })}` : "";
+      val = combined
+        ? `${combined}${hitLabel}`
+        : hitCount !== null
+          ? i18n.t("activity:trace.toolSteps.historyHits", { count: hitCount })
+          : i18n.t("activity:trace.toolSteps.defaultHistory");
     }
     return {
-      verb: hub.verb,
+      verb: i18n.t(hub.verbKey as never),
       target: val ? (val.length > 96 ? `${val.slice(0, 96)}…` : val) : "",
       fullTarget: val || undefined,
       category: hub.cat,
@@ -522,7 +588,7 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   if (shortName.length > 36 && /\s/.test(shortName)) {
     const compact = shortName.replace(/\s+/g, " ");
     return {
-      verb: "执行操作",
+      verb: i18n.t("activity:trace.toolSteps.performAction"),
       target: compact.length > 120 ? `${compact.slice(0, 120)}…` : compact,
       fullTarget: shortName,
       category: "other",
@@ -544,9 +610,9 @@ function buildProcessSummary(entries: Array<{ kind: string }>): string {
     else if (entry.kind === "tool") toolCount++;
   }
   const parts: string[] = [];
-  if (thoughtCount > 0) parts.push(`执行 ${thoughtCount} 次思考`);
-  if (toolCount > 0) parts.push(`调用 ${toolCount} 次工具`);
-  return parts.length > 0 ? parts.join("，") : "执行过程";
+  if (thoughtCount > 0) parts.push(i18n.t("activity:trace.summary.thoughtCount", { count: thoughtCount }));
+  if (toolCount > 0) parts.push(i18n.t("activity:trace.summary.toolCount", { count: toolCount }));
+  return parts.length > 0 ? parts.join(i18n.t("activity:trace.summary.joinSep")) : i18n.t("activity:trace.summary.fallback");
 }
 
 function renderCategoryIcon(category: ToolCategory) {
@@ -569,6 +635,7 @@ function renderCategoryIcon(category: ToolCategory) {
 }
 
 function CopyActionButton({ text }: { text: string }) {
+  const { t } = useTranslation("activity");
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -598,9 +665,9 @@ function CopyActionButton({ text }: { text: string }) {
       type="button"
       className={`trace-copy-btn ${copied ? "copied" : ""}`}
       onClick={handleCopy}
-      title={copied ? "已复制" : "复制内容"}
+      title={copied ? t("trace.copy.copied") : t("trace.copy.copyTitle")}
     >
-      {copied ? "已复制" : "复制"}
+      {copied ? t("trace.copy.copied") : t("trace.copy.copy")}
     </button>
   );
 }
@@ -613,6 +680,7 @@ function TraceToolRow({ info, status, title, open, onToggle, suffix }: {
   onToggle?: () => void;
   suffix?: React.ReactNode;
 }) {
+  const { t } = useTranslation("activity");
   const running = status === "running" || status === "pending";
   return (
     <button
@@ -633,7 +701,7 @@ function TraceToolRow({ info, status, title, open, onToggle, suffix }: {
           {info.target}{suffix}
         </span>
       </>}
-      {status === "error" && <span className="trace-row-error-tag">失败</span>}
+      {status === "error" && <span className="trace-row-error-tag">{t("trace.row.failed")}</span>}
     </button>
   );
 }
@@ -647,11 +715,12 @@ function TraceImageStrip({ targets, onOpen }: {
   targets: ToolImageTarget[];
   onOpen?: (target: ToolImageTarget, group: ToolImageTarget[]) => void;
 }) {
+  const { t } = useTranslation("activity");
   if (targets.length === 0) return null;
   return (
     <div
       className={`trace-image-strip ${targets.length === 1 ? "single" : ""}`}
-      aria-label={`本轮读取的 ${targets.length} 张图片`}
+      aria-label={t("trace.images.stripAria", { count: targets.length })}
     >
       {targets.map((target) => (
         <TraceImageThumb key={target.url} target={target} group={targets} onOpen={onOpen} />
@@ -665,14 +734,15 @@ function TraceImageThumb({ target, group, onOpen }: {
   group: ToolImageTarget[];
   onOpen?: (target: ToolImageTarget, group: ToolImageTarget[]) => void;
 }) {
+  const { t } = useTranslation("activity");
   const [failed, setFailed] = useState(false);
   if (failed) return null;
   return (
     <button
       type="button"
       className="trace-image-thumb"
-      title={`点击查看大图：${target.name}`}
-      aria-label={`查看图片 ${target.name}`}
+      title={t("trace.images.thumbTitle", { name: target.name })}
+      aria-label={t("trace.images.thumbAria", { name: target.name })}
       onClick={() => onOpen?.(target, group)}
     >
       <img
@@ -705,6 +775,7 @@ function readImageTargets(
 }
 
 function FileChangePreview({ change, files, status }: { change: FileChange; files?: ChatFiles; status: ToolCallSnapshot["status"] }) {
+  const { t } = useTranslation("activity");
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [wrap, setWrap] = useState(false);
@@ -751,11 +822,23 @@ function FileChangePreview({ change, files, status }: { change: FileChange; file
   const pathLabel = root && normalizedPath.toLowerCase().startsWith(root.toLowerCase() + "/")
     ? normalizedPath.slice(root.length + 1)
     : path.replaceAll("\\", "/");
+  const changeVerb =
+    change.label === "写入"
+      ? t("trace.toolSteps.writeFile")
+      : change.label === "编辑"
+        ? t("trace.toolSteps.editFile")
+        : change.label === "删除"
+          ? t("trace.toolSteps.deleteFile")
+          : change.label === "待确认变更"
+            ? t("trace.toolSteps.pendingChange")
+            : change.label === "编辑（单处示例）"
+              ? t("trace.toolSteps.editSingleSample")
+              : change.label;
   return (
     <div className={`trace-entry trace-entry-tool ${status} ${open ? "open" : ""}`}>
       <TraceToolRow
         info={{
-          verb: change.label === "写入" || change.label === "编辑" || change.label === "删除" ? change.label + "文件" : change.label,
+          verb: changeVerb,
           target: basenameOf(path),
           category: "write",
         }}
@@ -764,7 +847,7 @@ function FileChangePreview({ change, files, status }: { change: FileChange; file
         open={open}
         onToggle={() => setOpen(value => !value)}
         suffix={lines.length > 0 && <span className="file-change-counts">
-          {change.contentsOnly ? `${lines.length} 行` : <>
+          {change.contentsOnly ? t("trace.fileChange.lineCount", { count: lines.length }) : <>
             {added > 0 && <span className="file-add-count">+{added}</span>}
             {removed > 0 && <span className="file-remove-count">−{removed}</span>}
           </>}
@@ -775,7 +858,7 @@ function FileChangePreview({ change, files, status }: { change: FileChange; file
           {target && files ? <button type="button" className="chat-file-link" title={target} onClick={() => files.open(target)}>{pathLabel}</button>
             : <span title={path}>{pathLabel}</span>}
           {lines.length > 0 && <>
-            <button type="button" className={`code-tool-btn ${wrap ? "active" : ""}`} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>换行</button>
+            <button type="button" className={`code-tool-btn ${wrap ? "active" : ""}`} aria-pressed={wrap} onClick={() => setWrap(!wrap)}>{t("trace.fileChange.wrap")}</button>
             <CopyActionButton text={change.contentsOnly ? rows.map(row => row.text).join("\n") : lines.join("\n")} />
           </>}
         </div>
@@ -783,7 +866,9 @@ function FileChangePreview({ change, files, status }: { change: FileChange; file
           {canFold ? <>
             {rows.slice(0, 4).map(row)}
             <button type="button" className="file-change-expand" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
-              {showAll ? "收起中间行" : `展开其余 ${rows.length - 8} 行`}
+              {showAll
+                ? t("trace.fileChange.collapseMiddle")
+                : t("trace.fileChange.expandRemaining", { count: rows.length - 8 })}
             </button>
             {showAll && rows.slice(4, -4).map((line, i) => row(line, i + 4))}
             {rows.slice(-4).map((line, i) => row(line, rows.length - 4 + i))}
@@ -858,6 +943,7 @@ export function MessageTimeline(props: {
   getToolOutput?: (messageId: string, callId: string) => ToolOutputEntry | undefined;
   onOpenToolOutput?: (messageId: string, tc: ToolCallSnapshot) => void;
 }) {
+  const { t } = useTranslation("activity");
   const isStreaming = props.status === "streaming";
   const [retrying, setRetrying] = useState(false);
   const [busyRetrying, setBusyRetrying] = useState(false);
@@ -1079,12 +1165,14 @@ export function MessageTimeline(props: {
         <div className="msg-conn-notice warn" role="status">
           <span className="msg-conn-dot warn" />
           <span>
-            连接已断开，正在重连（第 {Math.max(1, props.connectionState?.attempt ?? 1)}/
-            {props.connectionState?.maxAttempts ?? 5} 次）…
+            {t("trace.connection.reconnecting", {
+              attempt: Math.max(1, props.connectionState?.attempt ?? 1),
+              maxAttempts: props.connectionState?.maxAttempts ?? 5,
+            })}
           </span>
           {props.onReconnectNow && (
             <button type="button" className="btn xs" onClick={props.onReconnectNow}>
-              立即重连
+              {t("trace.connection.reconnectNow")}
             </button>
           )}
         </div>
@@ -1096,26 +1184,26 @@ export function MessageTimeline(props: {
           <div className="msg-conn-notice-head">
             <span className="msg-conn-dot error" />
             <span className="msg-conn-notice-title">
-              连接已中断，无法继续接收实时输出
+              {t("trace.connection.disconnectedTitle")}
             </span>
           </div>
           <div className="msg-conn-notice-desc">
-            多次自动重连未成功。若服务端仍在继续处理，恢复连接或刷新后会自动补齐进度。
+            {t("trace.connection.disconnectedDesc")}
           </div>
           <div className="msg-conn-notice-actions">
             {props.onReconnectNow && (
               <button type="button" className="btn primary xs" onClick={props.onReconnectNow}>
-                重新连接
+                {t("trace.connection.reconnect")}
               </button>
             )}
             {props.onRefreshProgress && (
               <button type="button" className="btn xs" onClick={props.onRefreshProgress}>
-                刷新进度
+                {t("trace.connection.refreshProgress")}
               </button>
             )}
             {hasPartialContent && props.onCopyPartial && (
               <button type="button" className="btn xs" onClick={props.onCopyPartial}>
-                复制已有内容
+                {t("trace.connection.copyPartial")}
               </button>
             )}
             <button
@@ -1123,15 +1211,21 @@ export function MessageTimeline(props: {
               className="btn xs"
               onClick={() => setShowConnDetail((v) => !v)}
             >
-              {showConnDetail ? "收起详情" : "查看详情"}
+              {showConnDetail ? t("trace.connection.hideDetail") : t("trace.connection.showDetail")}
             </button>
           </div>
           {showConnDetail && (
             <div className="msg-conn-notice-detail">
-              <div>原因：{props.connectionState?.lastError || "WebSocket 连接中断"}</div>
+              <div>
+                {t("trace.connection.reason", {
+                  reason: props.connectionState?.lastError || t("trace.connection.defaultReason"),
+                })}
+              </div>
               {props.connectionState?.lastDisconnectedAt && (
                 <div>
-                  断线时间：{new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString()}
+                  {t("trace.connection.disconnectedAt", {
+                    time: new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString(),
+                  })}
                 </div>
               )}
             </div>
@@ -1159,7 +1253,9 @@ export function MessageTimeline(props: {
           {props.runtimeNotice}
           {elapsedLabel && (
             <span className="msg-conn-elapsed">
-              {isToolStall ? `已运行 ${elapsedLabel}` : `已静默 ${elapsedLabel}`}
+              {isToolStall
+                ? t("trace.connection.elapsedRunning", { elapsed: elapsedLabel })
+                : t("trace.connection.elapsedSilent", { elapsed: elapsedLabel })}
             </span>
           )}
         </span>
@@ -1167,12 +1263,12 @@ export function MessageTimeline(props: {
           <span className="msg-conn-inline-actions">
             {showStop && (
               <button type="button" className="btn xs" onClick={props.onStopTurn}>
-                停止
+                {t("trace.connection.stop")}
               </button>
             )}
             {showRetry && (
               <button type="button" className="btn xs" onClick={props.onStopAndRetry}>
-                停止并重试
+                {t("trace.connection.stopAndRetry")}
               </button>
             )}
           </span>
@@ -1206,7 +1302,7 @@ export function MessageTimeline(props: {
               <IconThoughtNode size={14} />
             )}
           </span>
-          <span className="trace-row-label">{isLiveActive ? "正在思考" : "思考"}</span>
+          <span className="trace-row-label">{isLiveActive ? t("trace.thought.thinking") : t("trace.thought.thought")}</span>
           {!isOpen && preview && (
             <>
               <span className="trace-row-sep" aria-hidden="true">·</span>
@@ -1250,10 +1346,10 @@ export function MessageTimeline(props: {
     const openViewerLabel = isRunningCmd
       ? supportsLive
         ? livePreview?.text
-          ? "实时输出"
-          : "查看实时输出"
-        : "查看输出"
-      : "在终端面板中查看命令输出";
+          ? t("trace.command.liveOutput")
+          : t("trace.command.viewLiveOutput")
+        : t("trace.command.viewOutput")
+      : t("trace.command.openInTerminalTitle");
     const exitCode = outputEntry?.exitCode ?? tc.exitCode;
 
     const convSearchHits = effectiveStatus === "completed" ? parseConversationSearchHits(tc) : [];
@@ -1280,8 +1376,8 @@ export function MessageTimeline(props: {
               aria-label={openViewerLabel}
               title={
                 isRunningCmd && supportsLive
-                  ? "在只读终端面板中查看实时命令输出"
-                  : "在只读终端面板中查看命令输出"
+                  ? t("trace.command.openLiveInTerminalTitle")
+                  : t("trace.command.openInTerminalTitle")
               }
               onClick={() => props.onOpenToolOutput?.(props.messageId, tc)}
             >
@@ -1295,7 +1391,7 @@ export function MessageTimeline(props: {
         </div>
 
         {convSearchHits.length > 0 && (
-          <div className="trace-conv-hits" aria-label="历史会话命中来源">
+          <div className="trace-conv-hits" aria-label={t("trace.convHits.aria")}>
             {convSearchHits.map((hit) => {
               const dateLabel = hit.createdAt
                 ? (() => {
@@ -1310,7 +1406,7 @@ export function MessageTimeline(props: {
                   type="button"
                   className="trace-conv-hit"
                   disabled={!canJump}
-                  title={`跳转到「${hit.channelName}」中的此条消息`}
+                  title={t("trace.convHits.jumpTitle", { channel: hit.channelName })}
                   onClick={() => {
                     if (props.onJumpToMessage) {
                       props.onJumpToMessage(hit.channelId, hit.messageId);
@@ -1321,10 +1417,12 @@ export function MessageTimeline(props: {
                 >
                   <span className="trace-conv-hit-head">
                     <span className="trace-conv-hit-title">{hit.channelName}</span>
-                    {hit.archived && <span className="trace-conv-hit-badge">已归档</span>}
-                    {hit.matchedBy.includes("vector") && <span className="trace-conv-hit-badge accent">语义</span>}
+                    {hit.archived && <span className="trace-conv-hit-badge">{t("trace.convHits.archived")}</span>}
+                    {hit.matchedBy.includes("vector") && (
+                      <span className="trace-conv-hit-badge accent">{t("trace.convHits.semantic")}</span>
+                    )}
                     <span className="trace-conv-hit-meta">
-                      {hit.senderName}
+                      {hit.senderName || t("trace.defaultSender")}
                       {dateLabel ? ` · ${dateLabel}` : ""}
                     </span>
                   </span>
@@ -1345,18 +1443,18 @@ export function MessageTimeline(props: {
                 </code>
                 {typeof exitCode === "number" && (
                   <span className={`trace-exit-tag ${exitCode === 0 ? "ok" : "err"}`}>
-                    退出码 {exitCode}
+                    {t("trace.command.exitCode", { code: exitCode })}
                   </span>
                 )}
                 {canOpenViewer && (
                   <button
                     type="button"
                     className="trace-copy-btn trace-viewer-inline-btn"
-                    title="在只读终端面板打开"
+                    title={t("trace.command.terminalInlineTitle")}
                     onClick={() => props.onOpenToolOutput?.(props.messageId, tc)}
                   >
                     <IconTerminal size={12} />
-                    <span>终端视图</span>
+                    <span>{t("trace.command.terminalView")}</span>
                   </button>
                 )}
                 <CopyActionButton text={livePreview?.text || tc.resultPreview || commandText || ""} />
@@ -1366,8 +1464,8 @@ export function MessageTimeline(props: {
                   {(livePreview.clipped || (outputEntry && outputEntry.droppedChars > 0)) && (
                     <div className="trace-cmd-clipped">
                       {outputEntry && outputEntry.droppedChars > 0
-                        ? `输出较长（已省略前 ${formatByteCount(outputEntry.droppedChars)}），仅预览末尾片段`
-                        : "输出较长，仅预览末尾片段；点击「终端视图」查看完整带颜色输出"}
+                        ? t("trace.command.outputClippedWithBytes", { bytes: formatByteCount(outputEntry.droppedChars) })
+                        : t("trace.command.outputClipped")}
                     </div>
                   )}
                   <pre className="trace-detail-pre trace-cmd-pre">{livePreview.text}</pre>
@@ -1376,8 +1474,8 @@ export function MessageTimeline(props: {
                 <div className="trace-cmd-output">
                   <div className="trace-cmd-waiting">
                     {supportsLive
-                      ? "命令运行中，等待实时输出…"
-                      : "命令运行中… 当前引擎不支持实时输出流，完成后将显示结果预览。"}
+                      ? t("trace.command.waitingLive")
+                      : t("trace.command.waitingNoLive")}
                   </div>
                 </div>
               ) : tc.resultPreview ? (
@@ -1387,7 +1485,7 @@ export function MessageTimeline(props: {
               ) : hasArgs ? (
                 <div className="trace-card-body">
                   <div className="trace-detail-section">
-                    <div className="trace-detail-label">参数</div>
+                    <div className="trace-detail-label">{t("trace.command.args")}</div>
                     <pre className="trace-detail-pre">{JSON.stringify(tc.args, null, 2)}</pre>
                   </div>
                 </div>
@@ -1407,13 +1505,13 @@ export function MessageTimeline(props: {
               <div className="trace-card-body">
                 {hasArgs && (
                   <div className="trace-detail-section">
-                    <div className="trace-detail-label">输入参数</div>
+                    <div className="trace-detail-label">{t("trace.command.inputArgs")}</div>
                     <pre className="trace-detail-pre">{JSON.stringify(tc.args, null, 2)}</pre>
                   </div>
                 )}
                 {tc.resultPreview && (
                   <div className="trace-detail-section">
-                    <div className="trace-detail-label">输出预览</div>
+                    <div className="trace-detail-label">{t("trace.command.outputPreview")}</div>
                     <pre className="trace-detail-pre">{tc.resultPreview}</pre>
                   </div>
                 )}
@@ -1473,7 +1571,7 @@ export function MessageTimeline(props: {
       }
       return (
         <div className="msg-bot-text">
-          <span className="activity-spinner" aria-hidden="true" /> 等待智能体响应…
+          <span className="activity-spinner" aria-hidden="true" /> {t("trace.streaming.waitingAgent")}
         </div>
       );
     }
@@ -1583,7 +1681,7 @@ export function MessageTimeline(props: {
                   <span className="group-milestone-badge">Epoch #{seg.block.epoch}</span>
                   <span className="group-milestone-title">{seg.block.title}</span>
                   <span className="group-milestone-meta">
-                    归档 {seg.block.archivedMessageCount} 条消息
+                    {t("trace.milestone.archivedCount", { count: seg.block.archivedMessageCount })}
                   </span>
                 </div>
                 {seg.block.summary && (
@@ -1687,11 +1785,11 @@ export function MessageTimeline(props: {
     replyItems.length > 0 || pinnedSubsessions.length > 0 || pinnedDispatches.length > 0 || Boolean(props.hasAttachments);
   const outcome =
     props.status === "error"
-      ? { tone: "err", label: "执行失败" }
+      ? { tone: "err", label: t("trace.outcome.error") }
       : props.status === "cancelled"
-        ? { tone: "warn", label: "已中断" }
+        ? { tone: "warn", label: t("trace.outcome.cancelled") }
         : props.status === "done" && !hasResult
-          ? { tone: "warn", label: "未生成回复" }
+          ? { tone: "warn", label: t("trace.outcome.empty") }
           : null;
 
   return (
@@ -1867,7 +1965,7 @@ export function MessageTimeline(props: {
                     <span className="group-milestone-badge">Epoch #{item.block.epoch}</span>
                     <span className="group-milestone-title">{item.block.title}</span>
                     <span className="group-milestone-meta">
-                      归档 {item.block.archivedMessageCount} 条消息
+                      {t("trace.milestone.archivedCount", { count: item.block.archivedMessageCount })}
                     </span>
                   </div>
                   {item.block.summary && (
@@ -1887,19 +1985,19 @@ export function MessageTimeline(props: {
           <button type="button" className="btn xs" disabled={retrying} onClick={async () => {
             setRetrying(true);
             try { await props.onRetryEmpty?.(); } finally { setRetrying(false); }
-          }}>{retrying ? "正在重试…" : "重试本轮"}</button>
+          }}>{retrying ? t("trace.actions.retrying") : t("trace.actions.retryTurn")}</button>
         )}
         {props.onRetryBusy && (
           <button type="button" className="btn xs" disabled={busyRetrying} onClick={async () => {
             setBusyRetrying(true);
             try { await props.onRetryBusy?.(); } finally { setBusyRetrying(false); }
-          }}>{busyRetrying ? "正在重试…" : "重试"}</button>
+          }}>{busyRetrying ? t("trace.actions.retrying") : t("trace.actions.retry")}</button>
         )}
         {props.onResumeTask && (
           <button type="button" className="btn xs" disabled={resuming} onClick={async () => {
             setResuming(true);
             try { await props.onResumeTask?.(); } finally { setResuming(false); }
-          }}>{resuming ? "正在继续…" : "继续任务"}</button>
+          }}>{resuming ? t("trace.actions.resuming") : t("trace.actions.resumeTask")}</button>
         )}
       </div>}
     </div>

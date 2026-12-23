@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, ChannelRecord, WorkItemRecord } from "@haoagent/shared";
 import { api } from "../api.js";
 import { IconGithub } from "../icons.js";
@@ -11,6 +12,7 @@ export function GitHubIssueForm(props: {
   items: WorkItemRecord[];
   onImported: (item: WorkItemRecord, duplicate: boolean) => void;
 }) {
+  const { t } = useTranslation("git");
   const { channel } = props;
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState("");
@@ -36,12 +38,12 @@ export function GitHubIssueForm(props: {
       setDone("");
       setOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "读取失败，请稍后重试");
+      setError(err instanceof Error ? err.message : t("githubIssue.fetchFailed"));
     } finally {
       setBusy(false);
     }
   }
-  return <section className={`wi-import ${open ? "open" : ""}`} aria-label="GitHub Issue 导入">
+  return <section className={`wi-import ${open ? "open" : ""}`} aria-label={t("githubIssue.sectionAria")}>
     <div className="wi-import-head">
       <span className="wi-import-title">
         <IconGithub size={14} />
@@ -49,34 +51,34 @@ export function GitHubIssueForm(props: {
         <span className="wi-import-channel">{channel.name}</span>
       </span>
       <button type="button" className="btn xs" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? "收起" : "导入或关联"}
+        {open ? t("githubIssue.collapse") : t("githubIssue.expand")}
       </button>
     </div>
     {open && <div className="wi-import-body">
-      <p className="wi-import-note">只读获取 Issue。工作项在本地跟进，标记完成不会关闭 GitHub Issue。</p>
-      <input className="input" aria-label="Issue 链接" value={url} placeholder="https://github.com/owner/repo/issues/123"
+      <p className="wi-import-note">{t("githubIssue.note")}</p>
+      <input className="input" aria-label={t("githubIssue.urlAria")} value={url} placeholder="https://github.com/owner/repo/issues/123"
         onChange={e => setUrl(e.target.value)} />
       <div className="wi-import-grid">
-        <div className="wi-import-field">处理方式
+        <div className="wi-import-field">{t("githubIssue.actionLabel")}
           <FormSelect
             size="sm"
-            ariaLabel="处理方式"
+            ariaLabel={t("githubIssue.actionLabel")}
             value={target}
-            popoverTitle="选择处理方式"
+            popoverTitle={t("githubIssue.actionPopoverTitle")}
             options={[
-              { value: "", label: "新建工作项" },
-              ...candidates.map(i => ({ value: i.id, label: `关联 · ${i.title}` })),
+              { value: "", label: t("githubIssue.createNew") },
+              ...candidates.map(i => ({ value: i.id, label: t("githubIssue.linkExistingOption", { title: i.title }) })),
             ]}
             onChange={setTarget}
           />
         </div>
-        {target ? <p className="wi-import-note wi-import-field-wide">保留原工作项的负责人和验收条件。</p> : <>
-          <div className="wi-import-field">负责人
+        {target ? <p className="wi-import-note wi-import-field-wide">{t("githubIssue.keepExistingNote")}</p> : <>
+          <div className="wi-import-field">{t("githubIssue.ownerLabel")}
             <FormSelect
               size="sm"
-              ariaLabel="负责人"
+              ariaLabel={t("githubIssue.ownerLabel")}
               value={owner}
-              popoverTitle="选择负责人"
+              popoverTitle={t("githubIssue.ownerPopoverTitle")}
               options={channel.memberBotIds.map(id => ({
                 value: id,
                 label: props.bots.find(b => b.id === id)?.name ?? id,
@@ -85,8 +87,8 @@ export function GitHubIssueForm(props: {
               onChange={setOwner}
             />
           </div>
-          <label className="wi-import-field wi-import-field-wide">验收条件
-            <input className="input" aria-label="Issue 验收条件" placeholder="填写本地验收条件" maxLength={500}
+          <label className="wi-import-field wi-import-field-wide">{t("githubIssue.criteriaLabel")}
+            <input className="input" aria-label={t("githubIssue.criteriaAria")} placeholder={t("githubIssue.criteriaPlaceholder")} maxLength={500}
               value={done} onChange={e => setDone(e.target.value)} />
           </label>
         </>}
@@ -95,9 +97,9 @@ export function GitHubIssueForm(props: {
       <div className="wi-import-actions">
         <button type="button" className="btn sm primary" onClick={() => void submit()}
           disabled={busy || !url.trim() || (target ? !item : !owner || !done.trim())}>
-          {busy ? "正在读取…" : target ? "关联已有工作项" : "从 Issue 创建工作项"}
+          {busy ? t("githubIssue.loading") : target ? t("githubIssue.submitLink") : t("githubIssue.submitCreate")}
         </button>
-        <button type="button" className="btn sm" onClick={() => setOpen(false)}>取消</button>
+        <button type="button" className="btn sm" onClick={() => setOpen(false)}>{t("common.cancel")}</button>
       </div>
     </div>}
   </section>;

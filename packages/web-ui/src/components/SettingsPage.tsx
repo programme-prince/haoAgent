@@ -231,95 +231,74 @@ const BGFX_FILE_VIEW_OPTIONS: ReadonlyArray<{ value: BgFxFileViewMode; label: st
 
 const NOTIFICATION_KIND_META: Record<
   NotificationKind,
-  { label: string; desc: string; lockInApp?: boolean }
+  { lockInApp?: boolean }
 > = {
-  approval_requested: {
-    label: "需要审批",
-    desc: "Bot 请求执行高风险命令或写入文件",
-    lockInApp: true,
-  },
-  offer_requested: {
-    label: "待确认提议",
-    desc: "Bot 提交了需要你决策的提议或草稿",
-    lockInApp: true,
-  },
-  turn_completed: {
-    label: "会话完成",
-    desc: "Bot 或群聊协作完成了一轮回复",
-  },
-  turn_failed: {
-    label: "会话出错",
-    desc: "Bot 运行过程中发生异常中断",
-  },
-  automation_completed: {
-    label: "自动化完成",
-    desc: "定时任务或主动巡检成功执行并有汇报",
-  },
-  automation_failed: {
-    label: "自动化失败",
-    desc: "定时任务或主动巡检运行失败",
-  },
-  github_pull: { label: "关注的 PR", desc: "已关联的 GitHub PR 检查、审查或活动发生变化" },
-  item_commented: {
-    label: "Bot 评论工作项",
-    desc: "Bot 在工作项下发表了新的进展评论",
-  },
+  approval_requested: { lockInApp: true },
+  offer_requested: { lockInApp: true },
+  turn_completed: {},
+  turn_failed: {},
+  automation_completed: {},
+  automation_failed: {},
+  github_pull: {},
+  item_commented: {},
 };
 
-const RUNTIME_DISPLAY_NAMES: Record<string, string> = {
-  ...RUNTIME_SHORT_LABELS,
-  acp: "ACP 智能体",
-  mock: "Mock 模拟器",
-};
-
-const APPROVAL_LABELS: Record<ApprovalPolicy, string> = {
-  "ask-all": "请求批准",
-  "auto-safe": "替我批准",
-  "full-auto": "完全权限",
-};
-
-function formatPlatformHost(platform?: string): string {
-  if (!platform) return "本地主机";
-  if (platform === "win32") return "本地 Windows";
-  if (platform === "darwin") return "本地 macOS";
-  if (platform === "linux") return "本地 Linux";
-  return `本地 ${platform}`;
+function formatPlatformHost(
+  platform: string | undefined,
+  ts: (key: string, options?: Record<string, unknown>) => string
+): string {
+  if (!platform) return ts("helpers.platform.localHost");
+  if (platform === "win32") return ts("helpers.platform.win32");
+  if (platform === "darwin") return ts("helpers.platform.darwin");
+  if (platform === "linux") return ts("helpers.platform.linux");
+  return ts("helpers.platform.other", { platform });
 }
 
-function formatAutomationSchedule(auto: AutomationRecord): string {
+function formatAutomationSchedule(
+  auto: AutomationRecord,
+  ts: (key: string, options?: Record<string, unknown>) => string
+): string {
   if (auto.triggerType === "cron" && auto.cronExpr) return `Cron: ${auto.cronExpr}`;
   if (auto.triggerType === "interval" && auto.intervalSec > 0) {
     if (auto.intervalSec >= 3600 && auto.intervalSec % 3600 === 0) {
-      return `每 ${auto.intervalSec / 3600} 小时`;
+      return ts("helpers.schedule.everyHours", { count: auto.intervalSec / 3600 });
     }
     if (auto.intervalSec >= 60 && auto.intervalSec % 60 === 0) {
-      return `每 ${auto.intervalSec / 60} 分钟`;
+      return ts("helpers.schedule.everyMinutes", { count: auto.intervalSec / 60 });
     }
-    return `每 ${auto.intervalSec} 秒`;
+    return ts("helpers.schedule.everySeconds", { count: auto.intervalSec });
   }
   if (auto.triggerType === "once" && auto.runAt) {
-    return `单次 · ${new Date(auto.runAt).toLocaleString()}`;
+    return ts("helpers.schedule.once", { time: new Date(auto.runAt).toLocaleString() });
   }
-  return auto.mode === "look_around" ? "智能巡视" : "定时任务";
+  return auto.mode === "look_around"
+    ? ts("helpers.schedule.lookAround")
+    : ts("helpers.schedule.scheduled");
 }
 
-function compactPathLabel(fullPath: string): string {
-  if (!fullPath) return "独立默认工作区";
+function compactPathLabel(fullPath: string, defaultLabel: string): string {
+  if (!fullPath) return defaultLabel;
   const normalized = fullPath.replace(/\\/g, "/").replace(/\/+$/, "");
   const parts = normalized.split("/").filter(Boolean);
   if (parts.length <= 2) return fullPath;
   return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
-function formatChineseList(items: string[]): string {
+function formatList(
+  items: string[],
+  ts: (key: string, options?: Record<string, unknown>) => string
+): string {
   if (items.length === 0) return "";
   if (items.length === 1) return items[0];
-  if (items.length === 2) return `${items[0]} 和 ${items[1]}`;
-  return `${items.slice(0, -1).join("、")} 和 ${items[items.length - 1]}`;
+  if (items.length === 2) return ts("helpers.list.pair", { a: items[0], b: items[1] });
+  return ts("helpers.list.lastPair", {
+    items: items.slice(0, -1).join(ts("helpers.list.separator")),
+    last: items[items.length - 1],
+  });
 }
 
-function formatShortVersion(version?: string): string {
-  if (!version) return "已安装";
+function formatShortVersion(version: string | undefined, installedLabel: string): string {
+  if (!version) return installedLabel;
   const match = version.match(/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\b/);
   return match ? `v${match[0]}` : version;
 }
@@ -356,6 +335,14 @@ export function SettingsPage(props: {
   onToast: (msg: string) => void;
 }) {
   const { t } = useTranslation("common");
+  const { t: ts } = useTranslation("settings");
+  const tsAny = ts as unknown as (key: string, options?: Record<string, unknown>) => string;
+  const getRuntimeDisplayName = (rtType: string): string => {
+    if (rtType === "acp") return ts("runtimes.displayNames.acp");
+    if (rtType === "mock") return ts("runtimes.displayNames.mock");
+    return (RUNTIME_SHORT_LABELS as Record<string, string>)[rtType] || rtType;
+  };
+  const getApprovalLabel = (policy: ApprovalPolicy): string => ts(`helpers.approval.${policy}`);
   const developerMode = props.systemInfo?.settings.developerMode ?? false;
   const globalDefaultApprovalPolicy: ApprovalPolicy =
     props.systemInfo?.settings.defaultApprovalPolicy ?? "ask-all";
@@ -386,7 +373,7 @@ export function SettingsPage(props: {
       await api.updateSettings({ composerAssist: patch });
       await props.onRefresh();
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "保存输入框辅助设置失败");
+      props.onToast(err instanceof Error ? err.message : ts("helpers.composerAssistSaveFailed"));
     }
   };
 
@@ -409,31 +396,34 @@ export function SettingsPage(props: {
   const resolveMutedChannelLabel = (channelId: string): string => {
     const ch = props.channels?.find((c) => c.id === channelId);
     if (!ch) return channelId;
-    if (ch.type === "group") return `群聊 · ${ch.name}`;
+    if (ch.type === "group") return ts("helpers.mutedChannel.group", { name: ch.name });
     const ownerBot = props.bots.find((b) => b.id === ch.memberBotIds[0]);
     if (ch.id === `ch_dm_${ch.memberBotIds[0]}`) {
-      return `${ownerBot?.name || ch.memberBotIds[0]} · 默认主会话`;
+      return ts("helpers.mutedChannel.defaultMain", { name: ownerBot?.name || ch.memberBotIds[0] });
     }
-    return `${ownerBot?.name || "Bot"} · ${ch.name}`;
+    return ts("helpers.mutedChannel.botChannel", {
+      bot: ownerBot?.name || ts("helpers.botFallback"),
+      name: ch.name,
+    });
   };
 
   const globalApprovalChoices: InspectorSelectOption[] = [
     {
       value: "ask-all",
-      label: "请求批准",
-      sublabel: "涉及写入与命令执行前弹窗征询确认（最保守）",
+      label: getApprovalLabel("ask-all"),
+      sublabel: ts("helpers.approvalDescriptions.askAllGlobal"),
       icon: <IconShieldAsk size={14} />,
     },
     {
       value: "auto-safe",
-      label: "替我批准",
-      sublabel: "由代理原生安全审查自动放行安全操作，高危动作仍询问",
+      label: getApprovalLabel("auto-safe"),
+      sublabel: ts("helpers.approvalDescriptions.autoSafeGlobal"),
       icon: <IconShieldSafe size={14} />,
     },
     {
       value: "full-auto",
-      label: "完全权限",
-      sublabel: "免确认直接修改文件与运行命令",
+      label: getApprovalLabel("full-auto"),
+      sublabel: ts("helpers.approvalDescriptions.fullAutoGlobal"),
       icon: <IconShieldZap size={14} />,
     },
   ];
@@ -474,7 +464,7 @@ export function SettingsPage(props: {
         value: choice.value,
         label: choice.label,
         sublabel: choice.hint,
-        badge: installed ? undefined : "未安装",
+        badge: installed ? undefined : ts("appearance.fontNotInstalled"),
         disabled: !installed,
       };
     });
@@ -483,11 +473,11 @@ export function SettingsPage(props: {
     // is applied) or offers the "自定义…" affordance.
     list.push(
       isCustomFont
-        ? { value: CUSTOM_FONT_VALUE, label: chatAppearance.fontFamily, sublabel: "自定义字体" }
-        : { value: CUSTOM_FONT_VALUE, label: "自定义…", sublabel: "手动输入字体名" }
+        ? { value: CUSTOM_FONT_VALUE, label: chatAppearance.fontFamily, sublabel: ts("appearance.customFontSublabel") }
+        : { value: CUSTOM_FONT_VALUE, label: ts("appearance.customFontOption"), sublabel: ts("appearance.customFontOptionDesc") }
     );
     return list;
-  }, [installedFonts, isCustomFont, chatAppearance.fontFamily]);
+  }, [installedFonts, isCustomFont, chatAppearance.fontFamily, ts]);
 
   const selectedFontValue = isCustomFont || customFontMode ? CUSTOM_FONT_VALUE : chatAppearance.fontFamily;
 
@@ -688,7 +678,7 @@ export function SettingsPage(props: {
       await props.onRefresh();
       props.onToast(toastMsg);
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : "保存失败");
+      props.onToast(err instanceof Error ? err.message : ts("helpers.saveFailed"));
     } finally {
       setBotSaving(false);
     }
@@ -719,12 +709,12 @@ export function SettingsPage(props: {
     return () => window.removeEventListener("click", closeMenus);
   }, []);
 
-  const copyText = async (text: string, label = "已复制") => {
+  const copyText = async (text: string, label = ts("helpers.copy.copied")) => {
     try {
       await navigator.clipboard.writeText(text);
       props.onToast(label);
     } catch {
-      props.onToast("复制失败，请手动选中复制");
+      props.onToast(ts("helpers.copy.failedManual"));
     }
   };
 
@@ -732,7 +722,11 @@ export function SettingsPage(props: {
     try {
       await api.updateSettings({ developerMode: !developerMode });
       await props.onRefresh();
-      props.onToast(!developerMode ? "已开启开发者模式（Mock 适配器可见）" : "已关闭开发者模式");
+      props.onToast(
+        !developerMode
+          ? ts("runtimes.devMode.toastEnabled")
+          : ts("runtimes.devMode.toastDisabled")
+      );
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     }
@@ -745,7 +739,7 @@ export function SettingsPage(props: {
       });
       await props.onRefresh(true);
       setExpandedPathRuntime(null);
-      props.onToast(`已保存 ${rtType} 可执行文件路径并重新检测`);
+      props.onToast(ts("runtimes.row.pathSaved", { runtime: rtType }));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     }
@@ -771,7 +765,7 @@ export function SettingsPage(props: {
           mode,
           status: "waiting",
           command: rt.loginCommand || "",
-          message: "正在生成登录链接，请稍候…",
+          message: ts("runtimes.login.generatingLink"),
           showOutput: prev[rt.type]?.showOutput ?? false,
         },
       }));
@@ -791,10 +785,10 @@ export function SettingsPage(props: {
           [rt.type]: { ...res, showOutput: prev[rt.type]?.showOutput ?? false },
         }));
         if (res.status === "success") {
-          props.onToast(`${rt.displayName || rt.type} 已完成登录`);
+          props.onToast(ts("runtimes.login.completed", { name: rt.displayName || rt.type }));
           await props.onRefresh(true);
         } else if (res.loginUrl) {
-          props.onToast("已生成登录链接，请点击打开完成授权");
+          props.onToast(ts("runtimes.login.linkGenerated"));
         } else if (!res.ok) {
           props.onToast(res.message);
         }
@@ -838,9 +832,9 @@ export function SettingsPage(props: {
       await navigator.clipboard.writeText(text);
       setCopiedLoginKey(key);
       setTimeout(() => setCopiedLoginKey((cur) => (cur === key ? "" : cur)), 1800);
-      props.onToast(`已复制${label}`);
+      props.onToast(ts("helpers.copy.copiedItem", { label }));
     } catch {
-      props.onToast("复制失败");
+      props.onToast(ts("helpers.copy.failed"));
     }
   };
 
@@ -867,7 +861,7 @@ export function SettingsPage(props: {
               if (!cur) return prev;
               const becameSuccess = cur.status !== "success" && login.status === "success";
               if (becameSuccess) {
-                props.onToast("CLI 授权登录已完成");
+                props.onToast(ts("runtimes.login.oauthCompleted"));
                 void props.onRefresh(true);
               }
               return {
@@ -931,7 +925,7 @@ export function SettingsPage(props: {
         command: srv.command,
         args: srv.args,
         env: srv.env,
-        description: `导入自 ${srv.sources.join(", ")}`,
+        description: ts("mcp.discovered.importedFrom", { sources: srv.sources.join(", ") }),
         enabled: true,
       },
       expandDetails: true,
@@ -948,12 +942,12 @@ export function SettingsPage(props: {
         ...(srv.transport === "http"
           ? { url: srv.url, headers: srv.headers ?? {} }
           : { command: srv.command, args: srv.args ?? [], env: srv.env ?? {} }),
-        description: `导入自 ${srv.sources.join(", ")}`,
+        description: ts("mcp.discovered.importedFrom", { sources: srv.sources.join(", ") }),
         enabled: true,
       });
       await props.onRefresh();
       await loadDiscoveredMcps();
-      props.onToast(`已将「${srv.name}」移至 haoAgent`);
+      props.onToast(ts("mcp.discovered.movedToast", { name: srv.name }));
     } catch (err) {
       props.onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -964,10 +958,10 @@ export function SettingsPage(props: {
   const handleSaveSingleMcp = async (input: CreateGlobalMcpInput, editingId: string | null) => {
     if (editingId) {
       await api.updateMcpServer(editingId, input);
-      props.onToast(`已更新 MCP 服务器「${input.name}」`);
+      props.onToast(ts("mcp.servers.updatedToast", { name: input.name }));
     } else {
       await api.createMcpServer(input);
-      props.onToast(`已添加 MCP 服务器「${input.name}」`);
+      props.onToast(ts("mcp.servers.addedToast", { name: input.name }));
     }
     await props.onRefresh();
     await loadDiscoveredMcps();
@@ -981,7 +975,7 @@ export function SettingsPage(props: {
     }
     await props.onRefresh();
     await loadDiscoveredMcps();
-    props.onToast(`已批量添加 ${added} 个 MCP 服务器`);
+    props.onToast(ts("mcp.servers.batchAddedToast", { count: added }));
   };
 
   const realRuntimes = props.runtimes.filter((r) => !r.isDebug && r.type !== "mock");
@@ -1013,37 +1007,37 @@ export function SettingsPage(props: {
       latestBadgeTarget === "all" || latestBadgeTarget === rt.type;
     const authBadgeLabel =
       hasAuthenticatedAccount
-        ? rt.authLabel || "已登录"
+        ? rt.authLabel || ts("runtimes.auth.authenticated")
         : rt.authStatus === "configured"
-          ? rt.authLabel || "已配置接口"
+          ? rt.authLabel || ts("runtimes.auth.configured")
           : rt.authStatus === "free"
-            ? rt.authLabel || "免费可用"
+            ? rt.authLabel || ts("runtimes.auth.free")
             : rt.authStatus === "unauthenticated"
-              ? rt.authLabel || "未登录"
+              ? rt.authLabel || ts("runtimes.auth.unauthenticated")
               : null;
     const loginButtonText = isLoggingIn
       ? preferTerminalLogin
-        ? "打开终端中..."
-        : "获取链接中..."
+        ? ts("runtimes.login.openingTerminal")
+        : ts("runtimes.login.fetchingLink")
       : isCredentialCli
-        ? "配置凭证"
+        ? ts("runtimes.login.configureCredentials")
         : rt.authStatus === "configured"
-          ? "官方登录"
-          : "登录";
+          ? ts("runtimes.login.officialLogin")
+          : ts("runtimes.login.login");
     const loginButtonTitle =
       hasAuthenticatedAccount
         ? rt.authDetail
-          ? `${rt.authDetail} · 切换或重新登录官方账号`
-          : "切换或重新登录官方账号"
+          ? ts("runtimes.login.titleSwitchAccountDetail", { detail: rt.authDetail })
+          : ts("runtimes.login.titleSwitchAccount")
         : isCredentialCli
           ? rt.authDetail
-            ? `${rt.authDetail} · 打开终端配置或管理供应商凭证`
-            : "打开终端配置或管理供应商凭证"
+            ? ts("runtimes.login.titleCredentialCliDetail", { detail: rt.authDetail })
+            : ts("runtimes.login.titleCredentialCli")
           : rt.authStatus === "configured"
             ? rt.authDetail
-              ? `${rt.authDetail} · 如需改用官方账号可点击登录`
-              : "当前使用自定义配置，如需改用官方账号可点击登录"
-            : "发起 CLI 官方登录授权";
+              ? ts("runtimes.login.titleConfiguredDetail", { detail: rt.authDetail })
+              : ts("runtimes.login.titleConfigured")
+            : ts("runtimes.login.titleDefault");
 
     return (
       <div key={rt.type} className="cli-row-wrap">
@@ -1056,7 +1050,9 @@ export function SettingsPage(props: {
             <div className="cli-row-title-line">
               <span className="cli-row-title">{rt.displayName || rt.type}</span>
               {installed && rt.version && (
-                <span className="cli-version-badge mono">{formatShortVersion(rt.version)}</span>
+                <span className="cli-version-badge mono">
+                  {formatShortVersion(rt.version, ts("helpers.installed"))}
+                </span>
               )}
               {installed && authBadgeLabel && rt.authStatus && rt.authStatus !== "unknown" && (
                 <span
@@ -1067,10 +1063,12 @@ export function SettingsPage(props: {
                 </span>
               )}
               {installed && rt.hasUpdate && rt.latestVersion && (
-                <span className="cli-update-badge">有新版本 v{rt.latestVersion}</span>
+                <span className="cli-update-badge">
+                  {ts("runtimes.row.updateAvailable", { version: rt.latestVersion })}
+                </span>
               )}
               {installed && !rt.hasUpdate && rt.latestVersion && showLatestBadge && (
-                <span className="cli-latest-badge">已是最新</span>
+                <span className="cli-latest-badge">{ts("runtimes.row.latest")}</span>
               )}
             </div>
             <div className="cli-row-sub mono" title={installed ? rt.binaryPath : rt.description}>
@@ -1090,7 +1088,7 @@ export function SettingsPage(props: {
                     disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeInstallOrUpdate(rt, "update")}
                   >
-                    {isUpdating ? "更新中..." : "更新"}
+                    {isUpdating ? ts("runtimes.row.updating") : ts("runtimes.row.update")}
                   </button>
                 )}
                 {!hasAuthenticatedAccount && canLoginAction && (
@@ -1117,7 +1115,7 @@ export function SettingsPage(props: {
                   disabled={cliUpdates.isBusy}
                   onClick={() => void handleRuntimeInstallOrUpdate(rt, "install")}
                 >
-                  {isInstalling ? "安装中..." : "安装"}
+                  {isInstalling ? ts("runtimes.row.installing") : ts("runtimes.row.install")}
                 </button>
               )
             )}
@@ -1126,7 +1124,7 @@ export function SettingsPage(props: {
               <button
                 type="button"
                 className="icon-btn"
-                title="更多操作"
+                title={ts("runtimes.row.moreActions")}
                 onClick={() => setOpenRuntimeMenu(menuOpen ? null : rt.type)}
               >
                 <IconMoreHorizontal size={15} />
@@ -1142,7 +1140,7 @@ export function SettingsPage(props: {
                       setExpandedPathRuntime(pathOpen ? null : rt.type);
                     }}
                   >
-                    {pathOpen ? "收起路径设置" : "自定义可执行路径"}
+                    {pathOpen ? ts("runtimes.row.collapsePath") : ts("runtimes.row.customPath")}
                   </button>
                   {log && (
                     <button
@@ -1153,7 +1151,7 @@ export function SettingsPage(props: {
                         cliUpdates.setActionLogVisible(rt.type, !log.visible);
                       }}
                     >
-                      {log.visible ? "隐藏执行日志" : "查看执行日志"}
+                      {log.visible ? ts("runtimes.row.hideLog") : ts("runtimes.row.viewLog")}
                     </button>
                   )}
                   {installed && hasAuthenticatedAccount && canLoginAction && (
@@ -1168,9 +1166,9 @@ export function SettingsPage(props: {
                     >
                       {isLoggingIn
                         ? preferTerminalLogin
-                          ? "打开终端中..."
-                          : "获取链接中..."
-                        : "切换账号"}
+                          ? ts("runtimes.login.openingTerminal")
+                          : ts("runtimes.login.fetchingLink")
+                        : ts("runtimes.row.switchAccount")}
                     </button>
                   )}
                   <button
@@ -1183,16 +1181,18 @@ export function SettingsPage(props: {
                         const ok = await props.onRefresh(true);
                         if (ok !== false) {
                           flashLatestBadges(rt.type);
-                          props.onToast(`已重新检测 ${rt.displayName || rt.type}`);
+                          props.onToast(
+                            ts("runtimes.row.recheckSuccess", { name: rt.displayName || rt.type })
+                          );
                         } else {
-                          props.onToast("重新检测失败，无法连接 Daemon 或查询运行时状态");
+                          props.onToast(ts("runtimes.row.recheckFailed"));
                         }
                       } finally {
                         setProbing(false);
                       }
                     }}
                   >
-                    重新检测
+                    {ts("runtimes.row.recheck")}
                   </button>
                   {installed && rt.canUpdate !== false && rt.installCommand && !rt.hasUpdate && (
                     <button
@@ -1201,7 +1201,7 @@ export function SettingsPage(props: {
                       disabled={cliUpdates.isBusy}
                       onClick={() => void handleRuntimeInstallOrUpdate(rt, "update")}
                     >
-                      重新安装最新版
+                      {ts("runtimes.row.reinstallLatest")}
                     </button>
                   )}
                 </div>
@@ -1227,20 +1227,20 @@ export function SettingsPage(props: {
                     }`}
                   >
                     {isSuccess
-                      ? "已完成登录"
+                      ? ts("runtimes.login.statusSuccess")
                       : isFailed
-                        ? "登录未完成"
+                        ? ts("runtimes.login.statusFailed")
                         : login.loginUrl
-                          ? "等待浏览器授权"
-                          : "正在获取登录链接"}
+                          ? ts("runtimes.login.statusWaitingAuth")
+                          : ts("runtimes.login.statusFetching")}
                   </span>
                   <span className="cli-login-msg">{login.message}</span>
                 </div>
                 <button
                   type="button"
                   className="icon-btn"
-                  title={isWaiting ? "取消登录" : "关闭"}
-                  aria-label={isWaiting ? "取消登录" : "关闭"}
+                  title={isWaiting ? ts("runtimes.login.cancelLogin") : ts("runtimes.login.close")}
+                  aria-label={isWaiting ? ts("runtimes.login.cancelLogin") : ts("runtimes.login.close")}
                   onClick={() => void handleCancelRuntimeLogin(rt.type)}
                 >
                   <IconClose size={12} />
@@ -1267,24 +1267,28 @@ export function SettingsPage(props: {
                         className="btn primary sm"
                       >
                         <IconExternalLink size={12} />
-                        <span>打开登录链接</span>
+                        <span>{ts("runtimes.login.openLink")}</span>
                       </a>
                       <button
                         type="button"
                         className="btn sm"
                         onClick={() =>
-                          void copyLoginSnippet(urlCopyKey, login.loginUrl!, "登录链接")
+                          void copyLoginSnippet(
+                            urlCopyKey,
+                            login.loginUrl!,
+                            ts("runtimes.login.linkLabel")
+                          )
                         }
                       >
                         {copiedLoginKey === urlCopyKey ? (
                           <>
                             <IconCheck size={12} />
-                            <span>已复制</span>
+                            <span>{ts("runtimes.login.copied")}</span>
                           </>
                         ) : (
                           <>
                             <IconCopy size={12} />
-                            <span>复制链接</span>
+                            <span>{ts("runtimes.login.copyLink")}</span>
                           </>
                         )}
                       </button>
@@ -1295,24 +1299,28 @@ export function SettingsPage(props: {
 
               {login.userCode && (
                 <div className="cli-login-code-card">
-                  <span className="cli-login-code-label">一次性验证码</span>
+                  <span className="cli-login-code-label">{ts("runtimes.login.oneTimeCode")}</span>
                   <code className="cli-login-code-value">{login.userCode}</code>
                   <button
                     type="button"
                     className="btn xs"
                     onClick={() =>
-                      void copyLoginSnippet(codeCopyKey, login.userCode!, "验证码")
+                      void copyLoginSnippet(
+                        codeCopyKey,
+                        login.userCode!,
+                        ts("runtimes.login.codeLabel")
+                      )
                     }
                   >
                     {copiedLoginKey === codeCopyKey ? (
                       <>
                         <IconCheck size={11} />
-                        <span>已复制</span>
+                        <span>{ts("runtimes.login.copied")}</span>
                       </>
                     ) : (
                       <>
                         <IconCopy size={11} />
-                        <span>复制验证码</span>
+                        <span>{ts("runtimes.login.copyCode")}</span>
                       </>
                     )}
                   </button>
@@ -1327,7 +1335,7 @@ export function SettingsPage(props: {
                     disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeLogin(rt, "link")}
                   >
-                    重新获取链接
+                    {ts("runtimes.login.retryLink")}
                   </button>
                   {rt.type === "codex-app" && (
                     <button
@@ -1336,7 +1344,7 @@ export function SettingsPage(props: {
                       disabled={cliUpdates.isBusy}
                       onClick={() => void handleRuntimeLogin(rt, "device")}
                     >
-                      改用设备码登录
+                      {ts("runtimes.login.useDeviceCode")}
                     </button>
                   )}
                   <button
@@ -1345,7 +1353,7 @@ export function SettingsPage(props: {
                     disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeLogin(rt, "terminal")}
                   >
-                    <IconTerminal size={11} /> 改用终端打开
+                    <IconTerminal size={11} /> {ts("runtimes.login.openInTerminal")}
                   </button>
                   {login.output && (
                     <button
@@ -1360,7 +1368,9 @@ export function SettingsPage(props: {
                         }))
                       }
                     >
-                      {login.showOutput ? "收起输出" : "查看 CLI 输出"}
+                      {login.showOutput
+                        ? ts("runtimes.login.hideOutput")
+                        : ts("runtimes.login.showOutput")}
                     </button>
                   )}
                 </div>
@@ -1370,7 +1380,7 @@ export function SettingsPage(props: {
                     className="btn xs"
                     onClick={() => void handleCancelRuntimeLogin(rt.type)}
                   >
-                    取消等待
+                    {ts("runtimes.login.cancelWaiting")}
                   </button>
                 )}
               </div>
@@ -1386,28 +1396,28 @@ export function SettingsPage(props: {
 
         {pathOpen && (
           <div className="cli-row-drawer">
-            <div className="cli-drawer-label">自定义可执行文件路径（留空自动从系统 PATH 检测）</div>
+            <div className="cli-drawer-label">{ts("runtimes.row.pathDrawerLabel")}</div>
             <div className="override-row" style={{ marginTop: 6 }}>
               <input
                 value={binaryDrafts[rt.type] ?? ""}
                 onChange={(e) =>
                   setBinaryDrafts((prev) => ({ ...prev, [rt.type]: e.target.value }))
                 }
-                placeholder="例如：C:\Users\...\claude.exe（留空自动查找默认命令）"
+                placeholder={ts("runtimes.row.pathDrawerPlaceholder")}
               />
               <button
                 type="button"
                 className="btn sm primary"
                 onClick={() => void handleSaveBinaryOverride(rt.type)}
               >
-                保存
+                {ts("common.save")}
               </button>
               <button
                 type="button"
                 className="btn sm"
                 onClick={() => setExpandedPathRuntime(null)}
               >
-                取消
+                {ts("common.cancel")}
               </button>
             </div>
           </div>
@@ -1416,7 +1426,7 @@ export function SettingsPage(props: {
         {log && log.visible && (
           <div className="cli-row-log-wrap">
             <div className="cli-row-log-head">
-              <span>{log.ok ? "执行输出" : "执行失败日志"}</span>
+              <span>{log.ok ? ts("runtimes.row.logOutput") : ts("runtimes.row.logError")}</span>
               <div className="cli-row-actions">
                 {!log.ok && (
                   <button
@@ -1425,13 +1435,15 @@ export function SettingsPage(props: {
                     disabled={cliUpdates.isBusy}
                     onClick={() => void handleRuntimeInstallOrUpdate(rt, log.action)}
                   >
-                    {isUpdating || isInstalling ? "执行中..." : "重试"}
+                    {isUpdating || isInstalling
+                      ? ts("runtimes.row.retrying")
+                      : ts("runtimes.row.retry")}
                   </button>
                 )}
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label="关闭执行日志"
+                  aria-label={ts("runtimes.row.closeLog")}
                   onClick={() => cliUpdates.setActionLogVisible(rt.type, false)}
                 >
                   <IconClose size={12} />
@@ -1558,18 +1570,18 @@ export function SettingsPage(props: {
             <div className="settings-section">
               <div className="settings-section-head">
                 <div>
-                  <h3>智能体 CLI</h3>
-                  <p>
-                    点击按钮即可直接安装、更新或登录本机智能体 CLI，无需手动复制命令到终端。
-                  </p>
+                  <h3>{ts("runtimes.title")}</h3>
+                  <p>{ts("runtimes.description")}</p>
                 </div>
               </div>
 
               {/* 已安装分组 */}
               <div className="cli-group-header">
                 <div className="cli-group-title-wrap">
-                  <h4>已安装</h4>
-                  <span className="cli-count-pill">{installedRuntimes.length} 已检测</span>
+                  <h4>{ts("runtimes.installedGroup")}</h4>
+                  <span className="cli-count-pill">
+                    {ts("runtimes.detectedCount", { count: installedRuntimes.length })}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1581,24 +1593,23 @@ export function SettingsPage(props: {
                       const ok = await props.onRefresh(true);
                       if (ok !== false) {
                         flashLatestBadges("all");
-                        props.onToast("已刷新本机智能体状态与版本信息");
+                        props.onToast(ts("runtimes.refreshSuccess"));
                       } else {
-                        props.onToast("刷新失败，无法连接 Daemon 或查询运行时状态");
+                        props.onToast(ts("runtimes.refreshFailed"));
                       }
                     } finally {
                       setProbing(false);
                     }
                   }}
                 >
-                  <IconRefresh size={13} /> {probing ? "刷新中..." : "刷新"}
+                  <IconRefresh size={13} />{" "}
+                  {probing ? ts("runtimes.refreshing") : ts("runtimes.refresh")}
                 </button>
               </div>
 
               <div className="cli-group-card">
                 {installedRuntimes.length === 0 ? (
-                  <div className="cli-empty-row">
-                    尚未检测到已安装的智能体 CLI，请在下方「可安装」列表中点击「安装」按钮直接安装。
-                  </div>
+                  <div className="cli-empty-row">{ts("runtimes.emptyInstalled")}</div>
                 ) : (
                   installedRuntimes.map((rt) => renderRuntimeRow(rt, true))
                 )}
@@ -1609,8 +1620,10 @@ export function SettingsPage(props: {
                 <>
                   <div className="cli-group-header" style={{ marginTop: 24 }}>
                     <div className="cli-group-title-wrap">
-                      <h4>可安装</h4>
-                      <span className="cli-count-pill">{installableRuntimes.length} 代理</span>
+                      <h4>{ts("runtimes.installableGroup")}</h4>
+                      <span className="cli-count-pill">
+                        {ts("runtimes.agentCount", { count: installableRuntimes.length })}
+                      </span>
                     </div>
                   </div>
                   <div className="cli-group-card">
@@ -1625,21 +1638,23 @@ export function SettingsPage(props: {
                   <div>
                     <div className="settings-card-title-row">
                       <span className="settings-card-title">
-                        开发者调试模式（{mockRuntime?.displayName || "Mock 模拟器"}）
+                        {ts("runtimes.devMode.title", {
+                          name: mockRuntime?.displayName || ts("runtimes.displayNames.mock"),
+                        })}
                       </span>
                       <span className={`status-pill ${developerMode ? "ok" : "muted"}`}>
-                        {developerMode ? "已开启" : "已隐藏"}
+                        {developerMode
+                          ? ts("runtimes.devMode.enabled")
+                          : ts("runtimes.devMode.hidden")}
                       </span>
                     </div>
-                    <p className="settings-card-desc">
-                      Mock 是内置离线调试适配器，不调用真实大模型、不消耗 Token，仅用于测试多 Bot 协作界面流程。平时保持关闭即可；开启后可在创建或编辑 Bot 时选择 Mock。
-                    </p>
+                    <p className="settings-card-desc">{ts("runtimes.devMode.description")}</p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${developerMode ? "on" : ""}`}
                     onClick={() => void handleToggleDevMode()}
-                    aria-label="切换开发者模式"
+                    aria-label={ts("runtimes.devMode.toggleAria")}
                   >
                     <span className="switch-knob" />
                   </button>
@@ -1678,8 +1693,8 @@ export function SettingsPage(props: {
           {props.activeTab === "mcp" && (
             <div className="settings-section">
               <div className="mcp-page-header">
-                <h3>MCP 服务器</h3>
-                <p>你的智能体可以使用的服务器。更改将应用于新会话</p>
+                <h3>{ts("mcp.title")}</h3>
+                <p>{ts("mcp.description")}</p>
               </div>
               <div className="mcp-divider" />
 
@@ -1688,9 +1703,12 @@ export function SettingsPage(props: {
                 <div className="mcp-block">
                   <div className="mcp-block-head">
                     <div>
-                      <h4>来自你的智能体</h4>
+                      <h4>{ts("mcp.discovered.title")}</h4>
                       <p>
-                        在 {formatChineseList(activeDiscoveredSources)} 中找到 {discoveredMcps.length} 个服务器
+                        {ts("mcp.discovered.summary", {
+                          sources: formatList(activeDiscoveredSources, tsAny),
+                          count: discoveredMcps.length,
+                        })}
                       </p>
                     </div>
                   </div>
@@ -1710,7 +1728,9 @@ export function SettingsPage(props: {
                           </div>
                           <div className="mcp-row-actions">
                             {srv.imported ? (
-                              <span className="status-pill ok">已在 haoAgent</span>
+                              <span className="status-pill ok">
+                                {ts("mcp.discovered.alreadyInApp")}
+                              </span>
                             ) : (
                               <button
                                 type="button"
@@ -1718,14 +1738,16 @@ export function SettingsPage(props: {
                                 disabled={importing}
                                 onClick={() => void handleImportDiscovered(srv)}
                               >
-                                {importing ? "导入中..." : "移至 haoAgent"}
+                                {importing
+                                  ? ts("mcp.discovered.importing")
+                                  : ts("mcp.discovered.moveToApp")}
                               </button>
                             )}
                             <div className="row-menu-anchor" onClick={(e) => e.stopPropagation()}>
                               <button
                                 type="button"
                                 className="icon-btn"
-                                title="更多选项"
+                                title={ts("mcp.discovered.moreOptions")}
                                 onClick={() => setOpenDiscoveredMenu(menuOpen ? null : srv.key)}
                               >
                                 <IconMoreHorizontal size={15} />
@@ -1737,7 +1759,7 @@ export function SettingsPage(props: {
                                     className="row-dropdown-item"
                                     onClick={() => openImportAndEditDiscovered(srv)}
                                   >
-                                    导入并自定义编辑
+                                    {ts("mcp.discovered.importAndEdit")}
                                   </button>
                                 </div>
                               )}
@@ -1753,7 +1775,7 @@ export function SettingsPage(props: {
               {/* 你的服务器 */}
               <div className="mcp-block">
                 <div className="mcp-block-head row-between">
-                  <h4>你的服务器</h4>
+                  <h4>{ts("mcp.servers.title")}</h4>
                   <button
                     type="button"
                     className="btn-ghost sm cli-refresh-btn"
@@ -1762,10 +1784,11 @@ export function SettingsPage(props: {
                       setMcpRefreshing(true);
                       await Promise.all([props.onRefresh(), loadDiscoveredMcps()]);
                       setMcpRefreshing(false);
-                      props.onToast("已刷新 MCP 服务器列表");
+                      props.onToast(ts("mcp.servers.refreshedToast"));
                     }}
                   >
-                    <IconRefresh size={13} /> {mcpRefreshing ? "刷新中..." : "刷新"}
+                    <IconRefresh size={13} />{" "}
+                    {mcpRefreshing ? ts("mcp.servers.refreshing") : ts("mcp.servers.refresh")}
                   </button>
                 </div>
 
@@ -1778,8 +1801,8 @@ export function SettingsPage(props: {
                     <div className="mcp-row-main">
                       <div className="mcp-row-name-line">
                         <span className="mcp-row-name">haoagent-hub</span>
-                        <span className="pill-tag">内置 HTTP</span>
-                        <span className="status-pill ok">自动注入</span>
+                        <span className="pill-tag">{ts("mcp.servers.builtinHttp")}</span>
+                        <span className="status-pill ok">{ts("mcp.servers.autoInjected")}</span>
                       </div>
                       <div className="mcp-row-sub mono">
                         {props.systemInfo?.hubMcpUrl || "http://127.0.0.1:18790/mcp"}
@@ -1797,7 +1820,9 @@ export function SettingsPage(props: {
                         <div className="mcp-row-name-line">
                           <span className="mcp-row-name">{srv.name}</span>
                           <span className="pill-tag">{srv.transport}</span>
-                          {!srv.enabled && <span className="status-pill muted">已停用</span>}
+                          {!srv.enabled && (
+                            <span className="status-pill muted">{ts("mcp.servers.disabled")}</span>
+                          )}
                         </div>
                         <div className="mcp-row-sub mono">
                           {srv.transport === "stdio"
@@ -1811,27 +1836,35 @@ export function SettingsPage(props: {
                         <button
                           type="button"
                           className={`switch-btn ${srv.enabled ? "on" : ""}`}
-                          title={srv.enabled ? "点击停用" : "点击启用"}
+                          title={
+                            srv.enabled
+                              ? ts("mcp.servers.clickToDisable")
+                              : ts("mcp.servers.clickToEnable")
+                          }
                           onClick={async () => {
                             await api.updateMcpServer(srv.id, { enabled: !srv.enabled });
                             await props.onRefresh();
-                            props.onToast(srv.enabled ? `已停用 ${srv.name}` : `已启用 ${srv.name}`);
+                            props.onToast(
+                              srv.enabled
+                                ? ts("mcp.servers.disabledToast", { name: srv.name })
+                                : ts("mcp.servers.enabledToast", { name: srv.name })
+                            );
                           }}
                         >
                           <span className="switch-knob" />
                         </button>
                         <button type="button" className="btn sm" onClick={() => openEditMcp(srv)}>
-                          编辑
+                          {ts("mcp.servers.edit")}
                         </button>
                         <button
                           type="button"
                           className="btn danger sm"
-                          title="删除"
+                          title={ts("mcp.servers.delete")}
                           onClick={async () => {
                             await api.deleteMcpServer(srv.id);
                             await props.onRefresh();
                             await loadDiscoveredMcps();
-                            props.onToast(`已删除 MCP 服务器 ${srv.name}`);
+                            props.onToast(ts("mcp.servers.deletedToast", { name: srv.name }));
                           }}
                         >
                           <IconTrash size={13} />
@@ -1849,7 +1882,7 @@ export function SettingsPage(props: {
                     <span className="mcp-add-dashed-box">
                       <IconPlus size={16} />
                     </span>
-                    <span className="mcp-add-card-label">添加服务器</span>
+                    <span className="mcp-add-card-label">{ts("mcp.servers.addServer")}</span>
                   </button>
                 </div>
               </div>
@@ -1866,23 +1899,21 @@ export function SettingsPage(props: {
                 <div className="settings-section bots-settings-section">
                   <div className="settings-section-head">
                     <div>
-                      <h3>Bots 设置</h3>
-                      <p>
-                        管理本机智能体成员与新建会话默认权限，点击任意 Bot 可配置模型、工作区、灵魂与记忆。
-                      </p>
+                      <h3>{ts("bots.title")}</h3>
+                      <p>{ts("bots.description")}</p>
                     </div>
                     <button
                       type="button"
                       className="btn primary sm"
                       onClick={props.onOpenCreateBot}
                     >
-                      <IconPlus size={13} /> 创建新 Bot
+                      <IconPlus size={13} /> {ts("bots.createBot")}
                     </button>
                   </div>
 
                   <div className="cli-group-header">
                     <div className="cli-group-title-wrap">
-                      <h4>全局会话默认</h4>
+                      <h4>{ts("bots.globalDefaults")}</h4>
                     </div>
                   </div>
                   <div className="bot-ios-card">
@@ -1892,12 +1923,12 @@ export function SettingsPage(props: {
                           <IconShieldSafe size={16} />
                         </span>
                       }
-                      label="新建会话默认权限"
-                      description="新建会话时默认采用的审批策略，可在各 Bot 详情中单独覆盖"
+                      label={ts("bots.defaultApprovalLabel")}
+                      description={ts("bots.defaultApprovalDesc")}
                       value={globalDefaultApprovalPolicy}
-                      displayValue={APPROVAL_LABELS[globalDefaultApprovalPolicy]}
+                      displayValue={getApprovalLabel(globalDefaultApprovalPolicy)}
                       options={globalApprovalChoices}
-                      popoverTitle="新建会话默认权限"
+                      popoverTitle={ts("bots.defaultApprovalLabel")}
                       popoverWidth={310}
                       disabled={savingGlobalApproval}
                       onChange={async (val) => {
@@ -1906,7 +1937,11 @@ export function SettingsPage(props: {
                         try {
                           await api.updateSettings({ defaultApprovalPolicy: nextPolicy });
                           await props.onRefresh();
-                          props.onToast(`新建会话默认权限已设为「${APPROVAL_LABELS[nextPolicy]}」`);
+                          props.onToast(
+                            ts("bots.defaultApprovalToast", {
+                              policy: getApprovalLabel(nextPolicy),
+                            })
+                          );
                         } catch (err) {
                           props.onToast(err instanceof Error ? err.message : String(err));
                         } finally {
@@ -1918,21 +1953,21 @@ export function SettingsPage(props: {
 
                   <div className="cli-group-header" style={{ marginTop: 24 }}>
                     <div className="cli-group-title-wrap">
-                      <h4>Bots</h4>
-                      <span className="cli-count-pill">{props.bots.length} 个 Bot</span>
+                      <h4>{ts("bots.listHeading")}</h4>
+                      <span className="cli-count-pill">
+                        {ts("bots.count", { count: props.bots.length })}
+                      </span>
                     </div>
                   </div>
 
                   {props.bots.length === 0 ? (
                     <div className="bot-ios-card">
-                      <div className="cli-empty-row">
-                        还没有任何 Bot，点击右上角「创建新 Bot」创建你的第一个智能体成员。
-                      </div>
+                      <div className="cli-empty-row">{ts("bots.empty")}</div>
                     </div>
                   ) : (
                     <div className="bot-ios-card">
                       {props.bots.map((b) => {
-                        const rtLabel = RUNTIME_DISPLAY_NAMES[b.runtimeType] || b.runtimeType;
+                        const rtLabel = getRuntimeDisplayName(b.runtimeType);
                         return (
                           <button
                             key={b.id}
@@ -1944,13 +1979,15 @@ export function SettingsPage(props: {
                             <div className="bot-list-row-body">
                               <div className="bot-list-row-title">
                                 <span className="bot-list-row-name">{b.name}</span>
-                                {b.isMaster && <span className="pill-tag">主 Bot</span>}
+                                {b.isMaster && (
+                                  <span className="pill-tag">{ts("bots.masterBadge")}</span>
+                                )}
                                 <span className="bot-list-rt-badge">
                                   <RuntimeBrandIcon type={b.runtimeType} size={12} />
                                   <span>{rtLabel}</span>
                                 </span>
                                 <span className={`status-pill ${b.enabled ? "ok" : "muted"}`}>
-                                  {b.enabled ? "已启用" : "已停用"}
+                                  {b.enabled ? ts("bots.enabled") : ts("bots.disabled")}
                                 </span>
                               </div>
                               <div className="bot-list-row-sub">
@@ -1964,7 +2001,7 @@ export function SettingsPage(props: {
                               </div>
                             </div>
                             <span className="bot-list-row-action">
-                              <span>配置</span>
+                              <span>{ts("bots.configure")}</span>
                               <IconChevronRight size={14} className="bot-row-chevron" />
                             </span>
                           </button>
@@ -1990,9 +2027,9 @@ export function SettingsPage(props: {
               const health = runtimeHealthMap.get(rt as RuntimeType);
               return {
                 value: rt,
-                label: RUNTIME_DISPLAY_NAMES[rt] || rt,
+                label: getRuntimeDisplayName(rt),
                 sublabel: health?.description || rt,
-                badge: health?.available ? "已安装" : "未安装",
+                badge: health?.available ? ts("helpers.installed") : ts("helpers.notInstalled"),
                 icon: <RuntimeBrandIcon type={rt} size={14} />,
               };
             });
@@ -2024,8 +2061,8 @@ export function SettingsPage(props: {
                 reasoningEffort: nextEffort,
               };
               const baseToast = nextModel
-                ? `默认模型已设为 ${nextModel}`
-                : "已恢复 CLI 默认模型";
+                ? ts("bots.agent.modelSetToast", { model: nextModel })
+                : ts("bots.agent.modelResetToast");
               let toast = baseToast;
               if (prevEffort && nextEffort !== prevEffort) {
                 if (nextEffort) {
@@ -2035,9 +2072,12 @@ export function SettingsPage(props: {
                     configuredModel: nextModel,
                     configuredEffort: nextEffort,
                   }).effortOptions;
-                  toast = `${baseToast}（思考强度已适配为 ${formatBotReasoningEffortLabel(nextEffort, nextModelEfforts)}）`;
+                  toast = ts("bots.agent.modelEffortAdaptedToast", {
+                    base: baseToast,
+                    effort: formatBotReasoningEffortLabel(nextEffort, nextModelEfforts),
+                  });
                 } else {
-                  toast = `${baseToast}（当前模型不支持调节思考强度，已恢复默认）`;
+                  toast = ts("bots.agent.modelEffortResetToast", { base: baseToast });
                 }
               }
               return { runtimeConfig: nextRuntimeConfig, toast };
@@ -2046,42 +2086,46 @@ export function SettingsPage(props: {
             const modelChoices: InspectorSelectOption[] = [
               {
                 value: "",
-                label: "CLI 默认",
+                label: ts("bots.agent.modelCliDefault"),
                 sublabel: defaultRuntimeModel
-                  ? `跟随本机 CLI 默认模型配置（当前：${defaultRuntimeModel.label || defaultRuntimeModel.id}）`
-                  : "跟随本机 CLI 默认模型配置",
+                  ? ts("bots.agent.modelCliDefaultDescCurrent", {
+                      model: defaultRuntimeModel.label || defaultRuntimeModel.id,
+                    })
+                  : ts("bots.agent.modelCliDefaultDesc"),
               },
               ...selectedRuntimeModels.map((m) => ({
                 value: m.id,
                 label: m.label || m.id,
                 sublabel: m.description && m.description !== m.id ? m.description : m.id,
-                badge: m.isDefault ? "默认" : undefined,
+                badge: m.isDefault ? ts("bots.agent.modelDefaultBadge") : undefined,
               })),
             ];
 
             const approvalChoices: InspectorSelectOption[] = [
               {
                 value: "",
-                label: "跟随全局默认",
-                sublabel: `当前跟随全局设置：${APPROVAL_LABELS[globalDefaultApprovalPolicy]}`,
+                label: ts("helpers.approvalDescriptions.followGlobal"),
+                sublabel: ts("helpers.approvalDescriptions.followGlobalSublabel", {
+                  policy: getApprovalLabel(globalDefaultApprovalPolicy),
+                }),
                 icon: <IconSettings size={14} />,
               },
               {
                 value: "ask-all",
-                label: "请求批准",
-                sublabel: "写入文件或执行命令前弹窗征询确认",
+                label: getApprovalLabel("ask-all"),
+                sublabel: ts("helpers.approvalDescriptions.askAllBot"),
                 icon: <IconShieldAsk size={14} />,
               },
               {
                 value: "auto-safe",
-                label: "替我批准",
-                sublabel: "由代理原生安全审查自动放行安全操作",
+                label: getApprovalLabel("auto-safe"),
+                sublabel: ts("helpers.approvalDescriptions.autoSafeBot"),
                 icon: <IconShieldSafe size={14} />,
               },
               {
                 value: "full-auto",
-                label: "完全权限",
-                sublabel: "免确认直接修改文件与运行命令",
+                label: getApprovalLabel("full-auto"),
+                sublabel: ts("helpers.approvalDescriptions.fullAutoBot"),
                 icon: <IconShieldZap size={14} />,
               },
             ];
@@ -2108,7 +2152,7 @@ export function SettingsPage(props: {
                     onClick={() => setSelectedBotId("")}
                   >
                     <IconChevronLeft size={15} />
-                    <span>Bots 设置</span>
+                    <span>{ts("bots.title")}</span>
                   </button>
                   <span className="bot-detail-sep">/</span>
                   <span className="bot-detail-crumb-cur">{selectedBot.name}</span>
@@ -2121,7 +2165,9 @@ export function SettingsPage(props: {
                     <div className="bot-detail-hero-meta">
                       <div className="bot-detail-hero-name">
                         <span>{selectedBot.name}</span>
-                        {selectedBot.isMaster && <span className="pill-tag">主 Bot</span>}
+                        {selectedBot.isMaster && (
+                          <span className="pill-tag">{ts("bots.masterBadge")}</span>
+                        )}
                       </div>
                       <div className="bot-detail-hero-sub">
                         <span className="mono">@{selectedBot.id}</span>
@@ -2139,7 +2185,9 @@ export function SettingsPage(props: {
                       onClick={() => setEditingProfile((v) => !v)}
                     >
                       <IconEdit size={13} />
-                      <span>{editingProfile ? "收起资料" : "编辑资料"}</span>
+                      <span>
+                        {editingProfile ? ts("bots.profile.collapse") : ts("bots.profile.edit")}
+                      </span>
                     </button>
                   </div>
 
@@ -2147,19 +2195,19 @@ export function SettingsPage(props: {
                     <div className="bot-detail-drawer">
                       <div className="form-row-2">
                         <div className="field">
-                          <label>显示名称</label>
+                          <label>{ts("bots.profile.nameLabel")}</label>
                           <input
                             value={botName}
                             onChange={(e) => setBotName(e.target.value)}
-                            placeholder="Bot 名称"
+                            placeholder={ts("bots.profile.namePlaceholder")}
                           />
                         </div>
                         <div className="field">
-                          <label>一句话职责定位</label>
+                          <label>{ts("bots.profile.roleLabel")}</label>
                           <input
                             value={botRole}
                             onChange={(e) => setBotRole(e.target.value)}
-                            placeholder="例如：代码架构师 / 全栈开发助手"
+                            placeholder={ts("bots.profile.rolePlaceholder")}
                           />
                         </div>
                       </div>
@@ -2175,7 +2223,7 @@ export function SettingsPage(props: {
                             setEditingProfile(false);
                           }}
                         >
-                          取消
+                          {ts("common.cancel")}
                         </button>
                         <button
                           type="button"
@@ -2188,12 +2236,12 @@ export function SettingsPage(props: {
                                 role: botRole.trim() || selectedBot.role,
                                 avatar: botAvatar,
                               },
-                              "Bot 资料已更新"
+                              ts("bots.profile.updatedToast")
                             );
                             setEditingProfile(false);
                           }}
                         >
-                          <IconCheck size={13} /> 保存资料
+                          <IconCheck size={13} /> {ts("bots.profile.save")}
                         </button>
                       </div>
                     </div>
@@ -2202,18 +2250,16 @@ export function SettingsPage(props: {
 
                 {/* Group 1: 智能体 */}
                 <div className="bot-detail-group">
-                  <div className="bot-group-heading">智能体</div>
+                  <div className="bot-group-heading">{ts("bots.agent.heading")}</div>
                   <div className="bot-ios-card">
                     <InspectorSelectRow
                       icon={<IconBot size={15} />}
-                      label="智能体"
+                      label={ts("bots.agent.runtimeLabel")}
                       value={selectedBot.runtimeType}
                       displayIcon={<RuntimeBrandIcon type={selectedBot.runtimeType} size={14} />}
-                      displayValue={
-                        RUNTIME_DISPLAY_NAMES[selectedBot.runtimeType] || selectedBot.runtimeType
-                      }
+                      displayValue={getRuntimeDisplayName(selectedBot.runtimeType)}
                       options={runtimeChoices}
-                      popoverTitle="选择底层智能体 CLI"
+                      popoverTitle={ts("bots.agent.runtimePopoverTitle")}
                       popoverWidth={300}
                       disabled={botSaving}
                       onChange={(val) => {
@@ -2226,7 +2272,9 @@ export function SettingsPage(props: {
                         setEditingModel(false);
                         void patchSelectedBot(
                           { runtimeType: nextRuntime, runtimeConfig: nextRuntimeConfig },
-                          `已切换智能体为 ${RUNTIME_DISPLAY_NAMES[nextRuntime] || nextRuntime}`
+                          ts("bots.agent.runtimeSwitchedToast", {
+                            name: getRuntimeDisplayName(nextRuntime),
+                          })
                         );
                       }}
                     />
@@ -2234,23 +2282,23 @@ export function SettingsPage(props: {
                     {selectedRuntimeModels.length > 0 && !editingModel ? (
                       <InspectorSelectRow
                         icon={<IconSparkles size={15} />}
-                        label="模型"
+                        label={ts("bots.agent.modelLabel")}
                         value={configuredModel ?? ""}
                         displayValue={
                           configuredModelOption?.label ||
                           configuredModel ||
                           defaultRuntimeModel?.label ||
                           defaultRuntimeModel?.id ||
-                          "CLI 默认"
+                          ts("bots.agent.modelCliDefault")
                         }
                         options={modelChoices}
-                        popoverTitle="选择默认模型"
+                        popoverTitle={ts("bots.agent.modelPopoverTitle")}
                         popoverWidth={300}
                         searchable={selectedRuntimeModels.length >= 6}
-                        searchPlaceholder="搜索模型..."
+                        searchPlaceholder={ts("bots.agent.modelSearchPlaceholder")}
                         disabled={botSaving}
                         footerAction={{
-                          label: "手动输入模型 ID...",
+                          label: ts("bots.agent.modelManualInput"),
                           onClick: () => setEditingModel(true),
                         }}
                         onChange={(val) => {
@@ -2267,9 +2315,9 @@ export function SettingsPage(props: {
                         <span className="bot-ios-row-icon">
                           <IconSparkles size={15} />
                         </span>
-                        <span className="bot-ios-row-label">模型</span>
+                        <span className="bot-ios-row-label">{ts("bots.agent.modelLabel")}</span>
                         <span className="bot-ios-row-val mono">
-                          {selectedBot.runtimeConfig.model || "CLI 默认"}
+                          {selectedBot.runtimeConfig.model || ts("bots.agent.modelCliDefault")}
                         </span>
                         <IconChevronRight size={14} className="bot-row-chevron" />
                       </button>
@@ -2277,14 +2325,12 @@ export function SettingsPage(props: {
 
                     {editingModel && (
                       <div className="bot-detail-drawer">
-                        <div className="cli-drawer-label">
-                          指定模型 ID（留空则沿用本机 CLI 默认模型）
-                        </div>
+                        <div className="cli-drawer-label">{ts("bots.agent.modelDrawerLabel")}</div>
                         <div className="override-row" style={{ marginTop: 6 }}>
                           <input
                             value={botModel}
                             onChange={(e) => setBotModel(e.target.value)}
-                            placeholder="例如：claude-sonnet-4-5 / gpt-5.4"
+                            placeholder={ts("bots.agent.modelPlaceholder")}
                           />
                           <button
                             type="button"
@@ -2296,7 +2342,7 @@ export function SettingsPage(props: {
                               setEditingModel(false);
                             }}
                           >
-                            保存
+                            {ts("common.save")}
                           </button>
                           <button
                             type="button"
@@ -2306,7 +2352,7 @@ export function SettingsPage(props: {
                               setEditingModel(false);
                             }}
                           >
-                            取消
+                            {ts("common.cancel")}
                           </button>
                         </div>
                       </div>
@@ -2314,11 +2360,11 @@ export function SettingsPage(props: {
 
                     <InspectorSelectRow
                       icon={<IconBrain size={15} />}
-                      label="思考强度"
+                      label={ts("bots.agent.effortLabel")}
                       value={effortState.configuredEffort ?? ""}
                       displayValue={effortState.displayValue}
                       options={effortState.selectOptions}
-                      popoverTitle="选择默认思考强度"
+                      popoverTitle={ts("bots.agent.effortPopoverTitle")}
                       popoverWidth={300}
                       disabled={botSaving || effortState.disabled}
                       onChange={(val) => {
@@ -2331,37 +2377,46 @@ export function SettingsPage(props: {
                             },
                           },
                           nextEffort
-                            ? `默认思考强度已设为 ${formatBotReasoningEffortLabel(nextEffort, effortState.effortOptions)}`
-                            : "已恢复模型默认思考强度"
+                            ? ts("bots.agent.effortSetToast", {
+                                effort: formatBotReasoningEffortLabel(
+                                  nextEffort,
+                                  effortState.effortOptions
+                                ),
+                              })
+                            : ts("bots.agent.effortResetToast")
                         );
                       }}
                     />
 
                     <InspectorSelectRow
                       icon={<IconShieldSafe size={15} />}
-                      label="新建会话权限"
+                      label={ts("bots.agent.approvalLabel")}
                       value={selectedBot.sessionApprovalPolicy ?? ""}
                       displayValue={
                         selectedBot.sessionApprovalPolicy
-                          ? APPROVAL_LABELS[selectedBot.sessionApprovalPolicy]
-                          : `跟随全局（${APPROVAL_LABELS[globalDefaultApprovalPolicy]}）`
+                          ? getApprovalLabel(selectedBot.sessionApprovalPolicy)
+                          : ts("bots.agent.approvalFollowGlobalDisplay", {
+                              policy: getApprovalLabel(globalDefaultApprovalPolicy),
+                            })
                       }
                       options={approvalChoices}
-                      popoverTitle="新建会话默认权限（可按 Bot 覆盖）"
+                      popoverTitle={ts("bots.agent.approvalPopoverTitle")}
                       popoverWidth={310}
                       disabled={botSaving}
                       onChange={(val) => {
                         if (!val) {
                           void patchSelectedBot(
                             { sessionApprovalPolicy: null },
-                            `已设为跟随全局默认（${APPROVAL_LABELS[globalDefaultApprovalPolicy]}）`
+                            ts("bots.agent.approvalFollowGlobalToast", {
+                              policy: getApprovalLabel(globalDefaultApprovalPolicy),
+                            })
                           );
                           return;
                         }
                         const next = val as ApprovalPolicy;
                         void patchSelectedBot(
                           { sessionApprovalPolicy: next, approvalPolicy: next },
-                          `此 Bot 新建会话默认权限已设为「${APPROVAL_LABELS[next]}」`
+                          ts("bots.agent.approvalSetToast", { policy: getApprovalLabel(next) })
                         );
                       }}
                     />
@@ -2370,9 +2425,9 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconTerminal size={15} />
                       </span>
-                      <span className="bot-ios-row-label">电脑</span>
+                      <span className="bot-ios-row-label">{ts("bots.agent.computerLabel")}</span>
                       <span className="bot-ios-row-val">
-                        {formatPlatformHost(props.systemInfo?.platform)}
+                        {formatPlatformHost(props.systemInfo?.platform, tsAny)}
                       </span>
                     </div>
 
@@ -2380,18 +2435,20 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconCheck size={15} />
                       </span>
-                      <span className="bot-ios-row-label">设为默认主 Bot</span>
+                      <span className="bot-ios-row-label">{ts("bots.agent.setMasterLabel")}</span>
                       <button
                         type="button"
                         role="switch"
                         aria-checked={selectedBot.isMaster}
-                        aria-label="设为默认主 Bot"
+                        aria-label={ts("bots.agent.setMasterLabel")}
                         disabled={botSaving}
                         className={`switch-btn ${selectedBot.isMaster ? "on" : ""}`}
                         onClick={() =>
                           void patchSelectedBot(
                             { isMaster: !selectedBot.isMaster },
-                            !selectedBot.isMaster ? "已设为默认主 Bot" : "已取消默认主 Bot"
+                            !selectedBot.isMaster
+                              ? ts("bots.agent.masterSetToast")
+                              : ts("bots.agent.masterUnsetToast")
                           )
                         }
                       >
@@ -2404,29 +2461,33 @@ export function SettingsPage(props: {
                         <IconSearch size={15} />
                       </span>
                       <div className="bot-ios-row-text">
-                        <span className="bot-ios-row-label">跨 Bot 会话内容查找</span>
+                        <span className="bot-ios-row-label">
+                          {ts("bots.agent.crossBotSearchLabel")}
+                        </span>
                         <span className="bot-ios-row-desc">
                           {selectedBot.isMaster
-                            ? "主 Bot 默认可检索全部 Bot 的历史会话内容"
-                            : "允许在长期记忆未命中时，检索其他 Bot 的历史对话内容"}
+                            ? ts("bots.agent.crossBotSearchMasterDesc")
+                            : ts("bots.agent.crossBotSearchDesc")}
                         </span>
                       </div>
                       {selectedBot.isMaster ? (
-                        <span className="pill-tag">主 Bot 默认开启</span>
+                        <span className="pill-tag">
+                          {ts("bots.agent.crossBotSearchMasterBadge")}
+                        </span>
                       ) : (
                         <button
                           type="button"
                           role="switch"
                           aria-checked={Boolean(selectedBot.allowCrossBotSearch)}
-                          aria-label="允许跨 Bot 会话内容查找"
+                          aria-label={ts("bots.agent.crossBotSearchAria")}
                           disabled={botSaving}
                           className={`switch-btn ${selectedBot.allowCrossBotSearch ? "on" : ""}`}
                           onClick={() =>
                             void patchSelectedBot(
                               { allowCrossBotSearch: !selectedBot.allowCrossBotSearch },
                               !selectedBot.allowCrossBotSearch
-                                ? "已允许此 Bot 检索其他 Bot 的会话内容"
-                                : "已限制此 Bot 仅检索自身参与的会话"
+                                ? ts("bots.agent.crossBotSearchEnabledToast")
+                                : ts("bots.agent.crossBotSearchDisabledToast")
                             )
                           }
                         >
@@ -2439,18 +2500,20 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconPulse size={15} />
                       </span>
-                      <span className="bot-ios-row-label">已启用</span>
+                      <span className="bot-ios-row-label">{ts("bots.agent.enabledLabel")}</span>
                       <button
                         type="button"
                         role="switch"
                         aria-checked={selectedBot.enabled}
-                        aria-label="启用或停用此 Bot"
+                        aria-label={ts("bots.agent.enabledAria")}
                         disabled={botSaving}
                         className={`switch-btn ${selectedBot.enabled ? "on" : ""}`}
                         onClick={() =>
                           void patchSelectedBot(
                             { enabled: !selectedBot.enabled },
-                            selectedBot.enabled ? "已停用此 Bot" : "已启用此 Bot"
+                            selectedBot.enabled
+                              ? ts("bots.agent.disabledToast")
+                              : ts("bots.agent.enabledToast")
                           )
                         }
                       >
@@ -2462,7 +2525,7 @@ export function SettingsPage(props: {
 
                 {/* Group 2: 工作区（Project） */}
                 <div className="bot-detail-group">
-                  <div className="bot-group-heading">工作区</div>
+                  <div className="bot-group-heading">{ts("bots.workspace.heading")}</div>
                   <div className="bot-ios-card">
                     <button
                       type="button"
@@ -2473,18 +2536,23 @@ export function SettingsPage(props: {
                         <IconFolder size={15} />
                       </span>
                       <span className="bot-ios-row-text">
-                        <span className="bot-ios-row-label">绑定工作区目录</span>
+                        <span className="bot-ios-row-label">
+                          {ts("bots.workspace.bindLabel")}
+                        </span>
                         <span className="bot-ios-row-desc">
-                          可选。留空则使用该 Bot 独立隔离的工作区目录。
+                          {ts("bots.workspace.bindDesc")}
                         </span>
                       </span>
                       <span
                         className="bot-ios-pill-val mono"
-                        title={effectiveWorkspace || "独立默认工作区"}
+                        title={effectiveWorkspace || ts("helpers.defaultWorkspace")}
                       >
                         {selectedBot.workspaceRoot
-                          ? compactPathLabel(selectedBot.workspaceRoot)
-                          : "独立默认"}
+                          ? compactPathLabel(
+                              selectedBot.workspaceRoot,
+                              ts("helpers.defaultWorkspace")
+                            )
+                          : ts("helpers.defaultWorkspaceShort")}
                       </span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
@@ -2492,14 +2560,14 @@ export function SettingsPage(props: {
                     {editingWorkspace && (
                       <div className="bot-detail-drawer">
                         <div className="cli-drawer-label">
-                          本地项目目录路径（留空则自动使用独立目录；人设、记忆与聊天记录不受影响）
+                          {ts("bots.workspace.drawerLabel")}
                         </div>
                         <div className="override-row" style={{ marginTop: 6 }}>
                           <input
                             value={botWorkspace}
                             onChange={(e) => setBotWorkspace(e.target.value)}
                             placeholder={
-                              effectiveWorkspace || "例如：D:\\Desktop\\MyProject"
+                              effectiveWorkspace || ts("bots.workspace.placeholderExample")
                             }
                           />
                           <button
@@ -2519,16 +2587,23 @@ export function SettingsPage(props: {
                                 if (res.migration) {
                                   const skipPart =
                                     res.migration.skipped > 0
-                                      ? `，跳过 ${res.migration.skipped} 个同名文件`
+                                      ? ts("bots.workspace.migrationSkipped", {
+                                          count: res.migration.skipped,
+                                        })
                                       : "";
-                                  details.push(`已复制 ${res.migration.copied} 个文件${skipPart}`);
+                                  details.push(
+                                    ts("bots.workspace.migrationCopied", {
+                                      count: res.migration.copied,
+                                      skip: skipPart,
+                                    })
+                                  );
                                 }
                                 if (res.sessionReset) {
-                                  details.push("已重置主会话");
+                                  details.push(ts("bots.workspace.sessionReset"));
                                 }
                                 const baseMsg = botWorkspace.trim()
-                                  ? "已绑定工作区目录"
-                                  : "已恢复独立默认工作区";
+                                  ? ts("bots.workspace.boundToast")
+                                  : ts("bots.workspace.resetToast");
                                 props.onToast(
                                   details.length > 0
                                     ? `${baseMsg}（${details.join("；")}）`
@@ -2537,13 +2612,17 @@ export function SettingsPage(props: {
                                 setEditingWorkspace(false);
                                 setMigrateWorkspaceFiles(false);
                               } catch (err) {
-                                props.onToast(err instanceof Error ? err.message : "保存工作区失败");
+                                props.onToast(
+                                  err instanceof Error
+                                    ? err.message
+                                    : ts("bots.workspace.saveFailed")
+                                );
                               } finally {
                                 setBotSaving(false);
                               }
                             }}
                           >
-                            {botSaving ? "处理中..." : "保存"}
+                            {botSaving ? ts("bots.workspace.processing") : ts("common.save")}
                           </button>
                           <button
                             type="button"
@@ -2555,7 +2634,7 @@ export function SettingsPage(props: {
                               setEditingWorkspace(false);
                             }}
                           >
-                            取消
+                            {ts("common.cancel")}
                           </button>
                         </div>
 
@@ -2568,10 +2647,10 @@ export function SettingsPage(props: {
                             />
                             <span className="bot-ws-check-body">
                               <span className="bot-ws-check-title">
-                                同时复制旧工作区文件到新目录
+                                {ts("bots.workspace.migrateTitle")}
                               </span>
                               <span className="bot-ws-check-hint">
-                                仅复制目标目录中不存在的文件，不覆盖同名文件、不删除原目录，自动跳过 .git / node_modules
+                                {ts("bots.workspace.migrateHint")}
                               </span>
                             </span>
                           </label>
@@ -2584,7 +2663,7 @@ export function SettingsPage(props: {
                             />
                             <span className="bot-ws-check-body">
                               <span className="bot-ws-check-title">
-                                保存后重置当前主会话，使新工作区立即生效
+                                {ts("bots.workspace.resetSessionTitle")}
                               </span>
                             </span>
                           </label>
@@ -2596,7 +2675,7 @@ export function SettingsPage(props: {
 
                 {/* Group 3: 计划与自动化 */}
                 <div className="bot-detail-group">
-                  <div className="bot-group-heading">计划</div>
+                  <div className="bot-group-heading">{ts("bots.schedule.heading")}</div>
                   <div className="bot-ios-card">
                     {botAutomations.map((auto) => (
                       <div key={auto.id} className="bot-ios-row static multiline">
@@ -2606,15 +2685,19 @@ export function SettingsPage(props: {
                         <span className="bot-ios-row-text">
                           <span className="bot-ios-row-label">{auto.name}</span>
                           <span className="bot-ios-row-desc mono">
-                            {formatAutomationSchedule(auto)}
-                            {auto.nextRunAt ? ` · 下次运行 ${new Date(auto.nextRunAt).toLocaleString()}` : ""}
+                            {formatAutomationSchedule(auto, tsAny)}
+                            {auto.nextRunAt
+                              ? ts("bots.schedule.nextRun", {
+                                  time: new Date(auto.nextRunAt).toLocaleString(),
+                                })
+                              : ""}
                           </span>
                         </span>
                         <button
                           type="button"
                           role="switch"
                           aria-checked={auto.enabled}
-                          aria-label={`切换计划任务 ${auto.name}`}
+                          aria-label={ts("bots.schedule.toggleAria", { name: auto.name })}
                           className={`switch-btn ${auto.enabled ? "on" : ""}`}
                           onClick={async () => {
                             try {
@@ -2626,11 +2709,15 @@ export function SettingsPage(props: {
                               );
                               props.onToast(
                                 automation.enabled
-                                  ? `已开启计划「${auto.name}」`
-                                  : `已暂停计划「${auto.name}」`
+                                  ? ts("bots.schedule.enabledToast", { name: auto.name })
+                                  : ts("bots.schedule.pausedToast", { name: auto.name })
                               );
                             } catch (err) {
-                              props.onToast(err instanceof Error ? err.message : "更新计划失败");
+                              props.onToast(
+                                err instanceof Error
+                                  ? err.message
+                                  : ts("bots.schedule.updateFailed")
+                              );
                             }
                           }}
                         >
@@ -2647,12 +2734,17 @@ export function SettingsPage(props: {
                         <IconZap size={15} />
                       </span>
                       <span className="bot-ios-row-label">
-                        {botAutomations.length > 0 ? "管理全部自动化与巡检" : "定时巡视与自动化"}
+                        {botAutomations.length > 0
+                          ? ts("bots.schedule.manageAll")
+                          : ts("bots.schedule.emptyLabel")}
                       </span>
                       <span className="bot-ios-row-val">
                         {botAutomations.length > 0
-                          ? `${botAutomations.filter((a) => a.enabled).length}/${botAutomations.length} 已开启`
-                          : "未配置"}
+                          ? ts("bots.schedule.enabledSummary", {
+                              enabled: botAutomations.filter((a) => a.enabled).length,
+                              total: botAutomations.length,
+                            })
+                          : ts("bots.schedule.notConfigured")}
                       </span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
@@ -2661,7 +2753,7 @@ export function SettingsPage(props: {
 
                 {/* Group 4: 灵魂与记忆 */}
                 <div className="bot-detail-group">
-                  <div className="bot-group-heading">灵魂与记忆</div>
+                  <div className="bot-group-heading">{ts("bots.soul.heading")}</div>
                   <div className="bot-ios-card">
                     <button
                       type="button"
@@ -2671,16 +2763,14 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconSmile size={15} />
                       </span>
-                      <span className="bot-ios-row-label">灵魂</span>
+                      <span className="bot-ios-row-label">{ts("bots.soul.soulLabel")}</span>
                       <span className="bot-ios-row-val mono">SOUL.md</span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
 
                     {editingSoul && (
                       <div className="bot-detail-drawer">
-                        <div className="cli-drawer-label">
-                          人设与行为准则（写入该 Bot 的 SOUL.md）
-                        </div>
+                        <div className="cli-drawer-label">{ts("bots.soul.drawerLabel")}</div>
                         <textarea
                           className="bot-soul-textarea"
                           rows={6}
@@ -2692,10 +2782,10 @@ export function SettingsPage(props: {
                             type="button"
                             className="btn-link"
                             onClick={() =>
-                              void copyText(selectedBot.personaPath, "已复制 SOUL.md 路径")
+                              void copyText(selectedBot.personaPath, ts("bots.soul.pathCopiedToast"))
                             }
                           >
-                            复制文件路径
+                            {ts("bots.soul.copyPath")}
                           </button>
                           <div style={{ display: "flex", gap: 8 }}>
                             <button
@@ -2706,18 +2796,21 @@ export function SettingsPage(props: {
                                 setEditingSoul(false);
                               }}
                             >
-                              取消
+                              {ts("common.cancel")}
                             </button>
                             <button
                               type="button"
                               className="btn primary sm"
                               disabled={botSaving}
                               onClick={async () => {
-                                await patchSelectedBot({ persona: botPersona }, "SOUL.md 已保存");
+                                await patchSelectedBot(
+                                  { persona: botPersona },
+                                  ts("bots.soul.savedToast")
+                                );
                                 setEditingSoul(false);
                               }}
                             >
-                              <IconCheck size={13} /> 保存灵魂
+                              <IconCheck size={13} /> {ts("bots.soul.save")}
                             </button>
                           </div>
                         </div>
@@ -2732,9 +2825,11 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconBrain size={15} />
                       </span>
-                      <span className="bot-ios-row-label">Bot 专属记忆</span>
+                      <span className="bot-ios-row-label">{ts("bots.soul.memoryLabel")}</span>
                       <span className="bot-ios-row-val">
-                        {botMemories.length > 0 ? `${botMemories.length} 条记录` : "SQLite 托管"}
+                        {botMemories.length > 0
+                          ? ts("bots.soul.memoryCount", { count: botMemories.length })
+                          : ts("bots.soul.memoryManaged")}
                       </span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
@@ -2742,13 +2837,11 @@ export function SettingsPage(props: {
                     {showMemoryPreview && (
                       <div className="bot-detail-drawer">
                         <div className="path-row" style={{ marginBottom: 8 }}>
-                          <span className="path-label">存储引擎</span>
-                          <code className="path-val">SQLite 双层记忆（全局个人 + Bot 专属）</code>
+                          <span className="path-label">{ts("bots.soul.storageEngine")}</span>
+                          <code className="path-val">{ts("bots.soul.storageEngineVal")}</code>
                         </div>
                         {botMemories.length === 0 ? (
-                          <div className="bot-memory-empty">
-                            暂无 Bot 专属记忆。可在右侧检查器「长期记忆」面板管理全局个人记忆或导入 DSH 备份。
-                          </div>
+                          <div className="bot-memory-empty">{ts("bots.soul.memoryEmpty")}</div>
                         ) : (
                           <div className="bot-memory-list">
                             {botMemories.slice(0, 6).map((item) => (
@@ -2766,7 +2859,7 @@ export function SettingsPage(props: {
 
                 {/* Group 5: 访问权限与扩展 */}
                 <div className="bot-detail-group">
-                  <div className="bot-group-heading">访问权限</div>
+                  <div className="bot-group-heading">{ts("bots.access.heading")}</div>
                   <div className="bot-ios-card">
                     <button
                       type="button"
@@ -2776,9 +2869,9 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconPlug size={15} />
                       </span>
-                      <span className="bot-ios-row-label">连接器（MCP）</span>
+                      <span className="bot-ios-row-label">{ts("bots.access.connectorsLabel")}</span>
                       <span className="bot-ios-row-val">
-                        {totalConnectors > 0 ? `${totalConnectors}` : "无"}
+                        {totalConnectors > 0 ? `${totalConnectors}` : ts("bots.access.none")}
                       </span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
@@ -2791,9 +2884,9 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconWrench size={15} />
                       </span>
-                      <span className="bot-ios-row-label">技能</span>
+                      <span className="bot-ios-row-label">{ts("bots.access.skillsLabel")}</span>
                       <span className="bot-ios-row-val">
-                        {botSkillsCount > 0 ? `${botSkillsCount}` : "无"}
+                        {botSkillsCount > 0 ? `${botSkillsCount}` : ts("bots.access.none")}
                       </span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
@@ -2806,9 +2899,9 @@ export function SettingsPage(props: {
                       <span className="bot-ios-row-icon">
                         <IconFolder size={15} />
                       </span>
-                      <span className="bot-ios-row-label">本地文件与路径</span>
+                      <span className="bot-ios-row-label">{ts("bots.access.localPathsLabel")}</span>
                       <span className="bot-ios-row-val">
-                        {showLocalPaths ? "收起" : "查看"}
+                        {showLocalPaths ? ts("bots.access.hide") : ts("bots.access.view")}
                       </span>
                       <IconChevronRight size={14} className="bot-row-chevron" />
                     </button>
@@ -2817,45 +2910,56 @@ export function SettingsPage(props: {
                       <div className="bot-detail-drawer">
                         <div className="bot-paths-box" style={{ marginTop: 0 }}>
                           <div className="path-row">
-                            <span className="path-label">人设文件</span>
+                            <span className="path-label">{ts("bots.access.personaFile")}</span>
                             <code className="path-val">{selectedBot.personaPath}</code>
                             <button
                               type="button"
                               className="btn-link"
                               onClick={() =>
-                                void copyText(selectedBot.personaPath, "已复制人设路径")
+                                void copyText(
+                                  selectedBot.personaPath,
+                                  ts("bots.access.personaPathCopied")
+                                )
                               }
                             >
-                              复制
+                              {ts("bots.access.copy")}
                             </button>
                           </div>
                           <div className="path-row">
-                            <span className="path-label">记忆文件</span>
+                            <span className="path-label">{ts("bots.access.memoryFile")}</span>
                             <code className="path-val">{selectedBot.memoryPath}</code>
                             <button
                               type="button"
                               className="btn-link"
                               onClick={() =>
-                                void copyText(selectedBot.memoryPath, "已复制记忆路径")
+                                void copyText(
+                                  selectedBot.memoryPath,
+                                  ts("bots.access.memoryPathCopied")
+                                )
                               }
                             >
-                              复制
+                              {ts("bots.access.copy")}
                             </button>
                           </div>
                           <div className="path-row">
-                            <span className="path-label">实际工作区</span>
+                            <span className="path-label">
+                              {ts("bots.access.effectiveWorkspace")}
+                            </span>
                             <code className="path-val">
-                              {effectiveWorkspace || "独立默认工作区"}
+                              {effectiveWorkspace || ts("helpers.defaultWorkspace")}
                             </code>
                             {effectiveWorkspace && (
                               <button
                                 type="button"
                                 className="btn-link"
                                 onClick={() =>
-                                  void copyText(effectiveWorkspace, "已复制工作区路径")
+                                  void copyText(
+                                    effectiveWorkspace,
+                                    ts("bots.access.workspacePathCopied")
+                                  )
                                 }
                               >
-                                复制
+                                {ts("bots.access.copy")}
                               </button>
                             )}
                           </div>
@@ -2875,12 +2979,12 @@ export function SettingsPage(props: {
                       onClick={() => setConfirmDeleteBot(true)}
                     >
                       <IconTrash size={15} />
-                      <span>删除 Bot...</span>
+                      <span>{ts("bots.danger.deleteButton")}</span>
                     </button>
                   ) : (
                     <div className="bot-delete-confirm-bar">
                       <span className="bot-delete-confirm-text">
-                        确认永久删除 Bot「{selectedBot.name}」？此操作不可撤销。
+                        {ts("bots.danger.confirmText", { name: selectedBot.name })}
                       </span>
                       <div style={{ display: "flex", gap: 8 }}>
                         <button
@@ -2889,7 +2993,7 @@ export function SettingsPage(props: {
                           disabled={botSaving}
                           onClick={() => setConfirmDeleteBot(false)}
                         >
-                          取消
+                          {ts("common.cancel")}
                         </button>
                         <button
                           type="button"
@@ -2904,14 +3008,14 @@ export function SettingsPage(props: {
                               setSelectedBotId("");
                               props.onBotDeleted(id);
                               await props.onRefresh();
-                              props.onToast(`已删除 Bot「${name}」`);
+                              props.onToast(ts("bots.danger.deletedToast", { name }));
                             } finally {
                               setBotSaving(false);
                               setConfirmDeleteBot(false);
                             }
                           }}
                         >
-                          确认删除
+                          {ts("bots.danger.confirmDelete")}
                         </button>
                       </div>
                     </div>
@@ -2926,10 +3030,8 @@ export function SettingsPage(props: {
             <div className="settings-section">
               <div className="settings-section-head">
                 <div>
-                  <h3>通知与系统提醒</h3>
-                  <p>
-                    管理应用内通知中心、桌面系统通知、提示音以及各会话的静音规则。
-                  </p>
+                  <h3>{ts("notifications.title")}</h3>
+                  <p>{ts("notifications.description")}</p>
                 </div>
                 <button
                   type="button"
@@ -2941,36 +3043,38 @@ export function SettingsPage(props: {
                     }
                     const ok = await showSystemNotification({
                       id: `test_${Date.now()}`,
-                      title: "haoAgent 测试通知",
-                      body: "系统通知已连通，后续审批与长任务结束会在此提醒。",
+                      title: ts("notifications.testTitle"),
+                      body: ts("notifications.testBody"),
                       silent: !notifPrefs.sound,
                     });
                     if (ok) {
-                      props.onToast("已发送测试系统通知");
+                      props.onToast(ts("notifications.testSent"));
                     } else {
                       props.onToast(
                         isDesktopNotifyAvailable()
-                          ? "当前环境不支持或未开启系统通知"
-                          : "浏览器通知未授权或当前环境不支持"
+                          ? ts("notifications.testDesktopUnavailable")
+                          : ts("notifications.testBrowserUnavailable")
                       );
                     }
                   }}
                 >
-                  发送测试通知
+                  {ts("notifications.sendTest")}
                 </button>
               </div>
 
               <div className="settings-card">
                 <div className="settings-card-title" style={{ marginBottom: 10 }}>
-                  系统通知策略
+                  {ts("notifications.policyTitle")}
                 </div>
 
                 <div className="notif-setting-list">
                   <div className="notif-setting-row">
                     <div className="notif-setting-copy">
-                      <div className="notif-setting-label">启用系统通知</div>
+                      <div className="notif-setting-label">
+                        {ts("notifications.systemEnabledLabel")}
+                      </div>
                       <div className="notif-setting-desc">
-                        通过桌面或浏览器原生弹窗提醒待处理审批与完成的会话
+                        {ts("notifications.systemEnabledDesc")}
                       </div>
                     </div>
                     <button
@@ -2989,10 +3093,8 @@ export function SettingsPage(props: {
 
                   <div className="notif-setting-row">
                     <div className="notif-setting-copy">
-                      <div className="notif-setting-label">提示音</div>
-                      <div className="notif-setting-desc">
-                        关闭后将以静音模式弹出系统通知
-                      </div>
+                      <div className="notif-setting-label">{ts("notifications.soundLabel")}</div>
+                      <div className="notif-setting-desc">{ts("notifications.soundDesc")}</div>
                     </div>
                     <button
                       type="button"
@@ -3008,9 +3110,11 @@ export function SettingsPage(props: {
 
                   <div className="notif-setting-row">
                     <div className="notif-setting-copy">
-                      <div className="notif-setting-label">仅在窗口未聚焦或不在该会话时弹出</div>
+                      <div className="notif-setting-label">
+                        {ts("notifications.onlyWhenUnfocusedLabel")}
+                      </div>
                       <div className="notif-setting-desc">
-                        正在当前会话中观看输出时保持静默，避免重复打扰
+                        {ts("notifications.onlyWhenUnfocusedDesc")}
                       </div>
                     </div>
                     <button
@@ -3031,9 +3135,11 @@ export function SettingsPage(props: {
 
                   <div className="notif-setting-row">
                     <div className="notif-setting-copy">
-                      <div className="notif-setting-label">完成通知最短耗时（秒）</div>
+                      <div className="notif-setting-label">
+                        {ts("notifications.minDurationLabel")}
+                      </div>
                       <div className="notif-setting-desc">
-                        仅当单轮对话耗时达到该阈值时才弹出系统通知（设为 0 表示每次完成都弹出）
+                        {ts("notifications.minDurationDesc")}
                       </div>
                     </div>
                     <div className="notif-duration-control">
@@ -3057,11 +3163,11 @@ export function SettingsPage(props: {
                           setMinDurationDraft(String(nextVal));
                           void updateNotificationPrefs(
                             { completionMinDurationSec: nextVal },
-                            "耗时阈值已保存"
+                            ts("notifications.minDurationSaved")
                           );
                         }}
                       >
-                        保存
+                        {ts("common.save")}
                       </button>
                     </div>
                   </div>
@@ -3069,16 +3175,18 @@ export function SettingsPage(props: {
                   {!isDesktopNotifyAvailable() && (
                     <div className="notif-setting-row">
                       <div className="notif-setting-copy">
-                        <div className="notif-setting-label">浏览器通知权限</div>
+                        <div className="notif-setting-label">
+                          {ts("notifications.browserPermLabel")}
+                        </div>
                         <div className="notif-setting-desc">
-                          当前权限状态：
+                          {ts("notifications.browserPermStatus")}
                           {browserPerm === "granted"
-                            ? "已授权"
+                            ? ts("notifications.browserPermGranted")
                             : browserPerm === "denied"
-                              ? "已拒绝（请在浏览器站点设置中开启）"
+                              ? ts("notifications.browserPermDenied")
                               : browserPerm === "default"
-                                ? "尚未授权"
-                                : "当前浏览器不支持 Notification API"}
+                                ? ts("notifications.browserPermDefault")
+                                : ts("notifications.browserPermUnsupported")}
                         </div>
                       </div>
                       {browserPerm !== "granted" && browserPerm !== "unsupported" && (
@@ -3088,10 +3196,12 @@ export function SettingsPage(props: {
                           onClick={async () => {
                             const next = await requestBrowserPermission();
                             setBrowserPerm(next);
-                            if (next === "granted") props.onToast("浏览器通知已授权");
+                            if (next === "granted") {
+                              props.onToast(ts("notifications.browserPermGrantedToast"));
+                            }
                           }}
                         >
-                          授权浏览器通知
+                          {ts("notifications.browserPermGrantBtn")}
                         </button>
                       )}
                     </div>
@@ -3101,33 +3211,35 @@ export function SettingsPage(props: {
 
               <div className="settings-card" style={{ marginTop: 14 }}>
                 <div className="settings-card-title" style={{ marginBottom: 10 }}>
-                  事件通知开关
+                  {ts("notifications.eventsTitle")}
                 </div>
                 <table className="notif-matrix-table">
                   <thead>
                     <tr>
-                      <th>事件类型</th>
-                      <th>应用内</th>
-                      <th>系统通知</th>
+                      <th>{ts("notifications.colEvent")}</th>
+                      <th>{ts("notifications.colInApp")}</th>
+                      <th>{ts("notifications.colSystem")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {NOTIFICATION_KINDS.map((kind) => {
                       const meta = NOTIFICATION_KIND_META[kind];
+                      const kindLabel = ts(`notifications.kinds.${kind}.label`);
+                      const kindDesc = ts(`notifications.kinds.${kind}.desc`);
                       const pref = notifPrefs.kinds[kind];
                       const inAppChecked = meta.lockInApp ? true : pref.inApp;
                       return (
                         <tr key={kind}>
                           <td>
-                            <div className="notif-matrix-label">{meta.label}</div>
-                            <div className="notif-matrix-desc">{meta.desc}</div>
+                            <div className="notif-matrix-label">{kindLabel}</div>
+                            <div className="notif-matrix-desc">{kindDesc}</div>
                           </td>
                           <td>
                             <input
                               type="checkbox"
                               checked={inAppChecked}
                               disabled={Boolean(meta.lockInApp) || savingNotif}
-                              aria-label={`${meta.label} 应用内通知`}
+                              aria-label={ts("notifications.inAppAria", { label: kindLabel })}
                               onChange={(e) =>
                                 void updateNotificationPrefs({
                                   kinds: { [kind]: { inApp: e.target.checked } },
@@ -3140,7 +3252,7 @@ export function SettingsPage(props: {
                               type="checkbox"
                               checked={pref.system}
                               disabled={!notifPrefs.systemEnabled || savingNotif}
-                              aria-label={`${meta.label} 系统通知`}
+                              aria-label={ts("notifications.systemAria", { label: kindLabel })}
                               onChange={(e) =>
                                 void updateNotificationPrefs({
                                   kinds: { [kind]: { system: e.target.checked } },
@@ -3157,12 +3269,10 @@ export function SettingsPage(props: {
 
               <div className="settings-card" style={{ marginTop: 14 }}>
                 <div className="settings-card-title" style={{ marginBottom: 10 }}>
-                  已静音会话 ({notifPrefs.mutedChannelIds.length})
+                  {ts("notifications.mutedTitle", { count: notifPrefs.mutedChannelIds.length })}
                 </div>
                 {notifPrefs.mutedChannelIds.length === 0 ? (
-                  <p className="settings-card-desc">
-                    暂无静音会话。你可以在左侧栏右键任意会话或群聊选择“静音通知”（审批与待确认提议仍会保留提醒）。
-                  </p>
+                  <p className="settings-card-desc">{ts("notifications.mutedEmpty")}</p>
                 ) : (
                   <div className="notif-muted-list">
                     {notifPrefs.mutedChannelIds.map((channelId) => (
@@ -3181,11 +3291,11 @@ export function SettingsPage(props: {
                                   (id) => id !== channelId
                                 ),
                               },
-                              "已取消该会话静音"
+                              ts("notifications.unmutedToast")
                             )
                           }
                         >
-                          取消静音
+                          {ts("notifications.unmute")}
                         </button>
                       </div>
                     ))}
@@ -3794,34 +3904,53 @@ export function SettingsPage(props: {
               ? resolveWorkspaceOutcome({ savedDefault: draftCheck.value, exampleBot, botsDir: props.systemInfo?.botsDir })
               : null;
             const steps: { key: WorkspaceStepKey; label: string; hint: string; dim?: boolean }[] = [
-              { key: "session", label: "会话 / 项目", hint: "会话或项目单独指定", dim: true },
-              { key: "bot", label: "Bot 工作区", hint: "Bot 设置里指定" },
-              { key: "global", label: "全局默认", hint: savedDefault ? "本页设置" : "未设置" },
-              { key: "fallback", label: "Bot 独立目录", hint: "bots/<botId>/workspace" },
+              {
+                key: "session",
+                label: ts("storage.steps.session.label"),
+                hint: ts("storage.steps.session.hint"),
+                dim: true,
+              },
+              {
+                key: "bot",
+                label: ts("storage.steps.bot.label"),
+                hint: ts("storage.steps.bot.hint"),
+              },
+              {
+                key: "global",
+                label: ts("storage.steps.global.label"),
+                hint: savedDefault
+                  ? ts("storage.steps.global.hintSet")
+                  : ts("storage.steps.global.hintUnset"),
+              },
+              {
+                key: "fallback",
+                label: ts("storage.steps.fallback.label"),
+                hint: ts("storage.steps.fallback.hint"),
+              },
             ];
             const dataTree = [
               {
                 key: "bots",
                 name: "bots/",
-                desc: "每个 Bot 的人设、记忆、技能与独立工作区",
+                desc: ts("storage.tree.bots"),
                 path: props.systemInfo?.botsDir || "",
               },
               {
                 key: "groups",
                 name: "groups/",
-                desc: "群聊的共享工作区",
+                desc: ts("storage.tree.groups"),
                 path: props.systemInfo?.groupsDir || "",
               },
               {
                 key: "worktrees",
                 name: "worktrees/",
-                desc: "Bot 会话的 Git Worktree；项目内位于 <项目>/.haoagent/worktrees",
+                desc: ts("storage.tree.worktrees"),
                 path: props.systemInfo?.dataDir ? joinPath(props.systemInfo.dataDir, "worktrees") : "",
               },
               {
                 key: "db",
                 name: "haoagent.db",
-                desc: "配置、会话与记忆索引数据库",
+                desc: ts("storage.tree.db"),
                 path: props.systemInfo?.dbPath || "",
               },
             ];
@@ -3846,16 +3975,16 @@ export function SettingsPage(props: {
               try {
                 await api.updateSettings({ defaultWorkspaceRoot: draftCheck.value });
                 if ((await props.onRefresh()) === false) {
-                  setDefaultWsError("已保存到 Daemon，但刷新界面失败，请稍后重试");
+                  setDefaultWsError(ts("storage.saveRefreshFailed"));
                   return;
                 }
                 props.onToast(
                   draftCheck.value
-                    ? `全局默认工作区已保存，之后新建的会话将使用 ${draftCheck.value}`
-                    : "已清除全局默认工作区，之后新建的会话恢复使用每个 Bot 的独立目录"
+                    ? ts("storage.saveSuccessSet", { path: draftCheck.value })
+                    : ts("storage.saveSuccessClear")
                 );
               } catch (err) {
-                setDefaultWsError(err instanceof Error ? err.message : "保存失败");
+                setDefaultWsError(err instanceof Error ? err.message : ts("helpers.saveFailed"));
               } finally {
                 setDefaultWsSaving(false);
               }
@@ -3864,18 +3993,19 @@ export function SettingsPage(props: {
               try {
                 await api.openMemoryFolder();
               } catch (err) {
-                props.onToast(err instanceof Error ? err.message : "无法打开数据目录");
+                props.onToast(err instanceof Error ? err.message : ts("storage.openDataDirFailed"));
               }
             };
             return (
             <div className="settings-section">
               <div className="settings-section-head">
                 <div>
-                  <h3>存储与本地路径</h3>
+                  <h3>{ts("storage.title")}</h3>
                   <p>
-                    所有配置、独立记忆与工作区均保存在你的本机磁盘。根目录由环境变量{" "}
-                    <code>HAOAGENT_DATA_DIR</code> 决定，当前为{" "}
-                    <code>{props.systemInfo?.dataDir || "~/.haoagent"}</code>。
+                    {ts("storage.descriptionPrefix")} <code>HAOAGENT_DATA_DIR</code>{" "}
+                    {ts("storage.descriptionMid")}{" "}
+                    <code>{props.systemInfo?.dataDir || "~/.haoagent"}</code>
+                    {ts("storage.descriptionSuffix")}
                   </p>
                 </div>
               </div>
@@ -3885,18 +4015,18 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">全局默认工作区</span>
+                      <span className="settings-card-title">
+                        {ts("storage.globalWorkspaceTitle")}
+                      </span>
                       <span className={`storage-pill ${savedDefault ? "on" : ""}`}>
-                        {savedDefault ? "已设置" : "未设置"}
+                        {savedDefault ? ts("storage.statusSet") : ts("storage.statusUnset")}
                       </span>
                     </div>
-                    <p className="settings-card-desc">
-                      Bot 和会话都没有单独指定工作区时使用。修改只影响之后新建的会话，已启动的会话保持原工作目录。群聊不使用此项，始终使用自己的共享工作区。
-                    </p>
+                    <p className="settings-card-desc">{ts("storage.globalWorkspaceDesc")}</p>
                   </div>
                 </div>
 
-                <div className="storage-chain" role="list" aria-label="工作区解析顺序">
+                <div className="storage-chain" role="list" aria-label={ts("storage.chainAria")}>
                   {steps.map((step, index) => (
                     <React.Fragment key={step.key}>
                       {index > 0 && <IconChevronRight size={13} className="storage-chain-arrow" />}
@@ -3914,34 +4044,38 @@ export function SettingsPage(props: {
                 </div>
 
                 <div className="storage-example">
-                  <span className="storage-example-text">以</span>
+                  <span className="storage-example-text">{ts("storage.examplePrefix")}</span>
                   {props.bots.length > 1 ? (
                     <div className="storage-example-select">
                       <InspectorCompactSelect
-                        ariaLabel="选择用于预览的 Bot"
-                        popoverTitle="预览 Bot"
+                        ariaLabel={ts("storage.exampleSelectAria")}
+                        popoverTitle={ts("storage.examplePopoverTitle")}
                         value={exampleBot?.id ?? ""}
                         options={props.bots.map((b) => ({
                           value: b.id,
                           label: b.name,
-                          sublabel: b.workspaceRoot ? "已单独指定工作区" : "未指定工作区",
+                          sublabel: b.workspaceRoot
+                            ? ts("storage.exampleBotCustomWs")
+                            : ts("storage.exampleBotNoWs"),
                         }))}
                         onChange={setStorageBotId}
                       />
                     </div>
                   ) : (
-                    <span className="storage-example-bot">{exampleBot?.name || "Bot"}</span>
+                    <span className="storage-example-bot">
+                      {exampleBot?.name || ts("helpers.botFallback")}
+                    </span>
                   )}
-                  <span className="storage-example-text">的新主会话为例，当前解析到</span>
+                  <span className="storage-example-text">{ts("storage.exampleMid")}</span>
                   <code className="storage-example-path">
-                    {outcome.examplePath || "未确定（数据目录尚未就绪）"}
+                    {outcome.examplePath || ts("storage.exampleUndetermined")}
                   </code>
                 </div>
 
                 <div className="storage-input-row">
                   <input
                     value={defaultWsDraft}
-                    aria-label="全局默认工作区目录"
+                    aria-label={ts("storage.inputAria")}
                     aria-invalid={!draftCheck.ok}
                     onChange={(e) => {
                       setDefaultWsDraft(e.target.value);
@@ -3951,7 +4085,7 @@ export function SettingsPage(props: {
                       if (e.nativeEvent.isComposing) return;
                       if (e.key === "Enter" && dirty && !defaultWsSaving) void saveDefaultWorkspace();
                     }}
-                    placeholder="留空：每个 Bot 使用各自独立的 workspace 目录"
+                    placeholder={ts("storage.inputPlaceholder")}
                   />
                   {window.__HAOAGENT_CHOOSE_PROJECT__ && (
                     <button
@@ -3965,11 +4099,13 @@ export function SettingsPage(props: {
                             setDefaultWsError("");
                           }
                         } catch (err) {
-                          setDefaultWsError(err instanceof Error ? err.message : "无法打开目录选择器");
+                          setDefaultWsError(
+                            err instanceof Error ? err.message : ts("storage.browseError")
+                          );
                         }
                       }}
                     >
-                      <IconFolder size={13} /> 浏览
+                      <IconFolder size={13} /> {ts("storage.browse")}
                     </button>
                   )}
                   <button
@@ -3978,7 +4114,7 @@ export function SettingsPage(props: {
                     disabled={!dirty || defaultWsSaving}
                     onClick={() => void saveDefaultWorkspace()}
                   >
-                    {defaultWsSaving ? "保存中…" : "保存"}
+                    {defaultWsSaving ? ts("storage.saving") : ts("common.save")}
                   </button>
                 </div>
 
@@ -3989,13 +4125,19 @@ export function SettingsPage(props: {
                 ) : dirty && draftOutcome ? (
                   <p className="storage-hint">
                     {draftOutcome.activeStep === "global"
-                      ? `保存后：${exampleBot?.name || "该 Bot"} 的新会话将使用 ${draftOutcome.examplePath}`
+                      ? ts("storage.hintWillUse", {
+                          name: exampleBot?.name || ts("storage.thisBot"),
+                          path: draftOutcome.examplePath,
+                        })
                       : draftOutcome.activeStep === "bot"
-                        ? `不会生效：${exampleBot?.name || "该 Bot"} 已单独指定工作区 ${draftOutcome.examplePath}`
-                        : "保存后：恢复为每个 Bot 各自的独立目录"}
+                        ? ts("storage.hintOverridden", {
+                            name: exampleBot?.name || ts("storage.thisBot"),
+                            path: draftOutcome.examplePath,
+                          })
+                        : ts("storage.hintFallback")}
                   </p>
                 ) : (
-                  <p className="storage-hint">只校验路径格式，不会检查目录是否存在，请确认路径正确。</p>
+                  <p className="storage-hint">{ts("storage.hintFormatOnly")}</p>
                 )}
               </div>
 
@@ -4008,7 +4150,7 @@ export function SettingsPage(props: {
                   onClick={() => setShowDataTree((v) => !v)}
                 >
                   <IconFolder size={15} />
-                  <span className="settings-card-title">数据目录结构</span>
+                  <span className="settings-card-title">{ts("storage.dataTreeTitle")}</span>
                   <code className="storage-disclosure-path">{props.systemInfo?.dataDir || "~/.haoagent"}</code>
                   <IconChevronRight
                     size={14}
@@ -4025,10 +4167,15 @@ export function SettingsPage(props: {
                         <button
                           type="button"
                           className="icon-btn"
-                          title={`复制 ${item.name} 路径`}
-                          aria-label={`复制 ${item.name} 路径`}
+                          title={ts("storage.copyTreePathTitle", { name: item.name })}
+                          aria-label={ts("storage.copyTreePathTitle", { name: item.name })}
                           disabled={!item.path}
-                          onClick={() => void copyText(item.path, `已复制 ${item.name} 路径`)}
+                          onClick={() =>
+                            void copyText(
+                              item.path,
+                              ts("storage.copiedTreePathToast", { name: item.name })
+                            )
+                          }
                         >
                           <IconCopy size={13} />
                         </button>
@@ -4036,11 +4183,9 @@ export function SettingsPage(props: {
                     ))}
                     <div className="storage-tree-foot">
                       <button type="button" className="btn sm" onClick={() => void openDataDir()}>
-                        <IconExternalLink size={13} /> 在资源管理器中打开数据目录
+                        <IconExternalLink size={13} /> {ts("storage.openDataDir")}
                       </button>
-                      <span className="storage-tree-foot-note">
-                        空间占用统计与子目录打开待后续版本提供。
-                      </span>
+                      <span className="storage-tree-foot-note">{ts("storage.treeFootNote")}</span>
                     </div>
                   </div>
                 </Collapsible>
@@ -4050,18 +4195,16 @@ export function SettingsPage(props: {
               <div className="settings-card" style={{ marginTop: 14 }}>
                 <div className="settings-card-head">
                   <div>
-                    <div className="settings-card-title">服务与诊断</div>
-                    <p className="settings-card-desc">
-                      反馈问题时附上诊断信息，可以省去手动抄录环境与路径。
-                    </p>
+                    <div className="settings-card-title">{ts("storage.diagnosticsTitle")}</div>
+                    <p className="settings-card-desc">{ts("storage.diagnosticsDesc")}</p>
                   </div>
                   <div className="settings-card-actions">
                     <button
                       type="button"
                       className="btn sm"
-                      onClick={() => void copyText(diagnostics, "已复制诊断信息")}
+                      onClick={() => void copyText(diagnostics, ts("storage.diagnosticsCopied"))}
                     >
-                      <IconCopy size={13} /> 复制诊断信息
+                      <IconCopy size={13} /> {ts("storage.copyDiagnostics")}
                     </button>
                   </div>
                 </div>
@@ -4073,16 +4216,20 @@ export function SettingsPage(props: {
                       {props.systemInfo?.daemonUrl || "http://127.0.0.1:18790"}
                     </code>
                     <span className="storage-endpoint-state">
-                      {daemonStatus === "ok" ? "运行中" : daemonStatus === "down" ? "不可达" : "检测中"}
+                      {daemonStatus === "ok"
+                        ? ts("storage.daemonStateOk")
+                        : daemonStatus === "down"
+                          ? ts("storage.daemonStateDown")
+                          : ts("storage.daemonStateChecking")}
                     </span>
                   </div>
                   <div className="storage-endpoint">
                     <span className="storage-dot idle" aria-hidden="true" />
-                    <span className="storage-endpoint-label">Hub MCP 端点</span>
+                    <span className="storage-endpoint-label">{ts("storage.hubMcpLabel")}</span>
                     <code className="storage-endpoint-val">
                       {props.systemInfo?.hubMcpUrl || "http://127.0.0.1:18790/mcp"}
                     </code>
-                    <span className="storage-endpoint-state">供 Bot 连接</span>
+                    <span className="storage-endpoint-state">{ts("storage.hubMcpState")}</span>
                   </div>
                 </div>
                 {props.systemInfo && (

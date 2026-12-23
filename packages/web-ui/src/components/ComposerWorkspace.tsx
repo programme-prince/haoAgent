@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import type { ChannelSessionStats, CostCurrency, GitWorkspace } from "@haoagent/shared";
 import { IconBot, IconFolder, IconGitFork } from "../icons.js";
 import {
@@ -31,6 +32,7 @@ export function ComposerWorkspace({
   currency?: CostCurrency;
   onToggleCurrency?: () => void;
 }) {
+  const { t } = useTranslation("activity");
   const hasStats = Boolean(
     stats && (stats.usageRecords > 0 || stats.totalInputTokens > 0 || stats.totalOutputTokens > 0)
   );
@@ -39,8 +41,13 @@ export function ComposerWorkspace({
   const pendingStats = !hasStats && busy;
   if (!directory && !hasStats && !pendingStats) return null;
   const folder = directory ? directory.split(/[\\/]/).filter(Boolean).pop() || directory : "";
-  const tree = git?.mainWorktree === undefined ? "" : git.mainWorktree ? "主工作树" : "关联工作树";
-  const branch = git?.branch === "(detached)" ? "HEAD 已分离" : git?.branch;
+  const tree =
+    git?.mainWorktree === undefined
+      ? ""
+      : git.mainWorktree
+        ? t("workspace.mainWorktree")
+        : t("workspace.linkedWorktree");
+  const branch = git?.branch === "(detached)" ? t("workspace.detachedHead") : git?.branch;
   const branchLabel = <><IconGitFork size={13} /><span className="project-text">{branch}</span></>;
   const costText = stats
     ? `${stats.hasUnpricedModels && stats.totalCostUsd !== null ? "~" : ""}${formatCostAmount(
@@ -53,7 +60,7 @@ export function ComposerWorkspace({
   const cacheRateText = stats && stats.cacheHitRate !== null ? formatCacheHitRate(stats.cacheHitRate) : null;
   const highCacheHit = Boolean(stats && stats.cacheHitRate !== null && stats.cacheHitRate >= 0.5);
   return (
-    <div className="composer-foot" role="group" aria-label="当前工作区与会话统计">
+    <div className="composer-foot" role="group" aria-label={t("workspace.aria")}>
       {directory && bot && (
         <span className="composer-bot" title={bot}>
           <IconBot size={14} />
@@ -61,17 +68,17 @@ export function ComposerWorkspace({
         </span>
       )}
       {directory && (
-        <button type="button" title={`${directory}\n点击复制完整路径`} onClick={() => onCopy(directory)}>
+        <button type="button" title={t("workspace.copyPathTitle", { path: directory })} onClick={() => onCopy(directory)}>
           <IconFolder size={14} />
           <span className="project-text">{folder}</span>
           {tree && <span className="composer-tree-kind">· {tree}</span>}
         </button>
       )}
       {directory && branch && (onOpenGit ? (
-        <button type="button" className="mono" title={`${branch}\n查看 Git 更改`} onClick={onOpenGit}>{branchLabel}</button>
+        <button type="button" className="mono" title={t("workspace.openGitTitle", { branch })} onClick={onOpenGit}>{branchLabel}</button>
       ) : <span className="mono" title={branch}>{branchLabel}</span>)}
       {hasStats && stats && (
-        <div className="composer-session-stats" aria-label="当前会话用量与费用">
+        <div className="composer-session-stats" aria-label={t("workspace.statsAria")}>
           {costText && (
             <button
               type="button"
@@ -84,7 +91,7 @@ export function ComposerWorkspace({
           )}
           <span
             className="composer-stat-tok"
-            title={`累计输入 ${stats.totalInputTokens.toLocaleString()} tokens`}
+            title={t("workspace.inputTokensTitle", { count: stats.totalInputTokens.toLocaleString() })}
           >
             <span className="composer-stat-arrow" aria-hidden="true">↑</span>
             {formatCompactTokens(stats.totalInputTokens)}
@@ -92,7 +99,7 @@ export function ComposerWorkspace({
           </span>
           <span
             className="composer-stat-tok"
-            title={`累计输出 ${stats.totalOutputTokens.toLocaleString()} tokens`}
+            title={t("workspace.outputTokensTitle", { count: stats.totalOutputTokens.toLocaleString() })}
           >
             <span className="composer-stat-arrow" aria-hidden="true">↓</span>
             {formatCompactTokens(stats.totalOutputTokens)}
@@ -101,7 +108,10 @@ export function ComposerWorkspace({
           {cacheRateText && (
             <span
               className={`composer-stat-cache${highCacheHit ? " is-good" : ""}`}
-              title={`缓存命中 ${stats.totalCachedTokens?.toLocaleString() ?? 0} / ${stats.totalInputTokens.toLocaleString()} tokens`}
+              title={t("workspace.cacheHitTitle", {
+                cached: stats.totalCachedTokens?.toLocaleString() ?? 0,
+                input: stats.totalInputTokens.toLocaleString(),
+              })}
             >
               {cacheRateText}
             </span>
@@ -109,8 +119,8 @@ export function ComposerWorkspace({
         </div>
       )}
       {pendingStats && (
-        <div className="composer-session-stats" aria-label="当前会话用量与费用">
-          <span className="composer-stat-pending" title="本会话尚未收到用量上报，执行中会自动更新">统计中…</span>
+        <div className="composer-session-stats" aria-label={t("workspace.statsAria")}>
+          <span className="composer-stat-pending" title={t("workspace.pendingTitle")}>{t("workspace.pending")}</span>
         </div>
       )}
       {actions}

@@ -1,0 +1,72 @@
+{
+  "runtime": {
+    "claude-sdk": { "title": "Claude Code", "subtitle": "驱动本机 Claude Code CLI（支持流式与 MCP 注入）" },
+    "codex-app": { "title": "Codex", "subtitle": "驱动本机 Codex App-Server（双向 JSON-RPC 与审批）" },
+    "antigravity": { "title": "Antigravity CLI", "subtitle": "驱动 Google Antigravity 终端智能体（agy）" },
+    "opencode": { "title": "OpenCode CLI", "subtitle": "驱动开源 OpenCode 终端智能体（支持多模型供应商）" },
+    "pi": { "title": "Pi", "subtitle": "驱动极简终端编程智能体（pi.dev JSON / RPC 模式）" },
+    "acp": { "title": "ACP 标准协议", "subtitle": "适配任意支持 Agent Client Protocol 的本地智能体" },
+    "mock": { "title": "Mock 调试", "subtitle": "内置离线模拟器，零 Token 体验界面与多 Bot 协作" },
+    "pty": { "title": "PTY 终端", "subtitle": "终端托管模式（桌面端扩展）" }
+  },
+  "createBot": {
+    "title": "创建 Bot",
+    "subtitle": "为这个 Bot 选择底层本地智能体并定义它的独立人设",
+    "nameLabel": "显示名称 *（支持中英文）",
+    "namePlaceholder": "例如：浩浩 / 前端专家",
+    "slugLabel": "实际名称 / 目录 ID *（英文标识）",
+    "slugPlaceholder": "例如：haohao / frontend-dev",
+    "dirHint": "目录：{{dir}}\\{{slug}}",
+    "roleLabel": "一句话定位 *",
+    "rolePlaceholder": "例如：我的最高私人助理 / 负责前端 UI 实现",
+    "runtimeLabel": "选择本地智能体运行时 *",
+    "ready": "已就绪",
+    "notDetected": "未检测到",
+    "modelLabel": "选择模型（可选，留空沿用 CLI 默认）",
+    "modelAria": "选择模型",
+    "modelPlaceholder": "留空沿用 CLI 默认，或下拉选择 / 手动输入",
+    "modelPopoverTitle": "选择预设模型（或直接输入模型 ID）",
+    "effortLabel": "思考强度（可选，留空沿用模型默认）",
+    "effortAria": "选择默认思考强度",
+    "effortPopoverTitle": "选择默认思考强度",
+    "workspaceLabel": "默认工作区目录（可选）",
+    "workspacePlaceholder": "留空自动使用 {{dir}}\\{{slug}}\\workspace",
+    "personaLabel": "人设说明（保存至该 Bot 专属 SOUL.md）",
+    "personaPlaceholder": "描述它的性格、分工边界、沟通风格（可留空自动按定位生成，后续随时可改）",
+    "isMaster": "设为默认主 Bot（群聊未 @ 时优先响应，默认可查全部会话）",
+    "allowCrossBotSearch": "允许跨 Bot 会话内容查找（记忆未命中时可检索其他 Bot 对话）",
+    "submit": "创建 Bot",
+    "submitting": "创建中...",
+    "errors": {
+      "nameRequired": "请填写显示名称",
+      "slugRequired": "请填写实际名称（英文目录 ID，例如 haohao）",
+      "slugInvalid": "实际名称（目录 ID）需为 2-32 位小写字母、数字、- 或 _，且以字母或数字开头",
+      "roleRequired": "请填写一句话职责（供协作识别）"
+    }
+  },
+  "createGroup": {
+    "title": "新建协作群聊",
+    "subtitle": "将你创建的多个 Bot 拉入同一个频道协同分工",
+    "nameLabel": "群聊名称 *",
+    "namePlaceholder": "例如：项目研发协作群",
+    "projectLabel": "绑定项目（可选）",
+    "projectAria": "绑定项目",
+    "projectPopoverTitle": "选择要绑定的项目",
+    "noProject": "不绑定项目",
+    "noProjectSublabel": "使用群专属或自定义目录",
+    "workspaceLabel": "共享工作区目录（可选）",
+    "workspacePlaceholder": "留空自动创建该群专属共享工作区 (~/.haoagent/groups/<群ID>/workspace)",
+    "membersLabel": "选择拉入群聊的 Bots（已选 {{count}} 个）",
+    "emptyBots": "你还没有创建任何 Bot，请先创建至少一个 Bot 再建群。",
+    "jumpCreateBot": "去创建 Bot",
+    "masterLabel": "群聊默认主 Bot（发消息未 @ 时由它统筹分工）",
+    "masterAria": "群聊默认主 Bot",
+    "masterPopoverTitle": "选择群聊默认主 Bot",
+    "submit": "创建群聊",
+    "submitting": "创建中...",
+    "errors": {
+      "nameRequired": "请填写群聊名称",
+      "membersRequired": "请至少勾选 1 个 Bot 拉入群聊"
+    }
+  }
+}

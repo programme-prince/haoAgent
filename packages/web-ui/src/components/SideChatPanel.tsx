@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { sideChatEngine, type RuntimeType, type SideChat, type SideChatTurn } from "@haoagent/shared";
 import { api } from "../api.js";
 import {
@@ -34,13 +35,13 @@ function formatShortTime(iso: string): string {
     date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function getThreadTriggerLabel(chat?: SideChat): string {
-  if (!chat) return "选择旁聊";
+function getThreadTriggerLabel(chat: SideChat | undefined, selectLabel: string, quotedLabel: string): string {
+  if (!chat) return selectLabel;
   const firstQuestion = chat.turns[0]?.question?.trim();
   if (firstQuestion) {
     return firstQuestion.length > 26 ? `${firstQuestion.slice(0, 26).trimEnd()}…` : firstQuestion;
   }
-  return formatQuotePreviewLine(chat.quote, 26) || "引用片段";
+  return formatQuotePreviewLine(chat.quote, 26) || quotedLabel;
 }
 
 function ThreadSwitcher({
@@ -52,6 +53,7 @@ function ThreadSwitcher({
   current?: SideChat;
   onSelect: (id: string) => void;
 }) {
+  const { t } = useTranslation("editor");
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -80,11 +82,11 @@ function ThreadSwitcher({
         className={`side-switcher-trigger${open ? " open" : ""}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label="切换本会话的旁聊记录"
-        title="切换当前会话中的多条旁聊"
+        aria-label={t("sideChat.switcherAria")}
+        title={t("sideChat.switcherTitle")}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="side-switcher-label">{getThreadTriggerLabel(current)}</span>
+        <span className="side-switcher-label">{getThreadTriggerLabel(current, t("sideChat.select"), t("sideChat.quotedSnippet"))}</span>
         <span className="side-switcher-count">
           {currentIdx >= 0 ? `${currentIdx + 1}/${chats.length}` : chats.length}
         </span>
@@ -92,8 +94,8 @@ function ThreadSwitcher({
       </button>
 
       {open && (
-        <div className="side-switcher-menu" role="listbox" aria-label="旁聊列表">
-          <div className="side-switcher-menu-head">当前会话的旁聊 ({chats.length})</div>
+        <div className="side-switcher-menu" role="listbox" aria-label={t("sideChat.listAria")}>
+          <div className="side-switcher-menu-head">{t("sideChat.menuHead", { count: chats.length })}</div>
           <div className="side-switcher-list">
             {chats.map((chat) => {
               const active = chat.id === current?.id;
@@ -120,7 +122,7 @@ function ThreadSwitcher({
                       </div>
                     )}
                     <div className="side-switcher-option-meta">
-                      <span>{chat.turns.length > 0 ? `${chat.turns.length} 轮问答` : "尚未提问"}</span>
+                      <span>{chat.turns.length > 0 ? t("sideChat.turnsCount", { count: chat.turns.length }) : t("sideChat.noQuestionsYet")}</span>
                       <span aria-hidden="true">·</span>
                       <span>{formatShortTime(chat.sourceTime)}</span>
                     </div>
@@ -145,6 +147,7 @@ function QuoteBlock({
   variant: "composer" | "bubble";
   onLocate: (id: string) => void;
 }) {
+  const { t } = useTranslation("editor");
   const [expanded, setExpanded] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -169,9 +172,9 @@ function QuoteBlock({
   }, [chat.id, chat.quote, variant, expanded]);
 
   const locateTitle = [
-    "定位到主线原消息",
+    t("sideChat.locateMain"),
     new Date(chat.sourceTime).toLocaleString(),
-    chat.worktreeBranch ? `分支 ${chat.worktreeBranch}` : "",
+    chat.worktreeBranch ? t("sideChat.branchLabel", { branch: chat.worktreeBranch }) : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -179,12 +182,12 @@ function QuoteBlock({
   return (
     <div
       className={`${variant === "composer" ? "side-compose-quote" : "side-bubble-quote"}${expanded ? " expanded" : ""}`}
-      aria-label="引用原文"
+      aria-label={t("sideChat.quoteAria")}
     >
       <div className="side-quote-head">
         <div className="side-quote-meta">
           <IconReply size={12} className="side-compose-quote-icon" />
-          <span className="side-quote-label">引用原文</span>
+          <span className="side-quote-label">{t("sideChat.quoteLabel")}</span>
           {chat.worktreeBranch && (
             <span className="side-quote-branch" title={chat.workspaceRoot}>
               {chat.worktreeBranch}
@@ -198,7 +201,7 @@ function QuoteBlock({
             title={locateTitle}
             onClick={() => onLocate(chat.sourceMessageId)}
           >
-            定位原消息
+            {t("sideChat.locateOriginal")}
           </button>
           {overflow && (
             <button
@@ -207,7 +210,7 @@ function QuoteBlock({
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
             >
-              {expanded ? "收起" : "展开"}
+              {expanded ? t("sideChat.collapse") : t("sideChat.expand")}
               {expanded ? <IconChevronUp size={12} /> : <IconChevronDown size={12} />}
             </button>
           )}
@@ -219,7 +222,7 @@ function QuoteBlock({
       >
         <MarkdownContent content={chat.quote} preserveLineBreaks className="side-quote-md" />
       </div>
-      {chat.quote.length === 12000 && <small className="side-quote-limit">仅引用前 12000 字符</small>}
+      {chat.quote.length === 12000 && <small className="side-quote-limit">{t("sideChat.quoteLimit")}</small>}
     </div>
   );
 }
@@ -235,6 +238,7 @@ function Answer({
   onLocate?: (id: string) => void;
   onReturn: (value: string) => void;
 }) {
+  const { t } = useTranslation("editor");
   const body = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState("");
   const [returned, setReturned] = useState("");
@@ -300,11 +304,11 @@ function Answer({
         {turn.status === "running" && (
           <div className="side-status-running" role="status">
             <span className="side-pulse-dot" aria-hidden="true" />
-            <span>正在回答…</span>
+            <span>{t("sideChat.answering")}</span>
           </div>
         )}
         {turn.status === "cancelled" && (
-          <p className="side-status-note">已停止回答，问题已恢复到输入框。</p>
+          <p className="side-status-note">{t("sideChat.cancelled")}</p>
         )}
         {turn.error && <p className="side-error" role="alert">{turn.error}</p>}
         {turn.answer && (
@@ -316,17 +320,17 @@ function Answer({
               <button
                 type="button"
                 className="side-action-btn"
-                title={selection ? "复制选中内容" : "复制回答"}
+                title={selection ? t("sideChat.copySelectionTitle") : t("sideChat.copyAnswerTitle")}
                 onClick={handleCopy}
               >
                 {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                <span>{copied ? "已复制" : copyFailed ? "复制失败" : selection ? "复制选中" : "复制"}</span>
+                <span>{copied ? t("sideChat.copied") : copyFailed ? t("sideChat.copyFailed") : selection ? t("sideChat.copySelection") : t("sideChat.copy")}</span>
               </button>
               <button
                 type="button"
                 className={`side-action-btn${returned === text ? " done" : ""}`}
                 disabled={returned === text}
-                title="插入到主线输入框，确认后再发送"
+                title={t("sideChat.returnTitle")}
                 onClick={() => {
                   onReturn(text);
                   setReturned(text);
@@ -334,7 +338,7 @@ function Answer({
               >
                 <IconReply size={12} />
                 <span>
-                  {returned === text ? "已加入主线草稿" : selection ? "带回选中段落" : "带回主线"}
+                  {returned === text ? t("sideChat.returned") : selection ? t("sideChat.returnSelection") : t("sideChat.returnToMain")}
                 </span>
               </button>
             </div>
@@ -356,6 +360,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
   onLocate: (id: string) => void;
   onUpdated?: (chat: SideChat) => void;
 }) {
+  const { t } = useTranslation("editor");
   const [chat, setChat] = useState(initial);
   const [draft, setDraft] = useState(initial.draft);
   const [error, setError] = useState("");
@@ -368,7 +373,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
   const last = chat.turns.at(-1);
   const running = last?.status === "running";
   const engine = running && last.runtimeType ? last.runtimeType : runtime && sideChatEngine(runtime);
-  const engineLabel = engine ? runtimeLabels[engine] || engine : "来源会话模型";
+  const engineLabel = engine ? runtimeLabels[engine] || engine : t("sideChat.sourceModel");
   const engineFallback = Boolean(runtime && engine && runtime !== engine);
 
   function accept(next: SideChat) {
@@ -388,7 +393,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
     const wait = new AbortController();
     void api.sideChat(parent, { action: "wait", id }, wait.signal).then(({ chat }) => {
       if (!wait.signal.aborted) accept(chat);
-    }).catch(() => { if (!wait.signal.aborted) setError("连接中断，请重新打开旁聊查看结果"); });
+    }).catch(() => { if (!wait.signal.aborted) setError(t("sideChat.disconnected")); });
     return () => wait.abort();
   }, [id, parent, running, last?.id, chat.turns.length]);
 
@@ -432,7 +437,11 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
     finally { setSending(false); }
   }
 
-  const modeTooltip = `使用 ${engineLabel}${engineFallback ? "（备用）" : ""} 进行纯文本问答，不调用文件/终端工具，也不写入主线上下文。仅携带引用与最近 4 轮旁聊记录。${engine === "claude-sdk" ? "单轮预算 0.25 美元。" : ""}`;
+  const modeTooltip = t("sideChat.modeTooltip", {
+    engine: engineLabel,
+    fallback: engineFallback ? t("sideChat.fallbackTag") : "",
+    budget: engine === "claude-sdk" ? t("sideChat.claudeBudgetNote") : "",
+  });
 
   return (
     <>
@@ -442,7 +451,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
             <div className="side-empty-state">
               <IconChat size={18} className="side-empty-icon" />
               <p className="side-empty-hint">
-                针对下方引用内容开始追问。旁聊记录独立保存，不会写入主线上下文；需要时可一键带回主线输入框。
+                {t("sideChat.emptyHint")}
               </p>
             </div>
           )}
@@ -464,8 +473,8 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
           <div className="side-compose-box">
             {!last && <QuoteBlock chat={chat} variant="composer" onLocate={onLocate} />}
             <textarea
-              aria-label="旁聊问题"
-              placeholder={last ? "继续追问…" : "针对引用内容提问…"}
+              aria-label={t("sideChat.questionAria")}
+              placeholder={last ? t("sideChat.placeholderFollowUp") : t("sideChat.placeholderInitial")}
               value={draft}
               disabled={sending || running}
               maxLength={4000}
@@ -483,7 +492,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
             />
             <footer className="side-compose-foot">
               <span className="side-mode-hint" title={modeTooltip}>
-                独立纯问答 · 不影响主线
+                {t("sideChat.modeHint")}
               </span>
               {running ? (
                 <button
@@ -495,7 +504,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
                       .catch((err) => setError(String(err)));
                   }}
                 >
-                  停止
+                  {t("sideChat.stop")}
                 </button>
               ) : (
                 <button
@@ -504,7 +513,7 @@ function Conversation({ initial, onReturn, onLocate, onUpdated, runtime, runtime
                   disabled={sending || !draft.trim()}
                   onClick={send}
                 >
-                  发送
+                  {t("sideChat.send")}
                 </button>
               )}
             </footer>
@@ -535,15 +544,16 @@ export function SideChatPanel({
   onReturn: (text: string) => void;
   onLocate: (id: string) => void;
 }) {
+  const { t } = useTranslation("editor");
   const [chats, setChats] = useState<SideChat[]>([]);
   const [current, setCurrent] = useState<SideChat>();
-  const [status, setStatus] = useState("正在打开旁聊…");
+  const [status, setStatus] = useState(() => t("sideChat.opening"));
   const sequence = useRef(0);
 
   async function load(id?: string) {
     const seq = ++sequence.current;
     setCurrent(undefined);
-    setStatus("正在打开旁聊…");
+    setStatus(t("sideChat.opening"));
     try {
       const { parent, messageId, selection } = source;
       const opened = !id && messageId ? (await api.sideChat(parent, { action: "open", messageId, selection })).chat : undefined;
@@ -551,7 +561,7 @@ export function SideChatPanel({
       if (seq !== sequence.current) return;
       setChats(chats);
       setCurrent(chats.find(c => c.id === (id ?? opened?.id)) ?? chats[0]);
-      setStatus("选中消息文字，或点击历史消息下方的旁聊按钮即可开始。");
+      setStatus(t("sideChat.idleHint"));
     } catch (err) { if (seq === sequence.current) setStatus(String(err)); }
   }
   useEffect(() => {
@@ -568,13 +578,13 @@ export function SideChatPanel({
     <aside
       data-chat-id={current?.id}
       className={`side-chat${wide ? " wide" : ""}`}
-      aria-label="旁聊"
+      aria-label={t("sideChat.aria")}
     >
       {resizeHandle}
       <header className="side-chat-head">
         <div className="side-chat-head-left">
           <IconChat size={15} className="side-chat-head-icon" />
-          <strong className="side-chat-title">旁聊</strong>
+          <strong className="side-chat-title">{t("sideChat.title")}</strong>
           {chats.length > 1 ? (
             <ThreadSwitcher
               chats={chats}
@@ -582,7 +592,7 @@ export function SideChatPanel({
               onSelect={(id) => void load(id)}
             />
           ) : (
-            <span className="side-chat-parent" title={`主线 · ${name}`}>
+            <span className="side-chat-parent" title={t("sideChat.parentTitle", { name })}>
               {name}
             </span>
           )}
@@ -592,9 +602,9 @@ export function SideChatPanel({
             <button
               className="icon-btn"
               type="button"
-              aria-label={wide ? "还原侧栏宽度" : "宽屏阅读"}
+              aria-label={wide ? t("sideChat.restoreWidth") : t("sideChat.wideRead")}
               aria-pressed={Boolean(wide)}
-              title={wide ? "还原侧栏宽度" : "宽屏阅读（拖拽左侧边缘可自由调整宽度）"}
+              title={wide ? t("sideChat.restoreWidth") : t("sideChat.wideReadTitle")}
               onClick={onToggleWide}
             >
               {wide ? <IconMinimize size={14} /> : <IconMaximize size={14} />}
@@ -603,8 +613,8 @@ export function SideChatPanel({
           <button
             className="icon-btn"
             type="button"
-            aria-label="关闭旁聊"
-            title="关闭旁聊，回答会继续"
+            aria-label={t("sideChat.closeAria")}
+            title={t("sideChat.closeTitle")}
             onClick={onClose}
           >
             <IconClose size={14} />

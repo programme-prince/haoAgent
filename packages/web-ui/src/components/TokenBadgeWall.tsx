@@ -1,9 +1,11 @@
+import { useTranslation } from "react-i18next";
 import {
   TOKEN_MILESTONES,
   computeMilestoneStarProgress,
   type TokenMilestoneId,
   type TokenMilestonesResponse,
 } from "@haoagent/shared";
+import { formatDate, useLocale } from "../i18n/index.js";
 import { IconCheck } from "../icons.js";
 import { TOKEN_BADGE_PALETTES, TokenBadgeMedal } from "./TokenBadgeArt.js";
 import {
@@ -54,13 +56,6 @@ function ChargeProgressRing({ pct, color }: { pct: number; color: string }) {
   );
 }
 
-function formatShortDate(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
-}
-
 export function TokenBadgeWall({
   data,
   onOpenBadge,
@@ -68,6 +63,10 @@ export function TokenBadgeWall({
   data: TokenMilestonesResponse;
   onOpenBadge: (id: TokenMilestoneId) => void;
 }) {
+  const { t } = useTranslation("misc");
+  const locale = useLocale();
+  const formatShortDate = (iso: string | null) =>
+    iso ? formatDate(iso, locale, { year: "numeric", month: "numeric", day: "numeric" }) : "";
   const unlockedCount = data.milestones.filter((m) => m.unlocked).length;
   const nextLocked = TOKEN_MILESTONES.find(
     (def) => !data.milestones.some((m) => m.id === def.id && m.unlocked)
@@ -84,24 +83,28 @@ export function TokenBadgeWall({
     : null;
 
   return (
-    <section className="token-wall" aria-label="Token 纪念徽章勋章墙">
+    <section className="token-wall" aria-label={t("tokenBadge.wall.aria")}>
       <div className="token-wall-head">
         <div className="token-wall-head-title">
-          <strong>Token 纪念勋章墙</strong>
+          <strong>{t("tokenBadge.wall.title")}</strong>
           <span className="token-wall-count mono">
-            {unlockedCount} / {TOKEN_MILESTONES.length} 已点亮
+            {t("tokenBadge.wall.count", { unlocked: unlockedCount, total: TOKEN_MILESTONES.length })}
           </span>
         </div>
         <small className="token-wall-summary">
           {nextLocked ? (
             <>
-              跨平台累计 <b className="mono">{formatCompactCnTokens(data.totalTokens)}</b> · 距{" "}
-              {nextLocked.shortValue} 还差{" "}
+              {t("tokenBadge.wall.summaryNextBefore")}{" "}
+              <b className="mono">{formatCompactCnTokens(data.totalTokens)}</b>{" "}
+              {t("tokenBadge.wall.summaryNextMiddle", {
+                target: t(`tokenBadge.milestones.${nextLocked.id}.shortValue`),
+              })}{" "}
               <b className="mono">{formatCompactCnTokens(Math.max(0, nextLocked.threshold - data.totalTokens))}</b>
             </>
           ) : (
             <>
-              已达成全部 5 档里程碑 · 跨平台累计 <b className="mono">{formatCompactCnTokens(data.totalTokens)}</b>
+              {t("tokenBadge.wall.summaryAllDone", { total: TOKEN_MILESTONES.length })}{" "}
+              <b className="mono">{formatCompactCnTokens(data.totalTokens)}</b>
             </>
           )}
         </small>
@@ -120,6 +123,11 @@ export function TokenBadgeWall({
             : null;
           const stars = starInfo?.stars ?? 0;
           const showLiveBadge = isHighest && data.totalTokens >= def.threshold * 1.1;
+          const defTitle = t(`tokenBadge.milestones.${def.id}.title`);
+          const defShortValue = t(`tokenBadge.milestones.${def.id}.shortValue`);
+          const defTierName = t(`tokenBadge.milestones.${def.id}.tierName`);
+          const localizedStar =
+            stars > 0 ? t(`tokenBadge.stars.${stars}` as "tokenBadge.stars.1") : "";
 
           return (
             <button
@@ -136,8 +144,15 @@ export function TokenBadgeWall({
               onClick={() => onOpenBadge(def.id)}
               title={
                 unlocked
-                  ? `${def.title}${starInfo?.starLabel ? ` · ${starInfo.starLabel}` : ""}（已于 ${formatShortDate(status?.achievedAt ?? null)} 点亮，点击打开毛玻璃弹窗）`
-                  : `${def.title}（当前进度 ${pct.toFixed(1)}%，点击预览毛玻璃弹窗）`
+                  ? t("tokenBadge.wall.cardTitleUnlocked", {
+                      title: defTitle,
+                      starSuffix: localizedStar ? ` · ${localizedStar}` : "",
+                      date: formatShortDate(status?.achievedAt ?? null),
+                    })
+                  : t("tokenBadge.wall.cardTitleLocked", {
+                      title: defTitle,
+                      pct: pct.toFixed(1),
+                    })
               }
             >
               <div className="token-wall-medal">
@@ -156,17 +171,17 @@ export function TokenBadgeWall({
               </div>
               <div className="token-wall-meta">
                 <span className="token-wall-value">
-                  {showLiveBadge ? `${formatLiveMedallionLabel(data.totalTokens)}` : def.shortValue}
+                  {showLiveBadge ? `${formatLiveMedallionLabel(data.totalTokens)}` : defShortValue}
                 </span>
                 <small className="token-wall-tier">
-                  {stars > 0 ? `${def.tierName} · ${"★".repeat(stars)}` : def.tierName}
+                  {stars > 0 ? `${defTierName} · ${"★".repeat(stars)}` : defTierName}
                 </small>
               </div>
               {unlocked ? (
                 <span className="token-wall-status unlocked mono">
                   {showLiveBadge
-                    ? `已越 ${def.shortValue}`
-                    : formatShortDate(status?.achievedAt ?? null) || "已解锁"}
+                    ? t("tokenBadge.wall.passedShort", { value: defShortValue })
+                    : formatShortDate(status?.achievedAt ?? null) || t("tokenBadge.wall.unlockedFallback")}
                 </span>
               ) : (
                 <div className="token-wall-progress-wrap">
@@ -174,7 +189,7 @@ export function TokenBadgeWall({
                     <i style={{ width: `${Math.max(pct > 0 ? 4 : 0, pct)}%` }} />
                   </div>
                   <span className="token-wall-status mono">
-                    {pct >= 1 ? `${pct.toFixed(0)}%` : pct > 0 ? "<1%" : "预览"}
+                    {pct >= 1 ? `${pct.toFixed(0)}%` : pct > 0 ? "<1%" : t("tokenBadge.wall.preview")}
                   </span>
                 </div>
               )}
@@ -190,11 +205,14 @@ export function TokenBadgeWall({
               <>
                 {nextEta}
                 {highestStar?.nextStarThreshold
-                  ? ` · 距下一颗精锻星（${formatCompactCnTokens(highestStar.nextStarThreshold)}）还差 ${formatCompactCnTokens(Math.max(0, highestStar.nextStarThreshold - data.totalTokens))}`
+                  ? ` ${t("tokenBadge.wall.nextStarHint", {
+                      target: formatCompactCnTokens(highestStar.nextStarThreshold),
+                      remaining: formatCompactCnTokens(Math.max(0, highestStar.nextStarThreshold - data.totalTokens)),
+                    })}`
                   : ""}
               </>
             ) : (
-              "统计全部平台在 haoAgent 中的 Token 总和，点击任意勋章可打开毛玻璃纪念弹窗或保存分享"
+              t("tokenBadge.wall.footHint")
             )}
           </small>
           <span className="token-wall-next-pct mono">{nextProgress.toFixed(1)}%</span>
@@ -211,15 +229,18 @@ export function TokenBadgeCompactPill({
   data: TokenMilestonesResponse;
   onOpenBadge: (id: TokenMilestoneId) => void;
 }) {
+  const { t } = useTranslation("misc");
   const targetId: TokenMilestoneId = data.highestUnlockedId ?? "1m";
   const def = TOKEN_MILESTONES.find((item) => item.id === targetId) ?? TOKEN_MILESTONES[0];
   const unlocked = Boolean(data.highestUnlockedId);
   const showLive = unlocked && data.totalTokens >= def.threshold * 1.1;
+  const defTitle = t(`tokenBadge.milestones.${def.id}.title`);
+  const defShortValue = t(`tokenBadge.milestones.${def.id}.shortValue`);
   const labelText = showLive
-    ? `${formatLiveMedallionLabel(data.totalTokens)} 战绩`
+    ? t("tokenBadge.wall.pillLive", { value: formatLiveMedallionLabel(data.totalTokens) })
     : unlocked
-      ? `${def.shortValue} 徽章`
-      : "纪念徽章";
+      ? t("tokenBadge.wall.pillMilestone", { value: defShortValue })
+      : t("tokenBadge.wall.pillDefault");
 
   return (
     <button
@@ -228,8 +249,13 @@ export function TokenBadgeCompactPill({
       onClick={() => onOpenBadge(targetId)}
       title={
         unlocked
-          ? `查看已点亮的「${def.title}」（跨平台累计 ${formatCompactCnTokens(data.totalTokens)} Token）`
-          : `跨平台累计 ${formatCompactCnTokens(data.totalTokens)} Token，点击预览 Token 纪念徽章`
+          ? t("tokenBadge.wall.pillTitleUnlocked", {
+              title: defTitle,
+              total: formatCompactCnTokens(data.totalTokens),
+            })
+          : t("tokenBadge.wall.pillTitleLocked", {
+              total: formatCompactCnTokens(data.totalTokens),
+            })
       }
     >
       <TokenBadgeMedal tierId={targetId} size={20} />

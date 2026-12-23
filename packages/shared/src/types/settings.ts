@@ -58,6 +58,26 @@ export const UpdateGlobalMcpInputSchema = McpServerConfigSchema.partial().extend
 });
 export type UpdateGlobalMcpInput = z.infer<typeof UpdateGlobalMcpInputSchema>;
 
+export const UI_LOCALE_PREF_VALUES = ["system", "zh-CN", "en-US"] as const;
+export const UiLocalePrefSchema = z.enum(UI_LOCALE_PREF_VALUES);
+export type UiLocalePref = z.infer<typeof UiLocalePrefSchema>;
+export type ResolvedUiLocale = "zh-CN" | "en-US";
+
+export function normalizeUiLocalePref(value: unknown): UiLocalePref {
+  if (value === "zh-CN" || value === "en-US" || value === "system") {
+    return value;
+  }
+  return "system";
+}
+
+export function resolveUiLocale(pref: UiLocalePref | undefined, fallbackLang?: string): ResolvedUiLocale {
+  if (pref === "zh-CN" || pref === "en-US") return pref;
+  const candidate = (fallbackLang ?? "").trim().toLowerCase();
+  if (candidate.startsWith("zh")) return "zh-CN";
+  if (candidate.length > 0) return "en-US";
+  return "zh-CN";
+}
+
 export interface AppSettings {
   developerMode: boolean;
   defaultWorkspaceRoot: string;
@@ -66,6 +86,7 @@ export interface AppSettings {
   notifications: NotificationPreferences;
   subsessionRouting: SubsessionRoutingPreferences;
   composerAssist: ComposerAssistPreferences;
+  uiLocale?: UiLocalePref;
 }
 
 export const UpdateAppSettingsInputSchema = z.object({
@@ -76,6 +97,7 @@ export const UpdateAppSettingsInputSchema = z.object({
   notifications: NotificationPreferencesPatchSchema.optional(),
   subsessionRouting: SubsessionRoutingPreferencesPatchSchema.optional(),
   composerAssist: ComposerAssistPreferencesPatchSchema.optional(),
+  uiLocale: UiLocalePrefSchema.optional(),
 });
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>;
 

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   getModelReasoningEffortOptions,
   getModelReasoningEfforts,
@@ -123,6 +124,7 @@ export function ModelPicker(props: {
   defaultOpen?: boolean;
   onSelect: (patch: { model?: string; reasoningEffort?: ReasoningEffort; orchestrator?: AntigravityOrchestrator }) => Promise<void>;
 }) {
+  const { t } = useTranslation("misc");
   const [open, setOpen] = useState(Boolean(props.defaultOpen));
   const [search, setSearch] = useState("");
   const [showHiddenModels, setShowHiddenModels] = useState(false);
@@ -413,9 +415,9 @@ export function ModelPicker(props: {
 
   const summary = pairSelected && props.orchestrator ? orchestratorSummary(allModels, props.orchestrator) : "";
   const displayLabel = remote
-    ? remote.loading ? "探测远端 CLI…" : remote.issue ? "远端 CLI 不可用"
-      : staleRemoteModel ? "远端模型待重选" : activeModelObj ? "远端 · " + activeModelObj.label : "远端 CLI 默认"
-    : summary ? "Orchestrator · " + summary : activeModelObj?.label || activeModelId || "CLI 默认模型";
+    ? remote.loading ? t("modelPicker.display.remoteLoading") : remote.issue ? t("modelPicker.display.remoteUnavailable")
+      : staleRemoteModel ? t("modelPicker.display.remoteStale") : activeModelObj ? t("modelPicker.display.remotePrefix", { label: activeModelObj.label }) : t("modelPicker.display.remoteDefault")
+    : summary ? "Orchestrator · " + summary : activeModelObj?.label || activeModelId || t("modelPicker.display.cliDefault");
   const activeProviderLabel = (activeModelObj?.providerLabel ?? "").trim();
   const labelProviders = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -493,26 +495,26 @@ export function ModelPicker(props: {
             size={14}
           />
           <span className="ag-model-row-name">{isEntry ? "Orchestrator" : m.label}</span>
-          {isEntry && <span className="ag-model-row-badge">规划 + 执行</span>}
+          {isEntry && <span className="ag-model-row-badge">{t("modelPicker.badge.plannerExecutor")}</span>}
           {isRecommended && (
             <span
               className="ag-model-row-badge recommended"
-              title={customNote || "已设为推荐模型"}
+              title={customNote || t("modelPicker.badge.recommendedTitle")}
             >
-              推荐
+              {t("modelPicker.badge.recommended")}
             </span>
           )}
           {isHidden && (
-            <span className="ag-model-row-badge" title="已在模型治理中隐藏">
-              已隐藏
+            <span className="ag-model-row-badge" title={t("modelPicker.badge.hiddenTitle")}>
+              {t("modelPicker.badge.hidden")}
             </span>
           )}
           {(m.isDefault || cleanDesc) && (
             <span
               className="ag-model-row-badge"
-              title={cleanDesc || (remote ? "远端 CLI 默认配置模型" : "本机 CLI 默认配置模型")}
+              title={cleanDesc || (remote ? t("modelPicker.badge.defaultRemoteTitle") : t("modelPicker.badge.defaultLocalTitle"))}
             >
-              {m.isDefault ? "默认" : customNote ? customNote.slice(0, 12) : "详情"}
+              {m.isDefault ? t("modelPicker.badge.default") : customNote ? customNote.slice(0, 12) : t("modelPicker.badge.details")}
               {cleanDesc && <span className="ag-info-dot">i</span>}
             </span>
           )}
@@ -530,10 +532,10 @@ export function ModelPicker(props: {
         <div
           className={`ag-model-popover${showPair ? " with-orchestrator" : ""}`}
           role="dialog"
-          aria-label="选择模型与思考强度"
+          aria-label={t("modelPicker.dialogAria")}
         >
           <div className="ag-model-head">
-            <span>{remote ? "远端模型" : "模型"}</span>
+            <span>{remote ? t("modelPicker.head.remote") : t("modelPicker.head.local")}</span>
             <span className="ag-model-rt-tag project-text" title={remote?.host}>
               {remote?.host && remote.host + " · "}{RUNTIME_LABELS[effectiveRuntimeType] || effectiveRuntimeType}
             </span>
@@ -545,7 +547,7 @@ export function ModelPicker(props: {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder={`搜索 ${modelCount} 个模型...`}
+                placeholder={t("modelPicker.searchPlaceholder", { count: modelCount })}
               />
             </div>
           )}
@@ -555,19 +557,19 @@ export function ModelPicker(props: {
               <div className={`ag-model-row ${!effectiveConfiguredModel ? "selected" : ""}`}>
                 <button type="button" className="ag-model-row-btn"
                   onClick={() => handleChooseModelAndEffort(undefined, undefined)}>
-                  <span className="ag-model-row-name">远端 CLI 默认</span>
+                  <span className="ag-model-row-name">{t("modelPicker.display.remoteDefault")}</span>
                   <span className="ag-model-row-tail">{!effectiveConfiguredModel && <IconCheck />}</span>
                 </button>
               </div>
             )}
             {remote && staleRemoteModel && !remote.issue && !remote.loading && (
-              <div className="ag-model-empty" role="status">原模型不在远端列表中，请重选或恢复远端 CLI 默认。</div>
+              <div className="ag-model-empty" role="status">{t("modelPicker.remoteStaleNotice")}</div>
             )}
             {filteredModels.length === 0 ? (
               <div className="ag-model-empty">
-                {allModels.length ? "无匹配模型" : remote
-                  ? remote.loading ? "正在探测远端 CLI…" : remote.issue || "远端未返回模型列表，仅可使用远端 CLI 默认模型。"
-                  : "未探测到可用模型，请检查 CLI 登录状态后刷新"}
+                {allModels.length ? t("modelPicker.empty.noMatch") : remote
+                  ? remote.loading ? t("modelPicker.empty.remoteLoading") : remote.issue || t("modelPicker.empty.remoteNoList")
+                  : t("modelPicker.empty.localNoModels")}
               </div>
             ) : groupedByProvider ? (
               modelGroups.map((group) => (
@@ -581,7 +583,7 @@ export function ModelPicker(props: {
             )}
           </div>
 
-          {/* 内联思考强度滑块：严格按当前模型原生支持的模式渲染；不支持调节时给出明确提示 */}
+          {/* Inline reasoning effort slider rendered strictly from the model's supported modes */}
           {showPair ? (
             <OrchestratorPicker
               key={entry.id + ":" + (props.orchestrator?.planner ?? "") + ":" + (props.orchestrator?.executor ?? "")}
@@ -639,7 +641,7 @@ export function ModelPicker(props: {
                 className={`ag-effort-slider ${efforts.length <= 1 ? "single" : ""}`}
                 role="slider"
                 tabIndex={0}
-                aria-label="思考强度"
+                aria-label={t("modelPicker.effort.aria")}
                 aria-valuemin={0}
                 aria-valuemax={Math.max(0, efforts.length - 1)}
                 aria-valuenow={activeEffortIndex}
@@ -711,11 +713,11 @@ export function ModelPicker(props: {
             </div>
           ) : remote ? null : (
             <div className="ag-effort-section unsupported">
-              <span className="ag-effort-unsupported-text">当前模型不支持调节思考模式</span>
+              <span className="ag-effort-unsupported-text">{t("modelPicker.effort.unsupported")}</span>
             </div>
           )}
 
-          {/* 底部极简分割动作区 */}
+          {/* Footer actions */}
           <div className="ag-model-footer">
             {hiddenModelsCount > 0 && (
               <button
@@ -723,24 +725,24 @@ export function ModelPicker(props: {
                 className="ag-model-foot-row"
                 onClick={() => setShowHiddenModels((v) => !v)}
               >
-                <span>{showHiddenModels ? "收起已隐藏旧模型" : `显示已隐藏旧模型 (${hiddenModelsCount})`}</span>
-                <span className="ag-model-foot-hint">{showHiddenModels ? "隐藏" : "展开"}</span>
+                <span>{showHiddenModels ? t("modelPicker.footer.hideOld") : t("modelPicker.footer.showOld", { count: hiddenModelsCount })}</span>
+                <span className="ag-model-foot-hint">{showHiddenModels ? t("modelPicker.footer.hintHide") : t("modelPicker.footer.hintExpand")}</span>
               </button>
             )}
             {remote?.refresh && (
               <button type="button" className="ag-model-foot-row" disabled={remote.loading} onClick={() => void remote.refresh?.()}>
-                <span>刷新远端 CLI</span>
-                <span className="ag-model-foot-hint">{remote.loading ? "探测中…" : "重新探测"}</span>
+                <span>{t("modelPicker.footer.refreshRemote")}</span>
+                <span className="ag-model-foot-hint">{remote.loading ? t("modelPicker.footer.probing") : t("modelPicker.footer.reprobe")}</span>
               </button>
             )}
             {!remote && effectiveConfiguredModel && (
               <button
                 type="button"
                 className="ag-model-foot-row"
-                title="清除固定的模型，改由本机 CLI 自己决定用哪个模型"
+                title={t("modelPicker.footer.resetBotTitle")}
                 onClick={() => handleChooseModelAndEffort(undefined, undefined)}
               >
-                <span>{props.orchestrator && props.bot.runtimeConfig.model ? "恢复跟随 Bot 默认" : "恢复跟随本机 CLI 默认"}</span>
+                <span>{props.orchestrator && props.bot.runtimeConfig.model ? t("modelPicker.footer.resetBot") : t("modelPicker.footer.resetLocalCli")}</span>
                 <span className="ag-model-foot-hint">{(props.orchestrator && props.bot.runtimeConfig.model) || defaultModel?.id || "Auto"}</span>
               </button>
             )}
@@ -748,11 +750,15 @@ export function ModelPicker(props: {
         </div>
       )}
 
-      {/* 底部触发胶囊：[图标] 供应商 · 模型名 思考强度 ⌄ */}
+      {/* Trigger pill: [icon] provider · model name effort ⌄ */}
       <button
         type="button"
         className={`ag-model-trigger ${open ? "open" : ""} ${burstActive ? "effort-burst" : ""} ${isCustomModel ? "custom" : ""}`}
-        title={`${triggerProviderLabel ? `${triggerProviderLabel} · ` : ""}${displayLabel}${isCustomModel ? "（不在当前模型列表中）" : ""} — 点击切换模型与思考强度`}
+        title={t("modelPicker.trigger.title", {
+          prefix: triggerProviderLabel ? `${triggerProviderLabel} · ` : "",
+          label: displayLabel,
+          custom: isCustomModel ? t("modelPicker.trigger.customSuffix") : "",
+        })}
         onClick={() => setOpen((v) => !v)}
       >
         <ModelBrandIcon

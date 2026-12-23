@@ -1,0 +1,40 @@
+{
+  "workspace": {
+    "outsideRoot": "File is outside the current workspace"
+  },
+  "method": {
+    "notAllowed": "Method not allowed"
+  },
+  "session": {
+    "parentNotFound": "Parent session no longer exists"
+  },
+  "channel": {
+    "notFound": "Channel not found"
+  },
+  "bot": {
+    "notFound": "Bot not found"
+  },
+  "file": {
+    "notFound": "File or folder does not exist",
+    "invalidPath": "Unable to resolve this file path"
+  },
+  "mcp": {
+    "reservedName": "The name haoagent-hub is reserved for the built-in hub service. Please choose another name.",
+    "urlRequired": "HTTP MCP servers require a URL",
+    "commandRequired": "Stdio MCP servers require a startup command"
+  },
+  "request": {
+    "invalidJson": "Invalid JSON request body",
+    "notFound": "Requested resource not found"
+  },
+  "internal": {
+    "error": "Internal server error: {{detail}}"
+  },
+  "notice": {
+    "emptyReply": "Engine did not return a valid reply",
+    "emptyReplyRuntime": "Engine did not return a valid reply ({{runtimeType}}). {{detail}}",
+    "emptyReplyWakeRetained": "Sub-session callback result has been retained.",
+    "codexThreadBusy": "Session is currently in use by another Codex client",
+    "mainSessionEmptyRetry": "Main session returned an empty result, retrying…"
+  }
+}

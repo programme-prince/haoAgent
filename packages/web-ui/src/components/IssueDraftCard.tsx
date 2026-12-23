@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, OfferRecord } from "@haoagent/shared";
 import { api, ApiError } from "../api.js";
 import { IconCheck, IconCopy, IconExternalLink, IconGithub } from "../icons.js";
@@ -25,6 +26,7 @@ export function IssueDraftCard(props: {
   onResolved: (id: string, notice?: string) => void;
   onOpenFullEditor: (draft: FeedbackDraft) => void;
 }) {
+  const { t } = useTranslation("projects");
   const [selectedId, setSelectedId] = useState<string>(props.offers[0]?.id ?? "");
   const [draftMap, setDraftMap] = useState<Record<string, IssueDraftValues>>({});
   const [busy, setBusy] = useState(false);
@@ -77,13 +79,13 @@ export function IssueDraftCard(props: {
     setError("");
     try {
       await api.decideOffer(activeOffer.id, "reject");
-      props.onResolved(activeOffer.id, "已忽略该反馈草稿");
+      props.onResolved(activeOffer.id, t("issueDraft.rejectedToast"));
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        props.onResolved(activeOffer.id, "该反馈草稿已处理");
+        props.onResolved(activeOffer.id, t("issueDraft.alreadyHandledToast"));
         return;
       }
-      setError(err instanceof Error ? err.message : "操作失败，请重试");
+      setError(err instanceof Error ? err.message : t("issueDraft.actionFailed"));
       setBusy(false);
     }
   };
@@ -94,32 +96,32 @@ export function IssueDraftCard(props: {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      setError("复制失败，请手动选中正文复制");
+      setError(t("issueDraft.copyFailed"));
     }
   };
 
   const handleOpenedGithub = () => {
     const id = activeOffer.id;
     void api
-      .decideOffer(id, "accept", { note: "用户已打开 GitHub 填写页，提交状态未知" })
-      .then(() => props.onResolved(id, "已打开 GitHub Issue 页面"))
+      .decideOffer(id, "accept", { note: t("issueDraft.openedNote") })
+      .then(() => props.onResolved(id, t("issueDraft.openedToast")))
       .catch((err) => {
         if (err instanceof ApiError && err.status === 404) {
           props.onResolved(id);
           return;
         }
-        setError(err instanceof Error ? err.message : "反馈状态更新失败");
+        setError(err instanceof Error ? err.message : t("issueDraft.statusUpdateFailed"));
       });
   };
 
   const canOpenGithub = Boolean(currentValues.title.trim() && currentValues.body.trim());
 
   return (
-    <section className="user-question-form issue-draft-card" aria-label={`${botName} 起草的产品反馈 Issue`}>
+    <section className="user-question-form issue-draft-card" aria-label={t("issueDraft.cardAria", { botName })}>
       <div className="question-heading">
         <strong className="issue-draft-heading">
           <IconGithub size={13} />
-          <span>{botName} 起草了产品反馈 Issue</span>
+          <span>{t("issueDraft.cardHeading", { botName })}</span>
         </strong>
         {props.offers.length > 1 && (
           <span>
@@ -129,7 +131,7 @@ export function IssueDraftCard(props: {
       </div>
 
       {props.offers.length > 1 && (
-        <nav className="question-steps" aria-label="切换反馈草稿">
+        <nav className="question-steps" aria-label={t("issueDraft.stepsAria")}>
           {props.offers.map((offer, i) => (
             <button
               key={offer.id}
@@ -138,7 +140,7 @@ export function IssueDraftCard(props: {
               aria-current={offer.id === activeOffer.id ? "step" : undefined}
               onClick={() => setSelectedId(offer.id)}
             >
-              {offer.title ? offer.title.slice(0, 18) : `反馈 ${i + 1}`}
+              {offer.title ? offer.title.slice(0, 18) : t("issueDraft.draftFallback", { index: i + 1 })}
             </button>
           ))}
         </nav>
@@ -147,33 +149,33 @@ export function IssueDraftCard(props: {
       <div className="question-body">
         <div className="issue-draft-fields">
           <label className="issue-draft-field" htmlFor={titleId}>
-            <span>Issue 标题</span>
+            <span>{t("issueDraft.titleLabel")}</span>
             <input
               id={titleId}
               type="text"
               maxLength={160}
               disabled={busy}
               value={currentValues.title}
-              placeholder="简明概括问题或建议"
+              placeholder={t("issueDraft.titlePlaceholder")}
               onChange={(e) => updateCurrent({ title: e.target.value })}
             />
           </label>
           <label className="issue-draft-field" htmlFor={bodyId}>
-            <span>反馈正文（Markdown）</span>
+            <span>{t("issueDraft.bodyLabel")}</span>
             <textarea
               id={bodyId}
               className="issue-draft-textarea"
               rows={4}
               disabled={busy}
               value={currentValues.body}
-              placeholder="复现步骤、实际结果与预期结果"
+              placeholder={t("issueDraft.bodyPlaceholder")}
               onChange={(e) => updateCurrent({ body: e.target.value })}
             />
           </label>
           <p className="issue-draft-hint">
             {tooLongForUrl
-              ? "正文较长，请先点「复制正文」，打开 GitHub 后粘贴提交。"
-              : "将提交到 programme-prince/haoAgent，打开 GitHub 后由你确认提交；如需附图可点「完整编辑 / 附图」。"}
+              ? t("issueDraft.hintTooLong")
+              : t("issueDraft.hintDefault")}
           </p>
         </div>
       </div>
@@ -186,7 +188,7 @@ export function IssueDraftCard(props: {
           disabled={busy}
           onClick={() => void handleReject()}
         >
-          忽略
+          {t("issueDraft.ignore")}
         </button>
         <div className="question-navigation">
           <button
@@ -196,7 +198,7 @@ export function IssueDraftCard(props: {
             onClick={() => void handleCopyBody()}
           >
             {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-            <span>{copied ? "已复制" : "复制正文"}</span>
+            <span>{copied ? t("issueDraft.copied") : t("issueDraft.copyBody")}</span>
           </button>
           <button
             type="button"
@@ -210,7 +212,7 @@ export function IssueDraftCard(props: {
               })
             }
           >
-            完整编辑 / 附图
+            {t("issueDraft.fullEdit")}
           </button>
           {canOpenGithub && !busy ? (
             <a
@@ -220,12 +222,12 @@ export function IssueDraftCard(props: {
               rel="noreferrer"
               onClick={handleOpenedGithub}
             >
-              <span>打开 GitHub</span>
+              <span>{t("issueDraft.openGithub")}</span>
               <IconExternalLink size={12} />
             </a>
           ) : (
             <button type="button" className="btn primary xs" disabled>
-              <span>打开 GitHub</span>
+              <span>{t("issueDraft.openGithub")}</span>
               <IconExternalLink size={12} />
             </button>
           )}

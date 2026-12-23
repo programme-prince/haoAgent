@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { ChannelRecord } from "@haoagent/shared";
 import { IconMoreHorizontal, RuntimeBrandIcon } from "../icons.js";
 
@@ -20,6 +21,7 @@ export function SubsessionLogoStrip(props: {
     className = "",
     maxVisible = 4,
   } = props;
+  const { t } = useTranslation("activity");
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -36,12 +38,16 @@ export function SubsessionLogoStrip(props: {
     <div
       className={`subsession-logo-strip ${className}`.trim()}
       role="group"
-      aria-label={`${sessions.length} 个分会话`}
+      aria-label={t("subsession.strip.groupAria", { count: sessions.length })}
     >
       {shown.map((session) => {
         const busy = Boolean(session.session?.busy);
         const needsAttention = attention?.has(session.id) ?? false;
-        const status = busy ? "运行中" : needsAttention ? "等待处理" : "";
+        const status = busy
+          ? t("subsession.strip.running")
+          : needsAttention
+            ? t("subsession.strip.needsAttention")
+            : "";
         const title = [session.name, status, session.worktreeBranch].filter(Boolean).join(" · ");
         const isActive = session.id === activeId;
         return (
@@ -50,14 +56,17 @@ export function SubsessionLogoStrip(props: {
             type="button"
             className={`subsession-logo-btn ${isActive ? "active" : ""} ${busy ? "is-busy" : ""}`}
             title={title}
-            aria-label={`打开分会话 ${session.name}${status ? `（${status}）` : ""}`}
+            aria-label={t("subsession.strip.openAria", {
+              name: session.name,
+              suffix: status ? t("subsession.strip.openAriaStatus", { status }) : "",
+            })}
             aria-current={isActive ? "true" : undefined}
             onClick={() => onOpen(session.id)}
             onContextMenu={onMenu ? (e) => onMenu(e, session) : undefined}
           >
             <RuntimeBrandIcon type={session.session?.runtimeType} size={11} />
             {!busy && needsAttention ? (
-              <span className="subsession-logo-status session-unread-dot" title="等待处理" />
+              <span className="subsession-logo-status session-unread-dot" title={t("subsession.strip.needsAttention")} />
             ) : null}
           </button>
         );
@@ -67,8 +76,16 @@ export function SubsessionLogoStrip(props: {
           type="button"
           className={`subsession-logo-more ${expanded ? "is-expanded" : ""}`}
           aria-expanded={expanded}
-          aria-label={expanded ? "收起分会话" : `展开其余 ${hiddenCount} 个分会话`}
-          title={expanded ? "收起分会话" : `展开其余 ${hiddenCount} 个分会话`}
+          aria-label={
+            expanded
+              ? t("subsession.strip.collapse")
+              : t("subsession.strip.expandMore", { count: hiddenCount })
+          }
+          title={
+            expanded
+              ? t("subsession.strip.collapse")
+              : t("subsession.strip.expandMore", { count: hiddenCount })
+          }
           onClick={() => setExpanded((v) => !v)}
         >
           <IconMoreHorizontal size={12} />

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import type { BotConfig, GroupReplyInput, MessageRecord } from "@haoagent/shared";
 import { BotAvatar } from "./BotAvatar.js";
 import { IconChevronDown, IconChevronUp, IconGroup } from "../icons.js";
@@ -9,6 +10,7 @@ export function GroupReplyList({ messages, grouped, bots, renderMessage }: {
   bots: ReadonlyMap<string, BotConfig>;
   renderMessage: (message: MessageRecord, index: number, waitingFor?: string) => ReactNode;
 }) {
+  const { t } = useTranslation("projects");
   if (!grouped) return messages.map((message, index) => renderMessage(message, index));
 
   const userIds = new Set(messages.filter((message) => message.senderType === "user").map((message) => message.id));
@@ -30,10 +32,10 @@ export function GroupReplyList({ messages, grouped, bots, renderMessage }: {
     return (
       <div key={message.id} className="group-reply-round">
         {renderMessage(message, index)}
-        <section className="group-replies" aria-label="本轮 Bot 回复">
+        <section className="group-replies" aria-label={t("groupReplies.roundAria")}>
           <div className="group-replies-head">
-            <span>{sequential ? "依次接力" : "并行回答"}</span>
-            <span>{replies.length - pending}/{replies.length} 已结束</span>
+            <span>{sequential ? t("groupReplies.sequentialLabel") : t("groupReplies.parallelLabel")}</span>
+            <span>{t("groupReplies.finishedCount", { done: replies.length - pending, total: replies.length })}</span>
           </div>
           {replies.map(({ message: reply, index: replyIndex }, position) => {
             const previous = replies[position - 1]?.message.senderBotId;
@@ -58,15 +60,16 @@ export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: 
   onModeChange: (mode: GroupReplyInput["mode"]) => void;
   onMove: (index: number, direction: -1 | 1) => void;
 }) {
+  const { t } = useTranslation("projects");
   const sequential = mode === "sequential";
   return (
-    <section className="composer-reply-mode" aria-label="群聊回复方式">
+    <section className="composer-reply-mode" aria-label={t("groupReplies.composerAria")}>
       <div className="composer-reply-mode-head">
         <span className="composer-reply-mode-title">
           <IconGroup size={12} />
-          回复方式
+          {t("groupReplies.modeTitle")}
         </span>
-        <div className="composer-reply-mode-switch" role="radiogroup" aria-label="回复方式">
+        <div className="composer-reply-mode-switch" role="radiogroup" aria-label={t("groupReplies.modeTitle")}>
           <button
             type="button"
             role="radio"
@@ -74,7 +77,7 @@ export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: 
             className={`composer-reply-mode-option ${!sequential ? "active" : ""}`}
             onClick={() => onModeChange("parallel")}
           >
-            并行
+            {t("groupReplies.parallel")}
           </button>
           <button
             type="button"
@@ -83,7 +86,7 @@ export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: 
             className={`composer-reply-mode-option ${sequential ? "active" : ""}`}
             onClick={() => onModeChange("sequential")}
           >
-            接力
+            {t("groupReplies.sequential")}
           </button>
         </div>
         <span className="composer-reply-mode-meta">
@@ -94,12 +97,12 @@ export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: 
               ))}
             </span>
           )}
-          <span>{sequential ? "按顺序依次回答" : "同时回答"}</span>
-          <span className="composer-reply-mode-count">{order.length} 位 Bot</span>
+          <span>{sequential ? t("groupReplies.sequentialDesc") : t("groupReplies.parallelDesc")}</span>
+          <span className="composer-reply-mode-count">{t("groupReplies.botCount", { count: order.length })}</span>
         </span>
       </div>
       {sequential && (
-        <ol className="composer-relay" aria-label="接力顺序">
+        <ol className="composer-relay" aria-label={t("groupReplies.relayOrderAria")}>
           {order.map((id, index) => {
             const bot = bots.get(id);
             const name = bot?.name ?? id;
@@ -111,8 +114,8 @@ export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: 
                 <span className="composer-relay-move">
                   <button
                     type="button"
-                    aria-label={`提前 ${name}`}
-                    title={`提前 ${name}`}
+                    aria-label={t("groupReplies.moveUp", { name })}
+                    title={t("groupReplies.moveUp", { name })}
                     disabled={index === 0}
                     onClick={() => onMove(index, -1)}
                   >
@@ -120,8 +123,8 @@ export function GroupReplyComposer({ mode, order, bots, onModeChange, onMove }: 
                   </button>
                   <button
                     type="button"
-                    aria-label={`推后 ${name}`}
-                    title={`推后 ${name}`}
+                    aria-label={t("groupReplies.moveDown", { name })}
+                    title={t("groupReplies.moveDown", { name })}
                     disabled={index === order.length - 1}
                     onClick={() => onMove(index, 1)}
                   >

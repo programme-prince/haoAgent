@@ -1,12 +1,13 @@
 import React, { useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { MessageRecord } from "@haoagent/shared";
 
-function extractPreview(content: string): string {
+function extractPreview(content: string, fallback: string): string {
   const cleaned = content
     .replace(/^>[^\n]*\n+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned || content.replace(/\s+/g, " ").trim() || "(附件消息)";
+  return cleaned || content.replace(/\s+/g, " ").trim() || fallback;
 }
 
 export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
@@ -14,6 +15,7 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
   activeMessageId: string;
   onJump: (messageId: string) => void;
 }) {
+  const { t } = useTranslation("editor");
   const { userMessages, activeMessageId, onJump } = props;
   const railRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -24,14 +26,15 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
     y: number;
   } | null>(null);
 
+  const attachmentFallback = t("jumpRail.attachmentPreview");
   const items = useMemo(
     () =>
       userMessages.map((msg, index) => ({
         id: msg.id,
         index,
-        preview: extractPreview(msg.content),
+        preview: extractPreview(msg.content, attachmentFallback),
       })),
-    [userMessages]
+    [userMessages, attachmentFallback]
   );
 
   if (items.length === 0) return null;
@@ -78,7 +81,7 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
       <div
         ref={railRef}
         className={`msg-jump-rail ${compact ? "compact" : ""}`}
-        aria-label="对话消息定位条"
+        aria-label={t("jumpRail.ariaLabel")}
       >
         {items.map((item) => {
           const isActive = item.id === effectiveActiveId;
@@ -88,7 +91,7 @@ export const MessageJumpRail = React.memo(function MessageJumpRail(props: {
               key={item.id}
               type="button"
               className={`msg-jump-tick ${isActive ? "active" : ""} ${isHovered ? "hovered" : ""}`}
-              aria-label={`跳转到第 ${item.index + 1} 条消息`}
+              aria-label={t("jumpRail.jumpTo", { index: item.index + 1 })}
               onMouseEnter={(e) => updateHoverFromButton(e.currentTarget, item)}
               onFocus={(e) => updateHoverFromButton(e.currentTarget, item)}
               onBlur={() => setVisible(false)}

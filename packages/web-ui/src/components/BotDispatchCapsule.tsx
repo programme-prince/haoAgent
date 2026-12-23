@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   ApprovalRecord,
   BotConfig,
@@ -19,25 +20,32 @@ function formatDuration(ms?: number): string {
   return `${min}m ${sec % 60}s`;
 }
 
-function resolveStatusMeta(status: BotDispatchStatus | undefined, needsHumanInput?: boolean): {
+function resolveStatusMeta(
+  status: BotDispatchStatus | undefined,
+  needsHumanInput: boolean | undefined,
+  t: (key: string) => string
+): {
   label: string;
   tone: "running" | "waiting" | "ok" | "err" | "muted";
 } {
   switch (status) {
     case "running":
-      return { label: "执行中", tone: "running" };
+      return { label: t("dispatch.status.running"), tone: "running" };
     case "waiting_approval":
-      return { label: needsHumanInput ? "等待回答" : "等待审批", tone: "waiting" };
+      return {
+        label: needsHumanInput ? t("dispatch.status.waitingInput") : t("dispatch.status.waitingApproval"),
+        tone: "waiting",
+      };
     case "completed":
-      return { label: "已完成", tone: "ok" };
+      return { label: t("dispatch.status.completed"), tone: "ok" };
     case "error":
-      return { label: "失败", tone: "err" };
+      return { label: t("dispatch.status.error"), tone: "err" };
     case "timeout":
-      return { label: "超时", tone: "err" };
+      return { label: t("dispatch.status.timeout"), tone: "err" };
     case "cancelled":
-      return { label: "已取消", tone: "muted" };
+      return { label: t("dispatch.status.cancelled"), tone: "muted" };
     default:
-      return { label: "已派发", tone: "muted" };
+      return { label: t("dispatch.status.dispatched"), tone: "muted" };
   }
 }
 
@@ -65,6 +73,7 @@ export interface BotDispatchCapsuleProps {
 }
 
 export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
+  const { t } = useTranslation("activity");
   const { block, targetBot, targetChannel, liveProgress } = props;
   const effectivePending = props.pendingApprovals ?? [];
   const hasPending = effectivePending.length > 0;
@@ -88,8 +97,8 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
       (a) => a.actionType === "human_input" || a.detail?.toolName === "AskUserQuestion"
     );
 
-  const meta = resolveStatusMeta(rawStatus, needsHumanInput);
-  const title = block.title || block.targetChannelName || targetChannel?.name || block.summary || "协作任务";
+  const meta = resolveStatusMeta(rawStatus, needsHumanInput, (key) => t(key as never));
+  const title = block.title || block.targetChannelName || targetChannel?.name || block.summary || t("dispatch.defaultTitle");
   const isReused = block.sessionMode === "reused_project_session";
   const isProjectMode = block.sessionMode !== "inline" && Boolean(block.targetChannelId);
   const activityText =
@@ -117,7 +126,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
           <span className="dispatch-capsule-title" title={title}>
             {title}
           </span>
-          {isReused && <span className="dispatch-capsule-tag">复用会话</span>}
+          {isReused && <span className="dispatch-capsule-tag">{t("dispatch.reusedSession")}</span>}
           {block.worktreeBranch && (
             <span className="dispatch-capsule-tag mono" title={block.workspaceRoot}>
               {block.worktreeBranch}
@@ -142,7 +151,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
           {block.gitSummary && block.gitSummary.filesChanged > 0 && (
             <span
               className="dispatch-capsule-git mono"
-              title={`${block.gitSummary.filesChanged} 个文件变更`}
+              title={t("dispatch.gitFilesChanged", { count: block.gitSummary.filesChanged })}
             >
               <span className="add">+{block.gitSummary.additions}</span>{" "}
               <span className="del">-{block.gitSummary.deletions}</span>
@@ -157,7 +166,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
             onClick={() => setExpanded((prev) => !prev)}
           >
             {expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-            <span>{expanded ? "收起" : "展开"}</span>
+            <span>{expanded ? t("dispatch.collapse") : t("dispatch.expand")}</span>
           </button>
           {isProjectMode && props.onJumpToSession && block.targetChannelId && (
             <button
@@ -165,7 +174,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
               className="dispatch-capsule-btn primary"
               onClick={() => props.onJumpToSession?.(block.targetChannelId!, block.targetMessageId)}
             >
-              <span>进入主会话 ↗</span>
+              <span>{t("dispatch.enterMainSession")}</span>
             </button>
           )}
         </div>
@@ -175,7 +184,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
         <div className="dispatch-capsule-body">
           {promptText && (
             <div className="dispatch-capsule-section">
-              <div className="dispatch-capsule-section-label">主 Bot 派发指令</div>
+              <div className="dispatch-capsule-section-label">{t("dispatch.promptLabel")}</div>
               <div className="dispatch-capsule-prompt">
                 <MarkdownContent content={promptText} mentionTokens={props.mentionTokens} />
               </div>
@@ -185,7 +194,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
           {hasPending && (
             <div className="dispatch-capsule-section">
               <div className="dispatch-capsule-section-label warning">
-                待处理审批 / 提问（{effectivePending.length}）
+                {t("dispatch.pendingApprovalsLabel", { count: effectivePending.length })}
               </div>
               <div className="dispatch-capsule-approvals">
                 {effectivePending.map((apr) => (
@@ -198,14 +207,14 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
                           className="btn xs primary"
                           onClick={() => void props.onDecideApproval?.(apr.id, "allow")}
                         >
-                          允许
+                          {t("dispatch.allow")}
                         </button>
                         <button
                           type="button"
                           className="btn xs"
                           onClick={() => void props.onDecideApproval?.(apr.id, "deny")}
                         >
-                          拒绝
+                          {t("dispatch.deny")}
                         </button>
                       </div>
                     )}
@@ -217,7 +226,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
 
           {resultText && (
             <div className="dispatch-capsule-section">
-              <div className="dispatch-capsule-section-label">交付摘要</div>
+              <div className="dispatch-capsule-section-label">{t("dispatch.resultLabel")}</div>
               <div className="dispatch-capsule-result">
                 <MarkdownContent content={resultText} mentionTokens={props.mentionTokens} />
               </div>
@@ -226,7 +235,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
 
           {block.error && rawStatus !== "completed" && (
             <div className="dispatch-capsule-section">
-              <div className="dispatch-capsule-section-label err">错误信息</div>
+              <div className="dispatch-capsule-section-label err">{t("dispatch.errorLabel")}</div>
               <div className="dispatch-capsule-error">{block.error}</div>
             </div>
           )}
@@ -238,7 +247,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
                 className="btn xs"
                 onClick={() => props.onJumpToSession?.(block.targetChannelId!, block.targetMessageId)}
               >
-                打开项目主会话查看完整执行过程 ↗
+                {t("dispatch.openFullMainSession")}
               </button>
             )}
             {isProjectMode && !isRunning && props.onRework && (
@@ -247,7 +256,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
                 className="btn xs"
                 onClick={() => props.onRework?.(block)}
               >
-                打回返工
+                {t("dispatch.rework")}
               </button>
             )}
             {isRunning && props.onCancelDispatch && (
@@ -264,7 +273,7 @@ export function BotDispatchCapsule(props: BotDispatchCapsuleProps) {
                   }
                 }}
               >
-                {cancelling ? "中止中…" : "中止运行"}
+                {cancelling ? t("dispatch.cancelling") : t("dispatch.cancel")}
               </button>
             )}
           </div>

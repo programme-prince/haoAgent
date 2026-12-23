@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   BotConfig,
   CreateBotInput,
@@ -14,44 +15,6 @@ import {
   buildBotReasoningEffortState,
   reconcileBotReasoningEffortOnModelChange,
 } from "./bot-reasoning-effort.js";
-
-const RUNTIME_META: Record<
-  RuntimeType,
-  { title: string; subtitle: string }
-> = {
-  "claude-sdk": {
-    title: "Claude Code",
-    subtitle: "驱动本机 Claude Code CLI（支持流式与 MCP 注入）",
-  },
-  "codex-app": {
-    title: "Codex",
-    subtitle: "驱动本机 Codex App-Server（双向 JSON-RPC 与审批）",
-  },
-  antigravity: {
-    title: "Antigravity CLI",
-    subtitle: "驱动 Google Antigravity 终端智能体（agy）",
-  },
-  opencode: {
-    title: "OpenCode CLI",
-    subtitle: "驱动开源 OpenCode 终端智能体（支持多模型供应商）",
-  },
-  pi: {
-    title: "Pi",
-    subtitle: "驱动极简终端编程智能体（pi.dev JSON / RPC 模式）",
-  },
-  acp: {
-    title: "ACP 标准协议",
-    subtitle: "适配任意支持 Agent Client Protocol 的本地智能体",
-  },
-  mock: {
-    title: "Mock 调试",
-    subtitle: "内置离线模拟器，零 Token 体验界面与多 Bot 协作",
-  },
-  pty: {
-    title: "PTY 终端",
-    subtitle: "终端托管模式（桌面端扩展）",
-  },
-};
 
 function toSlug(raw: string): string {
   return raw
@@ -71,6 +34,7 @@ export function CreateBotModal(props: {
   onClose: () => void;
   onSubmit: (input: CreateBotInput) => Promise<void>;
 }) {
+  const { t } = useTranslation(["modals", "common", "defaults"]);
   const defaultRt =
     props.runtimes.find((r) => r.available && r.type !== "mock")?.type ?? "claude-sdk";
 
@@ -110,24 +74,21 @@ export function CreateBotModal(props: {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return setError("请填写显示名称");
+    if (!name.trim()) return setError(t("modals:createBot.errors.nameRequired"));
     const cleanId = slugId.trim().toLowerCase();
     if (!cleanId) {
-      return setError("请填写实际名称（英文目录 ID，例如 haohao）");
+      return setError(t("modals:createBot.errors.slugRequired"));
     }
     if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(cleanId)) {
-      return setError("实际名称（目录 ID）需为 2-32 位小写字母、数字、- 或 _，且以字母或数字开头");
+      return setError(t("modals:createBot.errors.slugInvalid"));
     }
-    if (!role.trim()) return setError("请填写一句话职责（供协作识别）");
+    if (!role.trim()) return setError(t("modals:createBot.errors.roleRequired"));
 
     setSubmitting(true);
     setError("");
     try {
       const runtimeConfig: CreateBotInput["runtimeConfig"] = {};
       if (model.trim()) runtimeConfig.model = model.trim();
-      // Effort is already reconciled on model/runtime change (cleared or adapted
-      // for known models, preserved verbatim for custom ids); save it as-is and
-      // let the daemon resolve it for the chosen model.
       if (reasoningEffort.trim()) {
         runtimeConfig.reasoningEffort = reasoningEffort.trim();
       }
@@ -138,7 +99,7 @@ export function CreateBotModal(props: {
         role: role.trim(),
         persona:
           persona.trim() ||
-          `你是「${name.trim()}」，职责是：${role.trim()}。请以清晰、务实、专业的风格完成任务并维护你的专属记忆。`,
+          t("defaults:botPersonaTemplate", { name: name.trim(), role: role.trim() }),
         runtimeType,
         runtimeConfig,
         workspaceRoot: workspaceRoot.trim(),
@@ -161,10 +122,10 @@ export function CreateBotModal(props: {
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h3>创建 Bot</h3>
-            <p className="modal-sub">为这个 Bot 选择底层本地智能体并定义它的独立人设</p>
+            <h3>{t("modals:createBot.title")}</h3>
+            <p className="modal-sub">{t("modals:createBot.subtitle")}</p>
           </div>
-          <button className="icon-btn" onClick={props.onClose} aria-label="关闭">
+          <button className="icon-btn" onClick={props.onClose} aria-label={t("common:actions.close")}>
             <IconClose />
           </button>
         </div>
@@ -174,46 +135,48 @@ export function CreateBotModal(props: {
 
           <div className="form-row-2">
             <div className="field">
-              <label>显示名称 *（支持中英文）</label>
+              <label>{t("modals:createBot.nameLabel")}</label>
               <input
                 autoFocus
                 value={name}
                 onChange={(e) => handleNameChange(e.target.value)}
-                placeholder="例如：浩浩 / 前端专家"
+                placeholder={t("modals:createBot.namePlaceholder")}
               />
             </div>
             <div className="field">
-              <label>实际名称 / 目录 ID *（英文标识）</label>
+              <label>{t("modals:createBot.slugLabel")}</label>
               <input
                 value={slugId}
                 onChange={(e) => {
                   setSlugTouched(true);
                   setSlugId(e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ""));
                 }}
-                placeholder="例如：haohao / frontend-dev"
+                placeholder={t("modals:createBot.slugPlaceholder")}
               />
               <span className="field-hint mono">
-                目录：{props.botsDir || "~/.haoagent/bots"}\{slugId || "haohao"}
+                {t("modals:createBot.dirHint", {
+                  dir: props.botsDir || "~/.haoagent/bots",
+                  slug: slugId || "haohao",
+                })}
               </span>
             </div>
           </div>
 
           <AvatarPicker value={avatar} onChange={setAvatar} />
           <div className="field">
-            <label>一句话定位 *</label>
+            <label>{t("modals:createBot.roleLabel")}</label>
             <input
               value={role}
               onChange={(e) => setRole(e.target.value)}
-              placeholder="例如：我的最高私人助理 / 负责前端 UI 实现"
+              placeholder={t("modals:createBot.rolePlaceholder")}
             />
           </div>
 
           <div className="field">
-            <label>选择本地智能体运行时 *</label>
+            <label>{t("modals:createBot.runtimeLabel")}</label>
             <div className="runtime-grid">
               {selectableRuntimes.map((rt) => {
                 const health = healthMap.get(rt);
-                const meta = RUNTIME_META[rt];
                 const selected = runtimeType === rt;
                 return (
                   <button
@@ -239,17 +202,17 @@ export function CreateBotModal(props: {
                     <div className="runtime-option-top">
                       <span className="runtime-option-title" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <RuntimeBrandIcon type={rt} size={15} />
-                        <span>{meta.title}</span>
+                        <span>{t(`modals:runtime.${rt}.title`)}</span>
                       </span>
                       <span
                         className={`status-pill ${health?.available ? "ok" : "muted"}`}
                       >
                         {health?.available
-                          ? health.version?.split(" ")[0] || "已就绪"
-                          : "未检测到"}
+                          ? health.version?.split(" ")[0] || t("modals:createBot.ready")
+                          : t("modals:createBot.notDetected")}
                       </span>
                     </div>
-                    <div className="runtime-option-sub">{meta.subtitle}</div>
+                    <div className="runtime-option-sub">{t(`modals:runtime.${rt}.subtitle`)}</div>
                   </button>
                 );
               })}
@@ -258,9 +221,9 @@ export function CreateBotModal(props: {
 
           <div className="form-row-2">
             <div className="field">
-              <label>选择模型（可选，留空沿用 CLI 默认）</label>
+              <label>{t("modals:createBot.modelLabel")}</label>
               <FormCombobox
-                ariaLabel="选择模型"
+                ariaLabel={t("modals:createBot.modelAria")}
                 value={model}
                 onChange={(nextModel) => {
                   setModel(nextModel);
@@ -272,8 +235,8 @@ export function CreateBotModal(props: {
                   });
                   setReasoningEffort(nextEffort ?? "");
                 }}
-                placeholder="留空沿用 CLI 默认，或下拉选择 / 手动输入"
-                popoverTitle="选择预设模型（或直接输入模型 ID）"
+                placeholder={t("modals:createBot.modelPlaceholder")}
+                popoverTitle={t("modals:createBot.modelPopoverTitle")}
                 popoverWidth={360}
                 options={selectedModels.map((m) => ({
                   value: m.id,
@@ -284,12 +247,12 @@ export function CreateBotModal(props: {
               />
             </div>
             <div className="field">
-              <label>思考强度（可选，留空沿用模型默认）</label>
+              <label>{t("modals:createBot.effortLabel")}</label>
               <FormSelect
-                ariaLabel="选择默认思考强度"
+                ariaLabel={t("modals:createBot.effortAria")}
                 value={reasoningEffort}
                 disabled={effortState.disabled}
-                popoverTitle="选择默认思考强度"
+                popoverTitle={t("modals:createBot.effortPopoverTitle")}
                 popoverWidth={300}
                 options={effortState.selectOptions}
                 onChange={setReasoningEffort}
@@ -298,21 +261,24 @@ export function CreateBotModal(props: {
           </div>
 
           <div className="field">
-            <label>默认工作区目录（可选）</label>
+            <label>{t("modals:createBot.workspaceLabel")}</label>
             <input
               value={workspaceRoot}
               onChange={(e) => setWorkspaceRoot(e.target.value)}
-              placeholder={`留空自动使用 ${props.botsDir || "~/.haoagent/bots"}\\${slugId || "haohao"}\\workspace`}
+              placeholder={t("modals:createBot.workspacePlaceholder", {
+                dir: props.botsDir || "~/.haoagent/bots",
+                slug: slugId || "haohao",
+              })}
             />
           </div>
 
           <div className="field">
-            <label>人设说明（保存至该 Bot 专属 SOUL.md）</label>
+            <label>{t("modals:createBot.personaLabel")}</label>
             <textarea
               rows={3}
               value={persona}
               onChange={(e) => setPersona(e.target.value)}
-              placeholder="描述它的性格、分工边界、沟通风格（可留空自动按定位生成，后续随时可改）"
+              placeholder={t("modals:createBot.personaPlaceholder")}
             />
           </div>
 
@@ -323,7 +289,7 @@ export function CreateBotModal(props: {
                 checked={isMaster}
                 onChange={(e) => setIsMaster(e.target.checked)}
               />
-              <span>设为默认主 Bot（群聊未 @ 时优先响应，默认可查全部会话）</span>
+              <span>{t("modals:createBot.isMaster")}</span>
             </label>
           </div>
           {!isMaster && (
@@ -334,17 +300,17 @@ export function CreateBotModal(props: {
                   checked={allowCrossBotSearch}
                   onChange={(e) => setAllowCrossBotSearch(e.target.checked)}
                 />
-                <span>允许跨 Bot 会话内容查找（记忆未命中时可检索其他 Bot 对话）</span>
+                <span>{t("modals:createBot.allowCrossBotSearch")}</span>
               </label>
             </div>
           )}
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={props.onClose}>
-              取消
+              {t("common:actions.cancel")}
             </button>
             <button type="submit" className="btn primary" disabled={submitting}>
-              {submitting ? "创建中..." : "创建 Bot"}
+              {submitting ? t("modals:createBot.submitting") : t("modals:createBot.submit")}
             </button>
           </div>
         </form>
@@ -360,6 +326,7 @@ export function CreateGroupModal(props: {
   onJumpCreateBot: () => void;
   onSubmit: (input: CreateChannelInput) => Promise<void>;
 }) {
+  const { t } = useTranslation(["modals", "common"]);
   const [name, setName] = useState("");
   const [projectId, setProjectId] = useState("");
   const [workspaceRoot, setWorkspaceRoot] = useState("");
@@ -385,8 +352,8 @@ export function CreateGroupModal(props: {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return setError("请填写群聊名称");
-    if (selectedIds.length === 0) return setError("请至少勾选 1 个 Bot 拉入群聊");
+    if (!name.trim()) return setError(t("modals:createGroup.errors.nameRequired"));
+    if (selectedIds.length === 0) return setError(t("modals:createGroup.errors.membersRequired"));
 
     setSubmitting(true);
     setError("");
@@ -413,10 +380,10 @@ export function CreateGroupModal(props: {
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h3>新建协作群聊</h3>
-            <p className="modal-sub">将你创建的多个 Bot 拉入同一个频道协同分工</p>
+            <h3>{t("modals:createGroup.title")}</h3>
+            <p className="modal-sub">{t("modals:createGroup.subtitle")}</p>
           </div>
-          <button className="icon-btn" onClick={props.onClose} aria-label="关闭">
+          <button className="icon-btn" onClick={props.onClose} aria-label={t("common:actions.close")}>
             <IconClose />
           </button>
         </div>
@@ -426,26 +393,26 @@ export function CreateGroupModal(props: {
 
           <div className="form-row-2">
             <div className="field">
-              <label>群聊名称 *</label>
+              <label>{t("modals:createGroup.nameLabel")}</label>
               <input
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="例如：项目研发协作群"
+                placeholder={t("modals:createGroup.namePlaceholder")}
               />
             </div>
             <div className="field">
-              <label>绑定项目（可选）</label>
+              <label>{t("modals:createGroup.projectLabel")}</label>
               <FormSelect
-                ariaLabel="绑定项目"
+                ariaLabel={t("modals:createGroup.projectAria")}
                 value={projectId}
-                popoverTitle="选择要绑定的项目"
+                popoverTitle={t("modals:createGroup.projectPopoverTitle")}
                 popoverWidth={320}
                 options={[
                   {
                     value: "",
-                    label: "不绑定项目",
-                    sublabel: "使用群专属或自定义目录",
+                    label: t("modals:createGroup.noProject"),
+                    sublabel: t("modals:createGroup.noProjectSublabel"),
                   },
                   ...(props.projects ?? []).map((p) => ({
                     value: p.id,
@@ -464,26 +431,26 @@ export function CreateGroupModal(props: {
 
           {!selectedProject && (
             <div className="field">
-              <label>共享工作区目录（可选）</label>
+              <label>{t("modals:createGroup.workspaceLabel")}</label>
               <input
                 value={workspaceRoot}
                 onChange={(e) => setWorkspaceRoot(e.target.value)}
-                placeholder="留空自动创建该群专属共享工作区 (~/.haoagent/groups/<群ID>/workspace)"
+                placeholder={t("modals:createGroup.workspacePlaceholder")}
               />
             </div>
           )}
 
           <div className="field">
-            <label>选择拉入群聊的 Bots（已选 {selectedIds.length} 个）</label>
+            <label>{t("modals:createGroup.membersLabel", { count: selectedIds.length })}</label>
             {props.bots.length === 0 ? (
               <div className="empty-box">
-                <p>你还没有创建任何 Bot，请先创建至少一个 Bot 再建群。</p>
+                <p>{t("modals:createGroup.emptyBots")}</p>
                 <button
                   type="button"
                   className="btn primary sm"
                   onClick={props.onJumpCreateBot}
                 >
-                  <IconPlus size={13} /> 去创建 Bot
+                  <IconPlus size={13} /> {t("modals:createGroup.jumpCreateBot")}
                 </button>
               </div>
             ) : (
@@ -517,12 +484,12 @@ export function CreateGroupModal(props: {
 
           {selectedIds.length > 0 && (
             <div className="field">
-              <label>群聊默认主 Bot（发消息未 @ 时由它统筹分工）</label>
+              <label>{t("modals:createGroup.masterLabel")}</label>
               <FormSelect
-                ariaLabel="群聊默认主 Bot"
+                ariaLabel={t("modals:createGroup.masterAria")}
                 showIcon
                 value={masterBotId}
-                popoverTitle="选择群聊默认主 Bot"
+                popoverTitle={t("modals:createGroup.masterPopoverTitle")}
                 popoverWidth={300}
                 options={selectedIds
                   .map((id) => props.bots.find((x) => x.id === id))
@@ -541,14 +508,14 @@ export function CreateGroupModal(props: {
 
           <div className="modal-footer">
             <button type="button" className="btn" onClick={props.onClose}>
-              取消
+              {t("common:actions.cancel")}
             </button>
             <button
               type="submit"
               className="btn primary"
               disabled={submitting || props.bots.length === 0}
             >
-              {submitting ? "创建中..." : "创建群聊"}
+              {submitting ? t("modals:createGroup.submitting") : t("modals:createGroup.submit")}
             </button>
           </div>
         </form>

@@ -1,16 +1,34 @@
 import type { BotConfig, ChannelRecord, ProjectRecord, WorkItemRecord } from "@haoagent/shared";
 import type { SettingsTab } from "./components/SettingsPage.js";
+import { i18n } from "./i18n/index.js";
+import zhCNMisc from "./locales/zh-CN/misc.json";
 import { listProjectActions } from "./project-actions.js";
 import { sessionSource, visibleMembers, type SessionGroup } from "./session-groups.js";
 
+function tPalette(key: string, vars?: Record<string, string | number>): string {
+  if (i18n.isInitialized) {
+    return (i18n.t as unknown as (k: string, opts?: Record<string, string | number>) => string)(
+      `misc:${key}`,
+      vars
+    );
+  }
+  let cur: unknown = zhCNMisc;
+  for (const part of key.split(".")) {
+    cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
+  }
+  if (typeof cur !== "string") return key;
+  return vars ? cur.replace(/\{\{(\w+)\}\}/g, (_, k) => String(vars[k] ?? "")) : cur;
+}
+
 export const shortcutStorage = "haoagent:command-palette:key";
-const reservations: Record<string, string> = {
-  F: "全文搜索", T: "重新打开标签页", N: "新建群聊", V: "粘贴纯文本", R: "强制刷新",
-  I: "开发者工具", Z: "重做", W: "关闭窗口", Q: "退出应用",
-};
+const reservedKeys = new Set(["F", "T", "N", "V", "R", "I", "Z", "W", "Q"]);
 export function shortcutError(key: string) {
-  if (!/^[A-Z]$/.test(key)) return "请输入一个英文字母";
-  return reservations[key] ? `快捷键已用于「${reservations[key]}」，请换一个字母` : "";
+  if (!/^[A-Z]$/.test(key)) return tPalette("commandPalette.shortcutError.invalidLetter");
+  return reservedKeys.has(key)
+    ? tPalette("commandPalette.shortcutError.reserved", {
+        label: tPalette(`commandPalette.reservations.${key}`),
+      })
+    : "";
 }
 
 export function isPaletteKey(event: KeyboardEvent, shortcut: string) {
@@ -46,7 +64,7 @@ export function buildCommands(data: Catalog, tabs: Record<SettingsTab, string>, 
       if (project) {
         for (const c of live) if (c.projectId === project.id) session(c, scope.kind === "action" ? scope.actionId : undefined);
         if (scope.kind === "project" || !rows.length) {
-          rows.push({ title: "新建项目会话", detail: project.root, target: { kind: "new", id: project.id } });
+          rows.push({ title: tPalette("commandPalette.newProjectSession"), detail: project.root, target: { kind: "new", id: project.id } });
         }
       }
     }
@@ -54,24 +72,33 @@ export function buildCommands(data: Catalog, tabs: Record<SettingsTab, string>, 
   }
   for (const group of groups) {
     const members = visibleMembers(group, channels);
-    if (members.length) rows.push({ title: group.name, detail: members.length + " 个会话", target: { kind: "group", id: group.id } });
+    if (members.length) rows.push({ title: group.name, detail: tPalette("commandPalette.sessionCount", { count: members.length }), target: { kind: "group", id: group.id } });
   }
   for (const p of projects) {
     rows.push({ title: p.name, detail: p.root, target: { kind: "project", id: p.id } });
     for (const a of listProjectActions(p)) rows.push({ title: a.name, detail: p.name + " · " + p.root,
       keywords: a.command, target: { kind: "action", id: p.id, actionId: a.id } });
   }
-  for (const id of Object.keys(tabs) as SettingsTab[]) rows.push({ title: tabs[id], detail: "应用设置", target: { kind: "settings", id } });
+  for (const id of Object.keys(tabs) as SettingsTab[]) rows.push({ title: tabs[id], detail: tPalette("commandPalette.appSettings"), target: { kind: "settings", id } });
   for (const item of items) {
     const channel = channels.get(item.channelId);
-    const detail = channel ? channel.name + " · " + sessionSource(channel, bots, projectMap) : "工作事项看板";
+    const detail = channel ? channel.name + " · " + sessionSource(channel, bots, projectMap) : tPalette("commandPalette.workItemsBoard");
     rows.push({ title: item.title, detail, keywords: item.description, target: { kind: "item", id: item.id } });
   }
   for (const c of live) session(c);
   return rows;
 }
 
-export const commandLabels = { group: "会话组", project: "项目", action: "动作", new: "新建", run: "执行", settings: "设置", item: "工作项", session: "会话" };
+export const commandLabels: Record<Destination["kind"], string> = {
+  get group() { return tPalette("commandPalette.kind.group"); },
+  get project() { return tPalette("commandPalette.kind.project"); },
+  get action() { return tPalette("commandPalette.kind.action"); },
+  get new() { return tPalette("commandPalette.kind.new"); },
+  get run() { return tPalette("commandPalette.kind.run"); },
+  get settings() { return tPalette("commandPalette.kind.settings"); },
+  get item() { return tPalette("commandPalette.kind.item"); },
+  get session() { return tPalette("commandPalette.kind.session"); },
+};
 
 export function findCommands(rows: Command[], query: string) {
   const terms = query.trim().toLowerCase().split(/\s+/);
