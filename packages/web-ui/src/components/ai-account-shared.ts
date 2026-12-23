@@ -6,6 +6,7 @@ import type {
   AiQuotaBucket,
 } from "@haoagent/shared";
 import { i18n } from "../i18n/index.js";
+import { isCustomApiPlanLabel, localizeAuthDetail } from "../i18n/daemon-compat.js";
 import zhCNAccounts from "../locales/zh-CN/accounts.json";
 
 function tAccounts(key: string, vars?: Record<string, string | number>): string {
@@ -24,7 +25,7 @@ function tAccounts(key: string, vars?: Record<string, string | number>): string 
 }
 
 export function accountPrimaryLabel(account: AiAccountRecord): string {
-  return account.displayName || account.email || account.authDetail || account.id;
+  return account.displayName || account.email || localizeAuthDetail(account.authDetail) || account.id;
 }
 
 export function activeSummaryLabel(group: AiProviderAccountGroup): string {
@@ -123,7 +124,7 @@ export function providerHeaderStatusText(group: AiProviderAccountGroup): { text:
     }
     if (active.authState === "configured") {
       return {
-        text: active.planLabel === "自定义接口"
+        text: isCustomApiPlanLabel(active.planLabel)
           ? tAccounts("shared.status.customApi")
           : tAccounts("shared.status.credentialsConfigured"),
         muted: false,
@@ -137,7 +138,7 @@ export function providerHeaderStatusText(group: AiProviderAccountGroup): { text:
   }
   if (sys?.authState === "configured") {
     return {
-      text: sys.planLabel === "自定义接口"
+      text: isCustomApiPlanLabel(sys.planLabel)
         ? tAccounts("shared.status.customApi")
         : tAccounts("shared.status.credentialsConfigured"),
       muted: false,

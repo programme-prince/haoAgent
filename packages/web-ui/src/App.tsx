@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "./i18n/format.js";
 import { i18n, useLocale, type ResolvedLocale } from "./i18n/index.js";
+import { formatMessageError } from "./i18n/daemon-compat.js";
 import {
   cloneDefaultNotificationPreferences,
   CODEX_THREAD_BUSY_NOTICE,
@@ -2580,6 +2581,7 @@ export function App() {
                   runtimeNoticeMeta: undefined,
                   updatedAt: ev.finishedAt ?? env.timestamp,
                   content: ev.finalContent ?? m.content,
+                  error: ev.error,
                   blocks: ev.blocks && ev.blocks.length > 0 ? ev.blocks : m.blocks,
                 }
               : m
@@ -3591,7 +3593,7 @@ export function App() {
 
   const handleQuoteMessage = (message: MessageRecord, senderName: string) => {
     if (!activeChannelId) return;
-    const preview = buildQuotePreview(message.content || "", 160) || tc("message.attachmentPreview");
+    const preview = buildQuotePreview(message.content || formatMessageError(message.error) || "", 160) || tc("message.attachmentPreview");
     setReplyTargets((prev) => ({
       ...prev,
       [activeChannelId]: {
@@ -3998,8 +4000,9 @@ export function App() {
     return message.status;
   };
   const retryEmptyReply = (message: MessageRecord) => {
+    const isEmptyReply = message.error?.code === "EMPTY_REPLY" || message.content.includes(EMPTY_REPLY_NOTICE);
     if (!activeChannel || activeChannel.type !== "dm" || isStreaming || lastReply?.id !== message.id ||
-        message.status !== "error" || !message.content.includes(EMPTY_REPLY_NOTICE) || message.toolCalls.length) return;
+        message.status !== "error" || !isEmptyReply || message.toolCalls.length) return;
     const wake = message.traceId.startsWith("wake_task_");
     const parent = messages.find(m => m.id === message.parentMessageId && m.senderType === "user");
     if (!wake && !parent) return;
@@ -4011,8 +4014,11 @@ export function App() {
     };
   };
   const retryBusyThread = (message: MessageRecord) => {
+    const isBusyThread =
+      message.error?.code === "CODEX_THREAD_BUSY" ||
+      message.content.includes(CODEX_THREAD_BUSY_NOTICE);
     if (!activeChannel || activeChannel.type !== "dm" || isStreaming || lastReply?.id !== message.id ||
-        message.status !== "error" || !message.content.includes(CODEX_THREAD_BUSY_NOTICE) ||
+        message.status !== "error" || !isBusyThread ||
         message.toolCalls.length || message.traceId.startsWith("wake_task_")) return;
     const parent = messages.find(m => m.id === message.parentMessageId && m.senderType === "user");
     if (!parent) return;
@@ -7181,6 +7187,7 @@ export function App() {
                                 thought={m.thought}
                                 toolCalls={m.toolCalls}
                                 blocks={m.blocks}
+                                error={m.error}
                                 revisions={m.revisions}
                                 onClickRevision={(revisionId, rect) =>
                                   setInspectedRevision({ messageId: m.id, revisionId, rect })
@@ -7323,7 +7330,7 @@ export function App() {
                                 </div>
                               )}
                               {displayStatus !== "streaming" && displayStatus !== "queued" && displayStatus !== "blocked" &&
-                                (!m.groupReplyMode || Boolean(m.content || m.attachments.length || m.blocks?.length)) && (
+                                (!m.groupReplyMode || Boolean(m.content || m.error || m.attachments.length || m.blocks?.length)) && (
                                 <div className="msg-actions-bar">
                                   {sideAction(m)}
                                   <button

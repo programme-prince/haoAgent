@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { i18n } from "../i18n/index.js";
+import { formatMessageError, localizeRuntimeNotice } from "../i18n/daemon-compat.js";
 import {
   isInteractiveRuntimeType,
   type ChannelRecord,
   type CompactionBlock,
+  type MessageErrorInfo,
   type MessageRecord,
   type MessageRevisionRecord,
   type MessageStatus,
@@ -898,7 +900,7 @@ export function extractFinalReplyText(message: MessageRecord): string {
       .join("\n\n");
     if (trailing) return trailing;
   }
-  return message.content?.trim() || "";
+  return message.content?.trim() || formatMessageError(message.error);
 }
 
 export function MessageTimeline(props: {
@@ -908,6 +910,7 @@ export function MessageTimeline(props: {
   thought: string;
   toolCalls: ToolCallSnapshot[];
   blocks?: MessageTimelineBlock[];
+  error?: MessageErrorInfo;
   revisions?: MessageRevisionRecord[];
   onClickRevision?: (revisionId: string, rect: DOMRect) => void;
   hasAttachments?: boolean;
@@ -1251,7 +1254,7 @@ export function MessageTimeline(props: {
     return (
       <div className={`msg-conn-notice ${isToolStall ? "neutral" : "warn"}`} role="status">
         <span className="msg-conn-notice-body">
-          {props.runtimeNotice}
+          {localizeRuntimeNotice(props.runtimeNotice, props.runtimeNoticeMeta)}
           {elapsedLabel && (
             <span className="msg-conn-elapsed">
               {isToolStall
@@ -1549,7 +1552,9 @@ export function MessageTimeline(props: {
           <span className="trace-row-icon running">
             <span className="activity-spinner" aria-hidden="true" />
           </span>
-          <span className="trace-row-label">{props.runtimeNotice}</span>
+          <span className="trace-row-label">
+            {localizeRuntimeNotice(props.runtimeNotice, props.runtimeNoticeMeta)}
+          </span>
           {elapsedLabel && (
             <>
               <span className="trace-row-sep" aria-hidden="true">·</span>
@@ -1782,8 +1787,13 @@ export function MessageTimeline(props: {
   // Compaction notices and mid-turn steering bubbles are dividers/inputs, not bot replies.
   const replyItems = finalItems.filter((item) => item.kind !== "compaction" && item.kind !== "steering");
 
+  const errorText = formatMessageError(props.error);
   const hasResult =
-    replyItems.length > 0 || pinnedSubsessions.length > 0 || pinnedDispatches.length > 0 || Boolean(props.hasAttachments);
+    replyItems.length > 0 ||
+    pinnedSubsessions.length > 0 ||
+    pinnedDispatches.length > 0 ||
+    Boolean(props.hasAttachments) ||
+    Boolean(errorText);
   const outcome =
     props.status === "error"
       ? { tone: "err", label: t("trace.outcome.error") }
@@ -1980,6 +1990,13 @@ export function MessageTimeline(props: {
             return null;
           })}
         </>
+      )}
+      {errorText && (
+        <div className="msg-conn-notice error" role="status">
+          {errorText.split("\n").map((line, idx) => (
+            <div key={idx}>{line}</div>
+          ))}
+        </div>
       )}
       {(props.onRetryEmpty || props.onRetryBusy || props.onResumeTask) && <div className="msg-conn-notice-actions">
         {props.onRetryEmpty && (

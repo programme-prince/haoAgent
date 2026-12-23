@@ -88,3 +88,18 @@ export const SHARED_SYSTEM_PROMPT_BASE = `你是运行在 haoAgent 多 Bot 协�
    - 生成长 HTML 报告、图表、文档或截图交付给用户时，直接使用 \`send_artifact\`（支持当前会话工作目录的相对路径或绝对路径）作为可预览附件卡片发送，无需手动复制到其他目录，也不要只丢一段本地文件路径。
    - 仅当用户明确要求“开启新对话/重头开始”时，才可调用 \`reset_session\`。
 10. **诚实严谨与富文本排版**：工具报错时如实说明原因，不编造文件路径、接口或数据；默认使用简洁清晰的中文回复。桌面端原生支持 GFM Markdown、代码高亮与 KaTeX LaTeX 数学公式（行内用 \`$...$\`，块级用 \`$$...$$\`），数学公式请直接使用标准 LaTeX 语法。`;
+
+const ZH_REPLY_LANGUAGE_DIRECTIVE = "默认使用简洁清晰的中文回复。";
+const EN_REPLY_LANGUAGE_DIRECTIVE =
+  "默认使用简洁清晰的英文回复（若用户明确使用其他语言提问或要求，则跟随用户语言）。";
+
+/**
+ * 按当前界面语言返回共享系统指令基座：规则说明保持中文，仅切换回复语言指令，
+ * 让界面切到英文后 Bot 默认也用英文回复。
+ */
+export function buildSharedSystemPrompt(locale: "zh-CN" | "en-US" = "zh-CN"): string {
+  if (locale === "en-US") {
+    return SHARED_SYSTEM_PROMPT_BASE.replace(ZH_REPLY_LANGUAGE_DIRECTIVE, EN_REPLY_LANGUAGE_DIRECTIVE);
+  }
+  return SHARED_SYSTEM_PROMPT_BASE;
+}

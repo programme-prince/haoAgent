@@ -1,7 +1,7 @@
 {
   "description": "Baseline of non-comment, non-test lines containing Han characters in packages/web-ui/src/**/*.{ts,tsx}. This count may only decrease.",
-  "total": 209,
-  "fileCount": 19,
+  "total": 207,
+  "fileCount": 18,
   "files": {
     "api.ts": 7,
     "app-dialog.ts": 8,
@@ -11,7 +11,6 @@
     "code-references.ts": 1,
     "collaboration-timeline.ts": 4,
     "components/ActivityTrace.tsx": 1,
-    "components/ai-account-shared.ts": 2,
     "components/git-utils.ts": 2,
     "components/InspectorSubviews.tsx": 7,
     "components/LanguageSettings.tsx": 1,

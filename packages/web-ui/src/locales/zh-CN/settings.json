@@ -69,7 +69,18 @@
   "runtimes": {
     "displayNames": {
       "acp": "ACP 智能体",
-      "mock": "Mock 模拟器"
+      "mock": "Mock 模拟器",
+      "pty": "PTY 终端兜底"
+    },
+    "descriptions": {
+      "codex-app": "OpenAI 官方本地编程智能体 CLI，通过 App-Server 双向 JSON-RPC 驱动",
+      "claude-sdk": "Anthropic 官方本地编码智能体 CLI，支持流式推理、文件编辑与 MCP 注入",
+      "antigravity": "Google Antigravity 终端智能体（agy），原生支持无头 JSON 流与多模型协同",
+      "opencode": "开源终端编程智能体（opencode），支持持久化 v2 Server、MCP 注入、双向审批与多模型供应商",
+      "pi": "极简可扩展终端编程智能体（pi.dev），支持 JSON / RPC 模式与多模型切换",
+      "acp": "支持 Agent Client Protocol 的通用本地智能体（如 claude-agent-acp / codex-acp / Gemini CLI）",
+      "pty": "基于桌面端独立 PTY 宿主与人工接管控制权的交互式终端兜底适配器",
+      "mock": "内置离线调试适配器，不调用真实大模型，仅用于界面测试与零 Token 联调"
     },
     "title": "智能体 CLI",
     "description": "点击按钮即可直接安装、更新或登录本机智能体 CLI，无需手动复制命令到终端。",
@@ -93,7 +104,10 @@
     },
     "auth": {
       "authenticated": "已登录",
+      "authenticatedWith": "已登录（{{account}}）",
       "configured": "已配置接口",
+      "customApi": "自定义接口",
+      "credentialsConfigured": "已配置凭证",
       "free": "免费可用",
       "unauthenticated": "未登录"
     },

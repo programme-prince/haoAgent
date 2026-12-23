@@ -1,0 +1,161 @@
+{
+  "_comment": "Legacy daemon/runtime payload strings (persisted values and protocol messages) mapped to web-ui i18n keys. Keys are matched in order; first match wins.",
+  "planLabels": [
+    { "pattern": "^(\\d+) 项凭证$", "key": "accounts:daemon.plan.credentialCount", "captures": ["count"] },
+    { "match": "自定义接口", "key": "accounts:daemon.plan.customApi" },
+    { "match": "API Key", "key": "accounts:daemon.plan.apiKey" },
+    { "match": "已配置凭证", "key": "accounts:daemon.plan.credentials" }
+  ],
+  "authLabels": [
+    { "pattern": "^已登录（(.+)）$", "key": "settings:runtimes.auth.authenticatedWith", "captures": ["account"] },
+    { "match": "已登录", "key": "settings:runtimes.auth.authenticated" },
+    { "match": "未登录", "key": "settings:runtimes.auth.unauthenticated" },
+    { "match": "自定义接口", "key": "settings:runtimes.auth.customApi" },
+    { "match": "已配置凭证", "key": "settings:runtimes.auth.credentialsConfigured" }
+  ],
+  "authDetails": [
+    { "pattern": "^已登录（(.+)）$", "key": "accounts:daemon.detail.signedInWith", "captures": ["account"] },
+    { "match": "已登录", "key": "accounts:daemon.detail.signedIn" },
+    { "match": "官方 OAuth 已登录", "key": "accounts:daemon.detail.signedInOAuth" },
+    { "match": "Google 账户已登录", "key": "accounts:daemon.detail.googleSignedIn" },
+    { "match": "尚未登录", "key": "accounts:daemon.detail.signedOut" },
+    { "match": "尚未配置凭证", "key": "accounts:daemon.detail.noCredentials" },
+    { "match": "等待登录授权…", "key": "accounts:daemon.detail.waitingLogin" },
+    { "match": "未找到第三方 API 配置", "key": "accounts:daemon.detail.customApiNotFound" },
+    { "pattern": "^官方账号已登录（(.+)）$", "key": "accounts:daemon.detail.officialSignedInWith", "captures": ["account"] },
+    { "match": "官方账号已登录", "key": "accounts:daemon.detail.officialSignedIn" },
+    { "pattern": "^第三方接口（(.+)），非官方账号$", "key": "accounts:daemon.detail.thirdParty", "captures": ["host"] },
+    { "pattern": "^自定义供应商（(.+) · (.+)）$", "key": "accounts:daemon.detail.customProviderWithHost", "captures": ["provider", "host"] },
+    { "pattern": "^自定义供应商（(.+)）$", "key": "accounts:daemon.detail.customProvider", "captures": ["provider"] },
+    { "pattern": "^自定义接口 \\((.+)\\)$", "key": "accounts:daemon.detail.customApiWithUrl", "captures": ["url"] },
+    { "pattern": "^已配置 OpenAI API Key \\((.+)\\)$", "key": "accounts:daemon.detail.openaiApiKeyWithSuffix", "captures": ["suffix"] },
+    { "match": "已配置 OpenAI API Key", "key": "accounts:daemon.detail.openaiApiKey" },
+    { "match": "已配置 Anthropic API Key / Token", "key": "accounts:daemon.detail.anthropicKeyToken" },
+    { "match": "已配置 Anthropic API Key", "key": "accounts:daemon.detail.anthropicApiKey" },
+    { "match": "已配置认证 Token / API Key（非官方 OAuth 登录）", "key": "accounts:daemon.detail.authTokenApiKey" },
+    { "match": "已配置 API Key / Token", "key": "accounts:daemon.detail.apiKeyToken" },
+    { "match": "已检测到官方本地登录凭证", "key": "accounts:daemon.detail.officialLocalCreds" },
+    { "match": "已检测到官方本地凭证（auth.json）", "key": "accounts:daemon.detail.officialLocalAuthJson" },
+    { "match": "已配置 API Key（auth.json）", "key": "accounts:daemon.detail.openaiApiKeyAuthJson" },
+    { "match": "已配置环境变量 OPENAI_API_KEY", "key": "accounts:daemon.detail.envOpenaiApiKey" },
+    { "match": "已检测到环境变量 API Key", "key": "accounts:daemon.detail.envApiKey" },
+    { "match": "尚未配置供应商凭证", "key": "accounts:daemon.detail.openCodeNone" },
+    {
+      "pattern": "^已登录 OpenCode 官方账号（凭证：(.+?)(?: 等 (\\d+) 项)?）$",
+      "key": "accounts:daemon.detail.openCodeSignedInWithProviders",
+      "captures": ["preview", "count"],
+      "previewCapture": "preview",
+      "countCapture": "count"
+    },
+    {
+      "pattern": "^已登录 OpenCode 官方账号（(.+)）$",
+      "key": "accounts:daemon.detail.openCodeSignedInWith",
+      "captures": ["account"]
+    },
+    {
+      "pattern": "^已配置供应商凭证：(.+?)(?: 等 (\\d+) 项)?$",
+      "key": "accounts:daemon.detail.openCodeProvidersConfigured",
+      "captures": ["preview", "count"],
+      "previewCapture": "preview",
+      "countCapture": "count"
+    },
+    {
+      "pattern": "^已配置：(.+?)(?: 等 (\\d+) 项)?$",
+      "key": "accounts:daemon.detail.openCodeConfigured",
+      "captures": ["preview", "count"],
+      "previewCapture": "preview",
+      "countCapture": "count"
+    }
+  ],
+  "notices": [
+    { "match": "等待下一步响应", "key": "activity:daemonNotices.waitingNext" },
+    { "match": "等待继续响应", "key": "activity:daemonNotices.waitingResume" },
+    { "match": "已收到插话，等待下一步响应", "key": "activity:daemonNotices.waitingAfterInterjection" },
+    { "match": "压缩上下文", "key": "activity:daemonNotices.compacting" },
+    {
+      "pattern": "^工具「(.+)」已持续运行超过 90 秒，暂无新步骤推进（如正在执行全量测试或构建请耐心等待；不会自动中断原生请求，可按需手动停止）。$",
+      "key": "activity:daemonNotices.stallTool",
+      "captures": ["tool"]
+    },
+    {
+      "match": "正在压缩上下文已超过 90 秒，尚未收到完成通知；不会自动中断原生请求，可继续等待或手动停止重试。",
+      "key": "activity:daemonNotices.stallCompacting"
+    },
+    {
+      "match": "超过 90 秒未检测到新输出或步骤推进，可能是长思考或上游代理静默断流；不会自动中断原生请求，可按需手动停止重试。",
+      "key": "activity:daemonNotices.stallModel"
+    },
+    {
+      "match": "ACP 智能体不支持续聊或原会话不存在，已新建会话。",
+      "key": "activity:daemonNotices.acpResumeFallback"
+    },
+    {
+      "pattern": "^Claude Code 请求未成功（(.+)），(\\d+) 秒后重试（(\\d+)/(\\d+)）。请检查网络或中转服务。$",
+      "key": "activity:daemonNotices.claudeRetry",
+      "captures": ["cause", "delay", "attempt", "max"]
+    },
+    {
+      "pattern": "^Codex 正在重连，请检查网络或中转服务。\\s*(.*)$",
+      "key": "activity:daemonNotices.codexReconnecting",
+      "captures": ["detail"]
+    },
+    { "match": "Codex 请求失败", "key": "activity:daemonNotices.codexRequestFailed" },
+    {
+      "pattern": "^OpenCode 请求未成功（(.+)），(\\d+) 秒后重试（第 (\\d+) 次）。请检查网络或中转服务。$",
+      "key": "activity:daemonNotices.openCodeRetry",
+      "captures": ["cause", "delay", "attempt"]
+    },
+    {
+      "pattern": "^OpenCode 正在重试（第 (\\d+) 次，约 (\\d+) 秒后）：(.+)$",
+      "key": "activity:daemonNotices.openCodeRetrying",
+      "captures": ["attempt", "delay", "message"],
+      "localizeCapture": "message"
+    },
+    { "match": "上游限流或网络异常", "key": "activity:daemonNotices.openCodeUpstreamError" },
+    {
+      "match": "远端 SSH 反向转发不可用，本轮无法使用 haoagent-hub 工具。请检查 sshd 的 AllowTcpForwarding 设置。",
+      "key": "activity:daemonNotices.sshForwardUnavailable"
+    },
+    {
+      "pattern": "^账号「(.+)」已达用量上限，已自动切换至「(.+)」并重试…$",
+      "key": "activity:daemonNotices.accountSwitched",
+      "captures": ["from", "to"]
+    },
+    {
+      "pattern": "^已切换至账号「(.+)」，但重建会话失败：(.+)$",
+      "key": "activity:daemonNotices.accountSwitchRebuildFailed",
+      "captures": ["to", "error"]
+    },
+    {
+      "pattern": "^自动切换账号未执行：(.+)$",
+      "key": "activity:daemonNotices.accountSwitchSkipped",
+      "captures": ["reason"],
+      "localizeCapture": "reason"
+    },
+    {
+      "match": "所有已保存账号均处于冷却中，待额度恢复后可继续使用。",
+      "key": "activity:daemonNotices.failoverReasonAllCoolingDown"
+    },
+    {
+      "match": "其他账号已暂停自动切换，可在「设置 → AI 账户」中恢复。",
+      "key": "activity:daemonNotices.failoverReasonAllPaused"
+    },
+    {
+      "match": "其他账号尚未完成登录，无法自动切换。",
+      "key": "activity:daemonNotices.failoverReasonNotSignedIn"
+    },
+    {
+      "match": "当前仅配置了一个账号，无其他可切换账号。",
+      "key": "activity:daemonNotices.failoverReasonNoOtherAccount"
+    },
+    { "match": "未能切换至其他账号。", "key": "activity:daemonNotices.failoverReasonSwitchFailed" },
+    {
+      "match": "主会话返回空结果，正在重试分会话回报（1/1）…",
+      "key": "activity:daemonNotices.emptyReplyRetryWake"
+    },
+    {
+      "match": "本轮返回空结果，正在自动重试（1/1）…",
+      "key": "activity:daemonNotices.emptyReplyRetry"
+    }
+  ]
+}

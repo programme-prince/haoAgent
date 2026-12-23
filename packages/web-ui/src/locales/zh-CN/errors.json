@@ -34,7 +34,17 @@
     "emptyReply": "引擎未返回有效回复",
     "emptyReplyRuntime": "引擎未返回有效回复（{{runtimeType}}）。{{detail}}",
     "emptyReplyWakeRetained": "分会话回报已保留。",
+    "emptyReplyUnsafe": "检测到执行活动，未自动重试，请先核对执行结果。",
+    "emptyReplyAfterRetry": "自动重试一次后仍为空。",
+    "emptyReplyNoContent": "本轮未生成正文。",
     "codexThreadBusy": "会话正被另一个 Codex 客户端占用",
-    "mainSessionEmptyRetry": "主会话返回空结果，正在重试…"
+    "codexThreadBusyWithThread": "会话正被另一个 Codex 客户端占用（thread {{threadId}}）",
+    "codexThreadBusyHint": "这个会话正被 Codex 官方桌面端或 CLI 打开。Codex 同一时间只允许一个客户端写入同一会话。请先在另一个客户端关闭该会话，再点重试。",
+    "mainSessionEmptyRetry": "主会话返回空结果，正在重试…",
+    "accountSwitchRetryFailed": "已切换至账号「{{toLabel}}」，但重建会话失败：{{detail}}",
+    "codexRequestFailed": "Codex 请求失败",
+    "openCodeQuota": "当前模型额度已用尽，请在主会话切换可用模型后重试。",
+    "executionFailed": "执行失败：{{detail}}",
+    "runtimeError": "运行出错：{{code}}"
   }
 }

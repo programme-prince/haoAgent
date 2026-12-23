@@ -1,0 +1,117 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { i18n } from "./index.js";
+import {
+  formatMessageError,
+  isCustomApiPlanLabel,
+  localizeAuthDetail,
+  localizeAuthLabel,
+  localizePlanLabel,
+  localizeProviderSubtitle,
+  localizeRuntimeDescription,
+  localizeRuntimeDisplayName,
+  localizeRuntimeNotice,
+} from "./daemon-compat.js";
+
+afterEach(async () => {
+  await i18n.changeLanguage("zh-CN");
+});
+
+describe("daemon compat localization", () => {
+  it("localizes plan labels", async () => {
+    expect(localizePlanLabel("自定义接口")).toBe("自定义接口");
+    expect(localizePlanLabel("1 项凭证")).toBe("1 项凭证");
+    await i18n.changeLanguage("en-US");
+    expect(localizePlanLabel("自定义接口")).toBe("Custom API");
+    expect(localizePlanLabel("1 项凭证")).toBe("1 credentials");
+    expect(localizePlanLabel("Plus")).toBe("Plus");
+    expect(isCustomApiPlanLabel("自定义接口")).toBe(true);
+  });
+
+  it("localizes runtime auth labels and details", async () => {
+    expect(localizeAuthLabel("已登录（me@example.com）")).toBe("已登录（me@example.com）");
+    expect(localizeAuthDetail("自定义供应商（custom · api.example.com）")).toBe(
+      "自定义供应商（custom · api.example.com）"
+    );
+    // zh-CN keeps the original enumeration comma in provider lists.
+    expect(localizeAuthDetail("已配置供应商凭证：DeepSeek、OpenAI 等 4 项")).toBe(
+      "已配置供应商凭证：DeepSeek、OpenAI 等 4 项"
+    );
+    await i18n.changeLanguage("en-US");
+    expect(localizeAuthLabel("已登录（me@example.com）")).toBe("Signed in (me@example.com)");
+    expect(localizeAuthLabel("自定义接口")).toBe("Custom API");
+    expect(localizeAuthLabel("未登录")).toBe("Not signed in");
+    expect(localizeAuthDetail("自定义供应商（custom · api.example.com）")).toBe(
+      "Custom provider (custom · api.example.com)"
+    );
+    expect(localizeAuthDetail("已配置供应商凭证：DeepSeek、OpenAI 等 4 项")).toBe(
+      "Configured provider credentials: DeepSeek, OpenAI (+4 total)"
+    );
+  });
+
+  it("localizes runtime descriptions and provider subtitles", async () => {
+    await i18n.changeLanguage("en-US");
+    expect(localizeRuntimeDescription("pi", "raw")).toContain("pi.dev");
+    expect(localizeRuntimeDescription("pi", "raw")).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(localizeRuntimeDisplayName("acp", "raw")).toBe("ACP Agent");
+    expect(localizeProviderSubtitle("codex-app", "raw")).toContain("CODEX_HOME");
+    expect(localizeProviderSubtitle("codex-app", "raw")).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it("localizes legacy runtime notices", async () => {
+    await i18n.changeLanguage("en-US");
+    expect(localizeRuntimeNotice("等待下一步响应", { kind: "thinking" })).toBe(
+      "Waiting for next response"
+    );
+    expect(localizeRuntimeNotice("压缩上下文", { kind: "compacting" })).toBe("Compacting context");
+    expect(localizeRuntimeNotice("已收到插话，等待下一步响应", { kind: "thinking" })).toBe(
+      "Interjection received, waiting for next response"
+    );
+    expect(localizeRuntimeNotice("自定义提示", { kind: "upstream_retry" })).toBe("自定义提示");
+    expect(localizeRuntimeNotice("正在聚焦登录流程排查", { kind: "thinking" })).toBe(
+      "正在聚焦登录流程排查"
+    );
+    expect(
+      localizeRuntimeNotice("自动切换账号未执行：其他账号已暂停自动切换，可在「设置 → AI 账户」中恢复。")
+    ).toBe(
+      "Automatic account switch skipped: Other accounts have auto-switch paused; resume them in Settings → AI Accounts."
+    );
+    expect(
+      localizeRuntimeNotice("账号「A」已达用量上限，已自动切换至「B」并重试…")
+    ).toBe('Account "A" reached its usage limit; switched to "B" and retrying…');
+    expect(localizeRuntimeNotice("本轮返回空结果，正在自动重试（1/1）…")).toBe(
+      "Turn returned an empty result; automatically retrying (1/1)…"
+    );
+    expect(
+      localizeRuntimeNotice("OpenCode 正在重试（第 2 次，约 5 秒后）：上游限流或网络异常")
+    ).toBe("OpenCode is retrying (attempt 2, in about 5s): upstream rate limit or network error");
+  });
+
+  it("formats structured message errors in the current language", async () => {
+    await i18n.changeLanguage("en-US");
+    expect(
+      formatMessageError({
+        code: "EMPTY_REPLY",
+        params: { runtimeType: "claude-sdk", attempt: 2, unsafe: "0", wake: "1" },
+      })
+    ).toBe(
+      "Engine did not return a valid reply (claude-sdk). Still empty after one automatic retry. Sub-session callback result has been retained."
+    );
+    expect(
+      formatMessageError({
+        code: "ACCOUNT_SWITCH_RETRY_FAILED",
+        params: { toLabel: "Work" },
+        detail: "spawn failed",
+      })
+    ).toBe('Switched to account "Work", but rebuilding the session failed: spawn failed');
+    expect(
+      formatMessageError({ code: "CODEX_THREAD_BUSY", params: { threadId: "thr_1" } })
+    ).toContain("Session is currently in use by another Codex client (thread thr_1)");
+    await i18n.changeLanguage("zh-CN");
+    expect(
+      formatMessageError({
+        code: "EMPTY_REPLY",
+        params: { runtimeType: "claude-sdk", attempt: 1, unsafe: "0", wake: "0" },
+      })
+    ).toBe("引擎未返回有效回复（claude-sdk）。本轮未生成正文。");
+  });
+});

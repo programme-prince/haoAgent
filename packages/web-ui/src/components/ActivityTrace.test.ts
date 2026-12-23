@@ -25,6 +25,14 @@ describe("MessageTimeline turn outcome", () => {
     const html = renderTimeline({ ...blank, status: "error", content: "引擎未返回有效回复", onRetryEmpty: async () => {} });
     expect(html).toContain("重试本轮");
     expect(html).toContain("引擎未返回有效回复");
+    const structured = renderTimeline({
+      ...blank,
+      status: "error",
+      error: { code: "EMPTY_REPLY", params: { runtimeType: "claude-sdk", attempt: 1, unsafe: "0", wake: "0" } },
+      onRetryEmpty: async () => {},
+    });
+    expect(structured).toContain("引擎未返回有效回复（claude-sdk）。本轮未生成正文。");
+    expect(structured).toContain("重试本轮");
   });
   it("offers a retry action for a busy Codex thread error", () => {
     const content = "会话正被另一个 Codex 客户端占用（thread 01a28314-72b6-7a83-a73d-e252516b23cb）";

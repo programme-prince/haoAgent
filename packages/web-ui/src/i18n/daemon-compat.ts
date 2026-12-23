@@ -1,0 +1,209 @@
+import type { MessageErrorInfo, RuntimeNoticeMeta } from "@haoagent/shared";
+import { i18n } from "./index.js";
+import { tr } from "./tr.js";
+import compat from "./daemon-compat.json";
+
+/**
+ * Presentation-layer translation for legacy Chinese strings emitted by the
+ * daemon / runtime packages (persisted plan labels, auth labels/details and
+ * runtime notices). The language switch only lives in web-ui, so these values
+ * arrive verbatim and are matched here against stable protocol strings before
+ * being rendered. Unknown values are returned unchanged.
+ */
+
+interface CompatRule {
+  match?: string;
+  pattern?: string;
+  key: string;
+  captures?: string[];
+  previewCapture?: string;
+  countCapture?: string;
+  localizeCapture?: string;
+}
+
+interface CompatTable {
+  planLabels: CompatRule[];
+  authLabels: CompatRule[];
+  authDetails: CompatRule[];
+  notices: CompatRule[];
+}
+
+const TABLE = compat as unknown as CompatTable;
+const regexCache = new Map<string, RegExp>();
+
+function getRegex(pattern: string): RegExp {
+  let re = regexCache.get(pattern);
+  if (!re) {
+    re = new RegExp(pattern);
+    regexCache.set(pattern, re);
+  }
+  return re;
+}
+
+function isChineseLocale(): boolean {
+  return (i18n.language || "zh-CN").toLowerCase().startsWith("zh");
+}
+
+function formatPreview(raw: string): string {
+  // Keep the original Chinese enumeration comma in zh-CN; English copy uses ", ".
+  return isChineseLocale() ? raw : raw.replace(/\u3001/g, ", ");
+}
+
+function applyRule(rule: CompatRule, raw: string, depth = 0): string | null {
+  let captures: string[] = [];
+  if (typeof rule.match === "string") {
+    if (raw !== rule.match) return null;
+  } else if (typeof rule.pattern === "string") {
+    const match = getRegex(rule.pattern).exec(raw);
+    if (!match) return null;
+    const names = rule.captures ?? [];
+    captures = names.map((_name, idx) => formatPreview(match[idx + 1] ?? ""));
+  } else {
+    return null;
+  }
+
+  const params: Record<string, string> = {};
+  if (rule.captures) {
+    rule.captures.forEach((name, idx) => {
+      let value = captures[idx] ?? "";
+      if (depth < 4 && (rule.localizeCapture === name || rule.localizeCapture === "*")) {
+        const nested = localizeWithRules(TABLE.notices, value, depth + 1);
+        if (nested !== null) value = nested;
+      }
+      params[name] = value;
+    });
+  }
+  if (rule.previewCapture) {
+    const preview = params[rule.previewCapture] ?? "";
+    const count = rule.countCapture ? params[rule.countCapture] : undefined;
+    params.providers = count
+      ? tr("accounts:daemon.detail.withMore", { list: preview, count })
+      : preview;
+  }
+  return tr(rule.key, Object.keys(params).length > 0 ? params : undefined);
+}
+
+function localizeWithRules(
+  rules: CompatRule[],
+  raw: string | null | undefined,
+  depth = 0
+): string | null {
+  if (!raw) return raw ?? null;
+  for (const rule of rules) {
+    const result = applyRule(rule, raw, depth);
+    if (result !== null) return result;
+  }
+  return raw;
+}
+
+export function localizePlanLabel(raw: string | null | undefined): string | null {
+  return localizeWithRules(TABLE.planLabels, raw);
+}
+
+export function isCustomApiPlanLabel(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const rule = TABLE.planLabels.find((entry) => entry.key === "accounts:daemon.plan.customApi");
+  return Boolean(rule && applyRule(rule, raw) !== null);
+}
+
+export function localizeAuthLabel(raw: string | null | undefined): string | null {
+  return localizeWithRules(TABLE.authLabels, raw);
+}
+
+export function localizeAuthDetail(raw: string | null | undefined): string | null {
+  return localizeWithRules(TABLE.authDetails, raw);
+}
+
+export function localizeRuntimeNotice(
+  notice: string | null | undefined,
+  _meta?: RuntimeNoticeMeta
+): string {
+  if (!notice) return "";
+  // Only translate known legacy daemon strings. Unknown notices (e.g. antigravity
+  // update_focus progress text) are free-form and must be shown verbatim instead of
+  // being replaced by a generic phase label.
+  return localizeWithRules(TABLE.notices, notice) ?? "";
+}
+
+function hasLocaleKey(key: string): boolean {
+  return i18n.isInitialized && i18n.exists(key);
+}
+
+export function localizeProviderSubtitle(
+  provider: string,
+  fallback: string | null | undefined
+): string {
+  const key = `accounts:daemon.providerSubtitles.${provider}`;
+  if (hasLocaleKey(key)) return tr(key);
+  return fallback ?? "";
+}
+
+export function localizeRuntimeDescription(
+  runtimeType: string,
+  fallback: string | null | undefined
+): string {
+  const key = `settings:runtimes.descriptions.${runtimeType}`;
+  if (hasLocaleKey(key)) return tr(key);
+  return fallback ?? "";
+}
+
+export function localizeRuntimeDisplayName(
+  runtimeType: string,
+  fallback: string | null | undefined
+): string {
+  const key = `settings:runtimes.displayNames.${runtimeType}`;
+  if (hasLocaleKey(key)) return tr(key);
+  return fallback ?? runtimeType;
+}
+
+const MESSAGE_ERROR_KEYS: Record<string, string> = {
+  ACCOUNT_SWITCH_RETRY_FAILED: "errors:notice.accountSwitchRetryFailed",
+  CODEX_THREAD_BUSY: "errors:notice.codexThreadBusy",
+  CODEX_REQUEST_FAILED: "errors:notice.codexRequestFailed",
+  OPENCODE_QUOTA_ERROR: "errors:notice.openCodeQuota",
+  EXECUTION_FAILED: "errors:notice.executionFailed",
+};
+
+/** Format a structured message error in the current UI language. */
+export function formatMessageError(error: MessageErrorInfo | null | undefined): string {
+  if (!error) return "";
+  const code = error.code;
+  if (code === "EMPTY_REPLY") {
+    const params = error.params ?? {};
+    const runtimeType = params.runtimeType ? String(params.runtimeType) : "";
+    const unsafe = String(params.unsafe ?? "") === "1";
+    const attempt = Number(params.attempt ?? 1);
+    const wake = String(params.wake ?? "") === "1";
+    const detail = tr(
+      unsafe
+        ? "errors:notice.emptyReplyUnsafe"
+        : attempt > 1
+          ? "errors:notice.emptyReplyAfterRetry"
+          : "errors:notice.emptyReplyNoContent"
+    );
+    const base = runtimeType
+      ? tr("errors:notice.emptyReplyRuntime", { runtimeType, detail })
+      : tr("errors:notice.emptyReply");
+    return wake ? `${base} ${tr("errors:notice.emptyReplyWakeRetained")}` : base;
+  }
+
+  const mappedKey = MESSAGE_ERROR_KEYS[code];
+  if (mappedKey && hasLocaleKey(mappedKey)) {
+    const params: Record<string, string | number | boolean> = {
+      ...(error.params ?? {}),
+      ...(error.detail ? { detail: error.detail } : {}),
+    };
+    if (code === "CODEX_THREAD_BUSY") {
+      const threadId = error.params?.threadId;
+      const headline =
+        threadId && hasLocaleKey("errors:notice.codexThreadBusyWithThread")
+          ? tr("errors:notice.codexThreadBusyWithThread", { threadId: String(threadId) })
+          : tr(mappedKey, params);
+      const hintKey = "errors:notice.codexThreadBusyHint";
+      return hasLocaleKey(hintKey) ? `${headline}\n${tr(hintKey)}` : headline;
+    }
+    return tr(mappedKey, params);
+  }
+  if (error.detail) return error.detail;
+  return tr("errors:notice.runtimeError", { code });
+}

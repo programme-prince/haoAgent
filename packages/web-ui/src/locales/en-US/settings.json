@@ -69,7 +69,18 @@
   "runtimes": {
     "displayNames": {
       "acp": "ACP Agent",
-      "mock": "Mock Simulator"
+      "mock": "Mock Simulator",
+      "pty": "PTY Terminal Fallback"
+    },
+    "descriptions": {
+      "codex-app": "OpenAI official local coding agent CLI, driven through App-Server bidirectional JSON-RPC",
+      "claude-sdk": "Anthropic official local coding agent CLI with streaming reasoning, file editing, and MCP injection",
+      "antigravity": "Google Antigravity terminal agent (agy) with native headless JSON streaming and multi-model orchestration",
+      "opencode": "Open-source terminal coding agent (opencode) with a persistent v2 server, MCP injection, bidirectional approvals, and multi-provider models",
+      "pi": "Minimal, extensible terminal coding agent (pi.dev) with JSON / RPC modes and multi-model switching",
+      "acp": "Generic local agent supporting the Agent Client Protocol (e.g. claude-agent-acp / codex-acp / Gemini CLI)",
+      "pty": "Interactive terminal fallback built on an isolated desktop PTY host with manual takeover control",
+      "mock": "Built-in offline debug adapter that calls no real model; for UI testing and zero-token integration only"
     },
     "title": "Agent CLI",
     "description": "Install, update, or sign in to local agent CLIs directly without copying terminal commands.",
@@ -93,7 +104,10 @@
     },
     "auth": {
       "authenticated": "Signed in",
+      "authenticatedWith": "Signed in ({{account}})",
       "configured": "API configured",
+      "customApi": "Custom API",
+      "credentialsConfigured": "Credentials configured",
       "free": "Free",
       "unauthenticated": "Not signed in"
     },

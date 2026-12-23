@@ -131,10 +131,20 @@ it("rejects unsupported CLI, stale aliases, unlisted models and missing remote k
   expect(() => engine.createBotSession(botId, { ...remote, runtimeType: "acp" })).toThrow("不支持");
   expect(() => engine.createBotSession(botId, { ...remote, model: " Group/local " })).toThrow("路由别名");
   await engine.updateSessionConfig(channel.id, { model: "local-only" });
-  expect((await run()).message.content).toContain("未检测到模型");
+  const missingModel = await run();
+  expect(missingModel.message.content).toBe("");
+  expect(missingModel.message.error).toMatchObject({
+    code: "EXECUTION_FAILED",
+    detail: expect.stringContaining("未检测到模型"),
+  });
+  expect(missingModel.finalText).toContain("未检测到模型");
   probeRuntimes.mockResolvedValue({ ...(await probeRuntimes(hostId)),
     runtimes: [{ type: "claude-sdk", available: false, hint: "缺少远端凭据 TEST_API_KEY" }] });
-  expect((await run()).message.content).toContain("TEST_API_KEY");
+  const missingKey = await run();
+  expect(missingKey.message.error).toMatchObject({
+    code: "EXECUTION_FAILED",
+    detail: expect.stringContaining("TEST_API_KEY"),
+  });
   expect(launch).not.toHaveBeenCalled();
 });
 

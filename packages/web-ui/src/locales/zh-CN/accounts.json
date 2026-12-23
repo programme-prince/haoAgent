@@ -715,6 +715,53 @@
       "openAll": "全部 Bot · 用量明细"
     }
   },
+  "daemon": {
+    "providerSubtitles": {
+      "codex-app": "通过隔离 CODEX_HOME 同时登录多个 OpenAI / ChatGPT 账号或接入第三方中转 API，共享 skills 与配置",
+      "claude-sdk": "通过隔离 CLAUDE_CONFIG_DIR 同时登录多个 Anthropic 账号或接入第三方中转 API，共享 skills/plugins 与设置",
+      "antigravity": "与本机 agy CLI 共用 Google 账户；切换会同步更新本机默认 agy 登录凭证",
+      "opencode": "通过隔离 XDG 目录同时管理多套 OpenCode 供应商凭证或第三方兼容 API 配置"
+    },
+    "plan": {
+      "customApi": "自定义接口",
+      "apiKey": "API Key",
+      "credentials": "已配置凭证",
+      "credentialCount": "{{count}} 项凭证"
+    },
+    "detail": {
+      "signedInWith": "已登录（{{account}}）",
+      "signedIn": "已登录",
+      "signedInOAuth": "官方 OAuth 已登录",
+      "googleSignedIn": "Google 账户已登录",
+      "signedOut": "尚未登录",
+      "noCredentials": "尚未配置凭证",
+      "waitingLogin": "等待登录授权…",
+      "officialSignedInWith": "官方账号已登录（{{account}}）",
+      "officialSignedIn": "官方账号已登录",
+      "thirdParty": "第三方接口（{{host}}），非官方账号",
+      "customProviderWithHost": "自定义供应商（{{provider}} · {{host}}）",
+      "customProvider": "自定义供应商（{{provider}}）",
+      "customApiWithUrl": "自定义接口 ({{url}})",
+      "openaiApiKey": "已配置 OpenAI API Key",
+      "openaiApiKeyWithSuffix": "已配置 OpenAI API Key ({{suffix}})",
+      "openaiApiKeyAuthJson": "已配置 API Key（auth.json）",
+      "envOpenaiApiKey": "已配置环境变量 OPENAI_API_KEY",
+      "anthropicApiKey": "已配置 Anthropic API Key",
+      "anthropicKeyToken": "已配置 Anthropic API Key / Token",
+      "authTokenApiKey": "已配置认证 Token / API Key（非官方 OAuth 登录）",
+      "apiKeyToken": "已配置 API Key / Token",
+      "officialLocalCreds": "已检测到官方本地登录凭证",
+      "officialLocalAuthJson": "已检测到官方本地凭证（auth.json）",
+      "envApiKey": "已检测到环境变量 API Key",
+      "openCodeSignedInWith": "已登录 OpenCode 官方账号（{{account}}）",
+      "openCodeSignedInWithProviders": "已登录 OpenCode 官方账号（凭证：{{providers}}）",
+      "openCodeProvidersConfigured": "已配置供应商凭证：{{providers}}",
+      "openCodeNone": "尚未配置供应商凭证",
+      "openCodeConfigured": "已配置：{{providers}}",
+      "customApiNotFound": "未找到第三方 API 配置",
+      "withMore": "{{list}} 等 {{count}} 项"
+    }
+  },
   "botReasoningEffort": {
     "modelDefault": "模型默认",
     "unsupported": "当前模型不支持调节",

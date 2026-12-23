@@ -88,6 +88,12 @@ import {
   formatBotReasoningEffortLabel,
   reconcileBotReasoningEffortOnModelChange,
 } from "./bot-reasoning-effort.js";
+import {
+  localizeAuthDetail,
+  localizeAuthLabel,
+  localizeRuntimeDescription,
+  localizeRuntimeDisplayName,
+} from "../i18n/daemon-compat.js";
 import { AddMcpCatalogModal, CustomMcpModal, type McpPresetItem } from "./McpModals.js";
 import { BackgroundFxLayer } from "../bgfx/BackgroundFxLayer.js";
 import { isPondBgMode, triggerHeartDance, useBgFxPrefs } from "../bgfx/prefs.js";
@@ -1005,15 +1011,17 @@ export function SettingsPage(props: {
     const canLoginAction = Boolean(rt.canLogin || rt.loginCommand);
     const showLatestBadge =
       latestBadgeTarget === "all" || latestBadgeTarget === rt.type;
+    const authLabel = localizeAuthLabel(rt.authLabel);
+    const authDetail = localizeAuthDetail(rt.authDetail);
     const authBadgeLabel =
       hasAuthenticatedAccount
-        ? rt.authLabel || ts("runtimes.auth.authenticated")
+        ? authLabel || ts("runtimes.auth.authenticated")
         : rt.authStatus === "configured"
-          ? rt.authLabel || ts("runtimes.auth.configured")
+          ? authLabel || ts("runtimes.auth.configured")
           : rt.authStatus === "free"
-            ? rt.authLabel || ts("runtimes.auth.free")
+            ? authLabel || ts("runtimes.auth.free")
             : rt.authStatus === "unauthenticated"
-              ? rt.authLabel || ts("runtimes.auth.unauthenticated")
+              ? authLabel || ts("runtimes.auth.unauthenticated")
               : null;
     const loginButtonText = isLoggingIn
       ? preferTerminalLogin
@@ -1026,18 +1034,20 @@ export function SettingsPage(props: {
           : ts("runtimes.login.login");
     const loginButtonTitle =
       hasAuthenticatedAccount
-        ? rt.authDetail
-          ? ts("runtimes.login.titleSwitchAccountDetail", { detail: rt.authDetail })
+        ? authDetail
+          ? ts("runtimes.login.titleSwitchAccountDetail", { detail: authDetail })
           : ts("runtimes.login.titleSwitchAccount")
         : isCredentialCli
-          ? rt.authDetail
-            ? ts("runtimes.login.titleCredentialCliDetail", { detail: rt.authDetail })
+          ? authDetail
+            ? ts("runtimes.login.titleCredentialCliDetail", { detail: authDetail })
             : ts("runtimes.login.titleCredentialCli")
           : rt.authStatus === "configured"
-            ? rt.authDetail
-              ? ts("runtimes.login.titleConfiguredDetail", { detail: rt.authDetail })
+            ? authDetail
+              ? ts("runtimes.login.titleConfiguredDetail", { detail: authDetail })
               : ts("runtimes.login.titleConfigured")
             : ts("runtimes.login.titleDefault");
+    const runtimeName = localizeRuntimeDisplayName(rt.type, rt.displayName);
+    const runtimeDescription = localizeRuntimeDescription(rt.type, rt.description);
 
     return (
       <div key={rt.type} className="cli-row-wrap">
@@ -1048,7 +1058,7 @@ export function SettingsPage(props: {
 
           <div className="cli-row-info">
             <div className="cli-row-title-line">
-              <span className="cli-row-title">{rt.displayName || rt.type}</span>
+              <span className="cli-row-title">{runtimeName || rt.type}</span>
               {installed && rt.version && (
                 <span className="cli-version-badge mono">
                   {formatShortVersion(rt.version, ts("helpers.installed"))}
@@ -1057,7 +1067,7 @@ export function SettingsPage(props: {
               {installed && authBadgeLabel && rt.authStatus && rt.authStatus !== "unknown" && (
                 <span
                   className={`cli-auth-badge is-${rt.authStatus}`}
-                  title={rt.authDetail || authBadgeLabel}
+                  title={authDetail || authBadgeLabel}
                 >
                   {authBadgeLabel}
                 </span>
@@ -1071,10 +1081,10 @@ export function SettingsPage(props: {
                 <span className="cli-latest-badge">{ts("runtimes.row.latest")}</span>
               )}
             </div>
-            <div className="cli-row-sub mono" title={installed ? rt.binaryPath : rt.description}>
+            <div className="cli-row-sub mono" title={installed ? rt.binaryPath : runtimeDescription}>
               {installed
-                ? rt.binaryPath || rt.description || rt.type
-                : rt.description || rt.hint || rt.type}
+                ? rt.binaryPath || runtimeDescription || rt.type
+                : runtimeDescription || rt.hint || rt.type}
             </div>
           </div>
 
@@ -2028,7 +2038,7 @@ export function SettingsPage(props: {
               return {
                 value: rt,
                 label: getRuntimeDisplayName(rt),
-                sublabel: health?.description || rt,
+                sublabel: localizeRuntimeDescription(rt, health?.description || rt),
                 badge: health?.available ? ts("helpers.installed") : ts("helpers.notInstalled"),
                 icon: <RuntimeBrandIcon type={rt} size={14} />,
               };

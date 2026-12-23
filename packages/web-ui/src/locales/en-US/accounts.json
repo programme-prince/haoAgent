@@ -715,6 +715,53 @@
       "openAll": "All Bots · Usage details"
     }
   },
+  "daemon": {
+    "providerSubtitles": {
+      "codex-app": "Sign in to multiple OpenAI / ChatGPT accounts via isolated CODEX_HOME profiles or connect a third-party relay API, sharing skills and config",
+      "claude-sdk": "Sign in to multiple Anthropic accounts via isolated CLAUDE_CONFIG_DIR profiles or connect a third-party relay API, sharing skills/plugins and settings",
+      "antigravity": "Shares the Google account with the local agy CLI; switching also updates the local default agy credentials",
+      "opencode": "Manage multiple OpenCode provider credentials or third-party compatible API configs via isolated XDG directories"
+    },
+    "plan": {
+      "customApi": "Custom API",
+      "apiKey": "API Key",
+      "credentials": "Credentials configured",
+      "credentialCount": "{{count}} credentials"
+    },
+    "detail": {
+      "signedInWith": "Signed in ({{account}})",
+      "signedIn": "Signed in",
+      "signedInOAuth": "Signed in via official OAuth",
+      "googleSignedIn": "Google account signed in",
+      "signedOut": "Not signed in",
+      "noCredentials": "No credentials configured yet",
+      "waitingLogin": "Waiting for login authorization…",
+      "officialSignedInWith": "Official account signed in ({{account}})",
+      "officialSignedIn": "Official account signed in",
+      "thirdParty": "Third-party API ({{host}}), not an official account",
+      "customProviderWithHost": "Custom provider ({{provider}} · {{host}})",
+      "customProvider": "Custom provider ({{provider}})",
+      "customApiWithUrl": "Custom API ({{url}})",
+      "openaiApiKey": "OpenAI API Key configured",
+      "openaiApiKeyWithSuffix": "OpenAI API Key configured ({{suffix}})",
+      "openaiApiKeyAuthJson": "API Key configured (auth.json)",
+      "envOpenaiApiKey": "Environment variable OPENAI_API_KEY configured",
+      "anthropicApiKey": "Anthropic API Key configured",
+      "anthropicKeyToken": "Anthropic API Key / Token configured",
+      "authTokenApiKey": "Auth Token / API Key configured (not official OAuth sign-in)",
+      "apiKeyToken": "API Key / Token configured",
+      "officialLocalCreds": "Official local sign-in credentials detected",
+      "officialLocalAuthJson": "Official local credentials detected (auth.json)",
+      "envApiKey": "Environment variable API Key detected",
+      "openCodeSignedInWith": "Signed in to OpenCode official account ({{account}})",
+      "openCodeSignedInWithProviders": "Signed in to OpenCode official account (credentials: {{providers}})",
+      "openCodeProvidersConfigured": "Configured provider credentials: {{providers}}",
+      "openCodeNone": "No provider credentials configured yet",
+      "openCodeConfigured": "Configured: {{providers}}",
+      "customApiNotFound": "Third-party API configuration not found",
+      "withMore": "{{list}} (+{{count}} total)"
+    }
+  },
   "botReasoningEffort": {
     "modelDefault": "Model default",
     "unsupported": "The current model cannot be adjusted",
