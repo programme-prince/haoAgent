@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { tr } from "./i18n/tr.js";
 
 /**
  * User-tunable runtime theme accent color preferences.
@@ -31,15 +32,33 @@ export const THEME_ACCENT_PRESET_IDS = [
 
 export type ThemeAccentPresetId = (typeof THEME_ACCENT_PRESET_IDS)[number];
 
+/**
+ * `label` / `hint` are lazy getters: this module body runs before `initI18n()`,
+ * so resolving them eagerly would freeze the zh-CN text into the presets. Reading
+ * them at render time keeps a language switch working.
+ */
+function accentPreset(id: ThemeAccentPresetId, color: string): ThemeAccentPreset {
+  return {
+    id,
+    color,
+    get label() {
+      return tr(`common:settings.appearance.accent.presets.${id}`);
+    },
+    get hint() {
+      return tr(`common:settings.appearance.accent.hints.${id}`);
+    },
+  };
+}
+
 export const THEME_ACCENT_PRESETS: readonly ThemeAccentPreset[] = [
-  { id: "terracotta", label: "陶土橙", color: "#d97757", hint: "默认" },
-  { id: "cobalt", label: "钴海蓝", color: "#2563eb", hint: "沉稳清晰" },
-  { id: "emerald", label: "松石绿", color: "#059669", hint: "自然通透" },
-  { id: "violet", label: "鸢尾紫", color: "#7c3aed", hint: "灵感雅致" },
-  { id: "rose", label: "绯樱红", color: "#e11d48", hint: "鲜明克制" },
-  { id: "amber", label: "琥珀金", color: "#d97706", hint: "温润明亮" },
-  { id: "teal", label: "青瓷青", color: "#0d9488", hint: "冷静专注" },
-  { id: "slate", label: "石墨灰", color: "#475569", hint: "极简低饱和" },
+  accentPreset("terracotta", "#d97757"),
+  accentPreset("cobalt", "#2563eb"),
+  accentPreset("emerald", "#059669"),
+  accentPreset("violet", "#7c3aed"),
+  accentPreset("rose", "#e11d48"),
+  accentPreset("amber", "#d97706"),
+  accentPreset("teal", "#0d9488"),
+  accentPreset("slate", "#475569"),
 ];
 
 export interface ThemeAccentPrefs {

@@ -1,3 +1,5 @@
+import { tr } from "./i18n/tr.js";
+
 export interface DiffAnchor {
   path: string;
   side: "add" | "remove";
@@ -13,11 +15,13 @@ export type Annotate = (anchor: DiffAnchor) => void;
 
 // A combined Git diff can contain two patches for the same path and line.
 // Keep the current section and pre-image blob in both unified and split views.
+// "已暂存" / "未暂存" are literal section headers emitted by the daemon and must
+// match verbatim; only the fallback base label is localized.
 export function gitBases(rows: Array<string | undefined>, options: DiffAnchor["git"]) {
-  let base = options?.base ?? (options?.section === "staged" ? "HEAD" : "索引");
+  let base = options?.base ?? (options?.section === "staged" ? "HEAD" : tr("inspector:codeReferencesLib.indexBase"));
   let blob = "";
   return rows.map(meta => {
-    if (meta === "已暂存" || meta === "未暂存") base = meta === "已暂存" ? "HEAD" : "索引";
+    if (meta === "已暂存" || meta === "未暂存") base = meta === "已暂存" ? "HEAD" : tr("inspector:codeReferencesLib.indexBase");
     if (meta?.startsWith("diff --git ")) blob = "";
     const match = meta?.match(/^index ([a-f0-9]+)\.\./);
     if (match) blob = match[1];
@@ -30,8 +34,13 @@ export function isWorkspacePath(path: string) {
 }
 
 export function diffLabel(anchor: DiffAnchor) {
-  const position = anchor.line ? `:${anchor.line}` : ` · 片段第 ${anchor.fragment} 行`;
-  return `${anchor.path}${position} · ${anchor.side === "add" ? "新增侧" : "删除侧"}`;
+  const position = anchor.line
+    ? `:${anchor.line}`
+    : tr("inspector:codeReferencesLib.fragmentLine", { count: anchor.fragment });
+  const side = anchor.side === "add"
+    ? tr("inspector:codeReferencesLib.addedSide")
+    : tr("inspector:codeReferencesLib.removedSide");
+  return `${anchor.path}${position} · ${side}`;
 }
 
 export interface CodeSelection {
@@ -96,9 +105,15 @@ export function restoreReferences(sent: CodeReference[], current: CodeReference[
 export function formatReferences(refs: CodeReference[], stale: Set<string>) {
   return refs.map(ref => {
     const fence = "`".repeat((ref.text.match(/`+/g) ?? []).reduce<number>((n, run) => Math.max(n, run.length + 1), 3));
-    const flags = [!ref.annotation && ref.version !== ref.savedVersion && "引用时未保存", stale.has(ref.id) && "原片段可能已过期"];
-    const title = ref.annotation ? `Diff 批注 · ${locationLabel(ref)} · 基准 ${ref.annotation.base}` : `代码引用 · ${locationLabel(ref)}`;
-    return [title, `工作区 ${ref.workspace}`, ...flags.filter(Boolean),
-      `${fence}text\n${ref.text}\n${fence}`, ...(ref.annotation ? [`意见：${ref.annotation.comment}`] : [])].join("\n");
+    const flags = [
+      !ref.annotation && ref.version !== ref.savedVersion && tr("inspector:codeReferencesLib.unsavedAtReference"),
+      stale.has(ref.id) && tr("inspector:codeReferencesLib.fragmentStale"),
+    ];
+    const title = ref.annotation
+      ? tr("inspector:codeReferencesLib.annotationTitle", { location: locationLabel(ref), base: ref.annotation.base })
+      : tr("inspector:codeReferencesLib.referenceTitle", { location: locationLabel(ref) });
+    return [title, tr("inspector:codeReferencesLib.workspace", { workspace: ref.workspace }), ...flags.filter(Boolean),
+      `${fence}text\n${ref.text}\n${fence}`,
+      ...(ref.annotation ? [tr("inspector:codeReferencesLib.comment", { comment: ref.annotation.comment })] : [])].join("\n");
   }).join("\n\n");
 }

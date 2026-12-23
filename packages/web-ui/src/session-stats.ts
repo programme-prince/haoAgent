@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ChannelSessionStats, CostCurrency, CostSource } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
 
 const STORAGE_KEY = "haoagent.costCurrency";
 export const FALLBACK_USD_TO_CNY_RATE = 7.25;
@@ -56,19 +57,19 @@ export function useCostCurrency(): [CostCurrency, () => void] {
 }
 
 export function formatSessionDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "0秒";
-  if (ms < 1000) return "<1秒";
+  if (!Number.isFinite(ms) || ms <= 0) return tr("misc:usageLib.zeroSeconds");
+  if (ms < 1000) return tr("misc:usageLib.underOneSecond");
   const totalSec = Math.round(ms / 1000);
-  if (totalSec < 60) return `${totalSec}秒`;
+  if (totalSec < 60) return tr("misc:usageLib.seconds", { count: totalSec });
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  return `${mins}分${secs}秒`;
+  return tr("misc:usageLib.minutesSeconds", { mins, secs });
 }
 
 export function formatTtft(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms) || ms < 0) return "--";
   if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}秒`;
+  if (ms < 60_000) return tr("misc:usageLib.secondsDecimal", { count: (ms / 1000).toFixed(1) });
   return formatSessionDuration(ms);
 }
 
@@ -112,10 +113,10 @@ export function formatCacheHitRate(rate: number | null): string {
 }
 
 export function formatCostSourceLabel(source: CostSource): string {
-  if (source === "reported") return "官方实报";
-  if (source === "catalog") return "官方目录";
-  if (source === "builtin") return "官方标价";
-  return "未收录单价";
+  if (source === "reported") return tr("misc:usageLib.sourceReported");
+  if (source === "catalog") return tr("misc:usageLib.sourceCatalog");
+  if (source === "builtin") return tr("misc:usageLib.sourceBuiltin");
+  return tr("misc:usageLib.sourceUnpriced");
 }
 
 export function buildCostBreakdownTooltip(
@@ -128,22 +129,30 @@ export function buildCostBreakdownTooltip(
   if (stats.totalCostUsd !== null) {
     const main = formatCostAmount(stats.totalCostUsd, currency, rate);
     const alt = formatCostAmount(stats.totalCostUsd, altCurrency, rate);
-    lines.push(`官方标价估算：${main}（${alt}）`);
+    lines.push(tr("misc:usageLib.estimate", { main, alt }));
   } else {
-    lines.push("暂无匹配到官方单价的模型");
+    lines.push(tr("misc:usageLib.noPricedModels"));
   }
   if (stats.byModel.length > 0) {
     for (const item of stats.byModel.slice(0, 6)) {
       const priceStr = formatCostAmount(item.costUsd, currency, rate);
-      lines.push(`${item.model}：${priceStr}（${formatCostSourceLabel(item.costSource)}）`);
+      lines.push(tr("misc:usageLib.modelLine", {
+        model: item.model,
+        price: priceStr,
+        source: formatCostSourceLabel(item.costSource),
+      }));
     }
     if (stats.byModel.length > 6) {
-      lines.push(`…共 ${stats.byModel.length} 个模型`);
+      lines.push(tr("misc:usageLib.moreModels", { count: stats.byModel.length }));
     }
   }
   if (stats.hasUnpricedModels) {
-    lines.push(`未含无官方单价模型：${stats.unpricedModels.join("、")}`);
+    lines.push(tr("misc:usageLib.unpricedModels", {
+      models: stats.unpricedModels.join(tr("misc:usageLib.listSeparator")),
+    }));
   }
-  lines.push(`点击切换 ${currency === "CNY" ? "美元 ($)" : "人民币 (¥)"}`);
+  lines.push(currency === "CNY"
+    ? tr("misc:usageLib.switchToUsd")
+    : tr("misc:usageLib.switchToCny"));
   return lines.join("\n");
 }

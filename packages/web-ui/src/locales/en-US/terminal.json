@@ -550,5 +550,10 @@
       "notFound": "Target active terminal not found in local desktop window",
       "wslMissing": "WSL distribution not detected. Install it and restart, or choose another shell."
     }
+  },
+  "terminalLib": {
+    "exitReadonlySnapshot": "The original terminal exited (read-only history snapshot)",
+    "exitReadonlyHistory": "The original terminal process ended (read-only history snapshot; history is not replayed)",
+    "systemMonoFont": "System monospace"
   }
 }

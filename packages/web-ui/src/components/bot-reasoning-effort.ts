@@ -8,6 +8,7 @@ import {
   type RuntimeType,
 } from "@haoagent/shared";
 import type { InspectorSelectOption } from "./InspectorSelect.js";
+import { tr } from "../i18n/tr.js";
 
 export interface BotReasoningEffortState {
   effectiveModel?: RuntimeModelOption;
@@ -72,20 +73,20 @@ export function buildBotReasoningEffortState(input: {
   const selectOptions: InspectorSelectOption[] = [
     {
       value: "",
-      label: supportsEffort ? "模型默认" : "当前模型不支持调节",
+      label: supportsEffort ? tr("accounts:botReasoningEffort.modelDefault") : tr("accounts:botReasoningEffort.unsupported"),
       sublabel: supportsEffort
         ? defaultEffortLabel
-          ? `跟随模型默认思考强度（当前：${defaultEffortLabel}）`
-          : "跟随模型 / CLI 默认思考强度"
-        : "当前模型未提供可选的思考强度档位",
+          ? tr("accounts:botReasoningEffort.followModelDefault", { effort: defaultEffortLabel })
+          : tr("accounts:botReasoningEffort.followCliDefault")
+        : tr("accounts:botReasoningEffort.noEffortOptions"),
     },
     ...(hasCustomSavedEffort && configuredEffort
       ? [
           {
             value: configuredEffort,
             label: formatBotReasoningEffortLabel(configuredEffort),
-            sublabel: `${configuredEffort}（当前模型未声明此档位，建议重新选择）`,
-            badge: "当前已存",
+            sublabel: tr("accounts:botReasoningEffort.unavailableConfigured", { effort: configuredEffort }),
+            badge: tr("accounts:botReasoningEffort.currentBadge"),
           },
         ]
       : []),
@@ -98,20 +99,20 @@ export function buildBotReasoningEffortState(input: {
         value: opt.id,
         label: meta.label,
         sublabel: meta.nativeDescription || meta.desc || opt.id,
-        badge: opt.id === defaultEffortId ? "默认" : undefined,
+        badge: opt.id === defaultEffortId ? tr("accounts:botReasoningEffort.defaultBadge") : undefined,
       };
     }),
   ];
 
   let displayValue: string;
   if (!supportsEffort && !configuredEffort) {
-    displayValue = "当前模型不支持调节";
+    displayValue = tr("accounts:botReasoningEffort.unsupported");
   } else if (configuredEffort) {
     displayValue = formatBotReasoningEffortLabel(configuredEffort, effortOptions);
   } else if (defaultEffortLabel) {
-    displayValue = `模型默认（${defaultEffortLabel}）`;
+    displayValue = tr("accounts:botReasoningEffort.modelDefaultWithEffort", { effort: defaultEffortLabel });
   } else {
-    displayValue = "模型默认";
+    displayValue = tr("accounts:botReasoningEffort.modelDefault");
   }
 
   return {

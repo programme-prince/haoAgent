@@ -714,5 +714,16 @@
       "overview": "活跃日平均用量 {{avg}} Token",
       "openAll": "全部 Bot · 用量明细"
     }
+  },
+  "botReasoningEffort": {
+    "modelDefault": "模型默认",
+    "unsupported": "当前模型不支持调节",
+    "followModelDefault": "跟随模型默认思考强度（当前：{{effort}}）",
+    "followCliDefault": "跟随模型 / CLI 默认思考强度",
+    "noEffortOptions": "当前模型未提供可选的思考强度档位",
+    "unavailableConfigured": "{{effort}}（当前模型未声明此档位，建议重新选择）",
+    "currentBadge": "当前已存",
+    "defaultBadge": "默认",
+    "modelDefaultWithEffort": "模型默认（{{effort}}）"
   }
 }

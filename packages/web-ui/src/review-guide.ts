@@ -1,4 +1,5 @@
 import { type DiffAnchor, contentVersion, gitBases, isWorkspacePath } from "./code-references.js";
+import { tr } from "./i18n/tr.js";
 import { parseUnifiedDiff } from "./components/git-utils.js";
 import { fileChangeRows } from "./file-changes.js";
 import type { SessionFileChange } from "./session-changes.js";
@@ -13,7 +14,7 @@ export function guideAllowed(path: string) {
 export function sessionRows(file: SessionFileChange) {
   return file.changes.flatMap((change, i) => {
     const version = contentVersion(change.lines.join("\n"));
-    const base = `会话补丁 ${i + 1} · ${version}`;
+    const base = tr("editor:reviewGuideLib.sessionPatch", { index: i + 1, version });
     return fileChangeRows(change).map((row, j) => {
       const anchor: DiffAnchor | undefined = row.kind === "add" || row.kind === "remove" ? {
         path: file.relPath, side: row.kind, line: row.oldNumber ?? row.newNumber,

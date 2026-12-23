@@ -5,6 +5,8 @@
  * Dotfiles (".gitignore") and names without an extension select everything,
  * because there is no meaningful base/extension split to preserve.
  */
+import { tr } from "./i18n/tr.js";
+
 export function baseNameSelection(name: string): [number, number] {
   const dot = name.lastIndexOf(".");
   // A leading dot is a dotfile and a trailing dot is a typo, not an extension.
@@ -21,8 +23,8 @@ export type RenameValidation = { ok: true; name: string } | { ok: false; error: 
  */
 export function validateRename(raw: string, current: string): RenameValidation {
   const name = raw.trim();
-  if (!name) return { ok: false, error: "名称不能为空" };
-  if (/[\\/]/.test(name)) return { ok: false, error: "名称不能包含斜杠" };
+  if (!name) return { ok: false, error: tr("git:gitLib.renameEmpty") };
+  if (/[\\/]/.test(name)) return { ok: false, error: tr("git:gitLib.renameNoSlash") };
   if (name === current) return { ok: false, error: "" };
   return { ok: true, name };
 }

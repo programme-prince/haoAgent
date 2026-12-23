@@ -523,5 +523,32 @@
       "confirmDeleteGroup": "再次点击确认删除群组",
       "deleteGroup": "删除群组"
     }
+  },
+  "codeHighlightLib": {
+    "plainText": "纯文本",
+    "log": "日志"
+  },
+  "toolOutputsLib": {
+    "commandOutput": "命令输出",
+    "chars": "{{count}} 字符"
+  },
+  "codeReferencesLib": {
+    "indexBase": "索引",
+    "fragmentLine": " · 片段第 {{count}} 行",
+    "addedSide": "新增侧",
+    "removedSide": "删除侧",
+    "unsavedAtReference": "引用时未保存",
+    "fragmentStale": "原片段可能已过期",
+    "annotationTitle": "Diff 批注 · {{location}} · 基准 {{base}}",
+    "referenceTitle": "代码引用 · {{location}}",
+    "workspace": "工作区 {{workspace}}",
+    "comment": "意见：{{comment}}"
+  },
+  "fileChangesLib": {
+    "pendingChange": "待确认变更",
+    "write": "写入",
+    "edit": "编辑",
+    "delete": "删除",
+    "editSingleSample": "编辑（单处示例）"
   }
 }

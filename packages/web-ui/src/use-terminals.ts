@@ -12,6 +12,7 @@ import type {
 } from "@haoagent/shared";
 
 import { shellNames } from "./terminal-preferences.js";
+import { tr } from "./i18n/tr.js";
 import { confirmDialog } from "./app-dialog.js";
 import { splitPane, removePane, resizeSplit, type Layout, type Axis } from "./terminal-layout.js";
 import { createInitialTerminalActivity, paneHasRunningWork, pickHighestPriorityActivity } from "./terminal-status.js";
@@ -90,7 +91,7 @@ export function useTerminals(
     const pane = g.panes.find(p => p.id === g.focus)!;
     return {
       ...g,
-      title: pane.title + (g.panes.length > 1 ? ` · ${g.panes.length} 窗格` : ""),
+      title: pane.title + (g.panes.length > 1 ? tr("chat:terminalClose.paneCount", { count: g.panes.length }) : ""),
       pid: pane.pid,
       status: g.panes.find(p => p.status !== "exited")?.status ?? "exited",
       activity: pickHighestPriorityActivity(g.panes.map(p => p.activity)),
@@ -144,7 +145,7 @@ export function useTerminals(
               ? {
                   state: reconciled.pane.code === 0 ? "completed" : "error",
                   source: "structured",
-                  reason: reconciled.pane.error || "原终端已退出（只读历史快照）",
+                  reason: reconciled.pane.error || tr("terminal:terminalLib.exitReadonlySnapshot"),
                   unread: false,
                   updatedAt: reconciled.pane.savedAt,
                 }
@@ -255,9 +256,9 @@ export function useTerminals(
     if (
       pane &&
       paneHasRunningWork(pane) &&
-      !(await confirmDialog("结束此窗格？其中运行的命令将停止。", {
-        title: "结束终端窗格",
-        confirmLabel: "结束窗格",
+      !(await confirmDialog(tr("chat:terminalClose.closePaneMessage"), {
+        title: tr("chat:terminalClose.closePaneTitle"),
+        confirmLabel: tr("chat:terminalClose.closePaneConfirm"),
         danger: true,
       }))
     ) {
@@ -306,7 +307,7 @@ export function useTerminals(
     const mode: TerminalAgentSessionMode = options.mode === "resume" && options.resumeSessionId ? "resume" : "new";
     const displayName = agentDisplayNames[options.agent];
     const id = crypto.randomUUID();
-    const title = `${displayName}${mode === "resume" ? " · 续接" : ""} ${++counter.current}`;
+    const title = `${displayName}${mode === "resume" ? tr("chat:terminalClose.resumeSuffix") : ""} ${++counter.current}`;
     const pane: Pane = {
       id,
       channelId,
@@ -341,11 +342,11 @@ export function useTerminals(
       count &&
       !(await confirmDialog(
         count === 1
-          ? "结束 1 个正在运行的终端？其中运行的命令将停止。"
-          : `结束 ${count} 个正在运行的终端？其中运行的命令将停止。`,
+          ? tr("chat:terminalClose.singleRunning")
+          : tr("chat:terminalClose.multipleRunning", { count }),
         {
-          title: "结束终端",
-          confirmLabel: "结束终端",
+          title: tr("chat:terminalClose.closeTitle"),
+          confirmLabel: tr("chat:terminalClose.closeConfirm"),
           danger: true,
         }
       ))

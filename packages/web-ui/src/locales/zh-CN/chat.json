@@ -505,5 +505,44 @@
     "cancel": "取消",
     "deleting": "删除中...",
     "confirm": "确认删除"
+  },
+  "archivedLib": {
+    "untitled": "未命名会话",
+    "justNow": "刚刚",
+    "minutesAgo": "{{count}} 分钟前",
+    "hoursAgo": "{{count}} 小时前",
+    "daysAgo": "{{count}} 天前",
+    "monthDay": "{{month}}月{{day}}日",
+    "yearMonthDay": "{{year}}年{{month}}月{{day}}日",
+    "today": "今天",
+    "yesterday": "昨天",
+    "week": "近 7 天",
+    "earlier": "更早"
+  },
+  "sidebarSessions": {
+    "homeDir": "主目录",
+    "collapseSubsessions": "收起分会话 ({{count}})",
+    "subsessionCount": "{{count}} 个分会话",
+    "attentionCount": "{{count}} 个等待处理",
+    "busyCount": "{{count}} 个运行中",
+    "clickToExpand": "点击展开"
+  },
+  "remoteCli": {
+    "unsupportedRuntime": "当前引擎不支持远端 CLI，请切换引擎。",
+    "unauthenticated": "请在远程终端登录 CLI 后刷新。",
+    "notInstalled": "远端未安装此引擎，请安装后刷新。",
+    "hostDisconnected": "远程主机未连接",
+    "probeFailed": "远端 CLI 探测失败，请检查 SSH 连接后刷新。"
+  },
+  "terminalClose": {
+    "paneCount": " · {{count}} 窗格",
+    "resumeSuffix": " · 续接",
+    "singleRunning": "结束 1 个正在运行的终端？其中运行的命令将停止。",
+    "multipleRunning": "结束 {{count}} 个正在运行的终端？其中运行的命令将停止。",
+    "closePaneMessage": "结束此窗格？其中运行的命令将停止。",
+    "closePaneTitle": "结束终端窗格",
+    "closePaneConfirm": "结束窗格",
+    "closeTitle": "结束终端",
+    "closeConfirm": "结束终端"
   }
 }

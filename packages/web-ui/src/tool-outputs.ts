@@ -4,6 +4,7 @@ import type {
   ToolOutputStatus,
   WsServerEnvelope,
 } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
 
 export const CLIENT_OUTPUT_MAX_CHARS = 256 * 1024;
 const INLINE_PREVIEW_MAX_CHARS = 4000;
@@ -76,9 +77,9 @@ export function unwrapCommandLabel(raw: string): string {
   return inner.replace(/\s+/g, " ");
 }
 
-export function shortCommandTitle(command: string, fallback = "命令输出"): string {
+export function shortCommandTitle(command: string, fallback?: string): string {
   const clean = unwrapCommandLabel(command) || command.replace(/\s+/g, " ").trim();
-  if (!clean) return fallback;
+  if (!clean) return fallback ?? tr("inspector:toolOutputsLib.commandOutput");
   return clean.length > 26 ? `${clean.slice(0, 26)}…` : clean;
 }
 
@@ -125,7 +126,7 @@ export function formatInlineOutputPreview(raw: string): { text: string; clipped:
 }
 
 export function formatByteCount(chars: number): string {
-  if (chars < 1024) return `${chars} 字符`;
+  if (chars < 1024) return tr("inspector:toolOutputsLib.chars", { count: chars });
   if (chars < 1024 * 1024) return `${(chars / 1024).toFixed(1)} KB`;
   return `${(chars / (1024 * 1024)).toFixed(2)} MB`;
 }

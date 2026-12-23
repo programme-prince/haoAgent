@@ -1,9 +1,18 @@
 import { diffArrays } from "diff";
 import type { ToolCallSnapshot } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
+
+export type FileChangeVerb = "write" | "edit" | "delete" | "pending" | "editSingleSample";
 
 export interface FileChange {
   path: string;
+  /**
+   * Display label. This is localized text, so never compare against it; branch on
+   * `verb` instead (see `ActivityTrace.tsx`).
+   */
   label: string;
+  /** Language-independent kind of change, for logic and styling. */
+  verb?: FileChangeVerb;
   lines: string[];
   startsAtFileBeginning?: boolean;
   // A historical Write may contain only the new contents, with no previous version.
@@ -26,11 +35,20 @@ function replacement(before: string, after: string): string[] {
 export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
   const { args, filePatch } = tool;
   if (tool.status === "error") return [];
-  if (filePatch) return [{
-    path: filePatch.path, lines: filePatch.lines,
-    label: filePatch.staged ? "待确认变更" : filePatch.kind === "create" ? "写入" : "编辑",
-    startsAtFileBeginning: filePatch.kind === "create",
-  }];
+  if (filePatch) {
+    const verb: FileChangeVerb = filePatch.staged
+      ? "pending"
+      : filePatch.kind === "create" ? "write" : "edit";
+    return [{
+      path: filePatch.path, lines: filePatch.lines, verb,
+      label: verb === "pending"
+        ? tr("inspector:fileChangesLib.pendingChange")
+        : verb === "write"
+          ? tr("inspector:fileChangesLib.write")
+          : tr("inspector:fileChangesLib.edit"),
+      startsAtFileBeginning: filePatch.kind === "create",
+    }];
+  }
   if (tool.toolName === "fileChange" && Array.isArray(args.changes)) {
     return args.changes.flatMap(change => {
       if (typeof change?.diff !== "string" || typeof change.path !== "string") return [];
@@ -42,8 +60,13 @@ export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
       else if (kind === "add" || kind === "delete") {
         lines = lines.map(line => (kind === "add" ? "+" : "-") + line);
       }
-      return [{ path: change.kind?.move_path ?? change.kind?.movePath ?? change.path, lines,
-        label: kind === "add" ? "写入" : kind === "delete" ? "删除" : "编辑",
+      const verb: FileChangeVerb = kind === "add" ? "write" : kind === "delete" ? "delete" : "edit";
+      return [{ path: change.kind?.move_path ?? change.kind?.movePath ?? change.path, lines, verb,
+        label: verb === "write"
+          ? tr("inspector:fileChangesLib.write")
+          : verb === "delete"
+            ? tr("inspector:fileChangesLib.delete")
+            : tr("inspector:fileChangesLib.edit"),
         startsAtFileBeginning: kind === "add" || kind === "delete" }];
     });
   }
@@ -53,13 +76,17 @@ export function fileChanges(tool: ToolCallSnapshot): FileChange[] {
   const content = typeof args.content === "string" ? args.content : typeof args.Content === "string" ? args.Content : undefined;
   if ((name === "write" || name === "write_file" || name === "write_to_file") && content !== undefined) {
     const created = /file created successfully/i.test(tool.resultPreview ?? "");
-    return [{ path, label: "写入", lines: linesOf(content).map(l => "+" + l),
+    return [{ path, verb: "write", label: tr("inspector:fileChangesLib.write"), lines: linesOf(content).map(l => "+" + l),
       contentsOnly: !created, startsAtFileBeginning: true }];
   }
   if (name === "edit" || name === "edit_file" || name === "multiedit") {
     const edits = name === "multiedit" && Array.isArray(args.edits) ? args.edits : [args];
     if (!edits.every(e => typeof e?.old_string === "string" && typeof e.new_string === "string")) return [];
-    return [{ path, label: edits.some(e => e.replace_all) ? "编辑（单处示例）" : "编辑",
+    const verb: FileChangeVerb = edits.some(e => e.replace_all) ? "editSingleSample" : "edit";
+    return [{ path, verb,
+      label: verb === "editSingleSample"
+        ? tr("inspector:fileChangesLib.editSingleSample")
+        : tr("inspector:fileChangesLib.edit"),
       lines: edits.flatMap(e => replacement(e.old_string, e.new_string)) }];
   }
   return [];

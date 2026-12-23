@@ -5,6 +5,7 @@ import type { CodeReference } from "./code-references.js";
 import type { OpenFileTab } from "./components/FileEditorPane.js";
 import type { SideSource } from "./components/SideChatPanel.js";
 import type { Group } from "./use-terminals.js";
+import { tr } from "./i18n/tr.js";
 import "./session-window.css";
 
 declare global {
@@ -43,7 +44,7 @@ async function pack(id: string, view: View): Promise<WindowHandoff> {
       data = new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("无法移交附件，请检查源文件"));
+        reader.onerror = () => reject(new Error(tr("misc:miscLib.attachHandoverFailed")));
         reader.readAsDataURL(file);
       });
       encoded.set(file, data);
@@ -91,7 +92,7 @@ export function useSessionWindow(options: {
   async function move() {
     if (!host || locked.current) return;
     const state = current.current;
-    if ((!state.ready && !child) || state.busy() || !ownsSession(state.channel)) return state.error("正在处理输入，请稍后再移交窗口");
+    if ((!state.ready && !child) || state.busy() || !ownsSession(state.channel)) return state.error(tr("misc:miscLib.sessionWindowBusy"));
     locked.current = true;
     setMoving(true);
     document.getElementById("root")!.inert = true;
@@ -102,7 +103,7 @@ export function useSessionWindow(options: {
       const view = state.snapshot();
       // Only the main desktop owns SSH sockets. A detached window cannot reattach them as local PTYs.
       if (view.groups.some(group => group.panes.some(pane => pane.hostId)))
-        return state.error("请先关闭当前会话中的 SSH 终端，再弹出会话");
+        return state.error(tr("misc:miscLib.closeSshFirst"));
       const data = await pack(state.channel, view);
       if (child) await host.release(data);
       else await host.open(data);
@@ -127,7 +128,7 @@ export function useSessionWindow(options: {
         setOwners(detached);
       } else if (event.action === "restore") {
         state.restore(event.handoff.channelId, unpack(event.handoff));
-        if (event.crashed) state.error("独立窗口异常退出，已接管最近的草稿，请核对未发送内容");
+        if (event.crashed) state.error(tr("misc:miscLib.windowCrashed"));
       } else if (event.action === "collect") report(event.probe);
       else void move();
     });

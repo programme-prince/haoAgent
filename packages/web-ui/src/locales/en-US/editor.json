@@ -275,5 +275,19 @@
     "skip": "Skip",
     "prev": "Previous",
     "submitting": "Submitting…"
+  },
+  "reviewGuideLib": {
+    "sessionPatch": "Session patch {{index}} · {{version}}"
+  },
+  "editorLib": {
+    "readFailed": "Failed to read \"{{label}}\"",
+    "readOriginalFailed": "Failed to read the original image (HTTP {{status}})",
+    "originalEmpty": "The original image file is empty",
+    "decodeFailed": "Image decoding failed",
+    "noCanvasContext": "Could not create a canvas context",
+    "exportPngFailed": "Could not export a PNG image",
+    "clipboardUnsupported": "This environment cannot copy images to the clipboard directly",
+    "readOriginalFailedShort": "Failed to read the original image",
+    "imageDownloadName": "image"
   }
 }

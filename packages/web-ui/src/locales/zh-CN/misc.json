@@ -337,5 +337,69 @@
   "panelResize": {
     "resizeLeft": "调整左侧栏宽度",
     "resizeRight": "调整右侧栏宽度"
+  },
+  "usageLib": {
+    "zeroSeconds": "0秒",
+    "underOneSecond": "<1秒",
+    "seconds": "{{count}}秒",
+    "minutesSeconds": "{{mins}}分{{secs}}秒",
+    "secondsDecimal": "{{count}}秒",
+    "sourceReported": "官方实报",
+    "sourceCatalog": "官方目录",
+    "sourceBuiltin": "官方标价",
+    "sourceUnpriced": "未收录单价",
+    "estimate": "官方标价估算：{{main}}（{{alt}}）",
+    "noPricedModels": "暂无匹配到官方单价的模型",
+    "modelLine": "{{model}}：{{price}}（{{source}}）",
+    "moreModels": "…共 {{count}} 个模型",
+    "unpricedModels": "未含无官方单价模型：{{models}}",
+    "listSeparator": "、",
+    "switchToUsd": "点击切换 美元 ($)",
+    "switchToCny": "点击切换 人民币 (¥)"
+  },
+  "cliUpdateLib": {
+    "installed": "已安装",
+    "noneDetected": "尚未检测到已安装的智能体 CLI",
+    "updatesAvailable": "发现 {{count}} 个智能体 CLI 可更新，可在右下角下载更新",
+    "fetchFailed": "未能获取最新版本信息，请检查网络或代理后重试",
+    "allLatest": "已安装的智能体 CLI 均为最新版本",
+    "updateAction": "更新",
+    "installAction": "安装",
+    "execDone": "执行完成",
+    "execFailed": "执行失败",
+    "updateDone": "{{name}} {{action}}完成{{version}}",
+    "versionSuffix": "（{{version}}）",
+    "updateIncomplete": "更新未完成，请前往设置查看完整日志",
+    "installIncomplete": "安装未完成，请查看执行日志",
+    "actionIncomplete": "{{name}} {{action}}未完成，请查看详情",
+    "actionFailed": "{{name}} {{action}}失败：{{message}}",
+    "batchDone": "已完成 {{count}} 个智能体 CLI 更新",
+    "batchPartial": "已更新 {{done}}/{{total}} 个智能体 CLI，部分更新失败请查看详情"
+  },
+  "remoteHostsLib": {
+    "channelClosedReconnect": "认证通道已关闭，请重新连接",
+    "channelClosed": "认证通道已关闭",
+    "readHostFailed": "无法读取远程主机，请重试",
+    "authTimeout": "等待认证回复超时",
+    "sendAuthFailed": "无法发送认证回复",
+    "channelDisconnected": "认证通道已断开",
+    "desktopOnlyHint": "请在启动后台服务的桌面主窗口使用远程主机。若刚更新，请完全退出并重新打开 haoAgent。",
+    "channelDisconnectedReconnect": "认证通道已断开，请重新连接",
+    "openChannelFailed": "无法打开认证通道，请重试"
+  },
+  "composerAssistLib": {
+    "suggestFailed": "生成建议失败",
+    "enhanceDisabled": "提示词增强已关闭，可在设置 → 外观中开启",
+    "emptyDraft": "请先写下草稿，再按 Ctrl+J 增强",
+    "draftTooLong": "草稿超过 {{max}} 字，暂不支持增强",
+    "enhanceFailed": "增强失败",
+    "draftChanged": "草稿在增强期间已修改，未替换；可复制下方结果手动粘贴"
+  },
+  "miscLib": {
+    "sessionWindowBusy": "正在处理输入，请稍后再移交窗口",
+    "closeSshFirst": "请先关闭当前会话中的 SSH 终端，再弹出会话",
+    "windowCrashed": "独立窗口异常退出，已接管最近的草稿，请核对未发送内容",
+    "attachHandoverFailed": "无法移交附件，请检查源文件",
+    "outsideWorkspace": "此文件位于工作区外，可在桌面端定位：{{path}}"
   }
 }

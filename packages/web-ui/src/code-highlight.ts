@@ -1,6 +1,7 @@
 import hljs from "highlight.js/lib/common";
 import dockerfileLang from "highlight.js/lib/languages/dockerfile";
 import powershellLang from "highlight.js/lib/languages/powershell";
+import { tr } from "./i18n/tr.js";
 
 if (!hljs.getLanguage("powershell")) {
   hljs.registerLanguage("powershell", powershellLang);
@@ -11,7 +12,10 @@ if (!hljs.getLanguage("dockerfile")) {
 
 interface LanguageMeta {
   hljsLang: string;
-  label: string;
+  /** Display name. Entries with a `labelKey` fill this in at call time. */
+  label?: string;
+  /** Locale key resolved at call time; language names without a key are proper nouns. */
+  labelKey?: string;
 }
 
 const EXT_LANG_MAP: Record<string, LanguageMeta> = {
@@ -77,9 +81,13 @@ const EXT_LANG_MAP: Record<string, LanguageMeta> = {
   patch: { hljsLang: "diff", label: "Patch" },
   md: { hljsLang: "markdown", label: "Markdown" },
   markdown: { hljsLang: "markdown", label: "Markdown" },
-  txt: { hljsLang: "plaintext", label: "纯文本" },
-  log: { hljsLang: "plaintext", label: "日志" },
+  txt: { hljsLang: "plaintext", labelKey: "inspector:codeHighlightLib.plainText" },
+  log: { hljsLang: "plaintext", labelKey: "inspector:codeHighlightLib.log" },
 };
+
+function resolveLabel(meta: LanguageMeta): LanguageMeta {
+  return meta.labelKey ? { ...meta, label: tr(meta.labelKey) } : meta;
+}
 
 export function detectLanguage(fileName: string): LanguageMeta {
   const lower = fileName.split(/[\\/]/).pop()!.toLowerCase();
@@ -98,9 +106,9 @@ export function detectLanguage(fileName: string): LanguageMeta {
   const dotIdx = lower.lastIndexOf(".");
   if (dotIdx > 0 && dotIdx < lower.length - 1) {
     const ext = lower.slice(dotIdx + 1);
-    if (EXT_LANG_MAP[ext]) return EXT_LANG_MAP[ext];
+    if (EXT_LANG_MAP[ext]) return resolveLabel(EXT_LANG_MAP[ext]);
   }
-  return { hljsLang: "plaintext", label: "纯文本" };
+  return resolveLabel({ hljsLang: "plaintext", labelKey: "inspector:codeHighlightLib.plainText" });
 }
 
 function escapeHtml(raw: string): string {

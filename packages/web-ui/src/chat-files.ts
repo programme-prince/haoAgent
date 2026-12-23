@@ -1,4 +1,5 @@
 import type { BotFileNode, ToolCallSnapshot } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
 
 export function indexProject(root: string, tree: BotFileNode[]) {
   const key = (value: string) => /^[a-z]:/i.test(root) ? value.toLowerCase() : value;
@@ -110,7 +111,7 @@ export function planChatFileOpen(opts: {
   }
   return {
     action: "toast",
-    message: `此文件位于工作区外，可在桌面端定位：${opts.absolutePath}`,
+    message: tr("misc:miscLib.outsideWorkspace", { path: opts.absolutePath }),
   };
 }
 

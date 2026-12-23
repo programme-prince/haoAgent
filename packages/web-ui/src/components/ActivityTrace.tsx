@@ -822,16 +822,17 @@ function FileChangePreview({ change, files, status }: { change: FileChange; file
   const pathLabel = root && normalizedPath.toLowerCase().startsWith(root.toLowerCase() + "/")
     ? normalizedPath.slice(root.length + 1)
     : path.replaceAll("\\", "/");
+  // Branch on the language-independent `verb`; `change.label` is localized text.
   const changeVerb =
-    change.label === "写入"
+    change.verb === "write"
       ? t("trace.toolSteps.writeFile")
-      : change.label === "编辑"
+      : change.verb === "edit"
         ? t("trace.toolSteps.editFile")
-        : change.label === "删除"
+        : change.verb === "delete"
           ? t("trace.toolSteps.deleteFile")
-          : change.label === "待确认变更"
+          : change.verb === "pending"
             ? t("trace.toolSteps.pendingChange")
-            : change.label === "编辑（单处示例）"
+            : change.verb === "editSingleSample"
               ? t("trace.toolSteps.editSingleSample")
               : change.label;
   return (
@@ -853,7 +854,7 @@ function FileChangePreview({ change, files, status }: { change: FileChange; file
           </>}
         </span>}
       />
-      {open && <div className="file-change" data-write={change.label === "写入" || undefined}>
+      {open && <div className="file-change" data-write={change.verb === "write" || undefined}>
         <div className="file-change-bar">
           {target && files ? <button type="button" className="chat-file-link" title={target} onClick={() => files.open(target)}>{pathLabel}</button>
             : <span title={path}>{pathLabel}</span>}

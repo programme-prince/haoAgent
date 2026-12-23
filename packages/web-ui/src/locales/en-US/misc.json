@@ -337,5 +337,69 @@
   "panelResize": {
     "resizeLeft": "Resize left sidebar",
     "resizeRight": "Resize right panel"
+  },
+  "usageLib": {
+    "zeroSeconds": "0s",
+    "underOneSecond": "<1s",
+    "seconds": "{{count}}s",
+    "minutesSeconds": "{{mins}}m{{secs}}s",
+    "secondsDecimal": "{{count}}s",
+    "sourceReported": "Official reported",
+    "sourceCatalog": "Official catalog",
+    "sourceBuiltin": "Official list price",
+    "sourceUnpriced": "No list price",
+    "estimate": "Estimated at list price: {{main}} ({{alt}})",
+    "noPricedModels": "No model matched an official list price",
+    "modelLine": "{{model}}: {{price}} ({{source}})",
+    "moreModels": "…{{count}} models in total",
+    "unpricedModels": "Excludes models without a list price: {{models}}",
+    "listSeparator": ", ",
+    "switchToUsd": "Click to switch to USD ($)",
+    "switchToCny": "Click to switch to CNY (¥)"
+  },
+  "cliUpdateLib": {
+    "installed": "Installed",
+    "noneDetected": "No installed agent CLI detected yet",
+    "updatesAvailable": "{{count}} agent CLI update(s) available. Download from the bottom right",
+    "fetchFailed": "Could not fetch the latest version info. Check your network or proxy, then retry",
+    "allLatest": "All installed agent CLIs are up to date",
+    "updateAction": "Update",
+    "installAction": "Install",
+    "execDone": "Completed",
+    "execFailed": "Failed",
+    "updateDone": "{{name}} {{action}} completed{{version}}",
+    "versionSuffix": " ({{version}})",
+    "updateIncomplete": "Update incomplete. Open settings to see the full log",
+    "installIncomplete": "Install incomplete. See the execution log",
+    "actionIncomplete": "{{name}} {{action}} incomplete. See details",
+    "actionFailed": "{{name}} {{action}} failed: {{message}}",
+    "batchDone": "Updated {{count}} agent CLI(s)",
+    "batchPartial": "Updated {{done}}/{{total}} agent CLIs. Some updates failed; see details"
+  },
+  "remoteHostsLib": {
+    "channelClosedReconnect": "Auth channel closed. Reconnect",
+    "channelClosed": "Auth channel closed",
+    "readHostFailed": "Could not read the remote host. Retry",
+    "authTimeout": "Timed out waiting for the auth reply",
+    "sendAuthFailed": "Could not send the auth reply",
+    "channelDisconnected": "Auth channel disconnected",
+    "desktopOnlyHint": "Use remote hosts in the desktop main window that runs the background service. If you just updated, fully quit and reopen haoAgent.",
+    "channelDisconnectedReconnect": "Auth channel disconnected. Reconnect",
+    "openChannelFailed": "Could not open the auth channel. Retry"
+  },
+  "composerAssistLib": {
+    "suggestFailed": "Failed to generate suggestions",
+    "enhanceDisabled": "Prompt enhancement is off. Turn it on in Settings → Appearance",
+    "emptyDraft": "Write a draft first, then press Ctrl+J to enhance",
+    "draftTooLong": "Drafts over {{max}} characters cannot be enhanced yet",
+    "enhanceFailed": "Enhancement failed",
+    "draftChanged": "The draft changed while enhancing, so it was not replaced. Copy the result below and paste it manually"
+  },
+  "miscLib": {
+    "sessionWindowBusy": "Input is being processed. Hand over the window later",
+    "closeSshFirst": "Close the SSH terminal in this session before popping out the session",
+    "windowCrashed": "The standalone window exited unexpectedly. The latest draft was taken over; check unsent content",
+    "attachHandoverFailed": "Could not hand over the attachment. Check the source file",
+    "outsideWorkspace": "This file is outside the workspace. Locate it in the desktop app: {{path}}"
   }
 }

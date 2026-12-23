@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { tr } from "./i18n/tr.js";
 
 /**
  * User-tunable chat appearance preferences.
@@ -39,74 +40,51 @@ export const CHAT_READING_WIDTH_VALUES: Record<ChatReadingWidth, string> = {
 export interface ChatFontChoice {
   /** The family name written into `font-family` when this choice is picked. */
   value: string;
-  label: string;
+  /** Locale key for the display name; resolved lazily so a language switch works. */
+  labelKey: string;
   /** Platform-specific family names that count as "this font is installed". */
   candidates: readonly string[];
-  /** Short hint shown under the label in the picker. */
-  hint?: string;
+  /** Locale key for the short hint shown under the label in the picker. */
+  hintKey?: string;
+  /** Display name, resolved from `labelKey` on read. */
+  readonly label: string;
+  /** Short hint, resolved from `hintKey` on read. */
+  readonly hint?: string;
+}
+
+/**
+ * `label` / `hint` are lazy getters because this module body runs before
+ * `initI18n()`; resolving them eagerly would freeze the zh-CN text. Consumers
+ * keep reading `choice.label` / `choice.hint` unchanged.
+ *
+ * `candidates` are font family names, never UI copy, so they stay verbatim.
+ */
+function fontChoice(value: string, id: string, candidates: readonly string[]): ChatFontChoice {
+  return {
+    value,
+    labelKey: `settings:settingsFontChoices.fonts.${id}.label`,
+    hintKey: `settings:settingsFontChoices.fonts.${id}.hint`,
+    candidates,
+    get label() {
+      return tr(`settings:settingsFontChoices.fonts.${id}.label`);
+    },
+    get hint() {
+      return tr(`settings:settingsFontChoices.fonts.${id}.hint`);
+    },
+  };
 }
 
 export const CHAT_FONT_CHOICES: readonly ChatFontChoice[] = [
-  {
-    value: "",
-    label: "系统默认",
-    candidates: [],
-    hint: "跟随操作系统 UI 字体",
-  },
-  {
-    value: "Microsoft YaHei",
-    label: "微软雅黑",
-    candidates: ["Microsoft YaHei", "Microsoft YaHei UI"],
-    hint: "Windows 中文界面默认字体",
-  },
-  {
-    value: "PingFang SC",
-    label: "苹方",
-    candidates: ["PingFang SC", "PingFang HK", "PingFang TC"],
-    hint: "macOS 中文界面默认字体",
-  },
-  {
-    value: "Source Han Sans SC",
-    label: "思源黑体",
-    candidates: ["Source Han Sans SC", "Source Han Sans CN", "Noto Sans SC", "Noto Sans CJK SC"],
-    hint: "开源字体，跨平台一致",
-  },
-  {
-    value: "LXGW WenKai",
-    label: "霞鹜文楷",
-    candidates: ["LXGW WenKai", "LXGW WenKai GB", "霞鹜文楷"],
-    hint: "开源楷体风格，需自行安装",
-  },
-  {
-    value: "Microsoft JhengHei",
-    label: "微软正黑体",
-    candidates: ["Microsoft JhengHei", "Microsoft JhengHei UI"],
-    hint: "Windows 繁体界面字体",
-  },
-  {
-    value: "SimSun",
-    label: "宋体",
-    candidates: ["SimSun", "NSimSun"],
-    hint: "经典衬线中文字体",
-  },
-  {
-    value: "SimHei",
-    label: "黑体",
-    candidates: ["SimHei"],
-    hint: "经典无衬线中文字体",
-  },
-  {
-    value: "KaiTi",
-    label: "楷体",
-    candidates: ["KaiTi", "STKaiti", "Kaiti SC"],
-    hint: "手写楷书风格",
-  },
-  {
-    value: "Microsoft YaHei Light",
-    label: "微软雅黑 Light",
-    candidates: ["Microsoft YaHei Light", "Microsoft YaHei UI Light"],
-    hint: "更细的雅黑字重",
-  },
+  fontChoice("", "system", []),
+  fontChoice("Microsoft YaHei", "microsoftYaHei", ["Microsoft YaHei", "Microsoft YaHei UI"]),
+  fontChoice("PingFang SC", "pingFang", ["PingFang SC", "PingFang HK", "PingFang TC"]),
+  fontChoice("Source Han Sans SC", "sourceHanSans", ["Source Han Sans SC", "Source Han Sans CN", "Noto Sans SC", "Noto Sans CJK SC"]),
+  fontChoice("LXGW WenKai", "lxgwWenKai", ["LXGW WenKai", "LXGW WenKai GB", "霞鹜文楷"]),
+  fontChoice("Microsoft JhengHei", "microsoftJhengHei", ["Microsoft JhengHei", "Microsoft JhengHei UI"]),
+  fontChoice("SimSun", "simSun", ["SimSun", "NSimSun"]),
+  fontChoice("SimHei", "simHei", ["SimHei"]),
+  fontChoice("KaiTi", "kaiTi", ["KaiTi", "STKaiti", "Kaiti SC"]),
+  fontChoice("Microsoft YaHei Light", "microsoftYaHeiLight", ["Microsoft YaHei Light", "Microsoft YaHei UI Light"]),
 ];
 
 /**
@@ -197,10 +175,20 @@ export function resolveReadingWidth(width: ChatReadingWidth): string {
   return CHAT_READING_WIDTH_VALUES[width] ?? CHAT_READING_WIDTH_VALUES.comfortable;
 }
 
+/** `label` is a lazy getter for the same reason as `CHAT_FONT_CHOICES`. */
+function readingWidthOption(value: ChatReadingWidth): { value: ChatReadingWidth; label: string } {
+  return {
+    value,
+    get label() {
+      return tr(`common:settings.appearance.chat.widths.${value}`);
+    },
+  };
+}
+
 export const CHAT_READING_WIDTH_OPTIONS: ReadonlyArray<{ value: ChatReadingWidth; label: string }> = [
-  { value: "comfortable", label: "舒适" },
-  { value: "wide", label: "宽" },
-  { value: "full", label: "全宽" },
+  readingWidthOption("comfortable"),
+  readingWidthOption("wide"),
+  readingWidthOption("full"),
 ];
 
 export function isDefaultChatAppearance(prefs: ChatAppearancePrefs): boolean {
