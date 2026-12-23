@@ -132,6 +132,9 @@ importers:
       '@tiptap/core':
         specifier: ^3.35.2
         version: 3.35.2(@tiptap/pm@3.35.2)
+      '@tiptap/extension-find-and-replace':
+        specifier: ^3.35.2
+        version: 3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2)
       '@tiptap/extension-image':
         specifier: ^3.35.2
         version: 3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))
@@ -171,6 +174,9 @@ importers:
       highlight.js:
         specifier: ^11.11.2
         version: 11.11.2
+      i18next:
+        specifier: ^27.2.16
+        version: 27.2.16(typescript@5.9.3)
       katex:
         specifier: ^0.18.2
         version: 0.18.11
@@ -183,6 +189,9 @@ importers:
       react-dom:
         specifier: ^19.0.0
         version: 19.3.1(react@19.3.1)
+      react-i18next:
+        specifier: ^18.0.4
+        version: 18.0.4(@types/react@19.3.3)(i18next@27.2.16(typescript@5.9.3))(react@19.3.1)(typescript@5.9.3)
       react-markdown:
         specifier: ^10.1.0
         version: 10.1.0(@types/react@19.3.3)(react@19.3.1)
@@ -744,6 +753,12 @@ packages:
     resolution: {integrity: sha512-+hk7fREsNa5I3Hxu+F5c+cXlA9iogONk+rNa2w0q7Qha+R0uDgd9VHzWXeqaB+516HF0mKLuY0XzudNXC/THKA==}
     peerDependencies:
       '@tiptap/extensions': 3.35.2
+
+  '@tiptap/extension-find-and-replace@3.35.2':
+    resolution: {integrity: sha512-Aa4aBNTIbsehkm/VhG3j4bTWvhd7LZQf/RcCHIKmzvDNwOTsOGgeacRwUX9acdosO20FzDT/tzeJyeXkcKeDfA==}
+    peerDependencies:
+      '@tiptap/core': 3.35.2
+      '@tiptap/pm': 3.35.2
 
   '@tiptap/extension-gapcursor@3.35.2':
     resolution: {integrity: sha512-VQqd6DDnhWeg3o+5yCJzVwFB8yEyqTjOTnr3Ma+CacF8YmsDFFMFQkpujcXCy2LL3YvirmW32lYbAnBC5g30sQ==}
@@ -1655,6 +1670,9 @@ packages:
     resolution: {integrity: sha512-kyCuEOWjJqZuDbRHzL8V93NzQhwIB71oFWSyzVo+KPZI+pnQPPxucdkrOZvkLRnrf5URsQM+IJ09Dw29cRALIA==}
     engines: {node: '>=10'}
 
+  html-parse-stringify@4.0.1:
+    resolution: {integrity: sha512-0zHsZJrK7S3K2aucXWL6ycoYJ/iNtIcFHC/nYQgFklPtrv5LpJctIiSCroWZWeuoXvuyFdzp6KzjJQ+OT5MfFw==}
+
   html-url-attributes@3.0.1:
     resolution: {integrity: sha512-ol6UPyBWqsrO6EJySPz2O7ZSr856WDrEzM5zMqp+FJJLGMW35cLYmmZnl0vztAZxRUoNZJFTCohfjuIJ8I4QBQ==}
 
@@ -1676,6 +1694,15 @@ packages:
   https-proxy-agent@7.0.6:
     resolution: {integrity: sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==}
     engines: {node: '>= 14'}
+
+  i18next@27.2.16:
+    resolution: {integrity: sha512-eSnnyDZknNWxoqasLCZxf6VsDFwIjLKgLExelNWn74t6rR/EgSE1IJB+KulmXCp2x9AGjGhCBEGUXVfg2HkJYw==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      typescript: ^5 || ^6 || ^7
+    peerDependenciesMeta:
+      typescript:
+        optional: true
 
   iconv-lite@0.7.3:
     resolution: {integrity: sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ==}
@@ -2364,10 +2391,28 @@ packages:
     resolution: {integrity: sha512-K5zQjDllxWkf7Z5xJdV0/B0WTNqx6vxG70zJE4N0kBs4LovmEYWJzQGxC9bS9RAKu3bgM40lrd5zoLJ12MQ5BA==}
     engines: {node: '>= 0.10'}
 
+  re2js@2.12.0:
+    resolution: {integrity: sha512-8S7gr9MkhrcdWTW90sQ/Qr9tpe2yljKXRyLznvrTAjxyz1oa3ZJ21el3Sjiyt9noQ7C9AZnvsKsvACW8WOyGEw==}
+    engines: {node: '>=20.0.0'}
+
   react-dom@19.3.1:
     resolution: {integrity: sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==}
     peerDependencies:
       react: ^19.3.1
+
+  react-i18next@18.0.4:
+    resolution: {integrity: sha512-RxdUjIJJXFtPy1V431Nq3C8kyZ00X19QUDMrKio8BvsvzNS+D6AyIe2RdY3QVABf9r56yacqz5rTZq9uxW+dXw==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@types/react': '*'
+      i18next: '>= 27.0.1'
+      react: '>= 18.0.0'
+      typescript: ^5 || ^6 || ^7
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      typescript:
+        optional: true
 
   react-markdown@10.1.0:
     resolution: {integrity: sha512-qKxVopLT/TyA6BX3Ue5NwabOsAzm0Q7kAPwq6L+wWDwisYs7R8vZ0nRXqq6rkueboxpkjvLGU9fWifiX/ZZFxQ==}
@@ -3345,6 +3390,12 @@ snapshots:
   '@tiptap/extension-dropcursor@3.35.2(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))':
     dependencies:
       '@tiptap/extensions': 3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2)
+
+  '@tiptap/extension-find-and-replace@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2)':
+    dependencies:
+      '@tiptap/core': 3.35.2(@tiptap/pm@3.35.2)
+      '@tiptap/pm': 3.35.2
+      re2js: 2.12.0
 
   '@tiptap/extension-gapcursor@3.35.2(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))':
     dependencies:
@@ -4458,6 +4509,8 @@ snapshots:
     dependencies:
       lru-cache: 6.0.0
 
+  html-parse-stringify@4.0.1: {}
+
   html-url-attributes@3.0.1: {}
 
   http-cache-semantics@4.3.0: {}
@@ -4488,6 +4541,10 @@ snapshots:
       debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
+
+  i18next@27.2.16(typescript@5.9.3):
+    optionalDependencies:
+      typescript: 5.9.3
 
   iconv-lite@0.7.3:
     dependencies:
@@ -5370,10 +5427,21 @@ snapshots:
       iconv-lite: 0.7.3
       unpipe: 1.0.0
 
+  re2js@2.12.0: {}
+
   react-dom@19.3.1(react@19.3.1):
     dependencies:
       react: 19.3.1
       scheduler: 0.28.0
+
+  react-i18next@18.0.4(@types/react@19.3.3)(i18next@27.2.16(typescript@5.9.3))(react@19.3.1)(typescript@5.9.3):
+    dependencies:
+      html-parse-stringify: 4.0.1
+      i18next: 27.2.16(typescript@5.9.3)
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.3
+      typescript: 5.9.3
 
   react-markdown@10.1.0(@types/react@19.3.3)(react@19.3.1):
     dependencies:

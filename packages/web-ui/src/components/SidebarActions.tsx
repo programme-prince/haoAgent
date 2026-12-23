@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { IconBot, IconCheck, IconFilter, IconGroup, IconListTree, IconPause, IconPlus } from "../icons.js";
 
-type Entry = { label: string; icon: React.ReactNode; checked?: boolean; danger?: boolean; run: () => void };
+type Entry = { label: string; icon: React.ReactNode; checked?: boolean; danger?: boolean; disabled?: boolean; run: () => void };
 
 export function SidebarMenu({ title, icon, entries, className = "" }: {
   title: string; icon: React.ReactNode; entries: Entry[]; className?: string;
@@ -48,7 +49,8 @@ export function SidebarMenu({ title, icon, entries, className = "" }: {
       }
     }}>
       {entries.map(entry => <button key={entry.label} type="button" role={entry.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-        aria-checked={entry.checked} className={entry.danger ? "danger" : ""} onClick={(e) => {
+        aria-checked={entry.checked} disabled={entry.disabled} className={entry.danger ? "danger" : ""} onClick={(e) => {
+          if (entry.disabled) return;
           setOpen(false);
           if (e.detail === 0) trigger.current?.focus();
           entry.run();
@@ -61,15 +63,16 @@ export function BotActions(props: {
   hidePaused: boolean; togglePaused: () => void; sorted: boolean; toggleSort: () => void;
   collapsed: boolean; toggleAll: () => void; addBot: () => void; addGroup: () => void;
 }) {
+  const { t } = useTranslation("common");
   return <div className="sec-actions">
-    <SidebarMenu className="sec-hover-action" title="Bot 选项" icon={<IconFilter size={15} />} entries={[
-      { label: "按名称排序", icon: <IconListTree />, checked: props.sorted, run: props.toggleSort },
-      { label: "隐藏已暂停的 Bot", icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
-      { label: props.collapsed ? "展开所有会话" : "折叠所有会话", icon: <IconBot />, run: props.toggleAll },
+    <SidebarMenu className="sec-hover-action" title={t("sidebar.botOptions", "Bot 选项")} icon={<IconFilter size={15} />} entries={[
+      { label: t("sidebar.sortByName", "按名称排序"), icon: <IconListTree />, checked: props.sorted, run: props.toggleSort },
+      { label: t("sidebar.hidePausedBots", "隐藏已暂停的 Bot"), icon: <IconPause />, checked: props.hidePaused, run: props.togglePaused },
+      { label: props.collapsed ? t("sidebar.expandAllSessions", "展开所有会话") : t("sidebar.collapseAllSessions", "折叠所有会话"), icon: <IconBot />, run: props.toggleAll },
     ]} />
-    <SidebarMenu title="新建 Bot 或群聊" icon={<IconPlus />} entries={[
-      { label: "创建 Bot", icon: <IconBot />, run: props.addBot },
-      { label: "新建协作群聊", icon: <IconGroup />, run: props.addGroup },
+    <SidebarMenu title={t("sidebar.createBotOrGroup", "新建 Bot 或群聊")} icon={<IconPlus />} entries={[
+      { label: t("sidebar.createBot", "创建 Bot"), icon: <IconBot />, run: props.addBot },
+      { label: t("sidebar.createGroup", "新建协作群聊"), icon: <IconGroup />, run: props.addGroup },
     ]} />
   </div>;
 }

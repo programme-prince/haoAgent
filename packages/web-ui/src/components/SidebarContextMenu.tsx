@@ -1,6 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { BotConfig, ChannelRecord, InteractiveRuntimeType } from "@haoagent/shared";
+import { useTranslation } from "react-i18next";
+import type { BotConfig, ChannelRecord, InteractiveRuntimeType, ReorderDirection } from "@haoagent/shared";
 import {
+  IconArrowDown,
+  IconArrowUp,
   IconBell,
   IconBellOff,
   IconChevronDown,
@@ -50,6 +53,7 @@ interface MenuEntry {
   label: string;
   icon: React.ReactNode;
   danger?: boolean;
+  disabled?: boolean;
   onClick: () => void;
 }
 
@@ -78,6 +82,8 @@ export function SidebarContextMenu(props: {
   onOpenBotSettings: (bot: BotConfig) => void;
   onToggleBotEnabled: (bot: BotConfig) => void;
   onToggleBotCollapsed: (bot: BotConfig) => void;
+  onReorderBot?: (bot: BotConfig, direction: ReorderDirection) => void;
+  canReorderBot?: (bot: BotConfig, direction: ReorderDirection) => boolean;
   onCopyBotPath: (bot: BotConfig) => void;
   onResetChannel: (channelId: string, label: string) => void;
   onDeleteBot: (bot: BotConfig) => void;
@@ -93,6 +99,7 @@ export function SidebarContextMenu(props: {
   onCloseSessionView?: (channelId: string) => void;
 }) {
   const { menu, onClose } = props;
+  const { t } = useTranslation("common");
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
 
@@ -167,31 +174,49 @@ export function SidebarContextMenu(props: {
     rows.push(
       {
         key: "rename",
-        label: "重命名",
+        label: t("actions.rename", "重命名"),
         icon: <IconEdit size={14} />,
         onClick: () => props.onRenameBot(bot),
       },
       {
         key: "new-session",
         type: "session",
-        label: "新建主会话",
+        label: t("sidebar.newMainSession", "新建主会话"),
         disabled: !bot.enabled,
         create: rt => props.onCreateSession(bot, rt),
       },
-      ...(bot.enabled ? [{ key: "worktree", label: "在 Worktree 中新建会话", icon: <IconGitFork size={14} />,
+      ...(bot.enabled ? [{ key: "worktree", label: t("sidebar.newWorktreeSession", "在 Worktree 中新建会话"), icon: <IconGitFork size={14} />,
         onClick: () => props.onWorktree(bot) }] : []),
       {
         key: "settings",
-        label: "Bot 设置...",
+        label: t("sidebar.botSettings", "Bot 设置..."),
         icon: <IconSettings size={14} />,
         onClick: () => props.onOpenBotSettings(bot),
       },
       {
         key: "toggle-enabled",
-        label: bot.enabled ? "暂停 Bot" : "恢复 Bot",
+        label: bot.enabled ? t("sidebar.pauseBot", "暂停 Bot") : t("sidebar.resumeBot", "恢复 Bot"),
         icon: bot.enabled ? <IconPause size={14} /> : <IconPlay size={14} />,
         onClick: () => props.onToggleBotEnabled(bot),
       },
+      ...(!bot.isMaster && props.onReorderBot
+        ? [
+            {
+              key: "move-bot-up",
+              label: t("actions.moveUp", "上移"),
+              icon: <IconArrowUp size={14} />,
+              disabled: !(props.canReorderBot ? props.canReorderBot(bot, "up") : true),
+              onClick: () => props.onReorderBot?.(bot, "up"),
+            },
+            {
+              key: "move-bot-down",
+              label: t("actions.moveDown", "下移"),
+              icon: <IconArrowDown size={14} />,
+              disabled: !(props.canReorderBot ? props.canReorderBot(bot, "down") : true),
+              onClick: () => props.onReorderBot?.(bot, "down"),
+            },
+          ]
+        : []),
       { type: "divider", key: "div-1" }
     );
 
@@ -200,7 +225,9 @@ export function SidebarContextMenu(props: {
     if (sessionsCount > 0) {
       rows.push({
         key: "toggle-sessions",
-        label: collapsed ? `展开会话 (${sessionsCount})` : "收起会话",
+        label: collapsed
+          ? t("sidebar.expandSessions", { count: sessionsCount, defaultValue: `展开会话 (${sessionsCount})` })
+          : t("sidebar.collapseSessions", "收起会话"),
         icon: collapsed ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />,
         onClick: () => props.onToggleBotCollapsed(bot),
       });
@@ -209,7 +236,7 @@ export function SidebarContextMenu(props: {
     rows.push(
       {
         key: "copy-path",
-        label: "复制路径",
+        label: t("sidebar.copyPath", "复制路径"),
         icon: <IconCopy size={14} />,
         onClick: () => props.onCopyBotPath(bot),
       }
@@ -217,12 +244,12 @@ export function SidebarContextMenu(props: {
     if (primary) {
       rows.push({
         key: "reset-main",
-        label: "重置主会话上下文",
+        label: t("sidebar.resetMainContext", "重置主会话上下文"),
         icon: <IconRefresh size={14} />,
         onClick: () => props.onResetChannel(primary.id, primary.name),
       });
       if (primary.id === `ch_dm_${bot.id}`) rows.push({
-        key: "delete-home", label: "删除默认主会话", icon: <IconTrash size={14} />, danger: true,
+        key: "delete-home", label: t("sidebar.deleteDefaultMain", "删除默认主会话"), icon: <IconTrash size={14} />, danger: true,
         onClick: () => props.onDeleteChannel(primary),
       });
     }
@@ -230,7 +257,7 @@ export function SidebarContextMenu(props: {
       { type: "divider", key: "div-2" },
       {
         key: "delete-bot",
-        label: "删除 Bot",
+        label: t("sidebar.deleteBot", "删除 Bot"),
         icon: <IconTrash size={14} />,
         danger: true,
         onClick: () => props.onDeleteBot(bot),
@@ -435,8 +462,10 @@ export function SidebarContextMenu(props: {
             key={row.key}
             type="button"
             role="menuitem"
+            disabled={row.disabled}
             className={`sidebar-context-item ${row.danger ? "danger" : ""}`}
             onClick={() => {
+              if (row.disabled) return;
               onClose();
               row.onClick();
             }}

@@ -1,5 +1,6 @@
 import { host, child, ownsSession, useSessionWindow, type BufferState } from "./session-window.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   cloneDefaultNotificationPreferences,
   CODEX_THREAD_BUSY_NOTICE,
@@ -418,6 +419,7 @@ function isAppForeground(): boolean {
 }
 
 export function App() {
+  const { t } = useTranslation("common");
   const [leftPanelWidth, setLeftPanelWidth] = usePanelWidth("left");
   const [rightPanelWidth, setRightPanelWidth] = usePanelWidth("right");
   const [sideChatWidth, setSideChatWidth] = usePanelWidth("side-chat");
@@ -576,6 +578,8 @@ export function App() {
   const [projectSettings, setProjectSettings] = useState<ProjectRecord | null>(null);
   const [hidePaused, setHidePaused] = useState(false);
   const [sortBots, setSortBots] = useState(false);
+  const [draggingBotId, setDraggingBotId] = useState<string | null>(null);
+  const [botDragOver, setBotDragOver] = useState<{ id: string; pos: "before" | "after" } | null>(null);
   const [searchTarget, setSearchTarget] = useState<{ channelId: string; id: string } | null>(null);
   const searchTargetRef = useRef(searchTarget);
   searchTargetRef.current = searchTarget;
@@ -3820,6 +3824,107 @@ export function App() {
     try { await api.removeProject(project.id); setProjectSettings(null); await refreshCore(); }
     catch (e) { showToastMsg(String(e)); }
   };
+  const handleReorderBot = async (bot: BotConfig, direction: "up" | "down") => {
+    if (bot.isMaster || sortBots || searchQuery.trim()) return;
+    if (hidePaused) {
+      const movableIds = bots.filter((item) => !item.isMaster).map((item) => item.id);
+      const visibleIds = bots
+        .filter((item) => !item.isMaster && item.enabled)
+        .map((item) => item.id);
+      const visIdx = visibleIds.indexOf(bot.id);
+      const swapVisIdx = direction === "up" ? visIdx - 1 : visIdx + 1;
+      if (visIdx < 0 || swapVisIdx < 0 || swapVisIdx >= visibleIds.length) return;
+      const fromIdx = movableIds.indexOf(bot.id);
+      const toIdx = movableIds.indexOf(visibleIds[swapVisIdx]);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const next = movableIds.slice();
+      [next[fromIdx], next[toIdx]] = [next[toIdx], next[fromIdx]];
+      await handleSetBotsOrder(next);
+      return;
+    }
+    try {
+      const res = await api.reorderBot(bot.id, direction);
+      setBots(res.bots);
+    } catch (e) {
+      showToastMsg(e instanceof Error ? e.message : "调整 Bot 顺序失败");
+    }
+  };
+  const canReorderBot = (bot: BotConfig, direction: "up" | "down") => {
+    if (bot.isMaster || sortBots || searchQuery.trim()) return false;
+    const movable = bots.filter((item) => !item.isMaster && (!hidePaused || item.enabled));
+    const idx = movable.findIndex((item) => item.id === bot.id);
+    if (idx < 0) return false;
+    return direction === "up" ? idx > 0 : idx < movable.length - 1;
+  };
+  const handleReorderProject = async (project: ProjectRecord, direction: "up" | "down") => {
+    try {
+      const res = await api.reorderProject(project.id, direction);
+      setProjects(res.projects);
+    } catch (e) {
+      showToastMsg(e instanceof Error ? e.message : "调整项目顺序失败");
+    }
+  };
+  const handleSetBotsOrder = async (orderedIds: string[]) => {
+    const prevBots = bots;
+    const masterBots = prevBots.filter((b) => b.isMaster);
+    const nonMasterById = new Map(prevBots.filter((b) => !b.isMaster).map((b) => [b.id, b]));
+    const nextNonMaster: BotConfig[] = [];
+    const seen = new Set<string>();
+    for (const id of orderedIds) {
+      const found = nonMasterById.get(id);
+      if (found && !seen.has(id)) {
+        seen.add(id);
+        nextNonMaster.push(found);
+      }
+    }
+    for (const b of prevBots) {
+      if (!b.isMaster && !seen.has(b.id)) nextNonMaster.push(b);
+    }
+    setBots([...masterBots, ...nextNonMaster]);
+    try {
+      const res = await api.setBotsOrder(nextNonMaster.map((b) => b.id));
+      setBots(res.bots);
+    } catch (e) {
+      setBots(prevBots);
+      showToastMsg(e instanceof Error ? e.message : "调整 Bot 顺序失败");
+    }
+  };
+  const handleSetProjectsOrder = async (orderedIds: string[]) => {
+    const prevProjects = projects;
+    const byId = new Map(prevProjects.map((p) => [p.id, p]));
+    const nextProjects: ProjectRecord[] = [];
+    const seen = new Set<string>();
+    for (const id of orderedIds) {
+      const found = byId.get(id);
+      if (found && !seen.has(id)) {
+        seen.add(id);
+        nextProjects.push(found);
+      }
+    }
+    for (const p of prevProjects) {
+      if (!seen.has(p.id)) nextProjects.push(p);
+    }
+    setProjects(nextProjects);
+    try {
+      const res = await api.setProjectsOrder(nextProjects.map((p) => p.id));
+      setProjects(res.projects);
+    } catch (e) {
+      setProjects(prevProjects);
+      showToastMsg(e instanceof Error ? e.message : "调整项目顺序失败");
+    }
+  };
+  const computeMovedIds = (ids: string[], draggedId: string, targetId: string, pos: "before" | "after"): string[] | null => {
+    const fromIdx = ids.indexOf(draggedId);
+    const targetIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || targetIdx < 0 || draggedId === targetId) return null;
+    const next = ids.slice();
+    next.splice(fromIdx, 1);
+    const insertBase = next.indexOf(targetId);
+    const insertIdx = pos === "before" ? insertBase : insertBase + 1;
+    next.splice(insertIdx, 0, draggedId);
+    return next.every((id, i) => id === ids[i]) ? null : next;
+  };
+
   const sessionGroups = useSessionGroups(showToastMsg);
   const groupProps = { model: sessionGroups, channels: channelMap, bots: botMap, projects };
   const q = searchQuery.trim().toLowerCase();
@@ -4128,6 +4233,15 @@ export function App() {
   const [projectRefresh, refreshProject] = React.useReducer(n => n + 1, 0);
   const dmId = activeChannel?.type === "dm" ? activeChannel.id : "";
   const projectKey = `${dmId}|${workspaceDir}`;
+  const projectKeyRef = useRef(projectKey);
+  projectKeyRef.current = projectKey;
+  const projectExpandSeqRef = useRef<Map<string, number>>(new Map());
+  const projectExpandEpochRef = useRef(0);
+  const projectExpandCounterRef = useRef(0);
+  useEffect(() => {
+    projectExpandEpochRef.current += 1;
+    projectExpandSeqRef.current.clear();
+  }, [projectKey, projectRefresh]);
   // Only a finished bot message can change the project tree; user edits and streaming do not.
   const lastDone = [...messages].reverse().find(m => m.senderType === "bot" && m.status !== "streaming")?.id;
   // The Git changes tab renders from this shared fetch, so keep it alive while that tab is open.
@@ -5374,7 +5488,7 @@ export function App() {
               <input
                 ref={sidebarSearchRef}
                 aria-label="搜索会话、Bot、消息内容，或在开头输入 > 打开命令面板"
-                placeholder="搜索会话、消息或 > 命令"
+                placeholder={t("sidebar.searchPlaceholder", "搜索会话、消息或 > 命令")}
                 title="输入即实时搜索会话与消息内容；Enter 打开筛选弹窗 (Ctrl+Shift+F)；以 > 开头打开命令面板"
                 maxLength={128}
                 value={searchQuery}
@@ -5400,7 +5514,7 @@ export function App() {
                 }}
               />
               {searchQuery
-                ? <button type="button" className="sidebar-search-clear" aria-label="清空搜索"
+                ? <button type="button" className="sidebar-search-clear" aria-label={t("sidebar.clearSearch", "清空搜索")}
                     onClick={() => { setSearchQuery(""); sidebarSearchRef.current?.focus(); }}><IconClose size={12} /></button>
                 : <kbd className="sidebar-search-kbd" title={`命令面板 (Ctrl+Shift+${palette.shortcut})`} aria-hidden="true">Ctrl ⇧ {palette.shortcut}</kbd>}
             </div>
@@ -5422,7 +5536,7 @@ export function App() {
               <div className="sec-header">
                 <button type="button" className="sec-toggle" aria-expanded={botsOpen || !!q} onClick={() => setBotsOpen(v => !v)}>
                   <IconChevronRight size={12} className={`disclosure-chevron ${botsOpen || q ? "open" : ""}`} />
-                  <span>Bots</span>
+                  <span>{t("sidebar.bots", "Bots")}</span>
                 </button>
                 <BotActions hidePaused={hidePaused} togglePaused={() => setHidePaused(!hidePaused)} sorted={sortBots} toggleSort={() => setSortBots(!sortBots)}
                   collapsed={botsCollapsed} toggleAll={() => setCollapsedBotIds(prev => ({ ...prev, ...Object.fromEntries(filteredBots.map(b => [b.id, !botsCollapsed])) }))}
@@ -5503,7 +5617,7 @@ export function App() {
                       );
                     })}
                   {filteredBots.length === 0 ? (
-                    !filteredGroups.length && <div className="sidebar-quiet">{bots.length ? "无匹配 Bot 或群聊" : "暂无 Bot"}</div>
+                    !filteredGroups.length && <div className="sidebar-quiet">{bots.length ? t("sidebar.noMatchingBots", "无匹配 Bot 或群聊") : t("sidebar.noBots", "暂无 Bot")}</div>
                   ) : (
                     filteredBots.map((bot) => {
                       const dmId = `ch_dm_${bot.id}`;
@@ -5782,16 +5896,59 @@ export function App() {
 
                       const isRenamingBot =
                         inlineRename?.kind === "bot" && inlineRename.id === bot.id;
+                      const canDragBot = !bot.isMaster && !sortBots && !isRenamingBot && !q && bots.filter(b => !b.isMaster).length > 1;
+                      const isDraggingThisBot = draggingBotId === bot.id;
+                      const botDropPos = botDragOver?.id === bot.id && draggingBotId && draggingBotId !== bot.id ? botDragOver.pos : null;
 
                       return (
                         <div
                           key={bot.id}
-                          className={`bot-session-list ${isCollapsed ? "collapsed" : ""} ${!bot.enabled ? "paused" : ""}`}
+                          className={`bot-session-list ${isCollapsed ? "collapsed" : ""} ${!bot.enabled ? "paused" : ""} ${isDraggingThisBot ? "is-dragging" : ""} ${botDropPos === "before" ? "drag-over-before" : ""} ${botDropPos === "after" ? "drag-over-after" : ""}`}
+                          onDragOver={(e) => {
+                            if (!draggingBotId || bot.isMaster || sortBots || draggingBotId === bot.id) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = "move";
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const pos = e.clientY - rect.top < Math.min(rect.height / 2, 26) ? "before" : "after";
+                            setBotDragOver((prev) => (prev?.id === bot.id && prev.pos === pos ? prev : { id: bot.id, pos }));
+                          }}
+                          onDragLeave={(e) => {
+                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                              setBotDragOver((prev) => (prev?.id === bot.id ? null : prev));
+                            }
+                          }}
+                          onDrop={(e) => {
+                            if (!draggingBotId || bot.isMaster || sortBots) return;
+                            e.preventDefault();
+                            const pos = botDragOver?.id === bot.id ? botDragOver.pos : "after";
+                            const sourceId = draggingBotId;
+                            setDraggingBotId(null);
+                            setBotDragOver(null);
+                            const movableIds = bots.filter((b) => !b.isMaster).map((b) => b.id);
+                            const nextOrder = computeMovedIds(movableIds, sourceId, bot.id, pos);
+                            if (nextOrder) void handleSetBotsOrder(nextOrder);
+                          }}
                         >
                           <div
                             role={isRenamingBot ? undefined : "button"}
                             tabIndex={isRenamingBot ? undefined : 0}
-                            className={`bot-row bot-card ${isActive && (!showDmRoot || isCollapsed) ? "active" : ""} ${hasAnyActiveSession && isCollapsed && !(isActive && !showDmRoot) ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""} ${isRenamingBot ? "is-renaming" : ""}`}
+                            draggable={canDragBot}
+                            onDragStart={(e) => {
+                              if (!canDragBot) {
+                                e.preventDefault();
+                                return;
+                              }
+                              setSidebarContextMenu(null);
+                              setDraggingBotId(bot.id);
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("application/x-haoagent-bot-id", bot.id);
+                              e.dataTransfer.setData("text/plain", bot.name);
+                            }}
+                            onDragEnd={() => {
+                              setDraggingBotId(null);
+                              setBotDragOver(null);
+                            }}
+                            className={`bot-row bot-card ${canDragBot ? "is-draggable" : ""} ${isActive && (!showDmRoot || isCollapsed) ? "active" : ""} ${hasAnyActiveSession && isCollapsed && !(isActive && !showDmRoot) ? "has-active-child" : ""} ${isContextOpen ? "context-open" : ""} ${isRenamingBot ? "is-renaming" : ""}`}
                             onClick={isRenamingBot ? undefined : () => void openBot()}
                             onKeyDown={
                               isRenamingBot
@@ -5979,6 +6136,8 @@ export function App() {
                 onSettings={setProjectSettings} onOpenRemoteTerminal={openProjectRemoteTerminal}
                 onConnectRemoteHost={hostId => void connectRemoteHostById(hostId).catch(e => showToastMsg(String(e)))}
                 onSearch={setSearchScope} onRemove={removeProject}
+                onReorder={(project, dir) => void handleReorderProject(project, dir)}
+                onSetOrder={(ids) => void handleSetProjectsOrder(ids)}
                 onVisibility={project => void saveProject({ ...project, preferences: { ...project.preferences, hidden: !project.preferences?.hidden } })
                   .catch(e => showToastMsg(String(e)))} />
               {archivedChannels.length > 0 && (!q || filteredArchivedChannels.length > 0) && (
@@ -5987,7 +6146,7 @@ export function App() {
                   <div className="sec-header">
                     <button type="button" className="sec-toggle" aria-expanded={archivedOpen || !!q} onClick={() => setArchivedOpen(v => !v)}>
                       <IconChevronRight size={12} className={`disclosure-chevron ${archivedOpen || q ? "open" : ""}`} />
-                      <span>已归档</span><span className="sec-count">{filteredArchivedChannels.length}</span>
+                      <span>{t("sidebar.archived", "已归档")}</span><span className="sec-count">{filteredArchivedChannels.length}</span>
                     </button>
                   </div>
                   <Collapsible open={archivedOpen || !!q} className="sec-collapsible">
@@ -8169,9 +8328,22 @@ export function App() {
             onRefreshProject={refreshProject}
             onExpandProjectDir={async (dirPath) => {
               if (!dmId || !currentProject) return;
+              const reqKey = projectKey;
+              const reqEpoch = projectExpandEpochRef.current;
+              const reqSeq = ++projectExpandCounterRef.current;
+              projectExpandSeqRef.current.set(dirPath, reqSeq);
               const sub = await api.listChannelFiles(dmId, dirPath);
-              if (sub.dirPath == null) return;
-              setProject(prev => prev && prev.key === projectKey
+              if (
+                projectExpandEpochRef.current !== reqEpoch ||
+                projectKeyRef.current !== reqKey ||
+                projectExpandSeqRef.current.get(dirPath) !== reqSeq
+              ) {
+                return;
+              }
+              if (sub.dirPath == null) {
+                throw new Error("目录内容加载失败");
+              }
+              setProject(prev => prev && prev.key === reqKey
                 ? { ...prev, data: { ...prev.data, tree: mergeLazySubtree(prev.data.tree, sub.dirPath!, sub.tree) } }
                 : prev);
             }}
@@ -8387,6 +8559,8 @@ export function App() {
         onOpenBotSettings={(bot) => openSettings("bots", bot.id)}
         onToggleBotEnabled={(bot) => void handleToggleBotEnabled(bot)}
         onToggleBotCollapsed={(bot) => toggleBotCollapsed(bot.id)}
+        onReorderBot={(bot, dir) => void handleReorderBot(bot, dir)}
+        canReorderBot={canReorderBot}
         onCopyBotPath={(bot) => void copyPathToClipboard(resolveBotWorkspacePath(bot))}
         onResetChannel={(channelId, label) => void handleResetChannelContext(channelId, label)}
         onDeleteBot={(bot) =>

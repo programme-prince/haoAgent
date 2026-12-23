@@ -89,6 +89,8 @@ import {
   SearchMemoryInputSchema,
   MessageSearchSchema,
   remoteProjectRoot,
+  ReorderIdsSchema,
+  ReorderInputSchema,
   UpdateProjectSchema,
   ProjectRunRequestSchema,
   SendMessageInputSchema,
@@ -709,9 +711,66 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     name: String(row.name),
     root: String(row.root),
     ...(row.host_id ? { hostId: String(row.host_id) } : {}),
+    sortOrder: Number(row.sort_order ?? 0),
     preferences: JSON.parse(String(row.preferences)),
   });
-  const listProjects = () => db.prepare("SELECT * FROM projects ORDER BY rowid DESC").all().map(projectRecord);
+  const listProjects = () => db.prepare("SELECT * FROM projects ORDER BY sort_order ASC, rowid DESC").all().map(projectRecord);
+  const nextTopProjectOrder = () => {
+    const row = db.prepare("SELECT COALESCE(MIN(sort_order), 1) AS min_order FROM projects").get() as { min_order: number } | undefined;
+    return (row?.min_order ?? 1) - 1;
+  };
+  const reorderProject = (projectId: string, direction: "up" | "down") => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = db.prepare("SELECT id FROM projects ORDER BY sort_order ASC, rowid DESC").all() as Array<{ id: string }>;
+      const ids = rows.map((r) => r.id);
+      const idx = ids.indexOf(projectId);
+      if (idx < 0) {
+        db.exec("ROLLBACK");
+        return null;
+      }
+      const swapIdx = direction === "up" ? idx - 1 : idx + 1;
+      if (swapIdx >= 0 && swapIdx < ids.length) {
+        const tmp = ids[idx];
+        ids[idx] = ids[swapIdx];
+        ids[swapIdx] = tmp;
+      }
+      const updateStmt = db.prepare("UPDATE projects SET sort_order = ? WHERE id = ?");
+      ids.forEach((id, index) => updateStmt.run(index, id));
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+    return listProjects();
+  };
+  const setProjectsOrder = (orderedIds: string[]) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = db
+        .prepare("SELECT id FROM projects ORDER BY sort_order ASC, rowid DESC")
+        .all() as Array<{ id: string }>;
+      const known = new Set(rows.map((r) => r.id));
+      const seen = new Set<string>();
+      const nextIds: string[] = [];
+      for (const id of orderedIds) {
+        if (known.has(id) && !seen.has(id)) {
+          seen.add(id);
+          nextIds.push(id);
+        }
+      }
+      for (const row of rows) {
+        if (!seen.has(row.id)) nextIds.push(row.id);
+      }
+      const updateStmt = db.prepare("UPDATE projects SET sort_order = ? WHERE id = ?");
+      nextIds.forEach((id, index) => updateStmt.run(index, id));
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+    return listProjects();
+  };
   const eventBus = new DaemonEventBus();
   const settingsStore = new SettingsStore(db);
   const notificationService = new NotificationService(db, eventBus, settingsStore);
@@ -1738,6 +1797,25 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         sendJson(res, 201, { bot });
         return;
       }
+      if (pathname === "/api/v1/bots/reorder" && req.method === "POST") {
+        const body = ReorderInputSchema.parse(await readJsonBody(req));
+        try {
+          const bots = botRegistry.reorderBot(body.id, body.direction);
+          sendJson(res, 200, { bots });
+        } catch (err) {
+          if (err instanceof Error && err.message === "Bot 不存在") {
+            sendJson(res, 404, { error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+      if (pathname === "/api/v1/bots/order" && req.method === "PUT") {
+        const body = ReorderIdsSchema.parse(await readJsonBody(req));
+        sendJson(res, 200, { bots: botRegistry.setBotsOrder(body.ids) });
+        return;
+      }
 
       const dispatchMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/dispatch-subsession$/);
       if (dispatchMatch && req.method === "POST") {
@@ -1803,22 +1881,35 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               .prepare("SELECT * FROM projects WHERE COALESCE(host_id, '') = ? AND root = ?")
               .get(hostId, root);
             if (existing) return sendJson(res, 200, { project: projectRecord(existing) });
-            const project = { id: randomUUID(), name: path.posix.basename(root) || root, root, hostId, preferences: {} };
-            db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES (?, ?, ?, ?)").run(
+            const sortOrder = nextTopProjectOrder();
+            const project = { id: randomUUID(), name: path.posix.basename(root) || root, root, hostId, sortOrder, preferences: {} };
+            db.prepare("INSERT INTO projects (id, name, root, host_id, sort_order) VALUES (?, ?, ?, ?, ?)").run(
               project.id,
               project.name,
               root,
-              hostId
+              hostId,
+              sortOrder
             );
             return sendJson(res, 201, { project });
           }
           const root = localDirectory(body.root);
           const existing = db.prepare("SELECT * FROM projects WHERE COALESCE(host_id, '') = '' AND root = ?").get(root);
           if (existing) return sendJson(res, 200, { project: projectRecord(existing) });
-          const project = { id: randomUUID(), name: path.basename(root), root, preferences: {} };
-          db.prepare("INSERT INTO projects (id, name, root, host_id) VALUES (?, ?, ?, NULL)").run(project.id, project.name, root);
+          const sortOrder = nextTopProjectOrder();
+          const project = { id: randomUUID(), name: path.basename(root), root, sortOrder, preferences: {} };
+          db.prepare("INSERT INTO projects (id, name, root, host_id, sort_order) VALUES (?, ?, ?, NULL, ?)").run(project.id, project.name, root, sortOrder);
           return sendJson(res, 201, { project });
         }
+      }
+      if (pathname === "/api/v1/projects/reorder" && req.method === "POST") {
+        const body = ReorderInputSchema.parse(await readJsonBody(req));
+        const reordered = reorderProject(body.id, body.direction);
+        if (!reordered) return sendJson(res, 404, { error: "项目不存在" });
+        return sendJson(res, 200, { projects: reordered });
+      }
+      if (pathname === "/api/v1/projects/order" && req.method === "PUT") {
+        const body = ReorderIdsSchema.parse(await readJsonBody(req));
+        return sendJson(res, 200, { projects: setProjectsOrder(body.ids) });
       }
       const projectMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)$/);
       if (projectMatch && req.method === "PATCH") {

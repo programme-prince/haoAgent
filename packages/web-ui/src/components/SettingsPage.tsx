@@ -4,6 +4,7 @@ import { SubsessionRoutingSettings } from "./SubsessionRoutingSettings.js";
 import { AiAccountsPanel } from "./AiAccountsPanel.js";
 import { RemoteHostsSettings } from "./RemoteHostsSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   cloneDefaultComposerAssist,
   cloneDefaultNotificationPreferences,
@@ -117,6 +118,7 @@ import {
   THOUGHT_TRANSLATION_PROVIDERS,
   useThoughtTranslationPrefs,
 } from "./ThoughtTranslation.js";
+import { LanguageSettings } from "./LanguageSettings.js";
 import { ThemeAccentSettings } from "./ThemeAccentSettings.js";
 
 export type SettingsTab =
@@ -353,6 +355,7 @@ export function SettingsPage(props: {
   onBotDeleted: (botId: string) => void;
   onToast: (msg: string) => void;
 }) {
+  const { t } = useTranslation("common");
   const developerMode = props.systemInfo?.settings.developerMode ?? false;
   const globalDefaultApprovalPolicy: ApprovalPolicy =
     props.systemInfo?.settings.defaultApprovalPolicy ?? "ask-all";
@@ -1447,19 +1450,19 @@ export function SettingsPage(props: {
   return (
     <div className="settings-page">
       <div className="settings-topbar">
-        <nav className="settings-breadcrumb" aria-label="设置位置">
+        <nav className="settings-breadcrumb" aria-label={t("settings.nav.breadcrumbAria", "设置位置")}>
           <button type="button" className="settings-breadcrumb-back" onClick={props.onClose}>
             <IconChevronLeft size={14} />
-            <span>返回应用</span>
+            <span>{t("settings.nav.backToApp", "返回应用")}</span>
           </button>
           <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
-          <span className="settings-breadcrumb-current">设置</span>
+          <span className="settings-breadcrumb-current">{t("settings.nav.settings", "设置")}</span>
           <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
           <span className="settings-breadcrumb-tab" aria-current="page">
-            {SETTINGS_TAB_LABELS[props.activeTab]}
+            {t(`settings.nav.tabs.${props.activeTab}`, SETTINGS_TAB_LABELS[props.activeTab])}
           </span>
         </nav>
-        <button className="icon-btn" aria-label="关闭设置" title="关闭设置" onClick={props.onClose}>
+        <button className="icon-btn" aria-label={t("settings.nav.closeSettings", "关闭设置")} title={t("settings.nav.closeSettings", "关闭设置")} onClick={props.onClose}>
           <IconClose size={15} />
         </button>
       </div>
@@ -1471,7 +1474,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("runtimes")}
           >
             <IconPlug size={15} />
-            <span>智能体 CLI</span>
+            <span>{t("settings.nav.tabs.runtimes", "智能体 CLI")}</span>
             <span className="settings-nav-badge">
               {installedRuntimes.length}/{realRuntimes.length}
             </span>
@@ -1481,21 +1484,21 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("accounts")}
           >
             <IconUser size={15} />
-            <span>AI 账户</span>
+            <span>{t("settings.nav.tabs.accounts", "AI 账户")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "routing" ? "active" : ""}`}
             onClick={() => props.onTabChange("routing")}
           >
             <IconSubSession size={15} />
-            <span>分会话与模型</span>
+            <span>{t("settings.nav.tabs.routing", "分会话与模型")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "mcp" ? "active" : ""}`}
             onClick={() => props.onTabChange("mcp")}
           >
             <IconWrench size={15} />
-            <span>MCP 服务器</span>
+            <span>{t("settings.nav.tabs.mcp", "MCP 服务器")}</span>
             <span className="settings-nav-badge">{props.mcpServers.length + 1}</span>
           </button>
           <button
@@ -1503,7 +1506,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("hosts")}
           >
             <IconGlobe size={15} />
-            <span>远程主机</span>
+            <span>{t("settings.nav.tabs.hosts", "远程主机")}</span>
             <span className="settings-nav-badge">{props.remoteHosts.length}</span>
           </button>
           <button
@@ -1511,7 +1514,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("bots")}
           >
             <IconBot size={15} />
-            <span>Bots 设置</span>
+            <span>{t("settings.nav.tabs.bots", "Bots 设置")}</span>
             <span className="settings-nav-badge">{props.bots.length}</span>
           </button>
           <button
@@ -1519,24 +1522,24 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("notifications")}
           >
             <IconBell size={15} />
-            <span>通知</span>
+            <span>{t("settings.nav.tabs.notifications", "通知")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "appearance" ? "active" : ""}`}
             onClick={() => props.onTabChange("appearance")}
           >
             <IconSparkles size={15} />
-            <span>外观</span>
+            <span>{t("settings.nav.tabs.appearance", "外观")}</span>
           </button>
           <button className={`settings-nav-item ${props.activeTab === "usage" ? "active" : ""}`} onClick={() => props.onTabChange("usage")}>
-            <IconPulse size={15} /><span>用量</span>
+            <IconPulse size={15} /><span>{t("settings.nav.tabs.usage", "用量")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "storage" ? "active" : ""}`}
             onClick={() => props.onTabChange("storage")}
           >
             <IconFolder size={15} />
-            <span>存储与路径</span>
+            <span>{t("settings.nav.tabs.storage", "存储与路径")}</span>
           </button>
         </aside>
 
@@ -3197,17 +3200,19 @@ export function SettingsPage(props: {
             <div className="settings-section">
               <div className="settings-section-head">
                 <div>
-                  <h3>外观</h3>
-                  <p>自定义全局主题色、聊天字体与排版、背景动效与思考自动翻译默认设置，偏好仅保存在本机。</p>
+                  <h3>{t("settings.appearance.title")}</h3>
+                  <p>{t("settings.appearance.description")}</p>
                 </div>
               </div>
 
               <ThemeAccentSettings />
 
+              <LanguageSettings />
+
               <div className="cli-group-header" style={{ marginTop: 24 }}>
                 <div className="cli-group-title-wrap">
-                  <h4>聊天外观</h4>
-                  <span className="status-pill muted">仅影响聊天与输入框</span>
+                  <h4>{t("settings.appearance.chat.sectionTitle", "聊天外观")}</h4>
+                  <span className="status-pill muted">{t("settings.appearance.chat.badge", "仅影响聊天与输入框")}</span>
                 </div>
               </div>
 
@@ -3215,15 +3220,15 @@ export function SettingsPage(props: {
                 <div className="bgfx-setting-stack" style={{ marginTop: 0 }}>
                   <div className="bgfx-setting-row" style={{ paddingTop: 0, borderTop: "none" }}>
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">字体</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.fontLabel", "字体")}</div>
                       <div className="bgfx-setting-desc">
-                        选择字体，或输入本机已安装的字体名；未安装的字体不可选。
+                        {t("settings.appearance.chat.fontDesc", "选择字体，或输入本机已安装的字体名；未安装的字体不可选。")}
                       </div>
                     </div>
                     <div className="chat-font-select">
                       <InspectorCompactSelect
-                        ariaLabel="聊天字体"
-                        popoverTitle="选择聊天字体"
+                        ariaLabel={t("settings.appearance.chat.fontAria", "聊天字体")}
+                        popoverTitle={t("settings.appearance.chat.fontPopoverTitle", "选择聊天字体")}
                         value={selectedFontValue}
                         options={fontOptions}
                         onChange={(value) => {
@@ -3241,9 +3246,9 @@ export function SettingsPage(props: {
                   {(customFontMode || isCustomFont) && (
                     <div className="bgfx-setting-row">
                       <div className="bgfx-setting-copy">
-                        <div className="bgfx-setting-label">自定义字体名</div>
+                        <div className="bgfx-setting-label">{t("settings.appearance.chat.customFontLabel", "自定义字体名")}</div>
                         <div className="bgfx-setting-desc">
-                          填写本机已安装字体在系统中的准确名称，留空则回退到系统默认
+                          {t("settings.appearance.chat.customFontDesc", "填写本机已安装字体在系统中的准确名称，留空则回退到系统默认")}
                         </div>
                       </div>
                       <div className="bgfx-text-row" style={{ width: 260 }}>
@@ -3251,8 +3256,8 @@ export function SettingsPage(props: {
                           className="field-input-inline"
                           type="text"
                           maxLength={64}
-                          placeholder="例如：Microsoft YaHei"
-                          aria-label="自定义聊天字体名称"
+                          placeholder={t("settings.appearance.chat.customFontPlaceholder", "例如：Microsoft YaHei")}
+                          aria-label={t("settings.appearance.chat.customFontLabel", "自定义聊天字体名称")}
                           value={fontNameDraft}
                           onChange={(e) => setFontNameDraft(e.target.value)}
                           onBlur={() => {
@@ -3269,7 +3274,7 @@ export function SettingsPage(props: {
                   )}
 
                   <div className="chat-font-preview-block">
-                    <div className="bgfx-setting-label">字体预览</div>
+                    <div className="bgfx-setting-label">{t("settings.appearance.chat.fontPreviewLabel", "字体预览")}</div>
                     <div
                       className="chat-font-preview"
                       style={{
@@ -3278,17 +3283,17 @@ export function SettingsPage(props: {
                         lineHeight: chatAppearance.lineHeight,
                       }}
                     >
-                      这段文字用于预览聊天字体 fontFamily
+                      {t("settings.appearance.chat.fontPreviewLine1", "这段文字用于预览聊天字体 fontFamily")}
                       <br />
-                      较长回复会按所选宽度换行显示。
+                      {t("settings.appearance.chat.fontPreviewLine2", "较长回复会按所选宽度换行显示。")}
                     </div>
                   </div>
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">文字大小</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.fontSizeLabel", "文字大小")}</div>
                       <div className="bgfx-setting-desc">
-                        消息、工具活动与输入框的字号，默认 {DEFAULT_CHAT_APPEARANCE.fontSize}px
+                        {t("settings.appearance.chat.fontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.fontSize, defaultValue: `消息、工具活动与输入框的字号，默认 ${DEFAULT_CHAT_APPEARANCE.fontSize}px` })}
                       </div>
                     </div>
                     <ChatNumberField
@@ -3296,7 +3301,7 @@ export function SettingsPage(props: {
                       min={CHAT_FONT_SIZE_MIN}
                       max={CHAT_FONT_SIZE_MAX}
                       step={0.5}
-                      ariaLabel="聊天文字大小"
+                      ariaLabel={t("settings.appearance.chat.fontSizeLabel", "聊天文字大小")}
                       unit="px"
                       onCommit={(fontSize) => updateChatAppearance({ fontSize })}
                     />
@@ -3304,9 +3309,9 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">代码文字大小</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.codeFontSizeLabel", "代码文字大小")}</div>
                       <div className="bgfx-setting-desc">
-                        代码块与行内代码的字号，默认 {DEFAULT_CHAT_APPEARANCE.codeFontSize}px
+                        {t("settings.appearance.chat.codeFontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.codeFontSize, defaultValue: `代码块与行内代码的字号，默认 ${DEFAULT_CHAT_APPEARANCE.codeFontSize}px` })}
                       </div>
                     </div>
                     <ChatNumberField
@@ -3314,7 +3319,7 @@ export function SettingsPage(props: {
                       min={CHAT_CODE_FONT_SIZE_MIN}
                       max={CHAT_CODE_FONT_SIZE_MAX}
                       step={0.5}
-                      ariaLabel="代码文字大小"
+                      ariaLabel={t("settings.appearance.chat.codeFontSizeLabel", "代码文字大小")}
                       unit="px"
                       onCommit={(codeFontSize) => updateChatAppearance({ codeFontSize })}
                     />
@@ -3322,9 +3327,9 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">行高</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.lineHeightLabel", "行高")}</div>
                       <div className="bgfx-setting-desc">
-                        消息段落与列表的行间距，默认 {DEFAULT_CHAT_APPEARANCE.lineHeight}
+                        {t("settings.appearance.chat.lineHeightDesc", { value: DEFAULT_CHAT_APPEARANCE.lineHeight, defaultValue: `消息段落与列表的行间距，默认 ${DEFAULT_CHAT_APPEARANCE.lineHeight}` })}
                       </div>
                     </div>
                     <ChatNumberField
@@ -3332,19 +3337,19 @@ export function SettingsPage(props: {
                       min={CHAT_LINE_HEIGHT_MIN}
                       max={CHAT_LINE_HEIGHT_MAX}
                       step={0.05}
-                      ariaLabel="聊天行高"
+                      ariaLabel={t("settings.appearance.chat.lineHeightLabel", "聊天行高")}
                       onCommit={(lineHeight) => updateChatAppearance({ lineHeight })}
                     />
                   </div>
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">宽度</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.widthLabel", "宽度")}</div>
                       <div className="bgfx-setting-desc">
-                        消息与输入框在宽窗格中可以扩展到的最大宽度
+                        {t("settings.appearance.chat.widthDesc", "消息与输入框在宽窗格中可以扩展到的最大宽度")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label="聊天阅读宽度">
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.chat.widthLabel", "聊天阅读宽度")}>
                       {CHAT_READING_WIDTH_OPTIONS.map((opt) => {
                         const active = chatAppearance.readingWidth === opt.value;
                         return (
@@ -3355,7 +3360,7 @@ export function SettingsPage(props: {
                             aria-pressed={active}
                             onClick={() => updateChatAppearance({ readingWidth: opt.value as ChatReadingWidth })}
                           >
-                            {opt.label}
+                            {t(`settings.appearance.chat.widths.${opt.value}`, opt.label)}
                           </button>
                         );
                       })}
@@ -3364,8 +3369,8 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">重置聊天外观</div>
-                      <div className="bgfx-setting-desc">恢复上述默认设置</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.resetLabel", "重置聊天外观")}</div>
+                      <div className="bgfx-setting-desc">{t("settings.appearance.chat.resetDesc", "恢复上述默认设置")}</div>
                     </div>
                     <button
                       type="button"
@@ -3377,7 +3382,7 @@ export function SettingsPage(props: {
                         setCustomFontMode(false);
                       }}
                     >
-                      重置
+                      {t("actions.reset", "重置")}
                     </button>
                   </div>
                 </div>
@@ -3385,9 +3390,9 @@ export function SettingsPage(props: {
 
               <div className="cli-group-header" style={{ marginTop: 24 }}>
                 <div className="cli-group-title-wrap">
-                  <h4>背景动效</h4>
+                  <h4>{t("settings.appearance.bgfx.sectionTitle", "背景动效")}</h4>
                   <span className={`status-pill ${bgfxPrefs.enabled ? "ok" : "muted"}`}>
-                    {bgfxPrefs.enabled ? "已开启" : "已关闭"}
+                    {bgfxPrefs.enabled ? t("status.enabled", "已开启") : t("status.disabled", "已关闭")}
                   </span>
                 </div>
               </div>
@@ -3396,17 +3401,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">启用背景动效</span>
+                      <span className="settings-card-title">{t("settings.appearance.bgfx.enableTitle", "启用背景动效")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      在工作台底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。
+                      {t("settings.appearance.bgfx.enableDesc", "在工作台底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${bgfxPrefs.enabled ? "on" : ""}`}
                     onClick={() => updateBgFxPrefs({ enabled: !bgfxPrefs.enabled })}
-                    aria-label="切换背景动效"
+                    aria-label={t("settings.appearance.bgfx.enableTitle", "切换背景动效")}
                     aria-pressed={bgfxPrefs.enabled}
                   >
                     <span className="switch-knob" />
@@ -3415,7 +3420,7 @@ export function SettingsPage(props: {
 
                 {prefersReducedMotion && (
                   <p className="bgfx-reduced-note">
-                    系统已开启减少动态效果，背景将保持静止
+                    {t("settings.appearance.bgfx.reducedNote", "系统已开启减少动态效果，背景将保持静止")}
                   </p>
                 )}
 
@@ -3429,7 +3434,7 @@ export function SettingsPage(props: {
                   </div>
 
                   <div className="bgfx-setting-block">
-                    <div className="bgfx-setting-label">动效样式</div>
+                    <div className="bgfx-setting-label">{t("settings.appearance.bgfx.modeLabel", "动效样式")}</div>
                     <div className="bgfx-mode-grid">
                       {BGFX_MODE_OPTIONS.map((item) => {
                         const active = bgfxPrefs.mode === item.mode;
@@ -3441,8 +3446,8 @@ export function SettingsPage(props: {
                             aria-pressed={active}
                             onClick={() => updateBgFxPrefs({ mode: item.mode, enabled: true })}
                           >
-                            <span className="bgfx-mode-name">{item.label}</span>
-                            <span className="bgfx-mode-desc">{item.desc}</span>
+                            <span className="bgfx-mode-name">{t(`settings.appearance.bgfx.modes.${item.mode}.label`, item.label)}</span>
+                            <span className="bgfx-mode-desc">{t(`settings.appearance.bgfx.modes.${item.mode}.desc`, item.desc)}</span>
                           </button>
                         );
                       })}
@@ -3452,7 +3457,7 @@ export function SettingsPage(props: {
                   {bgfxPrefs.mode === "text" && (
                     <div className="bgfx-setting-block">
                       <label className="bgfx-setting-label" htmlFor="bgfx-custom-text-input">
-                        自定义文字
+                        {t("settings.appearance.bgfx.customTextLabel", "自定义文字")}
                       </label>
                       <div className="bgfx-text-row">
                         <input
@@ -3470,7 +3475,7 @@ export function SettingsPage(props: {
                           disabled={!bgfxPrefs.text}
                           onClick={() => updateBgFxPrefs({ text: "" })}
                         >
-                          恢复默认
+                          {t("actions.restoreDefault", "恢复默认")}
                         </button>
                       </div>
                     </div>
@@ -3478,14 +3483,14 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">显示范围</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.scopeLabel", "显示范围")}</div>
                       <div className="bgfx-setting-desc">
                         {bgfxPrefs.scope === "workbench"
-                          ? "横跨左侧会话栏、中央画布与右侧检查器，动效空间更开阔"
-                          : "仅在中央聊天消息区显示，左右侧栏保持实体底色"}
+                          ? t("settings.appearance.bgfx.scopeWorkbenchDesc", "横跨左侧会话栏、中央画布与右侧检查器，动效空间更开阔")
+                          : t("settings.appearance.bgfx.scopeChatDesc", "仅在中央聊天消息区显示，左右侧栏保持实体底色")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label="背景动效显示范围">
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.scopeLabel", "背景动效显示范围")}>
                       {BGFX_SCOPE_OPTIONS.map((opt) => {
                         const active = bgfxPrefs.scope === opt.value;
                         return (
@@ -3496,7 +3501,7 @@ export function SettingsPage(props: {
                             aria-pressed={active}
                             onClick={() => updateBgFxPrefs({ scope: opt.value })}
                           >
-                            {opt.label}
+                            {t(`settings.appearance.bgfx.scopes.${opt.value}`, opt.label)}
                           </button>
                         );
                       })}
@@ -3505,18 +3510,18 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">打开文件时</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.fileViewLabel", "打开文件时")}</div>
                       <div className="bgfx-setting-desc">
                         {bgfxPrefs.fileViewMode === "sides"
                           ? bgfxPrefs.scope === "workbench"
-                            ? "中央文件面板保持纯白清晰，鱼群优先在左右侧栏游动"
-                            : "当前范围为“仅聊天区”，无侧栏可展示，打开文件时将自动隐藏"
+                            ? t("settings.appearance.bgfx.fileViewSidesWorkbenchDesc", "中央文件面板保持纯白清晰，鱼群优先在左右侧栏游动")
+                            : t("settings.appearance.bgfx.fileViewSidesChatDesc", "当前范围为“仅聊天区”，无侧栏可展示，打开文件时将自动隐藏")
                           : bgfxPrefs.fileViewMode === "translucent"
-                            ? "文件预览与编辑器背景轻度半透明，动效从内容下方柔和透出"
-                            : "切换到文件标签时暂停并隐藏动效，专注阅读与编辑"}
+                            ? t("settings.appearance.bgfx.fileViewTranslucentDesc", "文件预览与编辑器背景轻度半透明，动效从内容下方柔和透出")
+                            : t("settings.appearance.bgfx.fileViewOffDesc", "切换到文件标签时暂停并隐藏动效，专注阅读与编辑")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label="打开文件时的背景动效">
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.fileViewLabel", "打开文件时的背景动效")}>
                       {BGFX_FILE_VIEW_OPTIONS.map((opt) => {
                         const active = bgfxPrefs.fileViewMode === opt.value;
                         return (
@@ -3527,7 +3532,7 @@ export function SettingsPage(props: {
                             aria-pressed={active}
                             onClick={() => updateBgFxPrefs({ fileViewMode: opt.value })}
                           >
-                            {opt.label}
+                            {t(`settings.appearance.bgfx.fileViews.${opt.value}`, opt.label)}
                           </button>
                         );
                       })}
@@ -3536,12 +3541,12 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">强度</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.intensityLabel", "强度")}</div>
                       <div className="bgfx-setting-desc">
-                        柔和强度更利于专注阅读，标准强度呈现更清晰的画面层次
+                        {t("settings.appearance.bgfx.intensityDesc", "柔和强度更利于专注阅读，标准强度呈现更清晰的画面层次")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label="背景动效强度">
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.intensityLabel", "背景动效强度")}>
                       {BGFX_INTENSITY_OPTIONS.map((opt) => {
                         const active = bgfxPrefs.intensity === opt.value;
                         return (
@@ -3552,7 +3557,7 @@ export function SettingsPage(props: {
                             aria-pressed={active}
                             onClick={() => updateBgFxPrefs({ intensity: opt.value })}
                           >
-                            {opt.label}
+                            {t(`settings.appearance.bgfx.intensities.${opt.value}`, opt.label)}
                           </button>
                         );
                       })}
@@ -3561,8 +3566,8 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">阅读区淡化</div>
-                      <div className="bgfx-setting-desc">降低消息阅读列下方的动效对比度</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.dimLabel", "阅读区淡化")}</div>
+                      <div className="bgfx-setting-desc">{t("settings.appearance.bgfx.dimDesc", "降低消息阅读列下方的动效对比度")}</div>
                     </div>
                     <button
                       type="button"
@@ -3570,7 +3575,7 @@ export function SettingsPage(props: {
                       onClick={() =>
                         updateBgFxPrefs({ dimReadingColumn: !bgfxPrefs.dimReadingColumn })
                       }
-                      aria-label="切换阅读区淡化"
+                      aria-label={t("settings.appearance.bgfx.dimLabel", "切换阅读区淡化")}
                       aria-pressed={bgfxPrefs.dimReadingColumn}
                     >
                       <span className="switch-knob" />
@@ -3580,9 +3585,9 @@ export function SettingsPage(props: {
                   {isPondBgMode(bgfxPrefs.mode) && (
                     <div className="bgfx-setting-row">
                       <div className="bgfx-setting-copy">
-                        <div className="bgfx-setting-label">爱心游动</div>
+                        <div className="bgfx-setting-label">{t("settings.appearance.bgfx.heartLabel", "爱心游动")}</div>
                         <div className="bgfx-setting-desc">
-                          也可在聊天区空白处 Shift+单击或三连击
+                          {t("settings.appearance.bgfx.heartDesc", "也可在聊天区空白处 Shift+单击或三连击")}
                         </div>
                       </div>
                       <button
@@ -3590,7 +3595,7 @@ export function SettingsPage(props: {
                         className="btn sm"
                         onClick={() => triggerHeartDance()}
                       >
-                        ♥ 爱心游动
+                        {t("settings.appearance.bgfx.heartButton", "♥ 爱心游动")}
                       </button>
                     </div>
                   )}
@@ -3603,11 +3608,11 @@ export function SettingsPage(props: {
                 style={{ marginTop: 24 }}
               >
                 <div className="cli-group-title-wrap">
-                  <h4>思考自动翻译</h4>
+                  <h4>{t("settings.appearance.thought.sectionTitle", "思考自动翻译")}</h4>
                   <span
                     className={`status-pill ${thoughtTranslationPrefs.enabled ? "ok" : "muted"}`}
                   >
-                    {thoughtTranslationPrefs.enabled ? "已开启" : "已关闭"}
+                    {thoughtTranslationPrefs.enabled ? t("status.enabled", "已开启") : t("status.disabled", "已关闭")}
                   </span>
                 </div>
               </div>
@@ -3616,10 +3621,10 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">自动翻译思考过程</span>
+                      <span className="settings-card-title">{t("settings.appearance.thought.enableTitle", "自动翻译思考过程")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      开启后，新建会话与当前会话展开的思考内容（含流式自动展开）会按以下默认配置自动翻译，无需每次重复确认。思考内容将发送给所选服务，可能包含私有代码或对话细节；匿名接口无需登录或 API Key，可能限流或拒绝请求。
+                      {t("settings.appearance.thought.enableDesc", "开启后，新建会话与当前会话展开的思考内容（含流式自动展开）会按以下默认配置自动翻译，无需每次重复确认。思考内容将发送给所选服务，可能包含私有代码或对话细节；匿名接口无需登录或 API Key，可能限流或拒绝请求。")}
                     </p>
                   </div>
                   <button
@@ -3630,7 +3635,7 @@ export function SettingsPage(props: {
                         enabled: !thoughtTranslationPrefs.enabled,
                       })
                     }
-                    aria-label="切换思考自动翻译"
+                    aria-label={t("settings.appearance.thought.enableTitle", "切换思考自动翻译")}
                     aria-pressed={thoughtTranslationPrefs.enabled}
                   >
                     <span className="switch-knob" />
@@ -3640,12 +3645,12 @@ export function SettingsPage(props: {
                 <div className="bgfx-setting-stack">
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">翻译服务</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.thought.providerLabel", "翻译服务")}</div>
                       <div className="bgfx-setting-desc">
-                        思考自动翻译及手动点击“翻译思考”时默认使用的匿名翻译接口
+                        {t("settings.appearance.thought.providerDesc", "思考自动翻译及手动点击“翻译思考”时默认使用的匿名翻译接口")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label="思考翻译服务">
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.thought.providerLabel", "思考翻译服务")}>
                       {THOUGHT_TRANSLATION_PROVIDERS.map((opt) => {
                         const active = thoughtTranslationPrefs.provider === opt.value;
                         return (
@@ -3667,15 +3672,15 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">目标语言</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.thought.targetLabel", "目标语言")}</div>
                       <div className="bgfx-setting-desc">
-                        翻译思考过程时默认输出的目标语言
+                        {t("settings.appearance.thought.targetDesc", "翻译思考过程时默认输出的目标语言")}
                       </div>
                     </div>
                     <div className="thought-settings-select">
                       <InspectorCompactSelect
-                        ariaLabel="思考翻译目标语言"
-                        popoverTitle="选择目标语言"
+                        ariaLabel={t("settings.appearance.thought.targetLabel", "思考翻译目标语言")}
+                        popoverTitle={t("settings.appearance.thought.targetLabel", "选择目标语言")}
                         value={thoughtTranslationPrefs.target}
                         options={Object.entries(THOUGHT_TRANSLATION_LANGUAGES).map(
                           ([key, name]) => ({
@@ -3696,8 +3701,8 @@ export function SettingsPage(props: {
                 style={{ marginTop: 24 }}
               >
                 <div className="cli-group-title-wrap">
-                  <h4>输入框辅助</h4>
-                  <span className="status-pill muted">模型调用 · 可随时关闭</span>
+                  <h4>{t("settings.appearance.composer.sectionTitle", "输入框辅助")}</h4>
+                  <span className="status-pill muted">{t("settings.appearance.composer.badge", "模型调用 · 可随时关闭")}</span>
                 </div>
               </div>
 
@@ -3705,17 +3710,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">下一步建议</span>
+                      <span className="settings-card-title">{t("settings.appearance.composer.suggestionsTitle", "下一步建议")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      每轮 Bot 回复结束后，根据最近对话与刚改动的文件生成 1–4 条可点击的后续动作。点击只填入输入框，不会直接发送。最近对话与文件路径会发送给你当前会话使用的模型；同一会话同一时间只生成一次。
+                      {t("settings.appearance.composer.suggestionsDesc", "每轮 Bot 回复结束后，根据最近对话与刚改动的文件生成 1–4 条可点击的后续动作。点击只填入输入框，不会直接发送。最近对话与文件路径会发送给你当前会话使用的模型；同一会话同一时间只生成一次。")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${composerAssistPrefs.suggestions ? "on" : ""}`}
                     onClick={() => void updateComposerAssist({ suggestions: !composerAssistPrefs.suggestions })}
-                    aria-label="切换下一步建议"
+                    aria-label={t("settings.appearance.composer.suggestionsTitle", "切换下一步建议")}
                     aria-pressed={composerAssistPrefs.suggestions}
                   >
                     <span className="switch-knob" />
@@ -3727,17 +3732,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">提示词增强</span>
+                      <span className="settings-card-title">{t("settings.appearance.composer.enhanceTitle", "提示词增强")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      在输入框按 Ctrl+J 或点 ✦ 按钮，把含糊草稿改写成更清晰的提示词，并结合上下文补全指代。结果先以「原草稿 / 增强后」对比展示，由你决定是否替换，绝不会自动改写输入框。
+                      {t("settings.appearance.composer.enhanceDesc", "在输入框按 Ctrl+J 或点 ✦ 按钮，把含糊草稿改写成更清晰的提示词，并结合上下文补全指代。结果先以「原草稿 / 增强后」对比展示，由你决定是否替换，绝不会自动改写输入框。")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${composerAssistPrefs.enhance ? "on" : ""}`}
                     onClick={() => void updateComposerAssist({ enhance: !composerAssistPrefs.enhance })}
-                    aria-label="切换提示词增强"
+                    aria-label={t("settings.appearance.composer.enhanceTitle", "切换提示词增强")}
                     aria-pressed={composerAssistPrefs.enhance}
                   >
                     <span className="switch-knob" />
@@ -3749,17 +3754,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">打字时文末补全</span>
+                      <span className="settings-card-title">{t("settings.appearance.composer.ghostTitle", "打字时文末补全")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      输入途中在文末显示淡色续写，按 Tab 接受。完全基于规则匹配、不调用模型，命中率低且容易干扰输入，默认关闭。
+                      {t("settings.appearance.composer.ghostDesc", "输入途中在文末显示淡色续写，按 Tab 接受。完全基于规则匹配、不调用模型，命中率低且容易干扰输入，默认关闭。")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${composerAssistPrefs.ghostCompletion ? "on" : ""}`}
                     onClick={() => void updateComposerAssist({ ghostCompletion: !composerAssistPrefs.ghostCompletion })}
-                    aria-label="切换打字时文末补全"
+                    aria-label={t("settings.appearance.composer.ghostTitle", "切换打字时文末补全")}
                     aria-pressed={composerAssistPrefs.ghostCompletion}
                   >
                     <span className="switch-knob" />
