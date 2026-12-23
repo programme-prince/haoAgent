@@ -7,6 +7,7 @@ import {
   type RemoteHostSummary, type SshConfigHost, type UpdateRemoteHostInput,
 } from "@haoagent/shared";
 import { api } from "../api.js";
+import { localizeDaemonError } from "../i18n/daemon-compat.js";
 import { confirmDialog } from "../app-dialog.js";
 import { IconChevronRight, IconClose, IconEdit, IconFolder, IconGlobe, IconPlus, IconRefresh, IconTerminal, IconTrash } from "../icons.js";
 import { deployRemoteHostKey, setSshCredentials } from "../use-remote-hosts.js";
@@ -36,7 +37,7 @@ function endpoint({ username, host, port = 22 }: CreateRemoteHostInput) {
 }
 
 function message(error: unknown, t: (key: string) => string) {
-  return error instanceof Error ? error.message : t("remoteHosts.errors.generic");
+  return error instanceof Error ? localizeDaemonError(error.message) : t("remoteHosts.errors.generic");
 }
 
 function requiresIdentityFile(method: RemoteHostAuthMethod = "agent", identitiesOnly = false) {
@@ -477,7 +478,7 @@ export function RemoteHostsSettings({ remoteHosts, onRemoteHostsChange, ready, e
                 <span className="status-pill rh-status" data-state={host.state}>{t(`remoteHosts.states.${host.state}`)}</span>
               </div>
               <div className="rh-meta"><span className="rh-code">{endpoint(host)}</span><span>{t(`remoteHosts.methods.${host.authMethod}`)}</span></div>
-              {host.error && <div role="status" className={connecting ? "rh-warning" : "rh-error"}>{host.error}</div>}
+              {host.error && <div role="status" className={connecting ? "rh-warning" : "rh-error"}>{localizeDaemonError(host.error)}</div>}
             </div>
             <div className="mcp-row-actions">
               {onAddProject && <button type="button" className="btn sm" disabled={!!busyId}

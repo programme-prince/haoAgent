@@ -30,6 +30,18 @@
   "internal": {
     "error": "Internal server error: {{detail}}"
   },
+  "remote": {
+    "hostNotConnected": "Connect to the remote host first",
+    "notGitRepository": "The current remote directory is not a Git repository",
+    "localNotGitRepository": "The current directory is not a Git repository",
+    "connectFailed": "Unable to connect to the host. Check your network or host address.",
+    "connectTimeout": "Connection timed out. Check the host address and port.",
+    "hostNotFound": "Host not found. Check the host address.",
+    "authFailed": "Authentication failed. Check the username, key, or password.",
+    "sshFailed": "SSH connection failed. Check the host and authentication settings.",
+    "disconnected": "Remote connection was disconnected.",
+    "authCancelled": "Authentication cancelled"
+  },
   "notice": {
     "emptyReply": "Engine did not return a valid reply",
     "emptyReplyRuntime": "Engine did not return a valid reply ({{runtimeType}}). {{detail}}",

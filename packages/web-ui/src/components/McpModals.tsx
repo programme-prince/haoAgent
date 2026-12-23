@@ -15,6 +15,7 @@ import {
   IconWrench,
 } from "../icons.js";
 import { FormSelect } from "./InspectorSelect.js";
+import { localizeMcpDescription } from "../i18n/daemon-compat.js";
 
 export type McpCatalogCategory = "all" | "coding" | "monitoring" | "docs" | "more" | "custom";
 
@@ -478,7 +479,7 @@ export function CustomMcpModal(props: {
       setEnvText(formatKeyValueLines(s.env, "="));
       setUrl(s.url ?? "");
       setHeadersText(formatKeyValueLines(s.headers, ":"));
-      setDescription(s.description ?? "");
+      setDescription(localizeMcpDescription(s.description));
       setDetailsOpen(true);
       setError("");
     } else if (props.initialDraft) {
@@ -491,7 +492,7 @@ export function CustomMcpModal(props: {
       setEnvText(formatKeyValueLines(cfg?.env, "="));
       setUrl(cfg?.url ?? "");
       setHeadersText(formatKeyValueLines(cfg?.headers, ":"));
-      setDescription(cfg?.description ?? "");
+      setDescription(localizeMcpDescription(cfg?.description));
       setDetailsOpen(Boolean(props.initialDraft.expandDetails));
       setError("");
     } else {

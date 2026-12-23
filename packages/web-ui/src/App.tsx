@@ -2,8 +2,8 @@ import { host, child, ownsSession, useSessionWindow, type BufferState } from "./
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatDateTime, formatTime } from "./i18n/format.js";
-import { i18n, useLocale, type ResolvedLocale } from "./i18n/index.js";
-import { formatMessageError } from "./i18n/daemon-compat.js";
+import { i18n, readLanguagePref, useLocale, type ResolvedLocale } from "./i18n/index.js";
+import { formatMessageError, localizeDaemonError } from "./i18n/daemon-compat.js";
 import {
   cloneDefaultNotificationPreferences,
   CODEX_THREAD_BUSY_NOTICE,
@@ -53,6 +53,7 @@ import {
   connectDaemonWs,
   getApiBase,
   getChannelFileRawUrl,
+  syncUiLocaleToDaemon,
   type FileTreeAction,
   type FileTreeBatchAction,
   type FileTreeScope,
@@ -2237,6 +2238,16 @@ export function App() {
       return false;
     }
   };
+
+  // Daemon-generated default session/branch names follow the daemon uiLocale.
+  // After a language switch, wait for the locale PATCH and refresh channels so
+  // existing default-named sessions are re-localized in the sidebar/tabs.
+  const syncedLocaleRef = useRef(locale);
+  useEffect(() => {
+    if (syncedLocaleRef.current === locale) return;
+    syncedLocaleRef.current = locale;
+    void syncUiLocaleToDaemon(readLanguagePref()).then(() => refreshCore());
+  }, [locale]);
 
   useEffect(() => {
     void refreshCore();
@@ -7509,7 +7520,7 @@ export function App() {
                         </strong>
                         <span className="composer-remote-offline-sub">
                           {activeChannelRemoteHost?.error
-                            ? activeChannelRemoteHost.error
+                            ? localizeDaemonError(activeChannelRemoteHost.error)
                             : tc("remoteBanner.offlineHint")}
                         </span>
                       </div>

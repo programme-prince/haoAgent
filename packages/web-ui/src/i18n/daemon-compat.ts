@@ -26,6 +26,8 @@ interface CompatTable {
   authLabels: CompatRule[];
   authDetails: CompatRule[];
   notices: CompatRule[];
+  errors: CompatRule[];
+  mcpDescriptions: CompatRule[];
 }
 
 const TABLE = compat as unknown as CompatTable;
@@ -123,6 +125,18 @@ export function localizeRuntimeNotice(
   // update_focus progress text) are free-form and must be shown verbatim instead of
   // being replaced by a generic phase label.
   return localizeWithRules(TABLE.notices, notice) ?? "";
+}
+
+/** Translate known legacy Chinese daemon error strings (SSH / Git / remote host) in the current UI language. */
+export function localizeDaemonError(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return localizeWithRules(TABLE.errors, raw) ?? "";
+}
+
+/** Localize MCP server descriptions persisted at import time (e.g. "导入自 Claude, Codex"). */
+export function localizeMcpDescription(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return localizeWithRules(TABLE.mcpDescriptions, raw) ?? "";
 }
 
 function hasLocaleKey(key: string): boolean {

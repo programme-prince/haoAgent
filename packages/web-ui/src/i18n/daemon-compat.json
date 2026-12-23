@@ -157,5 +157,21 @@
       "match": "本轮返回空结果，正在自动重试（1/1）…",
       "key": "activity:daemonNotices.emptyReplyRetry"
     }
+  ],
+  "errors": [
+    { "match": "请先连接远程主机", "key": "errors:remote.hostNotConnected" },
+    { "match": "当前远程目录不是 Git 仓库", "key": "errors:remote.notGitRepository" },
+    { "match": "当前目录不是 Git 仓库", "key": "errors:remote.localNotGitRepository" },
+    { "match": "无法连接到主机，请检查网络或主机地址", "key": "errors:remote.connectFailed" },
+    { "match": "连接超时，请检查主机地址和端口", "key": "errors:remote.connectTimeout" },
+    { "match": "找不到主机，请检查主机地址", "key": "errors:remote.hostNotFound" },
+    { "match": "认证失败，请检查用户名、密钥或密码", "key": "errors:remote.authFailed" },
+    { "match": "SSH 连接失败，请检查主机和认证设置", "key": "errors:remote.sshFailed" },
+    { "match": "远程连接已断开", "key": "errors:remote.disconnected" },
+    { "match": "已取消认证", "key": "errors:remote.authCancelled" }
+  ],
+  "mcpDescriptions": [
+    { "pattern": "^导入自 (.+)$", "key": "settings:mcp.discovered.importedFrom", "captures": ["sources"] },
+    { "pattern": "^Imported from (.+)$", "key": "settings:mcp.discovered.importedFrom", "captures": ["sources"] }
   ]
 }
