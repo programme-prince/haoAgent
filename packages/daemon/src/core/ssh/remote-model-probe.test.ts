@@ -137,6 +137,48 @@ describe("SSH remote model probe", () => {
     expect(present.get("codex-app").models?.map(m => m.id)).toEqual(["current", "first", "last"]);
   });
 
+  it("probes Codex default and per-model reasoning efforts", async () => {
+    write(".codex/config.toml", [
+      'profile = "work"', 'model = "ignored"', 'model_reasoning_effort = "low"',
+      '[profiles.work]', 'model = "current"', 'model_reasoning_effort = "minimal"',
+    ].join("\n"));
+    write(".codex/models_cache.json", { models: [
+      { model: "current", default_reasoning_level: "high", supported_reasoning_levels: ["low", "high"] },
+      { slug: "other", supportedReasoningEfforts: [{ reasoningEffort: "low" }, "max"] },
+      { id: "plain" },
+    ] });
+    const { get, output } = await probe();
+    expect(output).toContain("EFFORT=codex\tminimal");
+    expect(get("codex-app").models).toEqual([
+      { id: "current", label: "current", isDefault: true, reasoningEfforts: ["low", "high"], defaultReasoningEffort: "high" },
+      { id: "other", label: "other", isDefault: false, reasoningEfforts: ["low", "max"], defaultReasoningEffort: "minimal" },
+      { id: "plain", label: "plain", isDefault: false, defaultReasoningEffort: "minimal" },
+    ]);
+  });
+
+  it("bounds effort metadata to the same 96-model window as MODEL rows", async () => {
+    write(".codex/models_cache.json", { models: Array.from({ length: 120 }, (_, i) => ({
+      slug: "m" + i, supported_reasoning_levels: ["low", "high"],
+    })) });
+    const { output, get } = await probe();
+    expect((output.match(/^MODEL_EFFORT=codex\t/gm) ?? []).length).toBe(96);
+    const models = get("codex-app").models ?? [];
+    expect(models).toHaveLength(96);
+    expect(models.every(m => Array.isArray(m.reasoningEfforts))).toBe(true);
+  });
+
+  it("caps total effort metadata so huge catalogs stay under the probe output limit", async () => {
+    const efforts = Array.from({ length: 40 }, (_, j) => "e" + String(j).padStart(2, "0") + "_" + "x".repeat(34));
+    write(".codex/models_cache.json", { models: Array.from({ length: 120 }, (_, i) => ({
+      slug: "m" + i, supported_reasoning_levels: efforts,
+    })) });
+    const { output } = await probe();
+    const count = (output.match(/^MODEL_EFFORT=codex\t/gm) ?? []).length;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(96);
+    expect(output.length).toBeLessThan(128 * 1024);
+  });
+
   it("detects missing env_key and reads native CLI configs on a Python-only host", ctx => {
     write(".codex/config.toml", 'model_provider="custom"\nmodel="codex-test"\n[model_providers.custom]\nenv_key="REQUIRED_KEY"');
     write(".codex/models_cache.json", { models: [{ slug: "alternate" }, { slug: "group/filtered" }] });
@@ -152,6 +194,54 @@ describe("SSH remote model probe", () => {
     expect(result.stdout).toContain("MODEL=codex\talternate");
     expect(result.stdout).toContain("MODEL=claude\tclaude-test");
     expect(result.stdout).not.toContain("group/");
+  });
+
+  it("emits Codex effort metadata from the Python fallback", ctx => {
+    write(".codex/config.toml", 'model = "codex-test"\nmodel_reasoning_effort = "minimal"\n');
+    write(".codex/models_cache.json", { models: [
+      { slug: "alternate", default_reasoning_level: "high", supported_reasoning_levels: ["low", "high"] },
+    ] });
+    const python = process.platform === "win32" ? "python" : "python3";
+    const result = spawnSync(python, ["-I", "-", "codex"], {
+      cwd: home, input: REMOTE_CONFIG_FALLBACK, encoding: "utf8", windowsHide: true,
+      env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    });
+    if ((result.error as NodeJS.ErrnoException)?.code === "ENOENT") return ctx.skip();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("EFFORT=codex\tminimal");
+    expect(result.stdout).toContain("MODEL_EFFORT=codex\talternate\thigh\tlow,high");
+  });
+
+  it("bounds Python fallback effort metadata to the 96-model window", ctx => {
+    write(".codex/models_cache.json", { models: Array.from({ length: 120 }, (_, i) => ({
+      slug: "m" + i, supported_reasoning_levels: ["low", "high"],
+    })) });
+    const python = process.platform === "win32" ? "python" : "python3";
+    const result = spawnSync(python, ["-I", "-", "codex"], {
+      cwd: home, input: REMOTE_CONFIG_FALLBACK, encoding: "utf8", windowsHide: true,
+      env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    });
+    if ((result.error as NodeJS.ErrnoException)?.code === "ENOENT") return ctx.skip();
+    expect(result.status, result.stderr).toBe(0);
+    expect((result.stdout.match(/^MODEL_EFFORT=codex\t/gm) ?? []).length).toBe(96);
+  });
+
+  it("caps total effort metadata in the Python fallback", ctx => {
+    const efforts = Array.from({ length: 40 }, (_, j) => "e" + String(j).padStart(2, "0") + "_" + "x".repeat(34));
+    write(".codex/models_cache.json", { models: Array.from({ length: 120 }, (_, i) => ({
+      slug: "m" + i, supported_reasoning_levels: efforts,
+    })) });
+    const python = process.platform === "win32" ? "python" : "python3";
+    const result = spawnSync(python, ["-I", "-", "codex"], {
+      cwd: home, input: REMOTE_CONFIG_FALLBACK, encoding: "utf8", windowsHide: true,
+      env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    });
+    if ((result.error as NodeJS.ErrnoException)?.code === "ENOENT") return ctx.skip();
+    expect(result.status, result.stderr).toBe(0);
+    const count = (result.stdout.match(/^MODEL_EFFORT=codex\t/gm) ?? []).length;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(96);
+    expect(result.stdout.length).toBeLessThan(128 * 1024);
   });
 
   it("stops a stalled catalog request without dropping configured models", async () => {
@@ -250,6 +340,21 @@ describe("SSH remote model probe", () => {
     const result = spawnSync("bash", ["-n", "-c", REMOTE_SHELL_ENV_SCRIPT], { encoding: "utf8", windowsHide: true });
     if ((result.error as NodeJS.ErrnoException)?.code === "ENOENT") return ctx.skip();
     expect(result.status, result.stderr).toBe(0);
+  });
+
+  it("attaches probed effort metadata and ignores malformed effort lines", () => {
+    const { runtimes } = parseRemoteProbeOutput([
+      binaryRows, "MODEL=codex\tr1\tdefault", "MODEL=codex\tr2",
+      "EFFORT=codex\tminimal", "EFFORT=codex\tbad effort",
+      "MODEL_EFFORT=codex\tr1\thigh\tlow,high,high,bad effort",
+      "MODEL_EFFORT=codex\tbad id\tlow\tlow",
+      "MODEL_EFFORT=claude\tc1\tbogus\t",
+    ].join("\n"));
+    expect(runtimes.find(r => r.type === "codex-app")?.models).toEqual([
+      { id: "r1", label: "r1", isDefault: true, reasoningEfforts: ["low", "high"], defaultReasoningEffort: "high" },
+      { id: "r2", label: "r2", isDefault: false, defaultReasoningEffort: "minimal" },
+    ]);
+    expect(runtimes.find(r => r.type === "claude-sdk")?.models).toEqual([]);
   });
 
   it("rejects invalid, group and duplicate IDs even in untrusted wire data", () => {

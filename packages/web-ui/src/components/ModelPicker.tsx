@@ -164,10 +164,11 @@ export function ModelPicker(props: {
   );
   const isCustomModel = Boolean(activeModelId) && allModels.length > 0 && !activeModelObj;
 
+  // Explicit per-model capabilities (including `[]`) always win; otherwise fall back to the
+  // runtime's static effort metadata, so remote models can still expose the effort slider.
   const effortOptions = useMemo(
-    () => remote && !activeModelObj?.reasoningEfforts && !activeModelObj?.reasoningEffortOptions
-      ? [] : getModelReasoningEffortOptions(activeModelObj, effectiveRuntimeType),
-    [activeModelObj, effectiveRuntimeType, remote]
+    () => getModelReasoningEffortOptions(activeModelObj, effectiveRuntimeType),
+    [activeModelObj, effectiveRuntimeType]
   );
   const efforts = useMemo(() => effortOptions.map((o) => o.id), [effortOptions]);
   const supportsEffort = efforts.length > 0;
@@ -454,8 +455,7 @@ export function ModelPicker(props: {
     const isRecommended = Boolean(gov?.recommended);
     const isHidden = Boolean(gov?.hidden);
     const customNote = gov?.note?.trim() || "";
-    const targetEffort = remote && !m.reasoningEfforts && !m.reasoningEffortOptions
-      ? undefined : resolveEffortForModel(m, effectiveRuntimeType, activeEffort);
+    const targetEffort = resolveEffortForModel(m, effectiveRuntimeType, activeEffort);
     const cleanDesc =
       customNote ||
       (m.description &&

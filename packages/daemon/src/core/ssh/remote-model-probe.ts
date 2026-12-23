@@ -31,16 +31,47 @@ function items(data) {
   const list = Array.isArray(data) ? data : data && (data.data || data.models);
   return Array.isArray(list) ? list : [];
 }
+const EFFORT_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/i;
+function effort(value) {
+  const id = text(value).toLowerCase();
+  return EFFORT_RE.test(id) ? id : "";
+}
+const effortSeen = new Set();
+// Total effort metadata budget: even adversarial catalogs must stay well under
+// the 128 KB probe output cap when combined with MODEL rows.
+let effortChars = 0;
+const EFFORT_CHAR_BUDGET = 48 * 1024;
+function emitModelEffort(bin, modelId, list, ownDefault, fallback) {
+  const key = bin + "|" + modelId;
+  if (effortSeen.has(key)) return;
+  const options = [];
+  for (const entry of Array.isArray(list) ? list : []) {
+    const id = effort(typeof entry === "string" ? entry : entry && (entry.reasoningEffort || entry.effort));
+    if (id && !options.includes(id) && options.length < 40) options.push(id);
+  }
+  const own = effort(ownDefault);
+  if (!options.length && !own) return;
+  const line = "MODEL_EFFORT=" + bin + "\t" + modelId + "\t" + (own || effort(fallback)) + "\t" + options.join(",");
+  if (effortChars + line.length + 1 > EFFORT_CHAR_BUDGET) return;
+  effortChars += line.length + 1;
+  effortSeen.add(key);
+  console.log(line);
+}
 function model(bin, value, primary) {
-  if (!installed.has(bin)) return;
+  if (!installed.has(bin)) return "";
   const id = text(value);
-  if (!/^[\w][\w.\/:@+\[\]-]{0,119}$/.test(id) || /^(group\/|sk-)/i.test(id)) return;
-  for (const secret of secrets) if (id.includes(secret)) return;
+  if (!/^[\w][\w.\/:@+\[\]-]{0,119}$/.test(id) || /^(group\/|sk-)/i.test(id)) return "";
+  for (const secret of secrets) if (id.includes(secret)) return "";
   if (!seen.has(bin)) seen.set(bin, new Set());
   const ids = seen.get(bin);
-  if (ids.size >= 96 || ids.has(id)) return;
-  ids.add(id);
-  console.log("MODEL=" + bin + "\t" + id + (primary ? "\tdefault" : ""));
+  // Effort metadata shares the 96-model window: oversized catalogs must not
+  // flood the 128 KB probe output.
+  if (!ids.has(id)) {
+    if (ids.size >= 96) return "";
+    ids.add(id);
+    console.log("MODEL=" + bin + "\t" + id + (primary ? "\tdefault" : ""));
+  }
+  return id;
 }
 function checkKey(bin, key) {
   if (!installed.has(bin) || !/^[A-Za-z_]\w{0,127}$/.test(text(key))) return;
@@ -62,7 +93,7 @@ function codex() {
       if (section) tables.set(section[1] + "." + (section[2] || section[3] || section[4]), table);
       continue;
     }
-    const match = /^\s*(model|model_provider|profile|model_catalog_json|env_key)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(line);
+    const match = /^\s*(model|model_provider|profile|model_catalog_json|env_key|model_reasoning_effort)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(line);
     if (match) table[match[1]] = text(match[2] || match[3]);
   }
   const config = tables.get("");
@@ -70,6 +101,8 @@ function codex() {
   if (profile) Object.assign(config, profile);
   const provider = tables.get("model_providers." + (config.model_provider || "openai"));
   checkKey("codex", provider && provider.env_key);
+  const defaultEffort = effort(config.model_reasoning_effort);
+  if (defaultEffort) console.log("EFFORT=codex\t" + defaultEffort);
   model("codex", config.model, true);
   const files = ["models_cache.json"];
   if (config.model_catalog_json) files.unshift(config.model_catalog_json);
@@ -77,8 +110,16 @@ function codex() {
     const catalog = json(file.startsWith("~/") ? path.join(home, file.slice(2)) : path.resolve(root, file));
     for (const item of items(catalog)) {
       if (!item || item.hidden || item.visibility === "hide" || item.visibility === "hidden") continue;
-      const id = typeof item === "string" ? item : item.model || item.slug || item.id;
-      model("codex", id, !config.model && item.isDefault);
+      const id = model("codex", typeof item === "string" ? item : item.model || item.slug || item.id, !config.model && item.isDefault);
+      if (id && typeof item === "object") {
+        emitModelEffort(
+          "codex",
+          id,
+          item.supportedReasoningEfforts || item.supported_reasoning_levels,
+          item.defaultReasoningEffort || item.default_reasoning_level,
+          defaultEffort
+        );
+      }
     }
   }
 }
@@ -213,6 +254,57 @@ def output(binary, default, models, key=None):
         if len(seen) == 96:
             break
 
+EFFORT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}\Z", re.I)
+MODEL_ID_RE = re.compile(r"[\w][\w./:@+\[\]-]{0,119}\Z", re.ASCII)
+EFFORT_CHAR_BUDGET = 48 * 1024
+effort_chars = 0
+
+def effort_id(value):
+    if not isinstance(value, str):
+        return ""
+    value = value.strip().lower()
+    return value if EFFORT_RE.match(value) else ""
+
+def emit_efforts(binary, default, rows):
+    global effort_chars
+    if binary not in bins:
+        return
+    own_default = effort_id(default)
+    if own_default:
+        print("EFFORT=" + binary, own_default, sep="\t")
+    seen = set()
+    for model_id, row in rows:
+        if not isinstance(model_id, str) or not MODEL_ID_RE.match(model_id) or model_id in seen:
+            continue
+        if model_id.lower().startswith(("group/", "sk-")) or any(s in model_id for s in secrets):
+            continue
+        # Same 96-model window as output(): bound the probe output size.
+        if len(seen) >= 96:
+            break
+        seen.add(model_id)
+        raw = row.get("supportedReasoningEfforts")
+        if not isinstance(raw, list):
+            raw = row.get("supported_reasoning_levels")
+        options = []
+        for entry in raw if isinstance(raw, list) else []:
+            if isinstance(entry, str):
+                value = entry
+            elif isinstance(entry, dict):
+                value = entry.get("reasoningEffort") or entry.get("effort")
+            else:
+                value = None
+            effort = effort_id(value)
+            if effort and effort not in options and len(options) < 40:
+                options.append(effort)
+        item_default = effort_id(row.get("defaultReasoningEffort") or row.get("default_reasoning_level"))
+        if not options and not item_default:
+            continue
+        line = "MODEL_EFFORT=" + binary + "\t" + model_id + "\t" + (item_default or own_default) + "\t" + ",".join(options)
+        if effort_chars + len(line) + 1 > EFFORT_CHAR_BUDGET:
+            continue
+        effort_chars += len(line) + 1
+        print(line)
+
 def codex():
     root = Path(env.get("CODEX_HOME") or home / ".codex")
     raw = read(root / "config.toml")
@@ -227,12 +319,13 @@ def codex():
                 section = re.match(r"""\s*\[\s*(model_providers|profiles)\s*\.\s*["']?([\w.-]+)["']?\s*\]""", line)
                 if section:
                     cfg.setdefault(section[1], {})[section[2]] = table
-            entry = re.match(r"""\s*(model|model_provider|profile|env_key|model_catalog_json)\s*=\s*(["'])(.*?)\2\s*(?:#.*)?$""", line)
+            entry = re.match(r"""\s*(model|model_provider|profile|env_key|model_catalog_json|model_reasoning_effort)\s*=\s*(["'])(.*?)\2\s*(?:#.*)?$""", line)
             if entry:
                 table[entry[1]] = entry[3].strip()
     cfg.update(cfg.get("profiles", {}).get(cfg.get("profile"), {}))
     provider = cfg.get("model_providers", {}).get(cfg.get("model_provider", "openai"), {})
     ids = []
+    effort_rows = []
     for name in [cfg.get("model_catalog_json"), "models_cache.json"]:
         if not name:
             continue
@@ -241,8 +334,11 @@ def codex():
             if isinstance(row, str):
                 ids.append(row)
             elif isinstance(row, dict) and not row.get("hidden") and row.get("visibility") not in ("hide", "hidden"):
-                ids.append(row.get("model") or row.get("slug") or row.get("id"))
+                mid = row.get("model") or row.get("slug") or row.get("id")
+                ids.append(mid)
+                effort_rows.append((mid, row))
     output("codex", cfg.get("model"), ids, provider.get("env_key"))
+    emit_efforts("codex", cfg.get("model_reasoning_effort"), effort_rows)
 
 def claude():
     cfg = config(Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "settings.json")

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
+  getModelReasoningEffortOptions,
+  getReasoningEffortMeta,
   type BotConfig,
   type ChannelRecord,
   type GitWorkspace,
@@ -579,6 +581,7 @@ export function WorkspaceDialog(props: {
     target.kind === "channel" && isRemoteCli(target.channel) ? "remote-cli" : "local-proxy"
   );
   const [selectedModel, setSelectedModel] = useState("");
+  const [selectedEffort, setSelectedEffort] = useState("");
   const pool = useRemotePool(projectRemoteHost);
   const { capabilities: remoteCapabilities, loading: probingRemoteRuntimes } = pool;
   const remoteRuntimes = remoteChoices(pool.runtimes);
@@ -589,6 +592,10 @@ export function WorkspaceDialog(props: {
   const runtime = effectiveRuntimes.find(r => r.type === (selectedRuntime || preferred)) ?? effectiveRuntimes[0];
   const remoteModels = useCli ? pool.runtimes.find(r => r.type === runtime?.type)?.models ?? [] : [];
   const model = remoteModels.find(m => m.id === selectedModel)?.id;
+  const remoteEffortOptions = useCli && runtime
+    ? getModelReasoningEffortOptions(remoteModels.find(m => m.id === model), runtime.type)
+    : [];
+  const effort = remoteEffortOptions.some(opt => opt.id === selectedEffort) ? selectedEffort : "";
   const authIssue = pool.runtimes
     .filter(r => r.authStatus === "unauthenticated")
     .map(r => r.authDetail || `${r.displayName} 需要登录或配置凭据`)
@@ -629,6 +636,7 @@ export function WorkspaceDialog(props: {
 
   useEffect(() => {
     setSelectedModel("");
+    setSelectedEffort("");
   }, [project?.hostId, remoteExecMode, runtime?.type, botId, pool.loading]);
 
   useEffect(() => {
@@ -694,6 +702,7 @@ export function WorkspaceDialog(props: {
           worktree,
           ...(isRemoteProject ? { remoteExecutionMode: remoteExecMode } : {}),
           ...(model ? { model } : {}),
+          ...(useCli && effort ? { reasoningEffort: effort } : {}),
         });
       }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -1000,6 +1009,20 @@ export function WorkspaceDialog(props: {
                 ]}
                 onChange={setSelectedModel} />
               {!remoteModels.length && <div className="project-location">远端未返回模型列表，仅可使用远端 CLI 默认模型。</div>}
+            </div>
+          )}
+          {useCli && runtime && remoteEffortOptions.length > 0 && (
+            <div className="field">
+              <label>思考强度</label>
+              <InspectorCompactSelect ariaLabel="思考强度" value={effort}
+                options={[
+                  { value: "", label: "远端 CLI 默认" },
+                  ...remoteEffortOptions.map((opt, index) => ({
+                    value: opt.id,
+                    label: getReasoningEffortMeta(opt.id, opt, { index, total: remoteEffortOptions.length }).label,
+                  })),
+                ]}
+                onChange={setSelectedEffort} />
             </div>
           )}
           <div className="field">

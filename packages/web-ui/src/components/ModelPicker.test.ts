@@ -62,15 +62,25 @@ describe("remote CLI picker", () => {
     }));
   }
 
-  it("does not invent a remote default or reasoning capabilities", () => {
-    for (const models of [[], [{ id: "first", label: "First model" }]]) {
-      const html = render(models);
-      expect(html).toContain("远端 CLI 默认");
-      expect(html).not.toMatch(/local-only|First model|ag-trigger-effort/);
-    }
+  it("uses static fallback efforts for remote models and respects probed metadata", () => {
+    const empty = render([]);
+    expect(empty).toContain("远端 CLI 默认");
+    expect(empty).not.toContain("local-only");
+    expect(empty).toContain("ag-trigger-effort");
+
     const selected = render([{ id: "r", label: "Remote model" }], "r");
     expect(selected).toContain("远端 · Remote model");
-    expect(selected).not.toContain("ag-trigger-effort");
+    expect(selected).toContain("ag-trigger-effort");
+
+    const probed = render([{
+      id: "r", label: "Remote model",
+      reasoningEfforts: ["minimal", "low", "high"], defaultReasoningEffort: "minimal",
+    }], "r");
+    expect(probed).toContain("ag-trigger-effort");
+    expect(probed).toContain("Minimal");
+
+    const noThinking = render([{ id: "r", label: "Remote model", reasoningEfforts: [] }], "r");
+    expect(noThinking).not.toContain("ag-trigger-effort");
   });
 
   it("marks a stale override for reselection without presenting it as an available model", () => {

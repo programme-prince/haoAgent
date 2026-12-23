@@ -205,7 +205,14 @@ export function getModelReasoningEffortOptions(
     return out;
   }
 
-  return getRuntimeFallbackEfforts(runtimeType).map((id) => ({ id }));
+  const fallback = getRuntimeFallbackEfforts(runtimeType);
+  // A probed runtime default (e.g. remote codex `model_reasoning_effort = "minimal"`)
+  // must stay selectable even when it is outside the generic fallback list.
+  const declaredDefault = normalizeReasoningEffort(model?.defaultReasoningEffort);
+  if (declaredDefault && !fallback.includes(declaredDefault)) {
+    return sortReasoningEfforts([...fallback, declaredDefault]).map((id) => ({ id }));
+  }
+  return fallback.map((id) => ({ id }));
 }
 
 export function getModelReasoningEfforts(

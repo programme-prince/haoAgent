@@ -92,6 +92,9 @@ describe("remote CLI session configuration", () => {
   it("keeps an explicit remote model on creation and clears overrides when switching adapters", () => {
     expect(sessionInput("codex-app", { projectId: "p", remoteExecutionMode: "remote-cli", model: "remote" }))
       .toMatchObject({ model: "remote", remoteExecutionMode: "remote-cli", reuseEmpty: false });
+    expect(sessionInput("codex-app", {
+      projectId: "p", remoteExecutionMode: "remote-cli", model: "remote", reasoningEffort: "high",
+    })).toMatchObject({ model: "remote", reasoningEffort: "high", reuseEmpty: false });
     expect(remoteRuntimePatch("claude-sdk")).toEqual({
       runtimeType: "claude-sdk", remoteExecutionMode: "remote-cli", model: null, reasoningEffort: null, orchestrator: null,
     });

@@ -227,6 +227,11 @@ describe("shared Zod v4 schemas", () => {
     expect(getModelReasoningEffortOptions(noThinking, "codex-app")).toEqual([]);
     expect(resolveReasoningEffortForModel(noThinking, "codex-app", "high")).toBeUndefined();
 
+    // A probed default outside the generic fallback list stays selectable (e.g. remote codex minimal).
+    const probedMinimal = { id: "remote-model", label: "remote-model", defaultReasoningEffort: "minimal" };
+    expect(getModelReasoningEfforts(probedMinimal, "codex-app")).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+    expect(resolveReasoningEffortForModel(probedMinimal, "codex-app")).toBe("minimal");
+
     const customMeta = getReasoningEffortMeta("deep_research", {
       id: "deep_research",
       description: "Multi-step verification",

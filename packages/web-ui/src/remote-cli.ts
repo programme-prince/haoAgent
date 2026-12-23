@@ -34,7 +34,7 @@ export function remoteRuntimeIssue(runtime?: RuntimeHealthInfo) {
 }
 
 export type SessionWorkspace = Pick<CreateBotSessionInput,
-  "projectId" | "worktree" | "sourceChannelId" | "remoteExecutionMode" | "model">;
+  "projectId" | "worktree" | "sourceChannelId" | "remoteExecutionMode" | "model" | "reasoningEffort">;
 
 export function sessionInput(
   runtimeType: InteractiveRuntimeType,
