@@ -127,6 +127,7 @@ import { FileEditorPane, type OpenFileTab } from "./components/FileEditorPane.js
 import type { BrowserChatCapturePayload } from "./components/BrowserPreviewPane.js";
 import { dataUrlToFile } from "./components/browser-utils.js";
 import { GroupReplyComposer, GroupReplyList } from "./components/GroupReplies.js";
+import { GroupDigestEntry } from "./components/GroupDigestPanel.js";
 import { Inspector, type InspectorTab } from "./components/Inspector.js";
 import { MarkdownContent } from "./components/MarkdownContent.js";
 import { clearAskSession } from "./components/ask-session.js";
@@ -7874,20 +7875,29 @@ export function App() {
                           }}
                         />
                       ) : activeChannel.type === "group" ? (
-                        <button
-                          type="button"
-                          className="runtime-chip"
-                          title="查看群聊成员与配置"
-                          onClick={() => {
-                            setShowInspector(true);
-                            setInspectorTab("overview");
-                          }}
-                        >
-                          <span className="runtime-chip-label">
-                            群聊 · {activeGroupBots.length} Bots
-                          </span>
-                          <IconChevronDown size={12} className="runtime-chip-chevron" />
-                        </button>
+                        <>
+                          <GroupDigestEntry
+                            channelId={activeChannel.id}
+                            onOpen={() => {
+                              setShowInspector(true);
+                              setInspectorTab("overview");
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="runtime-chip"
+                            title="查看群聊成员与配置"
+                            onClick={() => {
+                              setShowInspector(true);
+                              setInspectorTab("overview");
+                            }}
+                          >
+                            <span className="runtime-chip-label">
+                              群聊 · {activeGroupBots.length} Bots
+                            </span>
+                            <IconChevronDown size={12} className="runtime-chip-chevron" />
+                          </button>
+                        </>
                       ) : null}
                       <ContextMeter
                         key={activeChannel.id}

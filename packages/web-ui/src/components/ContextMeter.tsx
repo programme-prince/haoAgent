@@ -393,7 +393,7 @@ export function ContextMeter(props: MeterProps) {
 
         {hasSessionStats && stats && (
           <div className="ctx-tip-metrics">
-            <div className="ctx-tip-metric">
+            <div className="ctx-tip-metric ctx-tip-metric-wide">
               <span
                 className="ctx-tip-metric-label"
                 title="所有轮次耗时之和：含模型生成与工具执行，已扣除审批人工等待，不含排队等待"
@@ -402,6 +402,11 @@ export function ContextMeter(props: MeterProps) {
               </span>
               <span className="ctx-tip-metric-val">
                 {formatSessionDuration(liveDurationMs)}
+              </span>
+              <span className="ctx-tip-metric-sub">
+                生成 {formatSessionDuration(stats.genMs ?? 0)} + 工具执行{" "}
+                {formatSessionDuration(stats.toolMs ?? 0)} + 审批等待{" "}
+                {formatSessionDuration(stats.approvalWaitMs ?? 0)}
               </span>
             </div>
             <div className="ctx-tip-metric">

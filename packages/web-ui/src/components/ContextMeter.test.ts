@@ -145,6 +145,9 @@ describe("ContextMeter", () => {
           totalDurationMs: (113 * 60 + 6) * 1000,
           activeTurnStartedAtMs: null,
           activeTurnPaused: false,
+          genMs: 1_800_000,
+          toolMs: 4_200_000,
+          approvalWaitMs: 600_000,
           avgTtftMs: 3800,
           outputTps: 192,
           totalInputTokens: 94_300_000,
@@ -173,6 +176,9 @@ describe("ContextMeter", () => {
     );
     expect(html).toContain("总用时");
     expect(html).toContain("113分6秒");
+    expect(html).toContain("生成 30分0秒");
+    expect(html).toContain("工具执行 70分0秒");
+    expect(html).toContain("审批等待 10分0秒");
     expect(html).toContain("3.8秒");
     expect(html).toContain("192 tok/s");
     expect(html).toContain("¥13.93");

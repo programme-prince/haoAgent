@@ -8,6 +8,7 @@ const git = { directory, ahead: 0, behind: 0, changes: [], worktrees: [] };
 const props = { directory, bot: "haohao", onCopy: () => {} };
 const emptyStats: ChannelSessionStats = {
   channelId: "ch", totalDurationMs: 0, activeTurnStartedAtMs: null, activeTurnPaused: false,
+  genMs: 0, toolMs: 0, approvalWaitMs: 0,
   avgTtftMs: null, outputTps: null, totalInputTokens: 0, totalOutputTokens: 0,
   totalCachedTokens: null, cacheHitRate: null, totalCostUsd: null, hasUnpricedModels: false,
   unpricedModels: [], usdToCnyRate: 7.2, byModel: [], usageRecords: 0,

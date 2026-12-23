@@ -13270,6 +13270,16 @@ textarea.input {
   gap: var(--space-2xs);
   min-width: 0;
 }
+.ctx-tip-metric-wide {
+  grid-column: 1 / -1;
+}
+.ctx-tip-metric-sub {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
 .ctx-tip-metric-label {
   color: var(--muted);
   font-size: 11px;
@@ -17077,6 +17087,13 @@ textarea.input {
   color: var(--color-secondary);
 }
 
+.group-digest-entry {
+  gap: 6px;
+}
+.group-digest-entry-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .group-digest-panel {
   display: flex;
   flex-direction: column;
