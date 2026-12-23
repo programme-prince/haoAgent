@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,7 @@ import {
   buildWindowsLoginScript,
   extractDeviceCode,
   extractLoginUrl,
+  extractSemver,
   resolveManifestPlatform,
   RuntimeManager,
   selectInstallFailureHint,
@@ -95,6 +97,18 @@ describe("runtime login URL & device code extractors", () => {
   });
 });
 
+describe("semver extraction & update detection", () => {
+  it("extracts semver from prefixed version strings like `opencode v2.6.6`", () => {
+    expect(extractSemver("opencode v2.6.6")).toBe("2.6.6");
+    expect(extractSemver("2.1.356 (Claude Code)")).toBe("2.1.356");
+    expect(extractSemver("0.179.0")).toBe("0.179.0");
+    expect(extractSemver("v1.2.3")).toBe("1.2.3");
+    expect(extractSemver("opencode 2.0.0-beta.1")).toBe("2.0.0-beta.1");
+    expect(extractSemver("no version here")).toBeNull();
+    expect(extractSemver(undefined)).toBeNull();
+  });
+});
+
 describe("RuntimeManager CLI install/update", () => {
   const isWin = process.platform === "win32";
   let root: string;
@@ -169,6 +183,22 @@ describe("RuntimeManager CLI install/update", () => {
     return (await readFile(npmLog, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   }
 
+  it.skipIf(!isWin)("reports a Store (MSIX) install with a dedicated hint instead of the generic npm error", async () => {
+    // The path must exist on disk so findInstalledBinary keeps it over `where` lookup.
+    const storeDir = path.join(root, "WindowsApps", "OpenAI.Codex_26.1215.2850.0_x64__2p2nqsd0c76g0", "app", "resources");
+    await mkdir(storeDir, { recursive: true });
+    const storePath = path.join(storeDir, "codex.exe");
+    await writeFile(storePath, "", { mode: 0o755 });
+    const manager = withHealth("codex-app",
+      { available: true, binaryPath: storePath, version: "0.179.0-alpha.5.1" },
+    );
+    const result = await manager.installOrUpdate("codex-app");
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("Microsoft Store");
+    expect(result.output).toContain("npm install -g @openai/codex");
+    expect(existsSync(npmLog)).toBe(false);
+  });
+
   it("updates the detected global prefix using npm from another PATH entry and keeps both attempts", async () => {
     vi.stubEnv("HAOAGENT_TEST_FAIL_ONCE", "1");
     const { shim } = await fakeNpmInstall("@openai/codex", "codex");
@@ -205,6 +235,43 @@ describe("RuntimeManager CLI install/update", () => {
     );
     expect(result.ok).toBe(true);
     expect(result.runtime.hasUpdate).toBe(false);
+  });
+
+  it("detects an update when the CLI version string carries a v prefix (opencode)", async () => {
+    const manager = new RuntimeManager();
+    for (const rt of ["claude-sdk", "codex-app", "antigravity", "pi", "acp", "pty", "mock"] as const) {
+      const adapter = manager.getAdapter(rt);
+      manager.register({
+        ...adapter,
+        checkHealth: async () => ({
+          type: rt,
+          displayName: rt,
+          description: "",
+          available: false,
+          models: [],
+          isDebug: false,
+        }),
+      });
+    }
+    const base = manager.getAdapter("opencode");
+    manager.register({
+      ...base,
+      checkHealth: async () => ({
+        type: "opencode",
+        displayName: "OpenCode CLI",
+        description: "",
+        available: true,
+        version: "opencode v2.6.6",
+        binaryPath: "/fake/opencode",
+        models: [],
+        isDebug: false,
+      }),
+    });
+    // Override the beforeEach stub (latest 2.0.0) so npm reports a newer release.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ version: "2.6.7" }))));
+    const [runtime] = await manager.checkAllHealth(undefined, { forceRefresh: true })
+      .then((all) => all.filter((r) => r.type === "opencode"));
+    expect(runtime).toMatchObject({ version: "opencode v2.6.6", latestVersion: "2.6.7", hasUpdate: true });
   });
 
   it("installs from the official registry when the configured mirror lags behind", async () => {

@@ -229,10 +229,14 @@ export function extractDeviceCode(raw: string): string | undefined {
   return undefined;
 }
 
-function extractSemver(raw?: string): string | null {
+export function extractSemver(raw?: string): string | null {
   if (!raw) return null;
-  const match = raw.match(/\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/);
-  return match ? match[1] : null;
+  // Tolerate prefixed versions like "opencode v2.6.6": `\b` alone fails before "v2"
+  // because v→2 is word-char→word-char, so allow an optional "v" with a non-word
+  // separator (or string start) before it.
+  const match = raw.match(/(?:^|[^0-9A-Za-z_.])v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/);
+  if (!match) return null;
+  return match[0].replace(/^[^0-9]+/, "");
 }
 
 function isNewerSemver(currentRaw?: string, latestRaw?: string): boolean {
@@ -887,7 +891,15 @@ export class RuntimeManager {
       const prefix = beforePath && await findNpmPrefix(beforePath, npm.packageName, npm.bin);
       const nativeClaude = type === "claude-sdk" && before.available && beforePath && !prefix &&
         !/[/\\]node_modules[/\\]/i.test(beforePath) && (!isWin || /\.exe$/i.test(beforePath));
-      if (nativeClaude) {
+      if (!prefix && beforePath && isWin && /[/\\]WindowsApps[/\\]/i.test(beforePath)) {
+        return {
+          ok: false,
+          packageName,
+          command: "",
+          output: `检测到 ${beforePath} 来自 Microsoft Store（MSIX 应用包），haoAgent 无法代为更新。请在 Microsoft Store 中更新该应用，或卸载后改用 npm 安装（npm install -g ${npm.packageName}）以便 haoAgent 管理更新。`,
+          runtime: before,
+        };
+      } else if (nativeClaude) {
         plan = { command: `${quoteForShell(beforePath)} update`, file: beforePath, args: ["update"] };
       } else if (!prefix && (beforePath || before.available || binaryOverride?.trim())) {
         return {
