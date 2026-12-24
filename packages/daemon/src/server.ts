@@ -328,9 +328,20 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
  * source paths) never reach API responses (CodeQL js/stack-trace-exposure).
  */
 function safeErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return "操作失败（未知错误类型）";
+  let message: string;
+  if (error instanceof Error) message = error.message;
+  else if (typeof error === "string") message = error;
+  else return "操作失败（未知错误类型）";
+  // Defense in depth: drop stack-frame-looking lines ("    at ...") and control
+  // characters so a stack accidentally embedded in .message never reaches an
+  // API response. This codebase never composes .stack text into Error.message.
+  message = message
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*at\s/.test(line))
+    .join("\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, " ")
+    .trim();
+  return message || "操作失败";
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
