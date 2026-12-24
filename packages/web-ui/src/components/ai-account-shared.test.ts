@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { AiProviderAccountGroup, AiQuotaBucket } from "@haoagent/shared";
+import { i18n } from "../i18n/index.js";
 import {
   buildStatusUsageRows,
   formatCompactTokens,
   formatRemainingPercent,
   formatResetTime,
   pickStatusUsageSummary,
+  quotaBucketLabel,
   quotaTone,
   remainingPercent,
 } from "./ai-account-shared.js";
@@ -58,6 +60,34 @@ describe("status usage helpers", () => {
     expect(formatCompactTokens(Number.NaN)).toBe("");
     expect(formatCompactTokens(850)).toBe("今日 850 tok");
     expect(formatCompactTokens(13_900_000)).toBe("今日 13.9M tok");
+  });
+
+  it("localizes quota window labels by window and group in both languages", async () => {
+    const geminiWeekly = bucket({ id: "gemini-weekly", label: "Gemini 周", group: "Gemini", window: "weekly" });
+    const gemini5h = bucket({ id: "gemini-5h", label: "Gemini 5h", group: "Gemini", window: "5h" });
+    const weeklyLimit = bucket({ id: "claude-weekly", label: "周限额", window: "weekly" });
+    const limit5h = bucket({ id: "claude-5h", label: "5h 限额", window: "5h" });
+    const customHours = bucket({ id: "codex-5h", label: "3h 限额", window: "5h" });
+    const unknown = bucket({ id: "x", label: "Custom", window: "other" });
+    try {
+      await i18n.changeLanguage("zh-CN");
+      expect(quotaBucketLabel(geminiWeekly)).toBe("Gemini 周");
+      expect(quotaBucketLabel(gemini5h)).toBe("Gemini 5h");
+      expect(quotaBucketLabel(weeklyLimit)).toBe("周限额");
+      expect(quotaBucketLabel(limit5h)).toBe("5h 限额");
+      expect(quotaBucketLabel(customHours)).toBe("3h 限额");
+      expect(quotaBucketLabel(unknown)).toBe("Custom");
+
+      await i18n.changeLanguage("en-US");
+      expect(quotaBucketLabel(geminiWeekly)).toBe("Gemini Weekly");
+      expect(quotaBucketLabel(gemini5h)).toBe("Gemini 5h");
+      expect(quotaBucketLabel(weeklyLimit)).toBe("Weekly limit");
+      expect(quotaBucketLabel(limit5h)).toBe("5h limit");
+      expect(quotaBucketLabel(customHours)).toBe("3h limit");
+      expect(quotaBucketLabel(unknown)).toBe("Custom");
+    } finally {
+      await i18n.changeLanguage("zh-CN");
+    }
   });
 
   it("reports the remaining share from the engine's own figure, not 100 − used", () => {

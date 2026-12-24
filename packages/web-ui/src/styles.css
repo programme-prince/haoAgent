@@ -10197,6 +10197,11 @@ textarea.input {
   background: var(--bg-hover);
 }
 
+.row-dropdown-link {
+  display: block;
+  text-decoration: none;
+}
+
 /* ── Redesigned MCP Servers View & Modals ────────────────── */
 
 .mcp-page-header h3 {

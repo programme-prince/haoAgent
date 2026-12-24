@@ -14,6 +14,13 @@
       "inHoursMinutes": "{{hrs}}h {{rem}}m 后重置",
       "atDate": "{{mm}}/{{dd}} {{hh}}:{{min}} 重置"
     },
+    "quotaWindow": {
+      "weekly": "周",
+      "weeklyLimit": "周限额",
+      "limit5h": "5h 限额",
+      "limitHours": "{{hrs}}h 限额",
+      "limit": "限额"
+    },
     "status": {
       "loggedIn": "已登录",
       "loggedOut": "未登录",
