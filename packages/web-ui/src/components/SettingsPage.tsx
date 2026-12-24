@@ -3472,14 +3472,16 @@ export function SettingsPage(props: {
                     </div>
                     <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.chat.widthLabel", "聊天阅读宽度")}>
                       {CHAT_READING_WIDTH_OPTIONS.map((opt) => {
-                        const active = chatAppearance.readingWidth === opt.value;
+                        // A dragged custom px width overrides the preset, so no
+                        // preset is actively applied until it is cleared.
+                        const active = chatAppearance.readingWidth === opt.value && chatAppearance.readingWidthPx == null;
                         return (
                           <button
                             key={opt.value}
                             type="button"
                             className={`bgfx-seg-btn ${active ? "active" : ""}`}
                             aria-pressed={active}
-                            onClick={() => updateChatAppearance({ readingWidth: opt.value as ChatReadingWidth })}
+                            onClick={() => updateChatAppearance({ readingWidth: opt.value as ChatReadingWidth, readingWidthPx: null })}
                           >
                             {t(`settings.appearance.chat.widths.${opt.value}`, opt.label)}
                           </button>

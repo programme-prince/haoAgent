@@ -72,6 +72,7 @@ describe("chat appearance prefs", () => {
       lineHeight: 1.7,
       readingWidth: "comfortable",
       codeFontSize: 12.5,
+      readingWidthPx: null,
     });
   });
 
@@ -83,6 +84,7 @@ describe("chat appearance prefs", () => {
       lineHeight: 1.8,
       readingWidth: "wide",
       codeFontSize: 13,
+      readingWidthPx: null,
     });
     expect(JSON.parse(storage.getItem(CHAT_APPEARANCE_STORAGE_KEY)!)).toMatchObject({
       fontSize: 15,
@@ -107,6 +109,7 @@ describe("chat appearance prefs", () => {
       lineHeight: 1.2,
       readingWidth: "comfortable",
       codeFontSize: 12.5,
+      readingWidthPx: null,
     });
   });
 
@@ -136,6 +139,18 @@ describe("chat appearance prefs", () => {
     writeChatAppearance({ fontFamily: "SimSun", fontSize: 18, readingWidth: "full", codeFontSize: 15 });
     expect(isDefaultChatAppearance(readChatAppearance())).toBe(false);
     expect(resetChatAppearance()).toEqual(DEFAULT_CHAT_APPEARANCE);
+    expect(isDefaultChatAppearance(readChatAppearance())).toBe(true);
+  });
+
+  it("round-trips and clamps a custom reading width", () => {
+    writeChatAppearance({ readingWidthPx: 900 });
+    expect(readChatAppearance().readingWidthPx).toBe(900);
+    writeChatAppearance({ readingWidthPx: 99_999 });
+    expect(readChatAppearance().readingWidthPx).toBe(1600);
+    writeChatAppearance({ readingWidthPx: 5 });
+    expect(readChatAppearance().readingWidthPx).toBe(480);
+    writeChatAppearance({ readingWidthPx: null });
+    expect(readChatAppearance().readingWidthPx).toBeNull();
     expect(isDefaultChatAppearance(readChatAppearance())).toBe(true);
   });
 });
@@ -242,11 +257,21 @@ describe("chatAppearanceStyle", () => {
       "--chat-line-height": "1.7",
       "--chat-code-font-size": "12.5px",
       "--chat-reading-width": "760px",
+      "--chat-reading-width-px": "760px",
     });
   });
 
   it("reflects a custom font name", () => {
     const style = chatAppearanceStyle({ ...DEFAULT_CHAT_APPEARANCE, fontFamily: "霞鹜文楷" });
     expect(style["--chat-ui-font"]).toBe(`"霞鹜文楷", ${SYSTEM_UI_FONT_STACK}`);
+  });
+
+  it("lets the dragged px width override the reading-width preset", () => {
+    const preset = chatAppearanceStyle({ ...DEFAULT_CHAT_APPEARANCE, readingWidth: "wide" });
+    expect(preset["--chat-reading-width"]).toBe("960px");
+    const overridden = chatAppearanceStyle({ ...DEFAULT_CHAT_APPEARANCE, readingWidth: "wide", readingWidthPx: 1100 });
+    expect(overridden["--chat-reading-width"]).toBe("1100px");
+    const backToPreset = chatAppearanceStyle({ ...DEFAULT_CHAT_APPEARANCE, readingWidth: "wide", readingWidthPx: null });
+    expect(backToPreset["--chat-reading-width"]).toBe("960px");
   });
 });

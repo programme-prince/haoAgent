@@ -131,6 +131,14 @@ export const CHAT_CODE_FONT_SIZE_MIN = 10;
 export const CHAT_CODE_FONT_SIZE_MAX = 18;
 export const CHAT_LINE_HEIGHT_MIN = 1.2;
 export const CHAT_LINE_HEIGHT_MAX = 2;
+/**
+ * Bounds for the user-resizable chat reading column. The upper bound is a static
+ * sanity cap; the live drag handle additionally clamps to the chat pane's current
+ * inner width, so a wide stored value can never cause horizontal overflow. When
+ * `readingWidthPx` is set it takes precedence over the `readingWidth` preset.
+ */
+export const CHAT_READING_PX_MIN = 480;
+export const CHAT_READING_PX_MAX = 1600;
 
 export interface ChatAppearancePrefs {
   /** Custom font name; empty means "system default". */
@@ -139,6 +147,8 @@ export interface ChatAppearancePrefs {
   lineHeight: number;
   readingWidth: ChatReadingWidth;
   codeFontSize: number;
+  /** Explicit chat column width in px; null = follow the `readingWidth` preset. */
+  readingWidthPx: number | null;
 }
 
 /**
@@ -152,6 +162,7 @@ export const DEFAULT_CHAT_APPEARANCE: ChatAppearancePrefs = {
   lineHeight: 1.7,
   readingWidth: "comfortable",
   codeFontSize: 12.5,
+  readingWidthPx: null,
 };
 
 const MAX_FONT_NAME_LENGTH = 64;
@@ -173,6 +184,25 @@ export function resolveUiFont(fontFamily: string): string {
 
 export function resolveReadingWidth(width: ChatReadingWidth): string {
   return CHAT_READING_WIDTH_VALUES[width] ?? CHAT_READING_WIDTH_VALUES.comfortable;
+}
+
+/** Effective `--chat-reading-width` value: the px override wins over the preset. */
+export function resolveEffectiveReadingWidth(prefs: Pick<ChatAppearancePrefs, "readingWidth" | "readingWidthPx">): string {
+  // Nullish (not just null): older stored prefs and ad-hoc partial objects may
+  // simply omit the field.
+  return prefs.readingWidthPx != null ? `${prefs.readingWidthPx}px` : resolveReadingWidth(prefs.readingWidth);
+}
+
+/**
+ * Numeric reading-column width for consumers that need to compute positions
+ * (the drag handle anchors to the column's right edge). `full` maps to a huge
+ * sentinel that CSS `min(..., 100%)` clamps back to the pane width.
+ */
+export function resolveReadingWidthNumeric(prefs: Pick<ChatAppearancePrefs, "readingWidth" | "readingWidthPx">): number {
+  if (prefs.readingWidthPx != null) return prefs.readingWidthPx;
+  if (prefs.readingWidth === "wide") return 960;
+  if (prefs.readingWidth === "full") return 100000;
+  return 760;
 }
 
 /** `label` is a lazy getter for the same reason as `CHAT_FONT_CHOICES`. */
@@ -197,7 +227,8 @@ export function isDefaultChatAppearance(prefs: ChatAppearancePrefs): boolean {
     prefs.fontSize === DEFAULT_CHAT_APPEARANCE.fontSize &&
     prefs.lineHeight === DEFAULT_CHAT_APPEARANCE.lineHeight &&
     prefs.readingWidth === DEFAULT_CHAT_APPEARANCE.readingWidth &&
-    prefs.codeFontSize === DEFAULT_CHAT_APPEARANCE.codeFontSize
+    prefs.codeFontSize === DEFAULT_CHAT_APPEARANCE.codeFontSize &&
+    prefs.readingWidthPx === DEFAULT_CHAT_APPEARANCE.readingWidthPx
   );
 }
 
@@ -211,6 +242,17 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number,
 
 function isReadingWidth(value: unknown): value is ChatReadingWidth {
   return typeof value === "string" && (CHAT_READING_WIDTHS as readonly string[]).includes(value);
+}
+
+/**
+ * Reading column width accepts null ("follow the readingWidth preset") or a px
+ * number in [CHAT_READING_PX_MIN, CHAT_READING_PX_MAX], snapped to whole pixels.
+ */
+function sanitizeReadingWidthPx(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  return Math.min(CHAT_READING_PX_MAX, Math.max(CHAT_READING_PX_MIN, rounded));
 }
 
 export function sanitizeChatAppearance(raw: unknown): ChatAppearancePrefs {
@@ -236,6 +278,7 @@ export function sanitizeChatAppearance(raw: unknown): ChatAppearancePrefs {
       DEFAULT_CHAT_APPEARANCE.codeFontSize,
       0.5
     ),
+    readingWidthPx: sanitizeReadingWidthPx(obj.readingWidthPx),
   };
 }
 
@@ -245,7 +288,8 @@ function isSamePrefs(a: ChatAppearancePrefs, b: ChatAppearancePrefs): boolean {
     a.fontSize === b.fontSize &&
     a.lineHeight === b.lineHeight &&
     a.readingWidth === b.readingWidth &&
-    a.codeFontSize === b.codeFontSize
+    a.codeFontSize === b.codeFontSize &&
+    a.readingWidthPx === b.readingWidthPx
   );
 }
 
@@ -373,7 +417,11 @@ export function chatAppearanceStyle(prefs: ChatAppearancePrefs): Record<string, 
     "--chat-font-size": `${prefs.fontSize}px`,
     "--chat-line-height": String(prefs.lineHeight),
     "--chat-code-font-size": `${prefs.codeFontSize}px`,
-    "--chat-reading-width": resolveReadingWidth(prefs.readingWidth),
+    "--chat-reading-width": resolveEffectiveReadingWidth(prefs),
+    // Numeric twin used by the column drag handle to anchor at the reading
+    // column's right edge (CSS clamps it with min(..., 100%)). Must carry a
+    // unit: a bare number cannot participate in calc().
+    "--chat-reading-width-px": `${resolveReadingWidthNumeric(prefs)}px`,
   };
 }
 
