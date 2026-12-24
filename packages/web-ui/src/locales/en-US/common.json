@@ -271,5 +271,15 @@
         "ghostDesc": "Show faint rule-based continuations while typing (Tab to accept). Off by default."
       }
     }
+  },
+  "linkedHistory": {
+    "banner": "Read-only history from {{agent}}",
+    "loading": "Loading history from {{agent}}…",
+    "loadEarlier": "Load earlier messages",
+    "dividerEmpty": "Resumed in haoAgent · Send a message to continue the original {{agent}} context",
+    "dividerContinued": "History from {{agent}} before resume · Continued in haoAgent below",
+    "unavailable": "Could not load original {{agent}} history: {{reason}}",
+    "empty": "No displayable messages in the original {{agent}} session. Send a message to continue.",
+    "toolGroup": "Tool activity ({{count}})"
   }
 }

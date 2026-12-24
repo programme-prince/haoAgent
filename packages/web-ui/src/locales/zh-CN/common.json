@@ -271,5 +271,15 @@
         "ghostDesc": "输入途中在文末显示淡色续写，按 Tab 接受。完全基于规则匹配、不调用模型，命中率低且容易干扰输入，默认关闭。"
       }
     }
+  },
+  "linkedHistory": {
+    "banner": "来自 {{agent}} 的历史记录（只读）",
+    "loading": "正在载入来自 {{agent}} 的历史对话…",
+    "loadEarlier": "加载更早的历史消息",
+    "dividerEmpty": "已恢复至 haoAgent · 发送消息将继续原 {{agent}} 会话上下文",
+    "dividerContinued": "以上为恢复前的 {{agent}} 历史记录 · 以下为 haoAgent 中的继续对话",
+    "unavailable": "无法载入原 {{agent}} 历史记录：{{reason}}",
+    "empty": "原 {{agent}} 会话中暂无可展示的消息，发送消息即可继续。",
+    "toolGroup": "工具活动（{{count}} 项）"
   }
 }

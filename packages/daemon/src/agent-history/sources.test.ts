@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DatabaseSync as SqliteDatabase } from "node:sqlite";
+import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   assertHistorySource,
@@ -27,6 +28,9 @@ beforeEach(async () => {
     CODEX_HOME: path.join(root, "codex"),
     CLAUDE_CONFIG_DIR: path.join(root, "claude"),
     XDG_DATA_HOME: path.join(root, "data"),
+    PI_CODING_AGENT_DIR: path.join(root, "pi"),
+    DSH_HOME: path.join(root, "dsh"),
+    ANTIGRAVITY_CLI_HOME: path.join(root, "antigravity"),
   };
 });
 
@@ -93,7 +97,7 @@ it("scans and pages Codex rollout logs, deduplicating mirrors and skipping injec
   ]);
   expect(latest.nextBefore).toBe(1);
   expect(await readHistoryMessages(source, codexId, latest.nextBefore, 2, env)).toEqual({
-    messages: [expect.objectContaining({ role: "user", content: "Where is the fixture?" })], nextBefore: undefined,
+    messages: [expect.objectContaining({ role: "user", content: "Where is the fixture?" })], nextBefore: undefined, totalCount: 1,
   });
   await expect(readHistoryMessages(source, "other", undefined, 4, env)).rejects.toThrow("metadata missing");
   expect((await readFile(filename)).equals(before)).toBe(true);
@@ -170,7 +174,8 @@ it("supports current and legacy OpenCode stores including message parts and read
   }
   const bytes = await readFile(filename);
   const [source] = await sources("opencode");
-  const sessions = await scanHistorySource(source, env);
+  // Shared SQLite sidecars can change while reading; opencode scans tolerate a stale fingerprint.
+  const sessions = await scanHistorySource({ ...source, fingerprint: "stale" }, env);
   expect(sessions).toEqual(expect.arrayContaining([
     expect.objectContaining({
       providerSessionId: "ses_current", createdAt, cwd: root, firstPrompt: "Current prompt", lastMessagePreview: "Current response",
@@ -186,6 +191,114 @@ it("supports current and legacy OpenCode stores including message parts and read
   expect(latest.nextBefore).toBe(1);
   expect((await readHistoryMessages(source, "ses_legacy", latest.nextBefore, 1, env)).messages[0]?.content).toBe("Legacy prompt");
   expect((await readFile(filename)).equals(bytes)).toBe(true);
+});
+
+it("scans Pi sessions and pages their messages", async () => {
+  const piId = "0f0f0f0f-1111-2222-3333-444444444444";
+  const rows = [
+    { type: "session", id: piId, timestamp: createdAt, cwd: root },
+    { type: "message", timestamp: createdAt, message: { role: "user", content: [{ type: "text", text: "Pi prompt" }] } },
+    { type: "message", timestamp: createdAt, message: { role: "assistant", id: "a1",
+      usage: { input: 10, output: 4, cacheRead: 1 }, content: [{ type: "toolCall", name: "bash" }] } },
+    { type: "message", timestamp: createdAt, message: { role: "assistant", id: "a2",
+      content: [{ type: "text", text: "Pi answer" }] } },
+  ];
+  const filename = await fixture(env.PI_CODING_AGENT_DIR!, "sessions/--project--/2026-02-03T04-05-06-000Z_" + piId + ".jsonl", rows);
+  const [source] = await sources("pi");
+  const [session] = await scanHistorySource(source, env);
+  expect(session).toMatchObject({
+    providerSessionId: piId, cwd: root, firstPrompt: "Pi prompt", lastMessagePreview: "Pi answer",
+    messageCount: 3, totalTokens: 15,
+  });
+  const latest = await readHistoryMessages(source, piId, undefined, 1, env);
+  expect(latest.messages).toEqual([expect.objectContaining({ role: "assistant", content: "Pi answer" })]);
+  expect(latest.nextBefore).toBe(2);
+  expect((await readFile(filename)).length).toBeGreaterThan(0);
+});
+
+it("reads compressed DSH session archives and skips injected context", async () => {
+  const dshId = "session-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const rows = [
+    { type: "session", version: 4, id: dshId, createdAt: Date.parse(createdAt), cwd: root },
+    { type: "user/message", time: Date.parse(createdAt), data: { source: { kind: "time-context" }, content: [{ type: "text", text: "Injected time" }] } },
+    { type: "user/message", time: Date.parse(createdAt), data: { source: { kind: "user" }, content: [{ type: "text", text: "DSH prompt" }] } },
+    { type: "session/title", time: Date.parse(createdAt), data: { title: "DSH fixture" } },
+    { type: "assistant/message", time: Date.parse(createdAt), data: { message: { role: "assistant", content: [
+      { type: "reasoning", text: "Private thoughts" },
+      { type: "tool-call", name: "win_bash" },
+      { type: "text", text: "DSH answer" },
+    ] } } },
+  ];
+  const frames = rows.map((row) => zstdCompressSync(Buffer.from(JSON.stringify(row) + "\n")));
+  const filename = path.join(env.DSH_HOME!, "sessions", "--project--", dshId, "session.v4.jsonl.zstd");
+  await mkdir(path.dirname(filename), { recursive: true });
+  await writeFile(filename, Buffer.concat(frames));
+  const [source] = await sources("dsh");
+  const [session] = await scanHistorySource(source, env);
+  expect(session).toMatchObject({
+    providerSessionId: dshId, cwd: root, title: "DSH fixture", firstPrompt: "DSH prompt",
+    lastMessagePreview: "DSH answer", messageCount: 2, createdAt,
+  });
+  const page = await readHistoryMessages(source, dshId, undefined, 2, env);
+  expect(page.messages.map((message) => message.content)).toEqual(["DSH prompt", "DSH answer"]);
+  expect(JSON.stringify(page)).not.toMatch(/Injected time|Private thoughts/);
+
+  // Split a JSONL record across two zstd frames, insert a skippable frame, and omit trailing newline.
+  const payload = rows.map((row) => JSON.stringify(row)).join("\n");
+  const splitAt = Math.floor(payload.length / 2);
+  const skipData = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00]); // contains zstd magic inside skippable payload
+  const skippable = Buffer.alloc(8 + skipData.length);
+  skippable.writeUInt32LE(0x184d2a50, 0);
+  skippable.writeUInt32LE(skipData.length, 4);
+  skipData.copy(skippable, 8);
+  await writeFile(filename, Buffer.concat([
+    skippable,
+    zstdCompressSync(Buffer.from(payload.slice(0, splitAt))),
+    zstdCompressSync(Buffer.from(payload.slice(splitAt))),
+  ]));
+  const [splitSource] = await sources("dsh");
+  const splitPage = await readHistoryMessages(splitSource, dshId, undefined, 2, env);
+  expect(splitPage.messages.map((message) => message.content)).toEqual(["DSH prompt", "DSH answer"]);
+});
+
+it("reads Antigravity CLI conversation summaries and transcript chunks", async () => {
+  const agyId = "11111111-2222-3333-4444-555555555555";
+  const filename = path.join(env.ANTIGRAVITY_CLI_HOME!, "conversation_summaries.db");
+  await mkdir(path.dirname(filename), { recursive: true });
+  const db = new DatabaseSync(filename);
+  try {
+    db.exec(
+      "CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, preview TEXT, step_count INTEGER," +
+      " last_modified_time TEXT, workspace_uris TEXT, last_user_input_time TEXT, app_data_dir TEXT, non_top_level INTEGER);" +
+      "CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, title, workspace," +
+      " project, user_body, agent_body);",
+    );
+    db.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)").run(
+      agyId, "", "Antigravity prompt", 2, "2026-02-03 04:05:06.0000000+00:00",
+      JSON.stringify(["file:///D:/Project/demo"]), "2026-02-03 04:05:06.0000000+00:00", "antigravity-cli", 0,
+    );
+    db.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)").run(
+      "sub", "Subagent", "Hidden", 1, "2026-02-03 04:05:06.0000000+00:00",
+      JSON.stringify(["file:///D:/Project/demo"]), "2026-02-03 04:05:06.0000000+00:00", "antigravity-cli", 1,
+    );
+    db.prepare("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?)").run(
+      "ide", "IDE chat", "Shared db", 1, "2026-02-03 04:05:06.0000000+00:00",
+      JSON.stringify(["file:///D:/Project/demo"]), "2026-02-03 04:05:06.0000000+00:00", "antigravity", 0,
+    );
+    const insert = db.prepare("INSERT INTO conversations_fts VALUES (?,?,?,?,?,?,?)");
+    insert.run(agyId, -1, "Title", "demo", "CLI Project", "", "");
+    insert.run(agyId, 0, "", "", "", "Antigravity prompt", "Antigravity answer");
+  } finally {
+    db.close();
+  }
+  const [source] = await sources("antigravity");
+  const sessions = await scanHistorySource(source, env);
+  expect(sessions).toEqual([expect.objectContaining({
+    providerSessionId: agyId, title: "Antigravity prompt", firstPrompt: "Antigravity prompt",
+    cwd: expect.stringMatching(/Project[\\/]demo$/), messageCount: 2, updatedAt: createdAt,
+  })]);
+  const page = await readHistoryMessages(source, agyId, undefined, 10, env);
+  expect(page.messages.map((message) => message.content)).toEqual(["Antigravity prompt", "Antigravity answer"]);
 });
 
 it("changes fingerprints on writes and reports an in-progress or deleted file", async () => {

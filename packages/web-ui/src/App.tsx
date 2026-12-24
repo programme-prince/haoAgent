@@ -102,6 +102,7 @@ import { ContextMeter } from "./components/ContextMeter.js";
 import { UsagePanel } from "./components/UsagePanel.js";
 import { StatusUsage, useStatusUsage } from "./components/StatusUsage.js";
 import { pickStatusUsageSummary } from "./components/ai-account-shared.js";
+import { LinkedHistoryTranscript } from "./components/LinkedHistoryTranscript.js";
 import { TokenBadgeModal } from "./components/TokenBadgeModal.js";
 import { indexProject, mergeLazySubtree, planChatFileOpen, resolveChatFile } from "./chat-files.js";
 import type { SessionFileChange } from "./session-changes.js";
@@ -6878,7 +6879,7 @@ export function App() {
                   className="canvas-scroll"
                   onScroll={handleChatScroll}
                 >
-                {visibleMessages.length === 0 && !olderMessages.length ? (
+                {visibleMessages.length === 0 && !olderMessages.length && !activeChannel.session?.linkedHistory ? (
                   <div className="welcome-center">
                     {activeChannel.type === "group" ? (
                       <GroupAvatar members={activeGroupBots} size="lg" />
@@ -6935,6 +6936,15 @@ export function App() {
                 ) : (
                   <div className="chat-stream">
                     <ThoughtTranslation.Provider value={translation}>
+                    {activeChannel.session?.linkedHistory && (
+                      <LinkedHistoryTranscript
+                        key={`${activeChannel.id}:${activeChannel.session.linkedHistory.id}`}
+                        channelId={activeChannel.id}
+                        history={activeChannel.session.linkedHistory}
+                        hasLocalMessages={visibleMessages.length > 0 || olderMessages.length > 0}
+                        firstLocalMessageAt={messages.find((m) => m.createdAt)?.createdAt}
+                      />
+                    )}
                     {olderMessages.length > 0 && <>
                       {olderMessages.map(m =>
                         <div key={m.id} data-msg-id={m.id} className={`msg-row search-history-row ${highlightedMessageId === m.id ? "msg-jump-highlight" : ""}`}>
@@ -8430,6 +8440,20 @@ export function App() {
               openChannelTab(channel.id);
               requestAnimationFrame(() => composerRef.current?.focus());
             }}
+            onOpenAgentHistoryTerminal={terminals.available ? (session) => {
+              const agent = session.agent === "codex" || session.agent === "claude"
+                || session.agent === "opencode" || session.agent === "pi" ? session.agent : undefined;
+              if (!agent || !session.cwd) return;
+              terminals.createAgent({
+                agent,
+                cwd: session.cwd,
+                mode: "resume",
+                resumeSessionId: session.providerSessionId,
+                binaryOverride: terminalBinaryOverrides[agent],
+                sourceChannelName: session.title,
+                expand: true,
+              });
+            } : undefined}
             onJumpToMessage={jumpToMessageById}
             onJumpToSession={jumpToSession}
             onOpenFile={openFileInCenter}

@@ -57,6 +57,8 @@ export interface CreateAgentTerminalOptions {
   resumeSessionId?: string;
   binaryOverride?: string;
   sourceChannelName?: string;
+  /** Open the terminal dock on the new session instead of leaving it collapsed. */
+  expand?: boolean;
 }
 
 const agentDisplayNames: Record<TerminalAgentId, string> = {
@@ -328,7 +330,7 @@ export function useTerminals(
       },
     };
     setTabs(prev => [...prev, { id, channelId, root: cwd, cwd: directory, layout: id, focus: id, panes: [pane] }]);
-    select(id, !!expanded);
+    select(id, Boolean(options.expand) || !!expanded);
   }
   function toggle() {
     if (active) { lastVisible.current.set(key, active.id); select(""); }

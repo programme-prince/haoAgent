@@ -1,4 +1,4 @@
-export const LOCAL_HISTORY_AGENTS = ["codex", "claude", "opencode"] as const;
+export const LOCAL_HISTORY_AGENTS = ["codex", "claude", "opencode", "pi", "dsh", "antigravity"] as const;
 export type ExternalAgentName = typeof LOCAL_HISTORY_AGENTS[number];
 export type AgentHistoryScope = "project" | "worktree" | "all";
 
@@ -20,6 +20,7 @@ export interface ExternalAgentSessionRecord {
   sourceState: "indexed" | "missing" | "unreadable";
   supportsNativeResume: boolean;
   linkedChannelId?: string;
+  linkedChannelArchived?: boolean;
 }
 
 export interface AgentHistoryScan {
@@ -41,4 +42,5 @@ export interface AgentHistoryList {
 export interface AgentHistoryTranscript {
   messages: Array<{ role: "user" | "assistant" | "tool"; content: string; createdAt?: string }>;
   nextBefore?: number;
+  totalCount: number;
 }

@@ -101,6 +101,7 @@ import {
   type CreateOfferInput,
   type CreateWorkItemInput,
   type DecideOfferInput,
+  type ExternalAgentName,
   type ForgetMemoryInput,
   type GatewaySource,
   type GroupContextDigest,
@@ -239,6 +240,15 @@ interface MessageRevisionRow {
   synced_to_runtime: number;
   created_at: string;
   reverted_at: string;
+}
+
+function runtimeHistoryAgent(runtimeType: string): ExternalAgentName | undefined {
+  if (runtimeType === "codex-app") return "codex";
+  if (runtimeType === "claude-sdk") return "claude";
+  if (runtimeType === "opencode" || runtimeType === "pi" || runtimeType === "dsh" || runtimeType === "antigravity") {
+    return runtimeType;
+  }
+  return undefined;
 }
 
 function makeSortableId(prefix: string): string {
@@ -874,6 +884,26 @@ export class CollabEngine implements HubBackendBridge {
       this.restoreChannel(channel.id);
       return this.getChannel(channel.id)!;
     }
+    const nativeMatch = this.db.prepare(`
+      SELECT r.channel_id, r.bot_id, c.project_id, c.archived
+      FROM runtime_sessions r JOIN channels c ON c.id = r.channel_id
+      WHERE r.runtime_type = ? AND r.external_session_id = ? AND c.type = 'dm' AND c.host_id IS NULL
+        AND ((r.status = 'active' AND c.archived = 0) OR (c.archived = 1 AND c.project_id = ?))
+      ORDER BY CASE WHEN r.status = 'active' AND c.archived = 0 THEN 0 ELSE 1 END,
+        CASE WHEN c.project_id = ? THEN 0 ELSE 1 END,
+        r.last_active_at DESC
+      LIMIT 1
+    `).get(history.runtimeType, history.providerSessionId, projectId, projectId) as
+      | { channel_id: string; bot_id: string; project_id: string | null; archived: number }
+      | undefined;
+    if (nativeMatch) {
+      if (nativeMatch.project_id && nativeMatch.project_id !== projectId) {
+        throw new Error("该底层会话已关联到其他项目的 haoAgent 会话，无法重复恢复。");
+      }
+      if (nativeMatch.archived === 1) this.restoreChannel(nativeMatch.channel_id);
+      const existing = this.getChannel(nativeMatch.channel_id);
+      if (existing) return existing;
+    }
     return this.createBotSession(botId, { runtimeType: history.runtimeType, name: history.title.slice(0, 120) }, {
       projectId, workspaceRoot: history.cwd, worktreeBranch: history.worktreeBranch, externalHistory: history,
     });
@@ -964,9 +994,9 @@ export class CollabEngine implements HubBackendBridge {
         if (projectHostId) throw new Error("本机会话只能恢复到本机项目。");
         this.saveRuntimeSession(botId, channel.id, history.runtimeType, history.providerSessionId, history.cwd);
         this.db.prepare(`INSERT INTO external_agent_session_links
-          (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(history.id, channel.id, history.providerSessionId, history.runtimeType,
-          history.storageHome, history.canonicalCwd, new Date().toISOString());
+          (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at, cutoff_message_count)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(history.id, channel.id, history.providerSessionId, history.runtimeType,
+          history.storageHome, history.canonicalCwd, new Date().toISOString(), history.cutoffMessageCount);
       }
       this.db.exec("COMMIT");
       const created = this.getChannel(channel.id)!;
@@ -1692,9 +1722,14 @@ export class CollabEngine implements HubBackendBridge {
       const restoreLinkedRuntime = this.db.prepare(`UPDATE runtime_sessions SET status='active' WHERE channel_id=?
         AND EXISTS (SELECT 1 FROM external_agent_session_links link WHERE link.channel_id=runtime_sessions.channel_id
           AND link.provider_session_id=runtime_sessions.external_session_id AND link.runtime_type=runtime_sessions.runtime_type)`);
+      const restoreNativeRuntime = this.db.prepare(`UPDATE runtime_sessions SET status='active' WHERE rowid = (
+        SELECT rowid FROM runtime_sessions WHERE channel_id = ? AND status = 'archived'
+        ORDER BY last_active_at DESC LIMIT 1)
+        AND NOT EXISTS (SELECT 1 FROM runtime_sessions WHERE channel_id = ? AND status = 'active')`);
       for (const id of ids) {
         update.run(now, id);
         restoreLinkedRuntime.run(id);
+        restoreNativeRuntime.run(id, id);
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -3874,8 +3909,8 @@ export class CollabEngine implements HubBackendBridge {
         ...(historyLink && {
           requireNativeResume: true as const,
           validateResumeEnvironment: async (env?: Record<string, string>) => {
-            const agent = runtimeType === "codex-app" ? "codex" : runtimeType === "claude-sdk" ? "claude" : "opencode";
-            if (await resolveHistoryHome(agent, env) !== historyLink.storage_home) {
+            const agent = runtimeHistoryAgent(runtimeType);
+            if (agent && await resolveHistoryHome(agent, env) !== historyLink.storage_home) {
               throw new Error("当前 Harness 账户使用了不同的会话存储目录，请切回原账户后重试。");
             }
           },
@@ -9055,6 +9090,20 @@ export class CollabEngine implements HubBackendBridge {
     const sourceGroupName = row.source_group_id
       ? ((this.db.prepare("SELECT name FROM channels WHERE id = ?").get(row.source_group_id) as { name?: string } | undefined)?.name ?? undefined)
       : undefined;
+    const historyLink = row.type === "dm"
+      ? this.db.prepare(`SELECT external_session_id, provider_session_id, runtime_type, linked_at, cutoff_message_count
+          FROM external_agent_session_links WHERE channel_id = ?`).get(row.id) as {
+          external_session_id: string; provider_session_id: string; runtime_type: string; linked_at: string;
+          cutoff_message_count: number | null;
+        } | undefined
+      : undefined;
+    const linkedHistoryAgent = historyLink ? runtimeHistoryAgent(historyLink.runtime_type) : undefined;
+    const linkedHistory = historyLink && linkedHistoryAgent ? {
+      id: historyLink.external_session_id, agent: linkedHistoryAgent, providerSessionId: historyLink.provider_session_id,
+      linkedAt: historyLink.linked_at,
+      ...(historyLink.cutoff_message_count !== null && historyLink.cutoff_message_count !== undefined
+        ? { cutoffMessageCount: Number(historyLink.cutoff_message_count) } : {}),
+    } : undefined;
     return {
       id: row.id,
       type: row.type,
@@ -9085,6 +9134,7 @@ export class CollabEngine implements HubBackendBridge {
         externalSessionId: settings.saved_external_session_id || undefined,
         externalSessionRuntime: settings.saved_external_session_id ? (settings.saved_runtime ?? undefined) : undefined,
         externalSessionCwd: settings.saved_external_session_id ? (settings.saved_cwd || undefined) : undefined,
+        ...(linkedHistory && { linkedHistory }),
       } }),
       name: this.localizeDefaultSessionName(row.name),
       projectId: row.project_id ?? undefined,

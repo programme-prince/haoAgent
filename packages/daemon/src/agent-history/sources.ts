@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { DatabaseSync as SqliteDatabase } from "node:sqlite";
+import { zstdDecompressSync } from "node:zlib";
 import { redactSensitiveText } from "@haoagent/memory";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof SqliteDatabase };
@@ -11,8 +12,10 @@ const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_MESSAGE_CHARS = 24_000;
 const MAX_PREVIEW_CHARS = 320;
 const MAX_BASENAME_CHARS = 255;
+const MAX_DSH_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MAX_DSH_DECOMPRESSED_BYTES = 256 * 1024 * 1024;
 
-export type SourceAgent = "codex" | "claude" | "opencode";
+export type SourceAgent = "codex" | "claude" | "opencode" | "pi" | "dsh" | "antigravity";
 
 export interface HistorySource {
   agent: SourceAgent;
@@ -104,6 +107,12 @@ function sourceHome(agent: SourceAgent, env: NodeJS.ProcessEnv = process.env): s
     case "codex": return path.resolve((env.CODEX_HOME ?? process.env.CODEX_HOME)?.trim() || path.join(homedir(), ".codex"));
     case "claude": return path.resolve((env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR)?.trim() || path.join(homedir(), ".claude"));
     case "opencode": return path.resolve((env.XDG_DATA_HOME ?? process.env.XDG_DATA_HOME)?.trim() || path.join(homedir(), ".local", "share"));
+    case "pi": return path.resolve((env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR)?.trim() || path.join(homedir(), ".pi", "agent"));
+    case "dsh": return path.resolve((env.DSH_HOME ?? process.env.DSH_HOME)?.trim() || path.join(homedir(), ".dsh"));
+    case "antigravity": return path.resolve(
+      (env.ANTIGRAVITY_CLI_HOME ?? process.env.ANTIGRAVITY_CLI_HOME)?.trim()
+      || path.join(homedir(), ".gemini", "antigravity-cli"),
+    );
   }
 }
 
@@ -128,6 +137,19 @@ function sourceParts(home: string, name: string, agent: SourceAgent): string[] {
   const basename = parts.at(-1) ?? "";
   if (agent === "opencode") {
     if (parts.length === 2 && parts[0] === "opencode" && basename === "opencode.db") return parts;
+    throw unsafeSource();
+  }
+  if (agent === "antigravity") {
+    if (parts.length === 1 && basename === "conversation_summaries.db") return parts;
+    throw unsafeSource();
+  }
+  if (agent === "dsh") {
+    if (parts[0] === "sessions" && parts.length === 4 &&
+      /^session(?:\.[\w-]+)?\.jsonl(?:\.zstd)?$/i.test(basename)) return parts;
+    throw unsafeSource();
+  }
+  if (agent === "pi") {
+    if (parts[0] === "sessions" && parts.length === 3 && basename.toLowerCase().endsWith(".jsonl")) return parts;
     throw unsafeSource();
   }
   if (!basename.toLowerCase().endsWith(".jsonl") || basename.length > MAX_BASENAME_CHARS) throw unsafeSource();
@@ -174,7 +196,7 @@ function statKey(stat: Awaited<ReturnType<typeof assertPhysicalPath>>): string {
 
 async function currentFingerprint(agent: SourceAgent, filename: string, home: string) {
   const main = await assertPhysicalPath(home, filename, agent);
-  if (agent !== "opencode") return statKey(main);
+  if (agent !== "opencode" && agent !== "antigravity") return statKey(main);
   const wal = await assertSidecar(filename + "-wal");
   await assertSidecar(filename + "-shm");
   return statKey(main) + ":" + (wal ? statKey(wal) : "");
@@ -212,6 +234,20 @@ async function* jsonlPaths(directoryPath: string, folders: readonly RegExp[]): A
   }
 }
 
+async function* dshSessionFiles(sessionsDir: string): AsyncIterable<string> {
+  for (const project of await directory(sessionsDir)) {
+    if (!project.isDirectory()) continue;
+    for (const session of await directory(path.join(sessionsDir, project.name))) {
+      if (!session.isDirectory()) continue;
+      for (const file of await directory(path.join(sessionsDir, project.name, session.name))) {
+        if (file.isFile() && /^session(?:\.[\w-]+)?\.jsonl(?:\.zstd)?$/i.test(file.name)) {
+          yield path.join(sessionsDir, project.name, session.name, file.name);
+        }
+      }
+    }
+  }
+}
+
 export async function* discoverHistorySources(agent: SourceAgent, env?: NodeJS.ProcessEnv): AsyncIterable<HistorySource> {
   let home: string;
   try {
@@ -220,8 +256,10 @@ export async function* discoverHistorySources(agent: SourceAgent, env?: NodeJS.P
     if (errorCode(error) === "ENOENT") return;
     throw error;
   }
-  if (agent === "opencode") {
-    const filename = path.join(home, "opencode", "opencode.db");
+  if (agent === "opencode" || agent === "antigravity") {
+    const filename = agent === "opencode"
+      ? path.join(home, "opencode", "opencode.db")
+      : path.join(home, "conversation_summaries.db");
     try {
       yield { agent, path: filename, key: pathKey(home), fingerprint: await currentFingerprint(agent, filename, home) };
     } catch (error) {
@@ -231,10 +269,23 @@ export async function* discoverHistorySources(agent: SourceAgent, env?: NodeJS.P
   }
   const roots = agent === "claude"
     ? [jsonlPaths(path.join(home, "projects"), [/^.+$/])]
-    : [
-      jsonlPaths(path.join(home, "sessions"), [/^\d{4}$/, /^\d{2}$/, /^\d{2}$/]),
-      jsonlPaths(path.join(home, "archived_sessions"), []),
-    ];
+    : agent === "pi"
+      ? [(async function* () {
+          for (const folder of await directory(path.join(home, "sessions"))) {
+            if (!folder.isDirectory()) continue;
+            for (const file of await directory(path.join(home, "sessions", folder.name))) {
+              if (file.isFile() && file.name.toLowerCase().endsWith(".jsonl")) {
+                yield path.join(home, "sessions", folder.name, file.name);
+              }
+            }
+          }
+        })()]
+      : agent === "dsh"
+        ? [dshSessionFiles(path.join(home, "sessions"))]
+        : [
+          jsonlPaths(path.join(home, "sessions"), [/^\d{4}$/, /^\d{2}$/, /^\d{2}$/]),
+          jsonlPaths(path.join(home, "archived_sessions"), []),
+        ];
   for (const root of roots) {
     for await (const filename of root) {
       try {
@@ -288,6 +339,134 @@ async function* jsonlEntries(source: HistorySource, env?: NodeJS.ProcessEnv): As
       const record = parseLine(Buffer.concat(fragments, length));
       if (record) yield record;
     }
+  } finally {
+    await handle.close();
+  }
+}
+
+const ZSTD_MAGIC = 0xFD2FB528;
+const ZSTD_SKIPPABLE_MASK = 0xFFFFFFF0;
+const ZSTD_SKIPPABLE_MAGIC = 0x184D2A50;
+
+/** DSH appends one zstd frame per write; Node's zstd API decodes a single frame, so slice frames first. */
+function zstdFrames(buffer: Buffer): Buffer[] {
+  const frames: Buffer[] = [];
+  let offset = 0;
+  while (offset + 4 <= buffer.length) {
+    const magic = buffer.readUInt32LE(offset);
+    if ((magic & ZSTD_SKIPPABLE_MASK) === ZSTD_SKIPPABLE_MAGIC) {
+      if (offset + 8 > buffer.length) break;
+      const skipSize = buffer.readUInt32LE(offset + 4);
+      const next = offset + 8 + skipSize;
+      if (next > buffer.length) break;
+      offset = next;
+      continue;
+    }
+    if (magic !== ZSTD_MAGIC) {
+      offset++;
+      continue;
+    }
+    const start = offset;
+    offset += 4;
+    if (offset >= buffer.length) break;
+    const descriptor = buffer[offset++];
+    const contentSizeFlag = descriptor >> 6;
+    const singleSegment = (descriptor >> 5) & 1;
+    const hasChecksum = (descriptor >> 2) & 1;
+    const dictFlag = descriptor & 3;
+    if (!singleSegment) offset++;
+    offset += dictFlag === 0 ? 0 : dictFlag === 1 ? 1 : dictFlag === 2 ? 2 : 4;
+    offset += contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : contentSizeFlag === 1 ? 2 : contentSizeFlag === 2 ? 4 : 8;
+    let valid = offset <= buffer.length;
+    while (valid) {
+      if (offset + 3 > buffer.length) { valid = false; break; }
+      const header = buffer[offset] | (buffer[offset + 1] << 8) | (buffer[offset + 2] << 16);
+      offset += 3;
+      const last = header & 1;
+      const type = (header >> 1) & 3;
+      const size = header >> 3;
+      offset += type === 0 || type === 2 ? size : type === 1 ? 1 : 0;
+      if (type === 3 || offset > buffer.length) { valid = false; break; }
+      if (last) break;
+    }
+    if (!valid) break;
+    if (hasChecksum) offset += 4;
+    if (offset > buffer.length) break;
+    frames.push(buffer.subarray(start, offset));
+  }
+  return frames;
+}
+
+function* yieldJsonlLines(chunks: Iterable<Buffer>): Generator<JsonObject> {
+  let carry: Buffer = Buffer.alloc(0);
+  let carryOverflow = false;
+  for (const chunk of chunks) {
+    let from = 0;
+    while (from < chunk.length) {
+      const end = chunk.indexOf(10, from);
+      const part = chunk.subarray(from, end < 0 ? chunk.length : end);
+      if (end < 0) {
+        if (!carryOverflow) {
+          if (carry.length + part.length > MAX_LINE_BYTES) {
+            carry = Buffer.alloc(0);
+            carryOverflow = true;
+          } else {
+            carry = carry.length ? Buffer.concat([carry, part]) : Buffer.from(part);
+          }
+        }
+        break;
+      }
+      if (!carryOverflow && carry.length + part.length <= MAX_LINE_BYTES) {
+        const line = carry.length ? Buffer.concat([carry, part]) : part;
+        const record = parseLine(line);
+        if (record) yield record;
+      }
+      carry = Buffer.alloc(0);
+      carryOverflow = false;
+      from = end + 1;
+    }
+  }
+  if (!carryOverflow && carry.length > 0 && carry.length <= MAX_LINE_BYTES) {
+    const record = parseLine(carry);
+    if (record) yield record;
+  }
+}
+
+async function* dshEntries(source: HistorySource, env?: NodeJS.ProcessEnv): AsyncIterable<JsonObject> {
+  const handle = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await handle.stat();
+    const home = await realpath(sourceHome(source.agent, env));
+    if (source.key !== pathKey(home)) throw unsafeSource();
+    const selected = await assertPhysicalPath(home, source.path, source.agent);
+    if (!stat.isFile() || stat.dev !== selected.dev || stat.ino !== selected.ino) throw unsafeSource();
+    if (!stat.size) return;
+    if (stat.size > MAX_DSH_ARCHIVE_BYTES) throw new Error("DSH session archive is too large to scan");
+    const raw = await handle.readFile();
+    const isCompressed = source.path.toLowerCase().endsWith(".zstd");
+    function* decodedChunks(): Generator<Buffer> {
+      if (!isCompressed) {
+        yield raw;
+        return;
+      }
+      let decodedBytes = 0;
+      for (const frame of zstdFrames(raw)) {
+        const remaining = MAX_DSH_DECOMPRESSED_BYTES - decodedBytes;
+        if (remaining <= 0) throw new Error("DSH session archive exceeds maximum decoded size");
+        let chunk: Buffer;
+        try {
+          chunk = zstdDecompressSync(frame, { maxOutputLength: remaining });
+        } catch (error) {
+          if (errorCode(error) === "ERR_BUFFER_TOO_LARGE") {
+            throw new Error("DSH session archive exceeds maximum decoded size");
+          }
+          throw error;
+        }
+        decodedBytes += chunk.length;
+        yield chunk;
+      }
+    }
+    yield* yieldJsonlLines(decodedChunks());
   } finally {
     await handle.close();
   }
@@ -389,9 +568,79 @@ function claudeEntry(entry: JsonObject): NativeEntry {
   return result;
 }
 
+function piEntry(entry: JsonObject): NativeEntry {
+  const time = timestamp(entry.timestamp);
+  if (entry.type === "session") {
+    return {
+      providerSessionId: string(entry.id),
+      cwd: string(entry.cwd),
+      createdAt: time ?? timestamp(entry.createdAt),
+      timestamp: time,
+    };
+  }
+  if (entry.type !== "message") return { timestamp: time };
+  const message = object(entry.message);
+  const role = message.role;
+  const result: NativeEntry = { timestamp: time };
+  if (role === "user" || role === "assistant") {
+    const text = contentText(message.content);
+    const tools = Array.isArray(message.content) ? message.content.flatMap((item: unknown) => {
+      const block = object(item);
+      return block.type === "toolCall" || block.type === "tool_use" || block.type === "tool"
+        ? [toolLabel(block.name ?? block.tool)] : [];
+    }) : [];
+    if (text) result.message = historyMessage(role, text, time);
+    else if (tools.length) result.message = historyMessage("tool", tools.join("\n"), time);
+    if (role === "assistant") {
+      const usage = object(message.usage);
+      result.tokens = tokenCount(usage.input, usage.output, usage.cacheRead, usage.cacheWrite)
+        ?? tokenCount(usage.inputTokens, usage.outputTokens, usage.cacheRead, usage.cacheWrite)
+        ?? tokenCount(usage.totalTokens);
+      result.usageId = string(message.id);
+    }
+  } else if (role === "toolResult" || role === "tool") {
+    const text = contentText(message.content);
+    if (text) result.message = historyMessage("tool", toolLabel(message.toolName ?? message.name ?? "tool") + "\n" + text, time);
+  }
+  return result;
+}
+
+function dshEntry(entry: JsonObject): NativeEntry {
+  const time = timestamp(entry.time);
+  const data = object(entry.data);
+  if (entry.type === "session") {
+    return {
+      providerSessionId: string(entry.id),
+      cwd: string(entry.cwd),
+      createdAt: time ?? timestamp(entry.createdAt),
+      timestamp: time,
+    };
+  }
+  if (entry.type === "session/title") return { title: string(data.title), timestamp: time };
+  if (entry.type === "user/message") {
+    const kind = string(object(data.source).kind);
+    // Runtime context, approvals and memory snapshots are injected, not typed by the user.
+    if (kind && kind !== "user") return { timestamp: time };
+    const text = contentText(data.content);
+    return { timestamp: time, message: text ? historyMessage("user", text, time) : undefined };
+  }
+  if (entry.type === "assistant/message") {
+    const message = object(data.message);
+    const text = contentText(message.content);
+    const tools = Array.isArray(message.content) ? message.content.flatMap((item: unknown) => {
+      const block = object(item);
+      return block.type === "tool-call" || block.type === "toolCall" || block.type === "tool_use"
+        ? [toolLabel(block.name ?? block.tool)] : [];
+    }) : [];
+    if (text) return { timestamp: time, message: historyMessage("assistant", text, time) };
+    if (tools.length) return { timestamp: time, message: historyMessage("tool", tools.join("\n"), time) };
+  }
+  return { timestamp: time };
+}
+
 function messagePage(messages: SourceMessage[], total: number, limit: number) {
   const nextBefore = total - limit;
-  return { messages, nextBefore: nextBefore > 0 ? nextBefore : undefined };
+  return { messages, nextBefore: nextBefore > 0 ? nextBefore : undefined, totalCount: total };
 }
 
 async function readJsonl(
@@ -412,12 +661,17 @@ async function readJsonl(
   const claudeUsage = new Map<string, number>();
   const messages: SourceMessage[] = [];
   let previous: NativeEntry | undefined;
-  const parse = source.agent === "codex" ? codexEntry : claudeEntry;
+  const parse = source.agent === "codex" ? codexEntry
+    : source.agent === "claude" ? claudeEntry
+      : source.agent === "pi" ? piEntry : dshEntry;
   // Claude rows can reference another session. The native filename is the main session ID.
   const basename = path.basename(source.path, path.extname(source.path));
   const filenameId = source.agent === "claude" ? basename
-    : basename.match(/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i)?.[1];
-  for await (const raw of jsonlEntries(source, env)) {
+    : source.agent === "codex" || source.agent === "pi"
+      ? basename.match(/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i)?.[1]
+      : undefined;
+  const entries = source.agent === "dsh" ? dshEntries(source, env) : jsonlEntries(source, env);
+  for await (const raw of entries) {
     const entry = parse(raw);
     if (entry.providerSessionId && filenameId && entry.providerSessionId.toLowerCase() !== filenameId.toLowerCase()) continue;
     if (providerSessionId && entry.providerSessionId && entry.providerSessionId !== providerSessionId) continue;
@@ -570,6 +824,82 @@ function openCodeSessions(db: SqliteDatabase, updatedAt: string): SourceSession[
   return sessions;
 }
 
+function fileUriPath(uri: unknown): string | undefined {
+  if (typeof uri !== "string" || !uri.startsWith("file:")) return undefined;
+  try {
+    const parsed = new URL(uri);
+    const decoded = decodeURIComponent(parsed.pathname);
+    const pathname = process.platform === "win32" && /^\/[A-Za-z]:/.test(decoded)
+      ? decoded.slice(1) : decoded;
+    return path.normalize(pathname);
+  } catch {
+    return undefined;
+  }
+}
+
+function antigravityTimestamp(value: unknown): string | undefined {
+  if (typeof value !== "string") return timestamp(value);
+  const normalized = value.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T").replace(/(\.\d{3})\d+/, "$1");
+  return timestamp(normalized);
+}
+
+function antigravitySessions(db: SqliteDatabase, updatedAt: string): SourceSession[] {
+  if (!hasTable(db, "conversation_summaries")) throw new Error("Unsupported Antigravity session database schema");
+  const columns = new Set(db.prepare("PRAGMA table_info(conversation_summaries)").all().map((column) => String(column.name)));
+  if (!columns.has("conversation_id") || !columns.has("workspace_uris")) {
+    throw new Error("Unsupported Antigravity session database schema");
+  }
+  const optional = ["title", "preview", "step_count", "last_modified_time", "last_user_input_time", "app_data_dir", "non_top_level"]
+    .filter((name) => columns.has(name));
+  const select = ["conversation_id", "workspace_uris", ...optional].join(", ");
+  const sessions: SourceSession[] = [];
+  for (const row of db.prepare("SELECT " + select + " FROM conversation_summaries").iterate()) {
+    if (columns.has("app_data_dir") && row.app_data_dir !== "antigravity-cli") continue;
+    if (columns.has("non_top_level") && Number(row.non_top_level) !== 0) continue;
+    const providerSessionId = string(row.conversation_id);
+    if (!providerSessionId) continue;
+    let cwd: string | undefined;
+    if (typeof row.workspace_uris === "string") {
+      try {
+        const uris = JSON.parse(row.workspace_uris) as unknown;
+        if (Array.isArray(uris)) cwd = uris.map(fileUriPath).find(Boolean);
+      } catch { /* ignore malformed workspace list */ }
+    }
+    const previewText = string(row.preview);
+    const title = string(row.title);
+    const updated = antigravityTimestamp(row.last_modified_time) ?? antigravityTimestamp(row.last_user_input_time) ?? updatedAt;
+    sessions.push({
+      providerSessionId,
+      title: title ? preview(redact(title)) : previewText ? preview(redact(previewText)) : providerSessionId,
+      cwd,
+      createdAt: antigravityTimestamp(row.last_user_input_time),
+      updatedAt: updated,
+      firstPrompt: previewText ? preview(redact(previewText)) : undefined,
+      lastMessagePreview: previewText ? preview(redact(previewText)) : undefined,
+      messageCount: typeof row.step_count === "number" && row.step_count >= 0 ? row.step_count : 0,
+    });
+  }
+  return sessions;
+}
+
+function antigravityMessages(db: SqliteDatabase, providerSessionId: string): SourceMessage[] {
+  if (!hasTable(db, "conversation_summaries")) throw new Error("Unsupported Antigravity session database schema");
+  const known = db.prepare("SELECT conversation_id, last_modified_time FROM conversation_summaries WHERE conversation_id = ?")
+    .get(providerSessionId) as Record<string, unknown> | undefined;
+  if (!known) throw new Error("Session metadata missing from native transcript");
+  if (!hasTable(db, "conversations_fts")) return [];
+  const messages: SourceMessage[] = [];
+  for (const row of db.prepare(`SELECT user_body, agent_body FROM conversations_fts
+    WHERE conversation_id = ? AND chunk_index >= 0 ORDER BY chunk_index`).iterate(providerSessionId)) {
+    const time = antigravityTimestamp(known.last_modified_time);
+    const user = historyMessage("user", row.user_body, time);
+    if (user) messages.push(user);
+    const assistant = historyMessage("assistant", row.agent_body, time);
+    if (assistant) messages.push(assistant);
+  }
+  return messages;
+}
+
 function withOpenCodeDatabase<T>(filename: string, read: (db: SqliteDatabase) => T): T {
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
@@ -581,14 +911,21 @@ function withOpenCodeDatabase<T>(filename: string, read: (db: SqliteDatabase) =>
 }
 
 export async function scanHistorySource(source: HistorySource, env?: NodeJS.ProcessEnv): Promise<SourceSession[]> {
-  if (await checkedFingerprint(source, env) !== source.fingerprint) {
+  // Shared SQLite databases can be checkpointed or have their WAL sidecar
+  // created while we read a consistent snapshot, so their stat fingerprint is
+  // advisory rather than a hard gate. The path is still validated twice.
+  const stable = source.agent !== "opencode" && source.agent !== "antigravity";
+  if (stable && await checkedFingerprint(source, env) !== source.fingerprint) {
     throw new Error("History source changed after discovery. Refresh the index to retry.");
   }
+  if (!stable) await checkedFingerprint(source, env);
   const updatedAt = (await lstat(source.path)).mtime.toISOString();
   const sessions = source.agent === "opencode"
     ? withOpenCodeDatabase(source.path, (db) => openCodeSessions(db, updatedAt))
-    : [(await readJsonl(source, updatedAt, undefined, env)).session];
-  if (await checkedFingerprint(source, env) !== source.fingerprint) {
+    : source.agent === "antigravity"
+      ? withOpenCodeDatabase(source.path, (db) => antigravitySessions(db, updatedAt))
+      : [(await readJsonl(source, updatedAt, undefined, env)).session];
+  if (stable && await checkedFingerprint(source, env) !== source.fingerprint) {
     throw new Error("History source changed while being indexed. Refresh the index to retry.");
   }
   return sessions;
@@ -600,13 +937,18 @@ export async function readHistoryMessages(
   before: number | undefined,
   limit: number,
   env?: NodeJS.ProcessEnv,
-): Promise<{ messages: SourceMessage[]; nextBefore?: number }> {
+): Promise<{ messages: SourceMessage[]; nextBefore?: number; totalCount: number }> {
   await assertHistorySource(source, env);
-  if (source.agent !== "opencode") {
+  if (source.agent !== "opencode" && source.agent !== "antigravity") {
     const { session, messages } = await readJsonl(source, "", { providerSessionId, before, limit }, env);
     return messagePage(messages, session.messageCount, limit);
   }
   const page = withOpenCodeDatabase(source.path, (db) => {
+    if (source.agent === "antigravity") {
+      const all = antigravityMessages(db, providerSessionId);
+      const selected = before !== undefined ? all.slice(0, before) : all;
+      return messagePage(selected.slice(-limit), selected.length, limit);
+    }
     if (!db.prepare("SELECT 1 FROM session WHERE id = ?").get(providerSessionId)) {
       throw new Error("Session metadata missing from native transcript");
     }

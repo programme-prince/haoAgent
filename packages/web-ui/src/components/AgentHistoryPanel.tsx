@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import type {
   AgentHistoryList,
@@ -12,7 +13,17 @@ import type {
 import { api } from "../api.js";
 import { useLocale } from "../i18n/language-prefs.js";
 import { formatDateTime, formatNumber } from "../i18n/format.js";
-import { IconChevronDown, IconChevronRight, IconCopy, IconRefresh, IconSearch } from "../icons.js";
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconCopy,
+  IconLink,
+  IconMoreHorizontal,
+  IconRefresh,
+  IconSearch,
+  IconTerminal,
+  IconTrash,
+} from "../icons.js";
 import { FormSelect } from "./InspectorSelect.js";
 import "./agent-history.css";
 
@@ -20,7 +31,12 @@ const AGENT_LABELS: Record<ExternalAgentName, string> = {
   codex: "Codex",
   claude: "Claude Code",
   opencode: "OpenCode",
+  pi: "Pi",
+  dsh: "DeepSeek Harness",
+  antigravity: "Antigravity CLI",
 };
+
+type SessionAction = "restore" | "open" | "cache" | null;
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -46,6 +62,7 @@ interface Props {
   botId?: string;
   onOpenChannel: (id: string) => Promise<void>;
   onRestored: (channel: ChannelRecord) => void;
+  onOpenTerminal?: (session: ExternalAgentSessionRecord) => void;
   onToast: (message: string) => void;
 }
 
@@ -259,13 +276,24 @@ export function AgentHistoryPanel(props: Props) {
                   expanded={expanded === session.id}
                   onToggle={() => setExpanded((current) => current === session.id ? null : session.id)}
                   onCacheCleared={() => { setExpanded(null); reload(); }}
+                  onLinkedOpened={() => {
+                    setResult((previous) => previous?.data ? {
+                      ...previous,
+                      data: {
+                        ...previous.data,
+                        sessions: previous.data.sessions.map((item) => item.id === session.id
+                          ? { ...item, linkedChannelArchived: undefined }
+                          : item),
+                      },
+                    } : previous);
+                  }}
                   onRestored={(channel) => {
                     setResult((previous) => previous?.data ? {
                       ...previous,
                       data: {
                         ...previous.data,
                         sessions: previous.data.sessions.map((item) => item.id === session.id
-                          ? { ...item, linkedChannelId: channel.id }
+                          ? { ...item, linkedChannelId: channel.id, linkedChannelArchived: undefined }
                           : item),
                       },
                     } : previous);
@@ -286,99 +314,45 @@ export function AgentHistoryPanel(props: Props) {
   );
 }
 
-function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onRestored }: {
+function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onLinkedOpened, onRestored }: {
   session: ExternalAgentSessionRecord;
   props: Props;
   expanded: boolean;
   onToggle: () => void;
   onCacheCleared: () => void;
+  onLinkedOpened: () => void;
   onRestored: (channel: ChannelRecord) => void;
 }) {
   const { t } = useTranslation("inspector");
   const locale = useLocale();
   const id = useId();
+  const [actionError, setActionError] = useState("");
+  const [action, setAction] = useState<SessionAction>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const lifetime = useRequestLifetime();
   const status = session.sourceState === "indexed"
     ? session.supportsNativeResume ? "restorable" : "readOnly"
     : session.sourceState;
   const place = [session.worktreeBranch, session.cwd].filter(Boolean).join(" · ");
   const messagePreview = session.lastMessagePreview || session.firstPrompt;
   const updatedAt = formatDateTime(session.updatedAt, locale);
-  return (
-    <article className="agent-history-session">
-      <button type="button" className="agent-history-row" aria-expanded={expanded} aria-controls={expanded ? id : undefined} onClick={onToggle}>
-        <span className="agent-history-row-title">
-          {expanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
-          <strong>{session.title || t("agentHistory.untitled")}</strong>
-        </span>
-        <span className="agent-history-meta">
-          <span>{AGENT_LABELS[session.agent]}</span>
-          <span className={`agent-history-badge is-${status}`}>{t(`agentHistory.state.${status}`)}</span>
-          {session.linkedChannelId && <span className="agent-history-badge is-linked">{t("agentHistory.state.linked")}</span>}
-        </span>
-        {messagePreview && <span className="agent-history-summary">{messagePreview}</span>}
-        <span className="agent-history-meta">
-          <span>{t("agentHistory.messages", { count: session.messageCount })}</span>
-          {session.totalTokens !== undefined && (
-            <span>{t("agentHistory.tokens", { count: formatNumber(session.totalTokens, locale) })}</span>
-          )}
-          {updatedAt && <time dateTime={session.updatedAt}>{updatedAt}</time>}
-        </span>
-        {place && <span className="agent-history-path" title={place}>{place}</span>}
-      </button>
-      {expanded && (
-        <SessionDetails id={id} session={session} props={props} onCacheCleared={onCacheCleared} onRestored={onRestored} />
-      )}
-    </article>
-  );
-}
-
-function SessionDetails({ id, session, props, onCacheCleared, onRestored }: {
-  id: string;
-  session: ExternalAgentSessionRecord;
-  props: Props;
-  onCacheCleared: () => void;
-  onRestored: (channel: ChannelRecord) => void;
-}) {
-  const { t } = useTranslation("inspector");
-  const [pages, setPages] = useState<AgentHistoryTranscript[]>([]);
-  const [reading, setReading] = useState(false);
-  const [readError, setReadError] = useState("");
-  const [actionError, setActionError] = useState("");
-  const [action, setAction] = useState<"restore" | "open" | "cache" | null>(null);
-  const lifetime = useRequestLifetime();
   const sourceAvailable = session.sourceState === "indexed";
-  const before = pages[0]?.nextBefore;
-
-  useEffect(() => {
-    if (!sourceAvailable) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    setPages([]);
-    setReading(true);
-    setReadError("");
-    void api.agentHistoryMessages(session.id, signal)
-      .then((page) => { if (!signal.aborted) setPages([page]); })
-      .catch((error) => {
-        if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
-      })
-      .finally(() => { if (!signal.aborted) setReading(false); });
-    return () => controller.abort();
-  }, [session.id, sourceAvailable, t]);
-
-  async function loadEarlier() {
-    const signal = lifetime.current?.signal;
-    if (!signal || reading || before === undefined) return;
-    setReading(true);
-    setReadError("");
-    try {
-      const page = await api.agentHistoryMessages(session.id, signal, before);
-      if (!signal.aborted) setPages((current) => [page, ...current]);
-    } catch (error) {
-      if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
-    } finally {
-      if (!signal.aborted) setReading(false);
-    }
-  }
+  const differentProject = props.project.id !== session.projectId;
+  const restoreBlocked = !sourceAvailable || !session.supportsNativeResume || differentProject || !props.botId;
+  const blockedSourceReason: string | undefined = session.sourceState === "missing"
+    ? t("agentHistory.source.missing")
+    : session.sourceState === "unreadable" ? t("agentHistory.source.unreadable") : undefined;
+  const restoreBlockedReason: string | undefined = blockedSourceReason
+    ?? (!session.supportsNativeResume ? t("agentHistory.state.readOnly")
+      : differentProject && !session.linkedChannelId ? t(session.projectId ? "agentHistory.otherProject" : "agentHistory.noProject")
+        : !props.botId ? t("agentHistory.noBot") : undefined);
+  const matchesWorktree = session.worktreePath && (session.worktreePath === props.worktreePath
+    || (session.worktreeBranch && session.worktreeBranch === props.worktreeBranch));
+  const currentWorktree = matchesWorktree ? props.worktreePath : undefined;
+  const terminalSupported = session.agent === "codex" || session.agent === "claude"
+    || session.agent === "opencode" || session.agent === "pi";
 
   async function restore(worktreePath?: string) {
     const signal = lifetime.current?.signal;
@@ -422,6 +396,7 @@ function SessionDetails({ id, session, props, onCacheCleared, onRestored }: {
     setAction("open");
     try {
       await props.onOpenChannel(session.linkedChannelId);
+      if (session.linkedChannelArchived) onLinkedOpened();
     } catch (error) {
       setActionError(errorMessage(error, t("agentHistory.openError")));
     } finally {
@@ -439,11 +414,213 @@ function SessionDetails({ id, session, props, onCacheCleared, onRestored }: {
     }
   }
 
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuRef.current || !triggerRef.current) return;
+    const menu = menuRef.current;
+    const rect = triggerRef.current.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${rect.bottom + menu.offsetHeight + 12 < window.innerHeight
+      ? rect.bottom + 4
+      : Math.max(8, rect.top - menu.offsetHeight - 4)}px`;
+    menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!menuRef.current?.contains(target) && !triggerRef.current?.contains(target)) close();
+    };
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("focusin", outside, true);
+    window.addEventListener("scroll", outside, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("focusin", outside, true);
+      window.removeEventListener("scroll", outside, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menuOpen]);
+
+  const menuLabel = t("agentHistory.moreActions");
+  return (
+    <article className={`agent-history-session${expanded ? " is-expanded" : ""}`}>
+      <div className="agent-history-card-head">
+        <button type="button" className="agent-history-row" aria-expanded={expanded} aria-controls={expanded ? id : undefined} onClick={onToggle}>
+          <span className="agent-history-row-title">
+            {expanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+            <strong>{session.title || t("agentHistory.untitled")}</strong>
+          </span>
+          <span className="agent-history-meta">
+            <span>{AGENT_LABELS[session.agent]}</span>
+            <span className={`agent-history-badge is-${status}`}>{t(`agentHistory.state.${status}`)}</span>
+            {session.linkedChannelId && <span className="agent-history-badge is-linked">{t("agentHistory.state.linked")}</span>}
+          </span>
+          {messagePreview && <span className="agent-history-summary">{messagePreview}</span>}
+          <span className="agent-history-meta">
+            <span>{t("agentHistory.messages", { count: session.messageCount })}</span>
+            {session.totalTokens !== undefined && (
+              <span>{t("agentHistory.tokens", { count: formatNumber(session.totalTokens, locale) })}</span>
+            )}
+            {updatedAt && <time dateTime={session.updatedAt}>{updatedAt}</time>}
+          </span>
+          {place && <span className="agent-history-path" title={place}>{place}</span>}
+        </button>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={`ins-icon-btn sm agent-history-menu-btn${menuOpen ? " active" : ""}`}
+          aria-label={menuLabel}
+          title={menuLabel}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <IconMoreHorizontal size={15} />
+        </button>
+      </div>
+      {actionError && <p className="agent-history-error agent-history-card-error" role="alert">{actionError}</p>}
+      {expanded && <SessionDetails id={id} session={session} props={props} />}
+      {menuOpen && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label={menuLabel}
+          className="side-actions-menu agent-history-menu"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setMenuOpen(false);
+              triggerRef.current?.focus();
+            }
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+              if (!items.length) return;
+              const index = items.indexOf(document.activeElement as HTMLButtonElement);
+              items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+            }
+          }}
+        >
+          {session.linkedChannelId ? (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={action !== null}
+              onClick={() => { setMenuOpen(false); void openLinked(); }}
+            >
+              <IconLink />
+              <span>{t(session.linkedChannelArchived ? "agentHistory.openArchivedLinked" : "agentHistory.openLinked")}</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={restoreBlocked || action !== null}
+                title={restoreBlockedReason}
+                onClick={() => { setMenuOpen(false); void restore(); }}
+              >
+                <IconRefresh />
+                <span>{t(action === "restore" ? "agentHistory.restoring" : "agentHistory.restore")}</span>
+              </button>
+              {currentWorktree && !restoreBlocked && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={action !== null}
+                  onClick={() => { setMenuOpen(false); void restore(currentWorktree); }}
+                >
+                  <IconRefresh />
+                  <span>{t("agentHistory.restoreWorktree")}</span>
+                </button>
+              )}
+            </>
+          )}
+          {props.onOpenTerminal && terminalSupported && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!sourceAvailable || !session.cwd || action !== null}
+              onClick={() => { setMenuOpen(false); props.onOpenTerminal?.(session); }}
+            >
+              <IconTerminal />
+              <span>{t("agentHistory.restoreTerminal")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { setMenuOpen(false); void copyId(); }}
+          >
+            <IconCopy />
+            <span>{t("agentHistory.copyId")}</span>
+          </button>
+          <div className="agent-history-menu-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            disabled={action !== null}
+            onClick={() => { setMenuOpen(false); void clearCache(); }}
+          >
+            <IconTrash />
+            <span>{t("agentHistory.clearCache")}</span>
+          </button>
+        </div>,
+        document.body
+      )}
+    </article>
+  );
+}
+
+function SessionDetails({ id, session, props }: {
+  id: string;
+  session: ExternalAgentSessionRecord;
+  props: Props;
+}) {
+  const { t } = useTranslation("inspector");
+  const [pages, setPages] = useState<AgentHistoryTranscript[]>([]);
+  const [reading, setReading] = useState(false);
+  const [readError, setReadError] = useState("");
+  const lifetime = useRequestLifetime();
+  const sourceAvailable = session.sourceState === "indexed";
+  const before = pages[0]?.nextBefore;
+
+  useEffect(() => {
+    if (!sourceAvailable) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPages([]);
+    setReading(true);
+    setReadError("");
+    void api.agentHistoryMessages(session.id, signal)
+      .then((page) => { if (!signal.aborted) setPages([page]); })
+      .catch((error) => {
+        if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
+      })
+      .finally(() => { if (!signal.aborted) setReading(false); });
+    return () => controller.abort();
+  }, [session.id, sourceAvailable, t]);
+
+  async function loadEarlier() {
+    const signal = lifetime.current?.signal;
+    if (!signal || reading || before === undefined) return;
+    setReading(true);
+    setReadError("");
+    try {
+      const page = await api.agentHistoryMessages(session.id, signal, before);
+      if (!signal.aborted) setPages((current) => [page, ...current]);
+    } catch (error) {
+      if (!signal.aborted) setReadError(errorMessage(error, t("agentHistory.transcriptError")));
+    } finally {
+      if (!signal.aborted) setReading(false);
+    }
+  }
+
   const differentProject = props.project.id !== session.projectId;
-  const restoreBlocked = !sourceAvailable || !session.supportsNativeResume || differentProject || !props.botId;
-  const matchesWorktree = session.worktreePath && (session.worktreePath === props.worktreePath
-    || (session.worktreeBranch && session.worktreeBranch === props.worktreeBranch));
-  const currentWorktree = matchesWorktree ? props.worktreePath : undefined;
   const hasMessages = pages.some((page) => page.messages.length > 0);
   return (
     <div className="agent-history-detail" id={id}>
@@ -488,7 +665,6 @@ function SessionDetails({ id, session, props, onCacheCleared, onRestored }: {
           )}
         </>
       )}
-      {actionError && <p className="agent-history-error" role="alert">{actionError}</p>}
       {differentProject && !session.linkedChannelId && sourceAvailable && (
         <p className="agent-history-muted">
           {t(session.projectId ? "agentHistory.otherProject" : "agentHistory.noProject")}
@@ -497,39 +673,6 @@ function SessionDetails({ id, session, props, onCacheCleared, onRestored }: {
       {!props.botId && !differentProject && !session.linkedChannelId && session.supportsNativeResume && (
         <p className="agent-history-muted">{t("agentHistory.noBot")}</p>
       )}
-      <div className="agent-history-actions">
-        {session.linkedChannelId ? (
-          <button
-            type="button" className="agent-history-button is-primary"
-            disabled={action !== null}
-            onClick={() => void openLinked()}
-          >
-            {t("agentHistory.openLinked")}
-          </button>
-        ) : (
-          <>
-            <button type="button" className="agent-history-button is-primary" disabled={restoreBlocked || action !== null} onClick={() => void restore()}>
-              {t(action === "restore" ? "agentHistory.restoring" : "agentHistory.restore")}
-            </button>
-            {currentWorktree && !restoreBlocked && (
-              <button type="button" className="agent-history-button" disabled={action !== null} onClick={() => void restore(currentWorktree)}>
-                {t("agentHistory.restoreWorktree")}
-              </button>
-            )}
-          </>
-        )}
-        <button
-          type="button"
-          className="agent-history-button"
-          onClick={() => void copyId()}
-        >
-          <IconCopy size={13} />
-          {t("agentHistory.copyId")}
-        </button>
-        <button type="button" className="agent-history-button" disabled={action !== null} onClick={() => void clearCache()}>
-          {t("agentHistory.clearCache")}
-        </button>
-      </div>
     </div>
   );
 }
