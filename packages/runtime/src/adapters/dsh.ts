@@ -204,7 +204,7 @@ function describeLaunchError(error: unknown, bin: string, cwd: string): Error {
       `无法启动 DeepSeek Harness (${bin})：未找到命令或可执行路径无效。请在设置中填写 dsh.cmd 或完整的 dsh 路径。`
     );
   }
-  if (/api[ _-]?key|unauthori[sz]ed|authentication required|\b401\b|provider.*(?:not configured|missing|unknown)/i.test(message)) {
+  if (/api[ _-]?key|unauthori[sz]ed|authentication required|\b401\b|provider.{0,40}(?:not configured|missing|unknown)/i.test(message)) {
     return new Error(`DeepSeek Harness 凭据或 provider 未配置：${message}`);
   }
   if (/mcp/i.test(message) && /(?:invalid|error|fail|config)/i.test(message)) {
