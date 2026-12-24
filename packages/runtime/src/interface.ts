@@ -36,6 +36,9 @@ export interface StartSessionOptions {
   systemPrompt: string;
   mcpServers: McpServerConfig[];
   resumeExternalSessionId?: string;
+  requireNativeResume?: true;
+  /** Validate the storage namespace selected by the effective runtime environment. */
+  validateResumeEnvironment?: (env?: Record<string, string>) => Promise<void>;
   runtimeConfig: RuntimeConfig & { orchestrator?: AntigravityOrchestrator };
   approvalPolicy: ApprovalPolicy;
 }

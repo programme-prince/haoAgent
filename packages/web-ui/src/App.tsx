@@ -569,6 +569,7 @@ export function App() {
   const [showSidebar, setShowSidebar] = useState(!child);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
+  const [historyProjectId, setHistoryProjectId] = useState<string>();
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("runtimes");
   const [settingsFocusSection, setSettingsFocusSection] = useState<{ id: string; nonce: number } | null>(null);
@@ -1294,6 +1295,7 @@ export function App() {
 
   const openChannelTab = (channelId: string) => {
     if (child && channelId !== child) return host?.focus(channelId);
+    setHistoryProjectId(undefined);
     terminals.setExpanded("");
     toolOutputs.setExpanded("");
     saveVisibleChatScroll();
@@ -4876,7 +4878,8 @@ export function App() {
     <button type="button" className="msg-action-btn" title={tc("message.sideChatTitle")} aria-label={tc("message.sideChatTitle")}
       onClick={() => openSideChat(msg)}><IconChat size={14} /></button>
   );
-  const inspectorVisible = !away && showInspector && !showSettings && workspaceView === "chat";
+  const inspectorVisible = (!away || Boolean(historyProjectId))
+    && showInspector && !showSettings && workspaceView === "chat";
   const daemonEndpointLabel = (() => {
     try {
       const url = new URL(getApiBase());
@@ -6161,6 +6164,14 @@ export function App() {
                 onSettings={setProjectSettings} onOpenRemoteTerminal={openProjectRemoteTerminal}
                 onConnectRemoteHost={hostId => void connectRemoteHostById(hostId).catch(e => showToastMsg(String(e)))}
                 onSearch={setSearchScope} onRemove={removeProject}
+                onAgentHistory={project => {
+                  closeSettings();
+                  setWorkspaceView("chat");
+                  setSideSource(undefined);
+                  setShowInspector(true);
+                  setHistoryProjectId(project.id);
+                  setInspectorTab("agent-history");
+                }}
                 onReorder={(project, dir) => void handleReorderProject(project, dir)}
                 onSetOrder={(ids) => void handleSetProjectsOrder(ids)}
                 onVisibility={project => void saveProject({ ...project, preferences: { ...project.preferences, hidden: !project.preferences?.hidden } })
@@ -8377,7 +8388,11 @@ export function App() {
             attentionChannels={attentionChannelSet}
             resizeHandle={<PanelResizeHandle side="right" onResize={setRightPanelWidth} />}
             activeTab={inspectorTab}
-            onTabChange={setInspectorTab}
+            onTabChange={tab => {
+              if (tab !== "agent-history") setHistoryProjectId(undefined);
+              setInspectorTab(tab);
+            }}
+            historyProjectId={historyProjectId}
             activeChannel={activeChannel}
             messages={messages}
             activeMessageId={activeJumpMsgId}
@@ -8402,6 +8417,19 @@ export function App() {
               setWorkspaceView("skills");
             }}
             onOpenChannel={openChannelTab}
+            onOpenAgentHistoryChannel={async (id) => {
+              if (!channelMap.has(id)) {
+                await api.restoreChannel(id);
+                await refreshCore();
+              }
+              openChannelTab(id);
+            }}
+            onAgentHistoryRestored={(channel) => {
+              recordChannelUpsert(channel);
+              setChannels((current) => [channel, ...current.filter((item) => item.id !== channel.id)]);
+              openChannelTab(channel.id);
+              requestAnimationFrame(() => composerRef.current?.focus());
+            }}
             onJumpToMessage={jumpToMessageById}
             onJumpToSession={jumpToSession}
             onOpenFile={openFileInCenter}

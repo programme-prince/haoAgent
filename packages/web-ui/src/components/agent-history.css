@@ -1,0 +1,349 @@
+.agent-history {
+  display: grid;
+  gap: var(--space-lg);
+  min-width: 0;
+  color: var(--color-primary);
+  font-size: var(--font-body-sm-size);
+}
+
+.agent-history p,
+.agent-history h2 {
+  margin: 0;
+}
+
+.agent-history-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+.agent-history-header > div,
+.agent-history-row > span {
+  min-width: 0;
+}
+
+.agent-history-header h2 {
+  font-family: var(--font-headline-sm-family);
+  font-size: var(--font-headline-sm-size);
+  font-weight: var(--font-headline-sm-weight);
+  line-height: var(--font-headline-sm-line-height);
+}
+
+.agent-history-project,
+.agent-history-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-secondary);
+}
+
+.agent-history-refresh {
+  flex-shrink: 0;
+}
+
+.agent-history-scope,
+.agent-history-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.agent-history-scope {
+  padding: var(--space-2xs);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+}
+
+.agent-history-scope button,
+.agent-history-filters > button:not(.agent-history-agent),
+.agent-history-button {
+  min-height: 26px;
+  padding: var(--space-xs) var(--space-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.agent-history-scope button {
+  flex: 1 0 auto;
+}
+
+.agent-history-scope button[aria-pressed="true"],
+.agent-history-filters button[aria-pressed="true"] {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font-weight: var(--font-label-sm-weight);
+}
+
+.agent-history-filters > button:not(.agent-history-agent),
+.agent-history-button {
+  border-color: var(--color-border);
+}
+
+.agent-history-scope button:hover:enabled,
+.agent-history-filters > button:not(.agent-history-agent):hover:enabled,
+.agent-history-button:hover:enabled {
+  background: var(--color-surface-hover);
+  color: var(--color-primary);
+}
+
+.agent-history button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.agent-history-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 0 var(--space-md);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  color: var(--color-secondary);
+  background: var(--color-surface);
+}
+
+.agent-history-search svg,
+.agent-history-row-title svg {
+  flex-shrink: 0;
+}
+
+.agent-history-search:focus-within {
+  outline: 2px solid var(--color-accent-ring);
+  outline-offset: 1px;
+}
+
+.agent-history-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-primary);
+  font: inherit;
+}
+
+.inspector.ins-v2 .agent-history-search input:focus-visible {
+  outline: none;
+}
+
+.agent-history-agent {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+}
+
+.agent-history-status {
+  display: grid;
+  gap: var(--space-xs);
+  color: var(--color-secondary);
+}
+
+.agent-history-status:empty {
+  display: none;
+}
+
+.agent-history-muted {
+  color: var(--color-secondary);
+}
+
+.agent-history-warning {
+  color: var(--color-warning);
+  overflow-wrap: anywhere;
+}
+
+.agent-history-error {
+  padding: var(--space-md);
+  border: 1px solid var(--color-error-border);
+  border-radius: var(--radius-control);
+  background: var(--color-error-soft);
+  color: var(--color-error);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-history-note {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-md);
+  padding: var(--space-lg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  color: var(--color-secondary);
+}
+
+.agent-history-results {
+  display: grid;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.agent-history-session {
+  min-width: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.agent-history-row {
+  display: grid;
+  gap: var(--space-xs);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-md);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-history-row:hover,
+.agent-history-row[aria-expanded="true"] {
+  background: var(--color-surface-subtle);
+}
+
+.agent-history-row-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.agent-history-row-title strong {
+  min-width: 0;
+  font-size: var(--font-label-md-size);
+  font-weight: var(--font-label-md-weight);
+  overflow-wrap: anywhere;
+}
+
+.agent-history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-md);
+  color: var(--color-secondary);
+}
+
+.agent-history-badge {
+  padding: 1px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+}
+
+.agent-history-badge.is-restorable {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+
+.agent-history-badge.is-linked {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.agent-history-badge:is(.is-missing, .is-unreadable) {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.agent-history-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--color-secondary);
+}
+
+.agent-history-detail {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-md);
+  min-width: 0;
+  padding: var(--space-md);
+  border-top: 1px solid var(--color-border);
+}
+
+.agent-history-transcript {
+  display: grid;
+  gap: var(--space-sm);
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.agent-history-transcript li {
+  min-width: 0;
+  padding: var(--space-md);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-subtle);
+}
+
+.agent-history-transcript p,
+.agent-history-first-prompt p:last-child {
+  margin-top: var(--space-xs);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.agent-history-transcript-role,
+.agent-history-transcript summary {
+  color: var(--color-secondary);
+  font-size: var(--font-label-xs-size);
+  font-weight: var(--font-label-xs-weight);
+}
+
+.agent-history-transcript summary {
+  cursor: pointer;
+}
+
+.agent-history-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-sm) 0;
+  background: var(--color-surface);
+}
+
+.agent-history-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+}
+
+.agent-history-button.is-primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-primary);
+}
+
+.agent-history-button.is-primary:hover:enabled {
+  background: var(--color-accent-hover);
+  color: var(--color-on-primary);
+}
+
+.agent-history-more {
+  justify-self: center;
+}

@@ -1,0 +1,435 @@
+import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import path from "node:path";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { redactSensitiveText } from "@haoagent/memory";
+import {
+  LOCAL_HISTORY_AGENTS,
+  type AgentHistoryList, type AgentHistoryScan, type AgentHistoryScope, type AgentHistoryTranscript,
+  type ExternalAgentName, type ExternalAgentSessionRecord,
+} from "@haoagent/shared";
+import { listRegisteredWorktrees } from "../core/git-workspace.js";
+import { canonicalDirectory, includesDirectory } from "./paths.js";
+import { HistoryReadError, withHistoryReader } from "./reader.js";
+import { resolveHistoryHome, type HistorySource, type SourceSession } from "./sources.js";
+
+const NATIVE_RUNTIMES = { codex: "codex-app", claude: "claude-sdk", opencode: "opencode" } as const;
+const HISTORY_ENV = { codex: "CODEX_HOME", claude: "CLAUDE_CONFIG_DIR", opencode: "XDG_DATA_HOME" } as const;
+type Project = { id: string; root: string; host_id: string | null };
+type Location = { projectId: string; path: string; worktreePath?: string; branch?: string };
+type SourceState = ExternalAgentSessionRecord["sourceState"];
+
+export interface HistoryRestoreBinding {
+  id: string;
+  cwd: string;
+  canonicalCwd: string;
+  worktreeBranch?: string;
+  runtimeType: typeof NATIVE_RUNTIMES[ExternalAgentName];
+  providerSessionId: string;
+  storageHome: string;
+  title: string;
+}
+type SessionRow = {
+  id: string; agent: ExternalAgentName; source_key: string; source_path: string; fingerprint: string; state: SourceState;
+  provider_session_id: string; title: string; first_prompt: string | null; last_preview: string | null;
+  cwd: string | null; canonical_cwd: string | null; project_id: string | null; worktree_path: string | null;
+  worktree_branch: string | null; created_at: string | null; updated_at: string; message_count: number;
+  total_tokens: number | null; channel_id: string | null;
+};
+type ListQuery = {
+  scope: AgentHistoryScope; worktreePath?: string; query: string; agents: ExternalAgentName[];
+  limit: number; cursor?: string; restorable: boolean; linked: boolean;
+};
+
+const IDLE: AgentHistoryScan = { status: "idle", filesSeen: 0, sessionsSeen: 0, errors: 0 };
+const sessionOrder = "CASE src.state WHEN 'indexed' THEN 0 WHEN 'unreadable' THEN 1 ELSE 2 END, s.updated_at DESC, src.path";
+const sessionFrom = `FROM external_agent_sessions s JOIN external_agent_sources src ON src.path = s.source_path
+  LEFT JOIN external_agent_session_links link ON link.external_session_id = s.id`;
+const sessionColumns = "s.*, src.agent, src.source_key, src.fingerprint, src.state, link.channel_id";
+const publicText = (value: string | undefined, length: number) =>
+  value ? redactSensitiveText(value).text.slice(0, length) : null;
+
+function record(row: SessionRow): ExternalAgentSessionRecord {
+  return {
+    id: row.id, agent: row.agent, providerSessionId: row.provider_session_id, title: row.title,
+    firstPrompt: row.first_prompt ?? undefined, lastMessagePreview: row.last_preview ?? undefined,
+    cwd: row.cwd ?? undefined, projectId: row.project_id ?? undefined, worktreePath: row.worktree_path ?? undefined,
+    worktreeBranch: row.worktree_branch ?? undefined, createdAt: row.created_at ?? undefined, updatedAt: row.updated_at,
+    messageCount: row.message_count, totalTokens: row.total_tokens ?? undefined, sourceState: row.state,
+    supportsNativeResume: row.state === "indexed" && Boolean(row.canonical_cwd && row.project_id),
+    linkedChannelId: row.channel_id ?? undefined,
+  };
+}
+
+export class AgentHistoryError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+export class AgentHistoryService {
+  private active?: Promise<void>;
+  private progress?: AgentHistoryScan;
+  private readonly shutdown = new AbortController();
+  private get stopping() { return this.shutdown.signal.aborted; }
+  private previewReaders = 0;
+
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly runtimeEnv: (type: HistoryRestoreBinding["runtimeType"]) => Record<string, string> | undefined = () => undefined,
+  ) {
+    db.prepare(`UPDATE external_agent_scan_runs SET status = 'partial', finished_at = ?
+      WHERE finished_at IS NULL`).run(new Date().toISOString());
+  }
+
+  private assertOpen() {
+    if (this.stopping) throw new AgentHistoryError(503, "会话历史服务正在关闭。");
+  }
+
+  private project(id: string): Project {
+    this.assertOpen();
+    const project = this.db.prepare("SELECT id, root, host_id FROM projects WHERE id = ?").get(id) as Project | undefined;
+    if (!project) throw new AgentHistoryError(404, "项目已移除，请刷新。");
+    return project;
+  }
+
+  scanStatus(): AgentHistoryScan {
+    this.assertOpen();
+    if (this.progress) return { ...this.progress };
+    const previous = this.db.prepare("SELECT * FROM external_agent_scan_runs ORDER BY id DESC LIMIT 1").get() as
+      { status: "finished" | "partial"; files_seen: number; sessions_seen: number; errors_json: string; finished_at: string } | undefined;
+    if (!previous) return IDLE;
+    const agentErrors: NonNullable<AgentHistoryScan["agentErrors"]> = JSON.parse(previous.errors_json);
+    return {
+      status: previous.status, filesSeen: previous.files_seen, sessionsSeen: previous.sessions_seen,
+      errors: agentErrors.reduce((total, item) => total + item.errors, 0), agentErrors, finishedAt: previous.finished_at,
+    };
+  }
+
+  start(projectId: string): AgentHistoryScan {
+    if (this.project(projectId).host_id) throw new AgentHistoryError(409, "当前版本只能扫描本机项目的历史。");
+    if (this.active) return this.scanStatus();
+    const startedAt = new Date().toISOString();
+    const finishedAt = this.scanStatus().finishedAt;
+    const run = this.db.prepare("INSERT INTO external_agent_scan_runs (started_at, status) VALUES (?, 'scanning')").run(startedAt);
+    this.progress = { ...IDLE, status: "scanning", finishedAt, agentErrors: [] };
+    this.active = this.scan().catch(() => this.noteError(LOCAL_HISTORY_AGENTS[0])).finally(() => {
+      try {
+        const progress = this.progress!;
+        const finished = new Date().toISOString();
+        this.db.prepare(`UPDATE external_agent_scan_runs SET finished_at=?, status=?, files_seen=?, sessions_seen=?, errors_json=?
+          WHERE id=?`).run(finished, progress.errors || this.stopping ? "partial" : "finished", progress.filesSeen,
+          progress.sessionsSeen, JSON.stringify(progress.agentErrors), run.lastInsertRowid);
+        this.db.prepare("DELETE FROM external_agent_scan_runs WHERE finished_at < ?").run(
+          new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+        );
+      } catch (error) {
+        console.warn("Agent history could not save scan status", (error as NodeJS.ErrnoException).code ?? "unknown");
+      } finally {
+        this.progress = undefined;
+        this.active = undefined;
+      }
+    });
+    return this.scanStatus();
+  }
+
+  async waitForCurrent(projectId: string) {
+    if (this.project(projectId).host_id) return IDLE;
+    this.start(projectId);
+    const timer = new AbortController();
+    try {
+      await Promise.race([this.active, delay(12_000, undefined, { signal: timer.signal, ref: false })]);
+      return this.scanStatus();
+    } finally {
+      timer.abort();
+    }
+  }
+
+  async close() {
+    this.shutdown.abort();
+    await this.active;
+  }
+
+  private noteError(agent: ExternalAgentName) {
+    const progress = this.progress!;
+    progress.errors++;
+    const entry = progress.agentErrors!.find(item => item.agent === agent);
+    if (entry) entry.errors++;
+    else progress.agentErrors!.push({ agent, errors: 1 });
+  }
+
+  private async locations(projects: Project[]): Promise<Location[]> {
+    const groups = await Promise.all(projects.map(async project => {
+      const root = await canonicalDirectory(project.root);
+      if (!root) return [];
+      const locations: Location[] = [{ projectId: project.id, path: root }];
+      const registry = await listRegisteredWorktrees(project.root).catch(() => undefined);
+      if (!registry) return locations;
+      for (const tree of registry.worktrees) {
+        if (tree.missing) continue;
+        const directory = path.join(tree.path, registry.prefix);
+        const canonical = await canonicalDirectory(directory);
+        if (canonical && canonical !== root) {
+          locations.push({ projectId: project.id, path: canonical, worktreePath: directory, branch: tree.branch });
+        }
+      }
+      return locations;
+    }));
+    return groups.flat().sort((a, b) => b.path.length - a.path.length
+      || Number(Boolean(a.worktreePath)) - Number(Boolean(b.worktreePath))
+      || a.projectId.localeCompare(b.projectId));
+  }
+
+  private async scanEnvironments(agent: ExternalAgentName): Promise<Map<string, NodeJS.ProcessEnv | undefined>> {
+    const variable = HISTORY_ENV[agent];
+    const managed = this.runtimeEnv(NATIVE_RUNTIMES[agent])?.[variable];
+    // Only the native storage location goes to the worker. Account credentials stay in the runtime launcher.
+    const environments = new Map<string, NodeJS.ProcessEnv | undefined>();
+    for (const env of [undefined, ...(managed ? [{ [variable]: managed }] : [])]) {
+      const key = await resolveHistoryHome(agent, env);
+      if (key !== undefined && !environments.has(key)) environments.set(key, env);
+    }
+    return environments;
+  }
+
+  private async scan() {
+    const projects = this.db.prepare("SELECT id, root, host_id FROM projects WHERE host_id IS NULL").all() as Project[];
+    const locations = await this.locations(projects);
+    const dirs = new Map<string, Promise<string | undefined>>();
+    const canonical = (cwd: string) => {
+      if (!dirs.has(cwd)) dirs.set(cwd, canonicalDirectory(cwd));
+      return dirs.get(cwd)!;
+    };
+    const locate = (cwd?: string) => cwd ? locations.find(location => includesDirectory(location.path, cwd)) : undefined;
+    for (const agent of LOCAL_HISTORY_AGENTS) {
+      if (this.stopping) return;
+      try {
+        await withHistoryReader(async call => {
+          const seen = new Set<string>();
+          const environments = await this.scanEnvironments(agent);
+          async function* sources() {
+            for (const env of environments.values()) {
+              await call({ type: "discover", agent, env });
+              let source: HistorySource | undefined;
+              while ((source = await call<HistorySource | undefined>({ type: "next" }))) yield { source, env };
+            }
+          }
+          for await (const { source, env } of sources()) {
+            if (this.stopping) return;
+            if (seen.has(source.path)) continue;
+            seen.add(source.path);
+            this.progress!.filesSeen++;
+            const existing = this.db.prepare("SELECT fingerprint, source_key, state FROM external_agent_sources WHERE path=?")
+              .get(source.path);
+            if (existing?.fingerprint === source.fingerprint && existing.source_key === source.key && existing.state === "indexed") {
+              const rows = this.db.prepare("SELECT id, cwd FROM external_agent_sessions WHERE source_path=?")
+                .all(source.path) as Array<{ id: string; cwd: string | null }>;
+              const update = this.db.prepare(`UPDATE external_agent_sessions SET canonical_cwd=?, project_id=?, worktree_path=?, worktree_branch=?
+                WHERE source_path=? AND id=? AND (canonical_cwd IS NOT ? OR project_id IS NOT ? OR worktree_path IS NOT ? OR worktree_branch IS NOT ?)`);
+              for (const row of rows) {
+                const directory = row.cwd ? await canonical(row.cwd) : undefined;
+                const location = locate(directory);
+                const binding = [directory ?? null, location?.projectId ?? null, location?.worktreePath ?? null, location?.branch ?? null];
+                update.run(...binding, source.path, row.id, ...binding);
+              }
+              this.progress!.sessionsSeen += rows.length;
+              continue;
+            }
+            let sessions: SourceSession[];
+            try {
+              sessions = await call<SourceSession[]>({ type: "scan", source, env });
+            } catch (error) {
+              if (!(error instanceof HistoryReadError)) throw error;
+              this.noteError(agent);
+              this.db.prepare("UPDATE external_agent_sources SET state=? WHERE path=?").run(error.state, source.path);
+              continue;
+            }
+            const rows = await Promise.all(sessions.map(async session => {
+              const directory = session.cwd ? await canonical(session.cwd) : undefined;
+              return { session, directory, location: locate(directory) };
+            }));
+            if (this.stopping) return;
+            this.saveSource(source, rows);
+            this.progress!.sessionsSeen += rows.length;
+          }
+          if (!this.stopping) {
+            const gone = this.db.prepare("SELECT path, source_key FROM external_agent_sources WHERE agent=? AND state <> 'missing'").all(agent);
+            const markMissing = this.db.prepare("UPDATE external_agent_sources SET state='missing' WHERE path=?");
+            // Temporarily deselected accounts keep their index and are checked if selected again.
+            for (const row of gone) {
+              if (!seen.has(String(row.path)) && environments.has(String(row.source_key))) markMissing.run(row.path);
+            }
+          }
+        }, this.shutdown.signal);
+      } catch {
+        if (!this.stopping) this.noteError(agent);
+      }
+    }
+  }
+
+  private saveSource(source: HistorySource, rows: Array<{ session: SourceSession; directory?: string; location?: Location }>) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`INSERT INTO external_agent_sources (path, agent, source_key, fingerprint, state) VALUES (?, ?, ?, ?, 'indexed')
+        ON CONFLICT(path) DO UPDATE SET source_key=excluded.source_key, fingerprint=excluded.fingerprint, state=excluded.state`)
+        .run(source.path, source.agent, source.key, source.fingerprint);
+
+      const insert = this.db.prepare(`INSERT INTO external_agent_sessions
+        (id, source_path, provider_session_id, title, first_prompt, last_preview, cwd, canonical_cwd, project_id, worktree_path,
+          worktree_branch, created_at, updated_at, message_count, total_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      this.db.prepare("DELETE FROM external_agent_sessions WHERE source_path=?").run(source.path);
+      for (const { session, directory, location } of rows) {
+        const id = "ahs_" + createHash("sha256").update(JSON.stringify(["local", source.agent, source.key, session.providerSessionId])).digest("hex");
+        insert.run(id, source.path, session.providerSessionId, publicText(session.title, 200) || session.providerSessionId,
+          publicText(session.firstPrompt, 600), publicText(session.lastMessagePreview, 600), session.cwd ?? null, directory ?? null,
+          location?.projectId ?? null, location?.worktreePath ?? null, location?.branch ?? null, session.createdAt ?? null,
+          session.updatedAt, session.messageCount, session.totalTokens ?? null);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  async list(projectId: string, options: ListQuery): Promise<AgentHistoryList> {
+    const project = this.project(projectId);
+    if (project.host_id) return { sessions: [], scan: IDLE, remote: true };
+    const params: SQLInputValue[] = [];
+    const predicates: string[] = ["row_number = 1"];
+    if (options.scope !== "all") {
+      predicates.push("project_id = ?");
+      params.push(project.id);
+    }
+    if (options.scope === "worktree") {
+      const requested = await canonicalDirectory(options.worktreePath ?? project.root);
+      const root = await canonicalDirectory(project.root);
+      this.assertOpen();
+      if (!requested) return { sessions: [], scan: this.scanStatus(), remote: false };
+      if (requested === root) {
+        predicates.push("worktree_path IS NULL");
+      } else {
+        // Accept an active channel cwd inside a linked worktree. Candidates
+        // come from this project's indexed, registered worktree paths.
+        const paths = this.db.prepare(`SELECT DISTINCT worktree_path FROM external_agent_sessions
+          WHERE project_id=? AND worktree_path IS NOT NULL`).all(project.id);
+        const directories = await Promise.all(paths.map(async row => ({
+          path: String(row.worktree_path), canonical: await canonicalDirectory(String(row.worktree_path)),
+        })));
+        const match = directories.filter(directory => directory.canonical && includesDirectory(directory.canonical, requested))
+          .sort((a, b) => b.canonical!.length - a.canonical!.length)[0];
+        if (!match) return { sessions: [], scan: this.scanStatus(), remote: false };
+        predicates.push("worktree_path = ?");
+        params.push(match.path);
+      }
+    }
+    if (options.agents.length) {
+      predicates.push(`agent IN (${options.agents.map(() => "?").join(",")})`);
+      params.push(...options.agents);
+    }
+    if (options.query) {
+      const pattern = "%" + options.query.replace(/[\\%_]/g, "\\$&") + "%";
+      predicates.push(`(title LIKE ? ESCAPE '\\' OR first_prompt LIKE ? ESCAPE '\\'
+        OR last_preview LIKE ? ESCAPE '\\' OR cwd LIKE ? ESCAPE '\\')`);
+      params.push(pattern, pattern, pattern, pattern);
+    }
+    if (options.restorable) predicates.push("state='indexed' AND canonical_cwd IS NOT NULL AND project_id IS NOT NULL");
+    if (options.linked) predicates.push("channel_id IS NOT NULL");
+    if (options.cursor) {
+      let cursor: unknown;
+      try { cursor = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8")); } catch { /* validated below */ }
+      if (!Array.isArray(cursor) || cursor.length !== 2 || !cursor.every(item => typeof item === "string")) {
+        throw new AgentHistoryError(400, "历史分页游标无效。");
+      }
+      predicates.push("(updated_at, id) < (?, ?)");
+      params.push(...cursor);
+    }
+    this.assertOpen();
+    const rows = this.db.prepare(`WITH ranked AS (SELECT ${sessionColumns},
+      ROW_NUMBER() OVER (PARTITION BY s.id ORDER BY ${sessionOrder}) AS row_number ${sessionFrom})
+      SELECT * FROM ranked WHERE ${predicates.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`)
+      .all(...params, options.limit + 1) as SessionRow[];
+    const page = rows.slice(0, options.limit);
+    const tail = page.at(-1);
+    return {
+      sessions: page.map(record),
+      nextCursor: tail && rows.length > page.length ? Buffer.from(JSON.stringify([tail.updated_at, tail.id])).toString("base64url") : undefined,
+      scan: this.scanStatus(), remote: false,
+    };
+  }
+
+  private session(id: string): SessionRow {
+    this.assertOpen();
+    const row = this.db.prepare(`SELECT ${sessionColumns} ${sessionFrom} WHERE s.id=? ORDER BY ${sessionOrder} LIMIT 1`).get(id) as SessionRow | undefined;
+    if (!row) throw new AgentHistoryError(404, "找不到这条历史会话，请刷新。");
+    return row;
+  }
+
+  detail(id: string) { return record(this.session(id)); }
+
+  private async read(row: SessionRow, before: number | undefined, limit: number): Promise<AgentHistoryTranscript> {
+    if (row.state === "missing") throw new AgentHistoryError(409, "原始会话记录已移动或删除，请刷新索引。");
+    if (this.previewReaders >= 4 || this.stopping) throw new AgentHistoryError(429, "历史记录正在读取，请稍后重试。");
+    this.previewReaders++;
+    try {
+      const environments = await this.scanEnvironments(row.agent).catch(() => new Map<string, NodeJS.ProcessEnv | undefined>());
+      if (!environments.has(row.source_key)) throw new AgentHistoryError(409, "请切换到原 Harness 账户或检查其会话存储目录。");
+      return await withHistoryReader(call => call<AgentHistoryTranscript>({
+        type: "read", source: { agent: row.agent, path: row.source_path, key: row.source_key, fingerprint: row.fingerprint },
+        providerSessionId: row.provider_session_id, before, limit, env: environments.get(row.source_key),
+      }), this.shutdown.signal);
+    } catch (error) {
+      if (error instanceof AgentHistoryError) throw error;
+      const state = error instanceof HistoryReadError ? error.state : "unreadable";
+      // An OpenCode lookup can fail for one session while its shared database is still valid.
+      if (!this.stopping && error instanceof HistoryReadError && (row.agent !== "opencode" || state === "missing")) {
+        this.db.prepare("UPDATE external_agent_sources SET state=? WHERE path=? AND fingerprint=?")
+          .run(state, row.source_path, row.fingerprint);
+      }
+      throw new AgentHistoryError(409, state === "missing"
+        ? "原始会话记录已移动或删除，请刷新索引。"
+        : "无法读取原始会话记录，请检查 Harness 目录、文件权限和版本。");
+    } finally {
+      this.previewReaders--;
+    }
+  }
+
+  async messages(id: string, before: number | undefined, limit: number): Promise<AgentHistoryTranscript> {
+    const page = await this.read(this.session(id), before, limit);
+    return { ...page, messages: page.messages.map(message => ({ ...message, content: publicText(message.content, 8_000) ?? "" })) };
+  }
+
+  clear(id: string) {
+    if (this.active) throw new AgentHistoryError(409, "扫描完成后可以清除索引。");
+    this.session(id);
+    this.db.prepare(`UPDATE external_agent_sources SET fingerprint='' WHERE path IN
+      (SELECT source_path FROM external_agent_sessions WHERE id=?)`).run(id);
+    this.db.prepare("DELETE FROM external_agent_sessions WHERE id=?").run(id);
+  }
+
+  async prepareRestore(id: string, projectId: string, worktreePath?: string): Promise<HistoryRestoreBinding> {
+    const project = this.project(projectId);
+    if (project.host_id) throw new AgentHistoryError(409, "本机会话只能恢复到本机项目。");
+    const row = this.session(id);
+    if (row.project_id !== projectId || !row.cwd || !row.canonical_cwd) {
+      throw new AgentHistoryError(409, "该会话没有绑定到当前项目的有效工作目录，请刷新索引。");
+    }
+    const directory = await canonicalDirectory(row.cwd);
+    const locations = await this.locations([project]);
+    const location = directory && locations.find(candidate => includesDirectory(candidate.path, directory));
+    if (!location || directory !== row.canonical_cwd) {
+      throw new AgentHistoryError(409, "原工作目录已变化，请重新扫描。");
+    }
+    if (worktreePath) {
+      const target = await canonicalDirectory(worktreePath);
+      const targetLocation = target && locations.find(candidate => includesDirectory(candidate.path, target));
+      if (!targetLocation || targetLocation.path !== location.path) {
+        throw new AgentHistoryError(409, "请在会话原来的项目工作树中恢复。");
+      }
+    }
+    await this.read(row, undefined, 1);
+    this.assertOpen();
+    return {
+      id, cwd: row.cwd, canonicalCwd: row.canonical_cwd, worktreeBranch: location.branch, runtimeType: NATIVE_RUNTIMES[row.agent],
+      providerSessionId: row.provider_session_id, storageHome: row.source_key, title: row.title,
+    };
+  }
+}

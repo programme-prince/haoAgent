@@ -1,5 +1,7 @@
 import { WindowOccupancy } from "./core/window-occupancy.js";
 import { localRequest, SshGateway } from "./core/ssh/ssh-gateway.js";
+import { LOCAL_HISTORY_AGENTS, type AgentHistoryScope } from "@haoagent/shared";
+import { AgentHistoryError, AgentHistoryService } from "./agent-history/service.js";
 import { SshError } from "./core/ssh/ssh-errors.js";
 import {
   applyRemoteFileTreeAction,
@@ -862,6 +864,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     db,
     antigravityBridge: options.antigravityBridge,
   });
+  const agentHistory = new AgentHistoryService(db, type => aiAccountStore.getLaunchEnvForRuntime(type));
   runtimeManager.setRuntimeEnvResolver((type) => aiAccountStore.getLaunchEnvForRuntime(type));
   runtimeManager.setBeforeCreateSession((type) => aiAccountStore.ensureActiveAccountReady(type));
   const pendingAccountLogins = new Map<string, { accountId?: string; isNew: boolean; finalized?: boolean }>();
@@ -1927,6 +1930,84 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           return sendJson(res, 200, { run: projectRuns.update(request) });
         }
       }
+      const historyProject = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/agent-history(\/scan)?$/);
+      const historySession = pathname.match(/^\/api\/v1\/agent-history\/(ahs_[0-9a-f]{64})(\/messages|\/restore)?$/);
+      const historyCache = pathname.match(/^\/api\/v1\/agent-history\/cache\/(ahs_[0-9a-f]{64})$/);
+      if (historyProject || historySession || historyCache) {
+        if (!ssh.authorized(req)) return sendJson(res, 403, { error: "请在本机桌面主窗口查看智能体会话历史。" });
+        res.setHeader("Cache-Control", "no-store");
+        const param = (name: string, max: number) => {
+          const value = url.searchParams.get(name) ?? undefined;
+          if (value && value.length > max) throw new AgentHistoryError(400, "历史查询参数过长。");
+          return value;
+        };
+        const integer = (name: string, max: number) => {
+          const raw = param(name, 10);
+          if (raw === undefined) return;
+          const value = Number(raw);
+          if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1 || value > max) {
+            throw new AgentHistoryError(400, "历史分页参数无效。");
+          }
+          return value;
+        };
+        try {
+          if (historyProject && !historyProject[2] && req.method === "GET") {
+            const scope = param("scope", 16) ?? "project";
+            if (!["project", "worktree", "all"].includes(scope)) throw new AgentHistoryError(400, "历史范围无效。");
+            const agents = param("agent", 80)?.split(",") ?? [];
+            if (agents.some(agent => !LOCAL_HISTORY_AGENTS.some(known => known === agent))) {
+              throw new AgentHistoryError(400, "历史来源无效。");
+            }
+            const projectId = decodeURIComponent(historyProject[1]);
+            if (param("freshness", 30) === "wait-until-current") await agentHistory.waitForCurrent(projectId);
+            return sendJson(res, 200, await agentHistory.list(projectId, {
+              scope: scope as AgentHistoryScope, worktreePath: param("worktreePath", 4096),
+              query: param("query", 500)?.trim() ?? "", agents: LOCAL_HISTORY_AGENTS.filter(agent => agents.includes(agent)),
+              limit: integer("limit", 100) ?? 50, cursor: param("cursor", 300),
+              restorable: param("restorable", 1) === "1", linked: param("linked", 1) === "1",
+            }));
+          }
+          if (historyProject?.[2] && req.method === "POST") {
+            const projectId = decodeURIComponent(historyProject[1]);
+            const input = await readJsonBody(req) as Record<string, unknown> | null;
+            if (input?.freshness === "wait-until-current") {
+              return sendJson(res, 200, { scan: await agentHistory.waitForCurrent(projectId) });
+            }
+            return sendJson(res, 202, { scan: agentHistory.start(projectId) });
+          }
+          if (historySession && !historySession[2] && req.method === "GET") {
+            return sendJson(res, 200, { session: agentHistory.detail(historySession[1]) });
+          }
+          if (historySession?.[2] === "/messages" && req.method === "GET") {
+            return sendJson(res, 200, await agentHistory.messages(historySession[1], integer("before", 1e9), integer("limit", 100) ?? 40));
+          }
+          if (historySession?.[2] === "/restore" && req.method === "POST") {
+            const input = await readJsonBody(req) as Record<string, unknown> | null;
+            if (typeof input?.projectId !== "string" || typeof input.botId !== "string"
+              || (input.worktreePath !== undefined && (typeof input.worktreePath !== "string" || input.worktreePath.length > 4096))) {
+              throw new AgentHistoryError(400, "请选择要恢复的项目和 Bot。");
+            }
+            const history = await agentHistory.prepareRestore(historySession[1], input.projectId, input.worktreePath);
+            try {
+              const channel = collabEngine.linkAgentHistory(input.projectId, input.botId, history);
+              return sendJson(res, 200, { channel });
+            } catch (error) {
+              throw new AgentHistoryError(409, safeErrorMessage(error));
+            }
+          }
+          if (historyCache && req.method === "DELETE") {
+            agentHistory.clear(historyCache[1]);
+            return sendJson(res, 200, { deleted: true });
+          }
+          return sendJson(res, 405, { error: "不支持的历史操作。" });
+        } catch (error) {
+          if (res.destroyed) return;
+          if (error instanceof AgentHistoryError) return sendJson(res, error.status, { error: error.message });
+          console.warn("Agent history request failed", (error as NodeJS.ErrnoException).code ?? "unknown");
+          return sendJson(res, 500, { error: "智能体会话历史操作失败，请刷新重试。" });
+        }
+      }
+
       if (pathname === "/api/v1/projects") {
         if (req.method === "GET") return sendJson(res, 200, { projects: listProjects() });
         if (req.method === "POST") {
@@ -4306,6 +4387,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         server.close(() => resolve());
         server.closeAllConnections?.();
       });
+      await agentHistory.close();
       if (dbPath !== ":memory:") {
         try {
           db.exec("PRAGMA wal_checkpoint(TRUNCATE)");

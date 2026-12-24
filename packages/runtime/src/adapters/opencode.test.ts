@@ -845,6 +845,51 @@ describe("OpenCode model discovery & variant helpers", () => {
     expect(calls).toEqual(["GET /api/event", "POST /api/session", "DELETE /api/session/side"]);
   });
 
+  it.each([
+    { lookupStatus: 404, returnedId: undefined, patchStatus: undefined, error: "无法恢复原会话" },
+    { lookupStatus: 200, returnedId: "ses_other", patchStatus: undefined, error: "无法恢复原会话" },
+    { lookupStatus: 200, returnedId: "ses_original", patchStatus: 403, error: "无法为原会话应用当前审批策略" },
+  ])("strict OpenCode resume rejects a $lookupStatus lookup and $patchStatus permission result without creating a session", async ({
+    lookupStatus, returnedId, patchStatus, error,
+  }) => {
+    const calls: string[] = [];
+    const server = http.createServer((req, res) => {
+      req.resume();
+      calls.push(req.method + " " + req.url);
+      if (req.url === "/api/event") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write("event: server.connected\ndata: {}\n\n");
+      } else if (req.method === "GET" && req.url === "/api/session/ses_original") {
+        res.writeHead(lookupStatus).end(JSON.stringify({ data: { id: returnedId } }));
+      } else if (req.method === "PATCH" && req.url === "/api/session/ses_original") {
+        res.writeHead(patchStatus ?? 500).end();
+      } else if (req.method === "POST" && req.url === "/api/session") {
+        res.end(JSON.stringify({ data: { id: "ses_replacement" } }));
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const session = new OpenCodeServerSession({
+      botId: "test", botName: "test", channelId: "history", cwd: tmpHome, systemPrompt: "", mcpServers: [],
+      resumeExternalSessionId: "ses_original", requireNativeResume: true,
+      approvalPolicy: "ask-all", runtimeConfig: { model: "test/model" },
+    }, { baseUrl: "http://127.0.0.1:" + port, authHeader: "Basic test", close() {} });
+    try {
+      await expect(session.init()).rejects.toThrow(error);
+      expect(session.externalSessionId).toBe("ses_original");
+    } finally {
+      await session.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+    expect(calls).toEqual([
+      "GET /api/event", "GET /api/session/ses_original",
+      ...(patchStatus !== undefined ? ["PATCH /api/session/ses_original"] : []),
+    ]);
+  });
+
   async function runToolStream(
     onPrompt: (send: SendSse) => void,
     onOutput?: (cursor: number) => { output: string; cursor: number; size: number },

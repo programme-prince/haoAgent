@@ -114,6 +114,13 @@ describe("daemon compat localization", () => {
     expect(localizeMcpDescription("Imported from Claude, Codex")).toBe("导入自 Claude, Codex");
   });
 
+  it("preserves recovery steps in session history errors across locales", async () => {
+    const message = "原工作目录已变化，请重新扫描。";
+    expect(localizeDaemonError(message)).toBe(message);
+    await i18n.changeLanguage("en-US");
+    expect(localizeDaemonError(message)).toBe("The original working directory has changed. Rescan session history.");
+  });
+
   it("formats structured message errors in the current language", async () => {
     await i18n.changeLanguage("en-US");
     expect(

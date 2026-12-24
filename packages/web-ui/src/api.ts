@@ -2,6 +2,11 @@ import type { ReorderDirection, SideChat, SideChatAction } from "@haoagent/share
 import { i18n, readLanguagePref, resolveLocale, type LanguagePref } from "./i18n/index.js";
 import { localizeDaemonError } from "./i18n/daemon-compat.js";
 import type {
+  AgentHistoryList,
+  AgentHistoryScan,
+  AgentHistoryScope,
+  AgentHistoryTranscript,
+  ExternalAgentName,
   CreateRemoteHostInput,
   RemoteBrowseResult,
   RemoteHost,
@@ -122,6 +127,15 @@ export interface FileTreeBatchResult {
   failed: number;
 }
 
+interface AgentHistoryFilters {
+  scope: AgentHistoryScope;
+  worktreePath?: string;
+  query?: string;
+  agent?: ExternalAgentName;
+  restorable?: boolean;
+  linked?: boolean;
+}
+
 export function getChannelFileRawUrl(channelId: string, relPath: string, scope?: "workspace"): string {
   const scopeParam = scope === "workspace" ? "&scope=workspace" : "";
   return `${getApiBase()}/api/v1/channels/${encodeURIComponent(channelId)}/file/raw?path=${encodeURIComponent(relPath)}${scopeParam}`;
@@ -182,7 +196,7 @@ export async function sshControlAccess() {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/git(?:\/|$|\?))|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
+  const control = /^\/api\/v1\/(?:remote-hosts(?:\/|$)|projects(?:\?|$|\/[^/]+\/(?:git|agent-history)(?:\/|$|\?))|agent-history\/|bots\/[^/]+\/sessions$|channels\/[^/]+\/(?:files|file|file\/raw|file-action|git(?:\/|$|\?))(?:\?|$)|channels\/[^/]+\/git\/|terminals\/|approvals\/[^/]+\/decide$)/.test(path)
     ? await sshControlAccess() : null;
   const resolvedLocale = resolveLocale(readLanguagePref());
   const res = await fetch(`${getApiBase()}${path}`, {
@@ -303,6 +317,31 @@ export const api = {
   updateProject: ({ id, name, preferences }: ProjectRecord) => request<{ project: ProjectRecord }>(`/api/v1/projects/${encodeURIComponent(id)}`, {
     method: "PATCH", body: JSON.stringify({ name, preferences }),
   }),
+  listAgentHistory: (projectId: string, filters: AgentHistoryFilters, signal: AbortSignal, cursor?: string) => {
+    const params = new URLSearchParams({ scope: filters.scope });
+    if (filters.worktreePath) params.set("worktreePath", filters.worktreePath);
+    if (filters.query) params.set("query", filters.query);
+    if (filters.agent) params.set("agent", filters.agent);
+    if (filters.restorable) params.set("restorable", "1");
+    if (filters.linked) params.set("linked", "1");
+    if (cursor) params.set("cursor", cursor);
+    return request<AgentHistoryList>(`/api/v1/projects/${encodeURIComponent(projectId)}/agent-history?${params}`, { signal });
+  },
+  scanAgentHistory: (projectId: string, input: Pick<AgentHistoryFilters, "scope" | "worktreePath">, signal: AbortSignal) =>
+    request<{ scan: AgentHistoryScan }>(`/api/v1/projects/${encodeURIComponent(projectId)}/agent-history/scan`, {
+      method: "POST", body: JSON.stringify(input), signal,
+    }),
+  agentHistoryMessages: (sessionId: string, signal: AbortSignal, before?: number) => {
+    const params = new URLSearchParams({ limit: "40" });
+    if (before !== undefined) params.set("before", String(before));
+    return request<AgentHistoryTranscript>(`/api/v1/agent-history/${encodeURIComponent(sessionId)}/messages?${params}`, { signal });
+  },
+  restoreAgentHistory: (sessionId: string, input: { projectId: string; botId: string; worktreePath?: string }, signal: AbortSignal) =>
+    request<{ channel: ChannelRecord }>(`/api/v1/agent-history/${encodeURIComponent(sessionId)}/restore`, {
+      method: "POST", body: JSON.stringify(input), signal,
+    }),
+  clearAgentHistoryCache: (sessionId: string, signal: AbortSignal) =>
+    request<unknown>(`/api/v1/agent-history/cache/${encodeURIComponent(sessionId)}`, { method: "DELETE", signal }),
   searchMessages: (input: MessageSearch, signal: AbortSignal) => request<{ hits: MessageHit[]; more: boolean }>("/api/v1/messages/search", {
     method: "POST", body: JSON.stringify(input), signal,
   }),

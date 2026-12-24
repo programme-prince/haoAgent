@@ -1294,6 +1294,7 @@ export class RuntimeManager {
       await this.beforeCreateSessionHook(type);
     }
     const mergedEnv = this.resolveRuntimeEnv(type, options.runtimeConfig.env);
+    await options.validateResumeEnvironment?.(mergedEnv);
     const mergedOptions = mergedEnv
       ? {
           ...options,

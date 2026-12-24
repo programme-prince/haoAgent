@@ -35,6 +35,7 @@ import {
   type FileTreeSelectionState,
 } from "../file-tree-selection.js";
 import { BotAvatar, GroupAvatar } from "./BotAvatar.js";
+import { AgentHistoryPanel } from "./AgentHistoryPanel.js";
 import { CollaborationTimeline } from "./CollaborationTimeline.js";
 import { GitMark, GitPanel, type useGitWorkspace } from "./GitPanel.js";
 import type { GitChangesScope } from "./GitChangesPane.js";
@@ -54,6 +55,7 @@ import {
 import {
   IconBrain,
   IconCheck,
+  IconClock,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -80,7 +82,7 @@ import {
   IconZap,
 } from "../icons.js";
 
-export type InspectorTab = "overview" | "timeline" | "files" | "git" | "pr";
+export type InspectorTab = "overview" | "timeline" | "files" | "git" | "pr" | "agent-history";
 
 /**
  * 计算实际展示的 tab。项目会话默认落在「文件」，但用户显式点过「主页」后要尊重该选择，
@@ -88,9 +90,10 @@ export type InspectorTab = "overview" | "timeline" | "files" | "git" | "pr";
  */
 export function resolveInspectorTab(
   activeTab: InspectorTab,
-  ctx: { isDm: boolean; projectSession: boolean; homeRequested: boolean },
+  ctx: { isDm: boolean; projectSession: boolean; homeRequested: boolean; historyProject?: boolean },
 ): InspectorTab {
   const fallback: InspectorTab = ctx.projectSession ? "files" : "overview";
+  if (activeTab === "agent-history" && !(ctx.historyProject ?? ctx.projectSession)) return fallback;
   const hasGitTabs = ctx.isDm || ctx.projectSession;
   const requested: InspectorTab =
     !hasGitTabs && (activeTab === "git" || activeTab === "pr") ? fallback : activeTab;
@@ -256,6 +259,7 @@ export function Inspector(props: {
   channels: ChannelRecord[];
   bots: BotConfig[];
   projects?: ProjectRecord[];
+  historyProjectId?: string;
   runtimes: RuntimeHealthInfo[];
   sessionRuntimes?: RuntimeHealthInfo[];
   mcpServers: GlobalMcpServerRecord[];
@@ -269,6 +273,8 @@ export function Inspector(props: {
   onOpenSkills?: (skillName?: string) => void;
   onAnalyzePull?: (text: string) => void;
   onOpenChannel?: (channelId: string) => void;
+  onOpenAgentHistoryChannel: (channelId: string) => Promise<void>;
+  onAgentHistoryRestored: (channel: ChannelRecord) => void;
   onJumpToMessage?: (messageId: string) => void;
   onJumpToSession?: (sessionId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
@@ -352,7 +358,7 @@ export function Inspector(props: {
   useEffect(() => {
     // The composer can open Git while a nested inspector view is showing.
     setSubview(null);
-  }, [props.activeTab]);
+  }, [props.activeTab, props.historyProjectId]);
   useEffect(() => {
     setFileMenu(null);
     setFileAction(null);
@@ -391,6 +397,12 @@ export function Inspector(props: {
   const bot = inspectedBotId ? botMap.get(inspectedBotId) ?? null : null;
   const dm = props.activeChannel?.type === "dm" ? props.activeChannel : null;
   const projectSession = Boolean(props.activeChannel?.projectId);
+  const historyProject = props.projects?.find((project) => project.id === (props.historyProjectId ?? props.activeChannel?.projectId));
+  const historyWorktree = !props.historyProjectId && props.activeChannel?.worktreeBranch ? props.activeChannel.workspaceRoot : undefined;
+  const channelBot = !props.historyProjectId ? props.activeChannel?.masterBotId || props.activeChannel?.memberBotIds[0] : undefined;
+  const projectBot = historyProject?.preferences?.botId;
+  const historyBotId = [botMap.get(channelBot ?? ""), botMap.get(projectBot ?? ""), !props.historyProjectId ? bot : null, ...props.bots]
+    .find((candidate) => candidate?.enabled)?.id;
   const gitChannel = dm ?? (projectSession ? props.activeChannel : null);
   // 记录用户在哪个会话里显式点过「主页」；切换会话后重置，项目会话重新默认到「文件」。
   const [homeRequestedChannelId, setHomeRequestedChannelId] = useState<string | null>(null);
@@ -400,6 +412,7 @@ export function Inspector(props: {
   const effectiveTab: InspectorTab = resolveInspectorTab(props.activeTab, {
     isDm: Boolean(dm),
     projectSession,
+    historyProject: Boolean(historyProject),
     homeRequested: Boolean(props.activeChannel) && homeRequestedChannelId === props.activeChannel?.id,
   });
   const { git } = props;
@@ -1106,6 +1119,20 @@ export function Inspector(props: {
                 <span>{t("inspector.tabs.files")}</span>
               </button>
             )}
+            {historyProject && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === "agent-history"}
+                title={t("agentHistory.title")}
+                aria-label={t("agentHistory.title")}
+                className={`ins-pill-tab ${effectiveTab === "agent-history" ? "active" : ""}`}
+                onClick={() => props.onTabChange("agent-history")}
+              >
+                <IconClock size={14} />
+                <span>{t("agentHistory.tab")}</span>
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -1216,6 +1243,17 @@ export function Inspector(props: {
             }
             onOpenChannel={props.onOpenChannel}
             onReload={loadAutomations}
+            onToast={props.onToast}
+          />
+        ) : historyProject && effectiveTab === "agent-history" ? (
+          <AgentHistoryPanel
+            key={JSON.stringify([historyProject.id, historyWorktree ?? ""])}
+            project={historyProject}
+            worktreePath={historyWorktree || undefined}
+            worktreeBranch={historyWorktree ? props.activeChannel?.worktreeBranch : undefined}
+            botId={historyBotId}
+            onOpenChannel={props.onOpenAgentHistoryChannel}
+            onRestored={props.onAgentHistoryRestored}
             onToast={props.onToast}
           />
         ) : gitChannel && (effectiveTab === "git" || effectiveTab === "pr") ? (

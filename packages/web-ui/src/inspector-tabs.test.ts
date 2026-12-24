@@ -9,6 +9,15 @@ describe("resolveInspectorTab", () => {
       .toBe("files");
   });
 
+  it("agent history follows the project session or a project opened from the sidebar", () => {
+    expect(resolveInspectorTab("agent-history", { isDm: false, projectSession: true, homeRequested: false }))
+      .toBe("agent-history");
+    expect(resolveInspectorTab("agent-history", { isDm: true, projectSession: false, homeRequested: false }))
+      .toBe("overview");
+    expect(resolveInspectorTab("agent-history", { isDm: false, projectSession: false, homeRequested: false, historyProject: true }))
+      .toBe("agent-history");
+  });
+
   it("项目会话默认落在文件", () => {
     expect(resolveInspectorTab("overview", { isDm: true, projectSession: true, homeRequested: false }))
       .toBe("files");

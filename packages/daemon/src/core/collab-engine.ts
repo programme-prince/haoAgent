@@ -24,6 +24,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { containsDirectory, listRegisteredWorktrees, removeWorktree, resolveWorktree } from "./git-workspace.js";
+import type { HistoryRestoreBinding } from "../agent-history/service.js";
+import { canonicalDirectory } from "../agent-history/paths.js";
+import { resolveHistoryHome } from "../agent-history/sources.js";
 import { stripTrailingNoReply } from "./no-reply.js";
 import {
   assertRemoteParentWithinRoot,
@@ -860,6 +863,22 @@ export class CollabEngine implements HubBackendBridge {
     return null;
   }
 
+  linkAgentHistory(projectId: string, botId: string, history: HistoryRestoreBinding): ChannelRecord {
+    const link = this.db.prepare("SELECT channel_id FROM external_agent_session_links WHERE external_session_id=?").get(history.id);
+    if (link) {
+      const channel = this.getChannel(String(link.channel_id));
+      if (!channel || channel.projectId !== projectId || channel.hostId) {
+        throw new Error("历史会话已有其他项目关联。");
+      }
+      if (!channel.archived) return channel;
+      this.restoreChannel(channel.id);
+      return this.getChannel(channel.id)!;
+    }
+    return this.createBotSession(botId, { runtimeType: history.runtimeType, name: history.title.slice(0, 120) }, {
+      projectId, workspaceRoot: history.cwd, worktreeBranch: history.worktreeBranch, externalHistory: history,
+    });
+  }
+
   createBotSession(
     botId: string,
     input: CreateBotSessionInput,
@@ -871,6 +890,7 @@ export class CollabEngine implements HubBackendBridge {
       sourceGroupId?: string;
       sourceDispatchId?: string;
       runtimeType?: BotConfig["runtimeType"];
+      externalHistory?: HistoryRestoreBinding;
     }
   ): ChannelRecord {
     const bot = this.botRegistry.getBot(botId);
@@ -939,6 +959,15 @@ export class CollabEngine implements HubBackendBridge {
            VALUES (?, ?, ?, COALESCE(?, 'ask-all'), ?, ?)`
         )
         .run(channel.id, effectiveRuntimeType, effectiveRemoteExecMode, effectivePolicy, effectiveModel, effectiveEffort);
+      const history = internalOptions?.externalHistory;
+      if (history) {
+        if (projectHostId) throw new Error("本机会话只能恢复到本机项目。");
+        this.saveRuntimeSession(botId, channel.id, history.runtimeType, history.providerSessionId, history.cwd);
+        this.db.prepare(`INSERT INTO external_agent_session_links
+          (external_session_id, channel_id, provider_session_id, runtime_type, storage_home, canonical_cwd, linked_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(history.id, channel.id, history.providerSessionId, history.runtimeType,
+          history.storageHome, history.canonicalCwd, new Date().toISOString());
+      }
       this.db.exec("COMMIT");
       const created = this.getChannel(channel.id)!;
       this.eventBus.emit(created.id, "channel-create", {
@@ -1221,6 +1250,7 @@ export class CollabEngine implements HubBackendBridge {
     this.db.exec("BEGIN");
     try {
       if (runtimeChanged) {
+        this.db.prepare("DELETE FROM external_agent_session_links WHERE channel_id=?").run(channelId);
         this.db
           .prepare("UPDATE runtime_sessions SET status = 'archived' WHERE channel_id = ? AND status = 'active'")
           .run(channelId);
@@ -1659,7 +1689,13 @@ export class CollabEngine implements HubBackendBridge {
     this.db.exec("BEGIN");
     try {
       const update = this.db.prepare("UPDATE channels SET archived = 0, archived_at = NULL, updated_at = ? WHERE id = ?");
-      for (const id of ids) update.run(now, id);
+      const restoreLinkedRuntime = this.db.prepare(`UPDATE runtime_sessions SET status='active' WHERE channel_id=?
+        AND EXISTS (SELECT 1 FROM external_agent_session_links link WHERE link.channel_id=runtime_sessions.channel_id
+          AND link.provider_session_id=runtime_sessions.external_session_id AND link.runtime_type=runtime_sessions.runtime_type)`);
+      for (const id of ids) {
+        update.run(now, id);
+        restoreLinkedRuntime.run(id);
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -2828,6 +2864,9 @@ export class CollabEngine implements HubBackendBridge {
       }
     }
 
+    if (!options?.botId || channel.memberBotIds[0] === options.botId) {
+      this.db.prepare("DELETE FROM external_agent_session_links WHERE channel_id=?").run(channelId);
+    }
     if (options?.insertNotice !== false) {
       const suffix = options?.reason?.trim() ? `（${options.reason.trim()}）` : "";
       this.insertMessage({
@@ -3457,6 +3496,9 @@ export class CollabEngine implements HubBackendBridge {
         (!explicitWorkspaceOverride || workspacePath.relative(existingSession.cwd, cwd) === "")
     );
     const shouldPersistRuntimeSession = !existingSession || shouldReuseExistingSession;
+    const historyLink = this.db.prepare(`SELECT provider_session_id, runtime_type, storage_home, canonical_cwd
+      FROM external_agent_session_links WHERE channel_id=?`).get(params.channel.id) as
+      { provider_session_id: string; runtime_type: string; storage_home: string; canonical_cwd: string } | undefined;
     const activeTurn = this.activeTurns.get(JSON.stringify([params.channel.id, params.botId]));
     if (activeTurn) activeTurn.cwd = cwd;
 
@@ -3723,6 +3765,11 @@ export class CollabEngine implements HubBackendBridge {
     };
     try {
       signal.throwIfAborted();
+      if (historyLink && (params.channel.hostId || !shouldReuseExistingSession
+        || runtimeType !== historyLink.runtime_type || existingSession?.external_session_id !== historyLink.provider_session_id
+        || await canonicalDirectory(cwd) !== historyLink.canonical_cwd)) {
+        throw new Error("原生会话的工作目录或运行时已变化，请从智能体历史重新恢复。");
+      }
       if (params.channel.hostId) {
         const hostId = params.channel.hostId;
         const remoteExecMode = params.channel.session?.remoteExecutionMode ?? "local-proxy";
@@ -3824,6 +3871,15 @@ export class CollabEngine implements HubBackendBridge {
         systemPrompt: systemPrompt + mcpContext + extraRemoteSystemPrompt,
         mcpServers: effectiveMcpServers,
         resumeExternalSessionId: shouldReuseExistingSession ? existingSession?.external_session_id : undefined,
+        ...(historyLink && {
+          requireNativeResume: true as const,
+          validateResumeEnvironment: async (env?: Record<string, string>) => {
+            const agent = runtimeType === "codex-app" ? "codex" : runtimeType === "claude-sdk" ? "claude" : "opencode";
+            if (await resolveHistoryHome(agent, env) !== historyLink.storage_home) {
+              throw new Error("当前 Harness 账户使用了不同的会话存储目录，请切回原账户后重试。");
+            }
+          },
+        }),
         runtimeConfig: effectiveRuntimeConfig,
         approvalPolicy: normalizeRuntimeApprovalPolicy(
           params.channel.session?.approvalPolicy ??
@@ -4131,7 +4187,7 @@ export class CollabEngine implements HubBackendBridge {
           let hadTextOutput = false;
           const bufferedErrors: Array<Extract<RuntimeEvent, { type: "error" }>> = [];
           const canBufferForAutoSwitch = Boolean(
-            aiAccountStore?.getAutoSwitchEnabled() &&
+            !historyLink && aiAccountStore?.getAutoSwitchEnabled() &&
               isAiAccountProvider(runtimeType) &&
               accountSwitchHops < MAX_ACCOUNT_SWITCH_HOPS
           );
@@ -4341,6 +4397,9 @@ export class CollabEngine implements HubBackendBridge {
           setRuntimeNotice();
         }
         if (ev.type === "session_ready" && ev.externalSessionId) {
+          if (historyLink && ev.externalSessionId !== historyLink.provider_session_id) {
+            throw new Error("运行时返回了不同的会话 ID，原生恢复已停止。");
+          }
           currentExternalSessionId = ev.externalSessionId;
           if (shouldPersistRuntimeSession) {
             this.saveRuntimeSession(bot.id, params.channel.id, runtimeType, ev.externalSessionId, cwd);

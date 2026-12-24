@@ -287,13 +287,16 @@ export class OpenCodeServerSession implements RuntimeSession {
         "GET",
         `/api/session/${encodeURIComponent(this.externalSessionId)}`
       );
-      if (existing.status === 200 && existing.data?.data?.id) {
+      if (existing.status === 200 && existing.data?.data?.id === this.externalSessionId) {
         sessionOk = true;
-        await this.requestJson(
+        const applied = await this.requestJson(
           "PATCH",
           `/api/session/${encodeURIComponent(this.externalSessionId)}`,
           { permissions }
         );
+        if (this.options.requireNativeResume && (applied.status < 200 || applied.status >= 300)) {
+          throw new Error("OpenCode 无法为原会话应用当前审批策略。");
+        }
         if (this.modelRef) {
           await this.requestJson(
             "POST",
@@ -304,6 +307,9 @@ export class OpenCodeServerSession implements RuntimeSession {
       }
     }
 
+    if (!sessionOk && this.options.requireNativeResume) {
+      throw new Error("OpenCode 无法恢复原会话，请检查原工作目录、账户和本地会话存储。");
+    }
     if (!sessionOk) {
       const created = await this.requestJson<{ data?: { id?: string; permissions?: OpenCodePermissionRule[] } }>("POST", "/api/session", {
         location: { directory: this.options.cwd || process.cwd() },
