@@ -1,0 +1,216 @@
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { DatabaseSync as SqliteDatabase } from "node:sqlite";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import {
+  assertHistorySource,
+  discoverHistorySources,
+  readHistoryMessages,
+  resolveHistoryHome,
+  scanHistorySource,
+  type HistorySource,
+  type SourceAgent,
+} from "./sources.js";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof SqliteDatabase };
+const codexId = "9a44d601-8d61-4a5c-93ea-e09c2c046468";
+const claudeId = "efe8bed9-d202-448a-bf91-766c461e5943";
+const createdAt = "2026-02-03T04:05:06.000Z";
+let root: string;
+let env: NodeJS.ProcessEnv;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "haoagent-history-source-"));
+  env = {
+    CODEX_HOME: path.join(root, "codex"),
+    CLAUDE_CONFIG_DIR: path.join(root, "claude"),
+    XDG_DATA_HOME: path.join(root, "data"),
+  };
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function sources(agent: SourceAgent) {
+  const found: HistorySource[] = [];
+  for await (const source of discoverHistorySources(agent, env)) found.push(source);
+  return found;
+}
+
+async function fixture(base: string, relative: string, rows: Record<string, unknown>[], tail = "") {
+  const filename = path.join(base, relative);
+  await mkdir(path.dirname(filename), { recursive: true });
+  await writeFile(filename, rows.map((row) => JSON.stringify(row)).join("\n") + "\n" + tail);
+  return filename;
+}
+
+function codexMeta() {
+  return { type: "session_meta", timestamp: createdAt, payload: { id: codexId, cwd: root, timestamp: createdAt } };
+}
+
+function codexMessage(role: "user" | "assistant", text: string) {
+  return {
+    type: "response_item", timestamp: createdAt,
+    payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] },
+  };
+}
+
+it("scans and pages Codex rollout logs, deduplicating mirrors and skipping injected context", async () => {
+  const records = [
+    { type: "session_meta", payload: { id: "other", cwd: path.join(root, "other") } },
+    codexMeta(),
+    codexMessage("user", "<environment_context>\nInjected instructions"),
+    codexMessage("user", "Where is the fixture?"),
+    { type: "event_msg", payload: { type: "user_message", message: "Where is the fixture?" } },
+    { type: "response_item", payload: { type: "function_call", name: "read_file", arguments: "Private arguments" } },
+    { type: "response_item", payload: { type: "function_call_output", output: "Private output" } },
+    codexMessage("assistant", "In the fixture directory."),
+    { type: "event_msg", payload: { type: "token_count", info: {
+      total_token_usage: { total_tokens: 321 }, last_token_usage: { total_tokens: 123 },
+    } } },
+  ];
+  const tail = "{invalid}\n" + "x".repeat(1024 * 1024 + 1) + "\n" + '{"type":"response_';
+  const filename = await fixture(env.CODEX_HOME!, "sessions/2026/02/03/rollout-" + codexId + ".jsonl", records, tail);
+  await fixture(env.CODEX_HOME!, "archived_sessions/rollout-" + codexId + ".jsonl", records);
+  const before = await readFile(filename);
+  const found = await sources("codex");
+  expect(found).toHaveLength(2);
+  const [source, archive] = found;
+  expect(source.key).toBe(await resolveHistoryHome("codex", env));
+  expect(archive.key).toBe(source.key);
+  expect(archive.path).not.toBe(source.path);
+  expect(await scanHistorySource(source, env)).toEqual([expect.objectContaining({
+    providerSessionId: codexId, cwd: root, title: "Where is the fixture?", firstPrompt: "Where is the fixture?",
+    lastMessagePreview: "In the fixture directory.", messageCount: 3, totalTokens: 321, createdAt,
+  })]);
+  const latest = await readHistoryMessages(source, codexId, undefined, 2, env);
+  expect(latest.messages).toEqual([
+    expect.objectContaining({ role: "tool", content: "Tool: read_file" }),
+    expect.objectContaining({ role: "assistant", content: "In the fixture directory." }),
+  ]);
+  expect(latest.nextBefore).toBe(1);
+  expect(await readHistoryMessages(source, codexId, latest.nextBefore, 2, env)).toEqual({
+    messages: [expect.objectContaining({ role: "user", content: "Where is the fixture?" })], nextBefore: undefined,
+  });
+  await expect(readHistoryMessages(source, "other", undefined, 4, env)).rejects.toThrow("metadata missing");
+  expect((await readFile(filename)).equals(before)).toBe(true);
+});
+
+it("filters Claude sidechains, counts streamed usage once, and redacts message secrets", async () => {
+  const context = { sessionId: claudeId, timestamp: createdAt, cwd: root };
+  await fixture(env.CLAUDE_CONFIG_DIR!, "projects/my-project/" + claudeId + ".jsonl", [
+    { ...context, type: "user", isSidechain: true, message: { content: "Sidechain" } },
+    { ...context, sessionId: "other", type: "user", message: { content: "Another session" } },
+    { ...context, type: "user", message: { content: [{ type: "text", text: "Use Bearer abcdef0123 here" }] } },
+    { ...context, type: "assistant", message: { id: "stream", usage: { input_tokens: 6, output_tokens: 1 },
+      content: [{ type: "tool_use", name: "Read", input: "Private arguments" }] } },
+    { ...context, type: "user", message: { content: [{ type: "tool_result", content: "Private output" }] } },
+    { ...context, type: "assistant", message: { id: "stream", usage: { input_tokens: 6, output_tokens: 4 },
+      content: "Connect to postgres://user:dbvalue@example.test/db." } },
+    { ...context, type: "custom-title", customTitle: "Claude fixture" },
+  ]);
+  await fixture(env.CLAUDE_CONFIG_DIR!, "projects/my-project/" + claudeId + "/subagents/agent-b.jsonl", []);
+  const found = await sources("claude");
+  expect(found).toHaveLength(1);
+  const [source] = found;
+  expect(await scanHistorySource(source, env)).toEqual([expect.objectContaining({
+    providerSessionId: claudeId,
+    title: "Claude fixture",
+    firstPrompt: "Use Bearer [redacted] here",
+    lastMessagePreview: "Connect to postgres://user:[redacted]@example.test/db.",
+    messageCount: 4,
+    totalTokens: 10,
+  })]);
+  const view = await readHistoryMessages(source, claudeId, undefined, 4, env);
+  expect(view.messages.map((message) => message.role)).toEqual(["user", "tool", "tool", "assistant"]);
+  expect(JSON.stringify(view)).not.toMatch(/Sidechain|Another session|abcdef0123|dbvalue|Private (?:arguments|output)/);
+});
+
+it("supports current and legacy OpenCode stores including message parts and read-only paging", async () => {
+  const filename = path.join(env.XDG_DATA_HOME!, "opencode", "opencode.db");
+  await mkdir(path.dirname(filename), { recursive: true });
+  const db = new DatabaseSync(filename);
+  const time = Date.parse(createdAt);
+  try {
+    db.exec(
+      "CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, tokens_input INTEGER, tokens_output INTEGER);" +
+      "CREATE TABLE session_message(id TEXT, session_id TEXT, type TEXT, data TEXT, seq INTEGER, time_created INTEGER);" +
+      "CREATE TABLE session_part(session_id TEXT, message_id TEXT, type TEXT, data TEXT, ordinal INTEGER);" +
+      "CREATE TABLE message(id TEXT, session_id TEXT, data TEXT, time_created INTEGER);" +
+      "CREATE TABLE part(id TEXT, message_id TEXT, data TEXT);",
+    );
+    const insert = db.prepare("INSERT INTO session VALUES (?,?,?,?,?,?,?)");
+    insert.run("ses_current", root, "Current", time, time, 12, 5);
+    insert.run("ses_legacy", root, "Legacy", time, time, null, null);
+    db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run(
+      "u", "ses_current", "user", JSON.stringify({ text: "Current prompt" }), 0, time,
+    );
+    db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?,?)").run(
+      "a", "ses_current", "assistant", "{}", 1, time,
+    );
+    db.prepare("INSERT INTO session_part VALUES (?,?,?,?,?)").run(
+      "ses_current", "a", "text", JSON.stringify({ text: "Current response" }), 0,
+    );
+    db.prepare("INSERT INTO message VALUES (?,?,?,?)").run(
+      "legacy-u", "ses_legacy", JSON.stringify({ role: "user" }), time,
+    );
+    db.prepare("INSERT INTO message VALUES (?,?,?,?)").run(
+      "legacy-a", "ses_legacy", JSON.stringify({ role: "assistant", tokens: { input: 2, output: 3 } }), time + 1,
+    );
+    db.prepare("INSERT INTO part VALUES (?,?,?)").run("p1", "legacy-u", JSON.stringify({ type: "text", text: "Legacy prompt" }));
+    db.prepare("INSERT INTO part VALUES (?,?,?)").run("p2", "legacy-a", JSON.stringify({ type: "text", text: "Legacy response" }));
+    db.prepare("INSERT INTO message VALUES (?,?,?,?)").run(
+      "duplicate", "ses_current", JSON.stringify({ role: "user", text: "Duplicate legacy prompt" }), time,
+    );
+  } finally {
+    db.close();
+  }
+  const bytes = await readFile(filename);
+  const [source] = await sources("opencode");
+  const sessions = await scanHistorySource(source, env);
+  expect(sessions).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      providerSessionId: "ses_current", createdAt, cwd: root, firstPrompt: "Current prompt", lastMessagePreview: "Current response",
+      title: "Current", messageCount: 2, totalTokens: 17,
+    }),
+    expect.objectContaining({
+      providerSessionId: "ses_legacy", firstPrompt: "Legacy prompt", lastMessagePreview: "Legacy response",
+      title: "Legacy", messageCount: 2, totalTokens: 5,
+    }),
+  ]));
+  const latest = await readHistoryMessages(source, "ses_legacy", undefined, 1, env);
+  expect(latest.messages[0]?.content).toBe("Legacy response");
+  expect(latest.nextBefore).toBe(1);
+  expect((await readHistoryMessages(source, "ses_legacy", latest.nextBefore, 1, env)).messages[0]?.content).toBe("Legacy prompt");
+  expect((await readFile(filename)).equals(bytes)).toBe(true);
+});
+
+it("changes fingerprints on writes and reports an in-progress or deleted file", async () => {
+  expect(await sources("codex")).toEqual([]);
+  const filename = await fixture(env.CODEX_HOME!, "sessions/2026/02/03/rollout-" + codexId + ".jsonl", [codexMeta()]);
+  const [initial] = await sources("codex");
+  await appendFile(filename, JSON.stringify(codexMessage("user", "Later prompt")) + "\n");
+  const [changed] = await sources("codex");
+  expect(changed.fingerprint).not.toBe(initial.fingerprint);
+  await expect(scanHistorySource(initial, env)).rejects.toThrow("changed after discovery");
+  expect((await scanHistorySource(changed, env))[0]?.firstPrompt).toBe("Later prompt");
+  await rm(filename);
+  await expect(assertHistorySource(changed, env)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("ignores directory junctions and refuses sources from other configured homes", async () => {
+  const filename = await fixture(env.CODEX_HOME!, "sessions/2026/02/03/rollout-" + codexId + ".jsonl", [codexMeta()]);
+  const [source] = await sources("codex");
+  const outside = path.join(root, "outside");
+  await fixture(outside, "04/rollout-" + codexId + ".jsonl", [codexMeta()]);
+  const redirect = path.join(env.CODEX_HOME!, "sessions", "2026", "02", "04");
+  await symlink(path.join(outside, "04"), redirect, "junction");
+  expect(await sources("codex")).toHaveLength(1);
+  await expect(assertHistorySource({ ...source, path: path.join(redirect, path.basename(filename)) }, env))
+    .rejects.toMatchObject({ code: "EACCES" });
+  await expect(assertHistorySource(source, { CODEX_HOME: outside })).rejects.toMatchObject({ code: "EACCES" });
+});
+

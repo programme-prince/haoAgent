@@ -14,7 +14,7 @@ import {
 import { isRemoteCli, remoteChoices, useRemotePool, type SessionWorkspace } from "../remote-cli.js";
 import { api } from "../api.js";
 import { localizeAuthDetail } from "../i18n/daemon-compat.js";
-import { IconArrowDown, IconArrowUp, IconCheck, IconChevronRight, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { IconArrowDown, IconArrowUp, IconCheck, IconChevronRight, IconClock, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
@@ -65,11 +65,13 @@ export function ProjectSidebar(props: {
   onOpenRemoteTerminal?: (project: ProjectRecord) => void;
   onConnectRemoteHost?: (hostId: string) => void;
   onSearch: (id: string) => void; onVisibility: (project: ProjectRecord) => void;
+  onAgentHistory: (project: ProjectRecord) => void;
   onReorder?: (project: ProjectRecord, direction: ReorderDirection) => void;
   onSetOrder?: (ids: string[]) => void;
 }) {
   const { t } = useTranslation("projects");
   const { t: tc } = useTranslation("common");
+  const { t: ti } = useTranslation("inspector");
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
@@ -551,6 +553,7 @@ export function ProjectSidebar(props: {
             : []),
           ...(project.hostId && props.onOpenRemoteTerminal ? [{ label: t("sidebar.openRemoteTerminal"), icon: <IconTerminal />, run: () => props.onOpenRemoteTerminal?.(project) }] : []),
           { label: tc("sidebar.searchProjectSessions"), icon: <IconSearch />, run: () => props.onSearch(project.id) },
+          { label: ti("agentHistory.title"), icon: <IconClock />, run: () => props.onAgentHistory(project) },
           { label: project.preferences?.hidden ? tc("sidebar.showInSidebar") : tc("sidebar.hideInSidebar"), icon: <IconEye />, run: () => props.onVisibility(project) },
           { label: tc("sidebar.removeProject"), icon: <IconTrash />, danger: true, run: () => props.onRemove(project) },
         ]} />

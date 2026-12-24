@@ -1,4 +1,29 @@
 {
+  "agentHistory": {
+    "desktopOnly": "请在本机桌面主窗口查看智能体会话历史。",
+    "projectRemoved": "项目已移除，请刷新。",
+    "localScanOnly": "当前版本只能扫描本机项目的历史。",
+    "stopping": "会话历史服务正在关闭。",
+    "invalidCursor": "历史分页游标无效。",
+    "sessionMissing": "找不到这条历史会话，请刷新。",
+    "transcriptMissing": "原始会话记录已移动或删除，请刷新索引。",
+    "transcriptBusy": "历史记录正在读取，请稍后重试。",
+    "wrongAccount": "请切换到原 Harness 账户或检查其会话存储目录。",
+    "transcriptUnreadable": "无法读取原始会话记录，请检查 Harness 目录、文件权限和版本。",
+    "scanInProgress": "扫描完成后可以清除索引。",
+    "localRestoreOnly": "本机会话只能恢复到本机项目。",
+    "cwdUnavailable": "该会话没有绑定到当前项目的有效工作目录，请刷新索引。",
+    "cwdChanged": "原工作目录已变化，请重新扫描。",
+    "originalWorktree": "请在会话原来的项目工作树中恢复。",
+    "conflict": "历史会话已有其他项目关联。",
+    "queryTooLong": "历史查询参数过长。",
+    "invalidPage": "历史分页参数无效。",
+    "invalidScope": "历史范围无效。",
+    "invalidAgent": "历史来源无效。",
+    "selectTarget": "请选择要恢复的项目和 Bot。",
+    "invalidOperation": "不支持的历史操作。",
+    "requestFailed": "智能体会话历史操作失败，请刷新重试。"
+  },
   "workspace": {
     "outsideRoot": "文件位于当前工作区外"
   },

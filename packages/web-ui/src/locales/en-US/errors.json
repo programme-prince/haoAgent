@@ -1,4 +1,29 @@
 {
+  "agentHistory": {
+    "desktopOnly": "Open the main desktop window to view agent session history.",
+    "projectRemoved": "The project was removed. Refresh this view.",
+    "localScanOnly": "Only local project history can be scanned.",
+    "stopping": "The session history service is shutting down.",
+    "invalidCursor": "This page reference has expired. Refresh session history.",
+    "sessionMissing": "This history session could not be found. Refresh this view.",
+    "transcriptMissing": "The original transcript was moved or removed. Refresh the index.",
+    "transcriptBusy": "All transcript readers are busy. Try again shortly.",
+    "wrongAccount": "Switch to the original harness account or check its session storage.",
+    "transcriptUnreadable": "The original transcript could not be read. Check the harness directory, file permissions, and version.",
+    "scanInProgress": "Wait for the current scan to finish before clearing this index entry.",
+    "localRestoreOnly": "Local sessions can only be resumed in local projects.",
+    "cwdUnavailable": "This session has no valid working directory in the current project. Refresh the index.",
+    "cwdChanged": "The original working directory has changed. Rescan session history.",
+    "originalWorktree": "Resume the session in its original project worktree.",
+    "conflict": "This history session is already linked to a different project.",
+    "queryTooLong": "A history query parameter is too long.",
+    "invalidPage": "The requested history page is invalid.",
+    "invalidScope": "The selected history scope is invalid.",
+    "invalidAgent": "The selected history source is invalid.",
+    "selectTarget": "Select a project and bot to resume this session.",
+    "invalidOperation": "This session history action is unsupported.",
+    "requestFailed": "The session history action failed. Refresh and try again."
+  },
   "workspace": {
     "outsideRoot": "File is outside the current workspace"
   },

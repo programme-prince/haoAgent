@@ -1,0 +1,628 @@
+import { constants } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import path from "node:path";
+import type { DatabaseSync as SqliteDatabase } from "node:sqlite";
+import { redactSensitiveText } from "@haoagent/memory";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof SqliteDatabase };
+const MAX_LINE_BYTES = 1024 * 1024;
+const MAX_MESSAGE_CHARS = 24_000;
+const MAX_PREVIEW_CHARS = 320;
+const MAX_BASENAME_CHARS = 255;
+
+export type SourceAgent = "codex" | "claude" | "opencode";
+
+export interface HistorySource {
+  agent: SourceAgent;
+  path: string;
+  key: string;
+  fingerprint: string;
+}
+
+export interface SourceSession {
+  providerSessionId: string;
+  title: string;
+  firstPrompt?: string;
+  lastMessagePreview?: string;
+  cwd?: string;
+  createdAt?: string;
+  updatedAt: string;
+  messageCount: number;
+  totalTokens?: number;
+}
+
+export interface SourceMessage {
+  role: "user" | "assistant" | "tool";
+  content: string;
+  createdAt?: string;
+}
+
+type JsonObject = Record<string, unknown>;
+
+function object(value: unknown): JsonObject {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
+}
+
+function json(value: string): JsonObject | undefined {
+  try {
+    return object(JSON.parse(value));
+  } catch {
+    return undefined;
+  }
+}
+
+function string(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function tokenCount(...values: unknown[]): number | undefined {
+  const counts = values.filter((value): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+  const total = counts.reduce((sum, value) => sum + value, 0);
+  return counts.length && Number.isSafeInteger(total) ? total : undefined;
+}
+
+function timestamp(value: unknown): string | undefined {
+  const ms = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : undefined;
+}
+
+function redact(text: string): string {
+  return redactSensitiveText(text
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, "[Private key redacted]")
+    .replace(/\bBearer[ \t]+[a-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^:/@\s]+:)[^/@\s]+(@)/gi, "$1[redacted]$2")
+    .replace(/(?:password|api[_ -]?key|secret|access[_ -]?token)\s*[:=]\s*["'][^"'\r\n]+["']/gi, "[Credential redacted]")).text;
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
+}
+
+function preview(text: string): string {
+  return clip(text.trim().replace(/\s+/g, " "), MAX_PREVIEW_CHARS);
+}
+
+function historyMessage(role: SourceMessage["role"], content: unknown, time: unknown): SourceMessage | undefined {
+  const text = string(content);
+  if (text) return { role, content: clip(redact(text.trim()), MAX_MESSAGE_CHARS), createdAt: timestamp(time) };
+  return undefined;
+}
+
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+}
+
+function unsafeSource(): Error {
+  return Object.assign(new Error("History source is outside its configured directory or is a symbolic link"), { code: "EACCES" });
+}
+
+function sourceHome(agent: SourceAgent, env: NodeJS.ProcessEnv = process.env): string {
+  switch (agent) {
+    case "codex": return path.resolve((env.CODEX_HOME ?? process.env.CODEX_HOME)?.trim() || path.join(homedir(), ".codex"));
+    case "claude": return path.resolve((env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR)?.trim() || path.join(homedir(), ".claude"));
+    case "opencode": return path.resolve((env.XDG_DATA_HOME ?? process.env.XDG_DATA_HOME)?.trim() || path.join(homedir(), ".local", "share"));
+  }
+}
+
+export async function resolveHistoryHome(agent: SourceAgent, env?: NodeJS.ProcessEnv): Promise<string | undefined> {
+  try {
+    return pathKey(await realpath(sourceHome(agent, env)));
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+    return undefined;
+  }
+}
+
+function pathKey(name: string): string {
+  const canonical = path.normalize(name);
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+function sourceParts(home: string, name: string, agent: SourceAgent): string[] {
+  const rel = path.relative(pathKey(home), pathKey(name));
+  const parts = rel.split(path.sep);
+  if (path.isAbsolute(rel) || parts.includes("..")) throw unsafeSource();
+  const basename = parts.at(-1) ?? "";
+  if (agent === "opencode") {
+    if (parts.length === 2 && parts[0] === "opencode" && basename === "opencode.db") return parts;
+    throw unsafeSource();
+  }
+  if (!basename.toLowerCase().endsWith(".jsonl") || basename.length > MAX_BASENAME_CHARS) throw unsafeSource();
+  if (agent === "claude" && parts[0] === "projects" && parts.length === 3) return parts;
+  if (agent === "codex") {
+    if (parts[0] === "archived_sessions" && parts.length === 2) return parts;
+    if (parts[0] === "sessions" && parts.length === 5 &&
+      /^\d{4}$/.test(parts[1]) && /^\d{2}$/.test(parts[2]) && /^\d{2}$/.test(parts[3])) return parts;
+  }
+  throw unsafeSource();
+}
+
+/** Verify each path component so a junction inside a native location cannot redirect a scan. */
+async function assertPhysicalPath(home: string, filename: string, agent: SourceAgent) {
+  sourceParts(home, filename, agent);
+  const parts = path.relative(home, filename).split(path.sep);
+  let candidate = home;
+  for (const [index, part] of parts.entries()) {
+    candidate = path.join(candidate, part);
+    const stat = await lstat(candidate);
+    const isFile = index === parts.length - 1;
+    if (stat.isSymbolicLink() || (isFile ? !stat.isFile() : !stat.isDirectory())) throw unsafeSource();
+    if (isFile) {
+      if (pathKey(await realpath(candidate)) !== pathKey(candidate)) throw unsafeSource();
+      return stat;
+    }
+  }
+  throw unsafeSource();
+}
+
+async function assertSidecar(filename: string) {
+  try {
+    const stat = await lstat(filename);
+    if (stat.isSymbolicLink() || !stat.isFile() || pathKey(await realpath(filename)) !== pathKey(filename)) throw unsafeSource();
+    return stat;
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+}
+
+function statKey(stat: Awaited<ReturnType<typeof assertPhysicalPath>>): string {
+  return [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+}
+
+async function currentFingerprint(agent: SourceAgent, filename: string, home: string) {
+  const main = await assertPhysicalPath(home, filename, agent);
+  if (agent !== "opencode") return statKey(main);
+  const wal = await assertSidecar(filename + "-wal");
+  await assertSidecar(filename + "-shm");
+  return statKey(main) + ":" + (wal ? statKey(wal) : "");
+}
+
+async function checkedFingerprint(source: HistorySource, env?: NodeJS.ProcessEnv) {
+  const home = await realpath(sourceHome(source.agent, env));
+  if (source.key !== pathKey(home)) throw unsafeSource();
+  return currentFingerprint(source.agent, path.resolve(source.path), home);
+}
+
+export async function assertHistorySource(source: HistorySource, env?: NodeJS.ProcessEnv): Promise<void> {
+  await checkedFingerprint(source, env);
+}
+
+async function directory(directoryPath: string) {
+  try {
+    const stat = await lstat(directoryPath);
+    return stat.isDirectory() && !stat.isSymbolicLink() ? await readdir(directoryPath, { withFileTypes: true }) : [];
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function* jsonlPaths(directoryPath: string, folders: readonly RegExp[]): AsyncIterable<string> {
+  for (const entry of await directory(directoryPath)) {
+    const filename = path.join(directoryPath, entry.name);
+    if (folders.length && entry.isDirectory() && folders[0].test(entry.name)) {
+      yield* jsonlPaths(filename, folders.slice(1));
+    } else if (!folders.length && entry.isFile() && entry.name.toLowerCase().endsWith(".jsonl") &&
+      !entry.name.startsWith("agent-")) {
+      yield filename;
+    }
+  }
+}
+
+export async function* discoverHistorySources(agent: SourceAgent, env?: NodeJS.ProcessEnv): AsyncIterable<HistorySource> {
+  let home: string;
+  try {
+    home = await realpath(sourceHome(agent, env));
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return;
+    throw error;
+  }
+  if (agent === "opencode") {
+    const filename = path.join(home, "opencode", "opencode.db");
+    try {
+      yield { agent, path: filename, key: pathKey(home), fingerprint: await currentFingerprint(agent, filename, home) };
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+    return;
+  }
+  const roots = agent === "claude"
+    ? [jsonlPaths(path.join(home, "projects"), [/^.+$/])]
+    : [
+      jsonlPaths(path.join(home, "sessions"), [/^\d{4}$/, /^\d{2}$/, /^\d{2}$/]),
+      jsonlPaths(path.join(home, "archived_sessions"), []),
+    ];
+  for (const root of roots) {
+    for await (const filename of root) {
+      try {
+        yield { agent, path: filename, key: pathKey(home), fingerprint: await currentFingerprint(agent, filename, home) };
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+    }
+  }
+}
+
+function parseLine(line: Buffer): JsonObject | undefined {
+  return json(line.toString("utf8").replace(/^\uFEFF/, ""));
+}
+
+/** Keep at most one bounded line and defer a partially written trailing record. */
+async function* jsonlEntries(source: HistorySource, env?: NodeJS.ProcessEnv): AsyncIterable<JsonObject> {
+  const handle = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await handle.stat();
+    const home = await realpath(sourceHome(source.agent, env));
+    if (source.key !== pathKey(home)) throw unsafeSource();
+    const selected = await assertPhysicalPath(home, source.path, source.agent);
+    if (!stat.isFile() || stat.dev !== selected.dev || stat.ino !== selected.ino) throw unsafeSource();
+    if (!stat.size) return;
+    const stream = handle.createReadStream({ end: stat.size - 1, autoClose: false });
+    let fragments: Buffer[] = [];
+    let length = 0;
+    let tooLong = false;
+    for await (const chunk of stream) {
+      const bytes: Buffer = chunk;
+      let from = 0;
+      while (from < bytes.length) {
+        const end = bytes.indexOf(10, from);
+        const piece = bytes.subarray(from, end < 0 ? bytes.length : end);
+        length += piece.length;
+        if (length > MAX_LINE_BYTES) tooLong = true;
+        if (!tooLong) fragments.push(piece);
+        if (end < 0) break;
+        if (!tooLong) {
+          const record = parseLine(fragments.length === 1 ? fragments[0] : Buffer.concat(fragments, length));
+          if (record) yield record;
+        }
+        fragments = [];
+        length = 0;
+        tooLong = false;
+        from = end + 1;
+      }
+    }
+    if (!tooLong && length) {
+      const record = parseLine(Buffer.concat(fragments, length));
+      if (record) yield record;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+function contentText(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return string(value);
+  return string(value.flatMap((item: unknown) => {
+    const block = object(item);
+    return ["text", "input_text", "output_text"].includes(String(block.type)) && typeof block.text === "string"
+      ? [block.text] : [];
+  }).join("\n"));
+}
+
+function toolLabels(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown) => {
+    const block = object(item);
+    if (block.type === "tool_result") return ["Tool result"];
+    if (block.type !== "tool_use" && block.type !== "tool") return [];
+    return [toolLabel(block.name ?? block.tool)];
+  });
+}
+
+function toolLabel(raw: unknown): string {
+  const name = string(raw);
+  return name && /^[A-Za-z0-9_.:-]{1,120}$/.test(name) ? "Tool: " + name : "Tool call";
+}
+
+interface NativeEntry {
+  providerSessionId?: string;
+  cwd?: string;
+  timestamp?: string;
+  createdAt?: string;
+  title?: string;
+  tokens?: number;
+  usageId?: string;
+  message?: SourceMessage;
+  mirrorKind?: "event" | "response";
+}
+
+function codexEntry(entry: JsonObject): NativeEntry {
+  const payload = object(entry.payload);
+  const time = timestamp(entry.timestamp);
+  if (entry.type === "session_meta") {
+    return {
+      providerSessionId: string(payload.id) ?? string(payload.session_id),
+      cwd: string(payload.cwd),
+      createdAt: timestamp(payload.timestamp) ?? time,
+      timestamp: time,
+      title: string(payload.title),
+    };
+  }
+  if (entry.type === "event_msg") {
+    if (payload.type === "token_count") {
+      const usage = object(object(payload.info).total_token_usage);
+      return { tokens: tokenCount(usage.total_tokens) ?? tokenCount(usage.input_tokens, usage.output_tokens), timestamp: time };
+    }
+    if (payload.type === "user_message" || payload.type === "agent_message") {
+      const role = payload.type === "user_message" ? "user" : "assistant";
+      return { timestamp: time, mirrorKind: "event", message: historyMessage(role, payload.message, time) };
+    }
+  }
+  if (entry.type === "response_item") {
+    if (payload.type === "message" && (payload.role === "user" || payload.role === "assistant")) {
+      const text = contentText(payload.content);
+      // Codex stores injected environment turns with the user role in response_item.
+      if (payload.role === "user" && text && /^(?:#\s+AGENTS\.md instructions\b|<environment_context>|<user_instructions>|<permissions instructions>)/i.test(text.trim())) {
+        return { timestamp: time };
+      }
+      return { timestamp: time, mirrorKind: "response", message: historyMessage(payload.role, text, time) };
+    }
+    if (["function_call", "custom_tool_call", "web_search_call"].includes(String(payload.type))) {
+      return { timestamp: time, message: historyMessage("tool", toolLabel(payload.name ?? payload.type), time) };
+    }
+  }
+  return { timestamp: time };
+}
+
+function claudeEntry(entry: JsonObject): NativeEntry {
+  if (entry.isSidechain || entry.isMeta || entry.isCompactSummary) return {};
+  const time = timestamp(entry.timestamp);
+  const message = object(entry.message);
+  const result: NativeEntry = { providerSessionId: string(entry.sessionId), cwd: string(entry.cwd), timestamp: time };
+  if (entry.type === "custom-title") result.title = string(entry.customTitle);
+  if (entry.type === "user" || entry.type === "assistant") {
+    const text = contentText(message.content);
+    const tools = toolLabels(message.content);
+    if (text) result.message = historyMessage(entry.type, text, time);
+    else if (tools.length) result.message = historyMessage("tool", tools.join("\n"), time);
+  }
+  if (entry.type === "assistant" && message.model !== "<synthetic>") {
+    const usage = object(message.usage);
+    result.tokens = tokenCount(
+      usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens,
+    );
+    result.usageId = string(message.id);
+  }
+  return result;
+}
+
+function messagePage(messages: SourceMessage[], total: number, limit: number) {
+  const nextBefore = total - limit;
+  return { messages, nextBefore: nextBefore > 0 ? nextBefore : undefined };
+}
+
+async function readJsonl(
+  source: HistorySource,
+  updatedAt: string,
+  page?: { providerSessionId: string; before?: number; limit: number },
+  env?: NodeJS.ProcessEnv,
+) {
+  let providerSessionId: string | undefined;
+  let title: string | undefined;
+  let cwd: string | undefined;
+  let createdAt: string | undefined;
+  let mostRecentAt: string | undefined;
+  let firstPrompt: string | undefined;
+  let lastMessagePreview: string | undefined;
+  let messageCount = 0;
+  let totalTokens: number | undefined;
+  const claudeUsage = new Map<string, number>();
+  const messages: SourceMessage[] = [];
+  let previous: NativeEntry | undefined;
+  const parse = source.agent === "codex" ? codexEntry : claudeEntry;
+  // Claude rows can reference another session. The native filename is the main session ID.
+  const basename = path.basename(source.path, path.extname(source.path));
+  const filenameId = source.agent === "claude" ? basename
+    : basename.match(/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i)?.[1];
+  for await (const raw of jsonlEntries(source, env)) {
+    const entry = parse(raw);
+    if (entry.providerSessionId && filenameId && entry.providerSessionId.toLowerCase() !== filenameId.toLowerCase()) continue;
+    if (providerSessionId && entry.providerSessionId && entry.providerSessionId !== providerSessionId) continue;
+    providerSessionId ??= entry.providerSessionId;
+    if (page && providerSessionId && providerSessionId !== page.providerSessionId) break;
+    if (!providerSessionId) continue;
+    cwd ??= entry.cwd;
+    if (entry.title) title = preview(redact(entry.title));
+    createdAt ??= entry.createdAt ?? entry.timestamp;
+    if (entry.timestamp && (!mostRecentAt || entry.timestamp > mostRecentAt)) mostRecentAt = entry.timestamp;
+    if (!page && entry.tokens !== undefined) {
+      if (source.agent === "codex") totalTokens = entry.tokens;
+      else {
+        const prior = entry.usageId ? claudeUsage.get(entry.usageId) ?? 0 : 0;
+        if (entry.usageId) claudeUsage.set(entry.usageId, Math.max(prior, entry.tokens));
+        totalTokens = (totalTokens ?? 0) + Math.max(0, entry.tokens - prior);
+      }
+    }
+    if (!entry.message) continue;
+    if (entry.mirrorKind && previous?.mirrorKind && entry.mirrorKind !== previous.mirrorKind &&
+      entry.message.role === previous.message?.role && entry.message.content === previous.message.content) {
+      // A response_item and event_msg often mirror the same Codex conversation turn.
+      previous = undefined;
+      continue;
+    }
+    if (entry.message.role !== "tool") previous = entry;
+    if (page?.before !== undefined && messageCount >= page.before) break;
+    messageCount += 1;
+    if (page) {
+      messages.push(entry.message);
+      if (messages.length > page.limit) messages.shift();
+    } else {
+      if (entry.message.role === "user") firstPrompt ??= preview(entry.message.content);
+      if (entry.message.role !== "tool") lastMessagePreview = preview(entry.message.content);
+    }
+  }
+  if (!providerSessionId || (page && providerSessionId !== page.providerSessionId)) throw new Error("Session metadata missing from native transcript");
+  const session: SourceSession = {
+    providerSessionId, title: title ?? firstPrompt ?? providerSessionId, firstPrompt, lastMessagePreview,
+    cwd, createdAt, updatedAt: mostRecentAt ?? updatedAt, messageCount, totalTokens,
+  };
+  return { session, messages };
+}
+
+type SqliteRow = Record<string, unknown>;
+
+function hasTable(db: SqliteDatabase, table: string) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
+}
+
+function tableColumns(db: SqliteDatabase, table: "session" | "session_message" | "message") {
+  return new Set(db.prepare("PRAGMA table_info(" + table + ")").all().map((column) => String(column.name)));
+}
+
+function sqliteReader(db: SqliteDatabase) {
+  const v2Columns = tableColumns(db, "session_message");
+  const v1Columns = tableColumns(db, "message");
+  const canRead = (columns: Set<string>) => ["id", "session_id", "time_created", "data"].every((name) => columns.has(name));
+  const modern = canRead(v2Columns) && v2Columns.has("type") ? db.prepare(
+    "SELECT id, type AS role, time_created, CASE WHEN length(data) <= ? THEN data END AS data FROM session_message " +
+    "WHERE session_id = ? AND type IN ('user','assistant','tool') ORDER BY " +
+    (v2Columns.has("seq") ? "seq, " : "") + "time_created, id",
+  ) : undefined;
+  const legacy = canRead(v1Columns) ? db.prepare(
+    "SELECT id, time_created, CASE WHEN json_valid(data) THEN json_extract(data, '$.role') END AS role, " +
+    "CASE WHEN length(data) <= ? THEN data END AS data FROM message WHERE session_id = ? ORDER BY time_created, id",
+  ) : undefined;
+  const modernParts = hasTable(db, "session_part") ? db.prepare(
+    "SELECT type, CASE WHEN length(data) <= ? THEN data END AS data FROM session_part " +
+    "WHERE session_id = ? AND message_id = ? AND type IN ('text','tool') ORDER BY ordinal",
+  ) : undefined;
+  const legacyParts = hasTable(db, "part") ? db.prepare(
+    "SELECT CASE WHEN length(data) <= ? THEN data END AS data FROM part WHERE message_id = ? ORDER BY id",
+  ) : undefined;
+
+  function* messages(sessionId: string) {
+    let found = false;
+    for (const row of modern?.iterate(MAX_LINE_BYTES, sessionId) ?? []) {
+      found = true;
+      yield { row, parts: () => modernParts?.iterate(MAX_LINE_BYTES, sessionId, String(row.id)) };
+    }
+    if (!found) {
+      for (const row of legacy?.iterate(MAX_LINE_BYTES, sessionId) ?? []) {
+        yield { row, parts: () => legacyParts?.iterate(MAX_LINE_BYTES, String(row.id)) };
+      }
+    }
+  }
+  return messages;
+}
+
+function openCodeMessage(row: SqliteRow, parts: () => Iterable<SqliteRow> | undefined) {
+  if (row.role !== "user" && row.role !== "assistant" && row.role !== "tool") return {};
+  const data = typeof row.data === "string" ? json(row.data) : undefined;
+  const content = data?.content;
+  let text = string(data?.text) ?? contentText(content);
+  const tools = toolLabels(content);
+  if (!text && !tools.length) {
+    for (const part of parts() ?? []) {
+      if (typeof part.data !== "string") continue;
+      const block = json(part.data);
+      if (!block) continue;
+      const kind = part.type ?? block.type;
+      if (kind === "text" && typeof block.text === "string") {
+        text = text ? text + "\n" + block.text : block.text;
+        if (text.length > MAX_LINE_BYTES) break;
+      }
+      if (kind === "tool" && tools.length < 20) tools.push(toolLabel(block.tool ?? block.name));
+    }
+  }
+  const tokens = object(data?.tokens);
+  const count = tokenCount(tokens.total) ?? tokenCount(tokens.input, tokens.output, tokens.reasoning);
+  return {
+    message: text ? historyMessage(row.role, text, row.time_created)
+      : tools.length ? historyMessage("tool", tools.join("\n"), row.time_created) : undefined,
+    tokens: count,
+  };
+}
+
+function openCodeSessions(db: SqliteDatabase, updatedAt: string): SourceSession[] {
+  const columns = tableColumns(db, "session");
+  if (!columns.has("id") || !columns.has("directory")) throw new Error("Unsupported OpenCode session database schema");
+  const optionalColumns = ["title", "time_created", "time_updated", "tokens_input", "tokens_output", "tokens_reasoning"]
+    .filter((name) => columns.has(name));
+  const select = ["id", "directory", ...optionalColumns].join(", ");
+  const messages = sqliteReader(db);
+  const sessions: SourceSession[] = [];
+  for (const row of db.prepare("SELECT " + select + " FROM session").iterate()) {
+    const providerSessionId = string(row.id);
+    if (!providerSessionId) continue;
+    let firstPrompt: string | undefined;
+    let lastMessagePreview: string | undefined;
+    let messageCount = 0;
+    let transcriptTokens: number | undefined;
+    const totalTokens = tokenCount(row.tokens_input, row.tokens_output, row.tokens_reasoning);
+    for (const { row: event, parts } of messages(providerSessionId)) {
+      const decoded = openCodeMessage(event, parts);
+      if (totalTokens === undefined && decoded.tokens !== undefined) transcriptTokens = (transcriptTokens ?? 0) + decoded.tokens;
+      if (!decoded.message) continue;
+      messageCount++;
+      if (decoded.message.role === "user") firstPrompt ??= preview(decoded.message.content);
+      if (decoded.message.role !== "tool") lastMessagePreview = preview(decoded.message.content);
+    }
+    const title = string(row.title);
+    sessions.push({
+      providerSessionId, title: title ? preview(redact(title)) : firstPrompt ?? providerSessionId,
+      cwd: string(row.directory), createdAt: timestamp(row.time_created), updatedAt: timestamp(row.time_updated) ?? updatedAt,
+      messageCount, totalTokens: totalTokens ?? transcriptTokens, firstPrompt, lastMessagePreview,
+    });
+  }
+  return sessions;
+}
+
+function withOpenCodeDatabase<T>(filename: string, read: (db: SqliteDatabase) => T): T {
+  const db = new DatabaseSync(filename, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=250; PRAGMA query_only=ON;");
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+
+export async function scanHistorySource(source: HistorySource, env?: NodeJS.ProcessEnv): Promise<SourceSession[]> {
+  if (await checkedFingerprint(source, env) !== source.fingerprint) {
+    throw new Error("History source changed after discovery. Refresh the index to retry.");
+  }
+  const updatedAt = (await lstat(source.path)).mtime.toISOString();
+  const sessions = source.agent === "opencode"
+    ? withOpenCodeDatabase(source.path, (db) => openCodeSessions(db, updatedAt))
+    : [(await readJsonl(source, updatedAt, undefined, env)).session];
+  if (await checkedFingerprint(source, env) !== source.fingerprint) {
+    throw new Error("History source changed while being indexed. Refresh the index to retry.");
+  }
+  return sessions;
+}
+
+export async function readHistoryMessages(
+  source: HistorySource,
+  providerSessionId: string,
+  before: number | undefined,
+  limit: number,
+  env?: NodeJS.ProcessEnv,
+): Promise<{ messages: SourceMessage[]; nextBefore?: number }> {
+  await assertHistorySource(source, env);
+  if (source.agent !== "opencode") {
+    const { session, messages } = await readJsonl(source, "", { providerSessionId, before, limit }, env);
+    return messagePage(messages, session.messageCount, limit);
+  }
+  const page = withOpenCodeDatabase(source.path, (db) => {
+    if (!db.prepare("SELECT 1 FROM session WHERE id = ?").get(providerSessionId)) {
+      throw new Error("Session metadata missing from native transcript");
+    }
+    const messages: SourceMessage[] = [];
+    let total = 0;
+    for (const { row, parts } of sqliteReader(db)(providerSessionId)) {
+      if (before !== undefined && total >= before) break;
+      const { message } = openCodeMessage(row, parts);
+      if (!message) continue;
+      total++;
+      messages.push(message);
+      if (messages.length > limit) messages.shift();
+    }
+    return messagePage(messages, total, limit);
+  });
+  await assertHistorySource(source, env);
+  return page;
+}
+

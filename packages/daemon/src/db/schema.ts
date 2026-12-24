@@ -65,6 +65,54 @@ CREATE TABLE IF NOT EXISTS projects (
     sort_order          INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS external_agent_sources (
+    path TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS external_agent_sessions (
+    id TEXT NOT NULL,
+    source_path TEXT NOT NULL REFERENCES external_agent_sources(path) ON DELETE CASCADE,
+    provider_session_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    first_prompt TEXT,
+    last_preview TEXT,
+    cwd TEXT,
+    canonical_cwd TEXT,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    worktree_path TEXT,
+    worktree_branch TEXT,
+    created_at TEXT,
+    updated_at TEXT NOT NULL,
+    message_count INTEGER NOT NULL,
+    total_tokens INTEGER,
+    PRIMARY KEY (source_path, id)
+);
+CREATE INDEX IF NOT EXISTS external_agent_session_id ON external_agent_sessions(id);
+CREATE INDEX IF NOT EXISTS external_agent_session_project ON external_agent_sessions(project_id, updated_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS external_agent_scan_runs (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL,
+    files_seen INTEGER NOT NULL DEFAULT 0,
+    sessions_seen INTEGER NOT NULL DEFAULT 0,
+    errors_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS external_agent_session_links (
+    external_session_id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL UNIQUE REFERENCES channels(id) ON DELETE CASCADE,
+    provider_session_id TEXT NOT NULL,
+    runtime_type TEXT NOT NULL,
+    storage_home TEXT NOT NULL,
+    canonical_cwd TEXT NOT NULL,
+    linked_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS project_runs (
     scope TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
     run_id TEXT UNIQUE NOT NULL,
