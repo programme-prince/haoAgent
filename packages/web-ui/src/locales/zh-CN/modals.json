@@ -5,6 +5,7 @@
     "antigravity": { "title": "Antigravity CLI", "subtitle": "驱动 Google Antigravity 终端智能体（agy）" },
     "opencode": { "title": "OpenCode CLI", "subtitle": "驱动开源 OpenCode 终端智能体（支持多模型供应商）" },
     "pi": { "title": "Pi", "subtitle": "驱动极简终端编程智能体（pi.dev JSON / RPC 模式）" },
+    "dsh": { "title": "DeepSeek Harness", "subtitle": "驱动本机 DSH ACP 服务（dsh --profile acp）" },
     "acp": { "title": "ACP 标准协议", "subtitle": "适配任意支持 Agent Client Protocol 的本地智能体" },
     "mock": { "title": "Mock 调试", "subtitle": "内置离线模拟器，零 Token 体验界面与多 Bot 协作" },
     "pty": { "title": "PTY 终端", "subtitle": "终端托管模式（桌面端扩展）" }

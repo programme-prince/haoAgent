@@ -1,0 +1,678 @@
+import crypto from "node:crypto";
+import { tokenUsage } from "../usage.js";
+import { classifyApprovalActionType } from "../shared/approval.js";
+import { truncateToolPreview } from "../preview.js";
+import {
+  normalizeReasoningEffort,
+  type ReasoningEffort,
+  type RuntimeEvent,
+  type RuntimeModelOption,
+  type RuntimeReasoningEffortOption,
+  type RuntimeType,
+} from "@haoagent/shared";
+import {
+  AsyncEventQueue,
+  type RuntimeSession,
+  type StartSessionOptions,
+} from "../interface.js";
+import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
+
+const INIT_TIMEOUT_MS = 15_000;
+const CLOSE_TIMEOUT_MS = 3_000;
+
+export interface AcpConfigItem {
+  value: string;
+  name?: string;
+  description?: string;
+  group?: string;
+  groupName?: string;
+}
+
+export interface AcpConfigOption {
+  id?: string;
+  name?: string;
+  category?: string;
+  type?: string;
+  currentValue?: string;
+  options?: unknown;
+}
+
+export interface AcpConfigState {
+  raw: AcpConfigOption[];
+  models: RuntimeModelOption[];
+  reasoningEffortOptions: RuntimeReasoningEffortOption[];
+  currentModel?: string;
+  currentReasoningEffort?: string;
+}
+
+/**
+ * Flattens ACP `configOptions[].options`, which may be either a flat list of
+ * `{ value, name, description }` entries or provider groups
+ * `{ group, name, options: [...] }`.
+ */
+export function flattenAcpConfigItems(entries: unknown): AcpConfigItem[] {
+  if (!Array.isArray(entries)) return [];
+  const items: AcpConfigItem[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const raw = entry as Record<string, unknown>;
+    if (Array.isArray(raw.options) && typeof raw.value !== "string") {
+      const group = typeof raw.group === "string" ? raw.group : undefined;
+      const groupName = typeof raw.name === "string" ? raw.name : undefined;
+      for (const child of flattenAcpConfigItems(raw.options)) {
+        items.push({
+          ...child,
+          group: child.group ?? group,
+          groupName: child.groupName ?? groupName,
+        });
+      }
+    } else if (typeof raw.value === "string") {
+      items.push({
+        value: raw.value,
+        ...(typeof raw.name === "string" ? { name: raw.name } : {}),
+        ...(typeof raw.description === "string" ? { description: raw.description } : {}),
+        ...(typeof raw.group === "string" ? { group: raw.group } : {}),
+      });
+    }
+  }
+  return items;
+}
+
+function normalizeEffortId(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  return normalizeReasoningEffort(trimmed) ?? trimmed;
+}
+
+/**
+ * Parses ACP `configOptions` into haoAgent's model and reasoning-effort catalog.
+ * Opaque option values (e.g. DSH's JSON-encoded provider/model tuple) are preserved verbatim.
+ */
+export function parseAcpConfigOptions(input: unknown, _runtimeType?: string): AcpConfigState {
+  const raw = Array.isArray(input)
+    ? (input.filter((item): item is AcpConfigOption => Boolean(item) && typeof item === "object"))
+    : [];
+  const modelOption =
+    raw.find((opt) => opt.id === "model") ?? raw.find((opt) => opt.category === "model");
+  const effortOption =
+    raw.find((opt) => opt.id === "reasoning_effort") ??
+    raw.find((opt) => opt.id === "reasoningEffort") ??
+    raw.find((opt) => opt.category === "thought_level");
+
+  const effortItems = flattenAcpConfigItems(effortOption?.options);
+  const reasoningEffortOptions: RuntimeReasoningEffortOption[] = [];
+  const effortSeen = new Set<string>();
+  for (const item of effortItems) {
+    const id = normalizeEffortId(item.value);
+    if (!id || effortSeen.has(id)) continue;
+    effortSeen.add(id);
+    reasoningEffortOptions.push({
+      id,
+      ...(item.name?.trim() ? { label: item.name.trim() } : {}),
+      ...(item.description?.trim() ? { description: item.description.trim() } : {}),
+    });
+  }
+
+  const currentEffortRaw = effortOption?.currentValue;
+  const currentReasoningEffort = currentEffortRaw ? normalizeEffortId(currentEffortRaw) : undefined;
+  const currentModel = modelOption?.currentValue;
+
+  const models: RuntimeModelOption[] = [];
+  const modelSeen = new Set<string>();
+  for (const item of flattenAcpConfigItems(modelOption?.options)) {
+    if (modelSeen.has(item.value)) continue;
+    modelSeen.add(item.value);
+    models.push({
+      id: item.value,
+      label: item.name?.trim() || item.value,
+      ...(item.description?.trim() ? { description: item.description.trim() } : {}),
+      ...(item.group ? { providerId: item.group } : {}),
+      ...(item.groupName ? { providerLabel: item.groupName } : {}),
+      ...(effortOption ? { reasoningEffortOptions } : { reasoningEffortOptions: [] }),
+      ...(currentReasoningEffort ? { defaultReasoningEffort: currentReasoningEffort as ReasoningEffort } : {}),
+      ...(currentModel !== undefined && item.value === currentModel ? { isDefault: true } : {}),
+    });
+  }
+
+  return {
+    raw,
+    models,
+    reasoningEffortOptions,
+    ...(currentModel ? { currentModel } : {}),
+    ...(currentReasoningEffort ? { currentReasoningEffort } : {}),
+  };
+}
+
+/**
+ * Picks a one-shot permission outcome from ACP `session/request_permission` options.
+ * DSH (and most ACP agents) expose `allow_once` / `reject_once` style option kinds.
+ */
+export function selectPermissionOutcome(
+  params: Record<string, unknown>,
+  allow: boolean
+): Record<string, unknown> {
+  const options = Array.isArray(params.options)
+    ? params.options.filter(
+        (opt): opt is Record<string, unknown> => Boolean(opt) && typeof opt === "object"
+      )
+    : [];
+  const optionIdOf = (opt: Record<string, unknown>): string | undefined =>
+    typeof opt.optionId === "string"
+      ? opt.optionId
+      : typeof opt.option_id === "string"
+        ? opt.option_id
+        : undefined;
+  const kindOf = (opt: Record<string, unknown>): string => String(opt.kind ?? "").toLowerCase();
+  const findByKind = (predicate: (kind: string) => boolean): string | undefined => {
+    for (const opt of options) {
+      if (predicate(kindOf(opt))) {
+        const id = optionIdOf(opt);
+        if (id) return id;
+      }
+    }
+    return undefined;
+  };
+
+  if (allow) {
+    const id =
+      findByKind((k) => k === "allow_once") ??
+      findByKind((k) => k === "allow_always") ??
+      findByKind((k) => k.startsWith("allow")) ??
+      (options.length === 0 ? "allow_once" : optionIdOf(options[0]));
+    return id ? { outcome: "selected", optionId: id } : { outcome: "cancelled" };
+  }
+
+  const id =
+    findByKind((k) => k === "reject_once") ??
+    findByKind((k) => k === "reject_always") ??
+    findByKind((k) => k.startsWith("reject") || k.startsWith("deny"));
+  return id ? { outcome: "selected", optionId: id } : { outcome: "cancelled" };
+}
+
+/**
+ * Only explicit "session is gone" or "method unsupported" errors may fall back to
+ * `session/new`. Transient transport/provider/permission/cwd errors must surface.
+ */
+export function isReplaceableAcpSessionError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === -32601) return true;
+  const message = (error instanceof Error ? error.message : String(error)).trim();
+  if (/\b(?:cwd|working directory|directory)\b/i.test(message)) return false;
+  const stripped = message.replace(/^invalid params:\s*/i, "");
+  if (
+    /^(?:unknown session|unknown session id|no such session|session(?: id)? (?:not found|does not exist|is not resumable|has expired)|session (?:is )?not resumable)(?=[.:]|$)/i.test(
+      stripped
+    )
+  ) {
+    return true;
+  }
+  return /^(?:method not found|(?:session\/(?:load|resume)|loadSession|resume) (?:is )?(?:not supported|unsupported|not implemented))[.:]?$/i.test(
+    stripped
+  );
+}
+
+function extractContentText(content: unknown): string {
+  if (typeof content === "string") return content;
+  const text = (content as { text?: unknown } | null)?.text;
+  return typeof text === "string" ? text : "";
+}
+
+function summarizeToolResult(update: Record<string, unknown>): string | undefined {
+  if (update.rawOutput !== undefined && update.rawOutput !== null) {
+    const raw = update.rawOutput;
+    return truncateToolPreview(typeof raw === "string" ? raw : JSON.stringify(raw));
+  }
+  if (Array.isArray(update.content)) {
+    const parts = update.content
+      .map((entry) => {
+        if (typeof entry === "string") return entry;
+        if (entry && typeof entry === "object") {
+          const obj = entry as Record<string, unknown>;
+          if (typeof obj.text === "string") return obj.text;
+          if (typeof obj.content === "string") return obj.content;
+          const inner = obj.content as Record<string, unknown> | undefined;
+          if (inner && typeof inner.text === "string") return inner.text;
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (parts.length > 0) return truncateToolPreview(parts.join("\n"));
+  }
+  return undefined;
+}
+
+interface AcpInitializeResult {
+  agentCapabilities?: {
+    loadSession?: boolean;
+    sessionCapabilities?: {
+      resume?: unknown;
+      close?: unknown;
+      list?: unknown;
+      loadSession?: unknown;
+    };
+  };
+}
+
+interface AcpSessionResult {
+  sessionId?: string;
+  configOptions?: unknown;
+}
+
+export interface AcpClientPolicy {
+  runtimeType: RuntimeType;
+  usageSource: "acp" | "dsh";
+  defaultBinary: string;
+  defaultArgs: string[];
+  /**
+   * Timeout for `initialize` / `session/new` / `session/resume` / `set_config_option`.
+   * Defaults to {@link INIT_TIMEOUT_MS}; runtimes whose agents cold-start MCP servers
+   * during `session/new` (e.g. DSH launching npx-wrapped stdio servers) should raise it.
+   */
+  initTimeoutMs?: number;
+  /** Map `runtimeConfig.model` / `runtimeConfig.reasoningEffort` to `session/set_config_option`. */
+  applyRuntimeConfig?: boolean;
+  /** Always attempt `session/close` on close even if the agent did not advertise it. */
+  closeSessionOnClose?: boolean;
+  /** Called whenever new/resume/set_config_option returns a config state. */
+  onConfigState?: (state: AcpConfigState) => void;
+}
+
+export class AcpRuntimeSession implements RuntimeSession {
+  readonly id = `acp_${crypto.randomBytes(6).toString("hex")}`;
+  externalSessionId?: string;
+
+  private readonly rpc: StdioJsonRpcClient;
+  private readonly initTimeoutMs: number;
+  private activeQueue: AsyncEventQueue<RuntimeEvent> | null = null;
+  private accumulatedText = "";
+  private resumeNotice?: string;
+  private readonly pendingNotices: string[] = [];
+  private configState?: AcpConfigState;
+  private agentSupportsResume = false;
+  private agentSupportsLoad = false;
+  private agentSupportsClose = false;
+  private initialized = false;
+  private closed = false;
+  private readonly pendingApprovals = new Map<
+    string,
+    (decision: { decision: "allow" | "deny"; reason?: string }) => void
+  >();
+
+  constructor(
+    private readonly options: StartSessionOptions,
+    private readonly policy: AcpClientPolicy
+  ) {
+    const binary = options.runtimeConfig.binary?.trim() || policy.defaultBinary;
+    const args = options.runtimeConfig.args ?? policy.defaultArgs;
+    this.rpc = new StdioJsonRpcClient(binary, args, {
+      cwd: options.cwd || process.cwd(),
+      env: options.runtimeConfig.env,
+      transport: options.transport,
+    });
+    this.initTimeoutMs = policy.initTimeoutMs ?? INIT_TIMEOUT_MS;
+    this.externalSessionId = options.reviewOnly ? undefined : options.resumeExternalSessionId;
+  }
+
+  async init(): Promise<void> {
+    this.rpc.start();
+
+    this.rpc.onNotification((method, params) => {
+      if (method !== "session/update" || !this.activeQueue) return;
+      const update = (params.update as Record<string, unknown>) ?? {};
+      const kind = String(update.sessionUpdate || "");
+
+      if (kind === "agent_message_chunk") {
+        const text = extractContentText(update.content);
+        if (text) {
+          this.accumulatedText += text;
+          this.activeQueue.push({ type: "text_delta", text });
+        }
+      } else if (kind === "agent_thought_chunk") {
+        const text = extractContentText(update.content);
+        if (text) this.activeQueue.push({ type: "thought_delta", text });
+        else this.activeQueue.push({ type: "runtime_activity", phase: "thinking" });
+      } else if (kind === "compaction_started" || kind === "context_compaction_started") {
+        this.activeQueue.push({ type: "runtime_activity", phase: "compacting" });
+      } else if (kind === "compaction_completed" || kind === "context_compaction_completed") {
+        this.activeQueue.push({ type: "compaction" });
+      } else if (kind === "tool_call" || kind === "tool_call_update") {
+        const rawStatus = String(update.status || "running").toLowerCase();
+        const status =
+          rawStatus === "completed"
+            ? "completed"
+            : rawStatus === "failed" || rawStatus === "error" || rawStatus === "cancelled"
+              ? "error"
+              : rawStatus === "pending"
+                ? "pending"
+                : "running";
+        this.activeQueue.push({
+          type: "tool_call",
+          toolCall: {
+            callId: String(update.toolCallId || update.id || crypto.randomBytes(4).toString("hex")),
+            toolName: String(update.title || update.name || "tool"),
+            args: (update.rawInput as Record<string, unknown>) ?? {},
+            status,
+            resultPreview: summarizeToolResult(update),
+          },
+        });
+      } else if (kind === "plan" && Array.isArray(update.entries)) {
+        this.activeQueue.push({
+          type: "plan_update",
+          steps: (update.entries as Array<Record<string, unknown>>).map((e) => ({
+            title: String(e.content || e.title || ""),
+            status: String(e.status || "pending"),
+          })),
+        });
+      } else if (kind === "usage_update" || kind === "context_usage") {
+        // Context usage events are not billed until field mapping is verified against real samples.
+        if (process.env.HAOAGENT_DEBUG_ACP_USAGE === "1") {
+          console.debug(`[${this.policy.runtimeType}] context usage update`, update);
+        }
+      }
+    });
+
+    this.rpc.onServerRequest(async (_reqId, method, params) => {
+      if (method === "session/request_permission") {
+        if (this.options.approvalPolicy === "full-auto") {
+          return { outcome: selectPermissionOutcome(params, true) };
+        }
+        const approvalId = `apr_${crypto.randomBytes(6).toString("hex")}`;
+        const toolCall = params.toolCall as
+          | { title?: unknown; kind?: unknown; name?: unknown }
+          | undefined;
+        const summary = String(toolCall?.title || toolCall?.name || "请求执行操作");
+        const actionType = classifyApprovalActionType(
+          String(toolCall?.kind || ""),
+          String(toolCall?.name || toolCall?.title || "")
+        );
+        this.activeQueue?.push({
+          type: "approval_request",
+          approvalId,
+          actionType,
+          summary,
+          detail: params,
+        });
+
+        const res = await new Promise<{ decision: "allow" | "deny"; reason?: string }>((resolve) => {
+          this.pendingApprovals.set(approvalId, resolve);
+        });
+        return { outcome: selectPermissionOutcome(params, res.decision === "allow") };
+      }
+      return {};
+    });
+
+    const initRes = await this.rpc.request<AcpInitializeResult>(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+        clientInfo: { name: "haoAgent", version: "0.1.0" },
+      },
+      this.initTimeoutMs
+    );
+    const caps = initRes?.agentCapabilities;
+    const sessionCaps = caps?.sessionCapabilities;
+    this.agentSupportsResume = Boolean(sessionCaps?.resume);
+    this.agentSupportsLoad = Boolean(sessionCaps?.loadSession || caps?.loadSession === true);
+    this.agentSupportsClose = Boolean(sessionCaps?.close);
+
+    const mcpServers = this.options.mcpServers.map((m) =>
+      m.transport === "http"
+        ? {
+            name: m.name,
+            type: "http",
+            url: m.url,
+            headers: Object.entries(m.headers ?? {}).map(([name, value]) => ({ name, value })),
+          }
+        : {
+            name: m.name,
+            command: m.command,
+            args: m.args ?? [],
+            env: Object.entries(m.env ?? {}).map(([name, value]) => ({ name, value })),
+          }
+    );
+
+    const cwd = this.options.cwd || process.cwd();
+    let configState: AcpConfigState | undefined;
+    let resumed = false;
+
+    if (this.externalSessionId && !this.options.reviewOnly) {
+      const targetId = this.externalSessionId;
+      if (this.agentSupportsResume) {
+        try {
+          const res = await this.rpc.request<AcpSessionResult>(
+            "session/resume",
+            { sessionId: targetId, cwd, mcpServers },
+            this.initTimeoutMs
+          );
+          if (res?.sessionId) this.externalSessionId = String(res.sessionId);
+          configState = this.captureConfigState(res?.configOptions) ?? configState;
+          resumed = true;
+        } catch (error) {
+          if (!isReplaceableAcpSessionError(error)) {
+            throw this.decorateResumeError(error, cwd);
+          }
+        }
+      } else if (this.agentSupportsLoad) {
+        try {
+          const res = await this.rpc.request<AcpSessionResult>(
+            "session/load",
+            { sessionId: targetId, cwd, mcpServers },
+            this.initTimeoutMs
+          );
+          if (res?.sessionId) this.externalSessionId = String(res.sessionId);
+          configState = this.captureConfigState(res?.configOptions) ?? configState;
+          resumed = true;
+        } catch (error) {
+          if (!isReplaceableAcpSessionError(error)) {
+            throw this.decorateResumeError(error, cwd);
+          }
+        }
+      }
+    }
+
+    if (!resumed) {
+      const sessionRes = await this.rpc.request<AcpSessionResult>(
+        "session/new",
+        { cwd, mcpServers },
+        this.initTimeoutMs
+      );
+      if (!sessionRes?.sessionId) throw new Error("ACP session/new 未返回会话 ID");
+      if (this.externalSessionId) {
+        this.resumeNotice = "ACP 智能体不支持续聊或原会话不存在，已新建会话。";
+      }
+      this.externalSessionId = String(sessionRes.sessionId);
+      configState = this.captureConfigState(sessionRes.configOptions) ?? configState;
+    }
+
+    this.initialized = true;
+    if (this.policy.applyRuntimeConfig) {
+      await this.applyRuntimeConfig(configState);
+    }
+  }
+
+  sendTurn(prompt: string): AsyncIterable<RuntimeEvent> {
+    const queue = new AsyncEventQueue<RuntimeEvent>();
+    this.activeQueue = queue;
+    this.accumulatedText = "";
+
+    if (this.externalSessionId) {
+      queue.push({ type: "session_ready", externalSessionId: this.externalSessionId });
+    }
+    if (this.resumeNotice) {
+      queue.push({ type: "runtime_notice", message: this.resumeNotice });
+      this.resumeNotice = undefined;
+    }
+    while (this.pendingNotices.length > 0) {
+      queue.push({ type: "runtime_notice", message: this.pendingNotices.shift()! });
+    }
+
+    const fullPrompt = `${this.options.systemPrompt}\n\n---\n\n${prompt}`;
+
+    this.rpc
+      .request<{ stopReason?: string; usage?: unknown }>("session/prompt", {
+        sessionId: this.externalSessionId,
+        prompt: [{ type: "text", text: fullPrompt }],
+      })
+      .then((res) => {
+        const usage = tokenUsage(this.policy.usageSource, res.usage);
+        // session/prompt reports the turn total, without per-request timings.
+        if (usage) queue.push({ type: "usage", usage, key: "prompt", aggregated: true });
+        const rawStop = res.stopReason;
+        const stopReason =
+          rawStop === "cancelled" || rawStop === "max_tokens" || rawStop === "end_turn"
+            ? rawStop
+            : "error";
+        queue.push({
+          type: "turn_complete",
+          stopReason,
+          ...(rawStop && rawStop !== stopReason ? { nativeStopReason: rawStop } : {}),
+          finalText: this.accumulatedText,
+        });
+        queue.end();
+      })
+      .catch((err: unknown) => {
+        queue.push({
+          type: "error",
+          code: `${this.policy.runtimeType.toUpperCase()}_PROMPT_FAILED`,
+          message: err instanceof Error ? err.message : String(err),
+        });
+        queue.push({
+          type: "turn_complete",
+          stopReason: "error",
+          finalText: this.accumulatedText,
+        });
+        queue.end();
+      });
+
+    return queue;
+  }
+
+  async resolveApproval(
+    approvalId: string,
+    decision: "allow" | "deny",
+    reason?: string
+  ): Promise<void> {
+    const resolver = this.pendingApprovals.get(approvalId);
+    if (resolver) {
+      this.pendingApprovals.delete(approvalId);
+      resolver({ decision, reason });
+    }
+  }
+
+  async cancelTurn(): Promise<void> {
+    if (this.externalSessionId) {
+      this.rpc.notify("session/cancel", { sessionId: this.externalSessionId });
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    const sessionId = this.externalSessionId;
+    if (
+      this.initialized &&
+      sessionId &&
+      (this.policy.closeSessionOnClose || this.agentSupportsClose)
+    ) {
+      // Give the agent a short window to flush persistent state before killing stdio.
+      await this.rpc.request("session/close", { sessionId }, CLOSE_TIMEOUT_MS).catch(() => {});
+    }
+    await this.rpc.close();
+  }
+
+  private decorateResumeError(error: unknown, cwd: string): unknown {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/cwd does not match|working directory/i.test(message)) {
+      return new Error(
+        `保存的会话工作目录与当前目录不一致（${cwd}），无法恢复原会话：${message}`
+      );
+    }
+    return error;
+  }
+
+  private captureConfigState(raw: unknown): AcpConfigState | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const state = parseAcpConfigOptions(raw, this.policy.runtimeType);
+    this.configState = state;
+    this.policy.onConfigState?.(state);
+    return state;
+  }
+
+  private async applyRuntimeConfig(initial?: AcpConfigState): Promise<void> {
+    const requestedModel = this.options.runtimeConfig.model?.trim();
+    const requestedEffortRaw = this.options.runtimeConfig.reasoningEffort;
+    if (!requestedModel && !requestedEffortRaw) return;
+    let state = initial;
+    if (!state) {
+      throw new Error("DSH 未返回可用的配置选项，无法应用模型或推理强度设置");
+    }
+    const changes: string[] = [];
+
+    if (requestedModel) {
+      const model = state.models.find((option) => option.id === requestedModel);
+      if (!model) {
+        const available = state.models.map((option) => option.label || option.id).join("、");
+        throw new Error(
+          `DSH 保存的模型「${requestedModel}」不在当前可用模型目录中，请重新选择模型。当前可用：${available || "（无）"}`
+        );
+      }
+      state = await this.setConfigOption(state, "model", requestedModel);
+      changes.push("model");
+    }
+
+    if (requestedEffortRaw) {
+      const normalized = normalizeReasoningEffort(requestedEffortRaw) ?? requestedEffortRaw;
+      const match = state.reasoningEffortOptions.find(
+        (option) =>
+          option.id === normalized || option.id.toLowerCase() === String(normalized).toLowerCase()
+      );
+      if (!match) {
+        const available = state.reasoningEffortOptions.map((option) => option.id).join("、");
+        throw new Error(
+          `DSH 保存的推理强度「${requestedEffortRaw}」不在当前可用选项中，请重新选择。当前可用：${available || "（无）"}`
+        );
+      }
+      state = await this.setConfigOption(state, "reasoning_effort", match.id);
+      changes.push("reasoning_effort");
+    }
+
+    if (changes.length > 0) {
+      this.pendingNotices.push(describeEffectiveConfig(state));
+    }
+  }
+
+  private async setConfigOption(
+    previous: AcpConfigState,
+    configId: string,
+    value: string
+  ): Promise<AcpConfigState> {
+    if (!this.externalSessionId) throw new Error("ACP 会话尚未创建");
+    const res = await this.rpc.request<{ configOptions?: unknown }>(
+      "session/set_config_option",
+      { sessionId: this.externalSessionId, configId, value },
+      this.initTimeoutMs
+    );
+    const next = this.captureConfigState(res?.configOptions);
+    if (next) return next;
+    const fallback: AcpConfigState = {
+      ...previous,
+      ...(configId === "model" ? { currentModel: value } : {}),
+      ...(configId === "reasoning_effort" ? { currentReasoningEffort: value } : {}),
+    };
+    this.configState = fallback;
+    return fallback;
+  }
+}
+
+function describeEffectiveConfig(state: AcpConfigState): string {
+  const parts: string[] = [];
+  const model = state.models.find((option) => option.id === state.currentModel);
+  if (state.currentModel) {
+    const label = model?.label || state.currentModel;
+    const provider = model?.providerLabel || model?.providerId;
+    parts.push(`模型 ${label}${provider ? `（${provider}）` : ""}`);
+  }
+  if (state.currentReasoningEffort) parts.push(`推理强度 ${state.currentReasoningEffort}`);
+  return `DSH 已应用配置：${parts.join("，") || "（未返回配置状态）"}。`;
+}

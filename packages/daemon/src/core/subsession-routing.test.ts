@@ -330,6 +330,40 @@ describe("dynamic subsession routing, freshness inference, and anti-truncation m
     expect(res.routingNote).toContain("xhigh→high");
   });
 
+  it("routes DeepSeek Harness as an interactive runtime and lists its opaque model values", () => {
+    const modelId = '["deepseek-official","deepseek-v4-pro"]';
+    const runtimes: RuntimeHealthInfo[] = [
+      {
+        type: "dsh",
+        available: true,
+        models: [
+          {
+            id: modelId,
+            label: "DeepSeek-V4-Pro",
+            providerId: "deepseek-official",
+            providerLabel: "DeepSeek API",
+            isDefault: true,
+          },
+        ],
+      },
+    ];
+    const routing = cloneDefaultSubsessionRouting();
+    const resolved = resolveSubsessionDispatchConfig({
+      runtimeType: "dsh",
+      primary: { runtimeType: "claude-sdk" },
+      bot: { runtimeType: "claude-sdk" },
+      availableRuntimes: runtimes,
+    });
+    expect(resolved.runtimeType).toBe("dsh");
+    const output = formatAvailableModelsToolOutput({
+      cachedRuntimes: runtimes,
+      routing,
+      query: { runtimeType: "dsh" },
+    });
+    expect(output).toContain("DeepSeek Harness");
+    expect(output).toContain("DeepSeek-V4-Pro");
+  });
+
   it("list_available_models overview stays compact (<2KB) while detail mode paginates ALL 120 models with zero silent truncation", () => {
     const runtimes = makeRuntimes();
     const routing: SubsessionRoutingPreferences = {

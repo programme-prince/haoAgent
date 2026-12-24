@@ -1092,6 +1092,12 @@ export function InspectorBotSettingsSubview(props: {
       icon: <RuntimeBrandIcon type="pi" size={14} />,
     },
     {
+      value: "dsh",
+      label: t("subviews.botSettings.runtimeOptions.dsh.label"),
+      sublabel: t("subviews.botSettings.runtimeOptions.dsh.sublabel"),
+      icon: <RuntimeBrandIcon type="dsh" size={14} />,
+    },
+    {
       value: "acp",
       label: t("subviews.botSettings.runtimeOptions.acp.label"),
       sublabel: t("subviews.botSettings.runtimeOptions.acp.sublabel"),
@@ -1156,7 +1162,8 @@ export function InspectorBotSettingsSubview(props: {
           nextRuntime === "codex-app" ||
           nextRuntime === "antigravity" ||
           nextRuntime === "opencode" ||
-          nextRuntime === "pi")
+          nextRuntime === "pi" ||
+          nextRuntime === "dsh")
       ) {
         await api.updateSessionConfig(props.activeChannel.id, {
           runtimeType: nextRuntime,

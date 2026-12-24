@@ -28,6 +28,7 @@ import {
   type SystemInfoResponse,
 } from "@haoagent/shared";
 import { api, type RuntimeLoginMode, type RuntimeLoginResult } from "../api.js";
+import { confirmDialog } from "../app-dialog.js";
 import { useCliUpdates, type CliUpdatesController } from "../use-cli-updates.js";
 import {
   getBrowserNotificationPermission,
@@ -757,6 +758,33 @@ export function SettingsPage(props: {
     await cliUpdates.runInstallOrUpdate(rt, action);
   };
 
+  const handleRuntimeDshOfficialUpdate = async (rt: RuntimeHealthInfo) => {
+    setOpenRuntimeMenu(null);
+    const confirmed = await confirmDialog(ts("runtimes.dshUpdate.confirmMessage"), {
+      title: ts("runtimes.dshUpdate.confirmTitle"),
+      confirmLabel: ts("runtimes.dshUpdate.confirmAction"),
+      cancelLabel: ts("runtimes.dshUpdate.cancel"),
+    });
+    if (!confirmed) return;
+    try {
+      const res = await api.openDshDesktopUpdate();
+      if (res.launched) {
+        props.onToast(ts("runtimes.dshUpdate.opened"));
+        return;
+      }
+      const openDocs = await confirmDialog(res.message || ts("runtimes.dshUpdate.notFoundMessage"), {
+        title: ts("runtimes.dshUpdate.notFoundTitle"),
+        confirmLabel: ts("runtimes.dshUpdate.openDownload"),
+        cancelLabel: ts("runtimes.dshUpdate.cancel"),
+      });
+      if (openDocs && res.docsUrl) {
+        window.open(res.docsUrl, "_blank", "noopener");
+      }
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleRuntimeLogin = async (
     rt: RuntimeHealthInfo,
     mode: RuntimeLoginMode = "link"
@@ -1081,17 +1109,43 @@ export function SettingsPage(props: {
               {installed && !rt.hasUpdate && rt.latestVersion && showLatestBadge && (
                 <span className="cli-latest-badge">{ts("runtimes.row.latest")}</span>
               )}
+              {installed && rt.docsUrl && (
+                <a
+                  className="btn-link"
+                  href={rt.docsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ fontSize: 12, marginLeft: 8 }}
+                >
+                  {ts("runtimes.row.docs")}
+                </a>
+              )}
             </div>
             <div className="cli-row-sub mono" title={installed ? rt.binaryPath : runtimeDescription}>
               {installed
                 ? rt.binaryPath || runtimeDescription || rt.type
                 : runtimeDescription || rt.hint || rt.type}
+              {installed && rt.type === "dsh" && (
+                <span style={{ marginLeft: 8, fontWeight: 400, opacity: 0.75 }}>
+                  · {ts("runtimes.row.updateManagedByDsh")}
+                </span>
+              )}
             </div>
           </div>
 
           <div className="cli-row-actions">
             {installed ? (
               <>
+                {rt.type === "dsh" && rt.hasUpdate && (
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    title={ts("runtimes.dshUpdate.buttonTitle")}
+                    onClick={() => void handleRuntimeDshOfficialUpdate(rt)}
+                  >
+                    {ts("runtimes.dshUpdate.button")}
+                  </button>
+                )}
                 {rt.canUpdate !== false && rt.installCommand && (rt.hasUpdate || isUpdating) && (
                   <button
                     type="button"
@@ -1414,7 +1468,11 @@ export function SettingsPage(props: {
                 onChange={(e) =>
                   setBinaryDrafts((prev) => ({ ...prev, [rt.type]: e.target.value }))
                 }
-                placeholder={ts("runtimes.row.pathDrawerPlaceholder")}
+                placeholder={
+                  rt.type === "dsh"
+                    ? ts("runtimes.row.pathDrawerPlaceholderDsh")
+                    : ts("runtimes.row.pathDrawerPlaceholder")
+                }
               />
               <button
                 type="button"
@@ -2032,6 +2090,7 @@ export function SettingsPage(props: {
               "antigravity",
               "opencode",
               "pi",
+              "dsh",
               "acp",
               ...(developerMode || selectedBot.runtimeType === "mock" ? ["mock"] : []),
             ].map((rt) => {

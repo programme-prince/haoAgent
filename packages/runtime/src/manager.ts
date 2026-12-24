@@ -9,6 +9,7 @@ import { AcpAdapter } from "./adapters/acp.js";
 import { AntigravityAdapter, clearAntigravityModelsCache } from "./adapters/antigravity.js";
 import { ClaudeSdkAdapter } from "./adapters/claude-sdk.js";
 import { CodexAppServerAdapter } from "./adapters/codex-app.js";
+import { DshAdapter, clearDshModelsCache } from "./adapters/dsh.js";
 import { MockRuntimeAdapter } from "./adapters/mock.js";
 import { OpenCodeAdapter } from "./adapters/opencode.js";
 import { PiAdapter } from "./adapters/pi.js";
@@ -36,6 +37,19 @@ const NPM_INSTALLERS: Partial<Record<RuntimeType, { packageName: string; bin: st
   pi: { packageName: "@earendil-works/pi-coding-agent", bin: "pi" },
   acp: { packageName: "@agentclientprotocol/claude-agent-acp", bin: "claude-agent-acp" },
 };
+
+/**
+ * Runtimes whose latest version is tracked from npm for update notices even though
+ * haoAgent must not install/update them itself (e.g. DSH is bundled with its desktop app
+ * and needs its own Node runtime).
+ */
+const VERSION_PROBE_PACKAGES: Partial<Record<RuntimeType, string>> = {
+  dsh: "@deepseek-ai/dsh",
+};
+
+function versionPackageName(type: RuntimeType): string | undefined {
+  return NPM_INSTALLERS[type]?.packageName ?? VERSION_PROBE_PACKAGES[type];
+}
 
 const SCRIPT_INSTALLERS: Partial<
   Record<
@@ -239,19 +253,54 @@ export function extractSemver(raw?: string): string | null {
   return match[0].replace(/^[^0-9]+/, "");
 }
 
+/** Compare two semver strings (prerelease-aware, per semver 2.0 precedence). */
+function compareSemver(aRaw?: string, bRaw?: string): number {
+  const a = extractSemver(aRaw);
+  const b = extractSemver(bRaw);
+  if (!a || !b) return 0;
+  if (a === b) return 0;
+  const split = (v: string) => {
+    const dash = v.indexOf("-");
+    return {
+      main: (dash >= 0 ? v.slice(0, dash) : v).split(".").map((n) => Number(n) || 0),
+      pre: dash >= 0 ? v.slice(dash + 1) : undefined,
+    };
+  };
+  const left = split(a);
+  const right = split(b);
+  const len = Math.max(left.main.length, right.main.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (left.main[i] ?? 0) - (right.main[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  if (left.pre === right.pre) return 0;
+  // Stable > prerelease
+  if (left.pre === undefined) return 1;
+  if (right.pre === undefined) return -1;
+  const aIds = left.pre.split(".");
+  const bIds = right.pre.split(".");
+  const idLen = Math.max(aIds.length, bIds.length);
+  for (let i = 0; i < idLen; i++) {
+    const x = aIds[i];
+    const y = bIds[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum) {
+      const diff = Number(x) - Number(y);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (xNum !== yNum) {
+      return xNum ? -1 : 1;
+    } else if (x !== y) {
+      return x > y ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
 function isNewerSemver(currentRaw?: string, latestRaw?: string): boolean {
-  const cur = extractSemver(currentRaw);
-  const lat = extractSemver(latestRaw);
-  if (!cur || !lat || cur === lat) return false;
-  const parse = (v: string) => v.split("-")[0].split(".").map((n) => Number(n) || 0);
-  const [cMaj, cMin, cPat] = parse(cur);
-  const [lMaj, lMin, lPat] = parse(lat);
-  if (lMaj !== cMaj) return lMaj > cMaj;
-  if (lMin !== cMin) return lMin > cMin;
-  if (lPat !== cPat) return lPat > cPat;
-  // Prerelease < stable
-  if (cur.includes("-") && !lat.includes("-")) return true;
-  return false;
+  return compareSemver(latestRaw, currentRaw) > 0;
 }
 
 function quoteForShell(token: string): string {
@@ -431,6 +480,9 @@ export class RuntimeManager {
     if (!type || type === "antigravity") {
       clearAntigravityModelsCache();
     }
+    if (!type || type === "dsh") {
+      clearDshModelsCache();
+    }
   }
 
   private resolveRuntimeEnv(type: RuntimeType, explicitEnv?: Record<string, string>): Record<string, string> | undefined {
@@ -445,6 +497,7 @@ export class RuntimeManager {
     this.register(new AntigravityAdapter());
     this.register(new OpenCodeAdapter());
     this.register(new PiAdapter());
+    this.register(new DshAdapter());
     this.register(new AcpAdapter());
     this.register(new PtyFallbackAdapter());
     this.register(new MockRuntimeAdapter());
@@ -530,9 +583,13 @@ export class RuntimeManager {
     return result;
   }
 
-  private async fetchLatestNpmVersionFromRegistry(registry: string, pkgName: string): Promise<string | null> {
+  private async fetchLatestNpmVersionFromRegistry(
+    registry: string,
+    pkgName: string,
+    tag = "latest"
+  ): Promise<string | null> {
     try {
-      const res = await fetch(`${registry}/${encodeURIComponent(pkgName)}/latest`, {
+      const res = await fetch(`${registry}/${encodeURIComponent(pkgName)}/${tag}`, {
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(2500),
       });
@@ -550,7 +607,11 @@ export class RuntimeManager {
    * the app neither advertises versions the mirror cannot serve nor hides releases the
    * mirror has not synced yet.
    */
-  private async getLatestNpmInfo(pkgName: string, forceRefresh = false): Promise<NpmLatestInfo> {
+  private async getLatestNpmInfo(
+    pkgName: string,
+    forceRefresh = false,
+    tags: readonly string[] = ["latest"]
+  ): Promise<NpmLatestInfo> {
     const cached = this.latestVersionCache.get(pkgName);
     if (!forceRefresh && cached && Date.now() - cached.checkedAt < LATEST_VERSION_TTL_MS) {
       return cached;
@@ -561,10 +622,14 @@ export class RuntimeManager {
     const registries = configuredRegistry.toLowerCase() === DEFAULT_NPM_REGISTRY
       ? [configuredRegistry]
       : [configuredRegistry, DEFAULT_NPM_REGISTRY];
-    const candidates = await Promise.all(registries.map(async (registry) => ({
-      registry,
-      version: await this.fetchLatestNpmVersionFromRegistry(registry, pkgName),
-    })));
+    const candidates = await Promise.all(
+      registries.flatMap((registry) =>
+        tags.map(async (tag) => ({
+          registry,
+          version: await this.fetchLatestNpmVersionFromRegistry(registry, pkgName, tag),
+        }))
+      )
+    );
     let chosen = candidates[0]!;
     for (const candidate of candidates.slice(1)) {
       if (candidate.version && (!chosen.version || isNewerSemver(chosen.version, candidate.version))) {
@@ -616,7 +681,7 @@ export class RuntimeManager {
   }
 
   private peekCachedLatestVersion(type: RuntimeType): string | undefined {
-    const pkgName = NPM_INSTALLERS[type]?.packageName;
+    const pkgName = versionPackageName(type);
     if (pkgName) {
       return this.latestVersionCache.get(pkgName)?.version ?? undefined;
     }
@@ -628,7 +693,7 @@ export class RuntimeManager {
   }
 
   private hasFreshLatestVersionCache(type: RuntimeType): boolean {
-    const pkgName = NPM_INSTALLERS[type]?.packageName;
+    const pkgName = versionPackageName(type);
     const key = pkgName || (SCRIPT_INSTALLERS[type]?.manifestBaseUrl ? `manifest:${type}` : null);
     if (!key) return true;
     const cached = this.latestVersionCache.get(key);
@@ -639,9 +704,11 @@ export class RuntimeManager {
     type: RuntimeType,
     forceRefresh = false
   ): Promise<string | undefined> {
-    const pkgName = NPM_INSTALLERS[type]?.packageName;
+    const pkgName = versionPackageName(type);
     if (pkgName) {
-      return (await this.getLatestNpmInfo(pkgName, forceRefresh)).version ?? undefined;
+      // DSH's `latest` is itself an rc; include `next` so prerelease RC updates are visible.
+      const tags = type === "dsh" ? ["latest", "next"] : ["latest"];
+      return (await this.getLatestNpmInfo(pkgName, forceRefresh, tags)).version ?? undefined;
     }
     const scriptSpec = SCRIPT_INSTALLERS[type];
     if (scriptSpec?.manifestBaseUrl) {
@@ -687,6 +754,8 @@ export class RuntimeManager {
       }
     } else if (type === "antigravity") {
       clearAntigravityModelsCache();
+    } else if (type === "dsh") {
+      clearDshModelsCache();
     }
 
     const adapter = this.getAdapter(type);

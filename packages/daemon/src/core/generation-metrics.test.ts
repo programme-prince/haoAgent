@@ -22,6 +22,7 @@ const fixtures = {
     { type: "usage", key: "compaction:1", usage: usage(800) }],
   pi: [{ type: "usage", usage: usage(100), requests: [sample("message:1", 100, 500)] }],
   acp: [{ type: "usage", key: "prompt", usage: usage(900) }],
+  dsh: [{ type: "usage", key: "prompt", usage: usage(400) }],
   antigravity: [{ type: "usage", key: "step:2", usage: usage(400), requests: [sample("step:2", 400, 2000)] }],
   pty: [],
   mock: [],

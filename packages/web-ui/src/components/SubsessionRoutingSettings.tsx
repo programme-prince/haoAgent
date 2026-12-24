@@ -28,6 +28,7 @@ const INTERACTIVE_RUNTIMES: readonly InteractiveRuntimeType[] = [
   "opencode",
   "antigravity",
   "pi",
+  "dsh",
 ];
 
 const RUNTIME_LABELS: Record<InteractiveRuntimeType, string> = {
@@ -36,6 +37,7 @@ const RUNTIME_LABELS: Record<InteractiveRuntimeType, string> = {
   opencode: "OpenCode",
   antigravity: "Antigravity",
   pi: RUNTIME_SHORT_LABELS.pi,
+  dsh: RUNTIME_SHORT_LABELS.dsh,
 };
 
 const CEILING_EFFORT_OPTIONS: ReasoningEffort[] = [

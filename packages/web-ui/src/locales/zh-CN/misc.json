@@ -153,6 +153,7 @@
     },
     "searchPlaceholder": "搜索 {{count}} 个模型...",
     "remoteStaleNotice": "原模型不在远端列表中，请重选或恢复远端 CLI 默认。",
+    "localStaleNotice": "已保存的模型不在当前可用目录中，请重新选择模型。",
     "empty": {
       "noMatch": "无匹配模型",
       "remoteLoading": "正在探测远端 CLI…",

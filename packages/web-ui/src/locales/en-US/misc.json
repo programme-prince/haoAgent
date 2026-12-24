@@ -153,6 +153,7 @@
     },
     "searchPlaceholder": "Search {{count}} models...",
     "remoteStaleNotice": "Previous model is not in the remote list. Choose another or reset to remote CLI default.",
+    "localStaleNotice": "The saved model is not in the current catalog. Choose another model.",
     "empty": {
       "noMatch": "No matching models",
       "remoteLoading": "Probing remote CLI…",

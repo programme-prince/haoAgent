@@ -5,6 +5,7 @@ export { ReasoningEffortSchema, type ReasoningEffort };
 
 export const RuntimeTypeSchema = z.enum([
   "acp",
+  "dsh",
   "claude-sdk",
   "codex-app",
   "antigravity",
@@ -17,6 +18,7 @@ export type RuntimeType = z.infer<typeof RuntimeTypeSchema>;
 
 export const InteractiveRuntimeTypeSchema = z.enum([
   "codex-app",
+  "dsh",
   "claude-sdk",
   "antigravity",
   "opencode",

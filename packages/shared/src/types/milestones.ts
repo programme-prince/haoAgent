@@ -135,6 +135,7 @@ const RUNTIME_PLATFORM_LABELS: Record<string, string> = {
   antigravity: "Antigravity",
   pi: "Pi",
   acp: "ACP",
+  dsh: "DeepSeek Harness",
   pty: "Terminal",
   mock: "Mock",
 };

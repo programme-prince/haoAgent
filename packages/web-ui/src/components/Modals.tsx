@@ -62,8 +62,8 @@ export function CreateBotModal(props: {
     configuredEffort: reasoningEffort || undefined,
   });
   const selectableRuntimes: RuntimeType[] = props.developerMode
-    ? ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp", "mock"]
-    : ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp"];
+    ? ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "dsh", "acp", "mock"]
+    : ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "dsh", "acp"];
 
   const handleNameChange = (val: string) => {
     setName(val);

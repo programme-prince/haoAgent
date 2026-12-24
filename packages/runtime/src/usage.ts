@@ -8,7 +8,7 @@ export function costAmount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
-type Source = "claude" | "codex" | "pi" | "opencode" | "acp" | "generic";
+type Source = "claude" | "codex" | "pi" | "opencode" | "acp" | "dsh" | "generic";
 export function tokenUsage(
   source: Source,
   raw: unknown,

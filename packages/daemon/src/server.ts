@@ -122,7 +122,7 @@ import {
 } from "@haoagent/shared";
 import { HubMcpHandler, HubTokenRegistry, type McpJsonRpcRequest } from "@haoagent/hub-mcp";
 import { BotMemoryStore, MemoryFileWatcher } from "@haoagent/memory";
-import { RuntimeManager } from "@haoagent/runtime";
+import { launchDshDesktopApp, RuntimeManager } from "@haoagent/runtime";
 import { ApprovalHub } from "./core/approval-hub.js";
 import { AiAccountStore } from "./core/ai-account-store.js";
 import type { AntigravityCredentialBackend } from "./core/antigravity-credential-bridge.js";
@@ -1491,6 +1491,20 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "refresh" });
         }
         sendJson(res, 200, { runtimes: enriched });
+        return;
+      }
+
+      if (pathname === "/api/v1/runtimes/dsh/open-desktop-updater" && req.method === "POST") {
+        const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
+        let health = runtimeManager.getCachedHealth().find((item) => item.type === "dsh");
+        if (!health) {
+          health = await runtimeManager.checkHealth("dsh", overrides.dsh).catch(() => undefined);
+        }
+        const result = await launchDshDesktopApp({
+          binaryPath: health?.binaryPath,
+          binaryOverride: overrides.dsh,
+        });
+        sendJson(res, 200, result);
         return;
       }
 

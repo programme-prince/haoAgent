@@ -5,6 +5,7 @@
     "antigravity": { "title": "Antigravity CLI", "subtitle": "Google Antigravity terminal agent (agy)" },
     "opencode": { "title": "OpenCode CLI", "subtitle": "Open-source OpenCode terminal agent supporting multiple providers" },
     "pi": { "title": "Pi", "subtitle": "Minimalist terminal coding agent (pi.dev JSON / RPC mode)" },
+    "dsh": { "title": "DeepSeek Harness", "subtitle": "Local DeepSeek Harness ACP service (dsh --profile acp)" },
     "acp": { "title": "ACP Protocol", "subtitle": "Any local agent implementing the Agent Client Protocol" },
     "mock": { "title": "Mock Debug", "subtitle": "Built-in offline simulator for zero-token UI and multi-Bot testing" },
     "pty": { "title": "PTY Terminal", "subtitle": "Hosted terminal mode (desktop extension)" }

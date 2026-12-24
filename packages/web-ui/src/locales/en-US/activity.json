@@ -426,6 +426,7 @@
     "stallCompacting": "Context compaction has been running for over 90 seconds without a completion notice; the native request is not interrupted automatically — keep waiting or stop and retry manually.",
     "stallModel": "No new output or progress for over 90 seconds — possibly a long reasoning step or a silently dropped upstream stream; the native request is not interrupted automatically — stop and retry manually if needed.",
     "acpResumeFallback": "This ACP agent does not support resuming or the original session no longer exists; a new session was created.",
+    "acpConfigApplied": "Applied configuration: {{detail}}",
     "claudeRetry": "Claude Code request failed ({{cause}}); retrying in {{delay}}s ({{attempt}}/{{max}}). Check your network or relay service.",
     "codexReconnecting": "Codex is reconnecting — check your network or relay service. {{detail}}",
     "codexRequestFailed": "Codex request failed",
