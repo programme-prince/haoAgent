@@ -30,7 +30,7 @@ async function until(check, label) {
 }
 const wait = expr => until(() => run(expr), expr);
 const click = async text => {
-  const button = `[...document.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(text)} && !b.disabled)`; // codeql[js/bad-code-sanitization]
+  const button = `[...document.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(text)} && !b.disabled)`; // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
   await wait(`!!(${button})`);
   await run(`(${button}).click()`);
 };
@@ -46,13 +46,13 @@ async function request(endpoint, body, method = 'POST') {
   return data;
 }
 async function openChannel(channel) {
-  await run(`localStorage.setItem('haoagent:workspaceTabs', JSON.stringify({openTabIds:['${channel.id}'], activeChannelId:'${channel.id}', openFileTabs:[], activeFileTabId:''}))`);
+  await run(`localStorage.setItem('haoagent:workspaceTabs', JSON.stringify({openTabIds:['${channel.id}'], activeChannelId:'${channel.id}', openFileTabs:[], activeFileTabId:''}))`); // codeql[js/bad-code-sanitization] — channel.id is a server-generated ID matched against /^[a-z0-9_]+$/i
   await win.loadURL(url);
   assert.equal(await run('window.__HAOAGENT_API__'), daemon.baseUrl);
   await run('window.prompts=[];window.confirm=s=>{window.prompts.push(s);return true};true');
   await wait(`!!document.querySelector('.project-action-trigger')`);
   await run(`document.querySelector('.project-action-trigger').click()`);
-  await wait(`document.querySelector('.project-actions')?.innerText.includes(${JSON.stringify(channel.workspaceRoot)})`);
+  await wait(`document.querySelector('.project-actions')?.innerText.includes(${JSON.stringify(channel.workspaceRoot)})`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
 }
 
 async function verify() {
@@ -141,7 +141,7 @@ async function verify() {
     // being interpolated into the evaluated source
     // (CodeQL js/bad-code-sanitization). JSON.stringify produces an escaped
     // JS string literal, so the value can only evaluate to the intended constant.
-    await run( // codeql[js/bad-code-sanitization]
+    await run( // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
       `((sel, value) => {const el=document.querySelector(sel); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));})(${JSON.stringify(selector)}, ${JSON.stringify(value)})`
     );
   };

@@ -21,7 +21,7 @@ const { startDaemonServer } = await import('../../../packages/daemon/dist/server
 const url = new URL('../../../packages/web-ui/dist/index.html', import.meta.url).href;
 let win, daemon, bridge;
 const run = s => win.webContents.executeJavaScript(s, true);
-const element = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+const element = selector => 'document.querySelector(' + JSON.stringify(selector) + ')'; // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
 async function wait(expr) {
   for (let i = 0; i < 120; i++) {
     if (await run(expr)) return;
@@ -43,7 +43,7 @@ const click = async selector => {
 async function press(text) {
   // Pass dynamic values through executeJavaScript arguments instead of
   // interpolating them into source (CodeQL js/bad-code-sanitization).
-  const match = await run( // codeql[js/bad-code-sanitization]
+  const match = await run( // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
     `(text => [...document.querySelectorAll('button')].findIndex(b=>b.innerText.trim()===text && !b.disabled))(${JSON.stringify(text)})`
   );
   assert.notEqual(match, -1, 'button not found: ' + text);
@@ -51,10 +51,7 @@ async function press(text) {
 }
 async function input(selector, text) {
   await wait('!!' + element(selector));
-  // JSON.stringify produces an escaped JS string literal: the interpolated
-  // value can only evaluate to the intended constant
-  // (CodeQL js/bad-code-sanitization).
-  await run( // codeql[js/bad-code-sanitization]
+  await run( // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
     `((sel, value) => {const el=document.querySelector(sel);el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));})(${JSON.stringify(selector)}, ${JSON.stringify(text)})`
   );
 }
@@ -140,7 +137,7 @@ async function verify() {
   }
   const file = { tabId: 'wsfile:' + a.id + ':sample.ts', scope: 'workspace', channelId: a.id, fileName: 'sample.ts', relPath: 'sample.ts', botName: 'ALPHA' };
   const tabs = { openTabIds: [a.id, b.id], activeChannelId: a.id, openFileTabs: [file], activeFileTabId: file.tabId };
-  await run(`localStorage.setItem('haoagent:workspaceTabs', ${JSON.stringify(JSON.stringify(tabs))})`);
+  await run(`localStorage.setItem('haoagent:workspaceTabs', ${JSON.stringify(JSON.stringify(tabs))})`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
   await load();
   await press('编辑');
   await wait('!!document.querySelector(".monaco-editor .view-line")');
@@ -182,7 +179,7 @@ async function verify() {
   await wait('document.querySelectorAll(".sg-member").length===1');
   const missing = await run(`Array.from(document.querySelectorAll('.project-session')).find(el=>!document.querySelector('.sg-open').title.includes(el.title.split('\\n').at(-1)))?.title`);
   assert.ok(missing);
-  await run(`Array.from(document.querySelectorAll('.project-session')).find(el=>el.title===${JSON.stringify(missing)}).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))`);
+  await run(`Array.from(document.querySelectorAll('.project-session')).find(el=>el.title===${JSON.stringify(missing)}).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
   await press('加入或移出会话组');
   await click('.sg-choices input');
   await press('保存会话组');
@@ -216,13 +213,13 @@ async function verify() {
   await wait('document.querySelector("#command-1").ariaSelected==="true"');
   await search('beta');
   await key('Enter');
-  await wait(`document.querySelector('.project-session.active')?.title.includes(${JSON.stringify(b.workspaceRoot)})`);
+  await wait(`document.querySelector('.project-session.active')?.title.includes(${JSON.stringify(b.workspaceRoot)})`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
   await open('同名项目 alpha 项目');
   await key('Enter');
   await wait('!!document.querySelector(".cp-scope")');
   await search('发布检查');
   await key('Enter');
-  await wait(`document.querySelector('.project-session.active')?.title.includes(${JSON.stringify(a.workspaceRoot)})`);
+  await wait(`document.querySelector('.project-session.active')?.title.includes(${JSON.stringify(a.workspaceRoot)})`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
   await open('验收发布包');
   await wait('document.querySelector("#command-0")?.innerText.includes("工作项")');
   await key('Enter');
