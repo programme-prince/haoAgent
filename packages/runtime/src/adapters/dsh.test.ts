@@ -76,6 +76,7 @@ import {
 import {
   absolutizeMcpCommands,
   clearDshModelsCache,
+  discoverDshCliCandidates,
   dshPermissionModeEnv,
   DshAdapter,
   findDshDesktopExecutable,
@@ -661,6 +662,162 @@ describe("DSH health-check model probing", () => {
   afterEach(() => {
     clearDshModelsCache();
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "discovers the CLI bundled with the desktop app from standard install locations",
+    async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-install-root-"));
+      try {
+        const installDir = path.join(root, "DeepSeek Harness");
+        const cliDir = path.join(installDir, "resources", "runtime", "cli", "bin");
+        fs.mkdirSync(cliDir, { recursive: true });
+        const desktopExe = path.join(installDir, "DeepSeek Harness.exe");
+        const bundledCmd = path.join(cliDir, "dsh.cmd");
+        fs.writeFileSync(desktopExe, "");
+        fs.writeFileSync(bundledCmd, "@echo off\r\n");
+        vi.stubEnv("ProgramFiles", root);
+        vi.stubEnv("ProgramFiles(x86)", root);
+        vi.stubEnv("ProgramData", root);
+        vi.stubEnv("LOCALAPPDATA", root);
+        vi.stubEnv("APPDATA", root);
+
+        expect(findDshDesktopExecutable()).toBe(desktopExe);
+        const candidates = await discoverDshCliCandidates();
+        expect(candidates).toContain(bundledCmd);
+
+        // PATH has no `dsh`; only the bundled CLI answers the probe (with a quoted path).
+        const probeSpy = vi.spyOn(processTools, "probeCliBinary").mockImplementation(async (bin) => {
+          if (bin.replace(/^"|"$/g, "") === bundledCmd) {
+            return { version: "0.4.2", binaryPath: `"${bundledCmd}"`, rawStdout: "dsh 0.4.2" };
+          }
+          throw new Error(`ENOENT: ${bin}`);
+        });
+        installProbeRpc((method) => {
+          if (method === "initialize") return {};
+          if (method === "session/new") return { sessionId: "sid-probe", configOptions: sampleConfigOptions() };
+          return {};
+        });
+
+        const health = await new DshAdapter().checkHealth();
+        expect(health.available).toBe(true);
+        expect(health.binaryPath).toBe(bundledCmd);
+        expect(probeSpy.mock.calls.some(([bin]) => bin === `"${bundledCmd}"`)).toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "finds a desktop install on a custom drive via the Windows uninstall registry",
+    async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-registry-root-"));
+      try {
+        const installDir = path.join(root, "Custom Drive Apps", "deepseek harness");
+        const cliDir = path.join(installDir, "resources", "runtime", "cli", "bin");
+        fs.mkdirSync(cliDir, { recursive: true });
+        fs.writeFileSync(path.join(installDir, "DeepSeek Harness.exe"), "");
+        const bundledCmd = path.join(cliDir, "dsh.cmd");
+        fs.writeFileSync(bundledCmd, "@echo off\r\n");
+        const emptyRoot = path.join(root, "empty");
+        fs.mkdirSync(emptyRoot);
+        vi.stubEnv("ProgramFiles", emptyRoot);
+        vi.stubEnv("ProgramFiles(x86)", emptyRoot);
+        vi.stubEnv("ProgramData", emptyRoot);
+        vi.stubEnv("LOCALAPPDATA", emptyRoot);
+        vi.stubEnv("APPDATA", emptyRoot);
+
+        const regOutput = [
+          "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\dsh",
+          "    DisplayName    REG_SZ    DeepSeek Harness",
+          `    InstallLocation    REG_SZ    ${installDir}`,
+          `    DisplayIcon    REG_SZ    ${path.join(installDir, "DeepSeek Harness.exe")},0`,
+          "    UninstallString    REG_SZ    \"unused\"",
+          "",
+        ].join("\r\n");
+        execFileState.impl = (bin, args, cb) => {
+          if (bin === "reg") cb(null, regOutput, "");
+          else if (args.includes("--help")) cb(null, PROBE_TEXT, "");
+          else cb(new Error(`unexpected execFile call: ${bin}`));
+        };
+        vi.spyOn(processTools, "probeCliBinary").mockImplementation(async (bin) => {
+          if (bin.replace(/^"|"$/g, "") === bundledCmd) {
+            return { version: "0.4.2", binaryPath: bundledCmd, rawStdout: "dsh 0.4.2" };
+          }
+          throw new Error(`ENOENT: ${bin}`);
+        });
+        installProbeRpc((method) => {
+          if (method === "initialize") return {};
+          if (method === "session/new") return { sessionId: "sid-probe", configOptions: sampleConfigOptions() };
+          return {};
+        });
+
+        const health = await new DshAdapter().checkHealth();
+        expect(health.available).toBe(true);
+        expect(health.binaryPath).toBe(bundledCmd);
+      } finally {
+        execFileState.impl = null;
+        vi.unstubAllEnvs();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== "win32")(
+    "parses quoted UninstallString entries with switches and avoids double-probing dsh.cmd",
+    async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-uninstall-root-"));
+      try {
+        const installDir = path.join(root, "Custom Apps", "DeepSeek Harness");
+        const cliDir = path.join(installDir, "resources", "runtime", "cli", "bin");
+        fs.mkdirSync(cliDir, { recursive: true });
+        const uninstaller = path.join(installDir, "Uninstall DeepSeek Harness.exe");
+        fs.writeFileSync(uninstaller, "");
+        const bundledCmd = path.join(cliDir, "dsh.cmd");
+        fs.writeFileSync(bundledCmd, "@echo off\r\n");
+        const emptyRoot = path.join(root, "empty");
+        fs.mkdirSync(emptyRoot);
+        vi.stubEnv("ProgramFiles", emptyRoot);
+        vi.stubEnv("ProgramFiles(x86)", emptyRoot);
+        vi.stubEnv("ProgramData", emptyRoot);
+        vi.stubEnv("LOCALAPPDATA", emptyRoot);
+        vi.stubEnv("APPDATA", emptyRoot);
+
+        const regOutput = [
+          "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\dsh",
+          "    DisplayName    REG_SZ    DeepSeek Harness",
+          `    UninstallString    REG_SZ    "${uninstaller}" /currentuser`,
+          "",
+        ].join("\r\n");
+        execFileState.impl = (bin, args, cb) => {
+          if (bin === "reg") cb(null, regOutput, "");
+          else if (args.includes("--help")) cb(null, PROBE_TEXT, "");
+          else cb(new Error(`unexpected execFile call: ${bin}`));
+        };
+        const probeSpy = vi.spyOn(processTools, "probeCliBinary").mockImplementation(async (bin) => {
+          if (bin.replace(/^"|"$/g, "") === bundledCmd) {
+            return { version: "0.4.2", binaryPath: bundledCmd, rawStdout: "dsh 0.4.2" };
+          }
+          throw new Error(`ENOENT: ${bin}`);
+        });
+        installProbeRpc((method) => {
+          if (method === "initialize") return {};
+          if (method === "session/new") return { sessionId: "sid-probe", configOptions: sampleConfigOptions() };
+          return {};
+        });
+
+        const health = await new DshAdapter().checkHealth();
+        expect(health.available).toBe(true);
+        expect(health.binaryPath).toBe(bundledCmd);
+        expect(probeSpy.mock.calls.filter(([bin]) => bin === "dsh.cmd")).toHaveLength(1);
+      } finally {
+        execFileState.impl = null;
+        vi.unstubAllEnvs();
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  );
 
   function installProbeRpc(handler: (method: string) => unknown) {
     return vi

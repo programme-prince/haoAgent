@@ -51,7 +51,7 @@ function formatPreview(raw: string): string {
   return isChineseLocale() ? raw : raw.replace(/\u3001/g, ", ");
 }
 
-function applyRule(rule: CompatRule, raw: string, depth = 0): string | null {
+function applyRule(rule: CompatRule, raw: string, rules: CompatRule[], depth = 0): string | null {
   let captures: string[] = [];
   if (typeof rule.match === "string") {
     if (raw !== rule.match) return null;
@@ -69,7 +69,7 @@ function applyRule(rule: CompatRule, raw: string, depth = 0): string | null {
     rule.captures.forEach((name, idx) => {
       let value = captures[idx] ?? "";
       if (depth < 4 && (rule.localizeCapture === name || rule.localizeCapture === "*")) {
-        const nested = localizeWithRules(TABLE.notices, value, depth + 1);
+        const nested = localizeWithRules(rules, value, depth + 1);
         if (nested !== null) value = nested;
       }
       params[name] = value;
@@ -92,7 +92,7 @@ function localizeWithRules(
 ): string | null {
   if (!raw) return raw ?? null;
   for (const rule of rules) {
-    const result = applyRule(rule, raw, depth);
+    const result = applyRule(rule, raw, rules, depth);
     if (result !== null) return result;
   }
   return raw;
@@ -105,7 +105,7 @@ export function localizePlanLabel(raw: string | null | undefined): string | null
 export function isCustomApiPlanLabel(raw: string | null | undefined): boolean {
   if (!raw) return false;
   const rule = TABLE.planLabels.find((entry) => entry.key === "accounts:daemon.plan.customApi");
-  return Boolean(rule && applyRule(rule, raw) !== null);
+  return Boolean(rule && applyRule(rule, raw, TABLE.planLabels) !== null);
 }
 
 export function localizeAuthLabel(raw: string | null | undefined): string | null {
@@ -205,7 +205,7 @@ export function formatMessageError(error: MessageErrorInfo | null | undefined): 
   if (mappedKey && hasLocaleKey(mappedKey)) {
     const params: Record<string, string | number | boolean> = {
       ...(error.params ?? {}),
-      ...(error.detail ? { detail: error.detail } : {}),
+      ...(error.detail ? { detail: localizeDaemonError(error.detail) } : {}),
     };
     if (code === "CODEX_THREAD_BUSY") {
       const threadId = error.params?.threadId;
@@ -218,6 +218,6 @@ export function formatMessageError(error: MessageErrorInfo | null | undefined): 
     }
     return tr(mappedKey, params);
   }
-  if (error.detail) return error.detail;
+  if (error.detail) return localizeDaemonError(error.detail);
   return tr("errors:notice.runtimeError", { code });
 }

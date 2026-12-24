@@ -67,6 +67,21 @@
     "disconnected": "远程连接已断开",
     "authCancelled": "已取消认证"
   },
+  "dsh": {
+    "cwdMissing": "DSH 工作目录不存在：{{cwd}}",
+    "launchNotFound": "无法启动 DeepSeek Harness ({{bin}})：未找到命令或可执行路径无效。请在设置中填写 dsh.cmd 或完整的 dsh 路径。",
+    "credentialsMissing": "DeepSeek Harness 凭据或 provider 未配置：{{detail}}",
+    "mcpConfig": "DeepSeek Harness MCP 配置错误：{{detail}}",
+    "cliNotFound": "未检测到 DeepSeek Harness CLI ({{bin}})。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。",
+    "acpHelpMismatch": "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
+    "acpUnavailable": "检测到 dsh ({{version}})，但 ACP 服务不可用（{{bin}} --profile acp --help 失败）：{{detail}}",
+    "modelsUnavailable": "DSH 在线，但模型目录不可用：{{detail}} 可在 DSH 官方桌面端完成登录后点击「重新探测」。",
+    "emptyCatalog": "DSH 握手成功但未返回模型目录（可能尚未登录或未配置 provider）。",
+    "emptyCatalogShort": "DSH 未返回模型目录。",
+    "desktopNotFound": "未找到本机 DeepSeek Harness 桌面端安装目录。请先启动官方桌面端完成更新，或前往官网下载最新版本。",
+    "desktopOpened": "已打开 DeepSeek Harness 桌面端，请在其中完成更新，完成后返回 haoAgent 点击「重新检测」。",
+    "desktopLaunchFailed": "启动 DeepSeek Harness 桌面端失败：{{detail}}"
+  },
   "notice": {
     "emptyReply": "引擎未返回有效回复",
     "emptyReplyRuntime": "引擎未返回有效回复（{{runtimeType}}）。{{detail}}",

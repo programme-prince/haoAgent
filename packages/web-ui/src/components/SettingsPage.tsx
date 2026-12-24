@@ -92,6 +92,7 @@ import {
 import {
   localizeAuthDetail,
   localizeAuthLabel,
+  localizeDaemonError,
   localizeMcpDescription,
   localizeRuntimeDescription,
   localizeRuntimeDisplayName,
@@ -772,7 +773,7 @@ export function SettingsPage(props: {
         props.onToast(ts("runtimes.dshUpdate.opened"));
         return;
       }
-      const openDocs = await confirmDialog(res.message || ts("runtimes.dshUpdate.notFoundMessage"), {
+      const openDocs = await confirmDialog(localizeDaemonError(res.message) || ts("runtimes.dshUpdate.notFoundMessage"), {
         title: ts("runtimes.dshUpdate.notFoundTitle"),
         confirmLabel: ts("runtimes.dshUpdate.openDownload"),
         cancelLabel: ts("runtimes.dshUpdate.cancel"),
@@ -781,7 +782,8 @@ export function SettingsPage(props: {
         window.open(res.docsUrl, "_blank", "noopener");
       }
     } catch (err) {
-      props.onToast(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      props.onToast(localizeDaemonError(message) || message);
     }
   };
 
@@ -1124,7 +1126,7 @@ export function SettingsPage(props: {
             <div className="cli-row-sub mono" title={installed ? rt.binaryPath : runtimeDescription}>
               {installed
                 ? rt.binaryPath || runtimeDescription || rt.type
-                : runtimeDescription || rt.hint || rt.type}
+                : runtimeDescription || localizeDaemonError(rt.hint) || rt.type}
               {installed && rt.type === "dsh" && (
                 <span style={{ marginLeft: 8, fontWeight: 400, opacity: 0.75 }}>
                   · {ts("runtimes.row.updateManagedByDsh")}
