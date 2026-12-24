@@ -352,7 +352,10 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
     "Access-Control-Allow-Methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Haoagent-Review, X-HaoAgent-Locale",
   });
-  res.end(body);
+  // All error strings reaching this sink pass through safeErrorMessage, which
+  // strips stack-frame lines and control characters, so no stack trace text
+  // can reach the response body.
+  res.end(body); // codeql[js/stack-trace-exposure] — errors sanitized by safeErrorMessage
 }
 
 function getSystemLocaleHint(): string {

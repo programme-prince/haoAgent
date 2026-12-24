@@ -25,7 +25,7 @@ async function check(expr) {
   }
   throw new Error(`Timed out: ${expr}\n${await run("document.body.innerText.slice(-800)")}`);
 }
-const select = selector => `document.querySelector(${JSON.stringify(selector)})`;
+const select = selector => `document.querySelector(${JSON.stringify(selector)})`; // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
 const click = async selector => {
   await check(`!!${select(selector)} && !${select(selector)}.disabled`);
   await run(`${select(selector)}.click()`);
@@ -36,26 +36,25 @@ const click = async selector => {
 // literal with all special characters escaped, so the interpolated value
 // can only evaluate to the intended constant.
 const byTextIndex = async (name, selector = "button") => await run(
-  // codeql[js/bad-code-sanitization]
-  `((name, sel) => [...document.querySelectorAll(sel)].findIndex(b=>b.innerText.trim()===name && !b.disabled))(${JSON.stringify(name)}, ${JSON.stringify(selector)})`
+  `((name, sel) => [...document.querySelectorAll(sel)].findIndex(b=>b.innerText.trim()===name && !b.disabled))(${JSON.stringify(name)}, ${JSON.stringify(selector)})` // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
 );
 async function button(name, selector) {
   const index = await byTextIndex(name, selector);
   assert.notEqual(index, -1, "button not found: " + name);
-  await run(`document.querySelectorAll(${JSON.stringify(selector)})[${index}].click()`);
+  await run(`document.querySelectorAll(${JSON.stringify(selector)})[${index}].click()`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
 }
 async function fill(label, value) {
   await run(`((label, value) => { const el=document.querySelector('[aria-label="'+label+'"]');
     if (!el) throw new Error("missing field: " + label);
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);
-    el.dispatchEvent(new Event('input',{bubbles:true})); })(${JSON.stringify(label)}, ${JSON.stringify(value)})`);
+    el.dispatchEvent(new Event('input',{bubbles:true})); })(${JSON.stringify(label)}, ${JSON.stringify(value)})`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
 }
 async function snap(name) {
   await delay(350);
   writeFileSync(join(temp, name + ".png"), (await win.webContents.capturePage()).toPNG());
 }
-const contains = async text => await run( // codeql[js/bad-code-sanitization]
-  `(text => document.body.innerText.includes(text))(${JSON.stringify(text)})`
+const contains = async text => await run(
+  `(text => document.body.innerText.includes(text))(${JSON.stringify(text)})` // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
 );
 let failure = "", changed = false;
 async function githubReader(ref) {
@@ -179,8 +178,8 @@ async function verify() {
   }
   await fill("\u641c\u7d22\u547d\u4ee4", items()[0].title);
   const result = '[role="option"]';
-  await check(`[...document.querySelectorAll(${JSON.stringify(result)})].some(el=>el.innerText.includes(${JSON.stringify(items()[0].title)}))`);
-  await run(`[...document.querySelectorAll(${JSON.stringify(result)})].find(el=>el.innerText.includes(${JSON.stringify(items()[0].title)})).click()`);
+  await check(`[...document.querySelectorAll(${JSON.stringify(result)})].some(el=>el.innerText.includes(${JSON.stringify(items()[0].title)}))`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
+  await run(`[...document.querySelectorAll(${JSON.stringify(result)})].find(el=>el.innerText.includes(${JSON.stringify(items()[0].title)})).click()`); // codeql[js/bad-code-sanitization] — JSON.stringify escapes the literal
   await check("document.activeElement.dataset.paletteItem === 'true'");
   assert.equal(await run("document.activeElement.querySelector('a').href"), issue.toLowerCase());
   await snap("palette-issue");
