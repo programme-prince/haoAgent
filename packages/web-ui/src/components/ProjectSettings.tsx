@@ -156,13 +156,13 @@ export function ProjectSettings({ project, bots, runtimes, onClose, onSave, onRe
             <InspectorSelectRow label={t("settings.workdirLabel")} icon={<IconFolder />} value={prefs.directory ?? "current"}
               options={[{ value: "current", label: t("settings.currentDir") }, { value: "new", label: t("settings.newWorktree"), disabled: !git }]}
               onChange={value => update({ directory: value === "new" ? "new" : "current" })} />
-            <InspectorSelectRow label={t("settings.sessionGroupingLabel")} icon={<IconGitFork />} value={prefs.sessionGrouping ?? "bot"}
-              displayValue={(prefs.sessionGrouping ?? "bot") === "worktree" ? t("settings.groupByWorktree") : t("settings.groupByBot")}
+            <InspectorSelectRow label={t("settings.sessionGroupingLabel")} icon={<IconGitFork />} value={prefs.sessionGrouping === "worktree" ? "worktree" : "flat"}
+              displayValue={prefs.sessionGrouping === "worktree" ? t("settings.groupByWorktree") : t("settings.groupByFlat")}
               options={[
-                { value: "bot", label: t("settings.groupByBotDefault"), sublabel: t("settings.groupByBotDesc") },
+                { value: "flat", label: t("settings.groupByFlatDefault"), sublabel: t("settings.groupByFlatDesc") },
                 { value: "worktree", label: t("settings.groupByWorktree"), sublabel: t("settings.groupByWorktreeDesc") },
               ]}
-              onChange={value => update({ sessionGrouping: value === "worktree" ? "worktree" : "bot" })} />
+              onChange={value => update({ sessionGrouping: value === "worktree" ? "worktree" : "flat" })} />
           </div>
         </div>
         {!project.hostId && <ProjectActionEditor actions={prefs.actions ?? []} onChange={actions => update({ actions })} />}
