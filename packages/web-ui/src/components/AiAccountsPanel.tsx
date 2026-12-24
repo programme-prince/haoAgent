@@ -44,6 +44,7 @@ import {
   getActiveQuota,
   pickHeaderQuotaBuckets,
   providerHeaderStatusText,
+  quotaBucketLabel,
   quotaTone,
   remainingPercent,
 } from "./ai-account-shared.js";
@@ -104,15 +105,16 @@ const QuotaDetailsStrip: React.FC<{ quota?: AiAccountQuotaSnapshot | null }> = (
         const tone = quotaTone(bucket.usedPercent);
         const resetLabel = formatResetTime(bucket.resetsAt);
         const pct = formatRemainingPercent(bucket);
+        const label = quotaBucketLabel(bucket);
         return (
           <div key={bucket.id} className="ai-quota-item">
             <div className="ai-quota-item-head">
-              <span className="ai-quota-label">{bucket.label}</span>
+              <span className="ai-quota-label">{label}</span>
               <span className="ai-quota-values">
                 {t("panel.quota.remaining", { percent: pct })}
               </span>
             </div>
-            <div className="ai-quota-track" aria-label={t("panel.quota.trackAria", { label: bucket.label, percent: pct })}>
+            <div className="ai-quota-track" aria-label={t("panel.quota.trackAria", { label, percent: pct })}>
               <div
                 className={`ai-quota-fill ${tone}`}
                 style={{ width: `${remainingPercent(bucket)}%` }}
@@ -642,7 +644,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                       <div className="ai-header-quota-stack" title={t("panel.quota.headerTooltip")}>
                         {headerQuotaBuckets.map((b) => (
                           <div key={b.id} className="ai-header-quota-row">
-                            <span className="ai-header-quota-label">{b.label}</span>
+                            <span className="ai-header-quota-label">{quotaBucketLabel(b)}</span>
                             <span className="ai-header-quota-bar">
                               <span
                                 className={`ai-quota-fill ${quotaTone(b.usedPercent)}`}

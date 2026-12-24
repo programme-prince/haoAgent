@@ -10,6 +10,7 @@ import {
   formatRemainingPercent,
   formatResetTime,
   pickStatusUsageSummary,
+  quotaBucketLabel,
   quotaTone,
   remainingPercent,
   type StatusUsageRow,
@@ -111,7 +112,7 @@ const QuotaBar: React.FC<{ row: StatusUsageRow; bucket: AiQuotaBucket }> = ({ ro
   const { t } = useTranslation("misc");
   return (
     <div className="status-usage-bar-row" title={bucketTitle(row, bucket, t)}>
-      <span className="status-usage-bar-label">{bucket.label}</span>
+      <span className="status-usage-bar-label">{quotaBucketLabel(bucket)}</span>
       <span className="status-usage-bar-track">
         <span
           className={`status-usage-bar-fill ${quotaTone(bucket.usedPercent)}`}
@@ -218,10 +219,10 @@ export const StatusUsage: React.FC<StatusUsageProps> = ({ usage, summary, onOpen
         className="status-usage-btn"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={t("statusUsage.triggerAria", { engine, label: bucket.label, pct: formatRemainingPercent(bucket) })}
+        aria-label={t("statusUsage.triggerAria", { engine, label: quotaBucketLabel(bucket), pct: formatRemainingPercent(bucket) })}
         title={t("statusUsage.triggerTitle", {
           engine,
-          label: bucket.label,
+          label: quotaBucketLabel(bucket),
           pct: formatRemainingPercent(bucket),
           reset: reset ? ` · ${reset}` : "",
         })}

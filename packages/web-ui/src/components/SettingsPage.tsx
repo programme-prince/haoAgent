@@ -1111,17 +1111,6 @@ export function SettingsPage(props: {
               {installed && !rt.hasUpdate && rt.latestVersion && showLatestBadge && (
                 <span className="cli-latest-badge">{ts("runtimes.row.latest")}</span>
               )}
-              {installed && rt.docsUrl && (
-                <a
-                  className="btn-link"
-                  href={rt.docsUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ fontSize: 12, marginLeft: 8 }}
-                >
-                  {ts("runtimes.row.docs")}
-                </a>
-              )}
             </div>
             <div className="cli-row-sub mono" title={installed ? rt.binaryPath : runtimeDescription}>
               {installed
@@ -1199,6 +1188,17 @@ export function SettingsPage(props: {
 
               {menuOpen && (
                 <div className="row-dropdown-menu">
+                  {installed && rt.docsUrl && (
+                    <a
+                      className="row-dropdown-item row-dropdown-link"
+                      href={rt.docsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => setOpenRuntimeMenu(null)}
+                    >
+                      {ts("runtimes.row.docs")}
+                    </a>
+                  )}
                   <button
                     type="button"
                     className="row-dropdown-item"

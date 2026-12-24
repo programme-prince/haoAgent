@@ -14,6 +14,13 @@
       "inHoursMinutes": "Resets in {{hrs}}h {{rem}}m",
       "atDate": "Resets {{mm}}/{{dd}} {{hh}}:{{min}}"
     },
+    "quotaWindow": {
+      "weekly": "Weekly",
+      "weeklyLimit": "Weekly limit",
+      "limit5h": "5h limit",
+      "limitHours": "{{hrs}}h limit",
+      "limit": "limit"
+    },
     "status": {
       "loggedIn": "Signed in",
       "loggedOut": "Signed out",

@@ -69,6 +69,32 @@ export function remainingPercent(bucket: Pick<AiQuotaBucket, "usedPercent" | "re
 }
 
 /** 剩余百分比的显示文案：去掉无意义的小数位（68.0 → 68，68.2 → 68.2）。 */
+/**
+ * 额度窗口的显示名。daemon 产出的 `label` 带中文词（如「周」「限额」），
+ * 这里按 `window` / `group` 重新拼出当前语言的文案；无法识别的保留原样。
+ */
+export function quotaBucketLabel(bucket: Pick<AiQuotaBucket, "label" | "group" | "window">): string {
+  if (bucket.group) {
+    if (bucket.window === "5h") return `${bucket.group} 5h`;
+    if (bucket.window === "weekly") {
+      return `${bucket.group} ${tAccounts("shared.quotaWindow.weekly")}`;
+    }
+    return bucket.label;
+  }
+  if (bucket.window === "weekly") return tAccounts("shared.quotaWindow.weeklyLimit");
+  if (bucket.window === "5h") {
+    const match = /^(\d+)h\b/i.exec(bucket.label.trim());
+    const hrs = match ? Number(match[1]) : 5;
+    return hrs === 5
+      ? tAccounts("shared.quotaWindow.limit5h")
+      : tAccounts("shared.quotaWindow.limitHours", { hrs });
+  }
+  if (bucket.label.includes("限额")) {
+    return bucket.label.replace("限额", tAccounts("shared.quotaWindow.limit"));
+  }
+  return bucket.label;
+}
+
 export function formatRemainingPercent(bucket: Pick<AiQuotaBucket, "usedPercent" | "remainingPercent">): string {
   const value = remainingPercent(bucket);
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
