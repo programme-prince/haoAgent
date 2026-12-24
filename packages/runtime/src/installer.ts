@@ -130,8 +130,10 @@ async function runInstallAttempt(plan: InstallCommand, attempt: number) {
       // (local CLI discovery, not network input), and npmInstallCommand already
       // rejects quotes/newlines in the prefix. This spawn of a locally probed
       // absolute path is the intended behavior.
-      spawn(plan.shell, plan.shellArgs, spawnOptions) // codeql[js/shell-command-injection-from-environment] — locally probed path, not attacker-controlled
-    : spawn(plan.file, plan.args, spawnOptions); // codeql[js/shell-command-injection-from-environment] — locally probed path, not attacker-controlled
+      // codeql[js/shell-command-injection-from-environment] — locally probed path, not attacker-controlled
+      spawn(plan.shell, plan.shellArgs, spawnOptions)
+    // codeql[js/shell-command-injection-from-environment] — locally probed path, not attacker-controlled
+    : spawn(plan.file, plan.args, spawnOptions);
   let stdout = "";
   let stderr = "";
   let error: NodeJS.ErrnoException | undefined;
