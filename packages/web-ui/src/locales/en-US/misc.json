@@ -336,7 +336,9 @@
   },
   "panelResize": {
     "resizeLeft": "Resize left sidebar",
-    "resizeRight": "Resize right panel"
+    "resizeRight": "Resize right panel",
+    "resizeChatColumn": "Resize chat column",
+    "resizeChatColumnTitle": "Drag to resize, double-click to reset"
   },
   "usageLib": {
     "zeroSeconds": "0s",

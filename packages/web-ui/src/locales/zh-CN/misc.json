@@ -336,7 +336,9 @@
   },
   "panelResize": {
     "resizeLeft": "调整左侧栏宽度",
-    "resizeRight": "调整右侧栏宽度"
+    "resizeRight": "调整右侧栏宽度",
+    "resizeChatColumn": "调整会话列宽度",
+    "resizeChatColumnTitle": "拖动调整会话宽度，双击恢复默认"
   },
   "usageLib": {
     "zeroSeconds": "0秒",

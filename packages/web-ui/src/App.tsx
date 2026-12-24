@@ -149,6 +149,7 @@ import {
 import { RichComposer, type RichComposerHandle } from "./components/RichComposer.js";
 import { BotAvatar, GroupAvatar } from "./components/BotAvatar.js";
 import { PanelResizeHandle, usePanelWidth } from "./components/PanelResizeHandle.js";
+import { ChatColumnResize } from "./components/ChatColumnResize.js";
 import { Collapsible } from "./components/Collapsible.js";
 import { MessageJumpRail } from "./components/MessageJumpRail.js";
 import { animateScrollTop, cancelScrollAnimation } from "./smooth-scroll.js";
@@ -6841,6 +6842,7 @@ export function App() {
                   );
                 })()}
               <div ref={chatStageRef} className={`chat-stage ${chatFxVisualOn ? "bgfx-on" : ""}`}>
+                {activeChannel && <ChatColumnResize />}
                 {activeChannel && !child && (
                   <button
                     type="button"
