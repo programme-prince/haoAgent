@@ -114,9 +114,17 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
           case "ssh.request_closed":
             setPrompts(prev => prev.filter(p => p.requestId !== event.requestId));
             break;
-          case "ssh.ack":
-            waiting.get(event.id)?.(event.error, event.result);
+          case "ssh.ack": {
+            // Only acks whose id matches a locally generated UUID reach a resolver;
+            // the map only ever stores functions registered by `post()`, and the
+            // typeof guard keeps the call target statically known
+            // (CodeQL js/unvalidated-dynamic-method-call).
+            const resolver = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(event.id))
+              ? waiting.get(event.id)
+              : undefined;
+            if (typeof resolver === "function") resolver(event.error, event.result);
             break;
+          }
           case "ssh.terminal_op_requested": {
             // Guarded via typeof so the call target is statically known
             // (CodeQL js/unvalidated-dynamic-method-call).

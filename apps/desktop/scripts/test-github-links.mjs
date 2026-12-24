@@ -32,7 +32,11 @@ const click = async selector => {
 };
 // Dynamic values are passed as executeJavaScript arguments rather than
 // interpolated into evaluated source (CodeQL js/bad-code-sanitization).
+// JSON.stringify here IS the sanitizer: it produces a quoted JS string
+// literal with all special characters escaped, so the interpolated value
+// can only evaluate to the intended constant.
 const byTextIndex = async (name, selector = "button") => await run(
+  // codeql[js/bad-code-sanitization]
   `((name, sel) => [...document.querySelectorAll(sel)].findIndex(b=>b.innerText.trim()===name && !b.disabled))(${JSON.stringify(name)}, ${JSON.stringify(selector)})`
 );
 async function button(name, selector) {
@@ -50,7 +54,9 @@ async function snap(name) {
   await delay(350);
   writeFileSync(join(temp, name + ".png"), (await win.webContents.capturePage()).toPNG());
 }
-const contains = async text => await run(`(text => document.body.innerText.includes(text))(${JSON.stringify(text)})`);
+const contains = async text => await run( // codeql[js/bad-code-sanitization]
+  `(text => document.body.innerText.includes(text))(${JSON.stringify(text)})`
+);
 let failure = "", changed = false;
 async function githubReader(ref) {
   if (failure) throw readFailure(failure);

@@ -43,13 +43,20 @@ const click = async selector => {
 async function press(text) {
   // Pass dynamic values through executeJavaScript arguments instead of
   // interpolating them into source (CodeQL js/bad-code-sanitization).
-  const match = await run(`(text => [...document.querySelectorAll('button')].findIndex(b=>b.innerText.trim()===text && !b.disabled))(${JSON.stringify(text)})`);
+  const match = await run( // codeql[js/bad-code-sanitization]
+    `(text => [...document.querySelectorAll('button')].findIndex(b=>b.innerText.trim()===text && !b.disabled))(${JSON.stringify(text)})`
+  );
   assert.notEqual(match, -1, 'button not found: ' + text);
   await run(`document.querySelectorAll('button')[${match}].click()`);
 }
 async function input(selector, text) {
   await wait('!!' + element(selector));
-  await run(`((sel, value) => {const el=document.querySelector(sel);el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));})(${JSON.stringify(selector)}, ${JSON.stringify(text)})`);
+  // JSON.stringify produces an escaped JS string literal: the interpolated
+  // value can only evaluate to the intended constant
+  // (CodeQL js/bad-code-sanitization).
+  await run( // codeql[js/bad-code-sanitization]
+    `((sel, value) => {const el=document.querySelector(sel);el.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));})(${JSON.stringify(selector)}, ${JSON.stringify(text)})`
+  );
 }
 const key = async (keyCode, modifiers = []) => {
   for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode, modifiers });

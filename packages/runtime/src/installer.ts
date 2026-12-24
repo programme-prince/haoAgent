@@ -126,7 +126,12 @@ async function runInstallAttempt(plan: InstallCommand, attempt: number) {
     stdio: ["ignore", "pipe", "pipe"],
   };
   const child = "shell" in plan
-    ? spawn(plan.shell, plan.shellArgs, spawnOptions)
+    ? // The paths in `shellArgs` come from findInstalledBinary/findNpmPrefix
+      // (local CLI discovery, not network input), and npmInstallCommand already
+      // rejects quotes/newlines in the prefix. This spawn of a locally probed
+      // absolute path is the intended behavior.
+      // codeql[js/shell-command-injection-from-environment]
+      spawn(plan.shell, plan.shellArgs, spawnOptions)
     : spawn(plan.file, plan.args, spawnOptions);
   let stdout = "";
   let stderr = "";

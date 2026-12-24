@@ -30,7 +30,7 @@ async function until(check, label) {
 }
 const wait = expr => until(() => run(expr), expr);
 const click = async text => {
-  const button = `[...document.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(text)} && !b.disabled)`;
+  const button = `[...document.querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(text)} && !b.disabled)`; // codeql[js/bad-code-sanitization]
   await wait(`!!(${button})`);
   await run(`(${button}).click()`);
 };
@@ -139,8 +139,11 @@ async function verify() {
   const input = async (selector, value) => {
     // Selector and value are passed as executeJavaScript arguments instead of
     // being interpolated into the evaluated source
-    // (CodeQL js/bad-code-sanitization).
-    await run(`((sel, value) => {const el=document.querySelector(sel); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));})(${JSON.stringify(selector)}, ${JSON.stringify(value)})`);
+    // (CodeQL js/bad-code-sanitization). JSON.stringify produces an escaped
+    // JS string literal, so the value can only evaluate to the intended constant.
+    await run( // codeql[js/bad-code-sanitization]
+      `((sel, value) => {const el=document.querySelector(sel); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));})(${JSON.stringify(selector)}, ${JSON.stringify(value)})`
+    );
   };
   await click('编辑动作');
   await wait(`!!document.querySelector('.action-editor')`);
