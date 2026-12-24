@@ -137,8 +137,10 @@ async function verify() {
   assert.equal(git('status', '--porcelain'), '');
   assert.deepEqual(turns, [a.workspaceRoot, b.workspaceRoot]);
   const input = async (selector, value) => {
-    await wait(`!!document.querySelector('${selector}')`);
-    await run(`(() => {const el=document.querySelector('${selector}'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    // Selector and value are passed as executeJavaScript arguments instead of
+    // being interpolated into the evaluated source
+    // (CodeQL js/bad-code-sanitization).
+    await run(`((sel, value) => {const el=document.querySelector(sel); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));})(${JSON.stringify(selector)}, ${JSON.stringify(value)})`);
   };
   await click('编辑动作');
   await wait(`!!document.querySelector('.action-editor')`);

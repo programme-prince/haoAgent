@@ -29,8 +29,12 @@ export function unwrapInlineAnswer(raw: string): string | undefined {
       source = inner.trim();
     } catch { return undefined; }
   }
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(source);
-  if (fenced) source = fenced[1];
+  // Fence stripping without a regex: `/^```(?:json)?\s*([\s\S]*?)\s*```$/` backtracks
+  // polynomially on inputs of repeated whitespace (CodeQL js/polynomial-redos).
+  const fence = source.match(/^```(?:json)?/i);
+  if (fence && source.endsWith("```") && source.length >= fence[0].length + 3) {
+    source = source.slice(fence[0].length, -3).trim();
+  }
   if (!source.startsWith("{") || !/"reply"\s*:/.test(source)) return undefined;
   try {
     const obj = JSON.parse(repairAnswerEscapes(source));

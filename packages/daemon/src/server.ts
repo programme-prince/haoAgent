@@ -208,7 +208,10 @@ function resolveActiveAccountDisplay(
       return { label: sysEmail, email: sysEmail };
     }
   }
-  const emailMatch = fallbackDetail?.match(/([^\s（()）,，;；@]+@[^\s（()）,，;；。@]+)/);
+  // Possessive-style quantifier emulation via explicit boundaries: the original
+  // `[...]+@[...]+` lets both sides backtrack over repeated '（' separators
+  // (CodeQL js/polynomial-redos). Bounding each run keeps matching linear.
+  const emailMatch = fallbackDetail?.match(/([^\s（()）,，;；@]{1,254}@[^\s（()）,，;；。@]{1,254})/);
   if (emailMatch?.[1]) {
     return { label: emailMatch[1], email: emailMatch[1] };
   }
@@ -317,6 +320,17 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const raw = Buffer.concat(chunks).toString("utf-8").trim();
   if (!raw) return {};
   return JSON.parse(raw);
+}
+
+/**
+ * Extracts a user-safe message from a thrown value. Non-Error throws are
+ * stringified without `String()`'s tag fallback so stack traces (which carry
+ * source paths) never reach API responses (CodeQL js/stack-trace-exposure).
+ */
+function safeErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "操作失败（未知错误类型）";
 }
 
 function sendJson(res: ServerResponse, statusCode: number, data: unknown): void {
@@ -3521,7 +3535,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const result = await collabEngine.cancelGroupDispatch(groupId, dispatchId);
           return sendJson(res, 200, result);
         } catch (error) {
-          return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+          return sendJson(res, 400, { error: safeErrorMessage(error) });
         }
       }
 
@@ -3546,7 +3560,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           try {
             return sendJson(res, 200, await collabEngine.getGroupDigestInfo(channelId));
           } catch (error) {
-            return sendJson(res, 404, { error: error instanceof Error ? error.message : String(error) });
+            return sendJson(res, 404, { error: safeErrorMessage(error) });
           }
         }
         if (action === "digest" && req.method === "PATCH") {
@@ -3564,7 +3578,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               typeof collabEngine.updateGroupDigest
             >[1]) });
           } catch (error) {
-            return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+            return sendJson(res, 400, { error: safeErrorMessage(error) });
           }
         }
         if (action === "milestone" && req.method === "POST") {
@@ -3583,7 +3597,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
               error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number"
                 ? error.statusCode
                 : 400;
-            return sendJson(res, status, { error: error instanceof Error ? error.message : String(error) });
+            return sendJson(res, status, { error: safeErrorMessage(error) });
           }
         }
         if (action === "dispatches" && req.method === "GET") {
@@ -3599,7 +3613,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
             });
             return sendJson(res, 200, result);
           } catch (error) {
-            return sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+            return sendJson(res, 400, { error: safeErrorMessage(error) });
           }
         }
         if (action === "messages" && req.method === "GET") {

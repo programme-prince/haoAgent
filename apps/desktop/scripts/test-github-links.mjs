@@ -30,24 +30,27 @@ const click = async selector => {
   await check(`!!${select(selector)} && !${select(selector)}.disabled`);
   await run(`${select(selector)}.click()`);
 };
-const byText = (name, selector = "button") => `[...document.querySelectorAll('${selector}')].find(b=>b.innerText.trim()==='${name}' && !b.disabled)`;
+// Dynamic values are passed as executeJavaScript arguments rather than
+// interpolated into evaluated source (CodeQL js/bad-code-sanitization).
+const byTextIndex = async (name, selector = "button") => await run(
+  `((name, sel) => [...document.querySelectorAll(sel)].findIndex(b=>b.innerText.trim()===name && !b.disabled))(${JSON.stringify(name)}, ${JSON.stringify(selector)})`
+);
 async function button(name, selector) {
-  const expr = byText(name, selector);
-  await check(`!!(${expr})`);
-  await run(`${expr}.click()`);
+  const index = await byTextIndex(name, selector);
+  assert.notEqual(index, -1, "button not found: " + name);
+  await run(`document.querySelectorAll(${JSON.stringify(selector)})[${index}].click()`);
 }
 async function fill(label, value) {
-  const expr = select('[aria-label="' + label + '"]');
-  await check("!!" + expr);
-  await run(`(() => { const el=${expr};
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)});
-    el.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await run(`((label, value) => { const el=document.querySelector('[aria-label="'+label+'"]');
+    if (!el) throw new Error("missing field: " + label);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);
+    el.dispatchEvent(new Event('input',{bubbles:true})); })(${JSON.stringify(label)}, ${JSON.stringify(value)})`);
 }
 async function snap(name) {
   await delay(350);
   writeFileSync(join(temp, name + ".png"), (await win.webContents.capturePage()).toPNG());
 }
-const contains = text => `document.body.innerText.includes('${text}')`;
+const contains = async text => await run(`(text => document.body.innerText.includes(text))(${JSON.stringify(text)})`);
 let failure = "", changed = false;
 async function githubReader(ref) {
   if (failure) throw readFailure(failure);
@@ -99,43 +102,43 @@ async function verify() {
   await win.loadURL(entry);
   win.showInactive();
   await click('[aria-label="拉取请求"]');
-  await check(contains("Acme/alpha"));
+  await check(await contains("Acme/alpha"));
   await fill("PR 链接", "#7");
   failure = "HTTP 403";
   await button("关联 PR");
-  await check(contains("无权限"));
+  await check(await contains("无权限"));
   await snap("denied");
   failure = "";
   await button("关联 PR");
-  await check(contains("进行中"));
+  await check(await contains("进行中"));
   await click(".gh-card input[type=checkbox]");
   await check(`document.querySelector('.gh-card input[type=checkbox]')?.checked && !document.querySelector('.gh-card [role=status]')`);
   changed = true;
   await button("刷新状态");
-  await check(contains("检查 · 失败"));
+  await check(await contains("检查 · 失败"));
   await button("刷新状态");
-  await check(`!!(${byText("让原 Bot 分析")})`);
+  { const i = await byTextIndex("让原 Bot 分析"); assert.notEqual(i, -1); }
   const notices = () => daemon.notificationService.list().notifications.filter(n => n.kind === "github_pull");
   assert.equal(notices().length, 1);
   assert.equal(notices()[0].channelId, "ch_dm_alpha");
   await snap("pull");
   failure = "offline";
   await button("刷新状态");
-  await check(contains("检查网络"));
+  await check(await contains("检查网络"));
   failure = "";
   await button("刷新状态");
   await button("让原 Bot 分析");
   const draft = "[...document.querySelectorAll('textarea,[contenteditable=true]')].some(e=>(e.value||e.innerText).includes('acme/alpha/pull/7'))";
   await check(draft);
   await button("BETA", ".tab-select");
-  await check("!(" + draft + ")");
+  await check(!(await run(draft)));
   await click('[aria-label="拉取请求"]');
-  await check(contains("Acme/beta"));
+  await check(await contains("Acme/beta"));
   await check("!!document.querySelector('.gh-card input.input')");
   await click('[aria-label^="通知 ("]');
   await click(".notif-item-main");
   await check(draft);
-  await check(contains("检查 · 失败"));
+  await check(await contains("检查 · 失败"));
   await click(".gh-card input[type=checkbox]");
   await check("!document.querySelector('.gh-card input[type=checkbox]').checked");
   await button("解除关联");
@@ -147,16 +150,16 @@ async function verify() {
       await click('[title="工作事项看板"]');
       await button("BETA", ".tab-select");
       await click('[title="工作事项看板"]');
-      await check(contains("GitHub Issue · BETA"));
+      await check(await contains("GitHub Issue · BETA"));
       await button("当前会话");
-      await check("!" + contains("解除 Issue 关联"));
+      await check(!(await contains("解除 Issue 关联")));
     }
     await button("导入或关联");
     await fill("Issue 链接", issue);
     await fill("Issue 验收条件", "切换会话后滚动位置不变");
     await button("从 Issue 创建工作项");
-    await check(`!!(${byText("导入或关联")})`);
-    await check(contains("解除 Issue 关联"));
+    { const i = await byTextIndex("导入或关联"); assert.notEqual(i, -1); };
+    await check(await contains("解除 Issue 关联"));
   }
   const items = () => daemon.workItemStore.listItems({includeClosed:true});
   assert.equal(items().length, 1);
@@ -179,13 +182,13 @@ async function verify() {
   await check(draft);
   await click('[title="工作事项看板"]');
   await button("解除 Issue 关联");
-  await check("!" + contains("解除 Issue 关联"));
+  await check(!(await contains("解除 Issue 关联")));
   assert.equal(items()[0].githubIssueUrl,undefined);
   await button("导入或关联");
   await fill("Issue 链接",issue);
   await run(`(() => {const s=document.querySelector('.gh-card select');s.selectedIndex=1;s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
   await button("关联已有工作项");
-  await check(contains("解除 Issue 关联"));
+  await check(await contains("解除 Issue 关联"));
   assert.equal(items()[0].version,3);
   assert.equal(items()[0].doneMeans,"切换会话后滚动位置不变");
   assert.equal(notices().length,1);

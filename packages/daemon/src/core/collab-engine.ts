@@ -31,6 +31,7 @@ import {
   buildRemoteFileTree,
   createRemoteWorkspaceFs,
   resolveSafeRemotePath,
+  stripEdgeSlashes,
 } from "./workspace-fs.js";
 import { readRemoteLog, remoteContext, remoteMagpie } from "./ssh/remote-usage.js";
 import type { SshGateway } from "./ssh/ssh-gateway.js";
@@ -3855,8 +3856,20 @@ export class CollabEngine implements HubBackendBridge {
               const useCustomDir =
                 Boolean(params.channel.workspaceRoot) &&
                 path.resolve(params.channel.workspaceRoot) !== path.resolve(defaultGroupWs);
-              const cleanedAttPath = att.path.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
-              const normAttPath = (process.platform === "win32" ? cleanedAttPath.replace(/[. ]+$/, "") : cleanedAttPath).toLowerCase();
+              // Slash/edge trimming without regex avoids polynomial backtracking
+              // (CodeQL js/polynomial-redos) on adversarial attachment paths.
+              let cleanedAttPath = att.path.replace(/\\/g, "/");
+              while (cleanedAttPath.startsWith("/")) cleanedAttPath = cleanedAttPath.slice(1);
+              while (cleanedAttPath.endsWith("/")) cleanedAttPath = cleanedAttPath.slice(0, -1);
+              const normAttPath = (process.platform === "win32"
+                ? (() => {
+                    let trimmed = cleanedAttPath;
+                    while (trimmed.length > 0 && (trimmed.endsWith(".") || trimmed.endsWith(" "))) {
+                      trimmed = trimmed.slice(0, -1);
+                    }
+                    return trimmed;
+                  })()
+                : cleanedAttPath).toLowerCase();
               const isGroupConfigFile = normAttPath === "group.json" || normAttPath === "transcript.jsonl";
               const baseDir = useCustomDir ? params.channel.workspaceRoot : groupDir;
               const primaryCandidate = path.resolve(baseDir, att.path);
@@ -8258,7 +8271,7 @@ export class CollabEngine implements HubBackendBridge {
     };
 
     if (op.action === "list_files") {
-      const rel = op.path?.trim().replace(/^\/+/, "").replace(/\/+$/, "") || "";
+      const rel = (op.path ? stripEdgeSlashes(op.path.trim()) : "") || "";
       const dir = rel ? resolveSafeRemotePath(rootDir, rel) : rootDir;
       if (!dir) throw new Error("目标路径超出远程工作区范围");
       const nodes = await this.sshGateway.withSftp(hostId, async (sftp) => {
@@ -8317,9 +8330,9 @@ export class CollabEngine implements HubBackendBridge {
       await this.sshGateway.withSftp(hostId, async (sftp) => {
         const rfs = createRemoteWorkspaceFs(sftp);
         // Ensure nested parent directories inside rootDir exist.
-        const parentRel = path.posix.dirname(op.path.replace(/^\/+/, ""));
+        const parentRel = path.posix.dirname(stripEdgeSlashes(op.path));
         if (parentRel && parentRel !== ".") {
-          let acc = rootDir === "/" ? "" : rootDir.replace(/\/+$/, "");
+          let acc = rootDir === "/" ? "" : stripEdgeSlashes(rootDir);
           for (const seg of parentRel.split("/").filter(Boolean)) {
             acc = `${acc}/${seg}`;
             try {
@@ -8375,7 +8388,7 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     if (op.action === "search_files") {
-      const subRel = op.path?.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+      const subRel = op.path ? stripEdgeSlashes(op.path.trim()) : undefined;
       if (subRel) {
         const safeSub = resolveSafeRemotePath(rootDir, subRel);
         if (!safeSub) throw new Error("搜索路径超出远程工作区范围");
@@ -8385,7 +8398,7 @@ export class CollabEngine implements HubBackendBridge {
     }
 
     // exec_command
-    const subCwd = op.cwd?.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+    const subCwd = op.cwd ? stripEdgeSlashes(op.cwd.trim()) : undefined;
     const execDir = subCwd ? resolveSafeRemotePath(rootDir, subCwd) : rootDir;
     if (!execDir) throw new Error("命令执行目录超出远程工作区范围");
     if (policy !== "full-auto") {

@@ -8,7 +8,12 @@ export const GROUP_RESULT_END_MARKER = "<!-- /GROUP_RESULT_SUMMARY -->";
 export function normalizeWorkspacePath(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return "";
-  const resolved = path.resolve(trimmed).replace(/[\\/]+$/, "");
+  // Trailing separator strip without regex: avoids polynomial backtracking
+  // (CodeQL js/polynomial-redos) on inputs of repeated separators.
+  let resolved = path.resolve(trimmed);
+  while (resolved.length > 1 && (resolved.endsWith("/") || resolved.endsWith("\\"))) {
+    resolved = resolved.slice(0, -1);
+  }
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 

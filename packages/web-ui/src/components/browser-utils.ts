@@ -1,4 +1,5 @@
 import type { BrowserHistoryEntry, BrowserProfileId } from "@haoagent/shared";
+import type { TFunction } from "i18next";
 import { i18n } from "../i18n/index.js";
 import zhCNBrowser from "../locales/zh-CN/browser.json";
 
@@ -54,7 +55,18 @@ const LAST_IMPORT_STORAGE_PREFIX = "haoagent.browser.lastImport.v1:";
 const MAX_LOCAL_HISTORY = 500;
 
 export interface LastBrowserImportRecord {
-  sourceLabel: string;
+  /**
+   * Stable import-source identifier, never a localized string: labels are
+   * translated at render time so the record survives locale switches and no
+   * i18n output is persisted to localStorage (CodeQL js/clear-text-storage).
+   */
+  sourceKind: "cookie-file" | "password-csv" | "profile";
+  /** Cookie-file imports: the detected file format (e.g. "netscape"). */
+  sourceFormat?: string;
+  /** Profile imports: the browser product name (static, not localized). */
+  sourceBrowser?: string;
+  /** Profile imports: the browser profile display name from Local State. */
+  sourceProfile?: string;
   importedAt: number;
   cookiesImported?: number;
   cookiesV20Skipped?: number;
@@ -68,12 +80,30 @@ function toSafeCount(value: unknown): number | undefined {
   return value > 0 ? Math.floor(value) >>> 0 : 0;
 }
 
+const SOURCE_KINDS: readonly LastBrowserImportRecord["sourceKind"][] = [
+  "cookie-file",
+  "password-csv",
+  "profile",
+];
+
+function sanitizeStoredText(value: unknown, max = 120): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
+  return cleaned || undefined;
+}
+
 export function loadLastBrowserImport(partition: string): LastBrowserImportRecord | null {
   try {
     const raw = localStorage.getItem(`${LAST_IMPORT_STORAGE_PREFIX}${partition}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<LastBrowserImportRecord>;
-    if (!parsed || typeof parsed.sourceLabel !== "string" || typeof parsed.importedAt !== "number") {
+    // Legacy records stored a localized sourceLabel; drop them (they will be
+    // replaced by the next import) so i18n output is never rendered from storage.
+    if (
+      !parsed
+      || typeof parsed.importedAt !== "number"
+      || !SOURCE_KINDS.includes(parsed.sourceKind as LastBrowserImportRecord["sourceKind"])
+    ) {
       return null;
     }
     return parsed as LastBrowserImportRecord;
@@ -85,7 +115,10 @@ export function loadLastBrowserImport(partition: string): LastBrowserImportRecor
 export function saveLastBrowserImport(partition: string, record: LastBrowserImportRecord): void {
   try {
     const sanitized: LastBrowserImportRecord = {
-      sourceLabel: String(record.sourceLabel).slice(0, 120),
+      sourceKind: record.sourceKind,
+      ...(sanitizeStoredText(record.sourceFormat, 40) ? { sourceFormat: sanitizeStoredText(record.sourceFormat, 40) } : {}),
+      ...(sanitizeStoredText(record.sourceBrowser) ? { sourceBrowser: sanitizeStoredText(record.sourceBrowser) } : {}),
+      ...(sanitizeStoredText(record.sourceProfile) ? { sourceProfile: sanitizeStoredText(record.sourceProfile) } : {}),
       importedAt: Number.isFinite(record.importedAt) ? Math.floor(record.importedAt) : Date.now(),
       cookiesImported: toSafeCount(record.cookiesImported),
       cookiesV20Skipped: toSafeCount(record.cookiesV20Skipped),
@@ -97,6 +130,17 @@ export function saveLastBrowserImport(partition: string, record: LastBrowserImpo
   } catch {
     // ignore storage quota errors
   }
+}
+
+/** Builds the localized display label for a stored import record. */
+export function describeImportSource(record: LastBrowserImportRecord, t: TFunction<"browser">): string {
+  if (record.sourceKind === "cookie-file") {
+    return t("import.cookieFile.sourceLabel", { format: record.sourceFormat ?? "file" });
+  }
+  if (record.sourceKind === "password-csv") {
+    return t("import.passwordCsv.sourceLabel");
+  }
+  return `${record.sourceBrowser ?? ""} ${record.sourceProfile ?? ""}`.trim() || t("import.sourceLabel");
 }
 
 export function formatImportTimestamp(ts: number): string {
