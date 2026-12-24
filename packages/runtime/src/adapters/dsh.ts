@@ -85,6 +85,9 @@ export function clearDshModelsCache(): void {
   dshProbeFailures.clear();
   dshProbeInFlight.clear();
   commandPathCache.clear();
+  dshBinaryResolutionCache = null;
+  windowsInstallDirCache = null;
+  windowsInstallDirInFlight = null;
 }
 
 /**
@@ -176,16 +179,40 @@ async function ensureDshModels(
   return probe;
 }
 
+function stripQuotes(value: string): string {
+  return value.trim().replace(/^"|"$/g, "");
+}
+
+/**
+ * On Windows `spawn`/`execFile` run through `cmd.exe` when `shell: true`, which does not
+ * quote the executable path for us. Absolute paths containing spaces (e.g. installed
+ * under `C:\Program Files`) must be quoted or cmd.exe truncates them at the first space.
+ */
+function executableToken(candidate: string): string {
+  if (process.platform !== "win32") return candidate;
+  if (!path.isAbsolute(candidate)) return candidate;
+  if (!/\s/.test(candidate) || /^".*"$/.test(candidate)) return candidate;
+  return `"${candidate}"`;
+}
+
 async function probeDshBinary(
-  bin: string
-): Promise<{ version: string; binaryPath: string; probedBin: string }> {
+  bin: string,
+  options?: { allowWindowsCmdFallback?: boolean }
+): Promise<DshBinaryResolution> {
+  const token = executableToken(bin);
   try {
-    return { ...(await probeCliBinary(bin)), probedBin: bin };
+    const result = await probeCliBinary(token);
+    return { ...result, binaryPath: stripQuotes(result.binaryPath), probedBin: token };
   } catch (error) {
     // Windows PATH may expose dsh.cmd even when the shell-less probe cannot resolve `dsh`.
-    if (process.platform === "win32" && bin.toLowerCase() === DSH_DEFAULT_BINARY) {
+    if (
+      options?.allowWindowsCmdFallback !== false &&
+      process.platform === "win32" &&
+      stripQuotes(bin).toLowerCase() === DSH_DEFAULT_BINARY
+    ) {
       try {
-        return { ...(await probeCliBinary("dsh.cmd")), probedBin: "dsh.cmd" };
+        const result = await probeCliBinary("dsh.cmd");
+        return { ...result, binaryPath: stripQuotes(result.binaryPath), probedBin: "dsh.cmd" };
       } catch {
         // fall through to the original error
       }
@@ -194,14 +221,269 @@ async function probeDshBinary(
   }
 }
 
+interface DshBinaryResolution {
+  version: string;
+  binaryPath: string;
+  probedBin: string;
+}
+
+const DSH_BINARY_CACHE_TTL_MS = 60_000;
+const WINDOWS_INSTALL_DIR_CACHE_TTL_MS = 5 * 60_000;
+const REGISTRY_QUERY_TIMEOUT_MS = 4_000;
+const DSH_DESKTOP_DIR_NAMES = [
+  "DeepSeek Harness",
+  "deepseek harness",
+  "DeepSeek-Harness",
+  "deepseek-harness",
+] as const;
+
+let dshBinaryResolutionCache: { key: string; resolvedAt: number; value: DshBinaryResolution } | null = null;
+let windowsInstallDirCache: { fetchedAt: number; dirs: string[] } | null = null;
+let windowsInstallDirInFlight: Promise<string[]> | null = null;
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath, { throwIfNoEntry: false })?.isFile() === true;
+  } catch {
+    return false;
+  }
+}
+
+function isExistingDir(dirPath: string): boolean {
+  try {
+    return fs.statSync(dirPath, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+
+function userHomeDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.HOME || env.USERPROFILE || os.homedir();
+}
+
+/**
+ * Possible DeepSeek Harness desktop install directories discovered from standard locations
+ * (no hard-coded drive or custom path). Windows custom install locations are additionally
+ * resolved from the uninstall registry by {@link queryWindowsDshInstallDirs}.
+ */
+function desktopInstallDirsFromEnvironment(env: NodeJS.ProcessEnv = process.env): string[] {
+  const dirs: string[] = [];
+  if (process.platform === "win32") {
+    const roots = [
+      env.ProgramFiles,
+      env["ProgramFiles(x86)"],
+      env.ProgramData,
+      env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs") : undefined,
+      env.LOCALAPPDATA,
+    ].filter((value): value is string => Boolean(value));
+    for (const root of roots) {
+      for (const name of DSH_DESKTOP_DIR_NAMES) {
+        const dir = path.join(root, name);
+        if (isExistingDir(dir)) dirs.push(dir);
+      }
+    }
+  } else if (process.platform === "darwin") {
+    const home = userHomeDir(env);
+    for (const root of ["/Applications", path.join(home, "Applications")]) {
+      for (const name of ["DeepSeek Harness.app", "deepseek harness.app"]) {
+        const app = path.join(root, name);
+        if (fs.existsSync(app)) dirs.push(app);
+      }
+    }
+  } else {
+    const home = userHomeDir(env);
+    const roots = [
+      "/opt",
+      "/usr/local/lib",
+      "/usr/lib",
+      path.join(home, ".local", "share"),
+      path.join(home, ".local", "opt"),
+      path.join(home, ".local", "bin"),
+    ];
+    for (const root of roots) {
+      for (const name of DSH_DESKTOP_DIR_NAMES) {
+        const dir = path.join(root, name);
+        if (isExistingDir(dir)) dirs.push(dir);
+      }
+    }
+  }
+  return dirs;
+}
+
+function desktopExecutableInInstallDir(dir: string): string | undefined {
+  if (process.platform === "win32") {
+    const exe = path.join(dir, "DeepSeek Harness.exe");
+    if (isExistingFile(exe)) return exe;
+    return undefined;
+  }
+  if (process.platform === "darwin") {
+    if (/DeepSeek Harness\.app$/i.test(dir) && fs.existsSync(dir)) return dir;
+    const app = path.join(dir, "DeepSeek Harness.app");
+    if (fs.existsSync(app)) return app;
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Candidate paths to the CLI bundled inside the official desktop app. The bundled CLI is not
+ * added to PATH by the installer, so discovering the install directory is the only generic way
+ * to find it on machines that did not also install the npm package globally.
+ */
+function bundledDshCliCandidates(installDir: string): string[] {
+  const bases =
+    process.platform === "darwin" && /\.app$/i.test(installDir)
+      ? [path.join(installDir, "Contents", "Resources"), path.join(installDir, "Resources")]
+      : [installDir];
+  const out: string[] = [];
+  for (const base of bases) {
+    if (process.platform === "win32") {
+      out.push(
+        path.join(base, "resources", "runtime", "cli", "bin", "dsh.cmd"),
+        path.join(base, "resources", "runtime", "cli", "bin", "dsh.exe"),
+        path.join(base, "resources", "runtime", "cli", "bin", "dsh.bat")
+      );
+    } else {
+      out.push(path.join(base, "resources", "runtime", "cli", "bin", "dsh"));
+    }
+  }
+  return out;
+}
+
+function extractRegistryPaths(stdout: string): { dirs: string[]; executables: string[] } {
+  const dirs: string[] = [];
+  const executables: string[] = [];
+  const valueRe = /^\s*(.+?)\s+REG_(?:SZ|EXPAND_SZ)\s+(.+?)\s*$/;
+  const pushFromPath = (raw: string, allowCommaVersion: boolean): void => {
+    let value = raw.trim();
+    if (allowCommaVersion) value = value.replace(/,\s*-?\d+\s*$/, "");
+    // UninstallString / DisplayIcon may append command-line switches after a quoted path
+    // (e.g. `"C:\Apps\DeepSeek Harness\Uninstall DeepSeek Harness.exe" /allusers`).
+    // Extract the quoted executable BEFORE stripping quotes, otherwise the leading quote is
+    // removed and the regex no longer matches.
+    const quoted = value.match(/^"([^"]+\.(?:exe|cmd|bat))"/i);
+    const cleaned = quoted ? quoted[1].trim() : stripQuotes(value);
+    if (!cleaned) return;
+    if (isExistingFile(cleaned)) {
+      if (/DeepSeek Harness\.exe$/i.test(cleaned)) executables.push(cleaned);
+      const parent = path.dirname(cleaned);
+      if (isExistingDir(parent)) dirs.push(parent);
+      return;
+    }
+    if (isExistingDir(cleaned)) dirs.push(cleaned);
+  };
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = valueRe.exec(line);
+    if (!match) continue;
+    const name = match[1].trim().toLowerCase();
+    const data = match[2].trim();
+    if (name === "installlocation") {
+      pushFromPath(data, false);
+    } else if (name === "displayicon") {
+      pushFromPath(data, true);
+    } else if (name === "uninstallstring") {
+      pushFromPath(data, false);
+    }
+  }
+  return { dirs, executables };
+}
+
+/**
+ * Reads Windows uninstall registry entries so installs on a custom drive/folder (the installer
+ * lets users pick any directory) are still found. Cached because `reg query` is relatively slow.
+ */
+function queryWindowsDshInstallDirs(): Promise<string[]> {
+  if (process.platform !== "win32") return Promise.resolve([]);
+  const now = Date.now();
+  if (windowsInstallDirCache && now - windowsInstallDirCache.fetchedAt < WINDOWS_INSTALL_DIR_CACHE_TTL_MS) {
+    return Promise.resolve(windowsInstallDirCache.dirs);
+  }
+  if (windowsInstallDirInFlight) return windowsInstallDirInFlight;
+  const keys = [
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+    "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+  ];
+  const query = (async () => {
+    const dirs = new Set<string>();
+    for (const key of keys) {
+      try {
+        const { stdout } = await execFileAsync(
+          "reg",
+          ["query", key, "/s", "/f", "DeepSeek Harness", "/d"],
+          { timeout: REGISTRY_QUERY_TIMEOUT_MS, windowsHide: true, maxBuffer: 1024 * 1024 }
+        );
+        const parsed = extractRegistryPaths(stdout);
+        for (const dir of parsed.dirs) dirs.add(dir);
+        for (const exe of parsed.executables) {
+          const parent = path.dirname(exe);
+          if (isExistingDir(parent)) dirs.add(parent);
+        }
+      } catch {
+        // Missing key or no match: fall back to the environment-based roots.
+      }
+    }
+    const result = Array.from(dirs);
+    windowsInstallDirCache = { fetchedAt: Date.now(), dirs: result };
+    return result;
+  })().finally(() => {
+    windowsInstallDirInFlight = null;
+  });
+  windowsInstallDirInFlight = query;
+  return query;
+}
+
+/** Standard global CLI bin directories that may not be on the daemon's PATH. */
+function globalDshCliCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = userHomeDir(env);
+  const out: string[] = [];
+  if (process.platform === "win32") {
+    if (env.APPDATA) out.push(path.join(env.APPDATA, "npm", "dsh.cmd"));
+    if (env.LOCALAPPDATA) {
+      out.push(path.join(env.LOCALAPPDATA, "pnpm", "dsh.cmd"));
+      out.push(path.join(env.LOCALAPPDATA, "Yarn", "bin", "dsh.cmd"));
+    }
+    if (env.PNPM_HOME) out.push(path.join(env.PNPM_HOME, "dsh.cmd"));
+    if (env.NPM_CONFIG_PREFIX) out.push(path.join(env.NPM_CONFIG_PREFIX, "dsh.cmd"));
+    if (env.ProgramFiles) out.push(path.join(env.ProgramFiles, "nodejs", "dsh.cmd"));
+    out.push(path.join(home, ".dsh", "bin", "dsh.cmd"));
+  } else {
+    if (env.PNPM_HOME) out.push(path.join(env.PNPM_HOME, "dsh"));
+    if (env.NPM_CONFIG_PREFIX) out.push(path.join(env.NPM_CONFIG_PREFIX, "bin", "dsh"));
+    out.push(
+      path.join(home, ".local", "bin", "dsh"),
+      path.join(home, ".npm-global", "bin", "dsh"),
+      path.join(home, ".npm", "bin", "dsh"),
+      path.join(home, ".pnpm-global", "bin", "dsh"),
+      path.join(home, ".dsh", "bin", "dsh"),
+      "/usr/local/bin/dsh",
+      "/opt/homebrew/bin/dsh",
+      "/usr/bin/dsh"
+    );
+  }
+  if (env.DSH_HOME) {
+    out.push(path.join(env.DSH_HOME, "bin", process.platform === "win32" ? "dsh.cmd" : "dsh"));
+  }
+  return out;
+}
+
+function desktopCandidatesInDir(dir: string): string[] {
+  const out: string[] = [];
+  for (const cli of bundledDshCliCandidates(dir)) {
+    if (isExistingFile(cli)) out.push(cli);
+  }
+  return out;
+}
+
 function describeLaunchError(error: unknown, bin: string, cwd: string): Error {
   const message = error instanceof Error ? error.message : String(error);
+  const displayBin = stripQuotes(bin);
   if (!fs.existsSync(cwd) || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
     return new Error(`DSH 工作目录不存在：${cwd}`);
   }
   if (/ENOENT|not recognized as an internal or external command|spawn .{0,200}ENOENT/i.test(message)) {
     return new Error(
-      `无法启动 DeepSeek Harness (${bin})：未找到命令或可执行路径无效。请在设置中填写 dsh.cmd 或完整的 dsh 路径。`
+      `无法启动 DeepSeek Harness (${displayBin})：未找到命令或可执行路径无效。请在设置中填写 dsh.cmd 或完整的 dsh 路径。`
     );
   }
   if (/api[ _-]?key|unauthori[sz]ed|authentication required|\b401\b|provider.{0,40}(?:not configured|missing|unknown)/i.test(message)) {
@@ -272,19 +554,8 @@ export function dshPermissionModeEnv(policy: ApprovalPolicy): Record<string, str
   };
 }
 
-function deepSeekHarnessDesktopIn(dir: string): string | undefined {
-  if (process.platform === "win32") {
-    const exe = path.join(dir, "DeepSeek Harness.exe");
-    if (fs.existsSync(exe) && fs.statSync(exe, { throwIfNoEntry: false })?.isFile()) return exe;
-  } else if (process.platform === "darwin") {
-    const app = path.join(dir, "DeepSeek Harness.app");
-    if (fs.existsSync(app)) return app;
-  }
-  return undefined;
-}
-
 function deriveDesktopFromDshPath(rawPath: string): string | undefined {
-  const cleaned = rawPath.trim().replace(/^"|"$/g, "");
+  const cleaned = stripQuotes(rawPath);
   if (!cleaned || cleaned.includes("%~dp0")) return undefined;
   if (/DeepSeek Harness\.exe$/i.test(cleaned) && fs.existsSync(cleaned)) return cleaned;
   if (process.platform === "darwin" && /DeepSeek Harness\.app$/i.test(cleaned) && fs.existsSync(cleaned)) {
@@ -293,7 +564,7 @@ function deriveDesktopFromDshPath(rawPath: string): string | undefined {
   let current = path.dirname(cleaned);
   // dsh.cmd lives under <install root>/resources/runtime/cli/bin.
   for (let i = 0; i < 6; i++) {
-    const hit = deepSeekHarnessDesktopIn(current);
+    const hit = desktopExecutableInInstallDir(current);
     if (hit) return hit;
     const parent = path.dirname(current);
     if (parent === current) break;
@@ -320,6 +591,52 @@ function readShimReferencedPaths(filePath: string): string[] {
   return refs;
 }
 
+function shimVariants(filePath: string): string[] {
+  const variants = [filePath];
+  if (process.platform === "win32" && !/\.[a-z0-9]+$/i.test(filePath)) {
+    variants.push(`${filePath}.cmd`);
+  }
+  return variants;
+}
+
+/** Returns the desktop executable referenced by (or implied by) a `dsh` shim path. */
+function desktopExecutableBehindPath(input: string): string | undefined {
+  for (const variant of shimVariants(input)) {
+    const direct = deriveDesktopFromDshPath(variant);
+    if (direct) return direct;
+    if (!fs.existsSync(variant)) continue;
+    for (const ref of readShimReferencedPaths(variant)) {
+      const derived = deriveDesktopFromDshPath(ref);
+      if (derived) return derived;
+    }
+    // Follow relative sibling references such as `$basedir/dsh.cmd` or `%~dp0\dsh.cmd`.
+    if (/\.[cC][mM][dD]$/.test(variant)) {
+      const sibling = path.join(path.dirname(variant), "dsh.cmd");
+      if (sibling !== variant && fs.existsSync(sibling)) {
+        for (const ref of readShimReferencedPaths(sibling)) {
+          const derived = deriveDesktopFromDshPath(ref);
+          if (derived) return derived;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function desktopDirOfExecutable(exe: string): string {
+  if (process.platform === "darwin" && /\.app$/i.test(exe)) return exe;
+  return path.dirname(exe);
+}
+
+function desktopInstallDirsFromInputs(inputs: string[]): string[] {
+  const dirs: string[] = [];
+  for (const input of inputs) {
+    const desktop = desktopExecutableBehindPath(input);
+    if (desktop) dirs.push(desktopDirOfExecutable(desktop));
+  }
+  return dirs;
+}
+
 /**
  * Locates the official DeepSeek Harness desktop executable that owns the bundled `dsh` CLI.
  * haoAgent never replaces this runtime itself; the returned path is used only to open the
@@ -333,60 +650,123 @@ export function findDshDesktopExecutable(options?: {
     .map((value) => value?.trim())
     .filter((value): value is string => Boolean(value));
 
-  for (const raw of inputs) {
-    const cleaned = raw.replace(/^"|"$/g, "");
-    if (!cleaned) continue;
-    const direct = deriveDesktopFromDshPath(cleaned);
-    if (direct) return direct;
-    const variants = [cleaned];
-    if (process.platform === "win32" && !/\.[a-z0-9]+$/i.test(cleaned)) {
-      variants.push(`${cleaned}.cmd`);
+  const fromInputs = desktopInstallDirsFromInputs(inputs);
+  if (fromInputs.length > 0) {
+    for (const dir of fromInputs) {
+      const hit = desktopExecutableInInstallDir(dir);
+      if (hit) return hit;
     }
-    for (const variant of variants) {
-      if (!fs.existsSync(variant)) continue;
-      for (const ref of readShimReferencedPaths(variant)) {
-        const derived = deriveDesktopFromDshPath(ref);
-        if (derived) return derived;
-      }
-      // Follow relative sibling references such as `$basedir/dsh.cmd` or `%~dp0\dsh.cmd`.
-      if (/\.[cC][mM][dD]$/.test(variant)) {
-        const sibling = path.join(path.dirname(variant), "dsh.cmd");
-        if (sibling !== variant && fs.existsSync(sibling)) {
-          for (const ref of readShimReferencedPaths(sibling)) {
-            const derived = deriveDesktopFromDshPath(ref);
-            if (derived) return derived;
-          }
-        }
+  }
+
+  for (const dir of desktopInstallDirsFromEnvironment()) {
+    const hit = desktopExecutableInInstallDir(dir);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Same as {@link findDshDesktopExecutable} but also consults the Windows uninstall registry. */
+async function findDshDesktopExecutableAsync(options?: {
+  binaryPath?: string;
+  binaryOverride?: string;
+}): Promise<string | null> {
+  const syncHit = findDshDesktopExecutable(options);
+  if (syncHit) return syncHit;
+  for (const dir of await queryWindowsDshInstallDirs()) {
+    const hit = desktopExecutableInInstallDir(dir);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Ordered list of `dsh` executable candidates: explicit override, PATH, the CLI bundled with
+ * a discovered desktop install, and common global package-manager bin directories. Bare names
+ * are handed to the OS PATH lookup; absolute candidates are only kept when they exist.
+ */
+export async function discoverDshCliCandidates(
+  binaryOverride?: string,
+  env?: Record<string, string>
+): Promise<string[]> {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const keyOf = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
+  const add = (value: string | undefined, options?: { requireExists?: boolean }): void => {
+    const trimmed = stripQuotes(value ?? "");
+    if (!trimmed) return;
+    if (options?.requireExists && path.isAbsolute(trimmed) && !isExistingFile(trimmed)) return;
+    const key = keyOf(trimmed);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(trimmed);
+  };
+
+  const explicit = stripQuotes(binaryOverride?.trim() ?? "");
+  // An explicit override is authoritative: do not silently fall back to auto-discovery,
+  // otherwise a deliberately invalid path would pick up some other install instead of failing.
+  if (explicit) return [explicit];
+
+  const effectiveEnv = env ? { ...process.env, ...env } : process.env;
+  add(DSH_DEFAULT_BINARY);
+  if (process.platform === "win32") add("dsh.cmd");
+
+  const installDirs = new Set<string>();
+  for (const dir of desktopInstallDirsFromEnvironment(effectiveEnv)) installDirs.add(dir);
+  for (const dir of await queryWindowsDshInstallDirs()) installDirs.add(dir);
+  for (const dir of installDirs) {
+    for (const cand of desktopCandidatesInDir(dir)) add(cand, { requireExists: true });
+    const desktop = desktopExecutableInInstallDir(dir);
+    if (desktop) {
+      for (const cand of desktopCandidatesInDir(desktopDirOfExecutable(desktop))) {
+        add(cand, { requireExists: true });
       }
     }
   }
 
-  const roots = [
-    process.env.ProgramFiles,
-    process.env["ProgramFiles(x86)"],
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs") : undefined,
-    process.env.LOCALAPPDATA,
-  ].filter((value): value is string => Boolean(value));
-  for (const root of roots) {
-    for (const name of ["DeepSeek Harness", "deepseek harness"]) {
-      const hit = deepSeekHarnessDesktopIn(path.join(root, name));
-      if (hit) return hit;
+  for (const cand of globalDshCliCandidates(effectiveEnv)) add(cand, { requireExists: true });
+  return out;
+}
+
+/**
+ * Probes candidates in priority order and returns the first working `dsh`.
+ * Results are cached briefly so health checks and session creation agree on the same binary;
+ * `clearDshModelsCache()` clears the cache when the user explicitly re-detects.
+ */
+async function resolveDshBinary(
+  binaryOverride?: string,
+  env?: Record<string, string>
+): Promise<DshBinaryResolution> {
+  const hasCustomEnv = Boolean(env && Object.keys(env).length > 0);
+  const key = `${process.platform}:${binaryOverride?.trim() ?? ""}`;
+  const cached = dshBinaryResolutionCache;
+  if (!hasCustomEnv && cached && cached.key === key && Date.now() - cached.resolvedAt < DSH_BINARY_CACHE_TTL_MS) {
+    return cached.value;
+  }
+  const candidates = await discoverDshCliCandidates(binaryOverride, env);
+  const hasSeparateCmdCandidate =
+    process.platform === "win32" && candidates.some((cand) => cand.toLowerCase() === "dsh.cmd");
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      const result = await probeDshBinary(candidate, {
+        allowWindowsCmdFallback: !hasSeparateCmdCandidate,
+      });
+      if (!hasCustomEnv) {
+        dshBinaryResolutionCache = { key, resolvedAt: Date.now(), value: result };
+      }
+      return result;
+    } catch (error) {
+      lastError = error;
     }
   }
-  if (process.platform === "darwin") {
-    for (const dir of ["/Applications", path.join(process.env.HOME ?? "", "Applications")]) {
-      const hit = deepSeekHarnessDesktopIn(dir);
-      if (hit) return hit;
-    }
-  }
-  return null;
+  throw lastError ?? new Error(`未找到可用的 DeepSeek Harness CLI (${binaryOverride?.trim() || DSH_DEFAULT_BINARY})`);
 }
 
 export async function launchDshDesktopApp(options?: {
   binaryPath?: string;
   binaryOverride?: string;
 }): Promise<DshDesktopLaunchResult> {
-  const exe = findDshDesktopExecutable(options);
+  const exe = await findDshDesktopExecutableAsync(options);
   if (!exe) {
     return {
       ok: false,
@@ -429,7 +809,24 @@ export class DshAdapter implements AgentRuntimeAdapter {
     binaryOverride?: string,
     env?: Record<string, string>
   ): Promise<RuntimeHealthInfo> {
-    const bin = binaryOverride?.trim() || DSH_DEFAULT_BINARY;
+    const explicit = binaryOverride?.trim();
+    const displayBin = explicit || DSH_DEFAULT_BINARY;
+    let probe: DshBinaryResolution;
+    try {
+      probe = await resolveDshBinary(explicit, env);
+    } catch {
+      return {
+        type: "dsh" as const,
+        displayName: "DeepSeek Harness",
+        description:
+          "DeepSeek Harness ACP 服务（dsh --profile acp）。凭据由 DSH 自行管理，仅支持一次性权限确认；自动安装与登录由 DSH 官方渠道负责。",
+        docsUrl: DSH_DOCS_URL,
+        isDebug: false,
+        models: getCachedDshModels(explicit),
+        available: false,
+        hint: `未检测到 DeepSeek Harness CLI (${displayBin})。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。`,
+      };
+    }
     const meta = {
       type: "dsh" as const,
       displayName: "DeepSeek Harness",
@@ -437,19 +834,8 @@ export class DshAdapter implements AgentRuntimeAdapter {
         "DeepSeek Harness ACP 服务（dsh --profile acp）。凭据由 DSH 自行管理，仅支持一次性权限确认；自动安装与登录由 DSH 官方渠道负责。",
       docsUrl: DSH_DOCS_URL,
       isDebug: false,
-      models: getCachedDshModels(bin),
+      models: getCachedDshModels(probe.probedBin),
     };
-
-    let probe: { version: string; binaryPath: string; probedBin: string };
-    try {
-      probe = await probeDshBinary(bin);
-    } catch {
-      return {
-        ...meta,
-        available: false,
-        hint: `未检测到 DeepSeek Harness CLI (${bin})。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。`,
-      };
-    }
 
     try {
       const { stdout, stderr } = await execFileAsync(probe.probedBin, [...DSH_DEFAULT_ARGS, "--help"], {
@@ -476,7 +862,7 @@ export class DshAdapter implements AgentRuntimeAdapter {
         available: false,
         version: probe.version,
         binaryPath: probe.binaryPath,
-        hint: `检测到 dsh (${probe.version})，但 ACP 服务不可用（${probe.probedBin} --profile acp --help 失败）：${detail}`,
+        hint: `检测到 dsh (${probe.version})，但 ACP 服务不可用（${stripQuotes(probe.probedBin)} --profile acp --help 失败）：${detail}`,
       };
     }
 
@@ -502,7 +888,18 @@ export class DshAdapter implements AgentRuntimeAdapter {
   }
 
   async createSession(options: StartSessionOptions): Promise<RuntimeSession> {
-    const bin = options.runtimeConfig.binary?.trim() || DSH_DEFAULT_BINARY;
+    const explicit = options.runtimeConfig.binary?.trim();
+    let bin = explicit || DSH_DEFAULT_BINARY;
+    if (!explicit) {
+      try {
+        bin = (await resolveDshBinary(undefined, options.runtimeConfig.env)).probedBin;
+      } catch {
+        // Fall back to the bare command so the launch error still explains what is missing.
+        bin = DSH_DEFAULT_BINARY;
+      }
+    } else {
+      bin = executableToken(explicit);
+    }
     const cwd = options.cwd || process.cwd();
     if (!fs.existsSync(cwd) || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`DSH 工作目录不存在：${cwd}`);
@@ -514,6 +911,7 @@ export class DshAdapter implements AgentRuntimeAdapter {
       mcpServers: await absolutizeMcpCommands(options.mcpServers),
       runtimeConfig: {
         ...options.runtimeConfig,
+        binary: bin,
         env: {
           ...options.runtimeConfig.env,
           ...dshPermissionModeEnv(options.approvalPolicy),

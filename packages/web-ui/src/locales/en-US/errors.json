@@ -67,6 +67,21 @@
     "disconnected": "Remote connection was disconnected.",
     "authCancelled": "Authentication cancelled"
   },
+  "dsh": {
+    "cwdMissing": "DSH working directory does not exist: {{cwd}}",
+    "launchNotFound": "Unable to start DeepSeek Harness ({{bin}}): command not found or executable path is invalid. Enter dsh.cmd or the full dsh path in settings.",
+    "credentialsMissing": "DeepSeek Harness credentials or provider are not configured: {{detail}}",
+    "mcpConfig": "DeepSeek Harness MCP configuration error: {{detail}}",
+    "cliNotFound": "DeepSeek Harness CLI ({{bin}}) was not detected. Install the DeepSeek Harness desktop app first, or enter dsh.cmd / the full path in settings.",
+    "acpHelpMismatch": "The dsh command was found, but its --profile acp help output is unexpected. Please upgrade DeepSeek Harness.",
+    "acpUnavailable": "dsh ({{version}}) was found, but the ACP service is unavailable ({{bin}} --profile acp --help failed): {{detail}}",
+    "modelsUnavailable": "DSH is online, but its model catalog is unavailable: {{detail}} Sign in through the official DeepSeek Harness desktop app, then click \"Re-probe\".",
+    "emptyCatalog": "DSH handshake succeeded but returned no model catalog (it may not be signed in or no provider is configured).",
+    "emptyCatalogShort": "DSH returned no model catalog.",
+    "desktopNotFound": "Could not find the local DeepSeek Harness desktop app. Start the official desktop app to update it, or visit the official site to download the latest version.",
+    "desktopOpened": "Opened the DeepSeek Harness desktop app. Complete the update there, then return to haoAgent and click \"Recheck\".",
+    "desktopLaunchFailed": "Failed to launch the DeepSeek Harness desktop app: {{detail}}"
+  },
   "notice": {
     "emptyReply": "Engine did not return a valid reply",
     "emptyReplyRuntime": "Engine did not return a valid reply ({{runtimeType}}). {{detail}}",

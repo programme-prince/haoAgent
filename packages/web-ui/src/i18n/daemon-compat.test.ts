@@ -114,6 +114,40 @@ describe("daemon compat localization", () => {
     expect(localizeMcpDescription("Imported from Claude, Codex")).toBe("导入自 Claude, Codex");
   });
 
+  it("localizes DeepSeek Harness runtime errors and hints", async () => {
+    const notFound =
+      "未检测到 DeepSeek Harness CLI (dsh)。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。";
+    expect(localizeDaemonError(notFound)).toBe(notFound);
+    await i18n.changeLanguage("en-US");
+    expect(localizeDaemonError(notFound)).toBe(
+      "DeepSeek Harness CLI (dsh) was not detected. Install the DeepSeek Harness desktop app first, or enter dsh.cmd / the full path in settings."
+    );
+    expect(
+      localizeDaemonError("DSH 在线，但模型目录不可用：Not logged in (401) 可在 DSH 官方桌面端完成登录后点击「重新探测」。")
+    ).toBe(
+      'DSH is online, but its model catalog is unavailable: Not logged in (401) Sign in through the official DeepSeek Harness desktop app, then click "Re-probe".'
+    );
+    expect(localizeDaemonError("DSH 工作目录不存在：D:\\work")).toBe(
+      "DSH working directory does not exist: D:\\work"
+    );
+    expect(localizeDaemonError("启动 DeepSeek Harness 桌面端失败：boom")).toBe(
+      "Failed to launch the DeepSeek Harness desktop app: boom"
+    );
+    expect(
+      localizeDaemonError(
+        "DSH 在线，但模型目录不可用：DSH 握手成功但未返回模型目录（可能尚未登录或未配置 provider）。 可在 DSH 官方桌面端完成登录后点击「重新探测」。"
+      )
+    ).toBe(
+      'DSH is online, but its model catalog is unavailable: DSH handshake succeeded but returned no model catalog (it may not be signed in or no provider is configured). Sign in through the official DeepSeek Harness desktop app, then click "Re-probe".'
+    );
+    expect(
+      formatMessageError({
+        code: "EXECUTION_FAILED",
+        detail: "DSH 工作目录不存在：D:\\work",
+      })
+    ).toBe("Execution failed: DSH working directory does not exist: D:\\work");
+  });
+
   it("preserves recovery steps in session history errors across locales", async () => {
     const message = "原工作目录已变化，请重新扫描。";
     expect(localizeDaemonError(message)).toBe(message);

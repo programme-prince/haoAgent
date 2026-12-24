@@ -196,7 +196,20 @@
     { "match": "认证失败，请检查用户名、密钥或密码", "key": "errors:remote.authFailed" },
     { "match": "SSH 连接失败，请检查主机和认证设置", "key": "errors:remote.sshFailed" },
     { "match": "远程连接已断开", "key": "errors:remote.disconnected" },
-    { "match": "已取消认证", "key": "errors:remote.authCancelled" }
+    { "match": "已取消认证", "key": "errors:remote.authCancelled" },
+    { "pattern": "^DSH 工作目录不存在：(.+)$", "key": "errors:dsh.cwdMissing", "captures": ["cwd"] },
+    { "pattern": "^无法启动 DeepSeek Harness \\((.+)\\)：未找到命令或可执行路径无效。请在设置中填写 dsh\\.cmd 或完整的 dsh 路径。$", "key": "errors:dsh.launchNotFound", "captures": ["bin"] },
+    { "pattern": "^DeepSeek Harness 凭据或 provider 未配置：([\\s\\S]+)$", "key": "errors:dsh.credentialsMissing", "captures": ["detail"] },
+    { "pattern": "^DeepSeek Harness MCP 配置错误：([\\s\\S]+)$", "key": "errors:dsh.mcpConfig", "captures": ["detail"] },
+    { "pattern": "^未检测到 DeepSeek Harness CLI \\((.+)\\)。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh\\.cmd / 完整路径。$", "key": "errors:dsh.cliNotFound", "captures": ["bin"] },
+    { "match": "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。", "key": "errors:dsh.acpHelpMismatch" },
+    { "pattern": "^检测到 dsh \\((.+)\\)，但 ACP 服务不可用（(.+) --profile acp --help 失败）：([\\s\\S]*)$", "key": "errors:dsh.acpUnavailable", "captures": ["version", "bin", "detail"] },
+    { "pattern": "^DSH 在线，但模型目录不可用：([\\s\\S]*) 可在 DSH 官方桌面端完成登录后点击「重新探测」。$", "key": "errors:dsh.modelsUnavailable", "captures": ["detail"], "localizeCapture": "detail" },
+    { "match": "DSH 握手成功但未返回模型目录（可能尚未登录或未配置 provider）。", "key": "errors:dsh.emptyCatalog" },
+    { "match": "DSH 未返回模型目录。", "key": "errors:dsh.emptyCatalogShort" },
+    { "match": "未找到本机 DeepSeek Harness 桌面端安装目录。请先启动官方桌面端完成更新，或前往官网下载最新版本。", "key": "errors:dsh.desktopNotFound" },
+    { "match": "已打开 DeepSeek Harness 桌面端，请在其中完成更新，完成后返回 haoAgent 点击「重新检测」。", "key": "errors:dsh.desktopOpened" },
+    { "pattern": "^启动 DeepSeek Harness 桌面端失败：([\\s\\S]*)$", "key": "errors:dsh.desktopLaunchFailed", "captures": ["detail"] }
   ],
   "mcpDescriptions": [
     { "pattern": "^导入自 (.+)$", "key": "settings:mcp.discovered.importedFrom", "captures": ["sources"] },
