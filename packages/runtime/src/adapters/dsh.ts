@@ -199,7 +199,7 @@ function describeLaunchError(error: unknown, bin: string, cwd: string): Error {
   if (!fs.existsSync(cwd) || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
     return new Error(`DSH 工作目录不存在：${cwd}`);
   }
-  if (/ENOENT|not recognized as an internal or external command|spawn .*ENOENT/i.test(message)) {
+  if (/ENOENT|not recognized as an internal or external command|spawn .{0,200}ENOENT/i.test(message)) {
     return new Error(
       `无法启动 DeepSeek Harness (${bin})：未找到命令或可执行路径无效。请在设置中填写 dsh.cmd 或完整的 dsh 路径。`
     );
