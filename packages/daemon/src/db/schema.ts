@@ -111,7 +111,8 @@ CREATE TABLE IF NOT EXISTS external_agent_session_links (
     runtime_type TEXT NOT NULL,
     storage_home TEXT NOT NULL,
     canonical_cwd TEXT NOT NULL,
-    linked_at TEXT NOT NULL
+    linked_at TEXT NOT NULL,
+    cutoff_message_count INTEGER
 );
 CREATE TABLE IF NOT EXISTS project_runs (
     scope TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
@@ -284,6 +285,8 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
     created_at           TEXT NOT NULL,
     UNIQUE (bot_id, channel_id)
 );
+CREATE INDEX IF NOT EXISTS idx_runtime_sessions_external
+  ON runtime_sessions(runtime_type, external_session_id, status);
 
 CREATE TABLE IF NOT EXISTS subsession_tasks (${SUBSESSION_TASK_COLUMNS});
 ${SUBSESSION_TASK_INDEXES}
@@ -521,6 +524,10 @@ export function openDaemonDatabase(dbPath: string): DatabaseSyncType {
   if (!db.prepare("PRAGMA table_info(work_items)").all().some(column => column.name === "github_issue_url")) {
     db.exec("ALTER TABLE work_items ADD COLUMN github_issue_url TEXT");
   }
+  if (!db.prepare("PRAGMA table_info(external_agent_session_links)").all().some(column => column.name === "cutoff_message_count")) {
+    db.exec("ALTER TABLE external_agent_session_links ADD COLUMN cutoff_message_count INTEGER");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_runtime_sessions_external ON runtime_sessions(runtime_type, external_session_id, status)");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_work_item_github_issue ON work_items(github_issue_url) WHERE github_issue_url IS NOT NULL");
   if (!db.prepare("PRAGMA table_info(projects)").all().some(column => column.name === "preferences")) {
     db.exec("ALTER TABLE projects ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'");

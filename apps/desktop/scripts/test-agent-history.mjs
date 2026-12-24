@@ -18,6 +18,9 @@ process.env.HAOAGENT_HOST = "127.0.0.1";
 process.env.CODEX_HOME = path.join(temp, "codex");
 process.env.CLAUDE_CONFIG_DIR = path.join(temp, "claude");
 process.env.XDG_DATA_HOME = path.join(temp, "data");
+process.env.PI_CODING_AGENT_DIR = path.join(temp, "pi");
+process.env.DSH_HOME = path.join(temp, "dsh");
+process.env.ANTIGRAVITY_CLI_HOME = path.join(temp, "antigravity");
 
 const entry = new URL("../../../packages/web-ui/dist/index.html", import.meta.url).href;
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "pipe", windowsHide: true });
@@ -133,7 +136,8 @@ async function verify() {
     if ((await api(a)).scan.status !== "scanning") break;
     await delay(100);
   }
-  assert.equal((await api(a)).scan.status, "finished");
+  const firstScan = (await api(a)).scan;
+  assert.equal(firstScan.status, "finished", JSON.stringify(firstScan));
   assert.equal((await api(a + "?scope=worktree&worktreePath=" + encodeURIComponent(worktree1))).sessions[0].providerSessionId, codexId);
   assert.equal((await api(a + "?scope=worktree&worktreePath=" + encodeURIComponent(worktree2))).sessions[0].providerSessionId, claudeId);
   assert.equal((await api(b)).sessions[0].providerSessionId, "ses_fixture");
@@ -154,8 +158,12 @@ async function verify() {
       win.hide();
     }
   }
-  await click(".agent-history-detail .agent-history-button.is-primary");
+  await inspect("[...document.querySelectorAll('.agent-history-row')].find(el => el.textContent.includes('Codex history fixture')).closest('.agent-history-session').querySelector('.agent-history-menu-btn').click(); true");
+  await until("!!document.querySelector('.agent-history-menu')");
+  await inspect("[...document.querySelectorAll('.agent-history-menu button')].find(el => /Resume in haoAgent|在 haoAgent 中恢复/.test(el.textContent)).click(); true");
   await waitForLink(a);
+  await until("document.querySelector('.linked-history')?.innerText.includes('Codex history fixture')");
+  await until("document.querySelector('.linked-history')?.innerText.includes('History reply with Bearer [redacted]')");
   const linked = (await api(a + "?linked=1")).sessions[0].linkedChannelId;
   assert.ok(linked, "Clicking restore creates a linked channel");
   assert.equal(daemon.collabEngine.getChannel(linked).session.externalSessionId, codexId);

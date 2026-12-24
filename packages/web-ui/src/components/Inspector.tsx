@@ -7,6 +7,7 @@ import {
   type BotConfig,
   type BotFileNode,
   type ChannelRecord,
+  type ExternalAgentSessionRecord,
   type GlobalMcpServerRecord,
   type LocalSkillInfo,
   type MessageRecord,
@@ -275,6 +276,7 @@ export function Inspector(props: {
   onOpenChannel?: (channelId: string) => void;
   onOpenAgentHistoryChannel: (channelId: string) => Promise<void>;
   onAgentHistoryRestored: (channel: ChannelRecord) => void;
+  onOpenAgentHistoryTerminal?: (session: ExternalAgentSessionRecord) => void;
   onJumpToMessage?: (messageId: string) => void;
   onJumpToSession?: (sessionId: string) => void;
   onOpenFile?: (bot: BotConfig, relPath: string, pin?: boolean) => void;
@@ -1254,6 +1256,7 @@ export function Inspector(props: {
             botId={historyBotId}
             onOpenChannel={props.onOpenAgentHistoryChannel}
             onRestored={props.onAgentHistoryRestored}
+            onOpenTerminal={props.onOpenAgentHistoryTerminal}
             onToast={props.onToast}
           />
         ) : gitChannel && (effectiveTab === "git" || effectiveTab === "pr") ? (

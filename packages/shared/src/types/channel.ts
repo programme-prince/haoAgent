@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AntigravityOrchestratorSchema, type AntigravityOrchestrator } from "../antigravity-orchestrator.js";
+import type { ExternalAgentName } from "./agent-history.js";
 import {
   ApprovalPolicySchema,
   InteractiveRuntimeTypeSchema,
@@ -278,6 +279,15 @@ export interface ChannelRecord {
     externalSessionId?: string;
     externalSessionRuntime?: RuntimeType;
     externalSessionCwd?: string;
+    /** Present when this session was resumed from an external Harness transcript. */
+    linkedHistory?: {
+      id: string;
+      agent: ExternalAgentName;
+      providerSessionId: string;
+      linkedAt: string;
+      /** External transcript message count captured at link time; undefined for legacy links. */
+      cutoffMessageCount?: number;
+    };
   };
   archived: boolean;
   /** ISO timestamp when the channel was archived; cleared on restore. */

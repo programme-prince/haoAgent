@@ -31,6 +31,9 @@ it("scopes history and keeps idempotent native links across rescans, cache clear
   vi.stubEnv("CODEX_HOME", codexHome);
   vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(temp, "claude"));
   vi.stubEnv("XDG_DATA_HOME", path.join(temp, "xdg"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(temp, "pi"));
+  vi.stubEnv("DSH_HOME", path.join(temp, "dsh"));
+  vi.stubEnv("ANTIGRAVITY_CLI_HOME", path.join(temp, "antigravity"));
   await mkdir(root);
   await mkdir(logs, { recursive: true });
   git(root, "init");
@@ -149,4 +152,100 @@ it("scopes history and keeps idempotent native links across rescans, cache clear
   await scan();
   expect((await list("?linked=1")).sessions[0]).toMatchObject({ sourceState: "missing" });
   expect((await call(fresh + "/messages")).status).toBe(409);
+}, 45_000);
+
+it("reuses native runtime sessions, handles reset and unarchive, and records the resume cutoff", async () => {
+  temp = await mkdtemp(path.join(tmpdir(), "hao-history-native-"));
+  const root = path.join(temp, "project");
+  const dataDir = path.join(temp, "data");
+  const codexHome = path.join(temp, "codex");
+  const logs = path.join(codexHome, "sessions", "2026", "02", "03");
+  vi.stubEnv("CODEX_HOME", codexHome);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(temp, "claude"));
+  vi.stubEnv("XDG_DATA_HOME", path.join(temp, "xdg"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(temp, "pi"));
+  vi.stubEnv("DSH_HOME", path.join(temp, "dsh"));
+  vi.stubEnv("ANTIGRAVITY_CLI_HOME", path.join(temp, "antigravity"));
+  await mkdir(root);
+  await mkdir(logs, { recursive: true });
+  git(root, "init");
+  git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "initial");
+  const historyId = randomUUID();
+  const reply = (role: "user" | "assistant", text: string) => JSON.stringify({
+    type: "response_item",
+    payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] },
+  }) + "\n";
+  const filename = path.join(logs, "rollout-" + historyId + ".jsonl");
+  await writeFile(filename, JSON.stringify({ type: "session_meta", payload: { id: historyId, cwd: root } }) + "\n"
+    + reply("user", "First historical prompt") + reply("assistant", "First historical reply") + reply("user", "Second historical prompt"));
+
+  const instance = daemon = await startDaemonServer({
+    port: 0, dbPath: ":memory:", dataDir, seedDefaults: false, watchMemoryFiles: false, startAutomationScheduler: false,
+  });
+  instance.botRegistry.createBot({
+    id: "fixture", name: "Fixture", role: "test", persona: "", runtimeType: "mock", runtimeConfig: {},
+    workspaceRoot: root, isMaster: true, extraMcpServers: [],
+  });
+  const call = (route: string, method = "GET", body?: unknown) => fetch(instance.baseUrl + "/api/v1/" + route, {
+    method, headers: { "Content-Type": "application/json", Authorization: "Bearer " + instance.sshDesktop.control },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  async function json<T>(route: string, method = "GET", body?: unknown): Promise<T> {
+    const response = await call(route, method, body);
+    const result = await response.json() as T;
+    expect(response.ok, JSON.stringify(result)).toBe(true);
+    return result;
+  }
+  const { project } = await json<{ project: { id: string } }>("projects", "POST", { root });
+  const history = "projects/" + project.id + "/agent-history";
+  const list = (query = "") => json<AgentHistoryList>(history + query);
+
+  const native = instance.collabEngine.createBotSession(
+    "fixture", { runtimeType: "codex-app", name: "Native fixture" },
+    { projectId: project.id, workspaceRoot: root, runtimeType: "codex-app" },
+  );
+  (instance.collabEngine as unknown as { saveRuntimeSession: (...args: unknown[]) => void })
+    .saveRuntimeSession("fixture", native.id, "codex-app", historyId, root);
+
+  await json(history + "/scan", "POST", { freshness: "wait-until-current" });
+  const channelCount = instance.collabEngine.listChannels(true).length;
+  const [linkedRow] = (await list()).sessions;
+  expect(linkedRow).toMatchObject({ providerSessionId: historyId, linkedChannelId: native.id });
+  expect(linkedRow?.linkedChannelArchived).toBeUndefined();
+  expect((await list("?linked=1")).sessions.map((session) => session.id)).toEqual([linkedRow!.id]);
+
+  const restoredNative = await json<{ channel: ChannelRecord }>("agent-history/" + linkedRow!.id + "/restore", "POST", {
+    projectId: project.id, botId: "fixture",
+  });
+  expect(restoredNative.channel.id).toBe(native.id);
+  expect(instance.collabEngine.listChannels(true)).toHaveLength(channelCount);
+
+  expect(instance.collabEngine.archiveChannel(native.id)).toBe(true);
+  expect(instance.collabEngine.getChannel(native.id)?.session?.externalSessionId).toBeUndefined();
+  const archivedRow = (await list("?linked=1")).sessions[0];
+  expect(archivedRow).toMatchObject({ id: linkedRow!.id, linkedChannelId: native.id, linkedChannelArchived: true });
+  const restoredArchived = await json<{ channel: ChannelRecord }>("agent-history/" + linkedRow!.id + "/restore", "POST", {
+    projectId: project.id, botId: "fixture",
+  });
+  expect(restoredArchived.channel.id).toBe(native.id);
+  expect(instance.collabEngine.listChannels(true)).toHaveLength(channelCount);
+  expect(instance.collabEngine.getChannel(native.id)?.archived).toBe(false);
+  expect(instance.collabEngine.getChannel(native.id)?.session?.externalSessionId).toBe(historyId);
+
+  instance.collabEngine.resetChannelSession(native.id, { botId: "fixture", insertNotice: false });
+  expect((await list("?linked=1")).sessions).toHaveLength(0);
+  const resumed = await json<{ channel: ChannelRecord }>("agent-history/" + linkedRow!.id + "/restore", "POST", {
+    projectId: project.id, botId: "fixture",
+  });
+  expect(resumed.channel.id).not.toBe(native.id);
+  expect(resumed.channel.session?.linkedHistory).toMatchObject({
+    id: linkedRow!.id, agent: "codex", providerSessionId: historyId, cutoffMessageCount: 3,
+  });
+
+  await appendFile(filename, reply("user", "Added after resume") + reply("assistant", "Reply after resume"));
+  const beforeCutoff = await json<AgentHistoryTranscript>("agent-history/" + linkedRow!.id + "/messages?before=3");
+  expect(beforeCutoff.totalCount).toBe(3);
+  expect(beforeCutoff.messages.map((item) => item.content)).toEqual([
+    "First historical prompt", "First historical reply", "Second historical prompt",
+  ]);
 }, 45_000);

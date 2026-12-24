@@ -195,6 +195,24 @@
   background: var(--color-surface);
 }
 
+.agent-history-card-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0;
+}
+
+.agent-history-menu-btn {
+  flex-shrink: 0;
+  margin: var(--space-sm) var(--space-sm) 0 0;
+  color: var(--color-secondary);
+}
+
+.agent-history-menu-btn:hover,
+.agent-history-menu-btn.active {
+  color: var(--color-primary);
+}
+
 .agent-history-row {
   display: grid;
   gap: var(--space-xs);
@@ -313,17 +331,22 @@
   cursor: pointer;
 }
 
-.agent-history-actions {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-xs);
-  width: 100%;
-  min-width: 0;
-  padding: var(--space-sm) 0;
-  background: var(--color-surface);
+.agent-history-card-error {
+  margin: 0 var(--space-md) var(--space-md);
+}
+
+.agent-history-menu {
+  min-width: 210px;
+}
+
+.agent-history-menu-sep {
+  height: 1px;
+  margin: var(--space-xs) 0;
+  background: var(--color-border);
+}
+
+.agent-history-menu .danger {
+  margin-top: 0;
 }
 
 .agent-history-button {

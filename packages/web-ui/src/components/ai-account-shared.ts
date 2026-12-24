@@ -89,8 +89,9 @@ export function quotaBucketLabel(bucket: Pick<AiQuotaBucket, "label" | "group" |
       ? tAccounts("shared.quotaWindow.limit5h")
       : tAccounts("shared.quotaWindow.limitHours", { hrs });
   }
-  if (bucket.label.includes("限额")) {
-    return bucket.label.replace("限额", tAccounts("shared.quotaWindow.limit"));
+  const legacyWord = "\u9650\u989d";
+  if (bucket.label.includes(legacyWord)) {
+    return bucket.label.replace(legacyWord, tAccounts("shared.quotaWindow.limit"));
   }
   return bucket.label;
 }

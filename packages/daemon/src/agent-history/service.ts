@@ -13,8 +13,22 @@ import { canonicalDirectory, includesDirectory } from "./paths.js";
 import { HistoryReadError, withHistoryReader } from "./reader.js";
 import { resolveHistoryHome, type HistorySource, type SourceSession } from "./sources.js";
 
-const NATIVE_RUNTIMES = { codex: "codex-app", claude: "claude-sdk", opencode: "opencode" } as const;
-const HISTORY_ENV = { codex: "CODEX_HOME", claude: "CLAUDE_CONFIG_DIR", opencode: "XDG_DATA_HOME" } as const;
+const NATIVE_RUNTIMES = {
+  codex: "codex-app",
+  claude: "claude-sdk",
+  opencode: "opencode",
+  pi: "pi",
+  dsh: "dsh",
+  antigravity: "antigravity",
+} as const;
+const HISTORY_ENV = {
+  codex: "CODEX_HOME",
+  claude: "CLAUDE_CONFIG_DIR",
+  opencode: "XDG_DATA_HOME",
+  pi: "PI_CODING_AGENT_DIR",
+  dsh: "DSH_HOME",
+  antigravity: "ANTIGRAVITY_CLI_HOME",
+} as const;
 type Project = { id: string; root: string; host_id: string | null };
 type Location = { projectId: string; path: string; worktreePath?: string; branch?: string };
 type SourceState = ExternalAgentSessionRecord["sourceState"];
@@ -28,13 +42,14 @@ export interface HistoryRestoreBinding {
   providerSessionId: string;
   storageHome: string;
   title: string;
+  cutoffMessageCount: number;
 }
 type SessionRow = {
   id: string; agent: ExternalAgentName; source_key: string; source_path: string; fingerprint: string; state: SourceState;
   provider_session_id: string; title: string; first_prompt: string | null; last_preview: string | null;
   cwd: string | null; canonical_cwd: string | null; project_id: string | null; worktree_path: string | null;
   worktree_branch: string | null; created_at: string | null; updated_at: string; message_count: number;
-  total_tokens: number | null; channel_id: string | null;
+  total_tokens: number | null; channel_id: string | null; channel_archived: number | null;
 };
 type ListQuery = {
   scope: AgentHistoryScope; worktreePath?: string; query: string; agents: ExternalAgentName[];
@@ -45,7 +60,30 @@ const IDLE: AgentHistoryScan = { status: "idle", filesSeen: 0, sessionsSeen: 0, 
 const sessionOrder = "CASE src.state WHEN 'indexed' THEN 0 WHEN 'unreadable' THEN 1 ELSE 2 END, s.updated_at DESC, src.path";
 const sessionFrom = `FROM external_agent_sessions s JOIN external_agent_sources src ON src.path = s.source_path
   LEFT JOIN external_agent_session_links link ON link.external_session_id = s.id`;
-const sessionColumns = "s.*, src.agent, src.source_key, src.fingerprint, src.state, link.channel_id";
+const runtimeTypeForAgent = `CASE src.agent
+  WHEN 'codex' THEN 'codex-app'
+  WHEN 'claude' THEN 'claude-sdk'
+  ELSE src.agent
+END`;
+// Explicit history links win; otherwise match a native haoAgent session bound to the same
+// provider session. A reset old runtime row under an active channel must not match.
+const resolvedChannelId = `COALESCE(link.channel_id, (
+  SELECT x.candidate_channel FROM (
+    SELECT r.channel_id AS candidate_channel,
+      CASE WHEN r.status = 'active' AND c.archived = 0 THEN 0 ELSE 1 END AS active_rank,
+      CASE WHEN c.project_id IS s.project_id THEN 0 ELSE 1 END AS project_rank,
+      r.last_active_at AS last_active
+    FROM runtime_sessions r JOIN channels c ON c.id = r.channel_id
+    WHERE r.runtime_type = ${runtimeTypeForAgent}
+      AND r.external_session_id = s.provider_session_id
+      AND c.type = 'dm'
+      AND c.host_id IS NULL
+      AND ((r.status = 'active' AND c.archived = 0) OR (c.archived = 1 AND c.project_id IS s.project_id))
+  ) x
+  ORDER BY x.active_rank, x.project_rank, x.last_active DESC
+  LIMIT 1
+))`;
+const sessionColumns = `s.*, src.agent, src.source_key, src.fingerprint, src.state, ${resolvedChannelId} AS channel_id`;
 const publicText = (value: string | undefined, length: number) =>
   value ? redactSensitiveText(value).text.slice(0, length) : null;
 
@@ -58,6 +96,7 @@ function record(row: SessionRow): ExternalAgentSessionRecord {
     messageCount: row.message_count, totalTokens: row.total_tokens ?? undefined, sourceState: row.state,
     supportsNativeResume: row.state === "indexed" && Boolean(row.canonical_cwd && row.project_id),
     linkedChannelId: row.channel_id ?? undefined,
+    ...(row.channel_id && row.channel_archived === 1 ? { linkedChannelArchived: true } : {}),
   };
 }
 
@@ -344,8 +383,9 @@ export class AgentHistoryService {
     }
     this.assertOpen();
     const rows = this.db.prepare(`WITH ranked AS (SELECT ${sessionColumns},
-      ROW_NUMBER() OVER (PARTITION BY s.id ORDER BY ${sessionOrder}) AS row_number ${sessionFrom})
-      SELECT * FROM ranked WHERE ${predicates.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`)
+      ROW_NUMBER() OVER (PARTITION BY s.id ORDER BY ${sessionOrder}) AS row_number ${sessionFrom}),
+      resolved AS (SELECT ranked.*, COALESCE((SELECT c.archived FROM channels c WHERE c.id = ranked.channel_id), 0) AS channel_archived FROM ranked)
+      SELECT * FROM resolved WHERE ${predicates.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`)
       .all(...params, options.limit + 1) as SessionRow[];
     const page = rows.slice(0, options.limit);
     const tail = page.at(-1);
@@ -358,7 +398,9 @@ export class AgentHistoryService {
 
   private session(id: string): SessionRow {
     this.assertOpen();
-    const row = this.db.prepare(`SELECT ${sessionColumns} ${sessionFrom} WHERE s.id=? ORDER BY ${sessionOrder} LIMIT 1`).get(id) as SessionRow | undefined;
+    const row = this.db.prepare(`SELECT ${sessionColumns},
+      COALESCE((SELECT c.archived FROM channels c WHERE c.id = ${resolvedChannelId}), 0) AS channel_archived
+      ${sessionFrom} WHERE s.id=? ORDER BY ${sessionOrder} LIMIT 1`).get(id) as SessionRow | undefined;
     if (!row) throw new AgentHistoryError(404, "找不到这条历史会话，请刷新。");
     return row;
   }
@@ -379,8 +421,9 @@ export class AgentHistoryService {
     } catch (error) {
       if (error instanceof AgentHistoryError) throw error;
       const state = error instanceof HistoryReadError ? error.state : "unreadable";
-      // An OpenCode lookup can fail for one session while its shared database is still valid.
-      if (!this.stopping && error instanceof HistoryReadError && (row.agent !== "opencode" || state === "missing")) {
+      // Shared SQLite lookups (OpenCode, Antigravity) can fail for one session while the database is still valid.
+      if (!this.stopping && error instanceof HistoryReadError
+        && ((row.agent !== "opencode" && row.agent !== "antigravity") || state === "missing")) {
         this.db.prepare("UPDATE external_agent_sources SET state=? WHERE path=? AND fingerprint=?")
           .run(state, row.source_path, row.fingerprint);
       }
@@ -425,11 +468,12 @@ export class AgentHistoryService {
         throw new AgentHistoryError(409, "请在会话原来的项目工作树中恢复。");
       }
     }
-    await this.read(row, undefined, 1);
+    const probe = await this.read(row, undefined, 1);
     this.assertOpen();
     return {
       id, cwd: row.cwd, canonicalCwd: row.canonical_cwd, worktreeBranch: location.branch, runtimeType: NATIVE_RUNTIMES[row.agent],
       providerSessionId: row.provider_session_id, storageHome: row.source_key, title: row.title,
+      cutoffMessageCount: probe.totalCount,
     };
   }
 }
