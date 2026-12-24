@@ -241,6 +241,16 @@ it("reuses native runtime sessions, handles reset and unarchive, and records the
   expect(resumed.channel.session?.linkedHistory).toMatchObject({
     id: linkedRow!.id, agent: "codex", providerSessionId: historyId, cutoffMessageCount: 3,
   });
+  const reusable = instance.collabEngine.findReusableEmptyBotSession(
+    "fixture", "codex-app", undefined, { projectId: project.id, workspaceRoot: root },
+  );
+  expect(reusable?.id).not.toBe(resumed.channel.id);
+  expect(reusable?.session?.linkedHistory).toBeUndefined();
+  const freshAfterRestore = instance.collabEngine.createBotSession(
+    "fixture", { runtimeType: "codex-app", reuseEmpty: true, projectId: project.id },
+  );
+  expect(freshAfterRestore.id).not.toBe(resumed.channel.id);
+  expect(freshAfterRestore.session?.linkedHistory).toBeUndefined();
 
   await appendFile(filename, reply("user", "Added after resume") + reply("assistant", "Reply after resume"));
   const beforeCutoff = await json<AgentHistoryTranscript>("agent-history/" + linkedRow!.id + "/messages?before=3");

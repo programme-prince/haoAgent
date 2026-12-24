@@ -5,6 +5,7 @@ import {
   countTopLevelSessions,
   formatSubsessionToggleTitle,
   isBotPrimarySession,
+  isLinkedHistorySession,
   resolveBotClickSessionId,
   resolvePrimarySessionForChannel,
   resolveProjectSessionGrouping,
@@ -173,35 +174,15 @@ describe("sidebar-sessions helpers", () => {
     expect(searching.sessionListCanToggle).toBe(false);
   });
 
-  it("defaults project session grouping to bot and respects explicit worktree setting", () => {
-    expect(resolveProjectSessionGrouping(undefined)).toBe("bot");
-    expect(resolveProjectSessionGrouping({})).toBe("bot");
-    expect(resolveProjectSessionGrouping({ sessionGrouping: "bot" })).toBe("bot");
+  it("defaults project session grouping to flat and respects explicit worktree setting", () => {
+    expect(resolveProjectSessionGrouping(undefined)).toBe("flat");
+    expect(resolveProjectSessionGrouping({})).toBe("flat");
+    expect(resolveProjectSessionGrouping({ sessionGrouping: "bot" })).toBe("flat");
+    expect(resolveProjectSessionGrouping({ sessionGrouping: "flat" })).toBe("flat");
     expect(resolveProjectSessionGrouping({ sessionGrouping: "worktree" })).toBe("worktree");
   });
 
-  it("keeps single-bot project sessions flat and shows bot avatars only when not grouped by bot", () => {
-    const root = "D:\\Desktop\\Agent\\haoAgent";
-    const s1 = makeChannel({ id: "ch_p1", memberBotIds: ["haohao"], workspaceRoot: root });
-    const s2 = makeChannel({ id: "ch_p2", memberBotIds: ["haohao"], workspaceRoot: `${root}\\` });
-
-    const model = buildProjectSidebarModel({
-      project: { root },
-      allSessions: [s1, s2],
-      visibleRows: [s1, s2],
-    });
-    expect(model.hasWorktrees).toBe(false);
-    expect(model.showBotAvatars).toBe(true);
-    expect(model.hasMultipleBots).toBe(false);
-    expect(model.botGroups.map((g) => ({ botId: g.botId, ids: g.rows.map((r) => r.id) }))).toEqual([
-      { botId: "haohao", ids: ["ch_p1", "ch_p2"] },
-    ]);
-    expect(model.groups).toHaveLength(1);
-    expect(model.groups[0].key).toBe("main");
-    expect(model.groups[0].rows.map((r) => r.id)).toEqual(["ch_p1", "ch_p2"]);
-  });
-
-  it("groups multi-bot project sessions by bot and keeps child sub-sessions under their parent root's bot", () => {
+  it("keeps project sessions from multiple bots in one flat list", () => {
     const root = "D:\\Desktop\\Agent\\haoAgent";
     const a1 = makeChannel({ id: "ch_a1", memberBotIds: ["haohao"], workspaceRoot: root });
     const b1 = makeChannel({ id: "ch_b1", memberBotIds: ["maomao"], workspaceRoot: root });
@@ -225,15 +206,12 @@ describe("sidebar-sessions helpers", () => {
       visibleRows: [a1, a1Sub, b1, a2],
     });
     expect(model.hasWorktrees).toBe(false);
-    expect(model.showBotAvatars).toBe(false);
-    expect(model.hasMultipleBots).toBe(true);
-    expect(model.botGroups.map((g) => ({ botId: g.botId, ids: g.rows.map((r) => r.id) }))).toEqual([
-      { botId: "haohao", ids: ["ch_a1", "ch_a1_sub", "ch_a2"] },
-      { botId: "maomao", ids: ["ch_b1"] },
-    ]);
+    expect(model.groups).toHaveLength(1);
+    expect(model.groups[0].key).toBe("main");
+    expect(model.groups[0].rows.map((r) => r.id)).toEqual(["ch_a1", "ch_a1_sub", "ch_b1", "ch_a2"]);
   });
 
-  it("groups by worktree with main directory first and categorizes bots inside each worktree group", () => {
+  it("groups by worktree with main directory first and keeps rows flat inside each group", () => {
     const root = "D:\\Desktop\\Agent\\haoAgent";
     const wtA = makeChannel({
       id: "ch_wt_a",
@@ -264,40 +242,48 @@ describe("sidebar-sessions helpers", () => {
       visibleRows: [wtA, mainSessionA, mainSessionB, wtB],
     });
     expect(model.hasWorktrees).toBe(true);
-    expect(model.showBotAvatars).toBe(false);
-    expect(model.hasMultipleBots).toBe(true);
     expect(model.groups.map((g) => ({
       label: g.label,
       isWorktree: g.isWorktree,
-      hasMultipleBots: g.hasMultipleBots,
       ids: g.rows.map((r) => r.id),
-      bots: g.botGroups.map((bg) => ({ botId: bg.botId, ids: bg.rows.map((r) => r.id) })),
     }))).toEqual([
       {
         label: "主目录",
         isWorktree: false,
-        hasMultipleBots: true,
         ids: ["ch_main_a", "ch_main_b"],
-        bots: [
-          { botId: "maomao", ids: ["ch_main_a"] },
-          { botId: "haohao", ids: ["ch_main_b"] },
-        ],
       },
       {
         label: "feat/ui",
         isWorktree: true,
-        hasMultipleBots: false,
         ids: ["ch_wt_a"],
-        bots: [{ botId: "haohao", ids: ["ch_wt_a"] }],
       },
       {
         label: "fix/api",
         isWorktree: true,
-        hasMultipleBots: false,
         ids: ["ch_wt_b"],
-        bots: [{ botId: "haohao", ids: ["ch_wt_b"] }],
       },
     ]);
+  });
+
+  it("identifies sessions restored from external agent history so they can hide Bot avatars", () => {
+    const now = "2026-12-08T10:00:00.000Z";
+    const linked = makeChannel({
+      id: "ch_ext",
+      session: {
+        runtimeType: "claude-sdk",
+        approvalPolicy: "auto-safe",
+        primary: true,
+        busy: false,
+        linkedHistory: { id: "ahs_linked", agent: "claude", providerSessionId: "provider-1", linkedAt: now },
+      },
+    });
+    const native = makeChannel({
+      id: "ch_native",
+      session: { runtimeType: "claude-sdk", approvalPolicy: "auto-safe", primary: true, busy: false },
+    });
+    expect(isLinkedHistorySession(linked)).toBe(true);
+    expect(isLinkedHistorySession(native)).toBe(false);
+    expect(isLinkedHistorySession(makeChannel({ id: "ch_plain" }))).toBe(false);
   });
 
   it("slices collapsed project sessions to 5 top-level roots and keeps each root's sub-sessions grouped for logo strips", () => {

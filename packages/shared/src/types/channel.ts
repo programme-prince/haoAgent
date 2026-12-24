@@ -96,7 +96,8 @@ export const ProjectPreferencesSchema = z.object({
   botId: z.string().min(1).max(128).optional(),
   runtime: InteractiveRuntimeTypeSchema.optional(),
   directory: z.enum(["current", "new"]).optional(),
-  sessionGrouping: z.enum(["bot", "worktree"]).optional(),
+  // "bot" is a legacy value from when project sessions could be grouped by Bot; it now renders flat.
+  sessionGrouping: z.enum(["bot", "flat", "worktree"]).optional(),
 }).strict();
 export const UpdateProjectSchema = z.object({
   name: z.string().trim().min(1).max(100), preferences: ProjectPreferencesSchema,

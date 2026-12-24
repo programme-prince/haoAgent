@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getModelReasoningEffortOptions,
@@ -14,7 +14,7 @@ import {
 import { isRemoteCli, remoteChoices, useRemotePool, type SessionWorkspace } from "../remote-cli.js";
 import { api } from "../api.js";
 import { localizeAuthDetail } from "../i18n/daemon-compat.js";
-import { IconArrowDown, IconArrowUp, IconCheck, IconChevronRight, IconClock, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconSubSession, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
+import { IconArrowDown, IconArrowUp, IconCheck, IconChevronRight, IconClock, IconClose, IconEdit, IconEye, IconFilter, IconFolder, IconGitFork, IconGlobe, IconListTree, IconMoreHorizontal, IconPlus, IconRefresh, IconSearch, IconSettings, IconTerminal, IconTrash, RuntimeBrandIcon } from "../icons.js";
 import { Collapsible } from "./Collapsible.js";
 import { InlineRenameInput, type InlineRenameTarget } from "./InlineRenameInput.js";
 import { SidebarMenu } from "./SidebarActions.js";
@@ -28,10 +28,10 @@ import {
   countTopLevelSessions,
   formatSubsessionToggleTitle,
   getProjectWorktreeGroupKey,
+  isLinkedHistorySession,
   resolveProjectSessionGrouping,
   resolveRootSubsessionState,
   sliceVisibleProjectSessions,
-  type ProjectBotSessionGroup,
 } from "../sidebar-sessions.js";
 import "./projects.css";
 
@@ -75,8 +75,16 @@ export function ProjectSidebar(props: {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
-  const [collapsedWorktrees, setCollapsedWorktrees] = useState<Record<string, boolean>>({});
-  const [collapsedBotGroups, setCollapsedBotGroups] = useState<Record<string, boolean>>({});
+  const [collapsedWorktrees, setCollapsedWorktrees] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("haoagent:collapsedProjectWorktrees");
+      const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      return Object.fromEntries(Object.entries(parsed).filter(([, collapsed]) => collapsed === true));
+    } catch {
+      return {};
+    }
+  });
   const [subsessionOverrides, setSubsessionOverrides] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [sort, setSort] = useState(false);
@@ -87,36 +95,64 @@ export function ProjectSidebar(props: {
   const remoteHostById = new Map((props.remoteHosts ?? []).map(h => [h.id, h]));
   const toggleSessionList = (key: string) =>
     setExpandedSessionLists(prev => ({ ...prev, [key]: !prev[key] }));
+  // Collapsing a project or worktree group resets any "view all" expansion inside it,
+  // so reopening the group starts from the compact list again.
+  const resetExpandedSessionLists = (scopeKey?: string) =>
+    setExpandedSessionLists(prev => {
+      if (!scopeKey) return Object.keys(prev).length ? {} : prev;
+      const prefix = `${scopeKey}:`;
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(prev)) {
+        if (key === scopeKey || key.startsWith(prefix)) {
+          changed = true;
+        } else {
+          next[key] = value;
+        }
+      }
+      return changed ? next : prev;
+    });
   const { active, query } = props;
+  useEffect(() => {
+    try {
+      localStorage.setItem("haoagent:collapsedProjectWorktrees", JSON.stringify(collapsedWorktrees));
+    } catch {
+      // ignore storage errors
+    }
+  }, [collapsedWorktrees]);
+  const lastAutoExpandedActiveRef = useRef<string | null>(null);
   useEffect(() => {
     setSubsessionOverrides({});
   }, [active?.id]);
   useEffect(() => {
-    const id = active?.projectId;
-    if (!id || !active || active.type !== "dm") return;
+    if (!active) return;
+    const id = active.projectId;
+    const isInitial = lastAutoExpandedActiveRef.current === null;
+    if (!id || active.type !== "dm") {
+      lastAutoExpandedActiveRef.current = active.id;
+      return;
+    }
     setOpen(true);
     setExpanded(prev => ({ ...prev, [id]: true }));
     const project = props.projects.find(p => p.id === id);
     if (!project) return;
+    // On initial load, respect the user's persisted collapsed state; only auto-open
+    // the active session's worktree when the active session actually changes.
+    if (isInitial) {
+      lastAutoExpandedActiveRef.current = active.id;
+      return;
+    }
+    if (lastAutoExpandedActiveRef.current === active.id) return;
+    lastAutoExpandedActiveRef.current = active.id;
     const worktreeKey = getProjectWorktreeGroupKey(project.root, active).key;
     const groupKey = `${id}:${worktreeKey}`;
-    setCollapsedWorktrees(prev => (prev[groupKey] ? { ...prev, [groupKey]: false } : prev));
-    let rootChannel = active;
-    const seen = new Set<string>([rootChannel.id]);
-    while (rootChannel.session?.parentSessionId) {
-      const parent = props.channels.find(c => c.id === rootChannel.session?.parentSessionId && c.projectId === id);
-      if (!parent || seen.has(parent.id)) break;
-      seen.add(parent.id);
-      rootChannel = parent;
-    }
-    const botKey = rootChannel.memberBotIds[0] ? `bot:${rootChannel.memberBotIds[0]}` : "bot:unknown";
-    const flatBotKey = `${id}:${botKey}`;
-    const nestedBotKey = `${groupKey}:${botKey}`;
-    setCollapsedBotGroups(prev => {
-      if (!prev[flatBotKey] && !prev[nestedBotKey]) return prev;
-      return { ...prev, [flatBotKey]: false, [nestedBotKey]: false };
+    setCollapsedWorktrees(prev => {
+      if (!prev[groupKey]) return prev;
+      const next = { ...prev };
+      delete next[groupKey];
+      return next;
     });
-  }, [active?.id, active?.type, active?.projectId, active?.workspaceRoot, active?.worktreeBranch, props.projects, props.channels]);
+  }, [active?.id, active?.type, active?.projectId, active?.workspaceRoot, active?.worktreeBranch, props.projects]);
   const matches = (s: string) => s.toLowerCase().includes(query);
   const sessions = props.channels.filter(c => c.type === "dm" && c.projectId);
   const visibleProjects = props.projects.filter(p => showHidden || !p.preferences?.hidden);
@@ -130,7 +166,7 @@ export function ProjectSidebar(props: {
       : all.filter(c =>
           matches(c.name) ||
           matches(c.worktreeBranch || "") ||
-          matches(botById.get(c.memberBotIds[0])?.name || "")
+          (!isLinkedHistorySession(c) && matches(botById.get(c.memberBotIds[0])?.name || ""))
         );
     if (!direct && !visible.length) return [];
     const roots = all.filter(c => !c.session?.parentSessionId || !all.some(p => p.id === c.session?.parentSessionId));
@@ -141,16 +177,15 @@ export function ProjectSidebar(props: {
     });
     const create = () => props.onNew({ kind: "project", project });
     const shown = expanded[project.id] || !!query;
-    const { groups, hasWorktrees, botGroups, hasMultipleBots } = buildProjectSidebarModel({
+    const { groups, hasWorktrees } = buildProjectSidebarModel({
       project,
       allSessions: all,
       visibleRows: rows,
     });
     const renderProjectSession = (
       c: ChannelRecord,
-      indentLevel: 0 | 1 | 2,
+      indentLevel: 0 | 1,
       inWorktreeGroup: boolean,
-      inBotGroup: boolean,
       subsessionInfo?: {
         count: number;
         isOpen: boolean;
@@ -161,22 +196,22 @@ export function ProjectSidebar(props: {
       },
     ) => {
       const bot = botById.get(c.memberBotIds[0]);
+      const external = isLinkedHistorySession(c);
       const rt = c.session?.runtimeType;
       const isChild = Boolean(c.session?.parentSessionId);
       const isRenaming = props.inlineRename?.kind === "channel" && props.inlineRename.id === c.id;
-      const indentClass = indentLevel === 2 ? "in-nested-group" : indentLevel === 1 ? "in-group" : "";
+      const indentClass = indentLevel === 1 ? "in-group" : "";
+      const restoredTitle = external ? t("sidebar.restoredTitle") : undefined;
       const tooltipParts = [
-        bot?.name,
+        external ? restoredTitle : bot?.name,
         c.worktreeBranch,
         c.hostId ? (isRemoteCli(c) ? t("sidebar.remoteCli") : t("sidebar.localProxy")) : undefined,
         c.name,
       ].filter(Boolean);
-      const iconEl = inBotGroup ? (
-        isChild ? (
-          <span className="project-session-type-icon sub" aria-hidden="true">
-            <IconSubSession size={12.5} />
-          </span>
-        ) : null
+      const iconEl = external ? (
+        <span className="project-session-restored-avatar" role="img" title={restoredTitle} aria-label={restoredTitle}>
+          <IconRefresh size={11} />
+        </span>
       ) : (
         <span className="project-session-avatar" title={bot?.name}>
           <BotAvatar value={bot?.avatar} size="xs" />
@@ -285,9 +320,8 @@ export function ProjectSidebar(props: {
     };
     const renderVisibleRoot = (
       c: ChannelRecord,
-      indentLevel: 0 | 1 | 2,
+      indentLevel: 0 | 1,
       inWorktreeGroup: boolean,
-      inBotGroup: boolean,
       slice: {
         descendantIdsByRoot: Record<string, string[]>;
       },
@@ -305,13 +339,12 @@ export function ProjectSidebar(props: {
             manualOverride: subsessionOverrides[c.id],
           })
         : null;
-      const stripIndentClass = indentLevel === 2 ? "in-nested-group" : indentLevel === 1 ? "in-group" : "";
+      const stripIndentClass = indentLevel === 1 ? "in-group" : "";
       return <React.Fragment key={c.id}>
         {renderProjectSession(
           c,
           indentLevel,
           inWorktreeGroup,
-          inBotGroup,
           subState
             ? {
                 count: childSessions.length,
@@ -344,9 +377,8 @@ export function ProjectSidebar(props: {
     const renderSessionSlice = (
       sliceRows: ChannelRecord[],
       sliceKey: string,
-      indentLevel: 0 | 1 | 2,
+      indentLevel: 0 | 1,
       inWorktreeGroup: boolean,
-      inBotGroup: boolean,
     ) => {
       const showAll = Boolean(query || expandedSessionLists[sliceKey]);
       const slice = sliceVisibleProjectSessions({
@@ -355,9 +387,9 @@ export function ProjectSidebar(props: {
         queryActive: Boolean(query),
       });
       const { visibleRoots, hiddenSessionCount, sessionListCanToggle } = slice;
-      const moreIndentClass = indentLevel === 2 ? "in-nested-group" : indentLevel === 1 ? "in-group" : "";
+      const moreIndentClass = indentLevel === 1 ? "in-group" : "";
       return <>
-        {visibleRoots.map(c => renderVisibleRoot(c, indentLevel, inWorktreeGroup, inBotGroup, slice))}
+        {visibleRoots.map(c => renderVisibleRoot(c, indentLevel, inWorktreeGroup, slice))}
         {sessionListCanToggle && (
           <button
             type="button"
@@ -372,38 +404,6 @@ export function ProjectSidebar(props: {
         )}
       </>;
     };
-    const renderBotGroups = (
-      groupsByBot: ProjectBotSessionGroup[],
-      scopeKey: string,
-      inWorktreeGroup: boolean,
-    ) => groupsByBot.map(botGroup => {
-      const bot = botById.get(botGroup.botId);
-      const botLabel = bot?.name || botGroup.botId || t("sidebar.unknownBot");
-      const botGroupKey = `${scopeKey}:${botGroup.key}`;
-      const hasActiveInBotGroup = botGroup.rows.some(r => r.id === active?.id);
-      const botGroupOpen = !collapsedBotGroups[botGroupKey] || !!query;
-      const botGroupHasAttention = !botGroupOpen && botGroup.rows.some(r => props.attention.has(r.id));
-      const botGroupHasBusy = !botGroupOpen && botGroup.rows.some(r => Boolean(r.session?.busy));
-      const rootCount = countTopLevelSessions(botGroup.rows);
-      return <div key={botGroupKey} className={`project-bot-group ${inWorktreeGroup ? "in-worktree" : ""}`}>
-        <button
-          type="button"
-          className={`project-bot-toggle ${inWorktreeGroup ? "in-worktree" : ""} ${!botGroupOpen && hasActiveInBotGroup ? "active" : ""} ${botGroupHasBusy ? "is-busy" : ""}`}
-          title={botGroupHasBusy ? t("sidebar.botSessionsTitleBusy", { name: botLabel, count: rootCount }) : t("sidebar.botSessionsTitle", { name: botLabel, count: rootCount })}
-          aria-expanded={botGroupOpen}
-          onClick={() => setCollapsedBotGroups(prev => ({ ...prev, [botGroupKey]: botGroupOpen }))}
-        >
-          <IconChevronRight size={11} className={`disclosure-chevron ${botGroupOpen ? "open" : ""}`} />
-          <span className="project-bot-toggle-avatar" aria-hidden="true">
-            <BotAvatar value={bot?.avatar} size="xs" />
-          </span>
-          <span className="project-text">{botLabel}</span>
-          {botGroupHasAttention && <span className="session-unread-dot" />}
-          <span className="project-worktree-count">{rootCount}</span>
-        </button>
-        {botGroupOpen && renderSessionSlice(botGroup.rows, botGroupKey, inWorktreeGroup ? 2 : 1, inWorktreeGroup, true)}
-      </div>;
-    });
     const sessionGrouping = resolveProjectSessionGrouping(project.preferences);
     const useWorktreeGrouping = sessionGrouping === "worktree" && groups.length > 0;
     const isRenamingProject = props.inlineRename?.kind === "project" && props.inlineRename.id === project.id;
@@ -518,7 +518,11 @@ export function ProjectSidebar(props: {
         )}
         {!shown && all.some(c => props.attention.has(c.id)) && <span className="session-unread-dot" />}
         {!!all.length && !query && <button type="button" className="sec-add-btn project-action" aria-label={t("sidebar.toggleProjectAria", { name: project.name })} aria-expanded={!!shown}
-          onClick={() => setExpanded(prev => ({ ...prev, [project.id]: !shown }))}>
+          onClick={() => {
+            const nextShown = !shown;
+            setExpanded(prev => ({ ...prev, [project.id]: nextShown }));
+            if (!nextShown) resetExpandedSessionLists(project.id);
+          }}>
           <IconChevronRight size={12} className={`disclosure-chevron ${shown ? "open" : ""}`} />
         </button>}
         <SidebarMenu className="project-action" title={t("sidebar.projectActionsTitle", { name: project.name })} icon={<IconMoreHorizontal />} entries={[
@@ -569,7 +573,18 @@ export function ProjectSidebar(props: {
           <button type="button" className={`project-worktree-toggle ${!groupOpen && hasActiveInGroup ? "active" : ""} ${groupHasBusy ? "is-busy" : ""}`}
             title={`${group.label}\n${group.workspaceRoot}${groupHasBusy ? `\n${t("sidebar.hasRunningSession")}` : ""}`}
             aria-expanded={groupOpen}
-            onClick={() => setCollapsedWorktrees(prev => ({ ...prev, [groupKey]: groupOpen }))}>
+            onClick={() => {
+              setCollapsedWorktrees(prev => {
+                if (!groupOpen) {
+                  if (!prev[groupKey]) return prev;
+                  const next = { ...prev };
+                  delete next[groupKey];
+                  return next;
+                }
+                return { ...prev, [groupKey]: true };
+              });
+              if (groupOpen) resetExpandedSessionLists(groupKey);
+            }}>
             <IconChevronRight size={11} className={`disclosure-chevron ${groupOpen ? "open" : ""}`} />
             {group.isWorktree ? <IconGitFork size={12} /> : <IconFolder size={12} />}
             <span className="project-text">{group.label}</span>
@@ -578,22 +593,17 @@ export function ProjectSidebar(props: {
               : groupHasBusy && <span className="activity-spinner" title={t("sidebar.running")} aria-label={t("sidebar.running")} />}
             <span className="project-worktree-count">{countTopLevelSessions(group.rows)}</span>
           </button>
-          {groupOpen && (
-            group.hasMultipleBots
-              ? renderBotGroups(group.botGroups, groupKey, true)
-              : renderSessionSlice(group.rows, groupKey, 1, true, false)
-          )}
+          {groupOpen && renderSessionSlice(group.rows, groupKey, 1, true)}
         </div>;
-      }) : (
-        hasMultipleBots
-          ? renderBotGroups(botGroups, project.id, false)
-          : renderSessionSlice(rows, project.id, 0, false, false)
-      ))}
+      }) : renderSessionSlice(rows, project.id, 0, false))}
     </div>];
   });
   return <>
     <div className="sec-header">
-      <button type="button" className="sec-toggle" aria-expanded={open || !!query} onClick={() => setOpen(!open)}>
+      <button type="button" className="sec-toggle" aria-expanded={open || !!query} onClick={() => {
+        if (open) resetExpandedSessionLists();
+        setOpen(!open);
+      }}>
         <IconChevronRight size={12} className={`disclosure-chevron ${open || query ? "open" : ""}`} />{tc("sidebar.projects")}
       </button>
       <div className="sec-actions">
@@ -602,6 +612,7 @@ export function ProjectSidebar(props: {
           { label: tc("sidebar.showHiddenProjects"), checked: showHidden, icon: <IconEye />, run: () => { setOpen(true); setShowHidden(!showHidden); } },
           { label: anyExpanded ? tc("sidebar.collapseAllProjects") : tc("sidebar.expandAllProjects"), icon: <IconChevronRight />, run: () => {
             setOpen(true); setExpanded(anyExpanded ? {} : Object.fromEntries(visibleProjects.map(p => [p.id, true])));
+            if (anyExpanded) resetExpandedSessionLists();
           } },
         ]} />
         <button className="sec-add-btn" title={t("sidebar.addProjectTitle")} aria-label={t("sidebar.addProjectAria")} onClick={() => props.onNew({ kind: "add" })}><IconFolder /></button>

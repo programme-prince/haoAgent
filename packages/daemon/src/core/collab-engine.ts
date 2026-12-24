@@ -858,7 +858,11 @@ export class CollabEngine implements HubBackendBridge {
         channel.session?.runtimeType === runtimeType &&
         channel.session?.parentSessionId === parentSessionId &&
         channel.id !== `ch_dm_${botId}` &&
-        !channel.session?.busy
+        !channel.session?.busy &&
+        // Sessions resumed from an external transcript or bound to an existing provider
+        // session are not truly empty; reusing one would hijack the restored conversation.
+        !channel.session?.linkedHistory &&
+        !channel.session?.externalSessionId
     );
     const sorted = candidates.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const countStmt = this.db.prepare("SELECT COUNT(*) as cnt FROM messages WHERE channel_id = ?");
