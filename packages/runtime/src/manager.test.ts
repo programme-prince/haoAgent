@@ -310,7 +310,13 @@ describe("RuntimeManager CLI install/update", () => {
   it("installs from the official registry when the configured mirror lags behind", async () => {
     vi.stubEnv("HAOAGENT_TEST_REGISTRY", "https://registry.npmmirror.com");
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const version = String(input).includes("registry.npmmirror.com") ? "0.178.0" : "0.179.0";
+      // Compare the parsed URL origin so the host cannot be spoofed by an
+      // occurrence of the mirror name elsewhere in the URL
+      // (CodeQL js/incomplete-url-substring-sanitization).
+      const origin = (() => {
+        try { return new URL(String(input)).origin; } catch { return ""; }
+      })();
+      const version = origin === "https://registry.npmmirror.com" ? "0.178.0" : "0.179.0";
       return new Response(JSON.stringify({ version }));
     }));
     const { shim } = await fakeNpmInstall("@openai/codex", "codex");

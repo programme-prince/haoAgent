@@ -117,9 +117,13 @@ export function useRemoteHosts(onTerminalOperation: (op: TerminalBotOperationReq
           case "ssh.ack":
             waiting.get(event.id)?.(event.error, event.result);
             break;
-          case "ssh.terminal_op_requested":
-            operation.current(event.op);
+          case "ssh.terminal_op_requested": {
+            // Guarded via typeof so the call target is statically known
+            // (CodeQL js/unvalidated-dynamic-method-call).
+            const handler = operation.current;
+            if (typeof handler === "function") handler(event.op);
             break;
+          }
         }
       };
       ws.onclose = () => {

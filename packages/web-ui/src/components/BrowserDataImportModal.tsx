@@ -19,6 +19,7 @@ import {
   IconSearch,
 } from "../icons.js";
 import {
+  describeImportSource,
   formatImportTimestamp,
   loadLastBrowserImport,
   saveLastBrowserImport,
@@ -201,7 +202,8 @@ export function BrowserDataImportModal(props: {
         const format = res.format || "file";
         props.onToast(t("import.cookieFile.toastSuccess", { format: res.format, imported: res.imported }));
         recordImport({
-          sourceLabel: t("import.cookieFile.sourceLabel", { format }),
+          sourceKind: "cookie-file",
+          sourceFormat: format,
           importedAt: Date.now(),
           cookiesImported: res.imported,
         });
@@ -244,7 +246,7 @@ export function BrowserDataImportModal(props: {
         const count = res.imported > 0 ? Math.floor(res.imported) >>> 0 : 0;
         props.onToast(t("import.passwordCsv.toastSuccess", { count }));
         recordImport({
-          sourceLabel: t("import.passwordCsv.sourceLabel"),
+          sourceKind: "password-csv",
           importedAt: Date.now(),
           autofillImported: count,
         });
@@ -303,7 +305,9 @@ export function BrowserDataImportModal(props: {
               ? Math.max(0, Math.floor(res.passwords.v20SkippedCount)) >>> 0
               : undefined;
           recordImport({
-            sourceLabel: `${selectedProfile.browserName} ${selectedProfile.displayName}`,
+            sourceKind: "profile",
+            sourceBrowser: selectedProfile.browserName,
+            sourceProfile: selectedProfile.displayName,
             importedAt: Date.now(),
             cookiesImported: res.cookies?.imported,
             cookiesV20Skipped: res.cookies?.v20SkippedCount,
@@ -424,7 +428,7 @@ export function BrowserDataImportModal(props: {
               {lastImport && (
                 <div className="browser-import-last-record">
                   <div className="browser-import-last-head">
-                    <span className="browser-import-last-title">{t("import.lastRecord.title", { sourceLabel: lastImport.sourceLabel })}</span>
+                    <span className="browser-import-last-title">{t("import.lastRecord.title", { sourceLabel: describeImportSource(lastImport, t) })}</span>
                     <span className="browser-import-last-time mono">{formatImportTimestamp(lastImport.importedAt)}</span>
                   </div>
                   <div className="browser-import-last-counts">

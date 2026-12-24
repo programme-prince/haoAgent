@@ -25,7 +25,11 @@ export interface StoredCustomApiConfig {
 }
 
 export function normalizeCustomBaseUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+  // Trailing-slash strip without regex: avoids polynomial backtracking
+  // (CodeQL js/polynomial-redos) on inputs of repeated '/'.
+  let out = raw.trim();
+  while (out.endsWith("/")) out = out.slice(0, -1);
+  return out;
 }
 
 export function extractBaseUrlHost(raw: string): string {

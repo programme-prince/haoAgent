@@ -203,15 +203,29 @@ export function createRemoteWorkspaceFs(sftp: SFTPWrapper): WorkspaceFs {
   };
 }
 
+/**
+ * Strips leading and trailing slashes without regex. Kept regex-free so
+ * adversarial inputs made of repeated '/' cannot trigger polynomial
+ * backtracking (CodeQL js/polynomial-redos).
+ */
+export function stripEdgeSlashes(value: string): string {
+  let out = value;
+  while (out.startsWith("/")) out = out.slice(1);
+  while (out.endsWith("/")) out = out.slice(0, -1);
+  return out;
+}
+
 /** Validates and joins a relative path strictly inside a POSIX remote project root. */
 export function resolveSafeRemotePath(rootDir: string, relPath: string): string | null {
   if (!validRemoteCwd(rootDir)) return null;
   if (typeof relPath !== "string" || /[\\\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(relPath)) return null;
-  const cleaned = relPath.replace(/^\/+/, "").replace(/\/+$/, "");
+  const cleaned = stripEdgeSlashes(relPath);
   if (!cleaned) return null;
   const parts = cleaned.split("/");
   if (parts.some((p) => !p || p === "." || p === "..")) return null;
-  const normRoot = rootDir.replace(/\/+$/, "") || "/";
+  let normRoot = rootDir;
+  while (normRoot.endsWith("/")) normRoot = normRoot.slice(0, -1);
+  normRoot = normRoot || "/";
   const joined = path.posix.join(normRoot, cleaned);
   if (joined === normRoot || !joined.startsWith(normRoot === "/" ? "/" : `${normRoot}/`)) return null;
   return joined;

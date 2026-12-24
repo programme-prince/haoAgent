@@ -83,12 +83,18 @@ export async function findNpmPrefix(binaryPath: string, packageName: string, bin
 }
 
 export function npmInstallCommand(packageName: string, prefix?: string, registry?: string): InstallCommand {
+  // The prefix is a filesystem path discovered by CLI probing. It is expanded by
+  // cmd.exe via %HAOAGENT_RUNTIME_NPM_PREFIX%, so a value containing quotes or
+  // newlines could escape the surrounding quotes and inject commands
+  // (CodeQL js/shell-command-injection-from-environment). Only plain absolute
+  // paths are accepted; anything else falls back to npm's default global prefix.
+  const safePrefix = prefix && path.isAbsolute(prefix) && !/["\r\n]/.test(prefix) ? prefix : undefined;
   const args = [
     "install", "-g", packageName,
-    ...(prefix ? ["--prefix", prefix] : []),
+    ...(safePrefix ? ["--prefix", safePrefix] : []),
     ...(registry ? ["--registry", registry] : []),
   ];
-  const command = `npm ${args.slice(0, 3).join(" ")}${prefix ? ` --prefix "${prefix}"` : ""}${
+  const command = `npm ${args.slice(0, 3).join(" ")}${safePrefix ? ` --prefix "${safePrefix}"` : ""}${
     registry ? ` --registry ${registry}` : ""
   }`;
   if (process.platform !== "win32") {
@@ -101,11 +107,11 @@ export function npmInstallCommand(packageName: string, prefix?: string, registry
     command,
     shell: "cmd.exe",
     shellArgs: ["/d", "/v:off", "/s", "/c", "npm", ...args.slice(0, 3),
-      ...(prefix ? ["--prefix", '"%HAOAGENT_RUNTIME_NPM_PREFIX%"'] : []),
+      ...(safePrefix ? ["--prefix", '"%HAOAGENT_RUNTIME_NPM_PREFIX%"'] : []),
       ...(registry ? ["--registry", registry] : [])],
     options: {
       windowsVerbatimArguments: true,
-      env: { ...process.env, HAOAGENT_RUNTIME_NPM_PREFIX: prefix?.endsWith(path.sep) ? prefix + "." : prefix },
+      env: { ...process.env, HAOAGENT_RUNTIME_NPM_PREFIX: safePrefix?.endsWith(path.sep) ? safePrefix + "." : safePrefix },
     },
   };
 }
