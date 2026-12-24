@@ -143,6 +143,27 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
     },
     fallbackReasoningEfforts: [],
   },
+  dsh: {
+    type: "dsh",
+    displayName: "DeepSeek Harness",
+    shortLabel: "DeepSeek Harness",
+    capabilities: {
+      interactive: true,
+      // DSH ACP only provides one-shot allow/deny permission options.
+      // `auto-safe` lacks a safety classifier for now and is normalized to `ask-all`.
+      supportedApprovalPolicies: ["ask-all", "full-auto"],
+      nativeAutoApproval: false,
+      supportsReviewOnly: false,
+      supportsNativeContextUsage: false,
+      supportsSessionResume: true,
+      supportsPlanUpdate: false,
+      supportsHostApproval: true,
+      supportsLiveToolOutput: false,
+      turnAggregatedUsage: true,
+      supportsPerRequestTps: false,
+    },
+    fallbackReasoningEfforts: [],
+  },
   acp: {
     type: "acp",
     displayName: "ACP 标准协议智能体",

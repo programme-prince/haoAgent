@@ -1,0 +1,863 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * Mutable execFile implementation shared with the hoisted module mock below.
+ * `dsh.ts` binds `promisify(execFile)` at import time, so tests can only swap the
+ * behavior through this hoisted state — late `vi.spyOn` calls would be too late.
+ */
+const execFileState = vi.hoisted(() => ({
+  impl:
+    null as null | ((
+      bin: string,
+      args: string[],
+      cb: (err: Error | null, stdout?: string, stderr?: string) => void
+    ) => void),
+}));
+
+const PROBE_TEXT = "Agent Client Protocol (profile acp)\ndsh 0.4.2\n";
+
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  execFile: Object.assign(
+    (
+      bin: string,
+      args: string[],
+      _opts: Record<string, unknown> | undefined,
+      cb: (err: Error | null, stdout?: string, stderr?: string) => void
+    ) => {
+      if (execFileState.impl) {
+        execFileState.impl(bin, args, cb);
+        return;
+      }
+      if (args.includes("--version") || args.includes("--help")) {
+        cb(null, PROBE_TEXT, "");
+      } else {
+        cb(null, "", "");
+      }
+    },
+    {
+      // `promisify(execFile)` in dsh.ts picks the custom impl via this Symbol key.
+      // `Symbol.for` keeps the factory self-contained (vi.mock is hoisted above imports).
+      // The custom function receives the original call arguments — forward them intact.
+      [Symbol.for("nodejs.util.promisify.custom")]: (
+        bin: string,
+        args: string[] = [],
+        _opts?: Record<string, unknown>
+      ) => {
+        if (execFileState.impl) {
+          return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+            execFileState.impl!(bin, args, (err, stdout, stderr) =>
+              err ? reject(err) : resolve({ stdout: stdout ?? "", stderr: stderr ?? "" })
+            );
+          });
+        }
+        if (args.includes("--version") || args.includes("--help")) {
+          return Promise.resolve({ stdout: PROBE_TEXT, stderr: "" });
+        }
+        return Promise.resolve({ stdout: "", stderr: "" });
+      },
+    }
+  ),
+}));
+import { RUNTIME_METADATA, type RuntimeEvent } from "@haoagent/shared";
+import type { StartSessionOptions } from "../interface.js";
+import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
+import * as processTools from "../shared/process.js";
+import type { ProcessTransport, SpawnedTransportProcess } from "../transport.js";
+import {
+  parseAcpConfigOptions,
+  selectPermissionOutcome,
+  type AcpRuntimeSession,
+} from "./acp-client.js";
+import {
+  absolutizeMcpCommands,
+  clearDshModelsCache,
+  dshPermissionModeEnv,
+  DshAdapter,
+  findDshDesktopExecutable,
+  getCachedDshModels,
+} from "./dsh.js";
+
+const FLASH_OFFICIAL = '["deepseek-official","deepseek-v4-flash"]';
+const PRO_OFFICIAL = '["deepseek-official","deepseek-v4-pro"]';
+
+function sampleConfigOptions(currentModel = FLASH_OFFICIAL, currentEffort = "high") {
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: currentModel,
+      options: [
+        {
+          group: "deepseek-official",
+          name: "DeepSeek API",
+          options: [
+            { value: FLASH_OFFICIAL, name: "deepseek-v4-flash" },
+            {
+              value: PRO_OFFICIAL,
+              name: "DeepSeek-V4-Pro",
+              description: "Stronger agentic coding",
+            },
+          ],
+        },
+        {
+          group: "deepseek-account",
+          name: "DeepSeek Account",
+          options: [
+            { value: '["deepseek-account","deepseek-flash"]', name: "DeepSeek-V4.1-Flash" },
+            { value: '["deepseek-account","deepseek-v4-pro"]', name: "DeepSeek-V4-Pro" },
+          ],
+        },
+      ],
+    },
+    {
+      id: "reasoning_effort",
+      name: "Reasoning effort",
+      category: "thought_level",
+      type: "select",
+      currentValue: currentEffort,
+      options: [
+        { value: "off", name: "Off" },
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+        { value: "max", name: "Max" },
+      ],
+    },
+  ];
+}
+
+function startOptions(overrides: Partial<StartSessionOptions> = {}): StartSessionOptions {
+  return {
+    botId: "bot",
+    botName: "bot",
+    channelId: "ch",
+    cwd: process.cwd(),
+    systemPrompt: "sys",
+    mcpServers: [],
+    runtimeConfig: {},
+    approvalPolicy: "ask-all",
+    ...overrides,
+  };
+}
+
+type RpcHandler = (
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs?: number
+) => unknown | Promise<unknown>;
+
+function installRpcMock(handler: RpcHandler) {
+  const calls: Array<{ method: string; params: Record<string, unknown>; timeoutMs?: number }> = [];
+  const sequence: string[] = [];
+  let serverReqHandler:
+    | Parameters<StdioJsonRpcClient["onServerRequest"]>[0]
+    | undefined;
+  const closeSpy = vi.spyOn(StdioJsonRpcClient.prototype, "close").mockImplementation(async () => {
+    sequence.push("close");
+  });
+  vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "onServerRequest").mockImplementation((cb) => {
+    serverReqHandler = cb;
+  });
+  vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (method, params, timeoutMs) => {
+    const record = { method, params: (params ?? {}) as Record<string, unknown>, timeoutMs };
+    calls.push(record);
+    sequence.push(`request:${method}`);
+    return handler(method, record.params, timeoutMs);
+  });
+  return {
+    calls,
+    sequence,
+    closeSpy,
+    methods: () => calls.map((call) => call.method),
+    getServerRequest: () => serverReqHandler,
+  };
+}
+
+async function collectEvents(session: AcpRuntimeSession, prompt = "hello"): Promise<RuntimeEvent[]> {
+  const events: RuntimeEvent[] = [];
+  for await (const event of session.sendTurn(prompt)) events.push(event);
+  return events;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  clearDshModelsCache();
+});
+
+describe("DSH ACP config mapping", () => {
+  it("maps grouped config options to models and reasoning efforts while preserving opaque values", () => {
+    const state = parseAcpConfigOptions(sampleConfigOptions(), "dsh");
+    expect(state.currentModel).toBe(FLASH_OFFICIAL);
+    expect(state.currentReasoningEffort).toBe("high");
+    expect(state.reasoningEffortOptions).toEqual([
+      { id: "off", label: "Off" },
+      { id: "low", label: "Low" },
+      { id: "high", label: "High" },
+      { id: "max", label: "Max" },
+    ]);
+    expect(state.models).toHaveLength(4);
+    expect(state.models[0]).toMatchObject({
+      id: FLASH_OFFICIAL,
+      label: "deepseek-v4-flash",
+      providerId: "deepseek-official",
+      providerLabel: "DeepSeek API",
+      isDefault: true,
+      defaultReasoningEffort: "high",
+    });
+    expect(state.models[1]).toMatchObject({
+      id: PRO_OFFICIAL,
+      label: "DeepSeek-V4-Pro",
+      description: "Stronger agentic coding",
+      providerId: "deepseek-official",
+      providerLabel: "DeepSeek API",
+    });
+    expect(state.models[2]).toMatchObject({
+      id: '["deepseek-account","deepseek-flash"]',
+      providerId: "deepseek-account",
+      providerLabel: "DeepSeek Account",
+    });
+    for (const model of state.models) {
+      expect(model.reasoningEffortOptions?.map((option) => option.id)).toEqual([
+        "off",
+        "low",
+        "high",
+        "max",
+      ]);
+    }
+  });
+
+  it("selects one-shot permission outcomes by option kind", () => {
+    const params = {
+      options: [
+        { optionId: "allow_opt", kind: "allow_once" },
+        { optionId: "reject_opt", kind: "reject_once" },
+      ],
+    };
+    expect(selectPermissionOutcome(params, true)).toEqual({
+      outcome: "selected",
+      optionId: "allow_opt",
+    });
+    expect(selectPermissionOutcome(params, false)).toEqual({
+      outcome: "selected",
+      optionId: "reject_opt",
+    });
+    expect(selectPermissionOutcome({}, true)).toEqual({
+      outcome: "selected",
+      optionId: "allow_once",
+    });
+    expect(selectPermissionOutcome({}, false)).toEqual({ outcome: "cancelled" });
+  });
+});
+
+describe("DSH ACP session lifecycle", () => {
+  it("resumes via session/resume and applies model + reasoning_effort in order", async () => {
+    let currentModel = FLASH_OFFICIAL;
+    let currentEffort = "high";
+    const rpc = installRpcMock((method, params) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      }
+      if (method === "session/resume") {
+        expect(params).toMatchObject({
+          sessionId: "sid-1",
+          cwd: process.cwd(),
+          mcpServers: [],
+        });
+        return { configOptions: sampleConfigOptions(currentModel, currentEffort) };
+      }
+      if (method === "session/set_config_option") {
+        if (params.configId === "model") currentModel = String(params.value);
+        if (params.configId === "reasoning_effort") currentEffort = String(params.value);
+        return { configOptions: sampleConfigOptions(currentModel, currentEffort) };
+      }
+      if (method === "session/prompt") {
+        return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } };
+      }
+      return {};
+    });
+
+    const session = (await new DshAdapter().createSession(
+      startOptions({
+        resumeExternalSessionId: "sid-1",
+        runtimeConfig: { model: PRO_OFFICIAL, reasoningEffort: "max" },
+      })
+    )) as AcpRuntimeSession;
+
+    expect(session.externalSessionId).toBe("sid-1");
+    expect(rpc.methods()).toEqual([
+      "initialize",
+      "session/resume",
+      "session/set_config_option",
+      "session/set_config_option",
+    ]);
+    expect(rpc.calls[2].params).toMatchObject({
+      sessionId: "sid-1",
+      configId: "model",
+      value: PRO_OFFICIAL,
+    });
+    expect(rpc.calls[3].params).toMatchObject({
+      sessionId: "sid-1",
+      configId: "reasoning_effort",
+      value: "max",
+    });
+    for (const call of rpc.calls.slice(0, 4)) {
+      expect(call.timeoutMs).toBe(60_000);
+    }
+    expect(getCachedDshModels().map((model) => model.id)).toContain(PRO_OFFICIAL);
+
+    const events = await collectEvents(session);
+    expect(events).toContainEqual({ type: "session_ready", externalSessionId: "sid-1" });
+    expect(events).toContainEqual({
+      type: "runtime_notice",
+      message: expect.stringMatching(/DeepSeek-V4-Pro.*max/),
+    });
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "usage",
+        aggregated: true,
+        usage: expect.objectContaining({ input: 10, output: 5 }),
+      })
+    );
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "end_turn" });
+  });
+
+  it("creates a new session when resume explicitly reports the session is gone", async () => {
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      }
+      if (method === "session/resume") {
+        throw Object.assign(
+          new Error("Invalid params: session is not resumable: sid-old"),
+          { code: -32602 }
+        );
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-new", configOptions: sampleConfigOptions() };
+      }
+      if (method === "session/prompt") return { stopReason: "end_turn" };
+      return {};
+    });
+
+    const session = await new DshAdapter().createSession(
+      startOptions({ resumeExternalSessionId: "sid-old" })
+    );
+    expect(session.externalSessionId).toBe("sid-new");
+    expect(rpc.methods()).toEqual(["initialize", "session/resume", "session/new"]);
+    const events = await collectEvents(session);
+    expect(events).toContainEqual({
+      type: "runtime_notice",
+      message: expect.stringContaining("新建"),
+    });
+  });
+
+  it("reports a cwd mismatch on resume instead of creating a new session", async () => {
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      }
+      if (method === "session/resume") {
+        throw Object.assign(
+          new Error("Invalid params: session cwd does not match: D:\\Desktop"),
+          { code: -32602 }
+        );
+      }
+      return {};
+    });
+
+    await expect(
+      new DshAdapter().createSession(startOptions({ resumeExternalSessionId: "sid-old" }))
+    ).rejects.toThrow(/工作目录.*不一致.*cwd does not match/);
+    expect(rpc.methods()).toEqual(["initialize", "session/resume"]);
+    expect(rpc.methods()).not.toContain("session/new");
+    expect(rpc.methods()).not.toContain("session/close");
+    expect(rpc.closeSpy).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "fetch failed: ECONNREFUSED",
+    "provider not found",
+    "unknown session state during reconnect",
+    "session/load timed out",
+  ])("surfaces transient resume failure (%s) without creating a new session", async (message) => {
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      }
+      if (method === "session/resume") throw new Error(message);
+      return {};
+    });
+
+    await expect(
+      new DshAdapter().createSession(startOptions({ resumeExternalSessionId: "sid-old" }))
+    ).rejects.toThrow(message);
+    expect(rpc.methods()).toEqual(["initialize", "session/resume"]);
+    expect(rpc.closeSpy).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a saved model or reasoning effort that is not in the current catalog", async () => {
+    const modelRpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-new", configOptions: sampleConfigOptions() };
+      }
+      return {};
+    });
+    await expect(
+      new DshAdapter().createSession(
+        startOptions({ runtimeConfig: { model: '["unknown","removed-model"]' } })
+      )
+    ).rejects.toThrow(/不在当前可用模型目录中.*DeepSeek-V4-Pro/);
+    expect(modelRpc.methods()).toEqual(["initialize", "session/new", "session/close"]);
+
+    vi.restoreAllMocks();
+    const effortRpc = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-new", configOptions: sampleConfigOptions() };
+      }
+      return {};
+    });
+    await expect(
+      new DshAdapter().createSession(
+        startOptions({ runtimeConfig: { reasoningEffort: "medium" } })
+      )
+    ).rejects.toThrow(/推理强度「medium」不在当前可用选项中.*off、low、high、max/);
+    expect(effortRpc.methods()).toEqual(["initialize", "session/new", "session/close"]);
+  });
+
+  it.each(["allow", "deny"] as const)(
+    "ask-all forwards permission requests to the host and returns a one-shot %s",
+    async (decision) => {
+      const permissionParams = {
+        toolCall: { kind: "execute", title: "npm test" },
+        options: [
+          { optionId: "allow_opt", kind: "allow_once" },
+          { optionId: "reject_opt", kind: "reject_once" },
+        ],
+      };
+      const rpc = installRpcMock(async (method) => {
+        if (method === "initialize") {
+          return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+        }
+        if (method === "session/new") {
+          return { sessionId: "sid-perm", configOptions: sampleConfigOptions() };
+        }
+        if (method === "session/prompt") {
+          const handler = rpc.getServerRequest();
+          permissionOutcome = Promise.resolve(
+            handler?.(1, "session/request_permission", permissionParams)
+          );
+          await permissionOutcome;
+          return { stopReason: "end_turn" };
+        }
+        return {};
+      });
+      let permissionOutcome: Promise<unknown> | undefined;
+      const session = await new DshAdapter().createSession(startOptions());
+      const events: RuntimeEvent[] = [];
+      for await (const event of session.sendTurn("hello")) {
+        events.push(event);
+        if (event.type === "approval_request") {
+          await session.resolveApproval(event.approvalId, decision);
+        }
+      }
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "approval_request",
+          actionType: "command",
+          summary: "npm test",
+        })
+      );
+      await expect(permissionOutcome).resolves.toEqual({
+        outcome: {
+          outcome: "selected",
+          optionId: decision === "allow" ? "allow_opt" : "reject_opt",
+        },
+      });
+    }
+  );
+
+  it("full-auto auto-approves with a one-shot allow option without asking the host", async () => {
+    const permissionParams = {
+      toolCall: { kind: "execute", title: "npm test" },
+      options: [
+        { optionId: "allow_opt", kind: "allow_once" },
+        { optionId: "reject_opt", kind: "reject_once" },
+      ],
+    };
+    let permissionOutcome: Promise<unknown> | undefined;
+    const mock = installRpcMock((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      }
+      if (method === "session/new") return { sessionId: "sid-full", configOptions: [] };
+      if (method === "session/prompt") {
+        permissionOutcome = Promise.resolve(
+          mock.getServerRequest()?.(1, "session/request_permission", permissionParams)
+        );
+        return permissionOutcome.then(() => ({ stopReason: "end_turn" }));
+      }
+      return {};
+    });
+    const session = await new DshAdapter().createSession(
+      startOptions({ approvalPolicy: "full-auto" })
+    );
+    const events = await collectEvents(session);
+    expect(events.some((event) => event.type === "approval_request")).toBe(false);
+    await expect(permissionOutcome).resolves.toEqual({
+      outcome: { outcome: "selected", optionId: "allow_opt" },
+    });
+  });
+
+  it("closes via session/close before killing stdio, allowing a later process to resume", async () => {
+    const rpc = installRpcMock((method, params) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      }
+      if (method === "session/new") return { sessionId: "sid-keep", configOptions: [] };
+      if (method === "session/resume") {
+        expect(params.sessionId).toBe("sid-keep");
+        return { configOptions: [] };
+      }
+      if (method === "session/close") {
+        expect(params.sessionId).toBe("sid-keep");
+        return {};
+      }
+      return {};
+    });
+
+    const first = await new DshAdapter().createSession(startOptions());
+    expect(first.externalSessionId).toBe("sid-keep");
+    await first.close();
+    expect(rpc.calls.at(-1)?.method).toBe("session/close");
+    expect(rpc.sequence.slice(-2)).toEqual(["request:session/close", "close"]);
+
+    const before = rpc.calls.length;
+    const resumed = await new DshAdapter().createSession(
+      startOptions({ resumeExternalSessionId: "sid-keep" })
+    );
+    expect(resumed.externalSessionId).toBe("sid-keep");
+    expect(rpc.methods().slice(before)).toEqual(["initialize", "session/resume"]);
+  });
+
+  it("keeps JSON-RPC working when DSH stdout contains non-JSON log lines", async () => {
+    const script = `
+      const readline = require("node:readline");
+      const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+      console.log("DSH boot log: non JSON stdout");
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          console.log("initializing...");
+          send({ jsonrpc: "2.0", id: msg.id, result: { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } } });
+        } else if (msg.method === "session/new") {
+          console.log("creating session...");
+          send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sid-pipe", configOptions: [] } });
+        } else if (msg.method === "session/prompt") {
+          console.log("prompt started (not json)");
+          send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "sid-pipe", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello from dsh" } } } });
+          send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        } else if (msg.method === "session/close") {
+          console.log("closing session...");
+          send({ jsonrpc: "2.0", id: msg.id, result: {} });
+        }
+      });
+    `;
+    const transport: ProcessTransport = {
+      kind: "local",
+      spawn(spec) {
+        return spawn(spec.command, spec.args, {
+          cwd: spec.cwd,
+          env: { ...process.env, ...spec.env },
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        }) as unknown as SpawnedTransportProcess;
+      },
+    };
+    const session = await new DshAdapter().createSession(
+      startOptions({
+        transport,
+        runtimeConfig: { binary: process.execPath, args: ["-e", script] },
+      })
+    );
+    expect(session.externalSessionId).toBe("sid-pipe");
+    const events = await collectEvents(session);
+    expect(events).toContainEqual({ type: "text_delta", text: "hello from dsh" });
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "end_turn" });
+    await session.close();
+  });
+
+  it.skipIf(process.platform === "linux")(
+    "finds the official DeepSeek Harness desktop executable behind the dsh shim",
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-desktop-root-"));
+      const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-desktop-shim-"));
+      try {
+        const desktopName =
+          process.platform === "win32" ? "DeepSeek Harness.exe" : "DeepSeek Harness.app";
+        const desktopPath = path.join(root, desktopName);
+        if (process.platform === "win32") fs.writeFileSync(desktopPath, "");
+        else fs.mkdirSync(desktopPath);
+        const binDir = path.join(root, "resources", "runtime", "cli", "bin");
+        fs.mkdirSync(binDir, { recursive: true });
+        const bundledCmd = path.join(binDir, "dsh.cmd");
+        fs.writeFileSync(bundledCmd, `@echo off\r\ncall "${bundledCmd}" %*\r\n`);
+        const forwardingCmd = path.join(shimDir, "dsh.cmd");
+        fs.writeFileSync(forwardingCmd, `@echo off\r\ncall "${bundledCmd}" %*\r\n`);
+        expect(findDshDesktopExecutable({ binaryPath: forwardingCmd })).toBe(desktopPath);
+        if (process.platform === "win32") {
+          const posixShim = path.join(shimDir, "dsh");
+          fs.writeFileSync(posixShim, '#!/bin/sh\nexec "$basedir/dsh.cmd" "$@"\n');
+          expect(findDshDesktopExecutable({ binaryPath: posixShim })).toBe(desktopPath);
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(shimDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it("advertises DSH capabilities without auto install or login", async () => {
+    expect(RUNTIME_METADATA.dsh.capabilities).toMatchObject({
+      interactive: true,
+      supportedApprovalPolicies: ["ask-all", "full-auto"],
+      nativeAutoApproval: false,
+      supportsReviewOnly: false,
+      supportsSessionResume: true,
+      supportsPlanUpdate: false,
+      supportsHostApproval: true,
+      turnAggregatedUsage: true,
+      supportsPerRequestTps: false,
+    });
+  });
+});
+
+describe("DSH health-check model probing", () => {
+  beforeEach(() => {
+    clearDshModelsCache();
+    vi.spyOn(processTools, "probeCliBinary").mockResolvedValue({
+      version: "0.4.2",
+      binaryPath: "dsh",
+      rawStdout: "dsh 0.4.2",
+    });
+    vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    clearDshModelsCache();
+  });
+
+  function installProbeRpc(handler: (method: string) => unknown) {
+    return vi
+      .spyOn(StdioJsonRpcClient.prototype, "request")
+      .mockImplementation(async (method: string) => handler(method) as never);
+  }
+
+  it("probes the model catalog via a throwaway ACP handshake when the cache is cold", async () => {
+    const rpc = installProbeRpc((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: {} } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-probe", configOptions: sampleConfigOptions() };
+      }
+      return {};
+    });
+
+    const health = await new DshAdapter().checkHealth();
+    expect(health.available).toBe(true);
+    expect(health.models.map((model) => model.id)).toEqual([
+      FLASH_OFFICIAL,
+      PRO_OFFICIAL,
+      '["deepseek-account","deepseek-flash"]',
+      '["deepseek-account","deepseek-v4-pro"]',
+    ]);
+    expect(rpc.mock.calls.map((call) => call[0])).toEqual([
+      "initialize",
+      "session/new",
+      "session/close",
+    ]);
+    expect(health.hint).toBeUndefined();
+
+    // Second call within TTL must not spawn another probe.
+    const again = await new DshAdapter().checkHealth();
+    expect(again.models).toHaveLength(4);
+    expect(rpc.mock.calls).toHaveLength(3);
+  });
+
+  it("reports an actionable hint instead of a generic login message when the probe fails", async () => {
+    installProbeRpc((method) => {
+      if (method === "initialize") return {};
+      if (method === "session/new") throw new Error("Not logged in (401)");
+      return {};
+    });
+
+    const health = await new DshAdapter().checkHealth();
+    expect(health.available).toBe(true);
+    expect(health.models).toHaveLength(0);
+    expect(health.hint).toContain("模型目录不可用");
+    expect(health.hint).toContain("Not logged in (401)");
+    expect(health.hint).toContain("重新探测");
+  });
+
+  it("keeps a cached catalog on subsequent checks without re-probing within the TTL", async () => {
+    const rpc = installProbeRpc((method) => {
+      if (method === "initialize") return {};
+      if (method === "session/new") {
+        return { sessionId: "sid-probe", configOptions: sampleConfigOptions() };
+      }
+      return {};
+    });
+
+    await new DshAdapter().checkHealth();
+    const callsAfterFirst = rpc.mock.calls.length;
+    await new DshAdapter().checkHealth();
+    expect(rpc.mock.calls.length).toBe(callsAfterFirst);
+  });
+
+  it("session creation still refreshes the cache from the live session handshake", async () => {
+    installProbeRpc((method) => {
+      if (method === "initialize") {
+        return { agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } };
+      }
+      if (method === "session/new") {
+        return { sessionId: "sid-live", configOptions: sampleConfigOptions(PRO_OFFICIAL) };
+      }
+      return {};
+    });
+
+    const session = await new DshAdapter().createSession(startOptions());
+    expect(session.externalSessionId).toBe("sid-live");
+    expect(getCachedDshModels().map((model) => model.id)).toContain(PRO_OFFICIAL);
+  });
+});
+
+describe("DSH permission mode mapping", () => {
+  it("maps full-auto to danger-full-access and ask-all to workspace-write", () => {
+    expect(dshPermissionModeEnv("full-auto")).toEqual({ DSH_PERMISSION_MODE: "danger-full-access" });
+    expect(dshPermissionModeEnv("ask-all")).toEqual({ DSH_PERMISSION_MODE: "workspace-write" });
+  });
+
+  it("passes DSH_PERMISSION_MODE to the dsh process env on session creation", async () => {
+    clearDshModelsCache();
+    execFileState.impl = null;
+    const constructorEnvs: Array<Record<string, string> | undefined> = [];
+    const OriginalClient = StdioJsonRpcClient;
+    vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(function (this: unknown) {});
+    vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(
+      (async () => {
+        return { sessionId: "sid-perm", configOptions: sampleConfigOptions() };
+      }) as never
+    );
+    // Capture the env each client is constructed with.
+    const origCtor = OriginalClient.prototype.onNotification;
+    vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation(function (
+      this: InstanceType<typeof OriginalClient> & { options?: { env?: Record<string, string> } },
+      ...args: Parameters<typeof origCtor>
+    ) {
+      constructorEnvs.push((this as unknown as { options: { env?: Record<string, string> } }).options?.env);
+      return origCtor.apply(this, args);
+    });
+
+    const session = await new DshAdapter().createSession(
+      startOptions({ approvalPolicy: "full-auto" })
+    );
+    expect(session.externalSessionId).toBe("sid-perm");
+    expect(constructorEnvs.some((env) => env?.DSH_PERMISSION_MODE === "danger-full-access")).toBe(
+      true
+    );
+  });
+});
+
+describe("DSH stdio MCP command absolutization", () => {
+  afterEach(() => {
+    execFileState.impl = null;
+    clearDshModelsCache();
+  });
+
+  function mockLocate(fakePath: string | null) {
+    const locateCmd = process.platform === "win32" ? "where" : "which";
+    execFileState.impl = (bin, _args, cb) => {
+      if (bin === locateCmd) {
+        if (fakePath === null) cb(new Error("not found"));
+        else cb(null, `${fakePath}\n`, "");
+        return;
+      }
+      cb(new Error(`unexpected execFile call: ${bin}`));
+    };
+  }
+
+  it("resolves bare command names to absolute paths and keeps others untouched", async () => {
+    const fakeWhere = path.join(os.tmpdir(), "dsh-test-fake-npx.cmd");
+    fs.writeFileSync(fakeWhere, "");
+    try {
+      mockLocate(fakeWhere);
+      const servers = [
+        { name: "absolute", transport: "stdio" as const, command: "C:\\tools\\mcp.exe", args: [] },
+        { name: "bare", transport: "stdio" as const, command: "npx", args: ["-y", "foo"] },
+        { name: "http", transport: "http" as const, url: "http://localhost:1" },
+      ];
+      const resolved = await absolutizeMcpCommands(servers);
+      expect(resolved[0].command).toBe("C:\\tools\\mcp.exe");
+      expect(resolved[1].command).toBe(fakeWhere);
+      expect(resolved[2].command).toBeUndefined();
+    } finally {
+      fs.rmSync(fakeWhere, { force: true });
+    }
+  });
+
+  it("keeps the original command when PATH resolution fails", async () => {
+    mockLocate(null);
+    const servers = [{ name: "bare", transport: "stdio" as const, command: "missing-tool" }];
+    const resolved = await absolutizeMcpCommands(servers);
+    expect(resolved[0].command).toBe("missing-tool");
+  });
+
+  it("createSession passes absolutized mcpServers to the ACP handshake", async () => {
+    const fakeWhere = path.join(os.tmpdir(), "dsh-test-fake-node2.cmd");
+    fs.writeFileSync(fakeWhere, "");
+    try {
+      mockLocate(fakeWhere);
+      vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
+      const rpc = installRpcMock((method) => {
+        if (method === "initialize") {
+          return { agentCapabilities: { sessionCapabilities: { resume: {} } } };
+        }
+        if (method === "session/new") {
+          return { sessionId: "sid-mcp", configOptions: sampleConfigOptions() };
+        }
+        return {};
+      });
+
+      const session = await new DshAdapter().createSession(
+        startOptions({
+          mcpServers: [
+            { name: "bare", transport: "stdio", command: "npx", args: ["-y", "foo"] },
+          ],
+        })
+      );
+      expect(session.externalSessionId).toBe("sid-mcp");
+      const newCall = rpc.calls.find((call) => call.method === "session/new");
+      expect(newCall?.params.mcpServers).toEqual([
+        expect.objectContaining({ command: fakeWhere }),
+      ]);
+    } finally {
+      fs.rmSync(fakeWhere, { force: true });
+    }
+  });
+});

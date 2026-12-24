@@ -69,6 +69,7 @@
   "runtimes": {
     "displayNames": {
       "acp": "ACP 智能体",
+      "dsh": "DeepSeek Harness",
       "mock": "Mock 模拟器",
       "pty": "PTY 终端兜底"
     },
@@ -78,9 +79,22 @@
       "antigravity": "Google Antigravity 终端智能体（agy），原生支持无头 JSON 流与多模型协同",
       "opencode": "开源终端编程智能体（opencode），支持持久化 v2 Server、MCP 注入、双向审批与多模型供应商",
       "pi": "极简可扩展终端编程智能体（pi.dev），支持 JSON / RPC 模式与多模型切换",
+      "dsh": "DeepSeek Harness ACP 服务（dsh --profile acp）。凭据由 DSH 自行管理；仅支持一次性权限确认（ask-all / full-auto），ACP 不提供计划卡、todo 等展示层能力",
       "acp": "支持 Agent Client Protocol 的通用本地智能体（如 claude-agent-acp / codex-acp / Gemini CLI）",
       "pty": "基于桌面端独立 PTY 宿主与人工接管控制权的交互式终端兜底适配器",
       "mock": "内置离线调试适配器，不调用真实大模型，仅用于界面测试与零 Token 联调"
+    },
+    "dshUpdate": {
+      "button": "在桌面端更新",
+      "buttonTitle": "通过 DeepSeek Harness 桌面端完成更新",
+      "confirmTitle": "通过 DeepSeek Harness 桌面端更新",
+      "confirmMessage": "DeepSeek Harness 由官方桌面端管理更新。点击「打开 DeepSeek Harness」将启动本机桌面端，请在其中完成更新（或运行其安装器），完成后回到 haoAgent 点击「重新检测」。",
+      "confirmAction": "打开 DeepSeek Harness",
+      "cancel": "取消",
+      "opened": "已打开 DeepSeek Harness 桌面端，请在其中完成更新后点击「重新检测」",
+      "notFoundTitle": "未找到 DeepSeek Harness 桌面端",
+      "notFoundMessage": "未找到本机 DeepSeek Harness 桌面端安装目录。请先启动官方桌面端完成更新，或前往官网下载最新版本。",
+      "openDownload": "打开官网"
     },
     "title": "智能体 CLI",
     "description": "点击按钮即可直接安装、更新或登录本机智能体 CLI，无需手动复制命令到终端。",
@@ -156,6 +170,8 @@
       "install": "安装",
       "installing": "安装中...",
       "moreActions": "更多操作",
+      "docs": "文档",
+      "updateManagedByDsh": "更新由 DeepSeek Harness 桌面端管理",
       "collapsePath": "收起路径设置",
       "customPath": "自定义可执行路径",
       "hideLog": "隐藏执行日志",
@@ -167,6 +183,7 @@
       "reinstallLatest": "重新安装最新版",
       "pathDrawerLabel": "自定义可执行文件路径（留空自动从系统 PATH 检测）",
       "pathDrawerPlaceholder": "例如：C:\\Users\\...\\claude.exe（留空自动查找默认命令）",
+      "pathDrawerPlaceholderDsh": "例如：dsh.cmd 或 C:\\Users\\...\\dsh.cmd（留空自动从 PATH 查找 dsh）",
       "pathSaved": "已保存 {{runtime}} 可执行文件路径并重新检测",
       "logOutput": "执行输出",
       "logError": "执行失败日志",

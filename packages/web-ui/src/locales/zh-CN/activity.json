@@ -426,6 +426,7 @@
     "stallCompacting": "正在压缩上下文已超过 90 秒，尚未收到完成通知；不会自动中断原生请求，可继续等待或手动停止重试。",
     "stallModel": "超过 90 秒未检测到新输出或步骤推进，可能是长思考或上游代理静默断流；不会自动中断原生请求，可按需手动停止重试。",
     "acpResumeFallback": "ACP 智能体不支持续聊或原会话不存在，已新建会话。",
+    "acpConfigApplied": "已应用配置：{{detail}}",
     "claudeRetry": "Claude Code 请求未成功（{{cause}}），{{delay}} 秒后重试（{{attempt}}/{{max}}）。请检查网络或中转服务。",
     "codexReconnecting": "Codex 正在重连，请检查网络或中转服务。{{detail}}",
     "codexRequestFailed": "Codex 请求失败",

@@ -369,6 +369,7 @@ describe("ACP adapter resume, permission classification & aggregated usage", () 
     const close = vi.spyOn(StdioJsonRpcClient.prototype, "close").mockResolvedValue();
     const rpc = vi.spyOn(StdioJsonRpcClient.prototype, "request").mockImplementation(async (name) => {
       if (name === method) throw new Error(message);
+      if (name === "initialize") return { agentCapabilities: { loadSession: true } };
       return {};
     });
     const resumeExternalSessionId = method === "session/new" ? undefined : "original";

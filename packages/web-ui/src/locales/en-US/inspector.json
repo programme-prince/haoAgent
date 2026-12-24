@@ -440,6 +440,7 @@
         "antigravity": { "label": "Antigravity CLI", "sublabel": "Google Antigravity terminal agent (agy)" },
         "opencode": { "label": "OpenCode CLI", "sublabel": "Open-source multi-model terminal agent (opencode)" },
         "pi": { "label": "Pi", "sublabel": "Minimal terminal coding agent (pi.dev)" },
+        "dsh": { "label": "DeepSeek Harness", "sublabel": "DeepSeek Harness ACP service (dsh --profile acp)" },
         "acp": { "label": "ACP Agent", "sublabel": "Custom ACP-compatible agent" }
       },
       "policyOptions": {

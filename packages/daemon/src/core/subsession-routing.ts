@@ -124,6 +124,7 @@ export interface ListAvailableModelsParams {
 
 const RUNTIME_DISPLAY_NAMES: Record<InteractiveRuntimeType, string> = {
   "codex-app": "Codex",
+  dsh: "DeepSeek Harness",
   "claude-sdk": "Claude Code",
   opencode: "OpenCode",
   antigravity: "Antigravity",

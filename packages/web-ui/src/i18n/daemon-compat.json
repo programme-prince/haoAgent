@@ -90,6 +90,11 @@
       "key": "activity:daemonNotices.acpResumeFallback"
     },
     {
+      "pattern": "^DSH 已应用配置：(.+)$",
+      "key": "activity:daemonNotices.acpConfigApplied",
+      "captures": ["detail"]
+    },
+    {
       "pattern": "^Claude Code 请求未成功（(.+)），(\\d+) 秒后重试（(\\d+)/(\\d+)）。请检查网络或中转服务。$",
       "key": "activity:daemonNotices.claudeRetry",
       "captures": ["cause", "delay", "attempt", "max"]

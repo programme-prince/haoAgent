@@ -440,6 +440,7 @@
         "antigravity": { "label": "Antigravity CLI", "sublabel": "Google Antigravity 终端智能体（agy）" },
         "opencode": { "label": "OpenCode CLI", "sublabel": "开源多模型终端智能体（opencode）" },
         "pi": { "label": "Pi", "sublabel": "极简终端编程智能体（pi.dev）" },
+        "dsh": { "label": "DeepSeek Harness", "sublabel": "DeepSeek Harness ACP 服务（dsh --profile acp）" },
         "acp": { "label": "ACP 智能体", "sublabel": "自定义 ACP 兼容代理" }
       },
       "policyOptions": {

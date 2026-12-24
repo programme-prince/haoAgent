@@ -425,6 +425,14 @@ export const api = {
     request<RuntimeInstallResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/update`, {
       method: "POST",
     }),
+  openDshDesktopUpdate: () =>
+    request<{
+      ok: boolean;
+      launched: boolean;
+      path?: string;
+      message: string;
+      docsUrl: string;
+    }>("/api/v1/runtimes/dsh/open-desktop-updater", { method: "POST" }),
   loginRuntime: (type: RuntimeType, mode?: RuntimeLoginMode) =>
     request<RuntimeLoginResult>(`/api/v1/runtimes/${encodeURIComponent(type)}/login`, {
       method: "POST",

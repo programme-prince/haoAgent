@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RUNTIME_METADATA, type RuntimeHealthInfo } from "@haoagent/shared";
+import { RUNTIME_METADATA, type RuntimeHealthInfo, type RuntimeType } from "@haoagent/shared";
 import { runInstallCommand } from "./installer.js";
 import {
   buildWindowsLoginScript,
@@ -237,9 +237,42 @@ describe("RuntimeManager CLI install/update", () => {
     expect(result.runtime.hasUpdate).toBe(false);
   });
 
+  it("tracks DSH prerelease updates from npm without enabling haoAgent install/update", async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      return new Response(JSON.stringify({ version: url.endsWith("/next") ? "0.3.0-rc.5" : "0.3.0-rc.4" }));
+    });
+    const manager = withHealth("dsh", {
+      available: true,
+      binaryPath: "/fake/dsh",
+      version: "0.3.0-rc.4",
+    });
+    const info = await (
+      manager as unknown as {
+        checkHealthWithUpdates(type: RuntimeType): Promise<RuntimeHealthInfo>;
+      }
+    ).checkHealthWithUpdates("dsh");
+    expect(info).toMatchObject({
+      version: "0.3.0-rc.4",
+      latestVersion: "0.3.0-rc.5",
+      hasUpdate: true,
+      canInstall: false,
+      canUpdate: false,
+    });
+    expect(info.installCommand).toBeUndefined();
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      "https://registry.npmjs.org/%40deepseek-ai%2Fdsh/latest",
+      expect.anything()
+    );
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      "https://registry.npmjs.org/%40deepseek-ai%2Fdsh/next",
+      expect.anything()
+    );
+  });
+
   it("detects an update when the CLI version string carries a v prefix (opencode)", async () => {
     const manager = new RuntimeManager();
-    for (const rt of ["claude-sdk", "codex-app", "antigravity", "pi", "acp", "pty", "mock"] as const) {
+    for (const rt of ["claude-sdk", "codex-app", "antigravity", "pi", "dsh", "acp", "pty", "mock"] as const) {
       const adapter = manager.getAdapter(rt);
       manager.register({
         ...adapter,
@@ -398,7 +431,7 @@ describe("RuntimeManager CLI install/update", () => {
 describe("RuntimeManager registered CLI adapters", () => {
   it("registers Antigravity CLI, OpenCode CLI, and Pi alongside Claude Code and Codex", async () => {
     const manager = new RuntimeManager();
-    for (const rt of ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp", "mock"] as const) {
+    for (const rt of ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "dsh", "acp", "mock"] as const) {
       expect(manager.getAdapter(rt).type).toBe(rt);
     }
 
@@ -408,6 +441,7 @@ describe("RuntimeManager registered CLI adapters", () => {
         antigravity: fakeMissing,
         opencode: fakeMissing,
         pi: fakeMissing,
+        dsh: fakeMissing,
       },
       { checkUpdates: false }
     );
@@ -426,11 +460,20 @@ describe("RuntimeManager registered CLI adapters", () => {
       expect(info?.installCommand).toBeTruthy();
       expect(info?.isDebug).toBe(false);
     }
+    const dsh = byType.get("dsh");
+    expect(dsh).toMatchObject({
+      displayName: "DeepSeek Harness",
+      available: false,
+      canInstall: false,
+      canUpdate: false,
+      canLogin: false,
+    });
+    expect(dsh?.installCommand).toBeUndefined();
   });
 
   it("caches checkAllHealth results within TTL, coalesces concurrent probes, and respects forceRefresh/invalidation", async () => {
     const manager = new RuntimeManager();
-    for (const rt of ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "acp", "pty"] as const) {
+    for (const rt of ["claude-sdk", "codex-app", "antigravity", "opencode", "pi", "dsh", "acp", "pty"] as const) {
       const adapter = manager.getAdapter(rt);
       manager.register({
         ...adapter,
@@ -509,7 +552,7 @@ describe("RuntimeManager registered CLI adapters", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       const manager = new RuntimeManager();
-      for (const rt of ["claude-sdk", "codex-app", "opencode", "pi", "acp", "pty", "mock"] as const) {
+      for (const rt of ["claude-sdk", "codex-app", "opencode", "pi", "dsh", "acp", "pty", "mock"] as const) {
         const adapter = manager.getAdapter(rt);
         manager.register({
           ...adapter,
@@ -603,7 +646,7 @@ describe("RuntimeManager registered CLI adapters", () => {
     vi.stubGlobal("fetch", fetchMock);
     try {
       const manager = new RuntimeManager();
-      for (const rt of ["claude-sdk", "codex-app", "opencode", "pi", "acp", "pty", "mock"] as const) {
+      for (const rt of ["claude-sdk", "codex-app", "opencode", "pi", "dsh", "acp", "pty", "mock"] as const) {
         const adapter = manager.getAdapter(rt);
         manager.register({
           ...adapter,

@@ -1,4 +1,5 @@
 import React, { useId } from "react";
+import { DEEPSEEK_HARNESS_LOGO_COLOR, DEEPSEEK_LOGO_PATH } from "./brand-logos.js";
 
 interface IconProps {
   size?: number;
@@ -230,6 +231,20 @@ export const IconPi = ({ size = 15, className }: IconProps) => (
   </svg>
 );
 
+export const IconDsh = ({ size = 15, className }: IconProps) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill={DEEPSEEK_HARNESS_LOGO_COLOR}
+    fillRule="evenodd"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d={DEEPSEEK_LOGO_PATH} />
+  </svg>
+);
+
 export const RuntimeBrandIcon = ({
   type,
   size = 16,
@@ -250,6 +265,8 @@ export const RuntimeBrandIcon = ({
       return <IconOpenCode size={size} className={className} />;
     case "pi":
       return <IconPi size={size} className={className} />;
+    case "dsh":
+      return <IconDsh size={size} className={className} />;
     case "acp":
       return <IconPlug size={size} className={className} />;
     default:

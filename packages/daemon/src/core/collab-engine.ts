@@ -146,7 +146,7 @@ import type {
 } from "@haoagent/hub-mcp";
 import { detectSensitiveMemory, inferPrivacyLabel, redactSensitiveText, type BotMemoryStore } from "@haoagent/memory";
 import { ConversationSearchIndex, type ConversationSearchOptions } from "./conversation-search.js";
-import { detectRateLimitError, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
+import { detectRateLimitError, getCachedDshModels, type RuntimeManager, type RuntimeSession } from "@haoagent/runtime";
 import { isAiAccountProvider, type AiAccountStore, type FailoverResult } from "./ai-account-store.js";
 import type { ApprovalHub } from "./approval-hub.js";
 import type { AutomationEngine } from "./automation-engine.js";
@@ -3805,6 +3805,10 @@ export class CollabEngine implements HubBackendBridge {
         : "";
       checkpoint = await this.checkpoints.begin(params, cwd);
       signal.throwIfAborted();
+      const dshCatalogBefore =
+        runtimeType === "dsh"
+          ? JSON.stringify(getCachedDshModels(effectiveRuntimeConfig.binary))
+          : "";
       session = await this.runtimeManager.createSession(runtimeType, {
         botId: bot.id,
         botName: bot.name,
@@ -3827,6 +3831,13 @@ export class CollabEngine implements HubBackendBridge {
         ),
       });
 
+      if (
+        runtimeType === "dsh" &&
+        JSON.stringify(getCachedDshModels(effectiveRuntimeConfig.binary)) !== dshCatalogBefore
+      ) {
+        this.runtimeManager.invalidateHealthCache("dsh");
+        this.eventBus.emit("*", "runtimes", { type: "runtimes.updated", reason: "revalidated" });
+      }
       signal.throwIfAborted();
       this.trackSession(params.channel.id, session);
 

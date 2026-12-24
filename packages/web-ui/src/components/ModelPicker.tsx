@@ -165,6 +165,8 @@ export function ModelPicker(props: {
     [allModels, activeModelId]
   );
   const isCustomModel = Boolean(activeModelId) && allModels.length > 0 && !activeModelObj;
+  const staleLocalModel =
+    !remote && Boolean(effectiveConfiguredModel) && allModels.length > 0 && !activeModelObj;
 
   // Explicit per-model capabilities (including `[]`) always win; otherwise fall back to the
   // runtime's static effort metadata, so remote models can still expose the effort slider.
@@ -564,6 +566,9 @@ export function ModelPicker(props: {
             )}
             {remote && staleRemoteModel && !remote.issue && !remote.loading && (
               <div className="ag-model-empty" role="status">{t("modelPicker.remoteStaleNotice")}</div>
+            )}
+            {staleLocalModel && (
+              <div className="ag-model-empty" role="status">{t("modelPicker.localStaleNotice")}</div>
             )}
             {filteredModels.length === 0 ? (
               <div className="ag-model-empty">

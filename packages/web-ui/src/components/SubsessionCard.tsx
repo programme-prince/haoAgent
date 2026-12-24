@@ -135,7 +135,8 @@ function renderRuntimeIcon(runtimeType?: RuntimeType) {
     runtimeType === "codex-app" ||
     runtimeType === "antigravity" ||
     runtimeType === "opencode" ||
-    runtimeType === "pi"
+    runtimeType === "pi" ||
+    runtimeType === "dsh"
   ) {
     const cls =
       runtimeType === "claude-sdk"
