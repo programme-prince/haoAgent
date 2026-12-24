@@ -6,7 +6,7 @@ import { buildCommands, commandLabels, findCommands, isPaletteKey, shortcutError
   type Catalog, type Command, type Scope } from "../command-palette.js";
 import { executeProjectAction } from "../project-actions.js";
 import { IconArrowLeft, IconChat, IconCheckSquare, IconClose, IconFolder, IconListTree, IconSearch, IconSettings, IconTerminal } from "../icons.js";
-import { SETTINGS_TAB_LABELS, type SettingsTab } from "./SettingsPage.js";
+import { SETTINGS_TABS, type SettingsTab } from "./SettingsPage.js";
 import { useWorkspaceDialog } from "./useWorkspaceDialog.js";
 import "./command-palette.css";
 
@@ -83,7 +83,7 @@ export function CommandPalette(props: Props) {
   }, []);
   const settingsTabLabels = useMemo(() => {
     const out = {} as Record<SettingsTab, string>;
-    for (const id of Object.keys(SETTINGS_TAB_LABELS) as SettingsTab[]) {
+    for (const id of SETTINGS_TABS) {
       out[id] = tCommon(`settings.nav.tabs.${id}`);
     }
     return out;

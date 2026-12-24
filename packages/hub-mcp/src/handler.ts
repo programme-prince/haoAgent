@@ -56,6 +56,7 @@ export interface ChannelSummaryItem {
   memberBotIds: string[];
   updatedAt: string;
   lastMessagePreview: string;
+  archived?: boolean;
 }
 
 export interface HubBackendBridge {
@@ -93,7 +94,7 @@ export interface HubBackendBridge {
     }
   ): Promise<Record<string, unknown>>;
   getChannelContext(ctx: HubCallerContext, limit: number): Promise<MessageRecord[]>;
-  listAccessibleChannels(ctx: HubCallerContext): Promise<ChannelSummaryItem[]>;
+  listAccessibleChannels(ctx: HubCallerContext, includeArchived?: boolean): Promise<ChannelSummaryItem[]>;
   readChannelMessages(
     ctx: HubCallerContext,
     channelId: string,
@@ -663,10 +664,12 @@ export const HUB_MCP_TOOLS = [
   },
   {
     name: "list_channels",
-    description: "列出你参与的单聊与协作群聊频道及其最近活跃时间、最后一条消息预览。",
+    description: "列出你参与的单聊与协作群聊频道及其最近活跃时间、最后一条消息预览。默认只列出活跃频道；传 include_archived=true 可同时列出已归档会话（超过 5 天未活跃会自动归档，仍可搜索和读取）。",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        include_archived: { type: "boolean", default: false, description: "是否包含已归档的旧会话（默认 false）" },
+      },
     },
   },
   {
@@ -1754,7 +1757,7 @@ export class HubMcpHandler {
         };
       }
       case "list_channels": {
-        const channels = await this.bridge.listAccessibleChannels(ctx);
+        const channels = await this.bridge.listAccessibleChannels(ctx, args.include_archived === true);
         return { current_channel_id: ctx.channelId, channels };
       }
       case "read_channel_messages": {

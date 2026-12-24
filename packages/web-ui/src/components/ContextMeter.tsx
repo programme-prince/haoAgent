@@ -41,6 +41,7 @@ export function estimateTextTokens(text: string): number {
 export function getContextLimit(modelId?: string, runtimeType?: string): number {
   const key = `${modelId || ""} ${runtimeType || ""}`.toLowerCase();
   if (key.includes("[1m]") || /\b1m\b/.test(key) || key.includes("gemini")) return 1_000_000;
+  if (key.includes("deepseek") || (!modelId && runtimeType === "dsh")) return 128_000;
   if (key.includes("gpt-5") || key.includes("gpt-6")) return 400_000;
   if (key.includes("codex") || key.includes("o3") || key.includes("o4")) return 272_000;
   if (key.includes("claude") || key.includes("opus") || key.includes("sonnet") || key.includes("haiku")) {
@@ -216,9 +217,11 @@ export function ContextMeter(props: MeterProps) {
     Boolean(props.nativeContextEnabled) ||
     supportsRuntimeNativeContext(props.runtimeType, props.runtime?.capabilities)
   );
-  const remoteWindow = props.remoteCli
-    ? props.runtime?.models?.find(m => props.modelId ? m.id === props.modelId : m.isDefault)?.contextWindow
+  const catalogModel = props.remoteCli || props.runtimeType === "dsh"
+    ? props.runtime?.models?.find(m => props.modelId ? m.id === props.modelId : m.isDefault)
     : undefined;
+  const contextModelId = props.modelId ?? (props.runtimeType === "dsh" ? catalogModel?.id : undefined);
+  const catalogWindow = catalogModel?.contextWindow;
   const { channelId, runtimeType } = props;
   const [nativeReading, setNativeReading] = useState<{
     channelId: string;
@@ -274,22 +277,22 @@ export function ContextMeter(props: MeterProps) {
     () =>
       computeContextBreakdown({
         messages: props.messages,
-        modelId: props.modelId,
+        modelId: contextModelId,
         runtimeType: props.runtimeType,
         systemPromptText: props.systemPromptText,
         mcpServerCount: props.mcpServerCount,
         actualTokens: usage?.tokens ?? null,
-        declaredWindow: usage?.window ?? remoteWindow ?? null,
+        declaredWindow: usage?.window ?? catalogWindow ?? null,
       }),
     [
       props.messages,
-      props.modelId,
+      contextModelId,
       props.runtimeType,
       props.systemPromptText,
       props.mcpServerCount,
       usage?.tokens,
       usage?.window,
-      remoteWindow,
+      catalogWindow,
     ]
   );
 
@@ -412,7 +415,7 @@ export function ContextMeter(props: MeterProps) {
         {remoteEstimate && breakdown.hasActiveUsage && (
           <div className="ctx-tip-hint">{t("contextMeter.remoteUnavailableHint")}</div>
         )}
-        {props.remoteCli && breakdown.isExactTotal && !usage?.window && !remoteWindow && (
+        {props.remoteCli && breakdown.isExactTotal && !usage?.window && !catalogWindow && (
           <div className="ctx-tip-hint">{t("contextMeter.remoteWindowEstimateHint")}</div>
         )}
         {props.remoteCli && stats?.unpricedModels.some(id => /^group\//i.test(id)) && (

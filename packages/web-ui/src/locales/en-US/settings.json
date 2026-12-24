@@ -5,6 +5,24 @@
     "cancel": "Cancel",
     "loading": "Loading..."
   },
+  "nav": {
+    "backToApp": "Back to app",
+    "breadcrumbAria": "Settings navigation",
+    "closeSettings": "Close settings",
+    "settings": "Settings",
+    "tabs": {
+      "usage": "Usage",
+      "runtimes": "Agent CLIs",
+      "accounts": "AI accounts",
+      "routing": "Subsessions and models",
+      "mcp": "MCP servers",
+      "hosts": "Remote hosts",
+      "bots": "Bot settings",
+      "notifications": "Notifications",
+      "appearance": "Appearance",
+      "storage": "Storage and paths"
+    }
+  },
   "helpers": {
     "approval": {
       "ask-all": "Ask before acting",
@@ -64,7 +82,41 @@
     "fontNotInstalled": "Not installed",
     "customFontSublabel": "Custom font",
     "customFontOption": "Custom…",
-    "customFontOptionDesc": "Enter font name manually"
+    "customFontOptionDesc": "Enter font name manually",
+    "bgfx": {
+      "sectionTitle": "Background effects",
+      "enableTitle": "Enable background effects",
+      "enableDesc": "Show an animated background at the bottom of the workbench. It is stored locally and pauses when reduced motion is enabled.",
+      "reducedNote": "Reduced motion is enabled. The background will remain still.",
+      "modeLabel": "Effect style",
+      "modes": {
+        "code": { "label": "Code", "desc": "A koi school made from characters" },
+        "coins": { "label": "Coins", "desc": "Golden koi with coin-like scales" },
+        "koi": { "label": "Koi", "desc": "Realistic koi with water lilies and pebbles" },
+        "lollipops": { "label": "Lollipops", "desc": "A candy-colored school of lollipop fish" },
+        "text": { "label": "Text", "desc": "Fish formed from your own sentences" },
+        "hearts": { "label": "Hearts", "desc": "Glass-like hearts drifting upward on both sides" }
+      },
+      "customTextLabel": "Custom text",
+      "scopeLabel": "Display scope",
+      "scopeWorkbenchDesc": "Across the session rail, main canvas, and inspector for a wider effect area",
+      "scopeChatDesc": "Only in the central chat area while sidebars keep solid backgrounds",
+      "scopes": { "workbench": "Whole workbench", "chat": "Chat only" },
+      "fileViewLabel": "When opening files",
+      "fileViewSidesWorkbenchDesc": "Keep the file panel clear while the fish move through the sidebars",
+      "fileViewSidesChatDesc": "With Chat only selected, the effect hides automatically when a file opens",
+      "fileViewTranslucentDesc": "Use a lightly translucent editor background so the effect shows through softly",
+      "fileViewOffDesc": "Pause and hide effects on file tabs for focused reading and editing",
+      "fileViews": { "sides": "Side movement", "translucent": "Translucent", "off": "Auto-hide" },
+      "intensityLabel": "Intensity",
+      "intensityDesc": "Soft is easier on focused reading while Normal gives clearer visual layers",
+      "intensities": { "soft": "Soft", "normal": "Normal" },
+      "dimLabel": "Dim reading area",
+      "dimDesc": "Lower the effect contrast below the message reading column",
+      "heartLabel": "Heart drift",
+      "heartDesc": "You can also Shift-click or triple-click empty space in the chat area",
+      "heartButton": "♥ Heart drift"
+    }
   },
   "runtimes": {
     "displayNames": {

@@ -11,6 +11,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import { arrange, type Box } from "../terminal-layout.js";
 import { createTerminalReflow } from "../terminal-reflow.js";
+import { isStableTerminalLayout, type TerminalLayoutSize } from "../terminal-startup.js";
 import type { Pane, TerminalState } from "../use-terminals.js";
 import type { ToolOutputState } from "../use-tool-outputs.js";
 import { formatByteCount, shortCommandTitle, stripAnsiForPreview, unwrapCommandLabel, type ToolOutputEntry } from "../tool-outputs.js";
@@ -35,7 +36,7 @@ import {
   formatActivityTooltip,
   TerminalSignalTracker,
 } from "../terminal-status.js";
-import { fonts, shellNames, type TerminalPreferences } from "../terminal-preferences.js";
+import { shellNames, systemMonoFont, type TerminalPreferences } from "../terminal-preferences.js";
 import { IconBook, IconBot, IconChat, IconZap, IconSettings, IconShield, IconColumns, IconChevronUp, IconChevronDown, IconClose, IconMinus, IconPlus, IconSearch, IconTerminal, IconTrash, ShellBrandIcon } from "../icons.js";
 import "./terminal.css";
 
@@ -44,7 +45,7 @@ function appearance(node: HTMLElement, { dark, font, size }: TerminalPreferences
   const color = (name: string) => styles.getPropertyValue(`--color-${name}`).trim();
   const fallback = styles.getPropertyValue("--font-code-sm-family").trim();
   return {
-    fontFamily: `${font === fonts[0] ? "" : `"${font}", `}${fallback}, "Microsoft YaHei", "PingFang SC"`,
+    fontFamily: `${font === systemMonoFont ? "" : `"${font}", `}${fallback}, "Microsoft YaHei", "PingFang SC"`,
     fontSize: size,
     theme: {
       background: color(dark ? "primary" : "surface"), foreground: color(dark ? "surface" : "primary"),
@@ -646,13 +647,17 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         return { ok: false, error: tRef.current("dock.ops.unsupported") };
       });
     }
-    // Wait for layout. This also avoids spawning twice during StrictMode's probe mount.
-    const observer = new ResizeObserver(() => {
-      if (!node.clientWidth || !node.clientHeight || disposed) return;
-      fitAndSync();
-      if (started) return;
-      started = true;
-      const launch = async () => {
+    // Wait for a stable layout before the first fit/start. Expanded docks and inspector
+    // sidebars can report a transient narrow width during their layout transition.
+    let lastStartupSize: TerminalLayoutSize | null = null;
+    let startupFrame: number | null = null;
+    const cancelStartupFrame = () => {
+      if (startupFrame !== null) {
+        window.cancelAnimationFrame(startupFrame);
+        startupFrame = null;
+      }
+    };
+    const launch = async () => {
         if (tab.recoveryKind === "readonly_history" || tab.status === "exited") {
           exited = true;
           term.options.disableStdin = true;
@@ -738,7 +743,22 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
           ...(tab.persist ? { persist: true } : {}),
           ...(tab.leaseId ? { leaseId: tab.leaseId } : {}),
         });
-      };
+    };
+    const checkStartupLayout = () => {
+      startupFrame = null;
+      if (disposed || started) return;
+      const currentSize = { width: node.clientWidth, height: node.clientHeight };
+      if (!currentSize.width || !currentSize.height) {
+        lastStartupSize = null;
+        return;
+      }
+      if (!isStableTerminalLayout(lastStartupSize, currentSize)) {
+        lastStartupSize = currentSize;
+        startupFrame = window.requestAnimationFrame(checkStartupLayout);
+        return;
+      }
+      fitAndSync();
+      started = true;
       void launch().catch(error => {
         exited = true;
         reflow.cancel();
@@ -747,6 +767,14 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
         const next = tracker.onExit(-1, message);
         if (!disposed) update(id, { status: "exited", error: message, activity: next });
       });
+    };
+    const observer = new ResizeObserver(() => {
+      if (disposed || !node.clientWidth || !node.clientHeight) return;
+      if (started) {
+        fitAndSync();
+        return;
+      }
+      if (startupFrame === null) startupFrame = window.requestAnimationFrame(checkStartupLayout);
     });
     observer.observe(node);
     return () => {
@@ -755,6 +783,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, tab, box, focused, state
       window.removeEventListener("beforeunload", onBeforeUnload);
       node.removeEventListener("paste", onPaste, true);
       clearQuietTimer();
+      cancelStartupFrame();
       observer.disconnect();
       unsubscribe();
       opRegistry?.current.delete(id);

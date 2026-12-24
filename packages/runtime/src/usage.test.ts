@@ -129,6 +129,25 @@ it("counts OpenCode reasoning and ACP cache tokens", () => {
     .toMatchObject({ input: 32403, cached: 15320, cacheWrite: 17081, output: 4 });
 });
 
+it("normalizes DeepSeek usage without double-counting cache hits", () => {
+  expect(tokenUsage("dsh", {
+    prompt_tokens: 100,
+    prompt_cache_hit_tokens: 70,
+    prompt_cache_miss_tokens: 30,
+    completion_tokens: 12,
+  })).toEqual({ input: 100, output: 12, cached: 70, model: undefined });
+  expect(tokenUsage("dsh", {
+    prompt_cache_hit_tokens: 70,
+    prompt_cache_miss_tokens: 30,
+    completion_tokens: 12,
+  })).toEqual({ input: 100, output: 12, cached: 70, model: undefined });
+  expect(tokenUsage("dsh", { inputTokens: 30, cachedReadTokens: 0, outputTokens: 12 }))
+    .toEqual({ input: 30, output: 12, cached: 0, model: undefined });
+  expect(tokenUsage("dsh", { inputTokens: 30, cachedReadTokens: 70, cachedWriteTokens: 5, outputTokens: 12 }))
+    .toEqual({ input: 105, output: 12, cached: 70, cacheWrite: 5, model: undefined });
+  expect(tokenUsage("dsh", { prompt_cache_miss_tokens: 30, completion_tokens: 12 })).toBeUndefined();
+});
+
 it("keys streamed usage by message id so each request upserts its own provisional row", () => {
   const state: ClaudeLiveUsageState = { seq: 0 };
   const start = claudeStreamUsage({

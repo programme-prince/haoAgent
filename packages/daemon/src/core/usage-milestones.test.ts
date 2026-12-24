@@ -72,6 +72,44 @@ describe("usage milestones", () => {
     }
   });
 
+  it("steps 5亿 milestones from 10亿 upward and continues past 100亿", () => {
+    const db = createTestDb();
+    try {
+      const insert = db.prepare(
+        `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, at)
+         VALUES (?, 'e1', 'ch1', 'b1', 'dsh', 'm1', ?, ?, NULL, ?)`
+      );
+      insert.run("m1", 2_000_000_000, 600_000_000, "2026-03-01T10:00:00.000Z"); // 26亿
+      const res = getTokenMilestones(db);
+      const ids = res.milestones.map((m) => m.id);
+      expect(ids).toEqual(expect.arrayContaining(["10m", "100m", "1b", "15y", "20y", "25y", "30y"]));
+      expect(ids).not.toContain("10b");
+      expect(ids.indexOf("15y")).toBe(ids.indexOf("1b") + 1);
+      expect(res.highestUnlockedId).toBe("25y");
+      const byId = Object.fromEntries(res.milestones.map((m) => [m.id, m]));
+      expect(byId["15y"]).toMatchObject({ threshold: 1_500_000_000, unlocked: true, achievedAt: "2026-03-01T10:00:00.000Z" });
+      expect(byId["30y"]).toMatchObject({ threshold: 3_000_000_000, unlocked: false, achievedAt: null });
+
+      // Beyond 100亿 the ladder continues in 5亿 steps (105亿, 110亿 …) instead of stopping at 100亿.
+      const far = createTestDb();
+      try {
+        const farInsert = far.prepare(
+          `INSERT INTO token_usage (message_id, event_key, channel_id, bot_id, runtime, model, input, output, cached, at)
+           VALUES (?, 'e1', 'ch1', 'b1', 'dsh', 'm1', ?, ?, NULL, ?)`
+        );
+        farInsert.run("m1", 10_600_000_000, 600_000_000, "2026-03-01T10:00:00.000Z"); // 112亿
+        const farRes = getTokenMilestones(far);
+        const farIds = farRes.milestones.map((m) => m.id);
+        expect(farIds).toEqual(expect.arrayContaining(["95y", "10b", "105y", "110y", "115y"]));
+        expect(farRes.highestUnlockedId).toBe("110y");
+      } finally {
+        far.close();
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   it("persists celebratedId monotonically without downgrading", () => {
     const db = createTestDb();
     try {
@@ -85,6 +123,12 @@ describe("usage milestones", () => {
       // Can advance forward
       expect(markTokenMilestoneCelebrated(db, "100m")).toBe("100m");
       expect(getTokenMilestones(db).celebratedId).toBe("100m");
+
+      // Stepped milestones advance monotonically too, and never downgrade to an earlier tier
+      expect(markTokenMilestoneCelebrated(db, "15y")).toBe("15y");
+      expect(markTokenMilestoneCelebrated(db, "10b")).toBe("10b");
+      expect(markTokenMilestoneCelebrated(db, "95y")).toBe("10b");
+      expect(markTokenMilestoneCelebrated(db, "105y")).toBe("105y");
     } finally {
       db.close();
     }

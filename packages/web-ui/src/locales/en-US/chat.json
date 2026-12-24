@@ -325,6 +325,15 @@
     "address": "Address: {{url}}",
     "reason": "Reason: {{reason}}",
     "defaultError": "WebSocket connection interrupted",
+    "errors": {
+      "heartbeatSend": "Failed to send the heartbeat",
+      "heartbeatTimeout": "No heartbeat response within {{seconds}} s",
+      "createFailed": "Unable to open a WebSocket connection",
+      "communication": "WebSocket communication error",
+      "disconnected": "Connection to the daemon was lost",
+      "retryExhausted": "Automatic reconnection failed. Check the network or daemon status.",
+      "offline": "This device is offline"
+    },
     "disconnectedAt": "Disconnected at: {{time}}",
     "daemonOnlineTitle": "Daemon online ({{url}})",
     "reconnectTitleDaemon": "Click to reconnect to Daemon",
@@ -453,6 +462,12 @@
     "steer": "Steer",
     "cancelAria": "Cancel queued message",
     "removeTitle": "Remove from queue"
+  },
+  "composerCompletion": {
+    "verifyFix": "Help me verify that {{subject}} is fixed",
+    "helpNext": "Help me {{action}}",
+    "continueNext": "Continue with this step: {{action}}",
+    "draftFeedback": "Help me draft a haoAgent issue for this problem"
   },
   "composer": {
     "scrollBottom": "Scroll to bottom",

@@ -133,7 +133,7 @@ import type { BrowserControlStore } from "./core/browser-control-store.js";
 import { AutomationEngine } from "./core/automation-engine.js";
 import { BotRegistry, copyWorkspaceFiles } from "./core/bot-registry.js";
 import { pruneOrphanUploads } from "./upload-gc.js";
-import { CollabEngine } from "./core/collab-engine.js";
+import { CollabEngine, AUTO_ARCHIVE_SWEEP_INTERVAL_MS } from "./core/collab-engine.js";
 import type { TurnEmbedder } from "./core/conversation-search.js";
 import { DaemonEventBus } from "./core/event-bus.js";
 import { applyFileTreeAction, applyFileTreeBatchAction } from "./core/file-tree-actions.js";
@@ -926,6 +926,21 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     options.windowOccupancy ? undefined : target => windowOccupancy.reasons(target));
   const checkpointCleanup = setInterval(() => checkpoints.clean(), 60 * 60_000);
   checkpointCleanup.unref();
+  // Auto-archive DM sessions (bot + project, never group chats) inactive for over 5 days.
+  const runAutoArchiveSweep = () => {
+    try {
+      const archived = collabEngine.autoArchiveInactiveSessions();
+      if (archived.length > 0) {
+        console.log(`[auto-archive] 已自动归档 ${archived.length} 个 5 天未活跃的会话`);
+      }
+    } catch (err) {
+      console.error("[auto-archive] 自动归档失败", err);
+    }
+  };
+  const autoArchiveInitialTimer = setTimeout(runAutoArchiveSweep, 10_000);
+  autoArchiveInitialTimer.unref();
+  const autoArchiveTimer = setInterval(runAutoArchiveSweep, AUTO_ARCHIVE_SWEEP_INTERVAL_MS);
+  autoArchiveTimer.unref();
   automationEngine.setExecutor((auto, options) => collabEngine.runAutomation(auto, options));
   if (options.startAutomationScheduler !== false) {
     automationEngine.start();
@@ -4365,6 +4380,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     notificationService,
     async close() {
       clearInterval(checkpointCleanup);
+      clearTimeout(autoArchiveInitialTimer);
+      clearInterval(autoArchiveTimer);
       if (walCheckpointTimer) clearInterval(walCheckpointTimer);
       pulls.close();
       ssh.dispose();

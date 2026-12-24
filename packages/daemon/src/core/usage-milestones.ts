@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  TOKEN_MILESTONES,
   TokenMilestoneIdSchema,
+  buildTokenMilestones,
   formatRuntimePlatformLabel,
   getTokenMilestoneIndex,
   type PlatformTokenTotal,
@@ -88,8 +88,9 @@ export function getTokenMilestones(db: DatabaseSync): TokenMilestonesResponse {
       };
     });
 
+  const ladder = buildTokenMilestones(totalTokens);
   const achievedAtById = new Map<TokenMilestoneId, string>();
-  const unlockedDefs = TOKEN_MILESTONES.filter((m) => totalTokens >= m.threshold);
+  const unlockedDefs = ladder.filter((m) => totalTokens >= m.threshold);
 
   if (unlockedDefs.length > 0) {
     let running = 0;
@@ -111,7 +112,7 @@ export function getTokenMilestones(db: DatabaseSync): TokenMilestonesResponse {
     }
   }
 
-  const milestones: TokenMilestoneStatus[] = TOKEN_MILESTONES.map((def) => {
+  const milestones: TokenMilestoneStatus[] = ladder.map((def) => {
     const unlocked = totalTokens >= def.threshold;
     return {
       id: def.id,

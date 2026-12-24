@@ -1,4 +1,5 @@
-const ALL_MENTIONS = new Set(["all", "everyone", "所有人", "全体成员"]);
+export const MENTION_ALL_TOKENS = ["all", "everyone", "所有人", "全体成员"] as const;
+const ALL_MENTIONS = new Set<string>(MENTION_ALL_TOKENS);
 
 export function isMentionAllToken(token: string): boolean {
   return ALL_MENTIONS.has(token.trim().toLowerCase());

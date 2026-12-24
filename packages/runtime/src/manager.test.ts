@@ -365,6 +365,12 @@ describe("RuntimeManager CLI install/update", () => {
       { available: false },
       { available: true, binaryPath: path.join(prefix, "codex"), version: "2.0.0" },
     );
+    vi.stubEnv(isWin ? "USERPROFILE" : "HOME", path.join(root, "empty-home"));
+    for (const key of ["APPDATA", "LOCALAPPDATA", "NPM_CONFIG_PREFIX", "npm_config_prefix", "PNPM_HOME",
+      "VOLTA_HOME", "FNM_MULTISHELL_PATH", "FNM_DIR", "NVM_BIN", "NVM_DIR", "NVM_SYMLINK", "BUN_INSTALL",
+      "SCOOP", "SCOOP_GLOBAL", "ProgramFiles", "ProgramFiles(x86)", "XDG_DATA_HOME"]) {
+      vi.stubEnv(key, path.join(root, "empty-home", key));
+    }
     vi.stubEnv("PATH", path.join(root, "other-node") + (isWin ? `;${process.env.SystemRoot}\\System32` : ":/usr/bin:/bin"));
     const result = await manager.installOrUpdate("codex-app");
     expect(await npmCalls()).toEqual([["install", "-g", "@openai/codex@latest"]]);
@@ -376,7 +382,7 @@ describe("RuntimeManager CLI install/update", () => {
     vi.stubEnv("PATH", path.dirname(shim) + path.delimiter + process.env.PATH);
     const manager = withHealth("codex-app",
       { available: false },
-      { available: true, binaryPath: shim, version: "2.0.0" },
+      { available: true, binaryPath: isWin ? `${shim}.cmd` : shim, version: "2.0.0" },
     );
     const result = await manager.installOrUpdate("codex-app");
     expect(result.ok, result.output).toBe(true);

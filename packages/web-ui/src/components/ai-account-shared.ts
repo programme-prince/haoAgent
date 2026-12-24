@@ -39,6 +39,11 @@ export function activeSummaryLabel(group: AiProviderAccountGroup): string {
       ? tAccounts("shared.activeSummary.unselected")
       : tAccounts("shared.activeSummary.unsaved");
   }
+  if (group.systemDefaultStatus?.displayName) {
+    return tAccounts("shared.activeSummary.systemDefaultWithName", {
+      name: group.systemDefaultStatus.displayName,
+    });
+  }
   if (group.systemDefaultStatus?.email) {
     return tAccounts("shared.activeSummary.systemDefaultWithEmail", {
       email: group.systemDefaultStatus.email,
@@ -68,12 +73,48 @@ export function remainingPercent(bucket: Pick<AiQuotaBucket, "usedPercent" | "re
   return Math.min(100, Math.max(0, 100 - bucket.usedPercent));
 }
 
-/** 剩余百分比的显示文案：去掉无意义的小数位（68.0 → 68，68.2 → 68.2）。 */
+/** 金额型额度（余额 / 赠金 / 累计消费）：展示金额而不是百分比进度条。 */
+export function isAmountBucket(
+  bucket: Pick<AiQuotaBucket, "amount" | "kind">
+): boolean {
+  return (
+    (typeof bucket.amount === "string" && bucket.amount.trim().length > 0) ||
+    bucket.kind === "balance" ||
+    bucket.kind === "bonus" ||
+    bucket.kind === "cost"
+  );
+}
+
+export function formatQuotaAmount(
+  bucket: Pick<AiQuotaBucket, "amount" | "currency">
+): string {
+  const raw = (bucket.amount ?? "").trim();
+  const num = Number(raw);
+  if (!raw || !Number.isFinite(num)) return raw;
+  const currency = (bucket.currency ?? "CNY").trim().toUpperCase();
+  const locale = i18n.isInitialized && i18n.language ? i18n.language : "zh-CN";
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(num);
+  } catch {
+    return `${currency} ${num.toFixed(2)}`;
+  }
+}
+
 /**
  * 额度窗口的显示名。daemon 产出的 `label` 带中文词（如「周」「限额」），
  * 这里按 `window` / `group` 重新拼出当前语言的文案；无法识别的保留原样。
  */
-export function quotaBucketLabel(bucket: Pick<AiQuotaBucket, "label" | "group" | "window">): string {
+export function quotaBucketLabel(
+  bucket: Pick<AiQuotaBucket, "label" | "group" | "window" | "kind">
+): string {
+  if (bucket.kind === "balance") return tAccounts("shared.quotaKind.balance");
+  if (bucket.kind === "bonus") return tAccounts("shared.quotaKind.bonus");
+  if (bucket.kind === "cost") return tAccounts("shared.quotaKind.cost");
   if (bucket.group) {
     if (bucket.window === "5h") return `${bucket.group} 5h`;
     if (bucket.window === "weekly") {
@@ -96,6 +137,7 @@ export function quotaBucketLabel(bucket: Pick<AiQuotaBucket, "label" | "group" |
   return bucket.label;
 }
 
+/** 剩余百分比的显示文案：去掉无意义的小数位（68.0 → 68，68.2 → 68.2）。 */
 export function formatRemainingPercent(bucket: Pick<AiQuotaBucket, "usedPercent" | "remainingPercent">): string {
   const value = remainingPercent(bucket);
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
@@ -275,6 +317,7 @@ const STATUS_ENGINE_NAMES: Record<AiAccountProvider, string> = {
   "claude-sdk": "Claude",
   antigravity: "Antigravity",
   opencode: "OpenCode",
+  dsh: "DeepSeek",
 };
 
 /**

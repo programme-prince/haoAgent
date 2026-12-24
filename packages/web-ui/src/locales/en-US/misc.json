@@ -30,6 +30,12 @@
         "headlineNumber": "10B",
         "title": "10B Token Badge",
         "tierName": "Astral Legend"
+      },
+      "dynamic": {
+      "shortValue": "{{bn}}B",
+      "headlineNumber": "{{bn}}B",
+      "title": "{{bn}}B Token Badge",
+      "tierName": "Astral Legend"
       }
     },
     "stars": {
@@ -227,6 +233,7 @@
     "updatedHoursAgo": "Updated {{count}}h ago",
     "updatedDaysAgo": "Updated {{count}}d ago",
     "bucketTitle": "{{name}} · {{pct}}% left{{reset}}",
+    "bucketAmountTitle": "{{name}} · {{value}}",
     "triggerAria": "{{engine}} {{label}} {{pct}}% remaining",
     "triggerTitle": "{{engine}} · {{label}} {{pct}}% left{{reset}}\nClick to view all engines",
     "popoverAria": "Usage across engines",

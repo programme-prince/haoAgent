@@ -5,11 +5,12 @@ import type { TerminalShell } from "@haoagent/shared";
 export const shellNames: Record<TerminalShell, string> = {
   powershell: "PowerShell", cmd: "CMD", wsl: "WSL", "git-bash": "Git Bash", shell: "Shell", ssh: "SSH",
 };
-export const fonts = ["系统等宽", "Consolas", "Cascadia Mono", "Courier New", "JetBrains Mono"];
+export const systemMonoFont = "system";
+export const fonts = [systemMonoFont, "Consolas", "Cascadia Mono", "Courier New", "JetBrains Mono"];
 export const defaultFont = "Cascadia Mono";
 export const defaultFontSize = 14;
 export const storageKey = "haoagent:terminal:preferences:v2";
-// v1 stored the old appearance defaults (系统等宽 / 13px). It is migrated once, and
+// v1 stored the old appearance defaults (system monospace / 13px). It is migrated once, and
 // font/size are dropped so existing profiles also start from the new defaults.
 const legacyStorageKey = "haoagent:terminal:preferences";
 const shellIds: TerminalShell[] = ["powershell", "cmd", "wsl", "git-bash"];
@@ -34,9 +35,10 @@ export function loadTerminalPreferences() {
     try { localStorage.setItem(storageKey, JSON.stringify(raw)); } catch { /* storage unavailable */ }
   }
   const shell = String(raw.shell);
+  const font = raw.font === "系统等宽" ? systemMonoFont : raw.font;
   return {
     dark: raw.dark === true,
-    font: typeof raw.font === "string" && fonts.includes(raw.font) ? raw.font : defaultFont,
+    font: typeof font === "string" && fonts.includes(font) ? font : defaultFont,
     size: typeof raw.size === "number" && Number.isInteger(raw.size) && raw.size >= 11 && raw.size <= 24 ? raw.size : defaultFontSize,
     shell: (window.__HAOAGENT_TERMINAL__?.windows ? (shellIds.includes(shell as TerminalShell) ? shell : "powershell") : "shell") as TerminalShell,
     directory: typeof raw.directory === "string" ? raw.directory : "",

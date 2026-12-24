@@ -77,7 +77,11 @@ it("searches literal message content beyond recent history, with scoped paging a
   expect(context.messages[8].id).toBe("m1012");
   expect(await request(`channels/${unrelated.id}/messages?around=m1012`)).toEqual({ messages: [] });
   await request(`channels/${primary.id}/archive`, {}, "POST");
-  expect((await search({ projectId: project.id })).hits).toEqual([]);
+  // Archived sessions stay searchable for humans; callers can opt out with includeArchived: false.
+  const archivedPage = await search({ projectId: project.id });
+  expect(archivedPage.hits).toHaveLength(30);
+  expect(archivedPage.hits[0].id).toBe("m1030");
+  expect((await search({ projectId: project.id, includeArchived: false })).hits).toEqual([]);
 });
 
 it("retains project bindings across restart, forks and children without capturing ordinary Bot sessions", async () => {

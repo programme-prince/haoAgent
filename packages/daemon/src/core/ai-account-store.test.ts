@@ -9,6 +9,7 @@ import {
   AiAccountStore,
   parseClaudeAccountDir,
   parseCodexAuthFile,
+  parseDshCredentialsFile,
 } from "./ai-account-store.js";
 import {
   parseAntigravityUsageJson,
@@ -720,5 +721,188 @@ describe("AiAccountStore", () => {
     expect(finalized.providerAccountId).toBe("user_work");
     expect(finalized.authMethod).toBe("opencode-oauth");
     expect(finalized.authDetail).toBe("已登录（work@example.com）");
+  });
+  it("surfaces DeepSeek Harness as an AI account provider with isolated DSH_HOME import and switching", async () => {
+    const root = createTempDir();
+    const homeDir = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const sysDsh = path.join(homeDir, ".dsh");
+    fs.mkdirSync(path.join(sysDsh, "profiles", "acp"), { recursive: true });
+    fs.writeFileSync(path.join(sysDsh, "profiles", "acp", "package.json"), "{}", "utf8");
+    const credPath = path.join(sysDsh, ".credentials.yaml");
+    fs.writeFileSync(
+      credPath,
+      [
+        "version: 1",
+        "records:",
+        "  deepseek-account-platform/default:",
+        "    kind: grant",
+        "    payload:",
+        "      version: 1",
+        "      token: test-deepseek-token-123456",
+        "      issuer: https://platform.deepseek.com",
+        "  other-provider:",
+        "    kind: grant",
+        "    payload:",
+        "      key: other-key",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const parsed = parseDshCredentialsFile(credPath);
+    expect(parsed.authState).toBe("authenticated");
+    expect(parsed.authDetail).toBe("DeepSeek 账号已登录");
+    expect(parsed.providerAccountId).toBeTruthy();
+
+    const store = new AiAccountStore({ dataDir, homeDir, env: {} });
+    const snapshot = await store.getSnapshot();
+    const group = snapshot.providers.find((p) => p.provider === "dsh")!;
+    expect(group.displayName).toBe("DeepSeek Harness");
+    expect(group.supportsImportCurrent).toBe(true);
+    expect(group.supportsCustomApi).toBe(false);
+    expect(group.systemDefaultStatus).toMatchObject({
+      authState: "authenticated",
+      detail: "DeepSeek 账号已登录",
+    });
+
+    expect(() => store.prepareAccountForLogin("dsh")).toThrow(/不支持在 haoAgent 内直接登录/);
+
+    const imported = await store.importCurrentAccount("dsh");
+    expect(imported.authState).toBe("authenticated");
+    expect(imported.homeDir).toBeTruthy();
+    expect(fs.readFileSync(path.join(imported.homeDir!, ".credentials.yaml"), "utf8")).toContain("test-deepseek-token-123456");
+    expect(fs.existsSync(path.join(imported.homeDir!, "profiles", "acp", "package.json"))).toBe(true);
+    expect(store.getLaunchEnvForRuntime("dsh")).toEqual({ DSH_HOME: imported.homeDir });
+
+    // Importing the same system credentials again reuses the existing managed account.
+    const again = await store.importCurrentAccount("dsh");
+    expect(again.id).toBe(imported.id);
+
+    await store.selectAccount("dsh", null);
+    expect(store.getLaunchEnvForRuntime("dsh")).toBeUndefined();
+    await store.selectAccount("dsh", imported.id);
+    expect(store.getLaunchEnvForRuntime("dsh")).toEqual({ DSH_HOME: imported.homeDir });
+  });
+
+  it("fetches DeepSeek Harness profile and wallet balance for system default and managed accounts", async () => {
+    const root = createTempDir();
+    const homeDir = path.join(root, "home");
+    const dataDir = path.join(root, "data");
+    const sysDsh = path.join(homeDir, ".dsh");
+    fs.mkdirSync(path.join(sysDsh, "profiles", "acp"), { recursive: true });
+    fs.writeFileSync(path.join(sysDsh, "profiles", "acp", "package.json"), "{}", "utf8");
+    const fakeToken = ["managed", "dsh", "grant"].join("-");
+    fs.writeFileSync(
+      path.join(sysDsh, ".credentials.yaml"),
+      [
+        "version: 1",
+        "records:",
+        "  deepseek-account-platform/default:",
+        "    kind: grant",
+        "    payload:",
+        "      version: 1",
+        "      token: " + fakeToken,
+        "      issuer: https://platform.deepseek.com",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+
+    let clock = Date.parse("2026-12-24T13:10:00.000Z");
+    const fetchedHomes: string[] = [];
+    const emptyQuota = {
+      status: "unavailable" as const,
+      source: "api" as const,
+      buckets: [],
+      error: "n/a",
+      updatedAt: new Date(clock).toISOString(),
+    };
+    const dshResult = () => ({
+      profile: {
+        id: "a4ceb19c-5765-4f87-bf68-80b1ef54f867",
+        name: "HAOoooooo",
+        email: "huan********2003@163.com",
+        avatarUrl: "https://static.deepseek.com/user-avatar/x.png",
+      },
+      quota: {
+        status: "ok" as const,
+        source: "api" as const,
+        buckets: [
+          {
+            id: "dsh-balance-cny",
+            label: "充值余额",
+            window: "other" as const,
+            usedPercent: 0,
+            remainingPercent: 0,
+            resetsAt: null,
+            kind: "balance" as const,
+            amount: "66.3408618500000000",
+            currency: "CNY",
+          },
+          {
+            id: "dsh-bonus-cny",
+            label: "赠金",
+            window: "other" as const,
+            usedPercent: 0,
+            remainingPercent: 0,
+            resetsAt: null,
+            kind: "bonus" as const,
+            amount: "0",
+            currency: "CNY",
+          },
+        ],
+        updatedAt: new Date(clock).toISOString(),
+      },
+    });
+    const store = new AiAccountStore({
+      dataDir,
+      homeDir,
+      env: {},
+      now: () => clock,
+      quotaFetcher: {
+        fetchAntigravity: async () => emptyQuota,
+        fetchCodex: async () => emptyQuota,
+        fetchClaude: async () => emptyQuota,
+        fetchDsh: async (dshHomeDir) => {
+          fetchedHomes.push(dshHomeDir);
+          return dshResult();
+        },
+      },
+    });
+
+    const snap1 = await store.refreshQuota("dsh", { force: true });
+    const dsh1 = snap1.providers.find((p) => p.provider === "dsh")!;
+    expect(dsh1.systemDefaultStatus).toMatchObject({
+      authState: "authenticated",
+      displayName: "HAOoooooo",
+      email: "huan********2003@163.com",
+    });
+    expect(dsh1.systemDefaultStatus?.quota?.buckets[0]).toMatchObject({
+      kind: "balance",
+      amount: "66.3408618500000000",
+      currency: "CNY",
+    });
+    expect(fetchedHomes).toContain(sysDsh);
+    const persisted = fs.readFileSync(path.join(dataDir, "ai-accounts", "state.json"), "utf8");
+    expect(persisted).toContain("HAOoooooo");
+    expect(persisted).not.toContain(fakeToken);
+
+    // Within the 2-minute TTL the cached profile/balance is reused.
+    clock += 30_000;
+    const callsBefore = fetchedHomes.length;
+    await store.refreshQuota("dsh", { force: false });
+    expect(fetchedHomes.length).toBe(callsBefore);
+
+    const imported = await store.importCurrentAccount("dsh");
+    expect(imported.displayName).toBeNull();
+    const snap2 = await store.refreshQuota("dsh", { force: true, accountId: imported.id });
+    const managed = snap2.providers
+      .find((p) => p.provider === "dsh")!
+      .accounts.find((a) => a.id === imported.id)!;
+    expect(managed.displayName).toBe("HAOoooooo");
+    expect(managed.email).toBe("huan********2003@163.com");
+    expect(managed.providerAccountId).toBe("a4ceb19c-5765-4f87-bf68-80b1ef54f867");
+    expect(managed.quota?.status).toBe("ok");
   });
 });

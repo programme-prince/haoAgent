@@ -30,6 +30,12 @@
         "headlineNumber": "100 亿",
         "title": "百亿 Token 纪念徽章",
         "tierName": "星辰传奇"
+      },
+      "dynamic": {
+      "shortValue": "{{yi}}亿",
+      "headlineNumber": "{{yi}} 亿",
+      "title": "{{yi}}亿 Token 纪念徽章",
+      "tierName": "星辰传奇"
       }
     },
     "stars": {
@@ -227,6 +233,7 @@
     "updatedHoursAgo": "{{count}} 小时前更新",
     "updatedDaysAgo": "{{count}} 天前更新",
     "bucketTitle": "{{name}} · 剩余 {{pct}}%{{reset}}",
+    "bucketAmountTitle": "{{name}} · {{value}}",
     "triggerAria": "{{engine}} {{label}} 剩余 {{pct}}%",
     "triggerTitle": "{{engine}} · {{label}} 剩余 {{pct}}%{{reset}}\n点击查看全部引擎用量",
     "popoverAria": "各引擎用量",

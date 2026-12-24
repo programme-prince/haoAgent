@@ -4,6 +4,7 @@
       "unselected": "未选定",
       "unsaved": "未保存",
       "systemDefault": "系统默认",
+      "systemDefaultWithName": "系统默认 ({{name}})",
       "systemDefaultWithEmail": "系统默认 ({{email}})"
     },
     "compactTokens": "今日 {{value}} tok",
@@ -20,6 +21,11 @@
       "limit5h": "5h 限额",
       "limitHours": "{{hrs}}h 限额",
       "limit": "限额"
+    },
+    "quotaKind": {
+      "balance": "充值余额",
+      "bonus": "赠金",
+      "cost": "累计消费"
     },
     "status": {
       "loggedIn": "已登录",
@@ -119,7 +125,7 @@
     },
     "loading": "正在读取本机 AI 账户状态…",
     "provider": {
-      "countTitle": "已保存的托管账号数",
+      "countTitle": "账号数（含系统默认）",
       "addAccountTitle": "添加 {{provider}} 账号",
       "collapse": "收起",
       "expand": "展开",
@@ -727,6 +733,7 @@
       "codex-app": "通过隔离 CODEX_HOME 同时登录多个 OpenAI / ChatGPT 账号或接入第三方中转 API，共享 skills 与配置",
       "claude-sdk": "通过隔离 CLAUDE_CONFIG_DIR 同时登录多个 Anthropic 账号或接入第三方中转 API，共享 skills/plugins 与设置",
       "antigravity": "与本机 agy CLI 共用 Google 账户；切换会同步更新本机默认 agy 登录凭证",
+      "dsh": "通过隔离 DSH_HOME 管理 DeepSeek 账号；请先在 DeepSeek Harness 官方桌面端登录，再导入当前账号",
       "opencode": "通过隔离 XDG 目录同时管理多套 OpenCode 供应商凭证或第三方兼容 API 配置"
     },
     "plan": {
@@ -740,6 +747,7 @@
       "signedIn": "已登录",
       "signedInOAuth": "官方 OAuth 已登录",
       "googleSignedIn": "Google 账户已登录",
+      "dshSignedIn": "DeepSeek 账号已登录",
       "signedOut": "尚未登录",
       "noCredentials": "尚未配置凭证",
       "waitingLogin": "等待登录授权…",

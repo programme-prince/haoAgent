@@ -1,4 +1,5 @@
 import type { MessageRecord } from "@haoagent/shared";
+import { tr } from "./i18n/tr.js";
 
 // Use only visible messages from the open channel, including when its runtime is busy.
 export function suggestContinuation(draft: string, messages: readonly MessageRecord[]): string {
@@ -6,11 +7,17 @@ export function suggestContinuation(draft: string, messages: readonly MessageRec
   const recent = messages.slice(-12).reverse().filter(m => m.status === "done");
   const candidates: string[] = [];
   const reply = recent.find(m => m.senderType === "bot")?.content.slice(-1500) ?? "";
-  const fix = reply.match(/(?:已(?:经)?(?:修复|解决|修好)了?)[：:\s]*(.{2,50}?)(?:[。！\n，]|$)/);
-  if (fix) candidates.push(`帮我验证一下${fix[1]}是否已解决`);
-  const next = reply.match(/(?:下一步(?:可以|建议)?|我可以(?:继续)?)[：:\s]*(.{2,60}?)(?:[。！？\n]|$)/);
-  if (next) candidates.push(`帮我${next[1]}`, `继续${next[1]}`);
-  if (/报错|异常|故障|无法|失败/.test(reply)) candidates.push("帮我把这个问题整理成 haoAgent 反馈草稿");
+  const fix = reply.match(/(?:已(?:经)?(?:修复|解决|修好)了?)[：:\s]*(.{2,50}?)(?:[。！\n，]|$)/)?.[1]
+    ?? reply.match(/\b(?:fixed|resolved)\s+(.{2,50}?)(?:[.!\n,]|$)/i)?.[1];
+  if (fix) candidates.push(tr("chat:composerCompletion.verifyFix", { subject: fix }));
+  const next = reply.match(/(?:下一步(?:可以|建议)?|我可以(?:继续)?)[：:\s]*(.{2,60}?)(?:[。！？\n]|$)/)?.[1]
+    ?? reply.match(/\b(?:next steps?\s*:\s*|next,\s+|I can\s+)(.{2,60}?)(?:[.!?\n]|$)/i)?.[1];
+  if (next) {
+    candidates.push(tr("chat:composerCompletion.helpNext", { action: next }), tr("chat:composerCompletion.continueNext", { action: next }));
+  }
+  if (/报错|异常|故障|无法|失败|\b(?:errors?|failed|unable|failure)\b/i.test(reply)) {
+    candidates.push(tr("chat:composerCompletion.draftFeedback"));
+  }
   for (const message of recent) {
     if (message.senderType === "user") {
       candidates.push(message.content.split("\n", 1)[0].trim());

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { fonts, shellNames, type TerminalPreferences } from "../terminal-preferences.js";
+import { fonts, shellNames, systemMonoFont, type TerminalPreferences } from "../terminal-preferences.js";
 import { IconClose, IconFolder, IconMinus, IconPlus, IconSettings } from "../icons.js";
 import { InspectorCompactSelect, type InspectorSelectOption } from "./InspectorSelect.js";
 
@@ -69,8 +69,8 @@ export function TerminalSettings({
   );
 
   const fontOptions = useMemo<InspectorSelectOption[]>(
-    () => fonts.map((font) => ({ value: font, label: font })),
-    []
+    () => fonts.map((font) => ({ value: font, label: font === systemMonoFont ? t("terminalLib.systemMonoFont") : font })),
+    [t]
   );
 
   async function pickDirectory() {

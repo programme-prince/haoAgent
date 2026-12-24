@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  TOKEN_MILESTONES,
+  buildTokenMilestones,
   computeMilestoneStarProgress,
   type TokenMilestoneId,
   type TokenMilestonesResponse,
 } from "@haoagent/shared";
 import { formatNumber, useLocale } from "../i18n/index.js";
 import { IconCheck, IconChevronLeft, IconChevronRight, IconClose } from "../icons.js";
-import { LaurelSprig, TOKEN_BADGE_PALETTES, TokenBadgeMedal } from "./TokenBadgeArt.js";
+import { LaurelSprig, TokenBadgeMedal, getTokenBadgePalette } from "./TokenBadgeArt.js";
+import { getMilestoneTexts } from "./milestone-labels.js";
 import {
   copyTokenBadgePngToClipboard,
   downloadTokenBadgePng,
@@ -83,26 +84,28 @@ export function TokenBadgeModal({
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
   const stageRef = useRef<HTMLDivElement>(null);
 
+  const milestones = useMemo(() => buildTokenMilestones(data.totalTokens), [data.totalTokens]);
   const activeIndex = Math.max(
     0,
-    TOKEN_MILESTONES.findIndex((item) => item.id === milestoneId)
+    milestones.findIndex((item) => item.id === milestoneId)
   );
-  const milestone = TOKEN_MILESTONES[activeIndex];
+  const milestone = milestones[activeIndex] ?? milestones[0];
   const status = data.milestones.find((m) => m.id === milestone.id) ?? {
     id: milestone.id,
     threshold: milestone.threshold,
     unlocked: data.totalTokens >= milestone.threshold,
     achievedAt: null,
   };
-  const palette = TOKEN_BADGE_PALETTES[milestone.id];
+  const palette = getTokenBadgePalette(milestone.id);
   const progressPct = Math.min(100, (data.totalTokens / milestone.threshold) * 100);
   const remaining = Math.max(0, milestone.threshold - data.totalTokens);
   const starProgress = computeMilestoneStarProgress(milestone.id, data.totalTokens);
   const earnedStars = status.unlocked ? starProgress.stars : 0;
-  const milestoneTitle = t(`tokenBadge.milestones.${milestone.id}.title`);
-  const milestoneTierName = t(`tokenBadge.milestones.${milestone.id}.tierName`);
-  const milestoneShortValue = t(`tokenBadge.milestones.${milestone.id}.shortValue`);
-  const milestoneHeadlineNumber = t(`tokenBadge.milestones.${milestone.id}.headlineNumber`);
+  const milestoneTexts = getMilestoneTexts(milestone.id);
+  const milestoneTitle = milestoneTexts.title;
+  const milestoneTierName = milestoneTexts.tierName;
+  const milestoneShortValue = milestoneTexts.shortValue;
+  const milestoneHeadlineNumber = milestoneTexts.headlineNumber;
   const localizedStarLabel =
     earnedStars > 0 ? t(`tokenBadge.stars.${earnedStars}` as "tokenBadge.stars.1") : "";
   const isHighestUnlocked = data.highestUnlockedId === milestone.id;
@@ -135,20 +138,20 @@ export function TokenBadgeModal({
         onClose();
       } else if (allowBrowse && onSelectMilestone && ev.key === "ArrowLeft" && activeIndex > 0) {
         ev.preventDefault();
-        onSelectMilestone(TOKEN_MILESTONES[activeIndex - 1].id);
+        onSelectMilestone(milestones[activeIndex - 1].id);
       } else if (
         allowBrowse &&
         onSelectMilestone &&
         ev.key === "ArrowRight" &&
-        activeIndex < TOKEN_MILESTONES.length - 1
+        activeIndex < milestones.length - 1
       ) {
         ev.preventDefault();
-        onSelectMilestone(TOKEN_MILESTONES[activeIndex + 1].id);
+        onSelectMilestone(milestones[activeIndex + 1].id);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeIndex, allowBrowse, onClose, onSelectMilestone]);
+  }, [activeIndex, allowBrowse, milestones, onClose, onSelectMilestone]);
 
   const handleStageMouseMove = (ev: React.MouseEvent<HTMLDivElement>) => {
     const el = stageRef.current;
@@ -297,7 +300,7 @@ export function TokenBadgeModal({
               type="button"
               className="token-badge-nav prev"
               disabled={activeIndex <= 0}
-              onClick={() => onSelectMilestone(TOKEN_MILESTONES[activeIndex - 1].id)}
+              onClick={() => onSelectMilestone(milestones[activeIndex - 1].id)}
               aria-label={t("tokenBadge.modal.prevAria")}
               title={t("tokenBadge.modal.prevTitle")}
             >
@@ -306,7 +309,7 @@ export function TokenBadgeModal({
           )}
 
           <div
-            className={`token-badge-medal-wrap${milestone.id === "10b" ? " has-shimmer" : ""}`}
+            className={`token-badge-medal-wrap${palette.hasStarFacets ? " has-shimmer" : ""}`}
             style={{
               transform: `perspective(680px) rotateX(${tilt.rx.toFixed(2)}deg) rotateY(${tilt.ry.toFixed(2)}deg)`,
             }}
@@ -323,8 +326,8 @@ export function TokenBadgeModal({
             <button
               type="button"
               className="token-badge-nav next"
-              disabled={activeIndex >= TOKEN_MILESTONES.length - 1}
-              onClick={() => onSelectMilestone(TOKEN_MILESTONES[activeIndex + 1].id)}
+              disabled={activeIndex >= milestones.length - 1}
+              onClick={() => onSelectMilestone(milestones[activeIndex + 1].id)}
               aria-label={t("tokenBadge.modal.nextAria")}
               title={t("tokenBadge.modal.nextTitle")}
             >
@@ -453,11 +456,12 @@ export function TokenBadgeModal({
         {/* 5-tier dot switcher for quick preview */}
         {allowBrowse && onSelectMilestone && (
           <div className="token-badge-dots" role="tablist" aria-label={t("tokenBadge.modal.dotsAria")}>
-            {TOKEN_MILESTONES.map((item) => {
+            {milestones.map((item) => {
               const itemUnlocked = data.milestones.some((m) => m.id === item.id && m.unlocked);
               const isActive = item.id === milestone.id;
-              const itemTitle = t(`tokenBadge.milestones.${item.id}.title`);
-              const itemShortValue = t(`tokenBadge.milestones.${item.id}.shortValue`);
+              const itemTexts = getMilestoneTexts(item.id);
+              const itemTitle = itemTexts.title;
+              const itemShortValue = itemTexts.shortValue;
               return (
                 <button
                   key={item.id}

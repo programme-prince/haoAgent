@@ -1,13 +1,15 @@
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  TOKEN_MILESTONES,
+  buildTokenMilestones,
   computeMilestoneStarProgress,
   type TokenMilestoneId,
   type TokenMilestonesResponse,
 } from "@haoagent/shared";
 import { formatDate, useLocale } from "../i18n/index.js";
 import { IconCheck } from "../icons.js";
-import { TOKEN_BADGE_PALETTES, TokenBadgeMedal } from "./TokenBadgeArt.js";
+import { TokenBadgeMedal, getTokenBadgePalette } from "./TokenBadgeArt.js";
+import { getMilestoneTexts } from "./milestone-labels.js";
 import {
   formatCompactCnTokens,
   formatEtaToMilestone,
@@ -67,8 +69,9 @@ export function TokenBadgeWall({
   const locale = useLocale();
   const formatShortDate = (iso: string | null) =>
     iso ? formatDate(iso, locale, { year: "numeric", month: "numeric", day: "numeric" }) : "";
+  const milestones = useMemo(() => buildTokenMilestones(data.totalTokens), [data.totalTokens]);
   const unlockedCount = data.milestones.filter((m) => m.unlocked).length;
-  const nextLocked = TOKEN_MILESTONES.find(
+  const nextLocked = milestones.find(
     (def) => !data.milestones.some((m) => m.id === def.id && m.unlocked)
   );
   const nextProgress = nextLocked
@@ -88,7 +91,7 @@ export function TokenBadgeWall({
         <div className="token-wall-head-title">
           <strong>{t("tokenBadge.wall.title")}</strong>
           <span className="token-wall-count mono">
-            {t("tokenBadge.wall.count", { unlocked: unlockedCount, total: TOKEN_MILESTONES.length })}
+            {t("tokenBadge.wall.count", { unlocked: unlockedCount, total: milestones.length })}
           </span>
         </div>
         <small className="token-wall-summary">
@@ -97,13 +100,13 @@ export function TokenBadgeWall({
               {t("tokenBadge.wall.summaryNextBefore")}{" "}
               <b className="mono">{formatCompactCnTokens(data.totalTokens)}</b>{" "}
               {t("tokenBadge.wall.summaryNextMiddle", {
-                target: t(`tokenBadge.milestones.${nextLocked.id}.shortValue`),
+                target: getMilestoneTexts(nextLocked.id).shortValue,
               })}{" "}
               <b className="mono">{formatCompactCnTokens(Math.max(0, nextLocked.threshold - data.totalTokens))}</b>
             </>
           ) : (
             <>
-              {t("tokenBadge.wall.summaryAllDone", { total: TOKEN_MILESTONES.length })}{" "}
+              {t("tokenBadge.wall.summaryAllDone", { total: milestones.length })}{" "}
               <b className="mono">{formatCompactCnTokens(data.totalTokens)}</b>
             </>
           )}
@@ -111,21 +114,22 @@ export function TokenBadgeWall({
       </div>
 
       <div className="token-wall-grid">
-        {TOKEN_MILESTONES.map((def) => {
+        {milestones.map((def) => {
           const status = data.milestones.find((m) => m.id === def.id);
           const unlocked = Boolean(status?.unlocked);
           const isNext = !unlocked && nextLocked?.id === def.id;
           const isHighest = unlocked && data.highestUnlockedId === def.id;
-          const palette = TOKEN_BADGE_PALETTES[def.id];
+          const palette = getTokenBadgePalette(def.id);
           const pct = Math.min(100, (data.totalTokens / def.threshold) * 100);
           const starInfo = unlocked
             ? computeMilestoneStarProgress(def.id, data.totalTokens)
             : null;
           const stars = starInfo?.stars ?? 0;
           const showLiveBadge = isHighest && data.totalTokens >= def.threshold * 1.1;
-          const defTitle = t(`tokenBadge.milestones.${def.id}.title`);
-          const defShortValue = t(`tokenBadge.milestones.${def.id}.shortValue`);
-          const defTierName = t(`tokenBadge.milestones.${def.id}.tierName`);
+          const defTexts = getMilestoneTexts(def.id);
+          const defTitle = defTexts.title;
+          const defShortValue = defTexts.shortValue;
+          const defTierName = defTexts.tierName;
           const localizedStar =
             stars > 0 ? t(`tokenBadge.stars.${stars}` as "tokenBadge.stars.1") : "";
 
@@ -230,12 +234,14 @@ export function TokenBadgeCompactPill({
   onOpenBadge: (id: TokenMilestoneId) => void;
 }) {
   const { t } = useTranslation("misc");
+  const milestones = buildTokenMilestones(data.totalTokens);
   const targetId: TokenMilestoneId = data.highestUnlockedId ?? "1m";
-  const def = TOKEN_MILESTONES.find((item) => item.id === targetId) ?? TOKEN_MILESTONES[0];
+  const def = milestones.find((item) => item.id === targetId) ?? milestones[0];
   const unlocked = Boolean(data.highestUnlockedId);
   const showLive = unlocked && data.totalTokens >= def.threshold * 1.1;
-  const defTitle = t(`tokenBadge.milestones.${def.id}.title`);
-  const defShortValue = t(`tokenBadge.milestones.${def.id}.shortValue`);
+  const defTexts = getMilestoneTexts(def.id);
+  const defTitle = defTexts.title;
+  const defShortValue = defTexts.shortValue;
   const labelText = showLive
     ? t("tokenBadge.wall.pillLive", { value: formatLiveMedallionLabel(data.totalTokens) })
     : unlocked

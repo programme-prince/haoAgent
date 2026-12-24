@@ -5,6 +5,24 @@
     "cancel": "取消",
     "loading": "加载中..."
   },
+  "nav": {
+    "backToApp": "返回应用",
+    "breadcrumbAria": "设置导航",
+    "closeSettings": "关闭设置",
+    "settings": "设置",
+    "tabs": {
+      "usage": "用量",
+      "runtimes": "智能体 CLI",
+      "accounts": "AI 账户",
+      "routing": "分会话与模型",
+      "mcp": "MCP 服务器",
+      "hosts": "远程主机",
+      "bots": "Bots 设置",
+      "notifications": "通知",
+      "appearance": "外观",
+      "storage": "存储与路径"
+    }
+  },
   "helpers": {
     "approval": {
       "ask-all": "请求批准",
@@ -64,7 +82,41 @@
     "fontNotInstalled": "未安装",
     "customFontSublabel": "自定义字体",
     "customFontOption": "自定义…",
-    "customFontOptionDesc": "手动输入字体名"
+    "customFontOptionDesc": "手动输入字体名",
+    "bgfx": {
+      "sectionTitle": "背景动效",
+      "enableTitle": "启用背景动效",
+      "enableDesc": "在工作台底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。",
+      "reducedNote": "系统已开启减少动态效果，背景将保持静止",
+      "modeLabel": "动效样式",
+      "modes": {
+        "code": { "label": "代码", "desc": "字符拼成的锦鲤鱼群" },
+        "coins": { "label": "金币", "desc": "金币叠鳞的流金锦鲤" },
+        "koi": { "label": "锦鲤", "desc": "写实锦鲤，配睡莲与鹅卵石" },
+        "lollipops": { "label": "棒棒糖", "desc": "糖果配色的棒棒糖鱼群" },
+        "text": { "label": "文字", "desc": "用你的句子拼成鱼身" },
+        "hearts": { "label": "爱心", "desc": "两侧缓慢上飘的琉璃小心" }
+      },
+      "customTextLabel": "自定义文字",
+      "scopeLabel": "显示范围",
+      "scopeWorkbenchDesc": "横跨左侧会话栏、中央画布与右侧检查器，动效空间更开阔",
+      "scopeChatDesc": "仅在中央聊天消息区显示，左右侧栏保持实体底色",
+      "scopes": { "workbench": "全工作台", "chat": "仅聊天区" },
+      "fileViewLabel": "打开文件时",
+      "fileViewSidesWorkbenchDesc": "中央文件面板保持纯白清晰，鱼群优先在左右侧栏游动",
+      "fileViewSidesChatDesc": "当前范围为“仅聊天区”，无侧栏可展示，打开文件时将自动隐藏",
+      "fileViewTranslucentDesc": "文件预览与编辑器背景轻度半透明，动效从内容下方柔和透出",
+      "fileViewOffDesc": "切换到文件标签时暂停并隐藏动效，专注阅读与编辑",
+      "fileViews": { "sides": "两侧游动", "translucent": "半透明透出", "off": "自动隐藏" },
+      "intensityLabel": "强度",
+      "intensityDesc": "柔和强度更利于专注阅读，标准强度呈现更清晰的画面层次",
+      "intensities": { "soft": "柔和", "normal": "标准" },
+      "dimLabel": "阅读区淡化",
+      "dimDesc": "降低消息阅读列下方的动效对比度",
+      "heartLabel": "爱心游动",
+      "heartDesc": "也可在聊天区空白处 Shift+单击或三连击",
+      "heartButton": "♥ 爱心游动"
+    }
   },
   "runtimes": {
     "displayNames": {

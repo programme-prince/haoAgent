@@ -377,10 +377,13 @@
 .token-badge-dots {
   margin-top: 14px;
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 4px;
   padding: 3px;
-  border-radius: var(--radius-full);
+  max-width: min(100%, 460px);
+  border-radius: var(--radius-lg);
   background: rgba(20, 20, 19, 0.05);
   border: 1px solid var(--color-glass-border-subtle);
 }

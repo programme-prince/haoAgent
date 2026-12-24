@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { defaultFont, defaultFontSize, loadTerminalPreferences, storageKey } from "./terminal-preferences.js";
+import { defaultFont, defaultFontSize, loadTerminalPreferences, storageKey, systemMonoFont } from "./terminal-preferences.js";
 
 function storage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
@@ -49,6 +49,13 @@ describe("terminal preferences defaults", () => {
     const value = loadTerminalPreferences();
     expect(value.font).toBe("Consolas");
     expect(value.size).toBe(16);
+  });
+
+  it("keeps system monospace selected for legacy and current v2 font values", () => {
+    for (const font of ["系统等宽", systemMonoFont]) {
+      stub({ [storageKey]: JSON.stringify({ font }) });
+      expect(loadTerminalPreferences().font).toBe(systemMonoFont);
+    }
   });
 
   it("falls back to the new defaults when v2 holds invalid appearance values", () => {

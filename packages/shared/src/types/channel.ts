@@ -129,6 +129,8 @@ export const MessageSearchSchema = z.object({
   channelId: z.string().min(1).optional(),
   projectId: z.string().min(1).optional(),
   before: z.string().min(1).optional(),
+  /** 默认包含已归档会话；显式传 false 才排除。 */
+  includeArchived: z.boolean().optional(),
 });
 export type MessageSearch = z.infer<typeof MessageSearchSchema>;
 export interface MessageHit {
@@ -138,6 +140,7 @@ export interface MessageHit {
   senderBotId: string | null;
   createdAt: string;
   snippet: string;
+  archived?: boolean;
 }
 
 export interface ConversationSearchInput {
