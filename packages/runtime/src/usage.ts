@@ -18,18 +18,23 @@ export function tokenUsage(
   if (!raw || typeof raw !== "object") return;
   const u = raw as Record<string, unknown>;
   const cache = u.cache as Record<string, unknown> | undefined;
-  const input = count(u.inputTokens ?? u.input_tokens ?? u.input ?? u.prompt_tokens);
+  const deepSeekPrompt = source === "dsh" ? count(u.prompt_tokens) : undefined;
+  const deepSeekCacheHit = source === "dsh" ? count(u.prompt_cache_hit_tokens) : undefined;
+  const deepSeekCacheMiss = source === "dsh" ? count(u.prompt_cache_miss_tokens) : undefined;
+  const input = deepSeekPrompt ?? count(u.inputTokens ?? u.input_tokens ?? u.input ?? u.prompt_tokens)
+    ?? (deepSeekCacheHit !== undefined ? deepSeekCacheMiss : undefined);
   const rawOutput = count(u.outputTokens ?? u.output_tokens ?? u.output ?? u.completion_tokens);
   if (input === undefined || rawOutput === undefined) return;
   // OpenCode reports reasoning tokens separately from output; codex and Claude already fold them in.
   const output = rawOutput + (source === "opencode" ? count(u.reasoning) ?? 0 : 0);
-  const cached = count(u.cachedInputTokens ?? u.cacheReadInputTokens ?? u.cache_read_input_tokens ?? u.cacheRead
+  const cached = deepSeekCacheHit ?? count(u.cachedInputTokens ?? u.cacheReadInputTokens ?? u.cache_read_input_tokens ?? u.cacheRead
     ?? u.cachedReadTokens ?? u.cacheReadTokens ?? cache?.read) ?? null;
   const rawWrite = count(u.cacheCreationInputTokens ?? u.cache_creation_input_tokens ?? u.cacheWrite
     ?? u.cachedWriteTokens ?? u.cacheWriteTokens ?? cache?.write);
   const write = rawWrite ?? 0;
-  // ACP and CLI usage reports input without cache, so cached reads and writes must be added back.
-  const fullInput = source === "codex" || source === "generic" ? input : input + (cached ?? 0) + write;
+  // DeepSeek's prompt_tokens includes cache hits. ACP's inputTokens counts uncached input.
+  const inputIncludesCache = deepSeekPrompt !== undefined || source === "codex" || source === "generic";
+  const fullInput = inputIncludesCache ? input : input + (cached ?? 0) + write;
   if (!Number.isSafeInteger(fullInput + output) || fullInput + output === 0 || (cached ?? 0) > fullInput) return;
   const costUsd = costAmount(explicitCostUsd ?? u.costUSD ?? u.cost_usd ?? u.total_cost_usd ?? u.cost);
   return {

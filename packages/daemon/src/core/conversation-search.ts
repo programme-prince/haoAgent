@@ -969,7 +969,8 @@ export class ConversationSearchIndex {
     // Catch up any directly inserted rows so FTS5 never lags behind messages
     this.syncUnindexedBatch(1000);
 
-    const filters = ["c.archived = 0", "m.sender_type IN ('user', 'bot')"];
+    const filters = ["m.sender_type IN ('user', 'bot')"];
+    if (input.includeArchived === false) filters.push("c.archived = 0");
     const values: string[] = [];
     if (input.projectId) {
       filters.push("c.project_id = ?");
@@ -989,8 +990,9 @@ export class ConversationSearchIndex {
       rows: Array<Omit<MessageHit, "snippet"> & { fullContent: string }>,
       highlightTerms: string[]
     ): { hits: MessageHit[]; more: boolean } => ({
-      hits: rows.slice(0, 30).map(({ fullContent, ...rest }) => ({
+      hits: rows.slice(0, 30).map(({ fullContent, archived, ...rest }) => ({
         ...rest,
+        archived: Boolean(archived),
         snippet: extractSnippet(fullContent, highlightTerms, 180),
       })),
       more: rows.length > 30,
@@ -1023,7 +1025,7 @@ export class ConversationSearchIndex {
       return this.db.prepare(
         `SELECT m.id, m.channel_id AS channelId, m.created_at AS createdAt,
                 m.sender_type AS senderType, m.sender_bot_id AS senderBotId,
-                m.content AS fullContent
+                c.archived AS archived, m.content AS fullContent
          FROM messages m JOIN channels c ON c.id = m.channel_id
          WHERE ${whereBase} AND ${checks}${oldest ? " AND m.id >= ?" : ""}
          ORDER BY m.id DESC LIMIT 31`

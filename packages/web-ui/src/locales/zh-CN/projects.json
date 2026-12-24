@@ -344,6 +344,7 @@
     "botFallback": "Bot",
     "senderSep": "：",
     "viewAllResults": "查看全部消息结果",
+    "archivedBadge": "已归档",
     "noMatchingMessages": "无匹配消息内容",
     "groupLabel": "群聊",
     "dialogAria": "搜索会话",

@@ -1,18 +1,6 @@
 import { useId } from "react";
-import type { TokenMilestoneId } from "@haoagent/shared";
-import { i18n } from "../i18n/index.js";
-import zhCNMisc from "../locales/zh-CN/misc.json";
-
-function tBadgeArt(key: string): string {
-  if (i18n.isInitialized) {
-    return (i18n.t as unknown as (k: string) => string)(`misc:${key}`);
-  }
-  let cur: unknown = zhCNMisc;
-  for (const part of key.split(".")) {
-    cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
-  }
-  return typeof cur === "string" ? cur : key;
-}
+import type { BaseTokenMilestoneId, TokenMilestoneId } from "@haoagent/shared";
+import { getMilestoneTexts } from "./milestone-labels.js";
 
 export interface TokenBadgePalette {
   id: TokenMilestoneId;
@@ -43,7 +31,7 @@ export interface TokenBadgePalette {
   hasStarFacets?: boolean;
 }
 
-export const TOKEN_BADGE_PALETTES: Record<TokenMilestoneId, TokenBadgePalette> = {
+export const TOKEN_BADGE_PALETTES: Record<BaseTokenMilestoneId, TokenBadgePalette> = {
   "1m": {
     id: "1m",
     rimLight: "#f6fafb",
@@ -175,7 +163,7 @@ export const TOKEN_BADGE_PALETTES: Record<TokenMilestoneId, TokenBadgePalette> =
   },
 };
 
-const TIER_NUMBER_FONT_SIZE: Record<TokenMilestoneId, number> = {
+const TIER_NUMBER_FONT_SIZE: Record<BaseTokenMilestoneId, number> = {
   "1m": 31,
   "10m": 27,
   "100m": 39,
@@ -183,11 +171,19 @@ const TIER_NUMBER_FONT_SIZE: Record<TokenMilestoneId, number> = {
   "10b": 34,
 };
 
+export function getTokenBadgePalette(tierId: TokenMilestoneId): TokenBadgePalette {
+  return (TOKEN_BADGE_PALETTES as Record<string, TokenBadgePalette>)[tierId] ?? TOKEN_BADGE_PALETTES["10b"];
+}
+
+function defaultTierFontSize(tierId: TokenMilestoneId): number {
+  return (TIER_NUMBER_FONT_SIZE as Record<string, number>)[tierId] ?? 34;
+}
+
 function resolveHeroLabel(tierId: TokenMilestoneId, customLabel?: string): { text: string; fontSize: number } {
-  const defaultLabel = tBadgeArt(`tokenBadge.milestones.${tierId}.shortValue`);
-  if (!customLabel) return { text: defaultLabel, fontSize: TIER_NUMBER_FONT_SIZE[tierId] };
+  const defaultLabel = getMilestoneTexts(tierId).shortValue;
+  if (!customLabel) return { text: defaultLabel, fontSize: defaultTierFontSize(tierId) };
   const text = customLabel.trim();
-  if (!text) return { text: defaultLabel, fontSize: TIER_NUMBER_FONT_SIZE[tierId] };
+  if (!text) return { text: defaultLabel, fontSize: defaultTierFontSize(tierId) };
   const len = text.length;
   const fontSize = len <= 2 ? 39 : len === 3 ? 35 : len === 4 ? 31 : len === 5 ? 27 : 24;
   return { text, fontSize };
@@ -271,7 +267,7 @@ export function buildTokenBadgeSvgMarkup(
   prefix: string,
   options?: { width?: number; height?: number; customLabel?: string; stars?: 0 | 1 | 2 | 3 }
 ): string {
-  const p = TOKEN_BADGE_PALETTES[tierId];
+  const p = getTokenBadgePalette(tierId);
   const label = resolveHeroLabel(tierId, options?.customLabel);
   const stars = options?.stars ?? 0;
   const w = options?.width ?? 240;

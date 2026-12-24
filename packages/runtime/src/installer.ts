@@ -2,6 +2,7 @@ import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import { readFile, readlink, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 
 const execFileAsync = promisify(execFile);
 const INSTALL_TIMEOUT_MS = 360_000;
@@ -23,27 +24,13 @@ export type InstallCommand =
     };
 
 export async function findInstalledBinary(detectedPath: string | undefined, bin: string): Promise<string | undefined> {
-  const isWin = process.platform === "win32";
   if (detectedPath && path.isAbsolute(detectedPath)) {
-    if (!isWin || (await stat(detectedPath).catch(() => undefined))?.isFile()) return path.normalize(detectedPath);
+    if (process.platform !== "win32" || (await stat(detectedPath).catch(() => undefined))?.isFile()) {
+      return path.normalize(detectedPath);
+    }
   }
-  if (isWin && /["\r\n]/.test(bin)) return undefined;
-  try {
-    // where.exe otherwise writes in the active Windows code page, which can corrupt a Unicode path.
-    const options = { timeout: 3000, windowsHide: true };
-    const { stdout } = isWin
-      ? await execFileAsync("cmd.exe", ["/d", "/v:off", "/s", "/c",
-          'chcp 65001 >nul & where.exe "%HAOAGENT_RUNTIME_LOOKUP%"'], {
-          ...options,
-          windowsVerbatimArguments: true,
-          env: { ...process.env, HAOAGENT_RUNTIME_LOOKUP: bin },
-        })
-      : await execFileAsync("which", [detectedPath || bin], options);
-    const located = stdout.split(/\r?\n/).map((line) => line.trim()).find((line) => path.isAbsolute(line));
-    return located ? path.resolve(located) : undefined;
-  } catch {
-    return undefined;
-  }
+  return (detectedPath ? locateLocalExecutables(detectedPath)[0] : undefined)
+    ?? locateLocalExecutables(bin)[0];
 }
 
 export async function findNpmPrefix(binaryPath: string, packageName: string, bin: string): Promise<string | undefined> {

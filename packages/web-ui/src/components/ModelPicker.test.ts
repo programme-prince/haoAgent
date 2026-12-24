@@ -427,3 +427,49 @@ describe("ModelPicker effort slider & helpers", () => {
     expect(unsupportedHtml).toContain("当前模型不支持调节思考模式");
   });
 });
+
+describe("session model fallback", () => {
+  const runtime: RuntimeHealthInfo = {
+    type: "claude-sdk",
+    available: true,
+    displayName: "Claude Code",
+    models: [
+      { id: "group/wb-glm-5.3-flash[1m]", label: "wb GLM 5.3 Flash" },
+      { id: "group/wb-deepseek-v4.1-flash[1m]", label: "wb DeepSeek V4.1 Flash", isDefault: true },
+    ],
+  };
+
+  it("shows the bot runtime model when the session has no model of its own", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: {
+          ...MOCK_BOT,
+          runtimeType: "claude-sdk",
+          runtimeConfig: { model: "group/wb-glm-5.3-flash[1m]" },
+        },
+        runtimeType: "claude-sdk",
+        runtime,
+        onSelect: async () => {},
+      })
+    );
+    expect(html).toContain("wb GLM 5.3 Flash");
+    expect(html).not.toContain("wb DeepSeek V4.1 Flash");
+  });
+
+  it("prefers the session model over the bot runtime model", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ModelPicker, {
+        bot: {
+          ...MOCK_BOT,
+          runtimeType: "claude-sdk",
+          runtimeConfig: { model: "group/wb-glm-5.3-flash[1m]" },
+        },
+        runtimeType: "claude-sdk",
+        selectedModel: "group/wb-deepseek-v4.1-flash[1m]",
+        runtime,
+        onSelect: async () => {},
+      })
+    );
+    expect(html).toContain("wb DeepSeek V4.1 Flash");
+  });
+});

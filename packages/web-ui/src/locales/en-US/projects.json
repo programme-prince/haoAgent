@@ -344,6 +344,7 @@
     "botFallback": "Bot",
     "senderSep": ": ",
     "viewAllResults": "View all message results",
+    "archivedBadge": "Archived",
     "noMatchingMessages": "No matching messages",
     "groupLabel": "Group chat",
     "dialogAria": "Search sessions",

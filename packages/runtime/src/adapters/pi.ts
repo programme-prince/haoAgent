@@ -3,7 +3,7 @@ import { RequestClock, requestUsage } from "../request-timing.js";
 import { probePiAuthStatus } from "../auth-status.js";
 import crypto from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { killProcessTree as killChild, probeCliBinary } from "../shared/process.js";
+import { killProcessTree as killChild, probeCliBinary, resolveDirectCli } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
 import {
   piSessionId,
@@ -64,7 +64,6 @@ class PiSession implements RuntimeSession {
     args.push("-p");
     if (!isolated) args.push(prompt);
 
-    const useShell = process.platform === "win32" && !binary.toLowerCase().endsWith(".exe");
     let finalText = "";
     let stderrText = "";
     let lineBuffer = "";
@@ -86,10 +85,11 @@ class PiSession implements RuntimeSession {
           })()
         : (() => {
             this.usingRemoteTransport = false;
-            return spawn(binary, args, {
-              cwd: this.options.cwd || process.cwd(),
-              env: { ...process.env, ...this.options.runtimeConfig.env },
-              shell: useShell,
+            const cwd = this.options.cwd || process.cwd();
+            const cli = resolveDirectCli(binary, { ...process.env, ...this.options.runtimeConfig.env }, cwd);
+            return spawn(cli.file, [...cli.args, ...args], {
+              cwd,
+              env: cli.env,
               windowsHide: true,
               stdio: [isolated ? "pipe" : "ignore", "pipe", "pipe"],
             });
@@ -260,7 +260,7 @@ export class PiAdapter implements AgentRuntimeAdapter {
   readonly type = "pi" as const;
   readonly capabilities = RUNTIME_METADATA.pi.capabilities;
 
-  async checkHealth(binaryOverride?: string): Promise<RuntimeHealthInfo> {
+  async checkHealth(binaryOverride?: string, env?: Record<string, string>): Promise<RuntimeHealthInfo> {
     const bin = binaryOverride?.trim() || "pi";
     const meta = {
       type: "pi" as const,
@@ -275,7 +275,9 @@ export class PiAdapter implements AgentRuntimeAdapter {
     };
 
     try {
-      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
+      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, {
+        env: { ...process.env, ...env }, directOnly: true,
+      });
       const auth = probePiAuthStatus();
       return { ...meta, available: true, version, binaryPath: resolvedPath, ...auth };
     } catch {

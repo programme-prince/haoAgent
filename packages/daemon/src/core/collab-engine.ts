@@ -180,6 +180,9 @@ import { TurnGenerationMetrics } from "./generation-metrics.js";
 import { computeChannelSessionStats, type ActiveTurnTimerState } from "./session-stats.js";
 
 const GROUP_REPLY_CONCURRENCY = 6;
+/** DM sessions with no activity for longer than this are auto-archived (group chats are never auto-archived). */
+export const AUTO_ARCHIVE_INACTIVE_MS = 5 * 24 * 60 * 60 * 1000;
+export const AUTO_ARCHIVE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_DISPATCH_CALLBACK_CHARS = 10_000;
 // Reports can already be visible in chat while the coordinator is waiting for the rest of the batch.
 const CONTEXT_VISIBLE_RECEIPT = `NOT (sender_type = 'system' AND trace_id GLOB 'wake_*' AND EXISTS (
@@ -1651,6 +1654,69 @@ export class CollabEngine implements HubBackendBridge {
       if (channel) this.eventBus.emit(child.id, "channel-update", { type: "channel.updated", channel });
     }
     return true;
+  }
+
+  /**
+   * Auto-archives bot (DM) sessions — both bot-workspace sessions and project sessions —
+   * whose entire active subtree has been inactive for longer than the retention window
+   * (default 5 days). Group chats, default bot home sessions, pinned sessions, and sessions
+   * with running/queued work or pending approvals are left untouched. Archived sessions stay
+   * searchable and can be restored at any time.
+   */
+  autoArchiveInactiveSessions(options?: { now?: number; maxAgeMs?: number }): string[] {
+    const nowMs = options?.now ?? Date.now();
+    const maxAgeMs = options?.maxAgeMs ?? AUTO_ARCHIVE_INACTIVE_MS;
+    const cutoffMs = nowMs - maxAgeMs;
+    const rows = this.db
+      .prepare(
+        `SELECT id, parent_session_id FROM channels
+         WHERE archived = 0 AND type = 'dm'
+         ORDER BY updated_at ASC`
+      )
+      .all() as Array<{ id: string; parent_session_id: string | null }>;
+    const activeIds = new Set(rows.map((row) => row.id));
+
+    const archivedRoots: string[] = [];
+    for (const row of rows) {
+      // Children ride along with their root's subtree evaluation.
+      if (row.parent_session_id && activeIds.has(row.parent_session_id)) continue;
+      const root = this.getChannel(row.id);
+      if (!root || root.type !== "dm" || root.archived) continue;
+      // The default home session is the bot's permanent entry point and cannot be archived.
+      if (root.id === `ch_dm_${root.memberBotIds[0]}`) continue;
+      if (root.pinnedAt) continue;
+
+      const subtreeIds = this.channelSubtreeIds(root.id);
+      const blocked = subtreeIds.some((id) => {
+        const channel = this.getChannel(id);
+        if (!channel) return false;
+        if (channel.archived) return false;
+        if (channel.pinnedAt) return true;
+        const updatedMs = Date.parse(channel.updatedAt);
+        if (!Number.isFinite(updatedMs) || updatedMs > cutoffMs) return true;
+        if (
+          this.projectRuns.protectsChannel(id) ||
+          this.isSessionBusy(id) ||
+          this.listChannelQueue(id).length > 0 ||
+          Boolean(
+            this.db
+              .prepare("SELECT 1 FROM approvals WHERE channel_id = ? AND status = 'pending' LIMIT 1")
+              .get(id)
+          )
+        ) {
+          return true;
+        }
+        return false;
+      });
+      if (blocked) continue;
+
+      try {
+        if (this.archiveChannel(root.id)) archivedRoots.push(root.id);
+      } catch {
+        // A session became busy or protected between the check and the write; try next sweep.
+      }
+    }
+    return archivedRoots;
   }
 
   archiveChannel(channelId: string): boolean {
@@ -5216,11 +5282,11 @@ export class CollabEngine implements HubBackendBridge {
       .map((ch) => ch.id);
   }
 
-  async listAccessibleChannels(ctx: HubCallerContext): Promise<ChannelSummaryItem[]> {
+  async listAccessibleChannels(ctx: HubCallerContext, includeArchived = false): Promise<ChannelSummaryItem[]> {
     const bot = this.botRegistry.getBot(ctx.botId);
     const currentChannel = this.getChannel(ctx.channelId);
     const sourceGroupId = currentChannel?.sourceGroupId;
-    const all = this.listChannels();
+    const all = this.listChannels(includeArchived);
     const visible = this.canSearchAllBots(bot)
       ? all
       : all.filter(
@@ -5242,6 +5308,7 @@ export class CollabEngine implements HubBackendBridge {
         memberBotIds: ch.memberBotIds,
         updatedAt: ch.updatedAt,
         lastMessagePreview: preview,
+        ...(ch.archived ? { archived: true } : {}),
       };
     });
   }

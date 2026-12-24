@@ -5,6 +5,7 @@ export const AiAccountProviderSchema = z.enum([
   "claude-sdk",
   "antigravity",
   "opencode",
+  "dsh",
 ]);
 export type AiAccountProvider = z.infer<typeof AiAccountProviderSchema>;
 
@@ -13,6 +14,7 @@ export const AI_ACCOUNT_PROVIDERS: readonly AiAccountProvider[] = [
   "claude-sdk",
   "antigravity",
   "opencode",
+  "dsh",
 ] as const;
 
 export const AiAccountAuthStateSchema = z.enum([
@@ -26,6 +28,8 @@ export type AiAccountAuthState = z.infer<typeof AiAccountAuthStateSchema>;
 
 export type AiAccountIsolationMode = "env-home" | "native-vault";
 
+export type AiQuotaBucketKind = "balance" | "bonus" | "cost";
+
 export interface AiQuotaBucket {
   id: string;
   label: string;
@@ -35,6 +39,13 @@ export interface AiQuotaBucket {
   remainingPercent: number;
   resetsAt: string | null;
   description?: string | null;
+  /**
+   * 金额型额度（钱包余额 / 赠金 / 累计消费）：存在时 UI 直接展示 `currency + amount`，
+   * 不渲染百分比进度条；`usedPercent` / `remainingPercent` 仅作占位。
+   */
+  kind?: AiQuotaBucketKind;
+  amount?: string | null;
+  currency?: string | null;
 }
 
 export interface AiAccountQuotaSnapshot {
@@ -95,6 +106,8 @@ export interface AiAccountRecord {
 
 export interface AiSystemDefaultAccountStatus {
   authState: AiAccountAuthState;
+  /** 账号显示名 / 用户名（如 DeepSeek Platform profile name）。 */
+  displayName?: string | null;
   email: string | null;
   planLabel: string | null;
   authMethod: string | null;
@@ -125,6 +138,8 @@ export interface AiProviderAccountGroup {
   supportsDeviceLogin?: boolean;
   supportsTerminalLogin?: boolean;
   supportsCustomApi?: boolean;
+  /** 支持把本机当前登录凭证导入为托管账号（如 OpenCode、DeepSeek Harness）。 */
+  supportsImportCurrent?: boolean;
 }
 
 export interface AiAccountsSnapshot {

@@ -452,3 +452,54 @@ describe("status usage helpers", () => {
     ).toBeNull();
   });
 });
+
+describe("amount-type quota buckets and DSH profile labels", () => {
+  it("localizes balance buckets and formats currency amounts", async () => {
+    const { formatQuotaAmount, isAmountBucket } = await import("./ai-account-shared.js");
+    const balance = bucket({
+      id: "dsh-balance-cny",
+      label: "充值余额",
+      window: "other",
+      kind: "balance",
+      amount: "66.3408618500000000",
+      currency: "CNY",
+    });
+    const bonus = bucket({
+      id: "dsh-bonus-cny",
+      label: "赠金",
+      window: "other",
+      kind: "bonus",
+      amount: "0",
+      currency: "CNY",
+    });
+    expect(isAmountBucket(balance)).toBe(true);
+    expect(isAmountBucket(bucket({ id: "p", label: "5h 限额", window: "5h", usedPercent: 10 }))).toBe(false);
+    try {
+      await i18n.changeLanguage("zh-CN");
+      expect(quotaBucketLabel(balance)).toBe("充值余额");
+      expect(formatQuotaAmount(balance)).toMatch(/66\.34/);
+      expect(formatQuotaAmount(balance)).toContain("¥");
+      await i18n.changeLanguage("en-US");
+      expect(quotaBucketLabel(balance)).toBe("Balance");
+      expect(quotaBucketLabel(bonus)).toBe("Bonus");
+    } finally {
+      await i18n.changeLanguage("zh-CN");
+    }
+  });
+
+  it("prefers the system default display name in the active summary", async () => {
+    const { activeSummaryLabel } = await import("./ai-account-shared.js");
+    const g = group({
+      provider: "dsh",
+      systemDefaultStatus: {
+        authState: "authenticated",
+        displayName: "HAOoooooo",
+        email: "huan********2003@163.com",
+        planLabel: null,
+        authMethod: "dsh-account",
+        detail: "DeepSeek 账号已登录",
+      },
+    });
+    expect(activeSummaryLabel(g)).toBe("系统默认 (HAOoooooo)");
+  });
+});

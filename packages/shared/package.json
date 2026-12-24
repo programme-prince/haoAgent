@@ -12,6 +12,10 @@
     "./mentions": {
       "types": "./dist/mentions.d.ts",
       "import": "./dist/mentions.js"
+    },
+    "./local-executable": {
+      "types": "./dist/local-executable.d.ts",
+      "import": "./dist/local-executable.js"
     }
   },
   "scripts": {

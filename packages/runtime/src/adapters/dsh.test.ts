@@ -159,11 +159,16 @@ function installRpcMock(handler: RpcHandler) {
   let serverReqHandler:
     | Parameters<StdioJsonRpcClient["onServerRequest"]>[0]
     | undefined;
+  let notificationHandler:
+    | Parameters<StdioJsonRpcClient["onNotification"]>[0]
+    | undefined;
   const closeSpy = vi.spyOn(StdioJsonRpcClient.prototype, "close").mockImplementation(async () => {
     sequence.push("close");
   });
   vi.spyOn(StdioJsonRpcClient.prototype, "start").mockImplementation(() => {});
-  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation(() => {});
+  vi.spyOn(StdioJsonRpcClient.prototype, "onNotification").mockImplementation((cb) => {
+    notificationHandler = cb;
+  });
   vi.spyOn(StdioJsonRpcClient.prototype, "onServerRequest").mockImplementation((cb) => {
     serverReqHandler = cb;
   });
@@ -179,6 +184,7 @@ function installRpcMock(handler: RpcHandler) {
     closeSpy,
     methods: () => calls.map((call) => call.method),
     getServerRequest: () => serverReqHandler,
+    getNotification: () => notificationHandler,
   };
 }
 
@@ -259,6 +265,41 @@ describe("DSH ACP config mapping", () => {
 });
 
 describe("DSH ACP session lifecycle", () => {
+  it("forwards structured ACP context usage updates", async () => {
+    const rpc = installRpcMock((method) => {
+      if (method === "initialize") return { agentCapabilities: { sessionCapabilities: { close: {} } } };
+      if (method === "session/new") return { sessionId: "sid-context", configOptions: sampleConfigOptions() };
+      if (method === "session/prompt") return { stopReason: "end_turn" };
+      return {};
+    });
+    const adapter = new DshAdapter();
+    const options = startOptions();
+    const session = await adapter.createSession(options);
+    const read = { externalSessionId: "sid-context", cwd: options.cwd };
+    const notify = (sessionId: string, sessionUpdate: string, used: number, size: number) => {
+      rpc.getNotification()!("session/update", { sessionId, update: { sessionUpdate, used, size } });
+    };
+    expect(await adapter.readContextUsage(read)).toBeNull();
+    const pending = session.sendTurn("hello");
+    notify("sid-context", "usage_update", 12_345, 128_000);
+    const liveReading = adapter.readContextUsage(read);
+    notify("sid-context", "context_usage", 8_000, 64_000);
+    notify("other-session", "usage_update", 20_000, 128_000);
+    notify("sid-context", "usage_update", 20_000, 0);
+    expect(await liveReading).toEqual({ tokens: 12_345, window: 128_000, lastCompaction: null });
+    const events: RuntimeEvent[] = [];
+    for await (const event of pending) events.push(event);
+    expect(events.filter((event) => event.type === "usage")).toEqual([]);
+    expect(events).toContainEqual({
+      type: "turn_complete",
+      stopReason: "end_turn",
+      finalText: "",
+    });
+    await session.close();
+    expect(await adapter.readContextUsage(read)).toEqual({ tokens: 8_000, window: 64_000, lastCompaction: null });
+    expect(await adapter.readContextUsage({ ...read, externalSessionId: "other-session" })).toBeNull();
+  });
+
   it("resumes via session/resume and applies model + reasoning_effort in order", async () => {
     let currentModel = FLASH_OFFICIAL;
     let currentEffort = "high";
@@ -280,7 +321,10 @@ describe("DSH ACP session lifecycle", () => {
         return { configOptions: sampleConfigOptions(currentModel, currentEffort) };
       }
       if (method === "session/prompt") {
-        return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } };
+        return {
+          stopReason: "end_turn",
+          usage: { prompt_tokens: 10, prompt_cache_hit_tokens: 6, prompt_cache_miss_tokens: 4, completion_tokens: 5 },
+        };
       }
       return {};
     });
@@ -324,7 +368,7 @@ describe("DSH ACP session lifecycle", () => {
       expect.objectContaining({
         type: "usage",
         aggregated: true,
-        usage: expect.objectContaining({ input: 10, output: 5 }),
+        usage: expect.objectContaining({ input: 10, output: 5, cached: 6, model: "deepseek-v4-pro" }),
       })
     );
     expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "end_turn" });
@@ -639,6 +683,7 @@ describe("DSH ACP session lifecycle", () => {
       supportedApprovalPolicies: ["ask-all", "full-auto"],
       nativeAutoApproval: false,
       supportsReviewOnly: false,
+      supportsNativeContextUsage: true,
       supportsSessionResume: true,
       supportsPlanUpdate: false,
       supportsHostApproval: true,
@@ -701,7 +746,7 @@ describe("DSH health-check model probing", () => {
         const health = await new DshAdapter().checkHealth();
         expect(health.available).toBe(true);
         expect(health.binaryPath).toBe(bundledCmd);
-        expect(probeSpy.mock.calls.some(([bin]) => bin === `"${bundledCmd}"`)).toBe(true);
+        expect(probeSpy.mock.calls.some(([bin]) => bin === bundledCmd)).toBe(true);
       } finally {
         vi.unstubAllEnvs();
         fs.rmSync(root, { recursive: true, force: true });

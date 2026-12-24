@@ -325,6 +325,15 @@
     "address": "地址：{{url}}",
     "reason": "原因：{{reason}}",
     "defaultError": "WebSocket 连接中断",
+    "errors": {
+      "heartbeatSend": "心跳发送失败",
+      "heartbeatTimeout": "心跳响应超时（{{seconds}} 秒内未收到服务端回应）",
+      "createFailed": "无法创建 WebSocket 连接",
+      "communication": "WebSocket 通信异常",
+      "disconnected": "与 Daemon 的连接已断开",
+      "retryExhausted": "多次自动重连失败，请检查网络或 Daemon 状态",
+      "offline": "检测到本机网络已离线"
+    },
     "disconnectedAt": "断线时间：{{time}}",
     "daemonOnlineTitle": "Daemon 在线 ({{url}})",
     "reconnectTitleDaemon": "点击尝试重新连接 Daemon",
@@ -453,6 +462,12 @@
     "steer": "插话",
     "cancelAria": "取消排队",
     "removeTitle": "移出队列"
+  },
+  "composerCompletion": {
+    "verifyFix": "帮我验证一下{{subject}}是否已解决",
+    "helpNext": "帮我{{action}}",
+    "continueNext": "继续{{action}}",
+    "draftFeedback": "帮我把这个问题整理成 haoAgent 反馈草稿"
   },
   "composer": {
     "scrollBottom": "回到底部",

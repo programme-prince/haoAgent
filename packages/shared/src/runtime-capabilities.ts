@@ -154,7 +154,7 @@ export const RUNTIME_METADATA: Readonly<Record<RuntimeType, RuntimeMetadata>> = 
       supportedApprovalPolicies: ["ask-all", "full-auto"],
       nativeAutoApproval: false,
       supportsReviewOnly: false,
-      supportsNativeContextUsage: false,
+      supportsNativeContextUsage: true,
       supportsSessionResume: true,
       supportsPlanUpdate: false,
       supportsHostApproval: true,

@@ -9,11 +9,13 @@ import {
   RUNTIME_METADATA,
   type ApprovalPolicy,
   type McpServerConfig,
+  type RuntimeContextUsage,
   type RuntimeHealthInfo,
   type RuntimeModelOption,
 } from "@haoagent/shared";
 import type {
   AgentRuntimeAdapter,
+  ReadContextUsageOptions,
   RuntimeSession,
   StartSessionOptions,
 } from "../interface.js";
@@ -23,6 +25,7 @@ const execFileAsync = promisify(execFile);
 const DSH_DEFAULT_BINARY = "dsh";
 const DSH_DEFAULT_ARGS = ["--profile", "acp"];
 const DSH_INIT_TIMEOUT_MS = 60_000;
+const DSH_CONTEXT_CACHE_LIMIT = 256;
 const DSH_DOCS_URL = "https://github.com/deepseek-ai/deepseek-harness";
 export const DSH_OFFICIAL_UPDATE_URL = "https://harness.deepseek.com";
 
@@ -201,7 +204,7 @@ async function probeDshBinary(
 ): Promise<DshBinaryResolution> {
   const token = executableToken(bin);
   try {
-    const result = await probeCliBinary(token);
+    const result = await probeCliBinary(stripQuotes(bin));
     return { ...result, binaryPath: stripQuotes(result.binaryPath), probedBin: token };
   } catch (error) {
     // Windows PATH may expose dsh.cmd even when the shell-less probe cannot resolve `dsh`.
@@ -804,6 +807,11 @@ export async function launchDshDesktopApp(options?: {
 export class DshAdapter implements AgentRuntimeAdapter {
   readonly type = "dsh" as const;
   readonly capabilities = RUNTIME_METADATA.dsh.capabilities;
+  private readonly latestContextUsage = new Map<string, RuntimeContextUsage>();
+
+  async readContextUsage({ externalSessionId, cwd }: ReadContextUsageOptions): Promise<RuntimeContextUsage | null> {
+    return this.latestContextUsage.get(`${cwd}\0${externalSessionId}`) ?? null;
+  }
 
   async checkHealth(
     binaryOverride?: string,
@@ -930,6 +938,15 @@ export class DshAdapter implements AgentRuntimeAdapter {
       closeSessionOnClose: true,
       onConfigState: (state: AcpConfigState) => {
         cacheDshModels(bin, state.models);
+      },
+      onContextUsage: (sessionId, usage) => {
+        const key = `${cwd}\0${sessionId}`;
+        this.latestContextUsage.delete(key);
+        this.latestContextUsage.set(key, usage);
+        if (this.latestContextUsage.size > DSH_CONTEXT_CACHE_LIMIT) {
+          const oldestKey = this.latestContextUsage.keys().next().value;
+          if (oldestKey !== undefined) this.latestContextUsage.delete(oldestKey);
+        }
       },
     });
     try {

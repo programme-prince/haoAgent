@@ -145,6 +145,9 @@ export function SidebarMessageSearch({
                 <span className="sidebar-msg-copy">
                   <span className="sidebar-msg-top">
                     <span className="sidebar-msg-title">{channel.name}</span>
+                    {(hit.archived || channel.archived) && (
+                      <span className="archived-badge">{t("search.archivedBadge")}</span>
+                    )}
                     <time className="sidebar-msg-time">{dateLabel}</time>
                   </span>
                   <span className="sidebar-msg-snippet">
@@ -222,6 +225,7 @@ export function SessionSearch({ initialQuery = "", channels, projects, bots, act
       {project ? <ProjectMark project={project} /> : c.type === "group" ? <IconChat /> : <BotAvatar value={bots.get(c.memberBotIds[0])?.avatar} size="sm" />}
       <span className="finder-copy">
         <span className="finder-title"><strong className="project-text"><Highlight text={c.name} query={query} /></strong>
+          {c.archived && <span className="archived-badge">{t("search.archivedBadge")}</span>}
           <small className="project-text">{source(c)}</small><time>{new Date(hit?.createdAt ?? c.updatedAt).toLocaleDateString()}</time></span>
         {hit && <span className="finder-snippet">{sender}{t("search.senderSep")}<Highlight text={hit.snippet} query={query} /></span>}
       </span>

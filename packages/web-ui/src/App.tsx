@@ -46,11 +46,12 @@ import {
   type TokenMilestonesResponse,
   type WsServerEnvelope,
 } from "@haoagent/shared";
-import { parseGroupMentions } from "@haoagent/shared/mentions";
+import { MENTION_ALL_TOKENS, parseGroupMentions } from "@haoagent/shared/mentions";
 import { isHiddenNoReplyMessage, shouldKeepLocalOnlyMessage } from "./message-sync.js";
 import {
   api,
   connectDaemonWs,
+  formatWsConnectionError,
   getApiBase,
   getChannelFileRawUrl,
   syncUiLocaleToDaemon,
@@ -442,6 +443,7 @@ export function App() {
     wasConnected: false,
   });
   const wsConnected = wsState.phase === "connected";
+  const wsError = formatWsConnectionError(wsState.lastError);
   const [wsReconnectedNotice, setWsReconnectedNotice] = useState(false);
   const [wsDetailExpanded, setWsDetailExpanded] = useState(false);
   const wsHandleRef = useRef<DaemonWsHandle | null>(null);
@@ -710,10 +712,11 @@ export function App() {
   showSettingsRef.current = showSettings;
   const botMap = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
   const mentionTokens = useMemo(
-    () => ["所有人", "全体成员", "all", "everyone", ...bots.flatMap((b) => [b.id, b.name])],
+    () => [...MENTION_ALL_TOKENS, ...bots.flatMap((b) => [b.id, b.name])],
     [bots]
   );
   const channelMap = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
+  const allChannelMap = useMemo(() => new Map([...channels, ...archivedChannels].map((c) => [c.id, c])), [channels, archivedChannels]);
   const [dispatchProgressMap, setDispatchProgressMap] = useState<
     Map<
       string,
@@ -1374,7 +1377,7 @@ export function App() {
     if (activeTarget) {
       setHistoryContext([]);
       jumpToSession(channelId);
-      setSearchTarget({ channelId, id: messageId });
+      setSearchTarget(messageId ? { channelId, id: messageId } : null);
       return;
     }
     const archivedTarget = archivedChannels.find((ch) => ch.id === channelId);
@@ -1387,7 +1390,7 @@ export function App() {
         }
         setHistoryContext([]);
         openChannelTab(channelId);
-        setSearchTarget({ channelId, id: messageId });
+        setSearchTarget(messageId ? { channelId, id: messageId } : null);
         showToastMsg(tc("toast.restoredArchivedAndLocated", { name: archivedTarget.name }));
       } catch (err) {
         showToastMsg(err instanceof Error ? err.message : tc("toast.cannotOpenArchived"));
@@ -1934,7 +1937,7 @@ export function App() {
       if (action === "open_tab") {
         const rawUrl = (op.payload.url || "").trim();
         if (rawUrl && !isSafeHttpOrFileUrl(rawUrl)) {
-          await api.submitBrowserOpResult(op.opId, { ok: false, error: `无效或不允许的 URL：${rawUrl}` });
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: i18n.t("browser:agentErrors.invalidUrl", { url: rawUrl }) });
           return;
         }
         const defaultAgentMode = window.innerWidth < 960 ? "pip" : "split";
@@ -1956,12 +1959,12 @@ export function App() {
 
       if (action === "focus_tab") {
         if (!op.tabId) {
-          await api.submitBrowserOpResult(op.opId, { ok: false, error: "切换标签页需要指定 tab_id" });
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: i18n.t("browser:agentErrors.focusMissingTabId") });
           return;
         }
         const exists = openBrowserTabsRef.current.some((t) => t.tabId === op.tabId);
         if (!exists) {
-          await api.submitBrowserOpResult(op.opId, { ok: false, error: "未找到目标浏览器标签页" });
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: i18n.t("browser:agentErrors.tabNotFound") });
           return;
         }
         setActiveBrowserTabId(op.tabId);
@@ -1977,7 +1980,7 @@ export function App() {
 
       if (action === "close_tab") {
         if (!op.tabId) {
-          await api.submitBrowserOpResult(op.opId, { ok: false, error: "关闭标签页需要指定 tab_id" });
+          await api.submitBrowserOpResult(op.opId, { ok: false, error: i18n.t("browser:agentErrors.closeMissingTabId") });
           return;
         }
         closeBrowserTab(op.tabId);
@@ -1992,7 +1995,7 @@ export function App() {
         op.payload.navAction !== "reload";
       const gotoUrl = isGotoNav ? (op.payload.url || "").trim() : "";
       if (isGotoNav && (!gotoUrl || !isSafeHttpOrFileUrl(gotoUrl))) {
-        await api.submitBrowserOpResult(op.opId, { ok: false, error: `无效或不允许的 URL：${gotoUrl}` });
+        await api.submitBrowserOpResult(op.opId, { ok: false, error: i18n.t("browser:agentErrors.invalidUrl", { url: gotoUrl }) });
         return;
       }
 
@@ -2008,7 +2011,7 @@ export function App() {
           if (!isGotoNav) {
             await api.submitBrowserOpResult(op.opId, {
               ok: false,
-              error: "当前会话还没有已打开的网页标签，请先调用 browser_navigate 打开目标网址",
+              error: i18n.t("browser:agentErrors.noSessionTab"),
             });
             return;
           }
@@ -2027,7 +2030,7 @@ export function App() {
         await api.submitBrowserOpResult(op.opId, {
           ok: false,
           code: "human_takeover",
-          error: "用户正在人工接管此浏览器标签页，已暂停 AI 操作，请等待用户恢复",
+          error: i18n.t("browser:agentErrors.humanTakeover"),
         });
         return;
       }
@@ -2055,7 +2058,7 @@ export function App() {
           } else if (targetTab && !targetTab.url) {
             await api.submitBrowserOpResult(op.opId, {
               ok: false,
-              error: "当前标签页仍是新标签页，请先调用 browser_navigate 打开网址",
+              error: i18n.t("browser:agentErrors.emptyTab"),
             });
             return;
           }
@@ -2064,7 +2067,7 @@ export function App() {
         if (!guestId || !bridge?.execAgentOp) {
           await api.submitBrowserOpResult(op.opId, {
             ok: false,
-            error: "内置浏览器尚未就绪或不在桌面端环境中",
+            error: i18n.t("browser:agentErrors.unavailable"),
           });
           return;
         }
@@ -4694,6 +4697,7 @@ export function App() {
     [order[index], order[next]] = [order[next], order[index]];
     setGroupReplyDrafts((prev) => ({ ...prev, [activeChannelId]: { mode: "sequential", order } }));
   };
+  const mentionAllToken = tc("mention.allTag").slice(1);
   const mentionCandidates = useMemo(() => {
     if (activeChannel?.type !== "group" || enabledGroupBots.length === 0) return [];
     const mq = mentionQuery.trim().toLowerCase();
@@ -4701,11 +4705,10 @@ export function App() {
       | { kind: "all"; token: string; label: string; meta: string }
       | { kind: "bot"; token: string; bot: BotConfig; label: string; meta: string }
     > = [];
-    const allKeywords = "所有人 全体成员 all everyone suoyouren quanbu";
-    if (!mq || allKeywords.includes(mq)) {
+    if (!mq || [...MENTION_ALL_TOKENS, "suoyouren", "quanbu"].some((token) => token.includes(mq))) {
       list.push({
         kind: "all",
-        token: "所有人",
+        token: mentionAllToken,
         label: tc("mention.allLabel"),
         meta: tc("mention.allMeta", { count: enabledGroupBots.length }),
       });
@@ -4727,7 +4730,7 @@ export function App() {
       }
     }
     return list;
-  }, [activeChannel?.type, enabledGroupBots, mentionQuery, tc]);
+  }, [activeChannel?.type, enabledGroupBots, mentionAllToken, mentionQuery, tc]);
 
   const enabledBots = bots.filter((b) => b.enabled !== false);
   const projectSessionChannel =
@@ -5551,7 +5554,7 @@ export function App() {
               {q && (
                 <SidebarMessageSearch
                   query={searchQuery}
-                  channels={channelMap}
+                  channels={allChannelMap}
                   projects={projects}
                   bots={botMap}
                   onOpenHit={(channelId, messageId) => void jumpToMessage(channelId, messageId)}
@@ -6703,7 +6706,7 @@ export function App() {
                   {wsState.phase === "disconnected" && wsDetailExpanded && (
                     <div className="ws-conn-banner-detail">
                       <span>{tc("ws.address", { url: getApiBase() })}</span>
-                      <span>{tc("ws.reason", { reason: wsState.lastError || tc("ws.defaultError") })}</span>
+                      <span>{tc("ws.reason", { reason: wsError || tc("ws.defaultError") })}</span>
                       {wsState.lastDisconnectedAt && (
                         <span>
                           {tc("ws.disconnectedAt", { time: formatTime(wsState.lastDisconnectedAt, locale) })}
@@ -6907,7 +6910,7 @@ export function App() {
                         {activeGroupBots.length > 1 && (
                           <button
                             className="btn xs mention-all-pill"
-                            onClick={() => insertMention("所有人")}
+                            onClick={() => insertMention(mentionAllToken)}
                           >
                             {tc("mention.allTag")}
                           </button>
@@ -8485,7 +8488,7 @@ export function App() {
             title={
               wsState.phase === "connected"
                 ? tc("ws.daemonOnlineTitle", { url: getApiBase() })
-                : wsState.lastError || (developerMode ? tc("ws.reconnectTitleDaemon") : tc("ws.reconnectTitleLocal"))
+                : wsError || (developerMode ? tc("ws.reconnectTitleDaemon") : tc("ws.reconnectTitleLocal"))
             }
             onClick={() => {
               if (wsState.phase !== "connected") handleReconnectNow();
@@ -8559,10 +8562,15 @@ export function App() {
           setItemTarget({ id: item.id, closed: item.status === "done" || item.status === "cancelled" });
         }}
         onSearch={text => { setSearchText(text); setSearchScope(""); }} />}
-      {searchScope !== null && <SessionSearch initialQuery={searchText} channels={channels} bots={botMap} projects={projects} active={activeChannel}
+      {searchScope !== null && <SessionSearch initialQuery={searchText} channels={[...channels, ...archivedChannels]} bots={botMap} projects={projects} active={activeChannel}
         initialScope={searchScope} onClose={() => { setSearchText(""); setSearchScope(null); }} onOpen={(channel, id) => {
           setSearchText("");
-          setSearchScope(null); setHistoryContext([]); jumpToSession(channel.id);
+          setSearchScope(null);
+          if (channel.archived) {
+            void jumpToMessage(channel.id, id ?? "");
+            return;
+          }
+          setHistoryContext([]); jumpToSession(channel.id);
           setSearchTarget(id ? { channelId: channel.id, id } : null);
         }} />}
       {projectSettings && <ProjectSettings project={projectSettings} bots={enabledBots} runtimes={sessionRuntimes}

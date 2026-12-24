@@ -1,4 +1,14 @@
 {
+  "agentErrors": {
+    "invalidUrl": "Invalid or disallowed URL: {{url}}",
+    "focusMissingTabId": "Switching tabs requires a tab_id",
+    "closeMissingTabId": "Closing a tab requires a tab_id",
+    "tabNotFound": "The requested browser tab was not found",
+    "noSessionTab": "This session has no open browser tab. Use browser_navigate to open the target URL first.",
+    "humanTakeover": "The user has taken control of this browser tab. AI actions are paused until they return control.",
+    "emptyTab": "This tab is still blank. Use browser_navigate to open a URL first.",
+    "unavailable": "The built-in browser is unavailable or still starting."
+  },
   "tabs": {
     "newTab": "New tab",
     "webPage": "Web page"

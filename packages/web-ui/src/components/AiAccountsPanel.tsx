@@ -39,9 +39,11 @@ import {
   accountPrimaryLabel,
   activeSummaryLabel,
   formatCompactTokens,
+  formatQuotaAmount,
   formatRemainingPercent,
   formatResetTime,
   getActiveQuota,
+  isAmountBucket,
   pickHeaderQuotaBuckets,
   providerHeaderStatusText,
   quotaBucketLabel,
@@ -102,10 +104,20 @@ const QuotaDetailsStrip: React.FC<{ quota?: AiAccountQuotaSnapshot | null }> = (
   return (
     <div className="ai-quota-grid">
       {quota.buckets.map((bucket) => {
+        const label = quotaBucketLabel(bucket);
+        if (isAmountBucket(bucket)) {
+          return (
+            <div key={bucket.id} className="ai-quota-item ai-quota-item-amount">
+              <div className="ai-quota-item-head">
+                <span className="ai-quota-label">{label}</span>
+                <span className="ai-quota-values">{formatQuotaAmount(bucket)}</span>
+              </div>
+            </div>
+          );
+        }
         const tone = quotaTone(bucket.usedPercent);
         const resetLabel = formatResetTime(bucket.resetsAt);
         const pct = formatRemainingPercent(bucket);
-        const label = quotaBucketLabel(bucket);
         return (
           <div key={bucket.id} className="ai-quota-item">
             <div className="ai-quota-item-head">
@@ -318,12 +330,25 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     setBusyKey(`import:${provider}`);
     try {
       const { account, snapshot: nextSnapshot } = await api.importCurrentAiAccount(provider);
-      setSnapshot(nextSnapshot);
+      let latestSnapshot = nextSnapshot;
+      let importedAccount = account;
+      if (provider === "dsh") {
+        try {
+          latestSnapshot = await api.refreshProviderQuota(provider, { force: true });
+          const fresh = latestSnapshot.providers
+            .find((p) => p.provider === provider)
+            ?.accounts.find((a) => a.id === account.id);
+          if (fresh) importedAccount = fresh;
+        } catch {
+          // Profile / balance is best-effort; the imported account itself is already saved.
+        }
+      }
+      setSnapshot(latestSnapshot);
       await onRefreshRuntimes(true);
       onToast(
         provider === "antigravity"
-          ? t("panel.toasts.savedAntigravity", { label: accountPrimaryLabel(account) })
-          : t("panel.toasts.importedManaged", { label: accountPrimaryLabel(account) })
+          ? t("panel.toasts.savedAntigravity", { label: accountPrimaryLabel(importedAccount) })
+          : t("panel.toasts.importedManaged", { label: accountPrimaryLabel(importedAccount) })
       );
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
@@ -483,6 +508,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       if (group.displayName.toLowerCase().includes(q) || group.provider.toLowerCase().includes(q)) {
         return true;
       }
+      if (group.systemDefaultStatus?.displayName?.toLowerCase().includes(q)) return true;
       if (group.systemDefaultStatus?.email?.toLowerCase().includes(q)) return true;
       if (group.currentNativeAccount?.email?.toLowerCase().includes(q)) return true;
       return group.accounts.some(
@@ -602,6 +628,11 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
             const headerQuotaBuckets = pickHeaderQuotaBuckets(activeQuota);
             const isProviderQuotaLoading = Boolean(quotaLoading[group.provider]);
             const supportsQuota = group.provider !== "opencode";
+            const systemDefaultLoggedIn =
+              group.isolationMode === "env-home" &&
+              (group.systemDefaultStatus?.authState === "authenticated" ||
+                group.systemDefaultStatus?.authState === "configured");
+            const visibleAccountCount = group.accounts.length + (systemDefaultLoggedIn ? 1 : 0);
 
             return (
               <div
@@ -629,7 +660,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     <span className="ai-provider-name">{group.displayName}</span>
                     <span className="ai-provider-count" title={t("panel.provider.countTitle")}>
                       <IconUser size={12} />
-                      {group.accounts.length}
+                      {visibleAccountCount}
                     </span>
                     <span className="ai-provider-active-summary">
                       {activeSummaryLabel(group)}
@@ -643,15 +674,24 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     {headerQuotaBuckets.length > 0 ? (
                       <div className="ai-header-quota-stack" title={t("panel.quota.headerTooltip")}>
                         {headerQuotaBuckets.map((b) => (
-                          <div key={b.id} className="ai-header-quota-row">
+                          <div
+                            key={b.id}
+                            className={`ai-header-quota-row${isAmountBucket(b) ? " amount" : ""}`}
+                          >
                             <span className="ai-header-quota-label">{quotaBucketLabel(b)}</span>
-                            <span className="ai-header-quota-bar">
-                              <span
-                                className={`ai-quota-fill ${quotaTone(b.usedPercent)}`}
-                                style={{ width: `${remainingPercent(b)}%` }}
-                              />
-                            </span>
-                            <span className="ai-header-quota-pct">{t("panel.quota.remaining", { percent: formatRemainingPercent(b) })}</span>
+                            {isAmountBucket(b) ? (
+                              <span className="ai-header-quota-amount">{formatQuotaAmount(b)}</span>
+                            ) : (
+                              <>
+                                <span className="ai-header-quota-bar">
+                                  <span
+                                    className={`ai-quota-fill ${quotaTone(b.usedPercent)}`}
+                                    style={{ width: `${remainingPercent(b)}%` }}
+                                  />
+                                </span>
+                                <span className="ai-header-quota-pct">{t("panel.quota.remaining", { percent: formatRemainingPercent(b) })}</span>
+                              </>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -676,20 +716,22 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      className="icon-btn ai-provider-icon-btn"
-                      title={t("panel.provider.addAccountTitle", { provider: group.displayName })}
-                      disabled={Boolean(busyKey)}
-                      onClick={() =>
-                        void handleStartLogin(
-                          group.provider,
-                          group.provider === "opencode" ? { mode: "terminal" } : undefined
-                        )
-                      }
-                    >
-                      <IconPlus size={14} />
-                    </button>
+                    {group.provider !== "dsh" && (
+                      <button
+                        type="button"
+                        className="icon-btn ai-provider-icon-btn"
+                        title={t("panel.provider.addAccountTitle", { provider: group.displayName })}
+                        disabled={Boolean(busyKey)}
+                        onClick={() =>
+                          void handleStartLogin(
+                            group.provider,
+                            group.provider === "opencode" ? { mode: "terminal" } : undefined
+                          )
+                        }
+                      >
+                        <IconPlus size={14} />
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -896,7 +938,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                               </div>
                               <div className="ai-account-sub">
                                 <span>
-                                  {group.systemDefaultStatus?.email ||
+                                  {group.systemDefaultStatus?.displayName ||
+                                    group.systemDefaultStatus?.email ||
                                     localizeAuthDetail(group.systemDefaultStatus?.detail) ||
                                     t("panel.account.systemDefaultDesc")}
                                 </span>
@@ -913,18 +956,21 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                   {t("panel.account.switchTo")}
                                 </button>
                               )}
-                              {group.provider === "opencode" &&
-                                group.systemDefaultStatus?.authState === "configured" && (
-                                  <button
-                                    type="button"
-                                    className="btn sm"
-                                    disabled={busyKey === `import:${group.provider}`}
-                                    title={t("panel.account.importManagedTitle")}
-                                    onClick={() => void handleImportCurrent(group.provider)}
-                                  >
-                                    {t("panel.account.importManaged")}
-                                  </button>
-                                )}
+                              {(group.provider === "opencode"
+                                ? group.systemDefaultStatus?.authState === "configured"
+                                : Boolean(group.supportsImportCurrent) &&
+                                  (group.systemDefaultStatus?.authState === "authenticated" ||
+                                    group.systemDefaultStatus?.authState === "configured")) && (
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  disabled={busyKey === `import:${group.provider}`}
+                                  title={t("panel.account.importManagedTitle")}
+                                  onClick={() => void handleImportCurrent(group.provider)}
+                                >
+                                  {t("panel.account.importManaged")}
+                                </button>
+                              )}
                             </div>
                           </div>
                           <QuotaDetailsStrip quota={group.systemDefaultStatus?.quota} />
@@ -1049,7 +1095,8 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                                     </button>
                                   </>
                                 ) : (
-                                  group.isolationMode === "env-home" && (
+                                  group.isolationMode === "env-home" &&
+                                    group.provider !== "dsh" && (
                                     <button
                                       type="button"
                                       className="btn-ghost sm"
@@ -1128,22 +1175,24 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                     </div>
 
                     <div className="ai-account-footer-actions">
-                      <button
-                        type="button"
-                        className="btn sm"
-                        disabled={Boolean(busyKey)}
-                        onClick={() =>
-                          void handleStartLogin(
-                            group.provider,
-                            group.provider === "opencode" ? { mode: "terminal" } : undefined
-                          )
-                        }
-                      >
-                        <IconPlus size={13} />{" "}
-                        {group.isolationMode === "native-vault"
-                          ? t("panel.footer.agyLogin")
-                          : t("panel.footer.addAccount")}
-                      </button>
+                      {group.provider !== "dsh" && (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={Boolean(busyKey)}
+                          onClick={() =>
+                            void handleStartLogin(
+                              group.provider,
+                              group.provider === "opencode" ? { mode: "terminal" } : undefined
+                            )
+                          }
+                        >
+                          <IconPlus size={13} />{" "}
+                          {group.isolationMode === "native-vault"
+                            ? t("panel.footer.agyLogin")
+                            : t("panel.footer.addAccount")}
+                        </button>
+                      )}
 
                       {group.supportsCustomApi && (
                         <button

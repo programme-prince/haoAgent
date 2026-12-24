@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import { tokenUsage } from "../usage.js";
+import { count, tokenUsage } from "../usage.js";
 import { classifyApprovalActionType } from "../shared/approval.js";
 import { truncateToolPreview } from "../preview.js";
 import {
   normalizeReasoningEffort,
   type ReasoningEffort,
+  type RuntimeContextUsage,
   type RuntimeEvent,
   type RuntimeModelOption,
   type RuntimeReasoningEffortOption,
@@ -82,6 +83,19 @@ function normalizeEffortId(raw: string): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   return normalizeReasoningEffort(trimmed) ?? trimmed;
+}
+
+function dshUsageModel(model: string | undefined): string | undefined {
+  if (!model?.startsWith("[")) return model;
+  try {
+    const tuple: unknown = JSON.parse(model);
+    if (Array.isArray(tuple) && tuple.length === 2 && typeof tuple[0] === "string" && typeof tuple[1] === "string") {
+      return tuple[1];
+    }
+  } catch {
+    // Keep opaque model identifiers if they don't follow DSH's provider/model tuple format.
+  }
+  return model;
 }
 
 /**
@@ -275,6 +289,7 @@ export interface AcpClientPolicy {
   closeSessionOnClose?: boolean;
   /** Called whenever new/resume/set_config_option returns a config state. */
   onConfigState?: (state: AcpConfigState) => void;
+  onContextUsage?: (sessionId: string, usage: RuntimeContextUsage) => void;
 }
 
 export class AcpRuntimeSession implements RuntimeSession {
@@ -364,7 +379,13 @@ export class AcpRuntimeSession implements RuntimeSession {
           })),
         });
       } else if (kind === "usage_update" || kind === "context_usage") {
-        // Context usage events are not billed until field mapping is verified against real samples.
+        // ACP reports occupied context and capacity here. Billing comes from prompt usage.
+        const tokens = count(update.used);
+        const window = count(update.size);
+        const sessionId = this.externalSessionId;
+        if (sessionId && params.sessionId === sessionId && tokens !== undefined && window) {
+          this.policy.onContextUsage?.(sessionId, { tokens, window, lastCompaction: null });
+        }
         if (process.env.HAOAGENT_DEBUG_ACP_USAGE === "1") {
           console.debug(`[${this.policy.runtimeType}] context usage update`, update);
         }
@@ -515,7 +536,8 @@ export class AcpRuntimeSession implements RuntimeSession {
         prompt: [{ type: "text", text: fullPrompt }],
       })
       .then((res) => {
-        const usage = tokenUsage(this.policy.usageSource, res.usage);
+        const model = this.policy.usageSource === "dsh" ? dshUsageModel(this.configState?.currentModel) : undefined;
+        const usage = tokenUsage(this.policy.usageSource, res.usage, model);
         // session/prompt reports the turn total, without per-request timings.
         if (usage) queue.push({ type: "usage", usage, key: "prompt", aggregated: true });
         const rawStop = res.stopReason;

@@ -130,31 +130,10 @@ import {
 import { LanguageSettings } from "./LanguageSettings.js";
 import { ThemeAccentSettings } from "./ThemeAccentSettings.js";
 
-export type SettingsTab =
-  | "usage"
-  | "runtimes"
-  | "accounts"
-  | "routing"
-  | "mcp"
-  | "hosts"
-  | "bots"
-  | "notifications"
-  | "appearance"
-  | "storage";
-
-/** Breadcrumb label per tab; kept beside the type so a new tab cannot ship unnamed. */
-export const SETTINGS_TAB_LABELS: Record<SettingsTab, string> = {
-  usage: "用量",
-  runtimes: "智能体 CLI",
-  accounts: "AI 账户",
-  routing: "分会话与模型",
-  mcp: "MCP 服务器",
-  hosts: "远程主机",
-  bots: "Bots 设置",
-  notifications: "通知",
-  appearance: "外观",
-  storage: "存储与路径",
-};
+export const SETTINGS_TABS = [
+  "usage", "runtimes", "accounts", "routing", "mcp", "hosts", "bots", "notifications", "appearance", "storage",
+] as const;
+export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /**
  * Number input that keeps the raw text locally while typing and only commits on
@@ -213,30 +192,22 @@ function ChatNumberField({
   );
 }
 
-const BGFX_MODE_OPTIONS: ReadonlyArray<{ mode: BgFxMode; label: string; desc: string }> = [
-  { mode: "code", label: "代码", desc: "字符拼成的锦鲤鱼群" },
-  { mode: "coins", label: "金币", desc: "金币叠鳞的流金锦鲤" },
-  { mode: "koi", label: "锦鲤", desc: "写实锦鲤，配睡莲与鹅卵石" },
-  { mode: "lollipops", label: "棒棒糖", desc: "糖果配色的棒棒糖鱼群" },
-  { mode: "text", label: "文字", desc: "用你的句子拼成鱼身" },
-  { mode: "hearts", label: "爱心", desc: "两侧缓慢上飘的琉璃小心" },
-];
-
-const BGFX_INTENSITY_OPTIONS: ReadonlyArray<{ value: BgFxIntensity; label: string }> = [
-  { value: "soft", label: "柔和" },
-  { value: "normal", label: "标准" },
-];
-
-const BGFX_SCOPE_OPTIONS: ReadonlyArray<{ value: BgFxScope; label: string }> = [
-  { value: "workbench", label: "全工作台" },
-  { value: "chat", label: "仅聊天区" },
-];
-
-const BGFX_FILE_VIEW_OPTIONS: ReadonlyArray<{ value: BgFxFileViewMode; label: string }> = [
-  { value: "sides", label: "两侧游动" },
-  { value: "translucent", label: "半透明透出" },
-  { value: "off", label: "自动隐藏" },
-];
+const BGFX_MODE_OPTIONS: readonly BgFxMode[] = ["code", "coins", "koi", "lollipops", "text", "hearts"];
+const BGFX_INTENSITY_OPTIONS: readonly BgFxIntensity[] = ["soft", "normal"];
+const BGFX_SCOPE_OPTIONS: readonly BgFxScope[] = ["workbench", "chat"];
+const BGFX_FILE_VIEW_OPTIONS: readonly BgFxFileViewMode[] = ["sides", "translucent", "off"];
+const SETTINGS_TAB_FALLBACKS: Record<SettingsTab, string> = {
+  usage: "用量",
+  runtimes: "智能体 CLI",
+  accounts: "AI 账户",
+  routing: "分会话与模型",
+  mcp: "MCP 服务器",
+  hosts: "远程主机",
+  bots: "Bots 设置",
+  notifications: "通知",
+  appearance: "外观",
+  storage: "存储与路径",
+};
 
 const NOTIFICATION_KIND_META: Record<
   NotificationKind,
@@ -1542,7 +1513,7 @@ export function SettingsPage(props: {
           <span className="settings-breadcrumb-current">{t("settings.nav.settings", "设置")}</span>
           <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
           <span className="settings-breadcrumb-tab" aria-current="page">
-            {t(`settings.nav.tabs.${props.activeTab}`, SETTINGS_TAB_LABELS[props.activeTab])}
+            {t(`settings.nav.tabs.${props.activeTab}`, SETTINGS_TAB_FALLBACKS[props.activeTab])}
           </span>
         </nav>
         <button className="icon-btn" aria-label={t("settings.nav.closeSettings", "关闭设置")} title={t("settings.nav.closeSettings", "关闭设置")} onClick={props.onClose}>
@@ -1557,7 +1528,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("runtimes")}
           >
             <IconPlug size={15} />
-            <span>{t("settings.nav.tabs.runtimes", "智能体 CLI")}</span>
+            <span>{t("settings.nav.tabs.runtimes", SETTINGS_TAB_FALLBACKS.runtimes)}</span>
             <span className="settings-nav-badge">
               {installedRuntimes.length}/{realRuntimes.length}
             </span>
@@ -1567,21 +1538,21 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("accounts")}
           >
             <IconUser size={15} />
-            <span>{t("settings.nav.tabs.accounts", "AI 账户")}</span>
+            <span>{t("settings.nav.tabs.accounts", SETTINGS_TAB_FALLBACKS.accounts)}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "routing" ? "active" : ""}`}
             onClick={() => props.onTabChange("routing")}
           >
             <IconSubSession size={15} />
-            <span>{t("settings.nav.tabs.routing", "分会话与模型")}</span>
+            <span>{t("settings.nav.tabs.routing", SETTINGS_TAB_FALLBACKS.routing)}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "mcp" ? "active" : ""}`}
             onClick={() => props.onTabChange("mcp")}
           >
             <IconWrench size={15} />
-            <span>{t("settings.nav.tabs.mcp", "MCP 服务器")}</span>
+            <span>{t("settings.nav.tabs.mcp", SETTINGS_TAB_FALLBACKS.mcp)}</span>
             <span className="settings-nav-badge">{props.mcpServers.length + 1}</span>
           </button>
           <button
@@ -1589,7 +1560,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("hosts")}
           >
             <IconGlobe size={15} />
-            <span>{t("settings.nav.tabs.hosts", "远程主机")}</span>
+            <span>{t("settings.nav.tabs.hosts", SETTINGS_TAB_FALLBACKS.hosts)}</span>
             <span className="settings-nav-badge">{props.remoteHosts.length}</span>
           </button>
           <button
@@ -1597,7 +1568,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("bots")}
           >
             <IconBot size={15} />
-            <span>{t("settings.nav.tabs.bots", "Bots 设置")}</span>
+            <span>{t("settings.nav.tabs.bots", SETTINGS_TAB_FALLBACKS.bots)}</span>
             <span className="settings-nav-badge">{props.bots.length}</span>
           </button>
           <button
@@ -1605,24 +1576,24 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("notifications")}
           >
             <IconBell size={15} />
-            <span>{t("settings.nav.tabs.notifications", "通知")}</span>
+            <span>{t("settings.nav.tabs.notifications", SETTINGS_TAB_FALLBACKS.notifications)}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "appearance" ? "active" : ""}`}
             onClick={() => props.onTabChange("appearance")}
           >
             <IconSparkles size={15} />
-            <span>{t("settings.nav.tabs.appearance", "外观")}</span>
+            <span>{t("settings.nav.tabs.appearance", SETTINGS_TAB_FALLBACKS.appearance)}</span>
           </button>
           <button className={`settings-nav-item ${props.activeTab === "usage" ? "active" : ""}`} onClick={() => props.onTabChange("usage")}>
-            <IconPulse size={15} /><span>{t("settings.nav.tabs.usage", "用量")}</span>
+            <IconPulse size={15} /><span>{t("settings.nav.tabs.usage", SETTINGS_TAB_FALLBACKS.usage)}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "storage" ? "active" : ""}`}
             onClick={() => props.onTabChange("storage")}
           >
             <IconFolder size={15} />
-            <span>{t("settings.nav.tabs.storage", "存储与路径")}</span>
+            <span>{t("settings.nav.tabs.storage", SETTINGS_TAB_FALLBACKS.storage)}</span>
           </button>
         </aside>
 
@@ -3574,7 +3545,7 @@ export function SettingsPage(props: {
 
               <div className="cli-group-header" style={{ marginTop: 24 }}>
                 <div className="cli-group-title-wrap">
-                  <h4>{t("settings.appearance.bgfx.sectionTitle", "背景动效")}</h4>
+                  <h4>{t("settings.appearance.bgfx.sectionTitle")}</h4>
                   <span className={`status-pill ${bgfxPrefs.enabled ? "ok" : "muted"}`}>
                     {bgfxPrefs.enabled ? t("status.enabled", "已开启") : t("status.disabled", "已关闭")}
                   </span>
@@ -3585,17 +3556,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">{t("settings.appearance.bgfx.enableTitle", "启用背景动效")}</span>
+                      <span className="settings-card-title">{t("settings.appearance.bgfx.enableTitle")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      {t("settings.appearance.bgfx.enableDesc", "在工作台底部显示一层动态背景，仅保存在本机。系统开启“减少动态效果”时自动停帧。")}
+                      {t("settings.appearance.bgfx.enableDesc")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${bgfxPrefs.enabled ? "on" : ""}`}
                     onClick={() => updateBgFxPrefs({ enabled: !bgfxPrefs.enabled })}
-                    aria-label={t("settings.appearance.bgfx.enableTitle", "切换背景动效")}
+                    aria-label={t("settings.appearance.bgfx.enableTitle")}
                     aria-pressed={bgfxPrefs.enabled}
                   >
                     <span className="switch-knob" />
@@ -3604,7 +3575,7 @@ export function SettingsPage(props: {
 
                 {prefersReducedMotion && (
                   <p className="bgfx-reduced-note">
-                    {t("settings.appearance.bgfx.reducedNote", "系统已开启减少动态效果，背景将保持静止")}
+                    {t("settings.appearance.bgfx.reducedNote")}
                   </p>
                 )}
 
@@ -3618,20 +3589,20 @@ export function SettingsPage(props: {
                   </div>
 
                   <div className="bgfx-setting-block">
-                    <div className="bgfx-setting-label">{t("settings.appearance.bgfx.modeLabel", "动效样式")}</div>
+                    <div className="bgfx-setting-label">{t("settings.appearance.bgfx.modeLabel")}</div>
                     <div className="bgfx-mode-grid">
-                      {BGFX_MODE_OPTIONS.map((item) => {
-                        const active = bgfxPrefs.mode === item.mode;
+                      {BGFX_MODE_OPTIONS.map((mode) => {
+                        const active = bgfxPrefs.mode === mode;
                         return (
                           <button
-                            key={item.mode}
+                            key={mode}
                             type="button"
                             className={`bgfx-mode-card ${active ? "active" : ""}`}
                             aria-pressed={active}
-                            onClick={() => updateBgFxPrefs({ mode: item.mode, enabled: true })}
+                            onClick={() => updateBgFxPrefs({ mode, enabled: true })}
                           >
-                            <span className="bgfx-mode-name">{t(`settings.appearance.bgfx.modes.${item.mode}.label`, item.label)}</span>
-                            <span className="bgfx-mode-desc">{t(`settings.appearance.bgfx.modes.${item.mode}.desc`, item.desc)}</span>
+                            <span className="bgfx-mode-name">{t(`settings.appearance.bgfx.modes.${mode}.label`)}</span>
+                            <span className="bgfx-mode-desc">{t(`settings.appearance.bgfx.modes.${mode}.desc`)}</span>
                           </button>
                         );
                       })}
@@ -3641,7 +3612,7 @@ export function SettingsPage(props: {
                   {bgfxPrefs.mode === "text" && (
                     <div className="bgfx-setting-block">
                       <label className="bgfx-setting-label" htmlFor="bgfx-custom-text-input">
-                        {t("settings.appearance.bgfx.customTextLabel", "自定义文字")}
+                        {t("settings.appearance.bgfx.customTextLabel")}
                       </label>
                       <div className="bgfx-text-row">
                         <input
@@ -3667,25 +3638,25 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.scopeLabel", "显示范围")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.scopeLabel")}</div>
                       <div className="bgfx-setting-desc">
                         {bgfxPrefs.scope === "workbench"
-                          ? t("settings.appearance.bgfx.scopeWorkbenchDesc", "横跨左侧会话栏、中央画布与右侧检查器，动效空间更开阔")
-                          : t("settings.appearance.bgfx.scopeChatDesc", "仅在中央聊天消息区显示，左右侧栏保持实体底色")}
+                          ? t("settings.appearance.bgfx.scopeWorkbenchDesc")
+                          : t("settings.appearance.bgfx.scopeChatDesc")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.scopeLabel", "背景动效显示范围")}>
-                      {BGFX_SCOPE_OPTIONS.map((opt) => {
-                        const active = bgfxPrefs.scope === opt.value;
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.scopeLabel")}>
+                      {BGFX_SCOPE_OPTIONS.map((scope) => {
+                        const active = bgfxPrefs.scope === scope;
                         return (
                           <button
-                            key={opt.value}
+                            key={scope}
                             type="button"
                             className={`bgfx-seg-btn ${active ? "active" : ""}`}
                             aria-pressed={active}
-                            onClick={() => updateBgFxPrefs({ scope: opt.value })}
+                            onClick={() => updateBgFxPrefs({ scope })}
                           >
-                            {t(`settings.appearance.bgfx.scopes.${opt.value}`, opt.label)}
+                            {t(`settings.appearance.bgfx.scopes.${scope}`)}
                           </button>
                         );
                       })}
@@ -3694,29 +3665,29 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.fileViewLabel", "打开文件时")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.fileViewLabel")}</div>
                       <div className="bgfx-setting-desc">
                         {bgfxPrefs.fileViewMode === "sides"
                           ? bgfxPrefs.scope === "workbench"
-                            ? t("settings.appearance.bgfx.fileViewSidesWorkbenchDesc", "中央文件面板保持纯白清晰，鱼群优先在左右侧栏游动")
-                            : t("settings.appearance.bgfx.fileViewSidesChatDesc", "当前范围为“仅聊天区”，无侧栏可展示，打开文件时将自动隐藏")
+                            ? t("settings.appearance.bgfx.fileViewSidesWorkbenchDesc")
+                            : t("settings.appearance.bgfx.fileViewSidesChatDesc")
                           : bgfxPrefs.fileViewMode === "translucent"
-                            ? t("settings.appearance.bgfx.fileViewTranslucentDesc", "文件预览与编辑器背景轻度半透明，动效从内容下方柔和透出")
-                            : t("settings.appearance.bgfx.fileViewOffDesc", "切换到文件标签时暂停并隐藏动效，专注阅读与编辑")}
+                            ? t("settings.appearance.bgfx.fileViewTranslucentDesc")
+                            : t("settings.appearance.bgfx.fileViewOffDesc")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.fileViewLabel", "打开文件时的背景动效")}>
-                      {BGFX_FILE_VIEW_OPTIONS.map((opt) => {
-                        const active = bgfxPrefs.fileViewMode === opt.value;
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.fileViewLabel")}>
+                      {BGFX_FILE_VIEW_OPTIONS.map((fileViewMode) => {
+                        const active = bgfxPrefs.fileViewMode === fileViewMode;
                         return (
                           <button
-                            key={opt.value}
+                            key={fileViewMode}
                             type="button"
                             className={`bgfx-seg-btn ${active ? "active" : ""}`}
                             aria-pressed={active}
-                            onClick={() => updateBgFxPrefs({ fileViewMode: opt.value })}
+                            onClick={() => updateBgFxPrefs({ fileViewMode })}
                           >
-                            {t(`settings.appearance.bgfx.fileViews.${opt.value}`, opt.label)}
+                            {t(`settings.appearance.bgfx.fileViews.${fileViewMode}`)}
                           </button>
                         );
                       })}
@@ -3725,23 +3696,23 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.intensityLabel", "强度")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.intensityLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.bgfx.intensityDesc", "柔和强度更利于专注阅读，标准强度呈现更清晰的画面层次")}
+                        {t("settings.appearance.bgfx.intensityDesc")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.intensityLabel", "背景动效强度")}>
-                      {BGFX_INTENSITY_OPTIONS.map((opt) => {
-                        const active = bgfxPrefs.intensity === opt.value;
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.bgfx.intensityLabel")}>
+                      {BGFX_INTENSITY_OPTIONS.map((intensity) => {
+                        const active = bgfxPrefs.intensity === intensity;
                         return (
                           <button
-                            key={opt.value}
+                            key={intensity}
                             type="button"
                             className={`bgfx-seg-btn ${active ? "active" : ""}`}
                             aria-pressed={active}
-                            onClick={() => updateBgFxPrefs({ intensity: opt.value })}
+                            onClick={() => updateBgFxPrefs({ intensity })}
                           >
-                            {t(`settings.appearance.bgfx.intensities.${opt.value}`, opt.label)}
+                            {t(`settings.appearance.bgfx.intensities.${intensity}`)}
                           </button>
                         );
                       })}
@@ -3750,8 +3721,8 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.dimLabel", "阅读区淡化")}</div>
-                      <div className="bgfx-setting-desc">{t("settings.appearance.bgfx.dimDesc", "降低消息阅读列下方的动效对比度")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.bgfx.dimLabel")}</div>
+                      <div className="bgfx-setting-desc">{t("settings.appearance.bgfx.dimDesc")}</div>
                     </div>
                     <button
                       type="button"
@@ -3759,7 +3730,7 @@ export function SettingsPage(props: {
                       onClick={() =>
                         updateBgFxPrefs({ dimReadingColumn: !bgfxPrefs.dimReadingColumn })
                       }
-                      aria-label={t("settings.appearance.bgfx.dimLabel", "切换阅读区淡化")}
+                      aria-label={t("settings.appearance.bgfx.dimLabel")}
                       aria-pressed={bgfxPrefs.dimReadingColumn}
                     >
                       <span className="switch-knob" />
@@ -3769,9 +3740,9 @@ export function SettingsPage(props: {
                   {isPondBgMode(bgfxPrefs.mode) && (
                     <div className="bgfx-setting-row">
                       <div className="bgfx-setting-copy">
-                        <div className="bgfx-setting-label">{t("settings.appearance.bgfx.heartLabel", "爱心游动")}</div>
+                        <div className="bgfx-setting-label">{t("settings.appearance.bgfx.heartLabel")}</div>
                         <div className="bgfx-setting-desc">
-                          {t("settings.appearance.bgfx.heartDesc", "也可在聊天区空白处 Shift+单击或三连击")}
+                          {t("settings.appearance.bgfx.heartDesc")}
                         </div>
                       </div>
                       <button
@@ -3779,7 +3750,7 @@ export function SettingsPage(props: {
                         className="btn sm"
                         onClick={() => triggerHeartDance()}
                       >
-                        {t("settings.appearance.bgfx.heartButton", "♥ 爱心游动")}
+                        {t("settings.appearance.bgfx.heartButton")}
                       </button>
                     </div>
                   )}

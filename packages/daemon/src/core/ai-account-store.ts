@@ -50,6 +50,10 @@ import {
   fetchAntigravityQuota,
   fetchClaudeQuota,
   fetchCodexQuota,
+  fetchDshAccount,
+  readDshCredentialGrant,
+  type DshAccountFetchResult,
+  type DshAccountProfile,
 } from "./ai-account-quota.js";
 
 interface PersistedAccountEntry {
@@ -81,6 +85,10 @@ interface PersistedAiAccountsState {
   activeAccountIds: Partial<Record<AiAccountProvider, string | null>>;
   systemDefaultCooldowns: Partial<Record<AiAccountProvider, { until: number; reason: string }>>;
   systemDefaultQuotas: Partial<Record<AiAccountProvider, AiAccountQuotaSnapshot | null>>;
+  /** 需要远端查询才能获得的系统默认账号资料（如 DeepSeek Harness 用户名 / 脱敏邮箱）。 */
+  systemDefaultProfiles?: Partial<
+    Record<AiAccountProvider, { displayName: string | null; email: string | null }>
+  >;
   antigravityNativeQuota?: AiAccountQuotaSnapshot | null;
   accounts: Record<AiAccountProvider, PersistedAccountEntry[]>;
 }
@@ -120,6 +128,7 @@ export interface AiAccountQuotaFetcher {
   fetchAntigravity(binaryOverride?: string): Promise<AiAccountQuotaSnapshot>;
   fetchCodex(codexHomeDir: string, binaryOverride?: string): Promise<AiAccountQuotaSnapshot>;
   fetchClaude(claudeConfigDir: string): Promise<AiAccountQuotaSnapshot>;
+  fetchDsh?(dshHomeDir: string): Promise<DshAccountFetchResult>;
 }
 
 export interface AiAccountStoreOptions {
@@ -141,6 +150,7 @@ const PROVIDER_META: Record<
     supportsDeviceLogin?: boolean;
     supportsTerminalLogin?: boolean;
     supportsCustomApi?: boolean;
+    supportsImportCurrent?: boolean;
   }
 > = {
   "codex-app": {
@@ -174,6 +184,16 @@ const PROVIDER_META: Record<
     supportsDeviceLogin: false,
     supportsTerminalLogin: true,
     supportsCustomApi: true,
+    supportsImportCurrent: true,
+  },
+  dsh: {
+    displayName: "DeepSeek Harness",
+    subtitle: "通过隔离 DSH_HOME 管理 DeepSeek 账号；请先在 DeepSeek Harness 官方桌面端登录，再导入当前账号",
+    isolationMode: "env-home",
+    supportsDeviceLogin: false,
+    supportsTerminalLogin: false,
+    supportsCustomApi: false,
+    supportsImportCurrent: true,
   },
 };
 
@@ -193,12 +213,14 @@ function emptyState(): PersistedAiAccountsState {
     activeAccountIds: {},
     systemDefaultCooldowns: {},
     systemDefaultQuotas: {},
+    systemDefaultProfiles: {},
     antigravityNativeQuota: null,
     accounts: {
       "codex-app": [],
       "claude-sdk": [],
       antigravity: [],
       opencode: [],
+      dsh: [],
     },
   };
 }
@@ -596,6 +618,39 @@ function copyFileIfAbsent(src: string, dest: string): void {
   }
 }
 
+interface ParsedDshCredentials {
+  authState: "authenticated" | "unauthenticated";
+  authMethod: string | null;
+  authDetail: string;
+  providerAccountId: string | null;
+  hasDeepSeekAccount: boolean;
+}
+
+/**
+ * Parses the subset of DeepSeek Harness's `$DSH_HOME/.credentials.yaml` we need:
+ * only checks the presence of `deepseek-account-platform/default.payload.token`;
+ * the token itself is never surfaced or persisted outside the credential file.
+ */
+export function parseDshCredentialsFile(filePath: string): ParsedDshCredentials {
+  const grant = readDshCredentialGrant(filePath);
+  if (!grant) {
+    return {
+      authState: "unauthenticated",
+      authMethod: null,
+      authDetail: "尚未登录",
+      providerAccountId: null,
+      hasDeepSeekAccount: false,
+    };
+  }
+  return {
+    authState: "authenticated",
+    authMethod: "dsh-account",
+    authDetail: "DeepSeek 账号已登录",
+    providerAccountId: crypto.createHash("sha256").update(grant.token).digest("hex").slice(0, 12),
+    hasDeepSeekAccount: true,
+  };
+}
+
 export class AiAccountStore {
   private readonly rootDir: string;
   private readonly statePath: string;
@@ -628,6 +683,7 @@ export class AiAccountStore {
       fetchCodex: (codexHomeDir, binaryOverride) =>
         fetchCodexQuota(codexHomeDir, binaryOverride, new Date(this.now()).toISOString()),
       fetchClaude: (claudeConfigDir) => fetchClaudeQuota(claudeConfigDir, new Date(this.now()).toISOString()),
+      fetchDsh: (dshHomeDir) => fetchDshAccount(dshHomeDir, new Date(this.now()).toISOString()),
     };
     this.state = this.loadState();
   }
@@ -666,6 +722,17 @@ export class AiAccountStore {
         if (entry && Array.isArray(entry.buckets)) {
           base.systemDefaultQuotas[provider] = entry as unknown as AiAccountQuotaSnapshot;
         }
+      }
+    }
+    const rawProfiles = getObj(parsed, "systemDefaultProfiles");
+    if (rawProfiles) {
+      for (const provider of AI_ACCOUNT_PROVIDERS) {
+        const entry = getObj(rawProfiles, provider);
+        if (!entry) continue;
+        base.systemDefaultProfiles![provider] = {
+          displayName: typeof entry.displayName === "string" ? entry.displayName : null,
+          email: typeof entry.email === "string" ? entry.email : null,
+        };
       }
     }
     const rawNativeQuota = getObj(parsed, "antigravityNativeQuota");
@@ -761,6 +828,11 @@ export class AiAccountStore {
     return path.join(this.homeDir, ".claude");
   }
 
+  private getSystemDshHome(): string {
+    const override = this.env.DSH_HOME?.trim();
+    return override || path.join(this.homeDir, ".dsh");
+  }
+
   private getSystemOpenCodeAuthPath(): string | null {
     const xdgOverride = this.env.XDG_DATA_HOME?.trim();
     const candidates = xdgOverride
@@ -785,6 +857,9 @@ export class AiAccountStore {
     }
     if (provider === "opencode") {
       return path.join(this.rootDir, "opencode", accountId);
+    }
+    if (provider === "dsh") {
+      return path.join(this.rootDir, "dsh", accountId);
     }
     return path.join(this.rootDir, "antigravity", accountId);
   }
@@ -896,6 +971,20 @@ export class AiAccountStore {
     fs.mkdirSync(path.join(accountDir, "state"), { recursive: true, mode: 0o700 });
   }
 
+  private prepareDshAccountHome(accountDir: string): void {
+    this.assertOwnedAccountDir(accountDir);
+    fs.mkdirSync(accountDir, { recursive: true, mode: 0o700 });
+    // DSH boots `--profile acp` from $DSH_HOME/profiles and may reuse bundled runtimes;
+    // share those read-mostly trees with the system DSH_HOME while keeping credentials isolated.
+    const sysHome = this.getSystemDshHome();
+    ensureDirLink(path.join(sysHome, "profiles"), path.join(accountDir, "profiles"));
+    ensureDirLink(path.join(sysHome, "dsh-runtimes"), path.join(accountDir, "dsh-runtimes"));
+  }
+
+  private getAccountContainerDir(provider: AiAccountProvider, homeDir: string): string {
+    return provider === "opencode" || provider === "dsh" ? homeDir : path.dirname(homeDir);
+  }
+
   private refreshEnvIsolatedAccount(account: PersistedAccountEntry): void {
     if (!account.homeDir) return;
     if (account.accountKind === "custom-api") {
@@ -941,7 +1030,35 @@ export class AiAccountStore {
       account.planLabel = parsed.providers.length > 0 ? `${parsed.providers.length} 项凭证` : null;
       account.authMethod = parsed.hasOfficialOAuth ? "opencode-oauth" : parsed.providers.length > 0 ? "provider-keys" : null;
       account.authDetail = parsed.detail;
+    } else if (account.provider === "dsh") {
+      const parsed = parseDshCredentialsFile(path.join(account.homeDir, ".credentials.yaml"));
+      account.authState = parsed.authState;
+      account.authMethod = parsed.authMethod;
+      account.authDetail = parsed.authDetail;
+      // 保留已从 Platform 拉取到的稳定用户 ID；仅在尚未取得资料时退回 token 哈希。
+      if (!account.providerAccountId) account.providerAccountId = parsed.providerAccountId;
+      if (parsed.authState === "unauthenticated") {
+        account.email = null;
+        account.planLabel = null;
+      }
     }
+  }
+
+  private applyDshProfile(account: PersistedAccountEntry, profile: DshAccountProfile): void {
+    if (profile.id) account.providerAccountId = profile.id;
+    if (profile.email) account.email = profile.email;
+    if (profile.name && !account.displayName) account.displayName = profile.name;
+  }
+
+  private setSystemDefaultProfile(
+    provider: AiAccountProvider,
+    profile: { displayName: string | null; email: string | null }
+  ): boolean {
+    const prev = this.state.systemDefaultProfiles?.[provider];
+    if (prev && prev.displayName === profile.displayName && prev.email === profile.email) return false;
+    if (!this.state.systemDefaultProfiles) this.state.systemDefaultProfiles = {};
+    this.state.systemDefaultProfiles[provider] = profile;
+    return true;
   }
 
   private getSystemDefaultStatus(provider: AiAccountProvider): AiSystemDefaultAccountStatus | undefined {
@@ -975,6 +1092,19 @@ export class AiAccountStore {
         planLabel: parsed.providers.length > 0 ? `${parsed.providers.length} 项凭证` : null,
         authMethod: parsed.hasOfficialOAuth ? "opencode-oauth" : parsed.providers.length > 0 ? "provider-keys" : null,
         detail: parsed.detail,
+      };
+    }
+    if (provider === "dsh") {
+      const parsed = parseDshCredentialsFile(path.join(this.getSystemDshHome(), ".credentials.yaml"));
+      const cachedProfile = this.state.systemDefaultProfiles?.["dsh"];
+      return {
+        authState: parsed.authState,
+        displayName: parsed.authState === "authenticated" ? cachedProfile?.displayName ?? null : null,
+        email: parsed.authState === "authenticated" ? cachedProfile?.email ?? null : null,
+        planLabel: null,
+        authMethod: parsed.authMethod,
+        detail: parsed.authDetail,
+        quota: this.state.systemDefaultQuotas["dsh"] ?? null,
       };
     }
     return undefined;
@@ -1136,6 +1266,10 @@ export class AiAccountStore {
         OPENCODE_AUTH_CONTENT: "",
       };
     }
+    if (provider === "dsh") {
+      this.prepareDshAccountHome(homeDir);
+      return { DSH_HOME: homeDir };
+    }
     return {};
   }
 
@@ -1211,6 +1345,8 @@ export class AiAccountStore {
       this.prepareClaudeAccountHome(account.homeDir);
     } else if (type === "opencode" && account.homeDir) {
       this.prepareOpenCodeAccountHome(account.homeDir);
+    } else if (type === "dsh" && account.homeDir) {
+      this.prepareDshAccountHome(account.homeDir);
     } else if (type === "antigravity") {
       const { vault, live, matched } = await this.reconcileAntigravityLive();
       const targetEntry = vault.entries[activeId];
@@ -1226,7 +1362,7 @@ export class AiAccountStore {
     let stateDirty = this.pruneExpiredCooldowns();
 
     // Refresh env-isolated accounts from local auth files
-    for (const provider of ["codex-app", "claude-sdk", "opencode"] as const) {
+    for (const provider of ["codex-app", "claude-sdk", "opencode", "dsh"] as const) {
       for (const acc of this.state.accounts[provider]) {
         const before = `${acc.authState}|${acc.email}|${acc.planLabel}|${acc.authDetail}`;
         this.refreshEnvIsolatedAccount(acc);
@@ -1275,6 +1411,7 @@ export class AiAccountStore {
         supportsDeviceLogin: meta.supportsDeviceLogin,
         supportsTerminalLogin: meta.supportsTerminalLogin,
         supportsCustomApi: meta.supportsCustomApi,
+        supportsImportCurrent: meta.supportsImportCurrent,
       };
     });
 
@@ -1387,6 +1524,54 @@ export class AiAccountStore {
       return this.getSnapshot();
     }
 
+    if (provider === "dsh") {
+      const fetchDsh = this.quotaFetcher.fetchDsh;
+      if (!fetchDsh) return this.getSnapshot();
+      const tasks: Array<Promise<void>> = [];
+      let profileDirty = false;
+      const sysHome = this.getSystemDshHome();
+      const sysAuth = parseDshCredentialsFile(path.join(sysHome, ".credentials.yaml"));
+      const sysQuota = this.state.systemDefaultQuotas["dsh"];
+      const sysProfile = this.state.systemDefaultProfiles?.["dsh"];
+      if (
+        (options?.accountId === undefined || options.accountId === null) &&
+        sysAuth.authState === "authenticated" &&
+        (!isFresh(sysQuota) || (!sysProfile && !sysQuota))
+      ) {
+        tasks.push(
+          fetchDsh(sysHome).then(({ profile, quota }) => {
+            this.state.systemDefaultQuotas["dsh"] = quota;
+            if (profile) {
+              if (
+                this.setSystemDefaultProfile("dsh", {
+                  displayName: profile.name,
+                  email: profile.email,
+                })
+              ) {
+                profileDirty = true;
+              }
+            }
+          })
+        );
+      }
+      for (const acc of this.state.accounts["dsh"]) {
+        if (options?.accountId !== undefined && options.accountId !== acc.id) continue;
+        if (!acc.homeDir) continue;
+        this.refreshEnvIsolatedAccount(acc);
+        if (acc.authState !== "authenticated" || isFresh(acc.quota)) continue;
+        tasks.push(
+          fetchDsh(acc.homeDir).then(({ profile, quota }) => {
+            acc.quota = quota;
+            if (profile) this.applyDshProfile(acc, profile);
+            acc.updatedAt = new Date(this.now()).toISOString();
+          })
+        );
+      }
+      await Promise.allSettled(tasks);
+      if (tasks.length > 0 || profileDirty) this.saveState();
+      return this.getSnapshot();
+    }
+
     return this.getSnapshot();
   }
 
@@ -1395,6 +1580,7 @@ export class AiAccountStore {
       this.refreshQuota("antigravity", options),
       this.refreshQuota("codex-app", options),
       this.refreshQuota("claude-sdk", options),
+      this.refreshQuota("dsh", options),
     ]);
     return this.getSnapshot();
   }
@@ -1425,6 +1611,11 @@ export class AiAccountStore {
     if (provider === "antigravity") {
       // Antigravity logs into the host credential store; after login finishes, we snapshot it into the vault.
       return { account: null, env: {}, isNew: !options?.accountId };
+    }
+    if (provider === "dsh") {
+      throw new Error(
+        "DeepSeek Harness 不支持在 haoAgent 内直接登录。请先在 DeepSeek Harness 官方桌面端完成登录，再点击「导入当前账号」。"
+      );
     }
 
     if (options?.accountId) {
@@ -1505,12 +1696,9 @@ export class AiAccountStore {
     if (this.state.activeAccountIds[provider] === accountId) {
       this.state.activeAccountIds[provider] = null;
     }
-    const containerDir = (provider: AiAccountProvider, homeDir: string): string =>
-      provider === "opencode" ? homeDir : path.dirname(homeDir);
-
     if (target.homeDir) {
       try {
-        const dir = containerDir(provider, target.homeDir);
+        const dir = this.getAccountContainerDir(provider, target.homeDir);
         this.assertOwnedAccountDir(dir);
         fs.rmSync(dir, { recursive: true, force: true });
       } catch {
@@ -1607,6 +1795,69 @@ export class AiAccountStore {
       throw new Error(
         "为避免同一份 OAuth Refresh Token 在系统 ~/.claude 与托管目录间并发轮转冲突（与 Orca 安全策略一致），已禁用直接拷贝 Claude 凭证。系统默认账号可直接使用；如需添加更多账号，请点击「+ 添加新账号」在隔离目录中独立完成官方登录。"
       );
+    }
+
+    if (provider === "dsh") {
+      const systemPath = path.join(this.getSystemDshHome(), ".credentials.yaml");
+      const parsed = parseDshCredentialsFile(systemPath);
+      if (parsed.authState !== "authenticated") {
+        throw new Error(
+          "未检测到当前本机 DeepSeek Harness 登录凭证。请先在 DeepSeek Harness 官方桌面端完成登录，再点击导入。"
+        );
+      }
+      const rawContent = fs.readFileSync(systemPath, "utf8");
+      const existing = this.state.accounts.dsh.find((acc) => {
+        if (!acc.homeDir) return false;
+        try {
+          return fs.readFileSync(path.join(acc.homeDir, ".credentials.yaml"), "utf8") === rawContent;
+        } catch {
+          return false;
+        }
+      });
+      if (existing) {
+        existing.authState = parsed.authState;
+        existing.authMethod = parsed.authMethod;
+        existing.authDetail = parsed.authDetail;
+        if (!existing.providerAccountId) existing.providerAccountId = parsed.providerAccountId;
+        existing.cooldownUntil = null;
+        existing.cooldownReason = null;
+        existing.updatedAt = nowIso;
+        this.state.activeAccountIds.dsh = existing.id;
+        this.saveState();
+        return { ...existing };
+      }
+      const id = `acc_${crypto.randomBytes(6).toString("hex")}`;
+      const homeDir = this.buildManagedHomePath("dsh", id);
+      this.prepareDshAccountHome(homeDir);
+      const destPath = path.join(homeDir, ".credentials.yaml");
+      fs.copyFileSync(systemPath, destPath);
+      try {
+        fs.chmodSync(destPath, 0o600);
+      } catch {
+        // Non-fatal on filesystems without POSIX permissions
+      }
+      const entry: PersistedAccountEntry = {
+        id,
+        provider: "dsh",
+        displayName: null,
+        email: null,
+        providerAccountId: parsed.providerAccountId,
+        planLabel: null,
+        authState: parsed.authState,
+        authMethod: parsed.authMethod,
+        authDetail: parsed.authDetail,
+        homeDir,
+        paused: false,
+        cooldownUntil: null,
+        cooldownReason: null,
+        lastUsedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.state.accounts.dsh.push(entry);
+      this.state.activeAccountIds.dsh = id;
+      this.saveState();
+      return { ...entry };
     }
 
     // OpenCode (only allow importing non-OAuth provider key configs)
@@ -1765,7 +2016,7 @@ export class AiAccountStore {
       // Never leave a half-created account in memory when writing its files fails.
       if (isNewAccount) {
         try {
-          const containerDir = provider === "opencode" ? homeDir : path.dirname(homeDir);
+          const containerDir = this.getAccountContainerDir(provider, homeDir);
           this.assertOwnedAccountDir(containerDir);
           fs.rmSync(containerDir, { recursive: true, force: true });
         } catch {
@@ -1943,8 +2194,7 @@ export class AiAccountStore {
       }
     } else if (removed.homeDir) {
       try {
-        const containerDir =
-          provider === "opencode" ? removed.homeDir : path.dirname(removed.homeDir);
+        const containerDir = this.getAccountContainerDir(provider, removed.homeDir);
         this.assertOwnedAccountDir(containerDir);
         fs.rmSync(containerDir, { recursive: true, force: true });
       } catch {

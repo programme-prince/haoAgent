@@ -82,6 +82,56 @@ describe("haoAgent Daemon end-to-end", () => {
     expect((await homeArchive.json()).error).toContain("默认主会话不能归档");
   });
 
+  it("auto-archives inactive bot and project sessions older than 5 days while keeping groups, home, pinned and recent ones active", async () => {
+    const bot = daemon.botRegistry.createBot({ id: "autoarc", name: "AutoArc", role: "", persona: "", avatar: "",
+      runtimeType: "mock", runtimeConfig: {}, workspaceRoot: tmpDir, isMaster: false, extraMcpServers: [], approvalPolicy: "ask-all" });
+    const engine = daemon.collabEngine;
+    const oldPrimary = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const oldChild = engine.createBotSession(bot.id, { runtimeType: "claude-sdk", parentSessionId: oldPrimary.id });
+    const recent = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    const pinned = engine.createBotSession(bot.id, { runtimeType: "codex-app" });
+    engine.updateChannel(pinned.id, { pinned: true });
+    const group = engine.createChannel({ name: "Old Group", type: "group", memberBotIds: [bot.id] });
+    const db = new DatabaseSync(path.join(tmpDir, "haoagent.db"));
+    let projectSessionId = "";
+    try {
+      db.prepare("INSERT INTO projects (id, name, root, preferences, sort_order) VALUES ('proj_old', 'Old Project', ?, '{}', 0)")
+        .run(tmpDir);
+      projectSessionId = engine.createBotSession(bot.id, { runtimeType: "codex-app", projectId: "proj_old" }).id;
+      const oldIso = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString();
+      const stale = [oldPrimary.id, oldChild.id, pinned.id, group.id, `ch_dm_${bot.id}`, projectSessionId];
+      for (const id of stale) {
+        db.prepare("UPDATE channels SET updated_at = ? WHERE id = ?").run(oldIso, id);
+      }
+      // Archived sessions remain searchable by humans in sidebar message search.
+      db.prepare(
+        `INSERT INTO messages (id, channel_id, trace_id, sender_type, content, status, created_at, updated_at)
+         VALUES ('msg_old_archive', ?, 'trace_archive', 'user', 'archived searchable needle', 'done', ?, ?)`
+      ).run(oldPrimary.id, oldIso, oldIso);
+    } finally {
+      db.close();
+    }
+
+    const archivedIds = engine.autoArchiveInactiveSessions();
+    expect(archivedIds).toEqual(expect.arrayContaining([oldPrimary.id, projectSessionId]));
+    expect(engine.getChannel(oldPrimary.id)?.archived).toBe(true);
+    expect(engine.getChannel(oldChild.id)?.archived).toBe(true);
+    expect(engine.getChannel(projectSessionId)?.archived).toBe(true);
+    expect(engine.getChannel(recent.id)?.archived).toBe(false);
+    expect(engine.getChannel(pinned.id)?.archived).toBe(false);
+    expect(engine.getChannel(group.id)?.archived).toBe(false);
+    expect(engine.getChannel(`ch_dm_${bot.id}`)?.archived).toBe(false);
+
+    const searchRes = await fetch(`${daemon.baseUrl}/api/v1/messages/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "searchable needle" }),
+    });
+    expect(searchRes.status).toBe(200);
+    const searchJson = (await searchRes.json()) as { hits: Array<{ id: string; archived?: boolean }> };
+    expect(searchJson.hits.find((h) => h.id === "msg_old_archive")).toMatchObject({ archived: true });
+  });
+
   it("keeps project cwd, file previews, compactions and usage attached to the dispatched session", async () => {
     const root = path.join(tmpDir, "external project");
     fs.mkdirSync(root);

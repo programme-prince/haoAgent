@@ -1,4 +1,14 @@
 {
+  "agentErrors": {
+    "invalidUrl": "无效或不允许的 URL：{{url}}",
+    "focusMissingTabId": "切换标签页需要指定 tab_id",
+    "closeMissingTabId": "关闭标签页需要指定 tab_id",
+    "tabNotFound": "未找到目标浏览器标签页",
+    "noSessionTab": "当前会话还没有打开网页，请先调用 browser_navigate 打开目标网址。",
+    "humanTakeover": "用户正在人工接管此浏览器标签页，AI 操作已暂停，请等待用户恢复。",
+    "emptyTab": "当前标签页还是空白页，请先调用 browser_navigate 打开网址。",
+    "unavailable": "内置浏览器不可用或尚未就绪。"
+  },
   "tabs": {
     "newTab": "新标签",
     "webPage": "网页"

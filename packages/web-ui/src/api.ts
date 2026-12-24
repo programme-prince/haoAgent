@@ -1,6 +1,7 @@
 import type { ReorderDirection, SideChat, SideChatAction } from "@haoagent/shared";
 import { i18n, readLanguagePref, resolveLocale, type LanguagePref } from "./i18n/index.js";
 import { localizeDaemonError } from "./i18n/daemon-compat.js";
+import { tr } from "./i18n/tr.js";
 import type {
   AgentHistoryList,
   AgentHistoryScan,
@@ -1289,6 +1290,20 @@ export const api = {
 
 export type WsConnectionPhase = "connecting" | "connected" | "reconnecting" | "disconnected";
 
+type WsConnectionError =
+  | { code: "heartbeatSend" | "createFailed" | "communication" | "disconnected" | "retryExhausted" | "offline" }
+  | { code: "heartbeatTimeout"; seconds: number }
+  | { code: "raw"; message: string };
+
+export function formatWsConnectionError(error: WsConnectionError | undefined): string {
+  if (!error) return "";
+  if (error.code === "raw") return error.message;
+  const params = error.code === "heartbeatTimeout"
+    ? { seconds: new Intl.NumberFormat(i18n.resolvedLanguage ?? "zh-CN").format(error.seconds) }
+    : undefined;
+  return tr(`chat:ws.errors.${error.code}`, params);
+}
+
 export interface WsConnectionState {
   phase: WsConnectionPhase;
   attempt: number;
@@ -1296,7 +1311,7 @@ export interface WsConnectionState {
   wasConnected: boolean;
   lastConnectedAt?: number;
   lastDisconnectedAt?: number;
-  lastError?: string;
+  lastError?: WsConnectionError;
   nextRetryInMs?: number;
 }
 
@@ -1335,7 +1350,7 @@ export function connectDaemonWs(
   let attempt = 0;
   let lastConnectedAt: number | undefined;
   let lastDisconnectedAt: number | undefined;
-  let lastError: string | undefined;
+  let lastError: WsConnectionError | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let pongTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1387,14 +1402,14 @@ export function connectDaemonWs(
       try {
         socket.send(JSON.stringify({ type: "ping" }));
       } catch {
-        lastError = "心跳发送失败";
+        lastError = { code: "heartbeatSend" };
         socket.close();
         return;
       }
       if (pongTimeoutTimer) clearTimeout(pongTimeoutTimer);
       pongTimeoutTimer = setTimeout(() => {
         if (closed || ws !== socket) return;
-        lastError = `心跳响应超时（超过 ${Math.round(heartbeatTimeoutMs / 1000)} 秒未收到服务端回应）`;
+        lastError = { code: "heartbeatTimeout", seconds: heartbeatTimeoutMs / 1000 };
         try {
           socket.close();
         } catch {
@@ -1411,7 +1426,7 @@ export function connectDaemonWs(
     try {
       socket = createSocket(wsUrl);
     } catch (err) {
-      lastError = err instanceof Error ? err.message : "无法创建 WebSocket 连接";
+      lastError = err instanceof Error ? { code: "raw", message: err.message } : { code: "createFailed" };
       lastDisconnectedAt = Date.now();
       scheduleRetry();
       return;
@@ -1450,7 +1465,7 @@ export function connectDaemonWs(
 
     socket.onerror = () => {
       if (closed || ws !== socket) return;
-      if (!lastError) lastError = "WebSocket 通信异常";
+      lastError ??= { code: "communication" };
       try {
         socket.close();
       } catch {
@@ -1473,7 +1488,7 @@ export function connectDaemonWs(
     attempt += 1;
     if (attempt <= maxAttempts) {
       const delay = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)] ?? 5000;
-      if (!lastError) lastError = "与 Daemon 的连接已断开";
+      lastError ??= { code: "disconnected" };
       emitState("reconnecting", delay);
       retryTimer = setTimeout(() => {
         retryTimer = null;
@@ -1481,7 +1496,7 @@ export function connectDaemonWs(
       }, delay);
     } else {
       attempt = maxAttempts;
-      if (!lastError) lastError = "多次自动重连失败，请检查网络或 Daemon 状态";
+      lastError ??= { code: "retryExhausted" };
       emitState("disconnected");
     }
   };
@@ -1513,7 +1528,7 @@ export function connectDaemonWs(
 
   const handleOffline = () => {
     if (closed) return;
-    lastError = "检测到本机网络已离线";
+    lastError = { code: "offline" };
     if (ws) {
       try {
         ws.close();

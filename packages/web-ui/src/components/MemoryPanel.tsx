@@ -96,13 +96,13 @@ function detectPrivacyLabel(text: string): { kind: PrivacyLabelKind } | { custom
   }
   if (/(?<!\d)1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?!\d)/.test(clean)) return { kind: "phone" };
   if (/\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/.test(clean)) return { kind: "email" };
-  if (/(?:银行卡|卡号|信用卡|储蓄卡)/i.test(clean)) return { kind: "bankCard" };
-  if (/(?:家庭住址|居住地址|详细地址|收货地址|现居地址)/i.test(clean)) return { kind: "address" };
+  if (/(?:银行卡|卡号|信用卡|储蓄卡|\b(?:bank|credit|debit) card\b)/i.test(clean)) return { kind: "bankCard" };
+  if (/(?:家庭住址|居住地址|详细地址|收货地址|现居地址|\b(?:home|residential|shipping|street|mailing) address\b|^\s*(?:my\s+)?address\s*[:=])/i.test(clean)) return { kind: "address" };
   if (/(?:微信号|wechat|vx)\s*[:：=]/i.test(clean)) return { kind: "wechat" };
   if (/(?:sk-[a-zA-Z0-9_-]{20,}|api[_-]?key|password|密码|口令)/i.test(clean)) return { kind: "secret" };
-  const prefix = clean.match(/^([^\s:：=]{1,14})\s*[:：=]/);
+  const prefix = clean.replace(/^(?:我的|my\s+)/i, "").match(/^([^\s:：=]{1,14})\s*[:：=]/);
   if (prefix && prefix[1]) {
-    const label = prefix[1].replace(/^我的/, "").trim();
+    const label = prefix[1].trim();
     if (label.length >= 1 && label.length <= 16) return { custom: label };
   }
   return { kind: "defaultLabel" };

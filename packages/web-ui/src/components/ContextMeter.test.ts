@@ -6,6 +6,7 @@ import {
   computeContextBreakdown,
   ContextMeter,
   formatTokenCount,
+  getContextLimit,
 } from "./ContextMeter.js";
 
 function makeMsg(content: string): MessageRecord {
@@ -31,6 +32,23 @@ function makeMsg(content: string): MessageRecord {
 }
 
 describe("ContextMeter", () => {
+  it("uses the DeepSeek 128K fallback for DSH models", () => {
+    expect(getContextLimit('["deepseek-account","deepseek-flash"]', "dsh")).toBe(128_000);
+    expect(getContextLimit(undefined, "dsh")).toBe(128_000);
+  });
+
+  it("honors the selected local DSH model's declared context window", () => {
+    const modelId = '["deepseek-account","deepseek-flash"]';
+    const html = renderToStaticMarkup(React.createElement(ContextMeter, {
+      channelId: "ch1",
+      messages: [makeMsg("hello")],
+      busy: false,
+      runtimeType: "dsh",
+      modelId,
+      runtime: { type: "dsh", available: true, models: [{ id: modelId, label: "Flash", contextWindow: 256_000 }] },
+    }));
+    expect(html).toContain("256K");
+  });
   it("labels remote estimates without claiming a missing route for direct usage", () => {
     const render = (remoteCli: boolean) => renderToStaticMarkup(React.createElement(ContextMeter, {
       channelId: "ch1", messages: [makeMsg("hello")], busy: false, remoteCli, runtimeType: "codex-app",

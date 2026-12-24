@@ -7,8 +7,10 @@ import { api } from "../api.js";
 import { IconChevronRight, IconRefresh, RuntimeBrandIcon } from "../icons.js";
 import {
   buildStatusUsageRows,
+  formatQuotaAmount,
   formatRemainingPercent,
   formatResetTime,
+  isAmountBucket,
   pickStatusUsageSummary,
   quotaBucketLabel,
   quotaTone,
@@ -97,6 +99,12 @@ function formatUpdatedAt(iso: string | null, t: TFunction<"misc">): string | nul
 }
 
 function bucketTitle(row: StatusUsageRow, bucket: AiQuotaBucket, t: TFunction<"misc">): string {
+  if (isAmountBucket(bucket)) {
+    return t("statusUsage.bucketAmountTitle", {
+      name: row.name,
+      value: formatQuotaAmount(bucket),
+    });
+  }
   const reset = formatResetTime(bucket.resetsAt);
   return t("statusUsage.bucketTitle", {
     name: row.name,
@@ -106,12 +114,22 @@ function bucketTitle(row: StatusUsageRow, bucket: AiQuotaBucket, t: TFunction<"m
 }
 
 /**
- * 一条额度窗口：进度条长度 = 还剩多少（越用越短），颜色按已用比例告警。
+ * 一条额度窗口：进度条长度 = 还剩多少（越用越短），颜色按已用比例告警；
+ * 金额型额度（余额 / 赠金 / 累计消费）直接展示金额，不渲染进度条。
  */
 const QuotaBar: React.FC<{ row: StatusUsageRow; bucket: AiQuotaBucket }> = ({ row, bucket }) => {
   const { t } = useTranslation("misc");
+  const title = bucketTitle(row, bucket, t);
+  if (isAmountBucket(bucket)) {
+    return (
+      <div className="status-usage-bar-row amount" title={title}>
+        <span className="status-usage-bar-label">{quotaBucketLabel(bucket)}</span>
+        <span className="status-usage-bar-pct">{formatQuotaAmount(bucket)}</span>
+      </div>
+    );
+  }
   return (
-    <div className="status-usage-bar-row" title={bucketTitle(row, bucket, t)}>
+    <div className="status-usage-bar-row" title={title}>
       <span className="status-usage-bar-label">{quotaBucketLabel(bucket)}</span>
       <span className="status-usage-bar-track">
         <span

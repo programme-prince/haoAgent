@@ -17,7 +17,7 @@ import {
   type SubsessionTimelineBlock,
   type ToolCallSnapshot,
 } from "@haoagent/shared";
-import type { WsConnectionState } from "../api.js";
+import { formatWsConnectionError, type WsConnectionState } from "../api.js";
 import {
   IconBrain,
   IconChevronDown,
@@ -1222,7 +1222,7 @@ export function MessageTimeline(props: {
             <div className="msg-conn-notice-detail">
               <div>
                 {t("trace.connection.reason", {
-                  reason: props.connectionState?.lastError || t("trace.connection.defaultReason"),
+                  reason: formatWsConnectionError(props.connectionState?.lastError) || t("trace.connection.defaultReason"),
                 })}
               </div>
               {props.connectionState?.lastDisconnectedAt && (

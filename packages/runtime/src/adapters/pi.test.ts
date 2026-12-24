@@ -1,5 +1,33 @@
 import { expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { PiAdapter } from "./pi.js";
+
+it.skipIf(process.platform !== "win32")("passes the Pi prompt literally through an npm shim", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "Pi 测试 & (%TEMP%)!-"));
+  try {
+    const binary = path.join(dir, "pi-fixture.cmd");
+    writeFileSync(binary, '@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\capture.cjs" %*\r\n');
+    writeFileSync(path.join(dir, "capture.cjs"), `
+      const delta = JSON.stringify(process.argv.slice(2));
+      console.log(JSON.stringify({type: "message_update", assistantMessageEvent: {type: "text_delta", delta}}));
+    `);
+    const session = await new PiAdapter().createSession({
+      botId: "test", botName: "Test", channelId: "test", cwd: dir,
+      systemPrompt: "system & literal", mcpServers: [], approvalPolicy: "ask-all",
+      runtimeConfig: { binary },
+    });
+    const prompt = '第一行 & | < > ^ %TEMP% ! ( ) "quotes"\nsecond line \\';
+    const events = [];
+    for await (const event of session.sendTurn(prompt)) events.push(event);
+    expect(events.at(-1)).toMatchObject({ type: "turn_complete", stopReason: "end_turn",
+      finalText: JSON.stringify(["--mode", "json", "--append-system-prompt", "system & literal", "-p", prompt]),
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it("assigns each Pi assistant message its own usage key and timing boundary", async () => {
   const message = { role: "assistant", usage: { input: 10, output: 20 } };

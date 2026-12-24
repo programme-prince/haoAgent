@@ -97,6 +97,7 @@
     "codexRequestFailed": "Codex request failed",
     "openCodeQuota": "The current model's quota is exhausted. Switch to an available model in the main session and retry.",
     "executionFailed": "Execution failed: {{detail}}",
-    "runtimeError": "Runtime error: {{code}}"
+    "runtimeError": "Runtime error: {{code}}",
+    "unsupportedWindowsCliWrapper": "Cannot launch this Windows CLI wrapper directly: {{path}}. Configure the underlying executable or reinstall the CLI."
   }
 }

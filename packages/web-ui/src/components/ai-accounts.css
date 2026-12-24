@@ -384,6 +384,18 @@
   text-overflow: ellipsis;
 }
 
+.ai-header-quota-row.amount {
+  grid-template-columns: 74px 1fr;
+}
+
+.ai-header-quota-amount {
+  color: var(--color-primary);
+  font-weight: var(--font-label-xs-weight);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+
 .ai-header-quota-bar {
   position: relative;
   height: 5px;

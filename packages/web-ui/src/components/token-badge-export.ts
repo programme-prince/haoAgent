@@ -7,9 +7,10 @@ import { formatDate, formatNumber, i18n, type ResolvedLocale } from "../i18n/ind
 import zhCNMisc from "../locales/zh-CN/misc.json";
 import {
   HAOAGENT_LOGO_PATH,
-  TOKEN_BADGE_PALETTES,
   buildTokenBadgeSvgMarkup,
+  getTokenBadgePalette,
 } from "./TokenBadgeArt.js";
+import { getMilestoneTexts } from "./milestone-labels.js";
 
 function getActiveLocale(): ResolvedLocale {
   if (i18n.isInitialized && i18n.language?.startsWith("en")) return "en-US";
@@ -228,7 +229,7 @@ export async function renderTokenBadgeCardBlob(
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error(tMisc("tokenBadge.export.canvasError"));
 
-  const palette = TOKEN_BADGE_PALETTES[payload.milestone.id];
+  const palette = getTokenBadgePalette(payload.milestone.id);
   const uiFont =
     '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
 
@@ -329,9 +330,10 @@ export async function renderTokenBadgeCardBlob(
   // Top-right subtle tier pill
   const isLive = payload.mode === "live" && payload.status.unlocked;
   const starSuffix = payload.stars && payload.stars > 0 ? ` · ${"★".repeat(payload.stars)}` : "";
-  const tierName = tMisc(`tokenBadge.milestones.${payload.milestone.id}.tierName`);
-  const milestoneTitle = tMisc(`tokenBadge.milestones.${payload.milestone.id}.title`);
-  const headlineNumber = tMisc(`tokenBadge.milestones.${payload.milestone.id}.headlineNumber`);
+  const milestoneTexts = getMilestoneTexts(payload.milestone.id);
+  const tierName = milestoneTexts.tierName;
+  const milestoneTitle = milestoneTexts.title;
+  const headlineNumber = milestoneTexts.headlineNumber;
   const tierText = `${tierName}${starSuffix}`;
   ctx.font = `600 22px ${uiFont}`;
   const tierW = ctx.measureText(tierText).width + 38;

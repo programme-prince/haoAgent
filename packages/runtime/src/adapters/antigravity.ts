@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { killProcessTree as killChild, probeCliBinary } from "../shared/process.js";
+import { killProcessTree as killChild, probeCliBinary, resolveDirectCli } from "../shared/process.js";
 import { truncateToolPreview } from "../preview.js";
 import {
   isAntigravityOrchestrator,
@@ -335,13 +335,14 @@ async function discoverAntigravityCatalog(
   let probe = inFlightAntigravityModelProbes.get(bin);
   if (!probe) {
     const probeEpoch = antigravityModelsCacheEpoch;
-    const useShell = process.platform === "win32" && !bin.toLowerCase().endsWith(".exe");
-    const createdProbe = execFileAsync(bin, ["models"], {
-      env: env ?? process.env,
-      shell: useShell,
-      timeout: ANTIGRAVITY_MODELS_TIMEOUT_MS,
-      windowsHide: true,
-      maxBuffer: 1024 * 1024,
+    const createdProbe = Promise.resolve().then(() => {
+      const cli = resolveDirectCli(bin, env ?? process.env);
+      return execFileAsync(cli.file, [...cli.args, "models"], {
+        env: cli.env,
+        timeout: ANTIGRAVITY_MODELS_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+      });
     })
       .then(({ stdout }) => {
         const parsed = parseAntigravityCatalog(stdout || "");
@@ -976,14 +977,6 @@ class AntigravitySession implements RuntimeSession {
       args.push("--dangerously-skip-permissions");
     }
 
-    const hasPair = this.options.runtimeConfig.orchestrator && isAntigravityOrchestrator(configuredModel);
-    // Prefer direct argv for JSON, including native commands resolved on PATH.
-    const useShell = process.platform === "win32" &&
-      (hasPair ? /\.(cmd|bat)$/i.test(binary) : !binary.toLowerCase().endsWith(".exe"));
-    if (useShell && hasPair) {
-      const index = args.lastIndexOf("--settings") + 1;
-      args[index] = args[index].replaceAll('"', '\\"');
-    }
     const parserState = createAntigravityStreamParserState(
       this.externalSessionId,
       this.options.runtimeConfig.model,
@@ -993,10 +986,11 @@ class AntigravitySession implements RuntimeSession {
     let lineBuffer = "";
 
     try {
-      const child = spawn(binary, args, {
-        cwd: this.options.cwd || process.cwd(),
-        env: mergedEnv,
-        shell: useShell,
+      const cwd = this.options.cwd || process.cwd();
+      const cli = resolveDirectCli(binary, mergedEnv, cwd);
+      const child = spawn(cli.file, [...cli.args, ...args], {
+        cwd,
+        env: cli.env,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -1118,7 +1112,7 @@ export class AntigravityAdapter implements AgentRuntimeAdapter {
     };
 
     try {
-      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin);
+      const { version, binaryPath: resolvedPath } = await probeCliBinary(bin, { env: probeEnv, directOnly: true });
       const effectiveBin = resolvedPath || bin;
       const [auth, models] = await Promise.all([
         probeAntigravityAuthStatus(effectiveBin),

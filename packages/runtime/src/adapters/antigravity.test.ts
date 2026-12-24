@@ -70,21 +70,26 @@ describe("antigravity model discovery", () => {
   });
 
   it("passes a literal settings argument on both fresh and resumed turns without a global effort", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-orchestrator-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hao-orchestrator & (%TEMP%)-"));
     tempDirs.push(dir);
     const script = path.join(dir, "capture.cjs");
     fs.writeFileSync(script, "require('node:fs').writeFileSync('args.json',JSON.stringify(process.argv.slice(2)))");
     const model = "gemini-pro-orchestrator-carbon";
     const orchestrator = { planner: "gemini-carbon-high", executor: "gemini-4-neon-low" };
+    const prompt = 'verify & | < > ^ %TEMP% ! ( ) "quotes"\nnext line \\';
+    const binary = process.platform === "win32" ? path.join(dir, "antigravity-fixture.cmd") : process.execPath;
+    if (process.platform === "win32") {
+      fs.writeFileSync(binary, '@ECHO off\r\nnode "%~dp0\\capture.cjs" %*\r\n');
+    }
     for (const resumeExternalSessionId of [undefined, "existing"]) {
       const session = await new AntigravityAdapter().createSession({
         botId: "test", botName: "Test", channelId: "test", cwd: dir, systemPrompt: "", mcpServers: [],
         approvalPolicy: "ask-all", resumeExternalSessionId,
-        runtimeConfig: { binary: process.execPath, args: [script], model, reasoningEffort: "high", orchestrator },
+        runtimeConfig: { binary, args: process.platform === "win32" ? [] : [script], model, reasoningEffort: "high", orchestrator },
       });
-      for await (const event of session.sendTurn("verify settings")) expect(event.type).not.toBe("error");
+      for await (const event of session.sendTurn(prompt)) expect(event.type).not.toBe("error");
       expect(JSON.parse(fs.readFileSync(path.join(dir, "args.json"), "utf8"))).toEqual([
-        "-p", "verify settings", "--output-format", "stream-json", "--model", model,
+        "-p", prompt, "--output-format", "stream-json", "--model", model,
         "--settings", JSON.stringify({ orchestrator }), ...(resumeExternalSessionId ? ["--resume", "existing"] : []),
       ]);
       await session.close();

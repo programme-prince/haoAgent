@@ -3,6 +3,7 @@ import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { validAgentSessionId } from "@haoagent/shared";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import type {
   TerminalAgentId,
   TerminalAgentInfo,
@@ -163,70 +164,20 @@ function powershellPath(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * All PATH candidates for `bin`, best-first. `where.exe` can return several
- * copies of the same CLI installed under different npm prefixes; only some of
- * them are healthy, so callers probe them in order instead of trusting the
- * first line.
+ * Locate installed copies in PATH and global install directories. Prefer native
+ * Windows executables for ConPTY, and let the caller probe for a healthy copy.
  */
 export async function locateExecutableCandidates(
   bin: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): Promise<string[]> {
-  const trimmed = bin.trim();
-  if (!trimmed || /[\0\r\n"]/.test(trimmed)) return [];
-
-  const isWin = platform === "win32";
-  const hasPathSep = trimmed.includes("/") || trimmed.includes("\\") || path.isAbsolute(trimmed);
-  if (hasPathSep) {
-    if (isFile(trimmed)) return [path.resolve(trimmed)];
-    if (isWin && !path.extname(trimmed)) {
-      return [".exe", ".cmd", ".bat"]
-        .map((ext) => trimmed + ext)
-        .filter((candidate) => isFile(candidate))
-        .map((candidate) => path.resolve(candidate));
-    }
-    return [];
-  }
-
-  try {
-    const { stdout } = isWin
-      ? await execFileAsync(
-          "cmd.exe",
-          ["/d", "/v:off", "/s", "/c", 'chcp 65001 >nul & where.exe "%HAOAGENT_AGENT_LOOKUP%"'],
-          {
-            timeout: 3000,
-            windowsHide: true,
-            windowsVerbatimArguments: true,
-            env: { ...env, HAOAGENT_AGENT_LOOKUP: trimmed },
-          }
-        )
-      : await execFileAsync("which", [trimmed], { timeout: 3000, env });
-
-    const seen = new Set<string>();
-    const lines: string[] = [];
-    for (const raw of stdout.split(/\r?\n/)) {
-      const line = raw.trim();
-      if (!line || !path.isAbsolute(line) || !isFile(line)) continue;
-      const resolved = path.resolve(line);
-      const key = isWin ? resolved.toLowerCase() : resolved;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      lines.push(resolved);
-    }
-    if (lines.length === 0) return [];
-
-    if (isWin) {
-      return lines
-        .map((line, index) => ({ line, index, score: scoreWindowsCandidate(line) }))
-        .filter((item) => item.score < 99)
-        .sort((a, b) => a.score - b.score || a.index - b.index)
-        .map((item) => item.line);
-    }
-    return lines;
-  } catch {
-    return [];
-  }
+  const candidates = locateLocalExecutables(bin, { env, platform,
+    extraWindowsExtensions: [".mjs", ".cjs", ".js", ".ps1"],
+  });
+  if (platform !== "win32") return candidates;
+  return candidates.filter((file) => scoreWindowsCandidate(file) < 99)
+    .sort((a, b) => scoreWindowsCandidate(a) - scoreWindowsCandidate(b));
 }
 
 export async function locateExecutable(

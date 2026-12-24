@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectDaemonWs, type WsConnectionState } from "./api.js";
+import { connectDaemonWs, formatWsConnectionError, type WsConnectionState } from "./api.js";
+import { i18n, initI18n } from "./i18n/index.js";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -74,7 +75,7 @@ describe("connectDaemonWs heartbeat & reconnect (#4)", () => {
     vi.advanceTimersByTime(500);
     expect(states.at(-1)?.phase).toBe("reconnecting");
     expect(states.at(-1)?.attempt).toBe(1);
-    expect(states.at(-1)?.lastError).toContain("心跳响应超时");
+    expect(states.at(-1)?.lastError).toEqual({ code: "heartbeatTimeout", seconds: 0.5 });
 
     // Attempt 1 fails -> reconnecting attempt 2/2
     vi.advanceTimersByTime(200);
@@ -103,5 +104,18 @@ describe("connectDaemonWs heartbeat & reconnect (#4)", () => {
     expect(states.at(-1)?.attempt).toBe(0);
 
     handle.disconnect();
+  });
+
+  it("translates an existing disconnect reason again after changing the UI language", async () => {
+    const initialLocale = initI18n();
+    const error = { code: "heartbeatTimeout", seconds: 0.5 } as const;
+    try {
+      await i18n.changeLanguage("en-US");
+      expect(formatWsConnectionError(error)).toBe("No heartbeat response within 0.5 s");
+      await i18n.changeLanguage("zh-CN");
+      expect(formatWsConnectionError(error)).toBe("心跳响应超时（0.5 秒内未收到服务端回应）");
+    } finally {
+      await i18n.changeLanguage(initialLocale);
+    }
   });
 });

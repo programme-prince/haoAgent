@@ -4,6 +4,7 @@
       "unselected": "Not selected",
       "unsaved": "Not saved",
       "systemDefault": "System default",
+      "systemDefaultWithName": "System default ({{name}})",
       "systemDefaultWithEmail": "System default ({{email}})"
     },
     "compactTokens": "Today {{value}} tok",
@@ -20,6 +21,11 @@
       "limit5h": "5h limit",
       "limitHours": "{{hrs}}h limit",
       "limit": "limit"
+    },
+    "quotaKind": {
+      "balance": "Balance",
+      "bonus": "Bonus",
+      "cost": "Total spent"
     },
     "status": {
       "loggedIn": "Signed in",
@@ -119,7 +125,7 @@
     },
     "loading": "Loading local AI account status…",
     "provider": {
-      "countTitle": "Saved managed accounts",
+      "countTitle": "Accounts (including system default)",
       "addAccountTitle": "Add {{provider}} account",
       "collapse": "Collapse",
       "expand": "Expand",
@@ -727,6 +733,7 @@
       "codex-app": "Sign in to multiple OpenAI / ChatGPT accounts via isolated CODEX_HOME profiles or connect a third-party relay API, sharing skills and config",
       "claude-sdk": "Sign in to multiple Anthropic accounts via isolated CLAUDE_CONFIG_DIR profiles or connect a third-party relay API, sharing skills/plugins and settings",
       "antigravity": "Shares the Google account with the local agy CLI; switching also updates the local default agy credentials",
+      "dsh": "Manage DeepSeek accounts via isolated DSH_HOME profiles; sign in with the official DeepSeek Harness desktop app, then import the current account",
       "opencode": "Manage multiple OpenCode provider credentials or third-party compatible API configs via isolated XDG directories"
     },
     "plan": {
@@ -740,6 +747,7 @@
       "signedIn": "Signed in",
       "signedInOAuth": "Signed in via official OAuth",
       "googleSignedIn": "Google account signed in",
+      "dshSignedIn": "DeepSeek account signed in",
       "signedOut": "Not signed in",
       "noCredentials": "No credentials configured yet",
       "waitingLogin": "Waiting for login authorization…",

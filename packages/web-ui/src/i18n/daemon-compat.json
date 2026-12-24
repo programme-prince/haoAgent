@@ -18,6 +18,7 @@
     { "match": "已登录", "key": "accounts:daemon.detail.signedIn" },
     { "match": "官方 OAuth 已登录", "key": "accounts:daemon.detail.signedInOAuth" },
     { "match": "Google 账户已登录", "key": "accounts:daemon.detail.googleSignedIn" },
+    { "match": "DeepSeek 账号已登录", "key": "accounts:daemon.detail.dshSignedIn" },
     { "match": "尚未登录", "key": "accounts:daemon.detail.signedOut" },
     { "match": "尚未配置凭证", "key": "accounts:daemon.detail.noCredentials" },
     { "match": "等待登录授权…", "key": "accounts:daemon.detail.waitingLogin" },
@@ -164,6 +165,7 @@
     }
   ],
   "errors": [
+    { "pattern": "^Cannot launch Windows CLI wrapper directly: (.+)$", "key": "errors:notice.unsupportedWindowsCliWrapper", "captures": ["path"] },
     { "match": "请在本机桌面主窗口查看智能体会话历史。", "key": "errors:agentHistory.desktopOnly" },
     { "match": "项目已移除，请刷新。", "key": "errors:agentHistory.projectRemoved" },
     { "match": "当前版本只能扫描本机项目的历史。", "key": "errors:agentHistory.localScanOnly" },
