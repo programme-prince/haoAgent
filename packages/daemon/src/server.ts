@@ -1015,7 +1015,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     homeDir: options.aiAccountHomeDir,
     env: options.aiAccountEnv,
   });
-  const agentHistory = new AgentHistoryService(db, type => aiAccountStore.getLaunchEnvForRuntime(type));
+  let sshGatewayRef: SshGateway | undefined;
+  const agentHistory = new AgentHistoryService(
+    db,
+    type => aiAccountStore.getLaunchEnvForRuntime(type),
+    { remoteSsh: () => sshGatewayRef },
+  );
   runtimeManager.setRuntimeEnvResolver((type) => aiAccountStore.getLaunchEnvForRuntime(type));
   runtimeManager.setBeforeCreateSession((type) => aiAccountStore.ensureActiveAccountReady(type));
   const pendingAccountLogins = new Map<string, { accountId?: string; isNew: boolean; finalized?: boolean }>();
@@ -1394,6 +1399,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   }
   const hubMcpHandler = new HubMcpHandler(collabEngine);
   const ssh = new SshGateway(db, dataDir, id => collabEngine.getTerminalAuthStore().unregisterTerminal(id), options.sshHome);
+  sshGatewayRef = ssh;
   collabEngine.setSshGateway(ssh);
 
   if (options.seedDefaults === true) {

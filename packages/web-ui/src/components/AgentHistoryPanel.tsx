@@ -17,6 +17,8 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconCopy,
+  IconFile,
+  IconFolder,
   IconLink,
   IconMoreHorizontal,
   IconRefresh,
@@ -25,6 +27,16 @@ import {
   IconTrash,
   RuntimeBrandIcon,
 } from "../icons.js";
+
+type DesktopWindowBridge = Window & {
+  __HAOAGENT_REVEAL_FILE__?: (filePath: string) => Promise<void>;
+  __HAOAGENT_OPEN_WORKSPACE__?: (dirPath: string) => Promise<void>;
+};
+
+function getDesktopBridge(): DesktopWindowBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return window as DesktopWindowBridge;
+}
 import { FormSelect } from "./InspectorSelect.js";
 import "./agent-history.css";
 
@@ -104,7 +116,10 @@ export function AgentHistoryPanel(props: Props) {
   const [result, setResult] = useState<{ filters: typeof filters; data?: AgentHistoryList; error?: string }>();
   const current = result?.filters === filters ? result : undefined;
   const data = current?.data;
-  const remote = Boolean(props.project.hostId) || data?.remote;
+  const remote = Boolean(props.project.hostId) || Boolean(data?.remote);
+  const remoteOffline = data?.remoteStatus === "host_offline" || data?.remoteStatus === "remote_offline";
+  const remoteError = data?.remoteStatus === "error";
+  const showRemoteUnsupported = remote && data && !data.remoteStatus && data.sessions.length === 0;
   const scanning = data?.scan.status === "scanning";
   const status = data?.scan.status;
 
@@ -186,20 +201,33 @@ export function AgentHistoryPanel(props: Props) {
           <h2>{t("agentHistory.title")}</h2>
           <p className="agent-history-project" title={projectLabel}>{projectLabel}</p>
         </div>
-        {!remote && (
-          <button
-            type="button"
-            className="ins-icon-btn agent-history-refresh"
-            aria-label={t("agentHistory.refresh")}
-            title={t("agentHistory.refresh")}
-            disabled={refreshing || (scanning && !current?.error)}
-            onClick={() => void refresh()}
-          >
-            <IconRefresh size={15} />
-          </button>
-        )}
+        <button
+          type="button"
+          className="ins-icon-btn agent-history-refresh"
+          aria-label={t("agentHistory.refresh")}
+          title={t("agentHistory.refresh")}
+          disabled={refreshing || (scanning && !current?.error) || remoteOffline}
+          onClick={() => void refresh()}
+        >
+          <IconRefresh size={15} />
+        </button>
       </header>
-      {remote ? (
+      {remoteOffline ? (
+        <div className="agent-history-note" role="status">
+          <p>{t("agentHistory.remoteOffline")}</p>
+          {data?.hostError && <p className="agent-history-muted">{data.hostError}</p>}
+          <div className="agent-history-offline-actions">
+            <button type="button" className="agent-history-button" disabled title={t("agentHistory.remoteOffline")}>
+              {t("agentHistory.restore")}
+            </button>
+            <button type="button" className="agent-history-button" disabled title={t("agentHistory.remoteOffline")}>
+              {t("agentHistory.restoreTerminal")}
+            </button>
+          </div>
+        </div>
+      ) : remoteError ? (
+        <p className="agent-history-error" role="alert">{data?.hostError || t("agentHistory.remoteError")}</p>
+      ) : showRemoteUnsupported ? (
         <p className="agent-history-note">{t("agentHistory.remote")}</p>
       ) : (
         <>
@@ -283,6 +311,7 @@ export function AgentHistoryPanel(props: Props) {
                   key={session.id}
                   session={session}
                   props={props}
+                  remoteProject={remote}
                   expanded={expanded === session.id}
                   onToggle={() => setExpanded((current) => current === session.id ? null : session.id)}
                   onCacheCleared={() => { setExpanded(null); reload(); }}
@@ -324,9 +353,10 @@ export function AgentHistoryPanel(props: Props) {
   );
 }
 
-function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onLinkedOpened, onRestored }: {
+function SessionCard({ session, props, remoteProject, expanded, onToggle, onCacheCleared, onLinkedOpened, onRestored }: {
   session: ExternalAgentSessionRecord;
   props: Props;
+  remoteProject?: boolean;
   expanded: boolean;
   onToggle: () => void;
   onCacheCleared: () => void;
@@ -349,15 +379,21 @@ function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onLin
   const messagePreview = session.lastMessagePreview || session.firstPrompt;
   const updatedAt = formatDateTime(session.updatedAt, locale);
   const sourceAvailable = session.sourceState === "indexed";
+  const isRemote = Boolean(remoteProject || session.remote);
   const differentProject = props.project.id !== session.projectId;
-  const restoreBlocked = !sourceAvailable || !session.supportsNativeResume || differentProject || !props.botId;
+  const restoreBlocked = isRemote || !sourceAvailable || !session.supportsNativeResume || differentProject || !props.botId;
   const blockedSourceReason: string | undefined = session.sourceState === "missing"
     ? t("agentHistory.source.missing")
     : session.sourceState === "unreadable" ? t("agentHistory.source.unreadable") : undefined;
-  const restoreBlockedReason: string | undefined = blockedSourceReason
-    ?? (!session.supportsNativeResume ? t("agentHistory.state.readOnly")
-      : differentProject && !session.linkedChannelId ? t(session.projectId ? "agentHistory.otherProject" : "agentHistory.noProject")
-        : !props.botId ? t("agentHistory.noBot") : undefined);
+  const restoreBlockedReason: string | undefined = isRemote
+    ? t("agentHistory.remoteReadOnly")
+    : blockedSourceReason
+      ?? (!session.supportsNativeResume ? t("agentHistory.state.readOnly")
+        : differentProject && !session.linkedChannelId ? t(session.projectId ? "agentHistory.otherProject" : "agentHistory.noProject")
+          : !props.botId ? t("agentHistory.noBot") : undefined);
+  const desktopBridge = getDesktopBridge();
+  const canOpenWorkspace = !isRemote && Boolean(desktopBridge?.__HAOAGENT_OPEN_WORKSPACE__) && Boolean(session.cwd);
+  const canRevealLog = !isRemote && Boolean(desktopBridge?.__HAOAGENT_REVEAL_FILE__) && Boolean(session.sourcePath);
   const matchesWorktree = session.worktreePath && (session.worktreePath === props.worktreePath
     || (session.worktreeBranch && session.worktreeBranch === props.worktreeBranch));
   const currentWorktree = matchesWorktree ? props.worktreePath : undefined;
@@ -421,6 +457,28 @@ function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onLin
       props.onToast(t("agentHistory.copied"));
     } catch {
       setActionError(t("agentHistory.copyError"));
+    }
+  }
+
+  async function openWorkspaceFolder() {
+    const fn = desktopBridge?.__HAOAGENT_OPEN_WORKSPACE__;
+    if (!fn || !session.cwd) return;
+    setActionError("");
+    try {
+      await fn(session.cwd);
+    } catch (error) {
+      setActionError(errorMessage(error, t("agentHistory.openWorkspaceError")));
+    }
+  }
+
+  async function revealLogFile() {
+    const fn = desktopBridge?.__HAOAGENT_REVEAL_FILE__;
+    if (!fn || !session.sourcePath) return;
+    setActionError("");
+    try {
+      await fn(session.sourcePath);
+    } catch (error) {
+      setActionError(errorMessage(error, t("agentHistory.revealLogError")));
     }
   }
 
@@ -556,11 +614,34 @@ function SessionCard({ session, props, expanded, onToggle, onCacheCleared, onLin
             <button
               type="button"
               role="menuitem"
-              disabled={!sourceAvailable || !session.cwd || action !== null}
+              disabled={isRemote || !sourceAvailable || !session.cwd || action !== null}
+              title={isRemote ? t("agentHistory.remoteReadOnly") : undefined}
               onClick={() => { setMenuOpen(false); props.onOpenTerminal?.(session); }}
             >
               <IconTerminal />
               <span>{t("agentHistory.restoreTerminal")}</span>
+            </button>
+          )}
+          {canOpenWorkspace && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => { setMenuOpen(false); void openWorkspaceFolder(); }}
+            >
+              <IconFolder />
+              <span>{t("agentHistory.openWorkspace")}</span>
+            </button>
+          )}
+          {canRevealLog && (
+            <button
+              type="button"
+              role="menuitem"
+              disabled={session.sourceState === "missing"}
+              title={session.sourceState === "missing" ? t("agentHistory.source.missing") : undefined}
+              onClick={() => { setMenuOpen(false); void revealLogFile(); }}
+            >
+              <IconFile />
+              <span>{t("agentHistory.revealLog")}</span>
             </button>
           )}
           <button
@@ -600,10 +681,11 @@ function SessionDetails({ id, session, props }: {
   const [readError, setReadError] = useState("");
   const lifetime = useRequestLifetime();
   const sourceAvailable = session.sourceState === "indexed";
+  const resumeOnly = session.transcriptAvailable === false;
   const before = pages[0]?.nextBefore;
 
   useEffect(() => {
-    if (!sourceAvailable) return;
+    if (!sourceAvailable || resumeOnly) return;
     const controller = new AbortController();
     const { signal } = controller;
     setPages([]);
@@ -616,7 +698,7 @@ function SessionDetails({ id, session, props }: {
       })
       .finally(() => { if (!signal.aborted) setReading(false); });
     return () => controller.abort();
-  }, [session.id, sourceAvailable, t]);
+  }, [session.id, sourceAvailable, resumeOnly, t]);
 
   async function loadEarlier() {
     const signal = lifetime.current?.signal;
@@ -641,6 +723,9 @@ function SessionDetails({ id, session, props }: {
       {session.sourceState !== "indexed" && (
         <p className="agent-history-warning">{t(`agentHistory.source.${session.sourceState}`)}</p>
       )}
+      {sourceAvailable && resumeOnly && (
+        <p className="agent-history-muted">{t("agentHistory.resumeOnly")}</p>
+      )}
       {session.firstPrompt && (
         <div className="agent-history-first-prompt">
           <p className="agent-history-transcript-role">{t("agentHistory.firstPrompt")}</p>
@@ -652,7 +737,7 @@ function SessionDetails({ id, session, props }: {
           {t("agentHistory.moreMessages")}
         </button>
       )}
-      {sourceAvailable && (
+      {sourceAvailable && !resumeOnly && (
         <>
           {reading && <p className="agent-history-muted" role="status">{t("agentHistory.loading")}</p>}
           {readError && <p className="agent-history-error" role="alert">{readError}</p>}

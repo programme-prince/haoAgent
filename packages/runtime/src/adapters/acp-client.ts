@@ -4,6 +4,7 @@ import { classifyApprovalActionType } from "../shared/approval.js";
 import { truncateToolPreview } from "../preview.js";
 import {
   normalizeReasoningEffort,
+  type AcpHistorySessionSummary,
   type ReasoningEffort,
   type RuntimeContextUsage,
   type RuntimeEvent,
@@ -316,6 +317,7 @@ function summarizeToolResult(update: Record<string, unknown>): string | undefine
 interface AcpInitializeResult {
   agentCapabilities?: {
     loadSession?: boolean;
+    listSessions?: boolean | unknown;
     sessionCapabilities?: {
       resume?: unknown;
       close?: unknown;
@@ -323,6 +325,225 @@ interface AcpInitializeResult {
       loadSession?: unknown;
     };
   };
+}
+
+export function acpSupportsSessionList(initResult?: AcpInitializeResult | null): boolean {
+  const caps = initResult?.agentCapabilities;
+  if (!caps) return false;
+  const sessionList = caps.sessionCapabilities?.list;
+  if (sessionList !== undefined && sessionList !== false && sessionList !== null) return true;
+  const legacyList = caps.listSessions;
+  return legacyList !== undefined && legacyList !== false && legacyList !== null;
+}
+
+export type AcpSessionListErrorCode = "timeout" | "cancelled" | "invalid_cursor" | "rpc_error";
+
+export class AcpSessionListError extends Error {
+  constructor(
+    readonly code: AcpSessionListErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AcpSessionListError";
+  }
+}
+
+export interface AcpRpcRequester {
+  request<T>(method: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<T>;
+}
+
+export interface FetchAcpSessionListOptions {
+  cwd?: string;
+  timeoutMs?: number;
+  maxPages?: number;
+  signal?: AbortSignal;
+  /** Skip the `initialize` probe if the caller already checked capabilities. */
+  supportsList?: boolean;
+}
+
+export interface FetchAcpSessionListResult {
+  supported: boolean;
+  sessions: AcpHistorySessionSummary[];
+  truncated?: boolean;
+}
+
+function normalizeAcpTimestamp(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    if (Math.abs(ms) <= 8.64e15) return new Date(ms).toISOString();
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+  }
+  return new Date(0).toISOString();
+}
+
+function normalizeAcpSessionEntry(raw: unknown): AcpHistorySessionSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw as Record<string, unknown>;
+  const providerSessionId =
+    typeof item.sessionId === "string" && item.sessionId.trim()
+      ? item.sessionId.trim()
+      : typeof item.id === "string" && item.id.trim()
+        ? item.id.trim()
+        : undefined;
+  if (!providerSessionId) return null;
+  const title = typeof item.title === "string" && item.title.trim() ? item.title.trim() : undefined;
+  const firstPrompt =
+    typeof item.firstPrompt === "string" && item.firstPrompt.trim()
+      ? item.firstPrompt.trim()
+      : typeof item.preview === "string" && item.preview.trim()
+        ? item.preview.trim()
+        : undefined;
+  const cwd =
+    typeof item.cwd === "string" && item.cwd.trim()
+      ? item.cwd.trim()
+      : typeof item.workingDirectory === "string" && item.workingDirectory.trim()
+        ? item.workingDirectory.trim()
+        : undefined;
+  const updatedAt = normalizeAcpTimestamp(item.updatedAt ?? item.updated_at ?? item.lastActiveAt ?? item.createdAt ?? item.created_at);
+  const createdAtRaw = item.createdAt ?? item.created_at;
+  const createdAt = createdAtRaw !== undefined ? normalizeAcpTimestamp(createdAtRaw) : undefined;
+  const messageCount = count(item.messageCount ?? item.message_count);
+  const totalTokens = count(item.totalTokens ?? item.total_tokens);
+  const transcriptAvailable =
+    item.hasTranscript === true ||
+    item.transcriptAvailable === true ||
+    (Array.isArray(item.messages) && item.messages.length > 0);
+  return {
+    providerSessionId,
+    ...(title ? { title } : {}),
+    ...(firstPrompt ? { firstPrompt } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    updatedAt,
+    ...(messageCount !== undefined ? { messageCount } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    transcriptAvailable,
+  };
+}
+
+function runWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new AcpSessionListError("cancelled", "ACP session/list cancelled"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new AcpSessionListError("cancelled", "ACP session/list cancelled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function mapRpcError(error: unknown): AcpSessionListError {
+  if (error instanceof AcpSessionListError) return error;
+  const msg = error instanceof Error ? error.message : String(error);
+  if (/timeout|timed out/i.test(msg)) {
+    return new AcpSessionListError("timeout", msg);
+  }
+  if (/abort|cancel/i.test(msg)) {
+    return new AcpSessionListError("cancelled", msg);
+  }
+  return new AcpSessionListError("rpc_error", msg);
+}
+
+/**
+ * Probes ACP `initialize` capabilities for `session/list` support and enumerates
+ * external session metadata if advertised. Never fabricates history or throws
+ * when the agent does not support `session/list`.
+ */
+export async function fetchAcpSessionList(
+  rpc: AcpRpcRequester,
+  options: FetchAcpSessionListOptions = {},
+): Promise<FetchAcpSessionListResult> {
+  const timeoutMs = options.timeoutMs ?? INIT_TIMEOUT_MS;
+  const maxPages = options.maxPages ?? 20;
+  let supported = options.supportsList;
+  if (supported === undefined) {
+    try {
+      const initRes = await runWithAbort(
+        rpc.request<AcpInitializeResult>(
+          "initialize",
+          {
+            protocolVersion: 1,
+            clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+            clientInfo: { name: "haoAgent", version: "0.1.0" },
+          },
+          timeoutMs,
+        ),
+        options.signal,
+      );
+      supported = acpSupportsSessionList(initRes);
+    } catch (error) {
+      throw mapRpcError(error);
+    }
+  }
+  if (!supported) {
+    return { supported: false, sessions: [] };
+  }
+
+  const sessions: AcpHistorySessionSummary[] = [];
+  const seenIds = new Set<string>();
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  let truncated = false;
+
+  for (let page = 0; page < maxPages; page++) {
+    if (options.signal?.aborted) {
+      throw new AcpSessionListError("cancelled", "ACP session/list cancelled");
+    }
+    const params: Record<string, unknown> = {};
+    if (options.cwd) params.cwd = options.cwd;
+    if (cursor !== undefined) params.cursor = cursor;
+
+    let res: unknown;
+    try {
+      res = await runWithAbort(
+        rpc.request<Record<string, unknown>>("session/list", params, timeoutMs),
+        options.signal,
+      );
+    } catch (error) {
+      throw mapRpcError(error);
+    }
+
+    const payload = res && typeof res === "object" ? (res as Record<string, unknown>) : {};
+    const list = Array.isArray(payload.sessions) ? payload.sessions : [];
+    for (const raw of list) {
+      const normalized = normalizeAcpSessionEntry(raw);
+      if (!normalized || seenIds.has(normalized.providerSessionId)) continue;
+      seenIds.add(normalized.providerSessionId);
+      sessions.push(normalized);
+    }
+
+    const rawNext = payload.nextCursor ?? payload.next_cursor;
+    if (rawNext === undefined || rawNext === null) {
+      break;
+    }
+    if (typeof rawNext !== "string" || !rawNext.trim()) {
+      throw new AcpSessionListError("invalid_cursor", "ACP session/list returned an invalid nextCursor");
+    }
+    const nextCursor = rawNext.trim();
+    if (nextCursor === cursor || seenCursors.has(nextCursor)) {
+      throw new AcpSessionListError("invalid_cursor", "ACP session/list returned a repeated pagination cursor");
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+    if (page === maxPages - 1) truncated = true;
+  }
+
+  return { supported: true, sessions, ...(truncated ? { truncated: true } : {}) };
 }
 
 interface AcpSessionResult {
@@ -364,8 +585,13 @@ export class AcpRuntimeSession implements RuntimeSession {
   private agentSupportsResume = false;
   private agentSupportsLoad = false;
   private agentSupportsClose = false;
+  private agentSupportsList = false;
   private initialized = false;
   private closed = false;
+
+  get supportsSessionList(): boolean {
+    return this.agentSupportsList;
+  }
   private readonly pendingApprovals = new Map<
     string,
     (decision: { decision: "allow" | "deny"; reason?: string }) => void
@@ -501,6 +727,7 @@ export class AcpRuntimeSession implements RuntimeSession {
     this.agentSupportsResume = Boolean(sessionCaps?.resume);
     this.agentSupportsLoad = Boolean(sessionCaps?.loadSession || caps?.loadSession === true);
     this.agentSupportsClose = Boolean(sessionCaps?.close);
+    this.agentSupportsList = acpSupportsSessionList(initRes);
 
     const mcpServers = this.options.mcpServers.map((m) =>
       m.transport === "http"
