@@ -225,12 +225,12 @@ export type WsServerEvent =
       droppedChars: number;
     }
   | { type: "message.block"; messageId: string; botId: string; block: MessageTimelineBlock }
-  | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[]; error?: import("./channel.js").MessageErrorInfo }
+  | { type: "message.done"; messageId: string; finishedAt?: string; status: MessageRecord["status"]; finalContent?: string; blocks?: MessageTimelineBlock[]; error?: import("./channel.js").MessageErrorInfo; reason?: "completed" | "aborted" | "error" | "reset" }
   | { type: "message.suppressed"; messageId: string; botId: string; reason: string }
   | { type: "message.updated"; message: MessageRecord }
   | { type: "bot.status"; botId: string; status: "idle" | "busy"; activeChannelId?: string }
   | { type: "bot.updated"; bot: BotConfig }
-  | { type: "session.busy"; busy: boolean }
+  | { type: "session.busy"; busy: boolean; reason?: "completed" | "aborted" | "error" | "reset" }
   | { type: "channel.created"; channel: ChannelRecord }
   | { type: "channel.updated"; channel: ChannelRecord }
   | { type: "channel.stats_updated"; stats: import("./channel.js").ChannelSessionStats }

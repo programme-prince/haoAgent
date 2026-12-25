@@ -1,0 +1,10 @@
+{
+  "name": "haoAgent Workbench",
+  "short_name": "haoAgent",
+  "description": "Multi-Bot AI collaboration workbench with E2E remote relay support.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafafa",
+  "theme_color": "#fafafa",
+  "icons": []
+}

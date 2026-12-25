@@ -171,6 +171,19 @@ import {
 } from "./core/composer-assist.js";
 import { isTranslation, translateThought } from "./core/thought-translation.js";
 import { GitHubPulls } from "./core/github-pulls.js";
+import { NeedsYouHub } from "./core/needs-you-hub.js";
+import { PrCiWatcher } from "./core/pr-ci-watcher.js";
+import { BoardEngine } from "./core/board-engine.js";
+import { ReferenceService } from "./core/reference-service.js";
+import { ChromeRelayHub } from "./core/chrome-relay.js";
+import { RearviewLedger } from "./core/rearview-ledger.js";
+import { OutboundSecretGuard } from "./core/outbound-secret-guard.js";
+import { McpOAuthManager } from "./core/mcp-oauth-manager.js";
+import { UserHooksRunner } from "./core/user-hooks.js";
+import { AfterTurnPipeline } from "./core/after-turn-pipeline.js";
+import { PlanWeaveStore } from "./core/plan-weave.js";
+import { ImGatewayManager } from "./gateways/gateway-manager.js";
+import { SwarmStallSentinel } from "./core/swarm-guard.js";
 import {
   mergeGitHubPull,
   parseGitHub,
@@ -311,6 +324,18 @@ export interface DaemonInstance {
   readonly memoryStore: BotMemoryStore;
   readonly collabEngine: CollabEngine;
   readonly approvalHub: ApprovalHub;
+  readonly needsYouHub: NeedsYouHub;
+  readonly prCiWatcher: PrCiWatcher;
+  readonly boardEngine: BoardEngine;
+  readonly referenceService: ReferenceService;
+  readonly chromeRelayHub: ChromeRelayHub;
+  readonly rearviewLedger: RearviewLedger;
+  readonly outboundSecretGuard: OutboundSecretGuard;
+  readonly mcpOAuthManager: McpOAuthManager;
+  readonly userHooksRunner: UserHooksRunner;
+  readonly afterTurnPipeline: AfterTurnPipeline;
+  readonly imGatewayManager: ImGatewayManager;
+  readonly swarmStallSentinel: SwarmStallSentinel;
   readonly terminalAuthStore: TerminalAuthStore;
   readonly browserControlStore: BrowserControlStore;
   readonly workItemStore: WorkItemStore;
@@ -999,6 +1024,67 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   collabEngine.conversationSearch.startBackgroundBackfill();
   const githubReader = options.githubReader ?? readGitHub;
   const pulls = new GitHubPulls(db, githubReader, notificationService);
+  const needsYouHub = new NeedsYouHub(db, approvalHub);
+  const boardEngine = new BoardEngine({
+    db,
+    startCardRun: async (board, card, contextText) => {
+      const botId = board.defaultBotId || botRegistry.listBots()[0]?.id || "";
+      const created = collabEngine.createChannel({
+        name: `[Board] ${card.title}`,
+        type: "dm",
+        memberBotIds: botId ? [botId] : [],
+        workspaceRoot: board.workspaceRoot || "",
+        maxHops: 4,
+        ...(board.projectId ? { projectId: board.projectId } : {}),
+      });
+      await collabEngine.handleUserMessage(created.id, {
+        content: contextText,
+        mode: "normal",
+        attachments: [],
+        sourceGateway: "api",
+      });
+      return { channelId: created.id };
+    },
+  });
+  const referenceService = new ReferenceService(db);
+  const chromeRelayHub = new ChromeRelayHub();
+  const rearviewLedger = new RearviewLedger(path.join(dataDir, "rearview"));
+  const outboundSecretGuard = new OutboundSecretGuard();
+  const mcpOAuthManager = new McpOAuthManager(db);
+  const userHooksRunner = new UserHooksRunner({
+    globalHooksPath: path.join(dataDir, "hooks.json"),
+  });
+  const afterTurnPipeline = new AfterTurnPipeline();
+  const imGatewayManager = new ImGatewayManager(db, outboundSecretGuard);
+  const swarmStallSentinel = new SwarmStallSentinel();
+  collabEngine.setAlmaExtensions({
+    boardEngine,
+    referenceService,
+    afterTurnPipeline,
+    rearviewLedger,
+    userHooksRunner,
+  });
+  const prCiWatcher = new PrCiWatcher({
+    db,
+    read: githubReader,
+    getGitPreferences: () => {
+      const git = settingsStore.getSettings().git;
+      return {
+        autoFixCi: Boolean(git?.autoFixCi),
+        autoFixCiMaxRetries: git?.autoFixCiMaxRetries ?? 3,
+      };
+    },
+    isChannelBusy: (channelId) => Boolean(collabEngine.getChannel(channelId)?.session?.busy),
+    sendFixPrompt: async (channelId, prompt) => {
+      await collabEngine.handleUserMessage(channelId, {
+        content: prompt,
+        mode: "normal",
+        attachments: [],
+        sourceGateway: "api",
+      });
+    },
+    needsYouHub,
+  });
   const { projectRuns, checkpoints } = collabEngine;
   const windowOccupancy = new WindowOccupancy();
   const recovery = new CheckpointRecovery(db, collabEngine,
@@ -2944,7 +3030,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         const originHeader = req.headers.origin;
         if (originHeader && originHeader !== "null" && originHeader !== getPreviewOrigin() &&
             !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHeader)) {
-          return sendJson(res, 403, { error: "请在 haoAgent 中查看 Git 身份" });
+          return sendError(res, req, 403, "server.gitIdentityDesktopOnly", undefined, resolveRequestLocale(req));
         }
         const cwdParam = url.searchParams.get("cwd") || undefined;
         const identity = await getGitUserIdentity(cwdParam);
@@ -3022,7 +3108,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const fileUploadMatch = pathname.match(/^\/api\/v1\/(bots|channels)\/([^/]+)\/file-upload$/);
       if (fileUploadMatch && req.method === "POST") {
         if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
-          return sendJson(res, 415, { error: "请发送 JSON 请求" });
+          return sendError(res, req, 415, "server.jsonRequestRequired", undefined, resolveRequestLocale(req));
         }
         const id = decodeURIComponent(fileUploadMatch[2]);
         const body = (await readJsonBody(req)) as {
@@ -3032,8 +3118,8 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         } | null;
         const rawDir = typeof body?.dir === "string" ? body.dir.replace(/^\/+|\/+$/g, "") : "";
         const rawFiles = Array.isArray(body?.files) ? body.files : [];
-        if (rawFiles.length === 0) return sendJson(res, 400, { error: "缺少待上传文件" });
-        if (rawFiles.length > 20) return sendJson(res, 400, { error: "单次最多上传 20 个文件" });
+        if (rawFiles.length === 0) return sendError(res, req, 400, "server.uploadFilesRequired", undefined, resolveRequestLocale(req));
+        if (rawFiles.length > 20) return sendError(res, req, 400, "server.uploadFilesTooMany", undefined, resolveRequestLocale(req));
         const workspaceScope = body?.scope === "workspace";
         const MAX_TREE_UPLOAD_BYTES = 15 * 1024 * 1024;
         const sanitizeName = (value: unknown): string => {
@@ -3047,10 +3133,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
         if (fileUploadMatch[1] === "channels") {
           const channel = collabEngine.getChannel(id);
-          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
           if (channel.hostId) {
             if (!ssh.authorized(req)) {
-              return sendJson(res, 403, { error: "请通过本机桌面主窗口操作远程项目文件" });
+              return sendError(res, req, 403, "server.remoteFilesDesktopOnly", undefined, resolveRequestLocale(req));
             }
             try {
               const uploaded: string[] = [];
@@ -3089,16 +3175,16 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
 
         let dir: string;
         if (fileUploadMatch[1] === "bots") {
-          if (!botRegistry.getBot(id)) return sendJson(res, 404, { error: "Bot 不存在" });
+          if (!botRegistry.getBot(id)) return sendError(res, req, 404, "bot.notFound", undefined, resolveRequestLocale(req));
           dir = getBotDir(id, dataDir);
         } else {
           const channel = collabEngine.getChannel(id);
-          if (!channel) return sendJson(res, 404, { error: "会话不存在" });
+          if (!channel) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
           if (channel.type === "dm") {
-            if (!workspaceScope) return sendJson(res, 400, { error: "请指定会话工作区" });
+            if (!workspaceScope) return sendError(res, req, 400, "server.workspaceRequired", undefined, resolveRequestLocale(req));
             dir = previewRoot(channel);
             if (!isWorkspaceEditable(channel, dir)) {
-              return sendJson(res, 403, { error: "当前会话工作区仅供浏览" });
+              return sendError(res, req, 403, "server.workspaceReadOnly", undefined, resolveRequestLocale(req));
             }
           } else {
             const custom = channel.workspaceRoot &&
@@ -3112,7 +3198,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
           const realTargetDir = fs.realpathSync(targetDirAbs);
           const relCheck = path.relative(realRoot, realTargetDir);
           if (relCheck === ".." || relCheck.startsWith(".." + path.sep) || path.isAbsolute(relCheck)) {
-            return sendJson(res, 400, { error: "目标目录位于工作区外" });
+            return sendError(res, req, 400, "server.targetOutsideWorkspace", undefined, resolveRequestLocale(req));
           }
           const uploaded: string[] = [];
           for (const item of rawFiles) {
@@ -4112,7 +4198,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const ghCheckLogMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/check-log$/);
       if (ghCheckLogMatch && req.method === "GET") {
         const channelId = decodeURIComponent(ghCheckLogMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const repoParam = url.searchParams.get("repo") || "";
         const jobId = url.searchParams.get("jobId") || undefined;
         const runId = url.searchParams.get("runId") || undefined;
@@ -4128,10 +4214,10 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (ghPullOpMatch && req.method === "POST") {
         const origin = req.headers.origin;
         if (origin && origin !== "null" && (origin === getPreviewOrigin() || !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
-          return sendJson(res, 403, { error: "请在 haoAgent 中操作 GitHub PR" });
+          return sendError(res, req, 403, "server.githubDesktopOnly", undefined, resolveRequestLocale(req));
         }
         const channelId = decodeURIComponent(ghPullOpMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const repoParam = typeof body?.repo === "string" ? body.repo : "";
         const prNumber = Number(body?.number);
@@ -4152,7 +4238,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const ghIssueDetailMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues\/(\d+)$/);
       if (ghIssueDetailMatch && req.method === "GET") {
         const channelId = decodeURIComponent(ghIssueDetailMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const repoParam = url.searchParams.get("repo") || "";
         const num = Number(ghIssueDetailMatch[2]);
         try {
@@ -4166,7 +4252,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       const ghIssuesListMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/github\/issues$/);
       if (ghIssuesListMatch && req.method === "GET") {
         const channelId = decodeURIComponent(ghIssuesListMatch[1]);
-        if (!collabEngine.getChannel(channelId)) return sendJson(res, 404, { error: "会话不存在" });
+        if (!collabEngine.getChannel(channelId)) return sendError(res, req, 404, "server.sessionMissing", undefined, resolveRequestLocale(req));
         const repoParam = url.searchParams.get("repo") || "";
         const stateParam = url.searchParams.get("state");
         const state = stateParam === "CLOSED" || stateParam === "ALL" ? stateParam : "OPEN";
@@ -4474,6 +4560,26 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       if (pathname === "/api/v1/approvals/pending" && req.method === "GET") {
         return sendJson(res, 200, { approvals: approvalHub.listPending() });
       }
+      const needsYouListMatch = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/needs-you$/);
+      if (needsYouListMatch && req.method === "GET") {
+        const channelId = decodeURIComponent(needsYouListMatch[1]);
+        return sendJson(res, 200, { asks: needsYouHub.listForChannel(channelId) });
+      }
+      const needsYouAnswerMatch = pathname.match(/^\/api\/v1\/needs-you\/([^/]+)\/answer$/);
+      if (needsYouAnswerMatch && req.method === "POST") {
+        const askId = decodeURIComponent(needsYouAnswerMatch[1]);
+        const target = needsYouHub.findPendingAsk(askId);
+        if (target?.actionType === "terminal_access" && target.detail?.hostId && !ssh.authorized(req))
+          return sendError(res, req, 403, "server.remoteTerminalApprovalDesktopOnly", undefined, resolveRequestLocale(req));
+        const body = (await readJsonBody(req)) as {
+          decision?: "allow" | "deny" | "dismiss";
+          answers?: Record<string, string>;
+          decidedBy?: string;
+          note?: string;
+        };
+        const result = await needsYouHub.answer(askId, body);
+        return sendJson(res, 200, result);
+      }
       const aprMatch = pathname.match(/^\/api\/v1\/approvals\/([^/]+)\/decide$/);
       if (aprMatch && req.method === "POST") {
         const approvalId = decodeURIComponent(aprMatch[1]);
@@ -4520,6 +4626,200 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
         return sendJson(res, 200, { notification });
       }
 
+      // ── Boards API (P0-1) ──
+      const BOARD_COLUMNS = new Set<string>(["todo", "doing", "review", "done"]);
+      if (pathname === "/api/v1/boards" && req.method === "GET") {
+        return sendJson(res, 200, { boards: boardEngine.listBoards() });
+      }
+      if (pathname === "/api/v1/boards" && req.method === "POST") {
+        const body = (await readJsonBody(req)) as import("@haoagent/shared").CreateBoardInput | null;
+        if (!body?.name?.trim()) return sendJson(res, 400, { error: "Board name is required" });
+        return sendJson(res, 201, { board: boardEngine.createBoard(body) });
+      }
+      const boardItemMatch = pathname.match(/^\/api\/v1\/boards\/([^/]+)$/);
+      if (boardItemMatch && req.method === "PATCH") {
+        const boardId = decodeURIComponent(boardItemMatch[1]);
+        const body = (await readJsonBody(req)) as import("@haoagent/shared").UpdateBoardInput;
+        const board = boardEngine.updateBoard(boardId, body);
+        if (!board) return sendJson(res, 404, { error: "Board not found" });
+        return sendJson(res, 200, { board });
+      }
+      if (boardItemMatch && req.method === "DELETE") {
+        const boardId = decodeURIComponent(boardItemMatch[1]);
+        return sendJson(res, 200, { ok: boardEngine.deleteBoard(boardId) });
+      }
+      const boardCardsMatch = pathname.match(/^\/api\/v1\/boards\/([^/]+)\/cards$/);
+      if (boardCardsMatch && req.method === "GET") {
+        return sendJson(res, 200, { cards: boardEngine.listCards(decodeURIComponent(boardCardsMatch[1])) });
+      }
+      if (boardCardsMatch && req.method === "POST") {
+        const boardId = decodeURIComponent(boardCardsMatch[1]);
+        const body = (await readJsonBody(req)) as import("@haoagent/shared").CreateBoardCardInput | null;
+        if (!body?.title?.trim()) return sendJson(res, 400, { error: "Card title is required" });
+        if (body.column !== undefined && !BOARD_COLUMNS.has(body.column)) {
+          return sendJson(res, 400, { error: "Invalid board column" });
+        }
+        const card = boardEngine.createCard(boardId, body);
+        if (!card) return sendJson(res, 404, { error: "Board not found" });
+        return sendJson(res, 201, { card });
+      }
+      const boardAutoRunMatch = pathname.match(/^\/api\/v1\/boards\/([^/]+)\/auto-run$/);
+      if (boardAutoRunMatch && req.method === "POST") {
+        const launched = await boardEngine.tickAutoRun(decodeURIComponent(boardAutoRunMatch[1]));
+        return sendJson(res, 200, { launched });
+      }
+      const cardMoveMatch = pathname.match(/^\/api\/v1\/boards\/cards\/([^/]+)\/move$/);
+      if (cardMoveMatch && req.method === "POST") {
+        const body = (await readJsonBody(req)) as { column?: import("@haoagent/shared").BoardColumn; order?: number } | null;
+        if (!body?.column || !BOARD_COLUMNS.has(body.column)) {
+          return sendJson(res, 400, { error: "Invalid board column" });
+        }
+        const card = await boardEngine.moveCard(decodeURIComponent(cardMoveMatch[1]), body.column, body.order);
+        if (!card) return sendJson(res, 404, { error: "Card not found" });
+        return sendJson(res, 200, { card });
+      }
+      const cardMatch = pathname.match(/^\/api\/v1\/boards\/cards\/([^/]+)$/);
+      if (cardMatch && req.method === "PATCH") {
+        const body = (await readJsonBody(req)) as import("@haoagent/shared").UpdateBoardCardInput | null;
+        if (body?.column !== undefined && !BOARD_COLUMNS.has(body.column)) {
+          return sendJson(res, 400, { error: "Invalid board column" });
+        }
+        const card = boardEngine.updateCard(decodeURIComponent(cardMatch[1]), body ?? {});
+        if (!card) return sendJson(res, 404, { error: "Card not found" });
+        return sendJson(res, 200, { card });
+      }
+      if (cardMatch && req.method === "DELETE") {
+        return sendJson(res, 200, { ok: boardEngine.deleteCard(decodeURIComponent(cardMatch[1])) });
+      }
+
+      // ── Unified References API (P0-2) ──
+      if (pathname === "/api/v1/references/resolve" && req.method === "GET") {
+        const uri = url.searchParams.get("uri") || "";
+        const full = url.searchParams.get("full") === "1";
+        return sendJson(res, 200, { card: referenceService.resolveReference(uri, full) });
+      }
+      if (pathname === "/api/v1/references/backlinks" && req.method === "GET") {
+        const uri = url.searchParams.get("uri") || "";
+        return sendJson(res, 200, { backlinks: referenceService.listBacklinks(uri) });
+      }
+      const pinnedRefsMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/pinned-refs$/);
+      if (pinnedRefsMatch && req.method === "GET") {
+        return sendJson(res, 200, { refs: referenceService.listPinnedReferences(decodeURIComponent(pinnedRefsMatch[1])) });
+      }
+      if (pinnedRefsMatch && req.method === "POST") {
+        const body = (await readJsonBody(req)) as { uri?: string; label?: string; sortOrder?: number } | null;
+        if (!body?.uri) return sendJson(res, 400, { error: "uri is required" });
+        const ref = referenceService.pinReference(decodeURIComponent(pinnedRefsMatch[1]), body.uri, body.label, body.sortOrder);
+        return sendJson(res, 200, { ref });
+      }
+      if (pinnedRefsMatch && req.method === "DELETE") {
+        const uri = url.searchParams.get("uri") || "";
+        return sendJson(res, 200, { ok: referenceService.unpinReference(decodeURIComponent(pinnedRefsMatch[1]), uri) });
+      }
+
+      // ── Chrome Relay, Rearview, OAuth, Hooks, Plan Weave & Skill Candidates ──
+      const isTrustedLocalOrigin = (r: http.IncomingMessage): boolean => {
+        const origin = r.headers.origin;
+        if (!origin || origin === "null") return true;
+        if (origin === getPreviewOrigin()) return false;
+        return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      };
+      const escapeHtml = (value: string): string =>
+        value
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      if (pathname === "/api/v1/chrome-relay/status" && req.method === "GET") {
+        if (!localRequest(req) || !isTrustedLocalOrigin(req)) {
+          return sendJson(res, 403, { error: "Forbidden" });
+        }
+        const status = chromeRelayHub.getStatus();
+        const exposeToken = ssh.authorized(req) && req.headers.origin !== "null";
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          ...(req.headers.origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.origin)
+            ? { "Access-Control-Allow-Origin": req.headers.origin }
+            : {}),
+        });
+        res.end(JSON.stringify(exposeToken ? { status, token: chromeRelayHub.getToken() } : { status }));
+        return;
+      }
+      if (pathname === "/api/v1/rearview/recent" && req.method === "GET") {
+        const rawLimit = Number(url.searchParams.get("limit") || 20);
+        const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.floor(rawLimit))) : 20;
+        return sendJson(res, 200, { lines: rearviewLedger.exportRecentPublicLines(limit) });
+      }
+      if (pathname === "/api/v1/mcp/oauth/servers" && req.method === "GET") {
+        return sendJson(res, 200, { servers: mcpOAuthManager.listServers() });
+      }
+      if (pathname === "/api/v1/mcp/oauth/callback" && req.method === "GET") {
+        const state = url.searchParams.get("state") || "";
+        const oauthError = url.searchParams.get("error");
+        const { page } = mcpOAuthManager.consumeCallback(state, {
+          status: oauthError ? "error" : "success",
+          message: oauthError ? `Authorization failed: ${oauthError}` : "Authorization received. You may close this tab.",
+        });
+        res.writeHead(page.status === "success" ? 200 : 400, {
+          "content-type": "text/html; charset=utf-8",
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+        });
+        res.end(`<!doctype html><html><body style="font-family:system-ui;padding:32px"><h2>${page.status === "success" ? "Connected" : "OAuth Error"}</h2><p>${escapeHtml(page.message)}</p></body></html>`);
+        return;
+      }
+      if (pathname === "/api/v1/hooks" && req.method === "GET") {
+        return sendJson(res, 200, { rules: userHooksRunner.listRules() });
+      }
+      if (pathname === "/api/v1/hooks/reload" && req.method === "POST") {
+        if (!localRequest(req) || !isTrustedLocalOrigin(req) || !ssh.authorized(req)) {
+          return sendJson(res, 403, { error: "Forbidden" });
+        }
+        return sendJson(res, 200, { count: userHooksRunner.reload() });
+      }
+      if (pathname === "/api/v1/hooks/trust-workspace" && req.method === "POST") {
+        if (!localRequest(req) || !isTrustedLocalOrigin(req) || !ssh.authorized(req)) {
+          return sendJson(res, 403, { error: "Forbidden" });
+        }
+        const body = (await readJsonBody(req)) as { workspaceRoot?: string } | null;
+        if (!body?.workspaceRoot?.trim()) return sendJson(res, 400, { error: "workspaceRoot is required" });
+        userHooksRunner.trustWorkspace(body.workspaceRoot);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (pathname === "/api/v1/plan-weave" && req.method === "GET") {
+        if (!localRequest(req) || !isTrustedLocalOrigin(req)) {
+          return sendJson(res, 403, { error: "Forbidden" });
+        }
+        const ws = url.searchParams.get("workspaceRoot") || "";
+        if (!ws) return sendJson(res, 400, { error: "workspaceRoot is required" });
+        const norm = (p: string) => {
+          const resolved = path.resolve(p);
+          return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+        };
+        const target = norm(ws);
+        const known =
+          listProjects().some((p) => p.root && norm(p.root) === target) ||
+          collabEngine.listChannels().some((c) => c.workspaceRoot && norm(c.workspaceRoot) === target);
+        if (!known) return sendJson(res, 403, { error: "Workspace not registered" });
+        return sendJson(res, 200, { plan: new PlanWeaveStore(ws).getStatus() });
+      }
+      if (pathname === "/api/v1/skill-candidates" && req.method === "GET") {
+        return sendJson(res, 200, { candidates: afterTurnPipeline.listCandidates() });
+      }
+      const skcMatch = pathname.match(/^\/api\/v1\/skill-candidates\/([^/]+)\/resolve$/);
+      if (skcMatch && req.method === "POST") {
+        const body = (await readJsonBody(req)) as { status?: "accepted" | "dismissed" } | null;
+        if (body?.status !== "accepted" && body?.status !== "dismissed") {
+          return sendJson(res, 400, { error: "Invalid status" });
+        }
+        const candidate = afterTurnPipeline.resolveCandidate(decodeURIComponent(skcMatch[1]), body.status);
+        if (!candidate) return sendJson(res, 404, { error: "Skill candidate not found" });
+        return sendJson(res, 200, { candidate });
+      }
+
       sendError(res, req, 404, "server.routeNotFound", { method: req.method || "GET", path: pathname }, resolveRequestLocale(req));
     } catch (err) {
       if (err instanceof CodedError) {
@@ -4535,10 +4835,30 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   // ── WebSocket 实时事件总线 (/ws) ──
   const wss = new WebSocketServer({ noServer: true });
   const sshSockets = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
+  const chromeRelaySockets = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   server.on("upgrade", (req, socket, head) => {
     const pathname = req.url?.split("?")[0];
     if (pathname === "/ws") {
       wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws, req));
+    } else if (pathname === "/ws/chrome-relay") {
+      const origin = req.headers.origin;
+      const validOrigin =
+        !origin ||
+        origin.startsWith("chrome-extension://") ||
+        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+      const reqUrl = new URL(req.url || "/", "http://localhost");
+      if (!localRequest(req) || !validOrigin || !chromeRelayHub.verifyToken(reqUrl.searchParams.get("token"))) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      chromeRelaySockets.handleUpgrade(req, socket, head, (ws) => {
+        const adapter = { send: (data: string) => ws.send(data), close: () => ws.close() };
+        chromeRelayHub.attach(adapter);
+        ws.on("message", (raw) => chromeRelayHub.handleMessage(raw.toString()));
+        ws.on("error", () => chromeRelayHub.detach(adapter));
+        ws.on("close", () => chromeRelayHub.detach(adapter));
+      });
     } else if ((pathname === "/ssh/control" || pathname === "/ssh/pty") && localRequest(req)) {
       sshSockets.handleUpgrade(req, socket, head, ws => ssh.attach(ws, pathname === "/ssh/pty" ? "pty" : "control"));
     } else socket.destroy();
@@ -4568,6 +4888,14 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   });
 
   const unsubscribeBus = eventBus.subscribe((envelope) => {
+    if (envelope.event.type === "approval.requested") {
+      boardEngine.setNeedsYou(envelope.channelId, true);
+    } else if (envelope.event.type === "approval.resolved") {
+      const stillPending = approvalHub
+        .listPending()
+        .some((a) => a.channelId === envelope.channelId);
+      if (!stillPending) boardEngine.setNeedsYou(envelope.channelId, false);
+    }
     if (envelope.event.type === "terminal.op_requested" && envelope.event.op.hostId) {
       ssh.send({ type: "ssh.terminal_op_requested", op: envelope.event.op });
       return;
@@ -4677,6 +5005,7 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
   collabEngine.recoverCollaboration();
   automationEngine.recoverInterruptedRuns();
   pulls.start();
+  prCiWatcher.start();
   if (options.warmupRuntimes === true) {
     const overrides = settingsStore.getSettings().runtimeBinaryOverrides;
     void runtimeManager
@@ -4708,6 +5037,18 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
     collabEngine,
     windowOccupancy,
     approvalHub,
+    needsYouHub,
+    prCiWatcher,
+    boardEngine,
+    referenceService,
+    chromeRelayHub,
+    rearviewLedger,
+    outboundSecretGuard,
+    mcpOAuthManager,
+    userHooksRunner,
+    afterTurnPipeline,
+    imGatewayManager,
+    swarmStallSentinel,
     terminalAuthStore: collabEngine.getTerminalAuthStore(),
     sshDesktop: ssh.access,
     browserControlStore: collabEngine.getBrowserControlStore(),
@@ -4725,6 +5066,12 @@ export async function startDaemonServer(options: DaemonServerOptions = {}): Prom
       clearInterval(autoArchiveTimer);
       if (walCheckpointTimer) clearInterval(walCheckpointTimer);
       pulls.close();
+      prCiWatcher.close();
+      boardEngine.close();
+      chromeRelayHub.detach();
+      for (const socket of chromeRelaySockets.clients) socket.terminate();
+      await new Promise<void>(resolve => chromeRelaySockets.close(() => resolve()));
+      await imGatewayManager.stopAll().catch(() => {});
       ssh.dispose();
       for (const socket of sshSockets.clients) socket.terminate();
       await new Promise<void>(resolve => sshSockets.close(() => resolve()));

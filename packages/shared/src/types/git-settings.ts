@@ -22,6 +22,8 @@ export interface GitPreferences {
   scmGroupOrder: GitScmGroupOrder;
   defaultCompareBase: GitDefaultCompareBase;
   autoRenameWorktree: boolean;
+  autoFixCi: boolean;
+  autoFixCiMaxRetries: number;
   aiAuthorMode: GitAiAuthorMode;
   aiAuthorTemplate: string;
   reviewDefaults: GitReviewDefaults;
@@ -35,6 +37,8 @@ export const DEFAULT_GIT_PREFERENCES: GitPreferences = {
   scmGroupOrder: "staged-first",
   defaultCompareBase: "repo-default",
   autoRenameWorktree: true,
+  autoFixCi: false,
+  autoFixCiMaxRetries: 3,
   aiAuthorMode: "off",
   aiAuthorTemplate: "Co-Authored-By: {{botName}} <noreply@haoagent.local>",
   reviewDefaults: {
@@ -60,6 +64,8 @@ export const GitPreferencesPatchSchema = z.object({
   scmGroupOrder: z.enum(["changes-first", "staged-first"]).optional(),
   defaultCompareBase: z.enum(["repo-default", "upstream"]).optional(),
   autoRenameWorktree: z.boolean().optional(),
+  autoFixCi: z.boolean().optional(),
+  autoFixCiMaxRetries: z.number().int().min(1).max(5).optional(),
   aiAuthorMode: z.enum(["off", "co-author", "custom"]).optional(),
   aiAuthorTemplate: z.string().max(240).optional(),
   reviewDefaults: z
@@ -96,6 +102,11 @@ export function normalizeGitPreferences(raw: unknown): GitPreferences {
     defaultCompareBase: o.defaultCompareBase === "upstream" ? "upstream" : "repo-default",
     autoRenameWorktree:
       typeof o.autoRenameWorktree === "boolean" ? o.autoRenameWorktree : d.autoRenameWorktree,
+    autoFixCi: typeof o.autoFixCi === "boolean" ? o.autoFixCi : d.autoFixCi,
+    autoFixCiMaxRetries:
+      typeof o.autoFixCiMaxRetries === "number" && Number.isFinite(o.autoFixCiMaxRetries)
+        ? Math.min(5, Math.max(1, Math.round(o.autoFixCiMaxRetries)))
+        : d.autoFixCiMaxRetries,
     aiAuthorMode:
       o.aiAuthorMode === "co-author" || o.aiAuthorMode === "custom" ? o.aiAuthorMode : "off",
     aiAuthorTemplate:

@@ -11,6 +11,7 @@ import { i18n } from "../i18n/index.js";
 import zhCNEditor from "../locales/zh-CN/editor.json";
 import { remarkChatFiles, type ChatFiles } from "../chat-files.js";
 import { rehypeRevisionHighlights } from "./revision-highlight.js";
+import { GenUiWidget } from "./GenUiWidget.js";
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -287,6 +288,11 @@ function CodeBlockPre(props: React.HTMLAttributes<HTMLPreElement>) {
   const langMatch = className.match(/language-([A-Za-z0-9_+-]+)/);
   const lang = langMatch ? langMatch[1] : "";
 
+  if (lang === "html-widget") {
+    const rawHtml = extractTextFromReactNode(codeElement?.props?.children ?? props.children);
+    return <GenUiWidget html={rawHtml} title={i18n.t("activity:widget.title", { defaultValue: "Interactive Widget" })} />;
+  }
+
   const handleCopy = async () => {
     const raw = extractTextFromReactNode(codeElement?.props?.children ?? props.children);
     try {
@@ -407,9 +413,16 @@ function MarkdownContentImpl(props: MarkdownContentProps) {
       pre: ({ node: _node, ...p }: React.HTMLAttributes<HTMLPreElement> & { node?: unknown }) => (
         <CodeBlockPre {...p} />
       ),
-      a: ({ node: _node, ...p }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => (
-        <a {...p} target="_blank" rel="noreferrer" />
-      ),
+      a: ({ node: _node, ...p }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) => {
+        if (typeof p.href === "string" && p.href.startsWith("hao://")) {
+          return (
+            <span className="hao-ref-pill" data-ref-uri={p.href} title={p.href}>
+              {p.children}
+            </span>
+          );
+        }
+        return <a {...p} target="_blank" rel="noreferrer" />;
+      },
       table: ({ node: _node, ...p }: React.TableHTMLAttributes<HTMLTableElement> & { node?: unknown }) => (
         <div className="md-table-wrap">
           <table {...p} />

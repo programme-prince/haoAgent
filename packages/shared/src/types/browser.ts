@@ -56,6 +56,10 @@ export type BrowserAgentAction =
   | "screenshot"
   | "eval"
   | "dialog"
+  | "upload_files"
+  | "set_viewport"
+  | "export_page"
+  | "background_fetch"
   | "open_tab"
   | "focus_tab"
   | "close_tab"
@@ -88,6 +92,16 @@ export interface BrowserAgentOpPayload {
   promptText?: string;
   /** Optional local directory where screenshots may be persisted. */
   screenshotDir?: string;
+  /** File paths for `upload_files` (DOM.setFileInputFiles). */
+  filePaths?: string[];
+  /** Target viewport configuration for `set_viewport`. */
+  viewport?: { width: number; height: number; mobile?: boolean; deviceScaleFactor?: number };
+  /** Export format for `export_page`. */
+  exportFormat?: "pdf" | "markdown";
+  /** Target environment/container ID. */
+  envId?: string;
+  /** Optional list of URLs for silent `background_fetch`. */
+  urls?: string[];
 }
 
 export interface BrowserAgentOpRequest {

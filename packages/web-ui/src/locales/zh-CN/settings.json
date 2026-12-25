@@ -766,6 +766,12 @@
       "label": "自动重命名分支和工作树",
       "desc": "为系统自动生成的占位分支按首轮任务语义自动重命名（仅限未推送且未手动改名时）。"
     },
+    "autoFixCi": {
+      "label": "PR CI 失败自动打回修复",
+      "desc": "默认关闭。开启后，已关注 PR 的检查全部结束且存在失败时，会自动把失败日志发回对应会话修复（超过上限后进入待你处理条）。",
+      "maxRetriesLabel": "单 PR 最大自动修复次数",
+      "maxRetriesDesc": "防止死循环消耗 Token，达到上限后需人工介入。"
+    },
     "advanced": {
       "title": "高级选项",
       "subtitle": "Git AI Author 与代码审查默认视图"
@@ -990,6 +996,8 @@
     "worktree": {
       "localhostBadgeLabel": "localhost 工作树标签",
       "localhostBadgeDesc": "访问 localhost / 127.0.0.1 时在浏览器标签展示所属 Worktree 分支徽章。",
+      "pipLabel": "侧边栏折叠时画中画预览",
+      "pipDesc": "当右侧检查器关闭且存在浏览器标签时，在对话右下角浮出紧凑预览窗。",
       "profileScopeLabel": "新标签页使用的配置文件",
       "profileScopeDesc": "选择所有会话共享 Cookie，或按仓库 / 工作区自动隔离登录态。",
       "scopes": { "shared": "共享", "per-repo": "按仓库", "per-workspace": "按工作区" },

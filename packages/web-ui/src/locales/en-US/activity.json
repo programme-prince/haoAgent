@@ -5,6 +5,57 @@
     "divider": "Context compacted",
     "dividerWithDetail": "Context compacted · {{detail}} tokens"
   },
+  "needsYou": {
+    "regionAria": "Items needing your attention",
+    "total": "{{count}} needs you",
+    "approvals": "{{count}} approval",
+    "approvals_one": "{{count}} approval",
+    "approvals_other": "{{count}} approvals",
+    "questions": "{{count}} question",
+    "questions_one": "{{count}} question",
+    "questions_other": "{{count}} questions",
+    "ciFailures": "{{count}} CI failed",
+    "expand": "Review",
+    "collapse": "Collapse",
+    "openSession": "Open session",
+    "viewPr": "View PR",
+    "allow": "Allow",
+    "deny": "Deny",
+    "submitAnswer": "Submit",
+    "skip": "Skip",
+    "dismiss": "Dismiss",
+    "staleError": "This request has expired or was already handled. List refreshed.",
+    "source": {
+      "approval": "Approval",
+      "question": "Question",
+      "ci_failed": "CI Failed"
+    }
+  },
+  "board": {
+    "empty": "No boards",
+    "newBoardPlaceholder": "New board name",
+    "createBoard": "Create board",
+    "parallelLabel": "Auto-run slots",
+    "off": "Off",
+    "newCardPlaceholder": "Card title, press Enter to add",
+    "addCard": "Add card",
+    "needsYouBadge": "Needs you",
+    "openSession": "Open session",
+    "columns": {
+      "todo": "Todo",
+      "doing": "Doing",
+      "review": "Review",
+      "done": "Done"
+    }
+  },
+  "browserPip": {
+    "aria": "Browser picture-in-picture preview",
+    "expand": "Expand",
+    "close": "Close"
+  },
+  "widget": {
+    "title": "Interactive Widget"
+  },
   "trace": {
     "legacySubsessionTitle": "Sub-session task",
     "defaultSender": "User",

@@ -771,6 +771,39 @@ export class CollabEngine implements HubBackendBridge {
     return this.browserControlStore;
   }
 
+  private almaExtensions: {
+    boardEngine?: { onChannelTurnFinished: (channelId: string, lastReply: string) => void };
+    referenceService?: {
+      indexTextLinks: (sourceUri: string, text: string) => number;
+      buildTurnContextBlock: (text: string, projectId?: string) => string;
+    };
+    afterTurnPipeline?: {
+      processTurn: (input: {
+        channelId: string;
+        userPrompt: string;
+        reply: string;
+        toolCallsInTurn: number;
+      }) => Promise<unknown>;
+    };
+    rearviewLedger?: {
+      startRun: (localChannelId?: string) => string;
+      recordWaypoint: (runId: string, rawName: string, failed?: boolean) => boolean;
+      setOutcome: (runId: string, outcome: "?" | "✓" | "!") => void;
+      commitRun: (runId: string) => string | null;
+    };
+    userHooksRunner?: {
+      emit: (
+        event: "turn.completed",
+        payload: Record<string, unknown>,
+        options?: { workspaceRoot?: string }
+      ) => Promise<unknown>;
+    };
+  } = {};
+
+  setAlmaExtensions(extensions: typeof this.almaExtensions): void {
+    this.almaExtensions = extensions;
+  }
+
   listChannelToolOutputs(channelId: string, includeOutput = true): ToolOutputSnapshot[] {
     return this.toolOutputStore.listChannelSnapshots(channelId, includeOutput);
   }
@@ -5080,10 +5113,63 @@ export class CollabEngine implements HubBackendBridge {
       messageId: updated.id,
       finishedAt: updated.updatedAt,
       status: finalStatus,
+      reason: finalStatus === "cancelled" ? "aborted" : finalStatus === "error" ? "error" : "completed",
       finalContent: content,
       blocks: finalBlocks,
       ...(updated.error ? { error: updated.error } : {}),
     });
+
+    if (this.almaExtensions.referenceService && content.includes("hao://")) {
+      try {
+        this.almaExtensions.referenceService.indexTextLinks(`hao://message/${updated.id}`, content);
+      } catch {
+        // Non-fatal reference indexing error.
+      }
+    }
+    if (this.almaExtensions.rearviewLedger) {
+      try {
+        const rvId = this.almaExtensions.rearviewLedger.startRun(params.channel.id);
+        this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "turn", finalStatus === "error");
+        this.almaExtensions.rearviewLedger.recordWaypoint(rvId, "provider", finalStatus === "error");
+        this.almaExtensions.rearviewLedger.setOutcome(
+          rvId,
+          finalStatus === "error" ? "!" : finalStatus === "done" ? "✓" : "?"
+        );
+        this.almaExtensions.rearviewLedger.commitRun(rvId);
+      } catch {
+        // Non-fatal footprint error.
+      }
+    }
+    if (finalStatus === "done" && this.almaExtensions.boardEngine) {
+      try {
+        this.almaExtensions.boardEngine.onChannelTurnFinished(params.channel.id, content);
+      } catch {
+        // Non-fatal board settle error.
+      }
+    }
+    if (finalStatus === "done" && this.almaExtensions.afterTurnPipeline) {
+      void this.almaExtensions.afterTurnPipeline
+        .processTurn({
+          channelId: params.channel.id,
+          userPrompt: "",
+          reply: content,
+          toolCallsInTurn: updated.toolCalls.length,
+        })
+        .catch(() => {});
+    }
+    if (this.almaExtensions.userHooksRunner) {
+      void this.almaExtensions.userHooksRunner
+        .emit(
+          "turn.completed",
+          {
+            channelId: params.channel.id,
+            messageId: updated.id,
+            status: finalStatus,
+          },
+          { workspaceRoot: params.channel.workspaceRoot || undefined }
+        )
+        .catch(() => {});
+    }
 
     if (params.channel.type === "group") {
       this.syncGroupChatLog(params.channel.id);

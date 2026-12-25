@@ -1268,6 +1268,57 @@ export const api = {
       `/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`,
       { method: "POST", body: JSON.stringify({ decision, decidedBy: "desktop", note, answers }) }
     ),
+  listNeedsYou: (channelId: string) =>
+    request<import("@haoagent/shared").NeedsYouListResponse>(
+      `/api/v1/channels/${encodeURIComponent(channelId)}/needs-you`
+    ),
+  answerNeedsYou: (askId: string, input: import("@haoagent/shared").NeedsYouAnswerInput) =>
+    request<import("@haoagent/shared").NeedsYouAnswerResponse>(
+      `/api/v1/needs-you/${encodeURIComponent(askId)}/answer`,
+      { method: "POST", body: JSON.stringify({ decidedBy: "desktop", ...input }) }
+    ),
+
+  listBoards: () => request<{ boards: import("@haoagent/shared").BoardRecord[] }>("/api/v1/boards"),
+  createBoard: (input: import("@haoagent/shared").CreateBoardInput) =>
+    request<{ board: import("@haoagent/shared").BoardRecord }>("/api/v1/boards", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateBoard: (id: string, input: import("@haoagent/shared").UpdateBoardInput) =>
+    request<{ board: import("@haoagent/shared").BoardRecord }>(`/api/v1/boards/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+  listBoardCards: (boardId: string) =>
+    request<{ cards: import("@haoagent/shared").BoardCardRecord[] }>(`/api/v1/boards/${encodeURIComponent(boardId)}/cards`),
+  createBoardCard: (boardId: string, input: import("@haoagent/shared").CreateBoardCardInput) =>
+    request<{ card: import("@haoagent/shared").BoardCardRecord }>(`/api/v1/boards/${encodeURIComponent(boardId)}/cards`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  moveBoardCard: (cardId: string, column: import("@haoagent/shared").BoardColumn, order?: number) =>
+    request<{ card: import("@haoagent/shared").BoardCardRecord }>(`/api/v1/boards/cards/${encodeURIComponent(cardId)}/move`, {
+      method: "POST",
+      body: JSON.stringify({ column, order }),
+    }),
+  triggerBoardAutoRun: (boardId: string) =>
+    request<{ launched: import("@haoagent/shared").BoardCardRecord[] }>(`/api/v1/boards/${encodeURIComponent(boardId)}/auto-run`, {
+      method: "POST",
+    }),
+  resolveReference: (uri: string, full = false) =>
+    request<{ card: import("@haoagent/shared").ResolvedReferenceCard }>(
+      `/api/v1/references/resolve?uri=${encodeURIComponent(uri)}${full ? "&full=1" : ""}`
+    ),
+  listBacklinks: (uri: string) =>
+    request<{ backlinks: Array<{ sourceUri: string; targetUri: string; linkType: string; createdAt: string }> }>(
+      `/api/v1/references/backlinks?uri=${encodeURIComponent(uri)}`
+    ),
+  getChromeRelayStatus: () =>
+    request<{ status: { connected: boolean; extensionVersion?: string; tabGroupId?: number }; token: string }>(
+      "/api/v1/chrome-relay/status"
+    ),
+  listRearviewRecent: (limit = 20) =>
+    request<{ lines: string[] }>(`/api/v1/rearview/recent?limit=${limit}`),
 
   listNotifications: (params?: { limit?: number; unreadOnly?: boolean }) => {
     const qs = new URLSearchParams();

@@ -172,7 +172,15 @@ function resolveCommand(rawArgs) {
 
   if (args[0] === "vitest") {
     const vitestEntry = path.join(repoRoot, "node_modules", "vitest", "vitest.mjs");
-    const vitestArgs = args.slice(1).filter((arg, idx, list) => !(arg === "--" && list.indexOf("--") === idx));
+    const filtered = args.slice(1).filter((arg, idx, list) => !(arg === "--" && list.indexOf("--") === idx));
+    // Deduplicate --testTimeout flags (pnpm -r test appends one after package scripts that already set it).
+    let lastTimeoutIdx = -1;
+    for (let i = 0; i < filtered.length; i += 1) {
+      if (filtered[i].startsWith("--testTimeout=")) lastTimeoutIdx = i;
+    }
+    const vitestArgs = filtered.filter(
+      (arg, idx) => !arg.startsWith("--testTimeout=") || idx === lastTimeoutIdx,
+    );
     return {
       command: process.execPath,
       commandArgs: [vitestEntry, ...vitestArgs],

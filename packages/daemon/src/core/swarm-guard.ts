@@ -1,0 +1,118 @@
+export type FormationTemplate = "relay" | "pincer" | "race" | "cover";
+
+export interface FormationSpec {
+  id: FormationTemplate;
+  description: string;
+  requiresHeterogeneousReview: boolean;
+  usesMultipleWorktrees: boolean;
+}
+
+export const FORMATION_TEMPLATES: Record<FormationTemplate, FormationSpec> = {
+  relay: {
+    id: "relay",
+    description: "Sequential handoff chain where each Bot builds on the prior step.",
+    requiresHeterogeneousReview: false,
+    usesMultipleWorktrees: false,
+  },
+  pincer: {
+    id: "pincer",
+    description: "Parallel module implementation followed by a unified review pass.",
+    requiresHeterogeneousReview: true,
+    usesMultipleWorktrees: true,
+  },
+  race: {
+    id: "race",
+    description: "Parallel isolated worktrees attempting the same goal; reviewer picks the winner.",
+    requiresHeterogeneousReview: true,
+    usesMultipleWorktrees: true,
+  },
+  cover: {
+    id: "cover",
+    description: "Tight implement-and-review lockstep pairs per milestone.",
+    requiresHeterogeneousReview: true,
+    usesMultipleWorktrees: false,
+  },
+};
+
+export interface StallSentinelOptions {
+  stallThresholdMs?: number;
+  cooldownMs?: number;
+  maxWakes?: number;
+}
+
+interface ChannelStallState {
+  idleSinceMs: number | null;
+  lastWakeMs: number;
+  wakeCount: number;
+}
+
+/**
+ * Multi-Bot stall sentinel & budget circuit breaker.
+ *
+ * Stall sentinel wakes the coordinator when all members stay idle with zero
+ * pending deliveries for 3 minutes (10-minute cooldown, max 3 wakes).
+ */
+export class SwarmStallSentinel {
+  private readonly states = new Map<string, ChannelStallState>();
+  private readonly stallThresholdMs: number;
+  private readonly cooldownMs: number;
+  private readonly maxWakes: number;
+
+  constructor(options: StallSentinelOptions = {}) {
+    this.stallThresholdMs = options.stallThresholdMs ?? 3 * 60 * 1000;
+    this.cooldownMs = options.cooldownMs ?? 10 * 60 * 1000;
+    this.maxWakes = options.maxWakes ?? 3;
+  }
+
+  evaluate(
+    channelId: string,
+    status: { anyBusy: boolean; pendingDeliveries: number; hasOpenWork: boolean },
+    nowMs = Date.now()
+  ): { shouldWake: boolean; wakeCount: number } {
+    let state = this.states.get(channelId);
+    if (!state) {
+      state = { idleSinceMs: null, lastWakeMs: 0, wakeCount: 0 };
+      this.states.set(channelId, state);
+    }
+
+    if (status.anyBusy || status.pendingDeliveries > 0 || !status.hasOpenWork) {
+      state.idleSinceMs = null;
+      return { shouldWake: false, wakeCount: state.wakeCount };
+    }
+
+    if (state.idleSinceMs === null) {
+      state.idleSinceMs = nowMs;
+      return { shouldWake: false, wakeCount: state.wakeCount };
+    }
+
+    if (state.wakeCount >= this.maxWakes) {
+      return { shouldWake: false, wakeCount: state.wakeCount };
+    }
+
+    if (nowMs - state.idleSinceMs < this.stallThresholdMs) {
+      return { shouldWake: false, wakeCount: state.wakeCount };
+    }
+
+    if (state.lastWakeMs > 0 && nowMs - state.lastWakeMs < this.cooldownMs) {
+      return { shouldWake: false, wakeCount: state.wakeCount };
+    }
+
+    state.lastWakeMs = nowMs;
+    state.wakeCount += 1;
+    state.idleSinceMs = null;
+    return { shouldWake: true, wakeCount: state.wakeCount };
+  }
+
+  reset(channelId: string): void {
+    this.states.delete(channelId);
+  }
+}
+
+export function evaluateBudgetBreaker(spentUsd: number, limitUsd?: number): {
+  tripped: boolean;
+  ratio: number;
+} {
+  if (!limitUsd || limitUsd <= 0) return { tripped: false, ratio: 0 };
+  const ratio = spentUsd / limitUsd;
+  return { tripped: spentUsd >= limitUsd, ratio };
+}
