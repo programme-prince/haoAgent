@@ -7985,12 +7985,15 @@ export class CollabEngine implements HubBackendBridge {
     }
     let snapshot;
     try {
-      snapshot = params.refresh
-        ? await this.aiAccountStore.refreshAllQuotas({
-            force: true,
-            binaryOverrides: this.settingsStore?.getSettings().runtimeBinaryOverrides,
-          })
-        : await this.aiAccountStore.getSnapshot();
+      if (params.refresh) {
+        const binaryOverrides = this.settingsStore?.getSettings().runtimeBinaryOverrides;
+        snapshot = params.provider
+          ? await this.aiAccountStore.refreshQuota(params.provider, { force: true, binaryOverrides })
+          : await this.aiAccountStore.refreshAllQuotas({ force: true, binaryOverrides });
+        this.eventBus.emit("*", "ai-accounts", { type: "accounts.updated", reason: "quota" });
+      } else {
+        snapshot = await this.aiAccountStore.getSnapshot();
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return `查询 AI 账户额度失败：${message}`;

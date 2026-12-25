@@ -1,3 +1,4 @@
+import os from "node:os";
 import {
   AI_ACCOUNT_PROVIDERS,
   type AiAccountProvider,
@@ -59,6 +60,65 @@ export interface SanitizedAiAccountsSnapshot {
   providers: SanitizedProviderGroup[];
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Quota error strings are produced from CLI stderr / Node execFile errors, which can embed
+ * local executable paths (including the user's home directory). Strip command lines and
+ * redact filesystem paths before any error text reaches MCP output.
+ */
+export function sanitizeQuotaError(error: string | null | undefined): string | null {
+  if (!error) return null;
+  let text = String(error)
+    .split(/\r?\n/)
+    // Node's execFile error message: "Command failed: <binary path> <args>"
+    .filter((line) => !/^\s*Command failed:/i.test(line))
+    .join(" ")
+    .trim();
+  if (!text) return "命令执行失败";
+  const home = os.homedir();
+  if (home) {
+    text = text.replace(new RegExp(escapeRegExp(home), "gi"), "~");
+    const altHome = home.replace(/\\/g, "/");
+    if (altHome !== home) text = text.replace(new RegExp(escapeRegExp(altHome), "gi"), "~");
+  }
+  // Windows drive-letter absolute paths and common POSIX absolute paths.
+  text = text.replace(/[A-Za-z]:[\\/][^\s"'`<>|]+/g, "<path>");
+  text = text.replace(
+    /(^|[\s("'`])\/(?:Users|home|root|tmp|var|opt|private|mnt|etc|usr)\/[^\s"'`<>|)]+/g,
+    "$1<path>"
+  );
+  text = text.replace(/\s+/g, " ").trim();
+  if (text.length > 200) text = `${text.slice(0, 200)}…`;
+  return text;
+}
+
+function sanitizeQuota(quota: AiAccountQuotaSnapshot | null | undefined): AiAccountQuotaSnapshot | null {
+  if (!quota) return null;
+  return {
+    status: quota.status,
+    source: quota.source,
+    buckets: (quota.buckets ?? []).map((b) => ({
+      id: b.id,
+      label: b.label,
+      ...(b.group ? { group: b.group } : {}),
+      window: b.window,
+      usedPercent: b.usedPercent,
+      remainingPercent: b.remainingPercent,
+      resetsAt: b.resetsAt ?? null,
+      ...(b.description ? { description: b.description } : {}),
+      ...(b.kind ? { kind: b.kind } : {}),
+      ...(b.amount != null ? { amount: b.amount } : {}),
+      ...(b.currency ? { currency: b.currency } : {}),
+    })),
+    ...(quota.planType ? { planType: quota.planType } : {}),
+    error: sanitizeQuotaError(quota.error),
+    updatedAt: quota.updatedAt,
+  };
+}
+
 /** Strip credential / filesystem-sensitive fields from an account record. */
 export function sanitizeAiAccount(acc: AiAccountRecord): SanitizedAiAccount {
   return {
@@ -72,7 +132,7 @@ export function sanitizeAiAccount(acc: AiAccountRecord): SanitizedAiAccount {
     paused: acc.paused,
     cooldownUntil: acc.cooldownUntil ?? null,
     cooldownReason: acc.cooldownReason ?? null,
-    quota: acc.quota ?? null,
+    quota: sanitizeQuota(acc.quota),
   };
 }
 
@@ -103,7 +163,7 @@ function sanitizeProviderGroup(g: AiProviderAccountGroup): SanitizedProviderGrou
           email: g.systemDefaultStatus.email,
           planLabel: g.systemDefaultStatus.planLabel,
           authMethod: g.systemDefaultStatus.authMethod,
-          quota: g.systemDefaultStatus.quota ?? null,
+          quota: sanitizeQuota(g.systemDefaultStatus.quota),
         }
       : null,
     currentNativeAccount: g.currentNativeAccount
@@ -112,7 +172,7 @@ function sanitizeProviderGroup(g: AiProviderAccountGroup): SanitizedProviderGrou
           authMethod: g.currentNativeAccount.authMethod,
           tierLabel: g.currentNativeAccount.tierLabel,
           expiresAt: g.currentNativeAccount.expiresAt ?? null,
-          quota: g.currentNativeAccount.quota ?? null,
+          quota: sanitizeQuota(g.currentNativeAccount.quota),
         }
       : null,
     accounts: (g.accounts ?? []).map(sanitizeAiAccount),
@@ -126,17 +186,23 @@ function formatLocalTime(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function formatQuotaStamp(quota: AiAccountQuotaSnapshot): string | null {
+  const ts = Date.parse(quota.updatedAt);
+  return Number.isFinite(ts) ? formatLocalTime(ts) : null;
+}
+
 function formatBucketLine(bucket: AiQuotaBucket): string {
   const parts: string[] = [];
   const title = bucket.group ? `${bucket.group} · ${bucket.label}` : bucket.label;
   if (bucket.kind === "balance" || bucket.kind === "bonus" || bucket.kind === "cost") {
+    const kindLabel =
+      bucket.kind === "balance" ? "余额" : bucket.kind === "bonus" ? "赠金" : "已消费";
     if (bucket.amount != null) {
       const currency = bucket.currency ? `${bucket.currency} ` : "";
-      const kindLabel =
-        bucket.kind === "balance" ? "余额" : bucket.kind === "bonus" ? "赠金" : "已消费";
       parts.push(`${title}：${kindLabel} ${currency}${bucket.amount}`);
     } else {
-      parts.push(`${title}：剩余 ${bucket.remainingPercent}%`);
+      // Percent fields are placeholders for amount-style buckets, so never render them as a percentage.
+      parts.push(`${title}：${kindLabel}（暂无金额数据）`);
     }
   } else {
     parts.push(`${title}：剩余 ${bucket.remainingPercent}%（已用 ${bucket.usedPercent}%）`);
@@ -155,16 +221,20 @@ function formatQuotaLines(quota: AiAccountQuotaSnapshot | null | undefined, acco
     }
     return ["  - 额度：尚未查询（可传 refresh=true 强制刷新，可能耗时数十秒）"];
   }
+  const stamp = formatQuotaStamp(quota);
+  const stampSuffix = stamp ? `（查询于 ${stamp}）` : "";
   if (quota.status === "ok" && quota.buckets.length > 0) {
-    return quota.buckets.map((b) => `  ${formatBucketLine(b)}`);
+    const lines = quota.buckets.map((b) => `  ${formatBucketLine(b)}`);
+    if (stamp) lines.push(`  - 额度查询于 ${stamp}`);
+    return lines;
   }
   if (quota.status === "unavailable") {
-    return ["  - 额度：该账户不支持额度查询"];
+    return [`  - 额度：该账户暂不支持额度查询${quota.error ? `（${quota.error}）` : ""}${stampSuffix}`];
   }
   if (quota.status === "error") {
-    return [`  - 额度：查询失败${quota.error ? `：${quota.error}` : ""}`];
+    return [`  - 额度：查询失败${quota.error ? `：${quota.error}` : ""}${stampSuffix}`];
   }
-  return ["  - 额度：暂无额度数据"];
+  return [`  - 额度：暂无额度数据${stampSuffix}`];
 }
 
 function formatAccountLines(acc: SanitizedAiAccount, isActive: boolean): string[] {
@@ -222,6 +292,12 @@ function formatProviderSection(group: SanitizedProviderGroup): string[] {
   return lines;
 }
 
+function isProviderConfigured(group: SanitizedProviderGroup): boolean {
+  if (group.accounts.length > 0 || group.currentNativeAccount) return true;
+  const state = group.systemDefault?.authState;
+  return state === "authenticated" || state === "configured";
+}
+
 export interface AgentQuotaToolOutputParams {
   snapshot: AiAccountsSnapshot;
   unavailableRuntimes?: Partial<Record<InteractiveRuntimeType, RuntimeUnavailableInfo>>;
@@ -240,20 +316,19 @@ export function formatAgentQuotaToolOutput(params: AgentQuotaToolOutputParams): 
     ? `引擎 \`${params.providerFilter}\``
     : "全部引擎";
   lines.push(
-    `## AI 账户额度总览（${scope} · ${params.refreshed ? "已强制刷新" : "缓存快照"} · 更新于 ${formatLocalTime(Date.parse(safe.updatedAt) || Date.now())}）`
+    `## AI 账户额度总览（${scope} · ${params.refreshed ? "已强制刷新" : "缓存快照"} · 读取于 ${formatLocalTime(Date.parse(safe.updatedAt) || Date.now())}）`
   );
   lines.push(
     `自动切换：${safe.autoSwitchEnabled ? "开启" : "关闭"} · 数据为只读快照，不含任何密钥或本机路径`
   );
   lines.push("");
 
-  const cooldownEntries = Object.entries(params.unavailableRuntimes ?? {}) as [
-    InteractiveRuntimeType,
-    RuntimeUnavailableInfo,
-  ][];
+  const cooldownEntries = Object.entries(params.unavailableRuntimes ?? {}).filter(
+    ([rt, info]) =>
+      Boolean(info) && (!params.providerFilter || rt === params.providerFilter)
+  ) as [InteractiveRuntimeType, RuntimeUnavailableInfo][];
   const cooldownByProvider = new Map(cooldownEntries);
 
-  let totalAccounts = 0;
   for (const group of safe.providers) {
     lines.push(...formatProviderSection(group));
     const cd = cooldownByProvider.get(group.provider);
@@ -261,12 +336,12 @@ export function formatAgentQuotaToolOutput(params: AgentQuotaToolOutputParams): 
       lines.push(...formatCooldownLine(cd));
       cooldownByProvider.delete(group.provider);
     }
-    totalAccounts += group.accounts.length;
     lines.push("");
   }
 
   // Cooldowns for engines missing from the snapshot (e.g. not configured at all) still matter.
-  if (cooldownByProvider.size > 0) {
+  // With a provider filter, only that engine is in scope.
+  if (!params.providerFilter && cooldownByProvider.size > 0) {
     lines.push("### 其他冷却中的引擎");
     for (const cd of cooldownByProvider.values()) {
       lines.push(...formatCooldownLine(cd));
@@ -274,8 +349,9 @@ export function formatAgentQuotaToolOutput(params: AgentQuotaToolOutputParams): 
     lines.push("");
   }
 
-  if (totalAccounts === 0 && safe.providers.every((g) => !g.systemDefault && !g.currentNativeAccount)) {
-    lines.push("当前本机尚未配置任何 AI 账户。请在桌面端「设置 → AI 账户」中登录或导入账号后重试。");
+  if (!safe.providers.some(isProviderConfigured)) {
+    const target = params.providerFilter ? `${scope} ` : "当前本机";
+    lines.push(`${target}尚未配置任何 AI 账户或已登录凭证。请在桌面端「设置 → AI 账户」中登录或导入账号后重试。`);
     lines.push("");
   }
 
@@ -284,7 +360,7 @@ export function formatAgentQuotaToolOutput(params: AgentQuotaToolOutputParams): 
       `提示：传 provider="<${AI_ACCOUNT_PROVIDERS.join("|")}>" 可只看单个引擎；refresh=true 强制重新查询额度（耗时可达数十秒，勿频繁调用）。`
     );
   } else {
-    lines.push("提示：refresh=true 可强制重新查询额度（耗时可达数十秒，勿频繁调用）。");
+    lines.push("提示：refresh=true 可强制重新查询该引擎额度（耗时可达数十秒，勿频繁调用）。");
   }
   return lines.join("\n");
 }

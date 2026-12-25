@@ -337,6 +337,127 @@ describe("formatAgentQuotaToolOutput", () => {
     expect(out).not.toContain("pid-xyz");
     expect(out).not.toContain("homeDir");
   });
+
+  it("redacts local paths from CLI quota errors and shows quota freshness", () => {
+    const snapshot = emptySnapshot([
+      group({
+        provider: "antigravity",
+        displayName: "Antigravity (Google / Gemini)",
+        isolationMode: "native-vault",
+        currentNativeAccount: {
+          email: "g@gmail.com",
+          subject: "sub-secret-123",
+          authMethod: "oauth",
+          tierLabel: "Pro",
+          expiresAt: null,
+          matchedAccountId: "pid-zyx",
+          quota: {
+            status: "error",
+            source: "cli",
+            buckets: [],
+            error:
+              "Command failed: C:\\Users\\alice\\AppData\\Local\\agy\\bin\\agy.exe usage --output-format json\n" +
+              "stderr: failed to read /home/alice/.config/agy/session.json",
+            updatedAt: "2026-12-25T09:00:00.000Z",
+          },
+        },
+      }),
+    ]);
+    const out = formatAgentQuotaToolOutput({ snapshot });
+    expect(out).toContain("查询失败");
+    expect(out).toContain("查询于 ");
+    expect(out).toContain("<path>");
+    expect(out).not.toContain("Command failed");
+    expect(out).not.toContain("alice");
+    expect(out).not.toContain("C:\\Users");
+    expect(out).not.toContain("/home/");
+    expect(out).not.toContain("sub-secret-123");
+    expect(out).not.toContain("pid-zyx");
+  });
+
+  it("never renders placeholder percentages for amount buckets without an amount", () => {
+    const snapshot = emptySnapshot([
+      group({
+        provider: "dsh",
+        displayName: "DeepSeek Harness",
+        accounts: [
+          {
+            id: "acc5",
+            provider: "dsh",
+            displayName: null,
+            email: "d@deepseek.com",
+            providerAccountId: null,
+            planLabel: null,
+            authState: "authenticated",
+            authMethod: "oauth",
+            paused: false,
+            cooldownUntil: null,
+            cooldownReason: null,
+            quota: {
+              status: "ok",
+              source: "api",
+              buckets: [
+                {
+                  id: "bal",
+                  label: "钱包",
+                  window: "other",
+                  usedPercent: 0,
+                  remainingPercent: 0,
+                  resetsAt: null,
+                  kind: "balance",
+                  amount: null,
+                  currency: "CNY",
+                },
+              ],
+              updatedAt: "2026-12-25T09:00:00.000Z",
+            },
+            lastUsedAt: null,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      }),
+    ]);
+    const out = formatAgentQuotaToolOutput({ snapshot });
+    expect(out).toContain("余额（暂无金额数据）");
+    expect(out).not.toContain("剩余 0%");
+  });
+
+  it("scopes runtime cooldowns to the selected provider when filtered", () => {
+    const snapshot = emptySnapshot([
+      group({ provider: "codex-app", displayName: "OpenAI Codex" }),
+      group({ provider: "claude-sdk", displayName: "Claude Code" }),
+    ]);
+    const untilMs = Date.now() + 300_000;
+    const all = formatAgentQuotaToolOutput({
+      snapshot,
+      unavailableRuntimes: {
+        "claude-sdk": { reason: "网络不可用", kind: "network", untilMs },
+      },
+    });
+    expect(all).toContain("运行时冷却中");
+    expect(all).toContain("网络不可用");
+
+    const filtered = formatAgentQuotaToolOutput({
+      snapshot,
+      providerFilter: "codex-app",
+      unavailableRuntimes: {
+        "claude-sdk": { reason: "网络不可用", kind: "network", untilMs },
+      },
+    });
+    expect(filtered).not.toContain("网络不可用");
+    expect(filtered).not.toContain("运行时冷却中");
+    expect(filtered).not.toContain("其他冷却中的引擎");
+
+    const filteredWithOwnCooldown = formatAgentQuotaToolOutput({
+      snapshot,
+      providerFilter: "codex-app",
+      unavailableRuntimes: {
+        "codex-app": { reason: "地区受限", kind: "region", untilMs },
+      },
+    });
+    expect(filteredWithOwnCooldown).toContain("地区受限");
+  });
 });
 
 // keep temp dir helper referenced for future expansion
