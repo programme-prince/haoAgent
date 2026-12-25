@@ -1,24 +1,15 @@
 {
   "description": "Baseline of non-comment, non-test lines containing Han characters in packages/web-ui/src/**/*.{ts,tsx}. This count may only decrease.",
-  "total": 199,
-  "fileCount": 17,
+  "total": 21,
+  "fileCount": 8,
   "files": {
-    "api.ts": 7,
-    "App.tsx": 14,
-    "archived-sessions.ts": 1,
     "chat-appearance.ts": 2,
-    "code-references.ts": 1,
-    "collaboration-timeline.ts": 4,
-    "components/ActivityTrace.tsx": 1,
-    "components/git-utils.ts": 2,
-    "components/InspectorSubviews.tsx": 7,
+    "components/Inspector.tsx": 2,
     "components/LanguageSettings.tsx": 1,
     "components/MemoryPanel.tsx": 5,
-    "components/SettingsPage.tsx": 141,
-    "components/SubsessionCard.tsx": 5,
-    "components/UsagePanel.tsx": 1,
-    "composer-completion.ts": 5,
-    "terminal-cheatsheet.ts": 1,
-    "terminal-preferences.ts": 1
+    "components/SettingsPage.tsx": 3,
+    "composer-completion.ts": 3,
+    "i18n/format.ts": 4,
+    "terminal-cheatsheet.ts": 1
   }
 }

@@ -363,13 +363,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2xs);
-  min-width: 196px;
+  min-width: 170px;
 }
 
 .ai-header-quota-row {
   display: grid;
-  /* The last column holds "剩余 68.2%", so it is sized for a decimal, not an integer. */
-  grid-template-columns: 74px 64px 68px;
+  /* Middle column holds "剩余 68.2%" / "100% left" without wrapping beside the ring. */
+  grid-template-columns: 74px minmax(68px, auto) 15px;
   align-items: center;
   gap: var(--space-sm);
   font-size: var(--font-label-xs-size);
@@ -396,19 +396,11 @@
   text-align: right;
 }
 
-.ai-header-quota-bar {
-  position: relative;
-  height: 5px;
-  border-radius: var(--radius-full);
-  background: var(--color-surface-active);
-  overflow: hidden;
-  display: block;
-}
-
 .ai-header-quota-pct {
   color: var(--color-primary);
   font-weight: var(--font-label-xs-weight);
   white-space: nowrap;
+  text-align: right;
 }
 
 .ai-quota-grid {

@@ -1,7 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { LocalSkillInfo, LocalSkillsResponse } from "@haoagent/shared";
+import {
+  pathDedupeKey,
+  resolveAgentHome,
+  resolveAgentSkillDirs,
+  type LocalSkillInfo,
+  type LocalSkillsResponse,
+} from "@haoagent/shared";
 
 export interface SkillsSyncReport {
   sourceCount: number;
@@ -211,13 +217,15 @@ interface SkillRootSpec {
 
 function getSkillRootSpecs(botsDir?: string): SkillRootSpec[] {
   const home = os.homedir();
+  const agyCliHome = resolveAgentHome("antigravity", { home });
   const roots: SkillRootSpec[] = [
-    { dir: path.join(home, ".agents", "skills"), source: "~/.agents/skills", sourceType: "global" },
-    { dir: path.join(home, ".claude", "skills"), source: "~/.claude/skills", sourceType: "global" },
-    { dir: path.join(home, ".codex", "skills"), source: "~/.codex/skills", sourceType: "global" },
-    { dir: path.join(home, ".cursor", "skills"), source: "~/.cursor/skills", sourceType: "global" },
-    { dir: path.join(home, ".gemini", "antigravity", "skills"), source: "~/.gemini/antigravity/skills", sourceType: "global" },
-    { dir: path.join(home, ".gemini", "antigravity", "builtin", "skills"), source: "Antigravity 内置技能", sourceType: "builtin" },
+    ...resolveAgentSkillDirs({ home }).map((entry) => ({
+      dir: entry.dir,
+      source: entry.source,
+      sourceType: "global" as const,
+    })),
+    { dir: path.join(agyCliHome, "builtin", "skills"), source: "antigravity:builtin", sourceType: "builtin" },
+    { dir: path.join(home, ".gemini", "antigravity", "builtin", "skills"), source: "antigravity:builtin", sourceType: "builtin" },
   ];
 
   if (botsDir && fs.existsSync(botsDir)) {
@@ -247,7 +255,7 @@ export function discoverLocalSkills(botsDir?: string): LocalSkillsResponse {
 
   for (const spec of roots) {
     if (!fs.existsSync(spec.dir)) continue;
-    scannedSources.push(spec.source);
+    if (!scannedSources.includes(spec.source)) scannedSources.push(spec.source);
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(spec.dir, { withFileTypes: true });
@@ -277,7 +285,7 @@ export function discoverLocalSkills(botsDir?: string): LocalSkillsResponse {
       } catch {
         // fallback to logical path
       }
-      const dedupeKey = `${spec.sourceType}:${spec.botId ?? ""}:${realSkillFile.toLowerCase()}`;
+      const dedupeKey = `${spec.sourceType}:${spec.botId ?? ""}:${pathDedupeKey(realSkillFile)}`;
       if (seenSkillFiles.has(dedupeKey)) continue;
       seenSkillFiles.add(dedupeKey);
 

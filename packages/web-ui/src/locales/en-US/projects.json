@@ -210,7 +210,9 @@
     "showInSidebar": "Show in sidebar",
     "removeProject": "Remove project",
     "cancel": "Cancel",
-    "saveSettings": "Save settings"
+    "saveSettings": "Save settings",
+    "worktreeCount_one": "{{branch}} · {{count}} worktree",
+    "worktreeCount_other": "{{branch}} · {{count}} worktrees"
   },
   "digest": {
     "entryTitle": "Open group chat status card summary (milestone archives & summary)",
@@ -239,7 +241,9 @@
     "reasonProjectSwitch": "Project switch",
     "reasonManual": "Manual",
     "noSummary": "(No summary content)",
-    "jumpToDivider": "Jump to divider message ↗"
+    "jumpToDivider": "Jump to divider message ↗",
+    "archiveCount_one": "{{count}} archive",
+    "archiveCount_other": "{{count}} archives"
   },
   "groupMembers": {
     "minOneBot": "A group chat must keep at least 1 Bot",
@@ -274,7 +278,9 @@
     "botCount": "{{count}} Bots",
     "relayOrderAria": "Relay order",
     "moveUp": "Move {{name}} earlier",
-    "moveDown": "Move {{name}} later"
+    "moveDown": "Move {{name}} later",
+    "botCount_one": "{{count}} Bot",
+    "botCount_other": "{{count}} Bots"
   },
   "sessionGroups": {
     "storageError": "Unable to save session group. Check local storage space.",
@@ -363,6 +369,46 @@
     "justNow": "Just now",
     "minutesAgo": "{{count}} min ago",
     "monthDay": "{{month}}/{{day}}",
+    "events": {
+      "githubPull": {
+        "title": "PR updated · {{repo}}#{{number}}",
+        "body": "Checks, reviews, or activity updated. Open the session for details."
+      },
+      "questionRequested": {
+        "title": "{{botName}} is waiting for your answer"
+      },
+      "approvalRequested": {
+        "title": "{{botName}} requested approval"
+      },
+      "offerRequested": {
+        "title": "{{botName}} submitted a proposal: {{title}}"
+      },
+      "automationCompleted": {
+        "title": "Automation \"{{name}}\" completed"
+      },
+      "automationFailed": {
+        "title": "Automation \"{{name}}\" failed"
+      },
+      "itemCommented": {
+        "title": "{{botName}} commented on \"{{itemTitle}}\""
+      },
+      "groupTurnCompleted": {
+        "title": "{{channelName}}: {{count}} Bots replied",
+        "title_one": "{{channelName}}: {{count}} Bot replied",
+        "title_other": "{{channelName}}: {{count}} Bots replied"
+      },
+      "groupTurnFailed": {
+        "title": "{{channelName}}: {{count}} Bots replied (with errors)",
+        "title_one": "{{channelName}}: {{count}} Bot replied (with errors)",
+        "title_other": "{{channelName}}: {{count}} Bots replied (with errors)"
+      },
+      "turnCompleted": {
+        "title": "{{botName}} finished"
+      },
+      "turnFailed": {
+        "title": "{{botName}} encountered an error"
+      }
+    },
     "allowedToast": "Action allowed",
     "deniedToast": "Action denied",
     "acceptedOfferToast": "Proposal accepted and executed",

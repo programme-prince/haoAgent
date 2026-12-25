@@ -1,3 +1,8 @@
+import { ZH_CN_COLLAB_ERRORS } from "./collab-errors.js";
+import { ZH_CN_CORE_ERRORS } from "./core-errors.js";
+import { ZH_CN_RUNTIME_MESSAGES } from "./runtime-messages.js";
+import { ZH_CN_AGENT_HISTORY_ERRORS, ZH_CN_SERVER_ERRORS } from "./server-errors.js";
+
 export const ZH_CN_MESSAGES = {
   // API errors (keep keys in sync with en-US.ts and web-ui locales/*/errors.json)
   "workspace.outsideRoot": "文件位于当前工作区外",
@@ -37,6 +42,12 @@ export const ZH_CN_MESSAGES = {
   "defaults.groups.default.name": "多 Bot 协作频道",
   "defaults.botPersonaTemplate":
     "你是「{{name}}」，职责是：{{role}}。请以清晰、务实、专业的风格完成任务并维护你的专属记忆。",
+
+  ...ZH_CN_AGENT_HISTORY_ERRORS,
+  ...ZH_CN_SERVER_ERRORS,
+  ...ZH_CN_CORE_ERRORS,
+  ...ZH_CN_COLLAB_ERRORS,
+  ...ZH_CN_RUNTIME_MESSAGES,
 } as const;
 
 export type SharedMessageKey = keyof typeof ZH_CN_MESSAGES;

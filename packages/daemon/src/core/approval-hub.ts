@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { hasQuestionAnswers, readUserQuestions } from "@haoagent/shared";
+import { hasQuestionAnswers, readUserQuestions, CodedError } from "@haoagent/shared";
 import type { ApprovalActionType, ApprovalRecord, ApprovalStatus } from "@haoagent/shared";
 import type { DaemonEventBus } from "./event-bus.js";
 
@@ -148,7 +148,7 @@ export class ApprovalHub {
     if (!row || row.status !== "pending" || !waiter || waiter.deciding) return null;
     const { detail } = this.rowToRecord(row);
     if (decision === "allow" && detail.toolName === "AskUserQuestion") {
-      if (!hasQuestionAnswers(readUserQuestions(detail.input), answers)) throw new Error("请先回答每个问题");
+      if (!hasQuestionAnswers(readUserQuestions(detail.input), answers)) throw new CodedError("core.answerAllQuestions", undefined, 400);
       decisionNote = JSON.stringify(answers);
     }
 

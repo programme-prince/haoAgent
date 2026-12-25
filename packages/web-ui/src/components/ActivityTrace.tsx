@@ -1,3 +1,4 @@
+import { SUBSESSION_STILL_RUNNING_MARKER } from "@haoagent/shared";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { i18n } from "../i18n/index.js";
@@ -426,7 +427,7 @@ function formatToolStep(tc: ToolCallSnapshot): FormattedToolStep {
   const itemType = typeof args.type === "string" ? args.type.toLowerCase() : "";
   if (lower === "wait_subsessions" && tc.status === "completed") {
     const result = tc.resultPreview || JSON.stringify(args.result ?? "");
-    if (result.includes("分会话仍在运行")) {
+    if (result.includes(SUBSESSION_STILL_RUNNING_MARKER)) {
       return {
         verb: i18n.t("activity:trace.toolSteps.waitSubsessionsRunning"),
         target: i18n.t("activity:trace.toolSteps.subsessionStillRunning"),
@@ -1228,7 +1229,7 @@ export function MessageTimeline(props: {
               {props.connectionState?.lastDisconnectedAt && (
                 <div>
                   {t("trace.connection.disconnectedAt", {
-                    time: new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString(),
+                    time: new Date(props.connectionState.lastDisconnectedAt).toLocaleTimeString(i18n.language),
                   })}
                 </div>
               )}
@@ -1400,7 +1401,7 @@ export function MessageTimeline(props: {
               const dateLabel = hit.createdAt
                 ? (() => {
                     const ms = Date.parse(hit.createdAt);
-                    return Number.isFinite(ms) ? new Date(ms).toLocaleDateString() : "";
+                    return Number.isFinite(ms) ? new Date(ms).toLocaleDateString(i18n.language) : "";
                   })()
                 : "";
               const canJump = Boolean(props.onJumpToMessage || props.onJumpToSession);

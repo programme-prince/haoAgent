@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { RemoteHostIdSchema, validRemoteCwd } from "@haoagent/shared";
+import { RemoteHostIdSchema, validRemoteCwd, CodedError } from "@haoagent/shared";
 import type {
   TerminalAccessAuditEntry,
   TerminalAccessDecision,
@@ -65,14 +65,14 @@ export class TerminalAuthStore {
     const existing = this.terminals.get(descriptor.id);
     if (descriptor.shell === "ssh" ? !RemoteHostIdSchema.safeParse(descriptor.hostId).success ||
       !validRemoteCwd(descriptor.cwd) || descriptor.isAgentCli : descriptor.hostId !== undefined) {
-      throw new Error("终端类型、主机或路径无效");
+      throw new CodedError("core.terminalParamsInvalid", undefined, 400);
     }
     if (existing && (existing.hostId !== descriptor.hostId || (existing.hostId &&
         normalizePathKey(existing.cwd, existing.hostId) !== normalizePathKey(descriptor.cwd, descriptor.hostId)))) {
-      throw new Error("终端 ID 不可跨主机或远程工作区复用");
+      throw new CodedError("core.terminalCrossHostDenied", undefined, 403);
     }
     if (existing && existing.channelId !== descriptor.channelId) {
-      throw new Error("终端 ID 已绑定到其他会话，禁止跨会话复用");
+      throw new CodedError("core.terminalCrossSessionDenied", undefined, 403);
     }
     const normalized: TerminalDescriptor = {
       ...descriptor,
@@ -139,10 +139,10 @@ export class TerminalAuthStore {
   }): TerminalGrantRecord | null {
     const terminal = this.terminals.get(params.terminalId);
     if (!terminal) {
-      throw new Error("未找到对应的活跃终端");
+      throw new CodedError("core.activeTerminalNotFound", undefined, 404);
     }
     if (!terminal.alive) {
-      throw new Error("已退出的终端无法授予 Bot 操作权限");
+      throw new CodedError("core.exitedTerminalNoAuth", undefined, 409);
     }
     const cleanPerms: TerminalPermissionSet = {
       read: Boolean(params.permissions.read),

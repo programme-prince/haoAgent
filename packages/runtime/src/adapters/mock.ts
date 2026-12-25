@@ -144,8 +144,9 @@ export class MockRuntimeAdapter implements AgentRuntimeAdapter {
       available: true,
       version: "mock-0.1.0",
       hint: "内置离线调试适配器，不消耗外部 Token",
+      hintCode: "runtime.hint.mockOffline",
       isDebug: true,
-      models: [{ id: "mock-0.1.0", label: "Mock 0.1.0", description: "本地回显模拟器", isDefault: true }],
+      models: [{ id: "mock-0.1.0", label: "Mock 0.1.0", description: "本地回显模拟器", descriptionCode: "runtime.modelDesc.mockDefault", isDefault: true }],
     };
   }
 

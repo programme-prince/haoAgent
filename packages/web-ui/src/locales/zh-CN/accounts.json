@@ -559,7 +559,11 @@
         "nameRequired": "请填写服务器名称，或在上方粘贴 URL / 启动命令 / JSON 配置",
         "commandRequired": "请填写启动命令 (command)",
         "urlRequired": "请填写服务器 URL"
-      }
+      },
+      "detectedMulti_one": "已从 JSON 识别 {{count}} 个服务器：{{names}}",
+      "detectedMulti_other": "已从 JSON 识别 {{count}} 个服务器：{{names}}",
+      "addBatch_one": "添加 {{count}} 个服务器",
+      "addBatch_other": "添加 {{count}} 个服务器"
     }
   },
   "skills": {
@@ -581,6 +585,7 @@
       "global": "用户全局",
       "builtin": "内置技能"
     },
+    "antigravityBuiltin": "Antigravity 内置技能",
     "clearSourceTitle": "点击清除来源筛选",
     "searchPlaceholder": "搜索技能名称、简介或来源...",
     "searchAria": "搜索技能",
@@ -620,7 +625,13 @@
       "pathCopied": "已复制技能路径",
       "contentCopied": "已复制 SKILL.md 原文",
       "copyFailed": "复制失败"
-    }
+    },
+    "totalBadge_one": "{{count}} Skills",
+    "totalBadge_other": "{{count}} Skills",
+    "scannedSources_one": "已扫描 {{count}} 个来源",
+    "scannedSources_other": "已扫描 {{count}} 个来源",
+    "countAll_one": "共 {{count}} 项",
+    "countAll_other": "共 {{count}} 项"
   },
   "usage": {
     "title": "用量",
@@ -740,7 +751,9 @@
       "customApi": "自定义接口",
       "apiKey": "API Key",
       "credentials": "已配置凭证",
-      "credentialCount": "{{count}} 项凭证"
+      "credentialCount": "{{count}} 项凭证",
+      "credentialCount_one": "{{count}} 项凭证",
+      "credentialCount_other": "{{count}} 项凭证"
     },
     "detail": {
       "signedInWith": "已登录（{{account}}）",

@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -70,13 +71,13 @@ export type AutomationExecutor = (
 function parseCronField(field: string, min: number, max: number): Set<number> {
   const result = new Set<number>();
   const parts = field.split(",").map((p) => p.trim()).filter(Boolean);
-  if (parts.length === 0) throw new Error(`无效的 Cron 字段: ${field}`);
+  if (parts.length === 0) throw new CodedError("core.cronInvalidField", { field }, 400);
 
   for (const part of parts) {
     const [rangePart, stepPart] = part.split("/");
     const step = stepPart ? Number(stepPart) : 1;
     if (!Number.isInteger(step) || step <= 0) {
-      throw new Error(`无效的 Cron 步长: ${part}`);
+      throw new CodedError("core.cronInvalidStep", { part }, 400);
     }
 
     let start = min;
@@ -94,7 +95,7 @@ function parseCronField(field: string, min: number, max: number): Set<number> {
     }
 
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < min || end > max || start > end) {
-      throw new Error(`无效的 Cron 范围: ${part}`);
+      throw new CodedError("core.cronInvalidRange", { part }, 400);
     }
 
     for (let v = start; v <= end; v += step) {
@@ -110,7 +111,7 @@ function parseCronField(field: string, min: number, max: number): Set<number> {
 export function computeNextCronTime(cronExpr: string, fromDate = new Date()): Date {
   const fields = cronExpr.trim().split(/\s+/);
   if (fields.length !== 5) {
-    throw new Error(`Cron 表达式必须为 5 个字段（分 时 日 月 周），收到: "${cronExpr}"`);
+    throw new CodedError("core.cronInvalidFieldCount", { expr: cronExpr }, 400);
   }
 
   const minutes = parseCronField(fields[0], 0, 59);
@@ -168,7 +169,7 @@ export function computeNextCronTime(cronExpr: string, fromDate = new Date()): Da
     return cursor;
   }
 
-  throw new Error(`Cron 表达式在未来 366 天内无匹配触发时间: "${cronExpr}"`);
+  throw new CodedError("core.cronNoMatchInYear", { expr: cronExpr }, 400);
 }
 
 export function computeNextRunAt(
@@ -178,26 +179,26 @@ export function computeNextRunAt(
 ): string {
   if (triggerType === "once") {
     const raw = (spec.runAt ?? "").trim();
-    if (!raw) throw new Error("once 触发类型必须提供 ISO 格式的 runAt 时间");
+    if (!raw) throw new CodedError("core.onceRunAtRequired", undefined, 400);
     const parsed = new Date(raw);
     if (Number.isNaN(parsed.getTime())) {
-      throw new Error(`无效的 runAt 时间格式: "${raw}"`);
+      throw new CodedError("core.invalidRunAt", { raw }, 400);
     }
     return parsed.toISOString();
   }
   if (triggerType === "interval") {
     const sec = Number(spec.intervalSec ?? 0);
     if (!Number.isFinite(sec) || sec < 10) {
-      throw new Error("interval 触发类型的 intervalSec 必须 >= 10 秒");
+      throw new CodedError("core.intervalMinSeconds", undefined, 400);
     }
     return new Date(now.getTime() + sec * 1000).toISOString();
   }
   if (triggerType === "cron") {
     const expr = (spec.cronExpr ?? "").trim();
-    if (!expr) throw new Error("cron 触发类型必须提供 5 字段 cronExpr");
+    if (!expr) throw new CodedError("core.cronExprRequired", undefined, 400);
     return computeNextCronTime(expr, now).toISOString();
   }
-  throw new Error(`不支持的触发类型: ${String(triggerType)}`);
+  throw new CodedError("core.unsupportedTriggerType", { type: String(triggerType) }, 400);
 }
 
 export class AutomationEngine {
@@ -453,13 +454,13 @@ export class AutomationEngine {
   async triggerNow(automationId: string): Promise<AutomationRunRecord> {
     const automation = this.getAutomation(automationId);
     if (!automation) {
-      throw new Error(`自动化任务不存在: ${automationId}`);
+      throw new CodedError("core.automationNotFound", { id: automationId }, 404);
     }
     if (!this.executor) {
-      throw new Error("AutomationEngine 尚未绑定执行器");
+      throw new CodedError("core.automationExecutorMissing", undefined, 500);
     }
     if (this.runningIds.has(automationId)) {
-      throw new Error(`自动化任务 ${automationId} 正在执行中`);
+      throw new CodedError("core.automationAlreadyRunning", { id: automationId }, 409);
     }
 
     this.runningIds.add(automationId);

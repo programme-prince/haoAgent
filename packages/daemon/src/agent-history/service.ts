@@ -5,8 +5,9 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { redactSensitiveText } from "@haoagent/memory";
 import {
   LOCAL_HISTORY_AGENTS,
+  formatMessage,
   type AgentHistoryList, type AgentHistoryScan, type AgentHistoryScope, type AgentHistoryTranscript,
-  type ExternalAgentName, type ExternalAgentSessionRecord,
+  type ExternalAgentName, type ExternalAgentSessionRecord, type SharedMessageKey,
 } from "@haoagent/shared";
 import { listRegisteredWorktrees } from "../core/git-workspace.js";
 import { canonicalDirectory, includesDirectory } from "./paths.js";
@@ -101,7 +102,21 @@ function record(row: SessionRow): ExternalAgentSessionRecord {
 }
 
 export class AgentHistoryError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  readonly code?: SharedMessageKey;
+  readonly params?: Record<string, string | number>;
+  constructor(
+    readonly status: number,
+    messageOrCode: string,
+    code?: SharedMessageKey,
+    params?: Record<string, string | number>,
+  ) {
+    super(code ? formatMessage(code, "zh-CN", params) : messageOrCode);
+    this.code = code;
+    this.params = params;
+  }
+  static coded(status: number, code: SharedMessageKey, params?: Record<string, string | number>) {
+    return new AgentHistoryError(status, "", code, params);
+  }
 }
 
 export class AgentHistoryService {
@@ -120,13 +135,13 @@ export class AgentHistoryService {
   }
 
   private assertOpen() {
-    if (this.stopping) throw new AgentHistoryError(503, "会话历史服务正在关闭。");
+    if (this.stopping) throw AgentHistoryError.coded(503, "agentHistory.stopping");
   }
 
   private project(id: string): Project {
     this.assertOpen();
     const project = this.db.prepare("SELECT id, root, host_id FROM projects WHERE id = ?").get(id) as Project | undefined;
-    if (!project) throw new AgentHistoryError(404, "项目已移除，请刷新。");
+    if (!project) throw AgentHistoryError.coded(404, "agentHistory.projectRemoved");
     return project;
   }
 
@@ -144,7 +159,7 @@ export class AgentHistoryService {
   }
 
   start(projectId: string): AgentHistoryScan {
-    if (this.project(projectId).host_id) throw new AgentHistoryError(409, "当前版本只能扫描本机项目的历史。");
+    if (this.project(projectId).host_id) throw AgentHistoryError.coded(409, "agentHistory.localScanOnly");
     if (this.active) return this.scanStatus();
     const startedAt = new Date().toISOString();
     const finishedAt = this.scanStatus().finishedAt;
@@ -376,7 +391,7 @@ export class AgentHistoryService {
       let cursor: unknown;
       try { cursor = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8")); } catch { /* validated below */ }
       if (!Array.isArray(cursor) || cursor.length !== 2 || !cursor.every(item => typeof item === "string")) {
-        throw new AgentHistoryError(400, "历史分页游标无效。");
+        throw AgentHistoryError.coded(400, "agentHistory.invalidCursor");
       }
       predicates.push("(updated_at, id) < (?, ?)");
       params.push(...cursor);
@@ -401,19 +416,19 @@ export class AgentHistoryService {
     const row = this.db.prepare(`SELECT ${sessionColumns},
       COALESCE((SELECT c.archived FROM channels c WHERE c.id = ${resolvedChannelId}), 0) AS channel_archived
       ${sessionFrom} WHERE s.id=? ORDER BY ${sessionOrder} LIMIT 1`).get(id) as SessionRow | undefined;
-    if (!row) throw new AgentHistoryError(404, "找不到这条历史会话，请刷新。");
+    if (!row) throw AgentHistoryError.coded(404, "agentHistory.sessionMissing");
     return row;
   }
 
   detail(id: string) { return record(this.session(id)); }
 
   private async read(row: SessionRow, before: number | undefined, limit: number): Promise<AgentHistoryTranscript> {
-    if (row.state === "missing") throw new AgentHistoryError(409, "原始会话记录已移动或删除，请刷新索引。");
-    if (this.previewReaders >= 4 || this.stopping) throw new AgentHistoryError(429, "历史记录正在读取，请稍后重试。");
+    if (row.state === "missing") throw AgentHistoryError.coded(409, "agentHistory.transcriptMissing");
+    if (this.previewReaders >= 4 || this.stopping) throw AgentHistoryError.coded(429, "agentHistory.transcriptBusy");
     this.previewReaders++;
     try {
       const environments = await this.scanEnvironments(row.agent).catch(() => new Map<string, NodeJS.ProcessEnv | undefined>());
-      if (!environments.has(row.source_key)) throw new AgentHistoryError(409, "请切换到原 Harness 账户或检查其会话存储目录。");
+      if (!environments.has(row.source_key)) throw AgentHistoryError.coded(409, "agentHistory.wrongAccount");
       return await withHistoryReader(call => call<AgentHistoryTranscript>({
         type: "read", source: { agent: row.agent, path: row.source_path, key: row.source_key, fingerprint: row.fingerprint },
         providerSessionId: row.provider_session_id, before, limit, env: environments.get(row.source_key),
@@ -427,9 +442,9 @@ export class AgentHistoryService {
         this.db.prepare("UPDATE external_agent_sources SET state=? WHERE path=? AND fingerprint=?")
           .run(state, row.source_path, row.fingerprint);
       }
-      throw new AgentHistoryError(409, state === "missing"
-        ? "原始会话记录已移动或删除，请刷新索引。"
-        : "无法读取原始会话记录，请检查 Harness 目录、文件权限和版本。");
+      throw AgentHistoryError.coded(409, state === "missing"
+        ? "agentHistory.transcriptMissing"
+        : "agentHistory.transcriptUnreadable");
     } finally {
       this.previewReaders--;
     }
@@ -441,7 +456,7 @@ export class AgentHistoryService {
   }
 
   clear(id: string) {
-    if (this.active) throw new AgentHistoryError(409, "扫描完成后可以清除索引。");
+    if (this.active) throw AgentHistoryError.coded(409, "agentHistory.scanInProgress");
     this.session(id);
     this.db.prepare(`UPDATE external_agent_sources SET fingerprint='' WHERE path IN
       (SELECT source_path FROM external_agent_sessions WHERE id=?)`).run(id);
@@ -450,22 +465,22 @@ export class AgentHistoryService {
 
   async prepareRestore(id: string, projectId: string, worktreePath?: string): Promise<HistoryRestoreBinding> {
     const project = this.project(projectId);
-    if (project.host_id) throw new AgentHistoryError(409, "本机会话只能恢复到本机项目。");
+    if (project.host_id) throw AgentHistoryError.coded(409, "agentHistory.localRestoreOnly");
     const row = this.session(id);
     if (row.project_id !== projectId || !row.cwd || !row.canonical_cwd) {
-      throw new AgentHistoryError(409, "该会话没有绑定到当前项目的有效工作目录，请刷新索引。");
+      throw AgentHistoryError.coded(409, "agentHistory.cwdUnavailable");
     }
     const directory = await canonicalDirectory(row.cwd);
     const locations = await this.locations([project]);
     const location = directory && locations.find(candidate => includesDirectory(candidate.path, directory));
     if (!location || directory !== row.canonical_cwd) {
-      throw new AgentHistoryError(409, "原工作目录已变化，请重新扫描。");
+      throw AgentHistoryError.coded(409, "agentHistory.cwdChanged");
     }
     if (worktreePath) {
       const target = await canonicalDirectory(worktreePath);
       const targetLocation = target && locations.find(candidate => includesDirectory(candidate.path, target));
       if (!targetLocation || targetLocation.path !== location.path) {
-        throw new AgentHistoryError(409, "请在会话原来的项目工作树中恢复。");
+        throw AgentHistoryError.coded(409, "agentHistory.originalWorktree");
       }
     }
     const probe = await this.read(row, undefined, 1);

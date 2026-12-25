@@ -268,7 +268,7 @@ describe("group context compactor and epoch rollover", () => {
     const rawPatch = async (body: string) =>
       fetch(`${daemon.baseUrl}/api/v1/channels/${group.id}/digest`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-HaoAgent-Locale": "zh-CN" },
         body,
       });
 

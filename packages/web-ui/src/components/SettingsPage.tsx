@@ -9,6 +9,7 @@ import { TerminalSettingsPanel } from "./TerminalSettingsPanel.js";
 import { BrowserSettings } from "./BrowserSettings.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import {
   cloneDefaultBrowserPreferences,
   cloneDefaultComposerAssist,
@@ -106,6 +107,7 @@ import {
 import {
   localizeAuthDetail,
   localizeAuthLabel,
+  localizeCodedText,
   localizeDaemonError,
   localizeMcpDescription,
   localizeRuntimeDescription,
@@ -210,22 +212,6 @@ const BGFX_MODE_OPTIONS: readonly BgFxMode[] = ["code", "coins", "koi", "lollipo
 const BGFX_INTENSITY_OPTIONS: readonly BgFxIntensity[] = ["soft", "normal"];
 const BGFX_SCOPE_OPTIONS: readonly BgFxScope[] = ["workbench", "chat"];
 const BGFX_FILE_VIEW_OPTIONS: readonly BgFxFileViewMode[] = ["sides", "translucent", "off"];
-const SETTINGS_TAB_FALLBACKS: Record<SettingsTab, string> = {
-  usage: "用量",
-  runtimes: "智能体 CLI",
-  accounts: "AI 账户",
-  routing: "分会话与模型",
-  mcp: "MCP 服务器",
-  hosts: "远程主机",
-  bots: "Bots 设置",
-  notifications: "通知",
-  appearance: "外观",
-  shortcuts: "键盘快捷键",
-  browser: "浏览器",
-  terminal: "终端",
-  git: "Git 与代码审查",
-  storage: "存储与路径",
-};
 
 const NOTIFICATION_KIND_META: Record<
   NotificationKind,
@@ -267,7 +253,7 @@ function formatAutomationSchedule(
     return ts("helpers.schedule.everySeconds", { count: auto.intervalSec });
   }
   if (auto.triggerType === "once" && auto.runAt) {
-    return ts("helpers.schedule.once", { time: new Date(auto.runAt).toLocaleString() });
+    return ts("helpers.schedule.once", { time: new Date(auto.runAt).toLocaleString(i18n.language) });
   }
   return auto.mode === "look_around"
     ? ts("helpers.schedule.lookAround")
@@ -838,13 +824,14 @@ export function SettingsPage(props: {
     }
     try {
       const res = await api.loginRuntime(rt.type, mode);
+      const loginMessage = localizeCodedText(res.messageCode, res.messageParams, res.message);
       if (mode === "terminal") {
         setLoginSessions((prev) => {
           const next = { ...prev };
           delete next[rt.type];
           return next;
         });
-        props.onToast(res.message);
+        props.onToast(loginMessage);
       } else {
         setLoginSessions((prev) => ({
           ...prev,
@@ -856,7 +843,7 @@ export function SettingsPage(props: {
         } else if (res.loginUrl) {
           props.onToast(ts("runtimes.login.linkGenerated"));
         } else if (!res.ok) {
-          props.onToast(res.message);
+          props.onToast(loginMessage);
         }
       }
     } catch (err) {
@@ -1144,7 +1131,9 @@ export function SettingsPage(props: {
             <div className="cli-row-sub mono" title={installed ? rt.binaryPath : runtimeDescription}>
               {installed
                 ? rt.binaryPath || runtimeDescription || rt.type
-                : runtimeDescription || localizeDaemonError(rt.hint) || rt.type}
+                : runtimeDescription ||
+                  (rt.hintCode ? localizeCodedText(rt.hintCode, rt.hintParams, rt.hint) : localizeDaemonError(rt.hint)) ||
+                  rt.type}
               {installed && rt.type === "dsh" && (
                 <span style={{ marginLeft: 8, fontWeight: 400, opacity: 0.75 }}>
                   · {ts("runtimes.row.updateManagedByDsh")}
@@ -1330,7 +1319,7 @@ export function SettingsPage(props: {
                           ? ts("runtimes.login.statusWaitingAuth")
                           : ts("runtimes.login.statusFetching")}
                   </span>
-                  <span className="cli-login-msg">{login.message}</span>
+                  <span className="cli-login-msg">{localizeCodedText(login.messageCode, login.messageParams, login.message)}</span>
                 </div>
                 <button
                   type="button"
@@ -1500,9 +1489,13 @@ export function SettingsPage(props: {
                   setBinaryDrafts((prev) => ({ ...prev, [rt.type]: e.target.value }))
                 }
                 placeholder={
-                  rt.type === "dsh"
-                    ? ts("runtimes.row.pathDrawerPlaceholderDsh")
-                    : ts("runtimes.row.pathDrawerPlaceholder")
+                  props.systemInfo?.platform === "win32"
+                    ? rt.type === "dsh"
+                      ? ts("runtimes.row.pathDrawerPlaceholderDsh")
+                      : ts("runtimes.row.pathDrawerPlaceholder")
+                    : rt.type === "dsh"
+                      ? ts("runtimes.row.pathDrawerPlaceholderDshPosix")
+                      : ts("runtimes.row.pathDrawerPlaceholderPosix")
                 }
               />
               <button
@@ -1562,19 +1555,19 @@ export function SettingsPage(props: {
   return (
     <div className="settings-page">
       <div className="settings-topbar">
-        <nav className="settings-breadcrumb" aria-label={t("settings.nav.breadcrumbAria", "设置位置")}>
+        <nav className="settings-breadcrumb" aria-label={t("settings.nav.breadcrumbAria")}>
           <button type="button" className="settings-breadcrumb-back" onClick={props.onClose}>
             <IconChevronLeft size={14} />
-            <span>{t("settings.nav.backToApp", "返回应用")}</span>
+            <span>{t("settings.nav.backToApp")}</span>
           </button>
           <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
-          <span className="settings-breadcrumb-current">{t("settings.nav.settings", "设置")}</span>
+          <span className="settings-breadcrumb-current">{t("settings.nav.settings")}</span>
           <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
           <span className="settings-breadcrumb-tab" aria-current="page">
-            {t(`settings.nav.tabs.${props.activeTab}`, SETTINGS_TAB_FALLBACKS[props.activeTab])}
+            {ts(`nav.tabs.${props.activeTab}`)}
           </span>
         </nav>
-        <button className="icon-btn" aria-label={t("settings.nav.closeSettings", "关闭设置")} title={t("settings.nav.closeSettings", "关闭设置")} onClick={props.onClose}>
+        <button className="icon-btn" aria-label={t("settings.nav.closeSettings")} title={t("settings.nav.closeSettings")} onClick={props.onClose}>
           <IconClose size={15} />
         </button>
       </div>
@@ -1586,7 +1579,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("runtimes")}
           >
             <IconPlug size={15} />
-            <span>{t("settings.nav.tabs.runtimes", SETTINGS_TAB_FALLBACKS.runtimes)}</span>
+            <span>{ts("nav.tabs.runtimes")}</span>
             <span className="settings-nav-badge">
               {installedRuntimes.length}/{realRuntimes.length}
             </span>
@@ -1596,21 +1589,21 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("accounts")}
           >
             <IconUser size={15} />
-            <span>{t("settings.nav.tabs.accounts", SETTINGS_TAB_FALLBACKS.accounts)}</span>
+            <span>{ts("nav.tabs.accounts")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "routing" ? "active" : ""}`}
             onClick={() => props.onTabChange("routing")}
           >
             <IconSubSession size={15} />
-            <span>{t("settings.nav.tabs.routing", SETTINGS_TAB_FALLBACKS.routing)}</span>
+            <span>{ts("nav.tabs.routing")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "mcp" ? "active" : ""}`}
             onClick={() => props.onTabChange("mcp")}
           >
             <IconWrench size={15} />
-            <span>{t("settings.nav.tabs.mcp", SETTINGS_TAB_FALLBACKS.mcp)}</span>
+            <span>{ts("nav.tabs.mcp")}</span>
             <span className="settings-nav-badge">{props.mcpServers.length + 1}</span>
           </button>
           <button
@@ -1618,7 +1611,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("hosts")}
           >
             <IconGlobe size={15} />
-            <span>{t("settings.nav.tabs.hosts", SETTINGS_TAB_FALLBACKS.hosts)}</span>
+            <span>{ts("nav.tabs.hosts")}</span>
             <span className="settings-nav-badge">{props.remoteHosts.length}</span>
           </button>
           <button
@@ -1626,7 +1619,7 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("bots")}
           >
             <IconBot size={15} />
-            <span>{t("settings.nav.tabs.bots", SETTINGS_TAB_FALLBACKS.bots)}</span>
+            <span>{ts("nav.tabs.bots")}</span>
             <span className="settings-nav-badge">{props.bots.length}</span>
           </button>
           <button
@@ -1634,52 +1627,52 @@ export function SettingsPage(props: {
             onClick={() => props.onTabChange("notifications")}
           >
             <IconBell size={15} />
-            <span>{t("settings.nav.tabs.notifications", SETTINGS_TAB_FALLBACKS.notifications)}</span>
+            <span>{ts("nav.tabs.notifications")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "appearance" ? "active" : ""}`}
             onClick={() => props.onTabChange("appearance")}
           >
             <IconSparkles size={15} />
-            <span>{t("settings.nav.tabs.appearance", SETTINGS_TAB_FALLBACKS.appearance)}</span>
+            <span>{ts("nav.tabs.appearance")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "shortcuts" ? "active" : ""}`}
             onClick={() => props.onTabChange("shortcuts")}
           >
             <IconKey size={15} />
-            <span>{t("settings.nav.tabs.shortcuts", SETTINGS_TAB_FALLBACKS.shortcuts)}</span>
+            <span>{ts("nav.tabs.shortcuts")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "browser" ? "active" : ""}`}
             onClick={() => props.onTabChange("browser")}
           >
             <IconGlobe size={15} />
-            <span>{t("settings.nav.tabs.browser", SETTINGS_TAB_FALLBACKS.browser)}</span>
+            <span>{ts("nav.tabs.browser")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "terminal" ? "active" : ""}`}
             onClick={() => props.onTabChange("terminal")}
           >
             <IconTerminal size={15} />
-            <span>{t("settings.nav.tabs.terminal", SETTINGS_TAB_FALLBACKS.terminal)}</span>
+            <span>{ts("nav.tabs.terminal")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "git" ? "active" : ""}`}
             onClick={() => props.onTabChange("git")}
           >
             <IconGitFork size={15} />
-            <span>{t("settings.nav.tabs.git", SETTINGS_TAB_FALLBACKS.git)}</span>
+            <span>{ts("nav.tabs.git")}</span>
           </button>
           <button className={`settings-nav-item ${props.activeTab === "usage" ? "active" : ""}`} onClick={() => props.onTabChange("usage")}>
-            <IconPulse size={15} /><span>{t("settings.nav.tabs.usage", SETTINGS_TAB_FALLBACKS.usage)}</span>
+            <IconPulse size={15} /><span>{ts("nav.tabs.usage")}</span>
           </button>
           <button
             className={`settings-nav-item ${props.activeTab === "storage" ? "active" : ""}`}
             onClick={() => props.onTabChange("storage")}
           >
             <IconFolder size={15} />
-            <span>{t("settings.nav.tabs.storage", SETTINGS_TAB_FALLBACKS.storage)}</span>
+            <span>{ts("nav.tabs.storage")}</span>
           </button>
         </aside>
 
@@ -1693,7 +1686,7 @@ export function SettingsPage(props: {
               onToast={props.onToast}
             />
           )}
-          {/* ── Tab 1: 智能体 CLI ── */}
+          {/* ── Tab 1: Agent CLIs ── */}
           {props.activeTab === "runtimes" && (
             <div className="settings-section">
               <div className="settings-section-head">
@@ -1703,7 +1696,7 @@ export function SettingsPage(props: {
                 </div>
               </div>
 
-              {/* 已安装分组 */}
+              {/* Installed group */}
               <div className="cli-group-header">
                 <div className="cli-group-title-wrap">
                   <h4>{ts("runtimes.installedGroup")}</h4>
@@ -1743,7 +1736,7 @@ export function SettingsPage(props: {
                 )}
               </div>
 
-              {/* 可安装分组 */}
+              {/* Installable group */}
               {installableRuntimes.length > 0 && (
                 <>
                   <div className="cli-group-header" style={{ marginTop: 24 }}>
@@ -1760,7 +1753,7 @@ export function SettingsPage(props: {
                 </>
               )}
 
-              {/* 开发者调试模式 */}
+              {/* Developer debug mode */}
               <div className="settings-card subtle" style={{ marginTop: 22 }}>
                 <div className="settings-card-head">
                   <div>
@@ -1791,7 +1784,7 @@ export function SettingsPage(props: {
             </div>
           )}
 
-          {/* ── Tab 1.2: AI 账户 ── */}
+          {/* ── Tab 1.2: AI Accounts ── */}
           {props.activeTab === "accounts" && (
             <AiAccountsPanel
               runtimes={props.runtimes}
@@ -1800,7 +1793,7 @@ export function SettingsPage(props: {
             />
           )}
 
-          {/* ── Tab 1.5: 分会话路由与模型治理 ── */}
+          {/* ── Tab 1.5: Subsession Routing & Model Governance ── */}
           {props.activeTab === "routing" && (
             <SubsessionRoutingSettings
               routing={props.systemInfo?.settings.subsessionRouting}
@@ -1810,7 +1803,7 @@ export function SettingsPage(props: {
             />
           )}
 
-          {/* ── Tab 2: MCP 服务器 ── */}
+          {/* ── Tab 2: MCP Servers ── */}
           {props.activeTab === "hosts" && (
             <div className="settings-section">
               <RemoteHostsSettings remoteHosts={props.remoteHosts} onRemoteHostsChange={props.onRemoteHostsChange}
@@ -1826,7 +1819,7 @@ export function SettingsPage(props: {
               </div>
               <div className="mcp-divider" />
 
-              {/* 来自你的智能体（自动发现） */}
+              {/* Discovered from your agents */}
               {discoveredMcps.length > 0 && (
                 <div className="mcp-block">
                   <div className="mcp-block-head">
@@ -1900,7 +1893,7 @@ export function SettingsPage(props: {
                 </div>
               )}
 
-              {/* 你的服务器 */}
+              {/* Your servers */}
               <div className="mcp-block">
                 <div className="mcp-block-head row-between">
                   <h4>{ts("mcp.servers.title")}</h4>
@@ -2001,7 +1994,7 @@ export function SettingsPage(props: {
                     </div>
                   ))}
 
-                  {/* + 添加服务器 卡片按钮 */}
+                  {/* + Add server card button */}
                   <button
                     type="button"
                     className="mcp-add-card-btn"
@@ -2017,7 +2010,7 @@ export function SettingsPage(props: {
             </div>
           )}
 
-          {/* ── Tab 3: Bots 设置 ── */}
+          {/* ── Tab 3: Bots Settings ── */}
           {props.activeTab === "bots" && (() => {
             const runtimeHealthMap = new Map(props.runtimes.map((r) => [r.type, r]));
             const enabledGlobalMcpCount = props.mcpServers.filter((s) => s.enabled).length;
@@ -2263,7 +2256,7 @@ export function SettingsPage(props: {
               selectedBot.workspaceRoot ||
               props.systemInfo?.settings.defaultWorkspaceRoot ||
               (props.systemInfo?.botsDir
-                ? `${props.systemInfo.botsDir}\\${selectedBot.id}\\workspace`
+                ? joinPath(props.systemInfo.botsDir, selectedBot.id, "workspace")
                 : "");
 
             const botSkillsCount = localSkills.filter(
@@ -2273,7 +2266,7 @@ export function SettingsPage(props: {
 
             return (
               <div className="settings-section bots-settings-section">
-                {/* Top Breadcrumb Bar: < Bots 设置 / {selectedBot.name} */}
+                {/* Top Breadcrumb Bar: < Bots / {selectedBot.name} */}
                 <div className="bot-detail-breadcrumb">
                   <button
                     type="button"
@@ -2377,7 +2370,7 @@ export function SettingsPage(props: {
                   )}
                 </div>
 
-                {/* Group 1: 智能体 */}
+                {/* Group 1: Agent */}
                 <div className="bot-detail-group">
                   <div className="bot-group-heading">{ts("bots.agent.heading")}</div>
                   <div className="bot-ios-card">
@@ -2652,7 +2645,7 @@ export function SettingsPage(props: {
                   </div>
                 </div>
 
-                {/* Group 2: 工作区（Project） */}
+                {/* Group 2: Workspace (Project) */}
                 <div className="bot-detail-group">
                   <div className="bot-group-heading">{ts("bots.workspace.heading")}</div>
                   <div className="bot-ios-card">
@@ -2802,7 +2795,7 @@ export function SettingsPage(props: {
                   </div>
                 </div>
 
-                {/* Group 3: 计划与自动化 */}
+                {/* Group 3: Schedules & Automations */}
                 <div className="bot-detail-group">
                   <div className="bot-group-heading">{ts("bots.schedule.heading")}</div>
                   <div className="bot-ios-card">
@@ -2817,7 +2810,7 @@ export function SettingsPage(props: {
                             {formatAutomationSchedule(auto, tsAny)}
                             {auto.nextRunAt
                               ? ts("bots.schedule.nextRun", {
-                                  time: new Date(auto.nextRunAt).toLocaleString(),
+                                  time: new Date(auto.nextRunAt).toLocaleString(i18n.language),
                                 })
                               : ""}
                           </span>
@@ -2880,7 +2873,7 @@ export function SettingsPage(props: {
                   </div>
                 </div>
 
-                {/* Group 4: 灵魂与记忆 */}
+                {/* Group 4: Soul & Memory */}
                 <div className="bot-detail-group">
                   <div className="bot-group-heading">{ts("bots.soul.heading")}</div>
                   <div className="bot-ios-card">
@@ -2986,7 +2979,7 @@ export function SettingsPage(props: {
                   </div>
                 </div>
 
-                {/* Group 5: 访问权限与扩展 */}
+                {/* Group 5: Permissions & Extensions */}
                 <div className="bot-detail-group">
                   <div className="bot-group-heading">{ts("bots.access.heading")}</div>
                   <div className="bot-ios-card">
@@ -3154,7 +3147,7 @@ export function SettingsPage(props: {
             );
           })()}
 
-          {/* ── Tab 4: 通知 ── */}
+          {/* ── Tab 4: Notifications ── */}
           {props.activeTab === "notifications" && (
             <div className="settings-section">
               <div className="settings-section-head">
@@ -3434,7 +3427,7 @@ export function SettingsPage(props: {
             </div>
           )}
 
-          {/* ── Tab 5: 外观 ── */}
+          {/* ── New settings tabs: shortcuts / git / terminal / browser ── */}
           {props.activeTab === "shortcuts" && (
             <ShortcutsSettings
               preferences={shortcutPrefs}
@@ -3478,8 +3471,8 @@ export function SettingsPage(props: {
 
               <div className="cli-group-header" style={{ marginTop: 24 }}>
                 <div className="cli-group-title-wrap">
-                  <h4>{t("settings.appearance.chat.sectionTitle", "聊天外观")}</h4>
-                  <span className="status-pill muted">{t("settings.appearance.chat.badge", "仅影响聊天与输入框")}</span>
+                  <h4>{t("settings.appearance.chat.sectionTitle")}</h4>
+                  <span className="status-pill muted">{t("settings.appearance.chat.badge")}</span>
                 </div>
               </div>
 
@@ -3487,15 +3480,15 @@ export function SettingsPage(props: {
                 <div className="bgfx-setting-stack" style={{ marginTop: 0 }}>
                   <div className="bgfx-setting-row" style={{ paddingTop: 0, borderTop: "none" }}>
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.chat.fontLabel", "字体")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.fontLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.chat.fontDesc", "选择字体，或输入本机已安装的字体名；未安装的字体不可选。")}
+                        {t("settings.appearance.chat.fontDesc")}
                       </div>
                     </div>
                     <div className="chat-font-select">
                       <InspectorCompactSelect
-                        ariaLabel={t("settings.appearance.chat.fontAria", "聊天字体")}
-                        popoverTitle={t("settings.appearance.chat.fontPopoverTitle", "选择聊天字体")}
+                        ariaLabel={t("settings.appearance.chat.fontAria")}
+                        popoverTitle={t("settings.appearance.chat.fontPopoverTitle")}
                         value={selectedFontValue}
                         options={fontOptions}
                         onChange={(value) => {
@@ -3513,9 +3506,9 @@ export function SettingsPage(props: {
                   {(customFontMode || isCustomFont) && (
                     <div className="bgfx-setting-row">
                       <div className="bgfx-setting-copy">
-                        <div className="bgfx-setting-label">{t("settings.appearance.chat.customFontLabel", "自定义字体名")}</div>
+                        <div className="bgfx-setting-label">{t("settings.appearance.chat.customFontLabel")}</div>
                         <div className="bgfx-setting-desc">
-                          {t("settings.appearance.chat.customFontDesc", "填写本机已安装字体在系统中的准确名称，留空则回退到系统默认")}
+                          {t("settings.appearance.chat.customFontDesc")}
                         </div>
                       </div>
                       <div className="bgfx-text-row" style={{ width: 260 }}>
@@ -3523,8 +3516,8 @@ export function SettingsPage(props: {
                           className="field-input-inline"
                           type="text"
                           maxLength={64}
-                          placeholder={t("settings.appearance.chat.customFontPlaceholder", "例如：Microsoft YaHei")}
-                          aria-label={t("settings.appearance.chat.customFontLabel", "自定义聊天字体名称")}
+                          placeholder={t("settings.appearance.chat.customFontPlaceholder")}
+                          aria-label={t("settings.appearance.chat.customFontLabel")}
                           value={fontNameDraft}
                           onChange={(e) => setFontNameDraft(e.target.value)}
                           onBlur={() => {
@@ -3541,7 +3534,7 @@ export function SettingsPage(props: {
                   )}
 
                   <div className="chat-font-preview-block">
-                    <div className="bgfx-setting-label">{t("settings.appearance.chat.fontPreviewLabel", "字体预览")}</div>
+                    <div className="bgfx-setting-label">{t("settings.appearance.chat.fontPreviewLabel")}</div>
                     <div
                       className="chat-font-preview"
                       style={{
@@ -3550,15 +3543,15 @@ export function SettingsPage(props: {
                         lineHeight: chatAppearance.lineHeight,
                       }}
                     >
-                      {t("settings.appearance.chat.fontPreviewLine1", "这段文字用于预览聊天字体 fontFamily")}
+                      {t("settings.appearance.chat.fontPreviewLine1")}
                       <br />
-                      {t("settings.appearance.chat.fontPreviewLine2", "较长回复会按所选宽度换行显示。")}
+                      {t("settings.appearance.chat.fontPreviewLine2")}
                     </div>
                   </div>
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.chat.fontSizeLabel", "文字大小")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.fontSizeLabel")}</div>
                       <div className="bgfx-setting-desc">
                         {t("settings.appearance.chat.fontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.fontSize, defaultValue: `消息、工具活动与输入框的字号，默认 ${DEFAULT_CHAT_APPEARANCE.fontSize}px` })}
                       </div>
@@ -3568,7 +3561,7 @@ export function SettingsPage(props: {
                       min={CHAT_FONT_SIZE_MIN}
                       max={CHAT_FONT_SIZE_MAX}
                       step={0.5}
-                      ariaLabel={t("settings.appearance.chat.fontSizeLabel", "聊天文字大小")}
+                      ariaLabel={t("settings.appearance.chat.fontSizeLabel")}
                       unit="px"
                       onCommit={(fontSize) => updateChatAppearance({ fontSize })}
                     />
@@ -3576,7 +3569,7 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.chat.codeFontSizeLabel", "代码文字大小")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.codeFontSizeLabel")}</div>
                       <div className="bgfx-setting-desc">
                         {t("settings.appearance.chat.codeFontSizeDesc", { size: DEFAULT_CHAT_APPEARANCE.codeFontSize, defaultValue: `代码块与行内代码的字号，默认 ${DEFAULT_CHAT_APPEARANCE.codeFontSize}px` })}
                       </div>
@@ -3586,7 +3579,7 @@ export function SettingsPage(props: {
                       min={CHAT_CODE_FONT_SIZE_MIN}
                       max={CHAT_CODE_FONT_SIZE_MAX}
                       step={0.5}
-                      ariaLabel={t("settings.appearance.chat.codeFontSizeLabel", "代码文字大小")}
+                      ariaLabel={t("settings.appearance.chat.codeFontSizeLabel")}
                       unit="px"
                       onCommit={(codeFontSize) => updateChatAppearance({ codeFontSize })}
                     />
@@ -3594,7 +3587,7 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.chat.lineHeightLabel", "行高")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.lineHeightLabel")}</div>
                       <div className="bgfx-setting-desc">
                         {t("settings.appearance.chat.lineHeightDesc", { value: DEFAULT_CHAT_APPEARANCE.lineHeight, defaultValue: `消息段落与列表的行间距，默认 ${DEFAULT_CHAT_APPEARANCE.lineHeight}` })}
                       </div>
@@ -3604,19 +3597,19 @@ export function SettingsPage(props: {
                       min={CHAT_LINE_HEIGHT_MIN}
                       max={CHAT_LINE_HEIGHT_MAX}
                       step={0.05}
-                      ariaLabel={t("settings.appearance.chat.lineHeightLabel", "聊天行高")}
+                      ariaLabel={t("settings.appearance.chat.lineHeightLabel")}
                       onCommit={(lineHeight) => updateChatAppearance({ lineHeight })}
                     />
                   </div>
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.chat.widthLabel", "宽度")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.widthLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.chat.widthDesc", "消息与输入框在宽窗格中可以扩展到的最大宽度")}
+                        {t("settings.appearance.chat.widthDesc")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.chat.widthLabel", "聊天阅读宽度")}>
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.chat.widthLabel")}>
                       {CHAT_READING_WIDTH_OPTIONS.map((opt) => {
                         // A dragged custom px width overrides the preset, so no
                         // preset is actively applied until it is cleared.
@@ -3638,8 +3631,8 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.chat.resetLabel", "重置聊天外观")}</div>
-                      <div className="bgfx-setting-desc">{t("settings.appearance.chat.resetDesc", "恢复上述默认设置")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.chat.resetLabel")}</div>
+                      <div className="bgfx-setting-desc">{t("settings.appearance.chat.resetDesc")}</div>
                     </div>
                     <button
                       type="button"
@@ -3651,7 +3644,7 @@ export function SettingsPage(props: {
                         setCustomFontMode(false);
                       }}
                     >
-                      {t("actions.reset", "重置")}
+                      {t("actions.reset")}
                     </button>
                   </div>
                 </div>
@@ -3661,7 +3654,7 @@ export function SettingsPage(props: {
                 <div className="cli-group-title-wrap">
                   <h4>{t("settings.appearance.bgfx.sectionTitle")}</h4>
                   <span className={`status-pill ${bgfxPrefs.enabled ? "ok" : "muted"}`}>
-                    {bgfxPrefs.enabled ? t("status.enabled", "已开启") : t("status.disabled", "已关闭")}
+                    {bgfxPrefs.enabled ? t("status.enabled") : t("status.disabled")}
                   </span>
                 </div>
               </div>
@@ -3744,7 +3737,7 @@ export function SettingsPage(props: {
                           disabled={!bgfxPrefs.text}
                           onClick={() => updateBgFxPrefs({ text: "" })}
                         >
-                          {t("actions.restoreDefault", "恢复默认")}
+                          {t("actions.restoreDefault")}
                         </button>
                       </div>
                     </div>
@@ -3877,11 +3870,11 @@ export function SettingsPage(props: {
                 style={{ marginTop: 24 }}
               >
                 <div className="cli-group-title-wrap">
-                  <h4>{t("settings.appearance.thought.sectionTitle", "思考自动翻译")}</h4>
+                  <h4>{t("settings.appearance.thought.sectionTitle")}</h4>
                   <span
                     className={`status-pill ${thoughtTranslationPrefs.enabled ? "ok" : "muted"}`}
                   >
-                    {thoughtTranslationPrefs.enabled ? t("status.enabled", "已开启") : t("status.disabled", "已关闭")}
+                    {thoughtTranslationPrefs.enabled ? t("status.enabled") : t("status.disabled")}
                   </span>
                 </div>
               </div>
@@ -3890,10 +3883,10 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">{t("settings.appearance.thought.enableTitle", "自动翻译思考过程")}</span>
+                      <span className="settings-card-title">{t("settings.appearance.thought.enableTitle")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      {t("settings.appearance.thought.enableDesc", "开启后，新建会话与当前会话展开的思考内容（含流式自动展开）会按以下默认配置自动翻译，无需每次重复确认。思考内容将发送给所选服务，可能包含私有代码或对话细节；匿名接口无需登录或 API Key，可能限流或拒绝请求。")}
+                      {t("settings.appearance.thought.enableDesc")}
                     </p>
                   </div>
                   <button
@@ -3904,7 +3897,7 @@ export function SettingsPage(props: {
                         enabled: !thoughtTranslationPrefs.enabled,
                       })
                     }
-                    aria-label={t("settings.appearance.thought.enableTitle", "切换思考自动翻译")}
+                    aria-label={t("settings.appearance.thought.enableTitle")}
                     aria-pressed={thoughtTranslationPrefs.enabled}
                   >
                     <span className="switch-knob" />
@@ -3914,12 +3907,12 @@ export function SettingsPage(props: {
                 <div className="bgfx-setting-stack">
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.thought.providerLabel", "翻译服务")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.thought.providerLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.thought.providerDesc", "思考自动翻译及手动点击“翻译思考”时默认使用的匿名翻译接口")}
+                        {t("settings.appearance.thought.providerDesc")}
                       </div>
                     </div>
-                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.thought.providerLabel", "思考翻译服务")}>
+                    <div className="bgfx-seg-group" role="group" aria-label={t("settings.appearance.thought.providerLabel")}>
                       {THOUGHT_TRANSLATION_PROVIDERS.map((opt) => {
                         const active = thoughtTranslationPrefs.provider === opt.value;
                         return (
@@ -3941,15 +3934,15 @@ export function SettingsPage(props: {
 
                   <div className="bgfx-setting-row">
                     <div className="bgfx-setting-copy">
-                      <div className="bgfx-setting-label">{t("settings.appearance.thought.targetLabel", "目标语言")}</div>
+                      <div className="bgfx-setting-label">{t("settings.appearance.thought.targetLabel")}</div>
                       <div className="bgfx-setting-desc">
-                        {t("settings.appearance.thought.targetDesc", "翻译思考过程时默认输出的目标语言")}
+                        {t("settings.appearance.thought.targetDesc")}
                       </div>
                     </div>
                     <div className="thought-settings-select">
                       <InspectorCompactSelect
-                        ariaLabel={t("settings.appearance.thought.targetLabel", "思考翻译目标语言")}
-                        popoverTitle={t("settings.appearance.thought.targetLabel", "选择目标语言")}
+                        ariaLabel={t("settings.appearance.thought.targetLabel")}
+                        popoverTitle={t("settings.appearance.thought.targetLabel")}
                         value={thoughtTranslationPrefs.target}
                         options={Object.entries(THOUGHT_TRANSLATION_LANGUAGES).map(
                           ([key, name]) => ({
@@ -3970,8 +3963,8 @@ export function SettingsPage(props: {
                 style={{ marginTop: 24 }}
               >
                 <div className="cli-group-title-wrap">
-                  <h4>{t("settings.appearance.composer.sectionTitle", "输入框辅助")}</h4>
-                  <span className="status-pill muted">{t("settings.appearance.composer.badge", "模型调用 · 可随时关闭")}</span>
+                  <h4>{t("settings.appearance.composer.sectionTitle")}</h4>
+                  <span className="status-pill muted">{t("settings.appearance.composer.badge")}</span>
                 </div>
               </div>
 
@@ -3979,17 +3972,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">{t("settings.appearance.composer.suggestionsTitle", "下一步建议")}</span>
+                      <span className="settings-card-title">{t("settings.appearance.composer.suggestionsTitle")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      {t("settings.appearance.composer.suggestionsDesc", "每轮 Bot 回复结束后，根据最近对话与刚改动的文件生成 1–4 条可点击的后续动作。点击只填入输入框，不会直接发送。最近对话与文件路径会发送给你当前会话使用的模型；同一会话同一时间只生成一次。")}
+                      {t("settings.appearance.composer.suggestionsDesc")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${composerAssistPrefs.suggestions ? "on" : ""}`}
                     onClick={() => void updateComposerAssist({ suggestions: !composerAssistPrefs.suggestions })}
-                    aria-label={t("settings.appearance.composer.suggestionsTitle", "切换下一步建议")}
+                    aria-label={t("settings.appearance.composer.suggestionsTitle")}
                     aria-pressed={composerAssistPrefs.suggestions}
                   >
                     <span className="switch-knob" />
@@ -4001,17 +3994,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">{t("settings.appearance.composer.enhanceTitle", "提示词增强")}</span>
+                      <span className="settings-card-title">{t("settings.appearance.composer.enhanceTitle")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      {t("settings.appearance.composer.enhanceDesc", "在输入框按 Ctrl+J 或点 ✦ 按钮，把含糊草稿改写成更清晰的提示词，并结合上下文补全指代。结果先以「原草稿 / 增强后」对比展示，由你决定是否替换，绝不会自动改写输入框。")}
+                      {t("settings.appearance.composer.enhanceDesc")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${composerAssistPrefs.enhance ? "on" : ""}`}
                     onClick={() => void updateComposerAssist({ enhance: !composerAssistPrefs.enhance })}
-                    aria-label={t("settings.appearance.composer.enhanceTitle", "切换提示词增强")}
+                    aria-label={t("settings.appearance.composer.enhanceTitle")}
                     aria-pressed={composerAssistPrefs.enhance}
                   >
                     <span className="switch-knob" />
@@ -4023,17 +4016,17 @@ export function SettingsPage(props: {
                 <div className="settings-card-head">
                   <div>
                     <div className="settings-card-title-row">
-                      <span className="settings-card-title">{t("settings.appearance.composer.ghostTitle", "打字时文末补全")}</span>
+                      <span className="settings-card-title">{t("settings.appearance.composer.ghostTitle")}</span>
                     </div>
                     <p className="settings-card-desc">
-                      {t("settings.appearance.composer.ghostDesc", "输入途中在文末显示淡色续写，按 Tab 接受。完全基于规则匹配、不调用模型，命中率低且容易干扰输入，默认关闭。")}
+                      {t("settings.appearance.composer.ghostDesc")}
                     </p>
                   </div>
                   <button
                     type="button"
                     className={`switch-btn ${composerAssistPrefs.ghostCompletion ? "on" : ""}`}
                     onClick={() => void updateComposerAssist({ ghostCompletion: !composerAssistPrefs.ghostCompletion })}
-                    aria-label={t("settings.appearance.composer.ghostTitle", "切换打字时文末补全")}
+                    aria-label={t("settings.appearance.composer.ghostTitle")}
                     aria-pressed={composerAssistPrefs.ghostCompletion}
                   >
                     <span className="switch-knob" />
@@ -4043,7 +4036,7 @@ export function SettingsPage(props: {
             </div>
           )}
 
-          {/* ── Tab 6: 存储与路径 ── */}
+          {/* ── Tab 6: Storage & Paths ── */}
           {props.activeTab === "storage" && (() => {
             const platform = props.systemInfo?.platform;
             const savedDefault = props.systemInfo?.settings.defaultWorkspaceRoot ?? "";
@@ -4169,7 +4162,7 @@ export function SettingsPage(props: {
                 </div>
               </div>
 
-              {/* 1. 工作区解析：全页唯一的设置项，视觉最重 */}
+              {/* 1. Workspace resolution: primary setting */}
               <div className="settings-card storage-card">
                 <div className="settings-card-head">
                   <div>
@@ -4300,7 +4293,7 @@ export function SettingsPage(props: {
                 )}
               </div>
 
-              {/* 2. 数据目录结构：只读，默认折叠 */}
+              {/* 2. Data directory structure: read-only, collapsed by default */}
               <div className="settings-card" style={{ marginTop: 14 }}>
                 <button
                   type="button"
@@ -4350,7 +4343,7 @@ export function SettingsPage(props: {
                 </Collapsible>
               </div>
 
-              {/* 3. 服务与诊断：端点、版本与一键复制 */}
+              {/* 3. Service & diagnostics: endpoints, version, and copy */}
               <div className="settings-card" style={{ marginTop: 14 }}>
                 <div className="settings-card-head">
                   <div>
@@ -4405,7 +4398,7 @@ export function SettingsPage(props: {
         </section>
       </div>
 
-      {/* ── MCP 添加目录弹窗 ── */}
+      {/* ── MCP catalog modal ── */}
       {showMcpCatalog && (
         <AddMcpCatalogModal
           existingNames={existingMcpNames}
@@ -4415,7 +4408,7 @@ export function SettingsPage(props: {
         />
       )}
 
-      {/* ── 自定义 MCP 服务器弹窗 ── */}
+      {/* ── Custom MCP server modal ── */}
       {showCustomMcpModal && (
         <CustomMcpModal
           editingServer={editingMcpServer}

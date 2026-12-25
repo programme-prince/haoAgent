@@ -18,6 +18,7 @@ import {
 } from "@haoagent/shared";
 import { IconCheck, IconChevronDown, IconSearch } from "../icons.js";
 import { ModelBrandIcon } from "./ModelBrandIcon.js";
+import { localizeCodedText } from "../i18n/daemon-compat.js";
 import { getOrchestratorOptions, OrchestratorPicker, orchestratorSummary } from "./OrchestratorPicker.js";
 
 const EFFORT_SPARKS = [
@@ -466,12 +467,13 @@ export function ModelPicker(props: {
     const isHidden = Boolean(gov?.hidden);
     const customNote = gov?.note?.trim() || "";
     const targetEffort = resolveEffortForModel(m, effectiveRuntimeType, activeEffort);
+    const localizedDesc = localizeCodedText(m.descriptionCode, m.descriptionParams, m.description).trim();
     const cleanDesc =
       customNote ||
-      (m.description &&
-      m.description.trim().toLowerCase() !== m.id.trim().toLowerCase() &&
-      m.description.trim().toLowerCase() !== m.label.trim().toLowerCase()
-        ? m.description.trim()
+      (localizedDesc &&
+      localizedDesc.toLowerCase() !== m.id.trim().toLowerCase() &&
+      localizedDesc.toLowerCase() !== m.label.trim().toLowerCase()
+        ? localizedDesc
         : "");
 
     return (

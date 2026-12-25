@@ -4,6 +4,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { CreateRemoteHostInputSchema, unsafeProxyCommand, type RemoteHost, type SshConfigHost } from "@haoagent/shared";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
 import { SshError } from "./ssh-errors.js";
 import { sshPattern, type HostKeyOptions } from "./ssh-host-keys.js";
 
@@ -261,9 +262,18 @@ function resolveFields(nodes: Directive[], alias: string, home: string, override
  * Disable all on-disk settings, then resolve only validated scalar options, without a shell. */
 async function nativeHostName(config: SshConfigHost): Promise<string> {
   if (!/^[\w.:%-]+$/.test(config.host) || !/^[\w.:%-]+$/.test(config.configHost)) return config.host;
-  const ssh = process.platform === "win32"
-    ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe")
-    : "/usr/bin/ssh";
+  const override = process.env.HAOAGENT_SYSTEM_SSH_PATH?.trim();
+  const extraDirs = process.platform === "win32"
+    ? [
+        path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH"),
+        path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin"),
+      ]
+    : [];
+  const ssh = override
+    || locateLocalExecutables("ssh", { extraDirs })[0]
+    || (process.platform === "win32"
+      ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "OpenSSH", "ssh.exe")
+      : "/usr/bin/ssh");
   try {
     const { stdout } = await run(ssh, ["-F", "none", "-G", "-o", "HostName=" + config.host, "-p", String(config.port),
       "--", config.configHost], { windowsHide: true, timeout: 5000, maxBuffer: 256 * 1024 });

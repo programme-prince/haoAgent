@@ -33,6 +33,8 @@ export class AcpAdapter implements AgentRuntimeAdapter {
         ...meta,
         available: false,
         hint: `未检测到 ACP 可执行文件 (${bin})，可安装 @agentclientprotocol/claude-agent-acp 或配置自定义路径`,
+        hintCode: "runtime.hint.acpNotFound",
+        hintParams: { bin },
       };
     }
   }

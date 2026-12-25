@@ -21,6 +21,7 @@ import {
   type UpdateAiAccountInput,
   type UpdateAiAccountsSettingsInput,
   type UpsertCustomApiAccountInput,
+  CodedError,
 } from "@haoagent/shared";
 import {
   buildCustomApiLaunchEnv,
@@ -869,7 +870,7 @@ export class AiAccountStore {
     const resolvedTarget = path.resolve(targetPath);
     const rel = path.relative(resolvedRoot, resolvedTarget);
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-      throw new Error(`账号目录超出托管范围: ${targetPath}`);
+      throw new CodedError("core.accountDirOutOfBounds", { path: targetPath }, 400);
     }
   }
 
@@ -1620,7 +1621,7 @@ export class AiAccountStore {
 
     if (options?.accountId) {
       const existing = this.state.accounts[provider].find((a) => a.id === options.accountId);
-      if (!existing) throw new Error("未找到指定的托管账号");
+      if (!existing) throw new CodedError("core.managedAccountNotFound", undefined, 404);
       if (!existing.homeDir) {
         existing.homeDir = this.buildManagedHomePath(provider, existing.id);
       }
@@ -1863,7 +1864,7 @@ export class AiAccountStore {
     // OpenCode (only allow importing non-OAuth provider key configs)
     const systemParsed = this.parseSystemOpenCodeAuth();
     if (systemParsed.authState === "unauthenticated") {
-      throw new Error("系统默认 OpenCode 凭证为空，无法导入。");
+      throw new CodedError("core.openCodeDefaultCredsEmpty", undefined, 400);
     }
     if (systemParsed.hasOfficialOAuth) {
       throw new Error(
@@ -1916,7 +1917,7 @@ export class AiAccountStore {
     accountId?: string
   ): Promise<AiAccountRecord> {
     if (!PROVIDER_META[provider].supportsCustomApi) {
-      throw new Error(`${PROVIDER_META[provider].displayName} 暂不支持第三方 API 接入`);
+      throw new CodedError("core.thirdPartyApiUnsupported", { provider: PROVIDER_META[provider].displayName }, 400);
     }
     const baseUrl = normalizeCustomBaseUrl(input.baseUrl);
     const displayName = input.displayName.trim();
@@ -1932,9 +1933,9 @@ export class AiAccountStore {
     let originalHomeDir: string | undefined;
     if (accountId) {
       const found = this.state.accounts[provider].find((a) => a.id === accountId);
-      if (!found) throw new Error("未找到指定的 AI 账户");
+      if (!found) throw new CodedError("core.aiAccountNotFound", undefined, 404);
       if (found.accountKind !== "custom-api") {
-        throw new Error("该账户为官方登录账户，不能按第三方 API 配置编辑");
+        throw new CodedError("core.officialAccountNotEditable", undefined, 400);
       }
       originalHomeDir = found.homeDir;
       if (!found.homeDir) {
@@ -1974,7 +1975,7 @@ export class AiAccountStore {
     const incomingKey = input.apiKey?.trim() ?? "";
     const effectiveKey = incomingKey || existingStored?.apiKey || "";
     if (!effectiveKey) {
-      throw new Error("请填写 API Key");
+      throw new CodedError("core.apiKeyRequired", undefined, 400);
     }
 
     const stored: StoredCustomApiConfig = {
@@ -2050,7 +2051,7 @@ export class AiAccountStore {
     input: TestCustomApiConnectionInput
   ): Promise<AiCustomApiTestResult> {
     if (!PROVIDER_META[provider].supportsCustomApi) {
-      throw new Error(`${PROVIDER_META[provider].displayName} 暂不支持第三方 API 接入`);
+      throw new CodedError("core.thirdPartyApiUnsupported", { provider: PROVIDER_META[provider].displayName }, 400);
     }
     let stored: StoredCustomApiConfig | null = null;
     if (input.accountId) {
@@ -2103,7 +2104,7 @@ export class AiAccountStore {
 
     const account = this.state.accounts[provider].find((a) => a.id === accountId);
     if (!account) {
-      throw new Error("未找到指定的 AI 账户");
+      throw new CodedError("core.aiAccountNotFound", undefined, 404);
     }
 
     if (provider === "antigravity") {
@@ -2116,7 +2117,7 @@ export class AiAccountStore {
       const { vault, live, matched } = await this.reconcileAntigravityLive();
       const entry = vault.entries[accountId];
       if (!entry) {
-        throw new Error("该 Antigravity 账号缺少已保存的凭证快照，请重新登录并保存。");
+        throw new CodedError("core.antigravitySnapshotMissing", undefined, 400);
       }
       // Step 2: Only write native store if target differs from current live credential, guarded by CAS!
       if (!matched || matched.id !== accountId || live?.contents !== entry.credentials) {
@@ -2139,7 +2140,7 @@ export class AiAccountStore {
   ): AiAccountRecord {
     const account = this.state.accounts[provider].find((a) => a.id === accountId);
     if (!account) {
-      throw new Error("未找到指定的 AI 账户");
+      throw new CodedError("core.aiAccountNotFound", undefined, 404);
     }
     if (patch.displayName !== undefined) {
       account.displayName = patch.displayName ? patch.displayName.trim() || null : null;

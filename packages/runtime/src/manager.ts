@@ -1,4 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { execCli, spawnCli } from "./shared/process.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -166,6 +168,8 @@ export interface RuntimeLoginResult {
   launched: boolean;
   command: string;
   message: string;
+  messageCode?: string;
+  messageParams?: Record<string, string | number>;
   mode?: RuntimeLoginMode;
   accountId?: string;
   sessionId?: string;
@@ -381,6 +385,46 @@ export function buildWindowsLoginScript(title: string, fullCmd: string): string 
   ].join("\r\n");
 }
 
+const LINUX_TERMINALS: Array<{ bin: string; buildArgs: (title: string, command: string, args: string[]) => string[] }> = [
+  { bin: "xdg-terminal-exec", buildArgs: (_title, command, args) => [command, ...args] },
+  { bin: "gnome-terminal", buildArgs: (title, command, args) => [`--title=${title}`, "--", command, ...args] },
+  { bin: "konsole", buildArgs: (title, command, args) => ["-p", `tabtitle=${title}`, "-e", command, ...args] },
+  { bin: "xfce4-terminal", buildArgs: (title, command, args) => [`--title=${title}`, "-x", command, ...args] },
+  { bin: "kitty", buildArgs: (title, command, args) => ["--title", title, command, ...args] },
+  { bin: "alacritty", buildArgs: (title, command, args) => ["--title", title, "-e", command, ...args] },
+  { bin: "wezterm", buildArgs: (_title, command, args) => ["start", "--", command, ...args] },
+  { bin: "x-terminal-emulator", buildArgs: (_title, command, args) => ["-e", command, ...args] },
+];
+
+export async function launchLinuxVisibleTerminal(
+  title: string,
+  command: string,
+  args: string[],
+  extraEnv?: Record<string, string>,
+  locator: (bin: string) => string | undefined = (bin) => locateLocalExecutables(bin)[0],
+): Promise<boolean> {
+  for (const candidate of LINUX_TERMINALS) {
+    const resolved = locator(candidate.bin);
+    if (!resolved) continue;
+    try {
+      const child = spawn(resolved, candidate.buildArgs(title, command, args), {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, ...extraEnv },
+      });
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      child.unref();
+      return true;
+    } catch {
+      // Try next terminal emulator candidate.
+    }
+  }
+  return false;
+}
+
 function launchWindowsVisibleTerminal(
   title: string,
   fullCmd: string,
@@ -562,10 +606,8 @@ export class RuntimeManager {
     }
     const result = { registry: DEFAULT_NPM_REGISTRY, scoped: {} as Record<string, string> };
     try {
-      const { stdout } = await execFileAsync("npm", ["config", "list", "--json"], {
-        shell: process.platform === "win32",
+      const { stdout } = await execCli("npm", ["config", "list", "--json"], {
         timeout: 4000,
-        windowsHide: true,
         maxBuffer: 1024 * 1024,
       });
       const parsed = JSON.parse(stdout) as Record<string, unknown>;
@@ -1049,18 +1091,29 @@ export class RuntimeManager {
 
   private formatLoginResult(session: ActiveLoginSession): RuntimeLoginResult {
     let message: string;
+    let messageCode: string;
+    let messageParams: Record<string, string | number> | undefined;
     if (session.status === "success") {
       message = `「${session.title}」已完成授权登录。`;
+      messageCode = "runtime.login.terminalSuccess";
+      messageParams = { title: session.title };
     } else if (session.status === "cancelled") {
       message = `已取消「${session.title}」。`;
+      messageCode = "runtime.login.terminalCancelled";
+      messageParams = { title: session.title };
     } else if (session.status === "failed") {
       message = `「${session.title}」未完成，请查看输出日志或重试。`;
+      messageCode = "runtime.login.terminalFailed";
+      messageParams = { title: session.title };
     } else if (session.loginUrl) {
       message = session.userCode
         ? `已生成登录链接与一次性验证码，请打开链接完成授权。`
         : `已生成登录链接，请点击下方链接在浏览器中完成授权。`;
+      messageCode = session.userCode ? "runtime.login.linkWithCode" : "runtime.login.linkReady";
     } else {
       message = `正在启动「${session.title}」并等待登录链接…`;
+      messageCode = "runtime.login.starting";
+      messageParams = { title: session.title };
     }
     return {
       ok: session.status !== "failed",
@@ -1070,6 +1123,8 @@ export class RuntimeManager {
       sessionId: session.id,
       status: session.status,
       loginUrl: session.loginUrl,
+      messageCode,
+      ...(messageParams ? { messageParams } : {}),
       userCode: session.userCode,
       command: session.command,
       output: session.output.trim(),
@@ -1147,12 +1202,19 @@ export class RuntimeManager {
           );
           child.unref();
         } else {
-          const child = spawn(resolvedBin, args, {
-            detached: true,
-            stdio: "ignore",
-            env: { ...process.env, ...extraEnv },
-          });
-          child.unref();
+          const launched = await launchLinuxVisibleTerminal(spec.title, resolvedBin, args, extraEnv);
+          if (!launched) {
+            return {
+              ok: false,
+              launched: false,
+              mode: "terminal",
+              accountId: options?.accountId,
+              status: "failed",
+              command: copyableCmd,
+              message: `未检测到可用的 Linux 终端模拟器（已尝试 xdg-terminal-exec / gnome-terminal / konsole / xfce4-terminal / kitty / alacritty / wezterm / x-terminal-emulator）。请复制下方命令在终端中手动执行。`,
+              messageCode: "runtime.login.noLinuxTerminal",
+            };
+          }
         }
         return {
           ok: true,
@@ -1162,8 +1224,11 @@ export class RuntimeManager {
           status: "waiting",
           command: copyableCmd,
           message: `已启动「${spec.title}」终端窗口，请在弹出的终端或浏览器中完成授权，完成后点击下方「已完成登录，刷新状态」。`,
+          messageCode: "runtime.login.terminalLaunched",
+          messageParams: { title: spec.title },
         };
       } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
         return {
           ok: false,
           launched: false,
@@ -1171,7 +1236,9 @@ export class RuntimeManager {
           accountId: options?.accountId,
           status: "failed",
           command: copyableCmd,
-          message: `启动登录终端失败：${err instanceof Error ? err.message : String(err)}。你也可以复制下方命令到任意终端手动执行。`,
+          message: `启动登录终端失败：${detail}。你也可以复制下方命令到任意终端手动执行。`,
+          messageCode: "runtime.login.terminalLaunchFailed",
+          messageParams: { detail },
         };
       }
     }
@@ -1181,9 +1248,7 @@ export class RuntimeManager {
 
     let child: ChildProcess;
     try {
-      child = spawn(resolvedBin, args, {
-        shell: useShell,
-        windowsHide: true,
+      child = spawnCli(resolvedBin, args, {
         stdio: ["pipe", "pipe", "pipe"],
         env: {
           ...process.env,
@@ -1202,6 +1267,8 @@ export class RuntimeManager {
         status: "failed",
         command: fullCmd,
         message: `启动登录失败：${err instanceof Error ? err.message : String(err)}`,
+        messageCode: "runtime.login.startFailed",
+        messageParams: { detail: err instanceof Error ? err.message : String(err) },
       };
     }
 

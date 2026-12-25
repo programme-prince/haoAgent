@@ -51,8 +51,10 @@ import {
   remainingPercent,
 } from "./ai-account-shared.js";
 import { CustomApiAccountModal } from "./CustomApiAccountModal.js";
+import { QuotaRing } from "./QuotaRing.js";
 import {
   localizeAuthDetail,
+  localizeCodedText,
   localizePlanLabel,
   localizeProviderSubtitle,
 } from "../i18n/daemon-compat.js";
@@ -181,12 +183,19 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
     }
   }, [onToast, t]);
 
+  const applyQuotaSnapshot = useCallback((data: AiAccountsSnapshot) => {
+    setSnapshot(data);
+    window.dispatchEvent(new CustomEvent("haoagent:accounts-updated", {
+      detail: { reason: "quota", snapshot: data },
+    }));
+  }, []);
+
   const handleRefreshProviderQuota = useCallback(
     async (provider: AiAccountProvider, force = true) => {
       setQuotaLoading((prev) => ({ ...prev, [provider]: true }));
       try {
         const data = await api.refreshProviderQuota(provider, { force });
-        setSnapshot(data);
+        applyQuotaSnapshot(data);
         if (force) onToast(t("panel.toasts.quotaRefreshed"));
       } catch (err) {
         if (force) {
@@ -196,7 +205,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         setQuotaLoading((prev) => ({ ...prev, [provider]: false }));
       }
     },
-    [onToast, t]
+    [applyQuotaSnapshot, onToast, t]
   );
 
   useEffect(() => {
@@ -204,10 +213,15 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       // Gently fetch/hydrate cached quotas on open (honors 2-min backend TTL)
       void api
         .refreshAllAiAccountsQuota(false)
-        .then((data) => setSnapshot(data))
+        .then((data) => applyQuotaSnapshot(data))
         .catch(() => {});
     });
-    const onExternalUpdate = () => {
+    const onExternalUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ reason?: string; snapshot?: AiAccountsSnapshot } | undefined>).detail;
+      if (detail?.reason === "quota" && detail.snapshot) {
+        setSnapshot(detail.snapshot);
+        return;
+      }
       void loadSnapshot(true);
     };
     window.addEventListener("haoagent:accounts-updated", onExternalUpdate);
@@ -218,7 +232,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
       }
       pollTimersRef.current = {};
     };
-  }, [loadSnapshot]);
+  }, [applyQuotaSnapshot, loadSnapshot]);
 
   const stopPolling = useCallback((provider: AiAccountProvider) => {
     const timer = pollTimersRef.current[provider];
@@ -302,7 +316,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
         await onRefreshRuntimes(true);
         onToast(t("panel.toasts.loginDone"));
       } else if (result.mode === "terminal") {
-        onToast(result.message);
+        onToast(localizeCodedText(result.messageCode, result.messageParams, result.message));
       }
     } catch (err) {
       onToast(t("panel.toasts.loginStartFailed", { error: err instanceof Error ? err.message : String(err) }));
@@ -343,7 +357,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
           // Profile / balance is best-effort; the imported account itself is already saved.
         }
       }
-      setSnapshot(latestSnapshot);
+      applyQuotaSnapshot(latestSnapshot);
       await onRefreshRuntimes(true);
       onToast(
         provider === "antigravity"
@@ -597,7 +611,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                 api.refreshAllAiAccountsQuota(true),
                 onRefreshRuntimes(true),
               ]);
-              setSnapshot(data);
+              applyQuotaSnapshot(data);
               onToast(t("panel.toasts.refreshAllDone"));
             } catch (err) {
               onToast(t("panel.toasts.refreshFailed", { error: err instanceof Error ? err.message : String(err) }));
@@ -683,13 +697,13 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                               <span className="ai-header-quota-amount">{formatQuotaAmount(b)}</span>
                             ) : (
                               <>
-                                <span className="ai-header-quota-bar">
-                                  <span
-                                    className={`ai-quota-fill ${quotaTone(b.usedPercent)}`}
-                                    style={{ width: `${remainingPercent(b)}%` }}
-                                  />
-                                </span>
                                 <span className="ai-header-quota-pct">{t("panel.quota.remaining", { percent: formatRemainingPercent(b) })}</span>
+                                <QuotaRing
+                                  percent={remainingPercent(b)}
+                                  tone={quotaTone(b.usedPercent)}
+                                  size={15}
+                                  strokeWidth={2.6}
+                                />
                               </>
                             )}
                           </div>
@@ -824,7 +838,7 @@ export const AiAccountsPanel: React.FC<AiAccountsPanelProps> = ({
                             <IconClose size={13} />
                           </button>
                         </div>
-                        <p className="ai-account-login-msg">{activeLogin.message}</p>
+                        <p className="ai-account-login-msg">{localizeCodedText(activeLogin.messageCode, activeLogin.messageParams, activeLogin.message)}</p>
 
                         {activeLogin.mode === "terminal" && activeLogin.command && (
                           <div className="ai-account-cmd-box">

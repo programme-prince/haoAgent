@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { i18n } from "../i18n/index.js";
 import {
   getModelReasoningEffortOptions,
   getReasoningEffortMeta,
@@ -224,7 +225,7 @@ export function AutomationsPanel(props: {
   const describeSchedule = (a: AutomationRecord) => {
     if (a.triggerType === "once") {
       return t("automations.schedule.once", {
-        time: a.runAt ? new Date(a.runAt).toLocaleString() : "-",
+        time: a.runAt ? new Date(a.runAt).toLocaleString(i18n.language) : "-",
       });
     }
     if (a.triggerType === "interval") {
@@ -481,7 +482,7 @@ export function AutomationsPanel(props: {
                 {a.nextRunAt && a.enabled && (
                   <div className="auto-meta is-muted">
                     {t("automations.card.nextRun", {
-                      time: new Date(a.nextRunAt).toLocaleString(),
+                      time: new Date(a.nextRunAt).toLocaleString(i18n.language),
                     })}
                   </div>
                 )}
@@ -530,7 +531,7 @@ export function AutomationsPanel(props: {
                             <div className="auto-run-head">
                               <span className="pill-tag">{getRunStatusLabel(run.status)}</span>
                               <span className="auto-run-time">
-                                {new Date(run.startedAt).toLocaleString()}
+                                {new Date(run.startedAt).toLocaleString(i18n.language)}
                               </span>
                             </div>
                             {run.summary && (

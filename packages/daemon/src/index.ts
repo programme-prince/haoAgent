@@ -1,6 +1,14 @@
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@haoagent/shared";
+import { loadLoginShellPath, mergePathLists } from "@haoagent/shared/local-executable";
 import { parsePrivacyKeyString } from "@haoagent/memory";
 import { startDaemonServer, type DaemonInstance } from "./server.js";
+
+if (process.platform !== "win32") {
+  const loginPath = loadLoginShellPath();
+  if (loginPath) {
+    process.env.PATH = mergePathLists(process.env.PATH ?? "", loginPath, process.platform);
+  }
+}
 
 export * from "./server.js";
 export * from "./db/schema.js";
@@ -18,6 +26,12 @@ const isMain =
   import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").replace(/^([A-Za-z]):/, "/$1:"));
 
 if (isMain || process.env.HAOAGENT_RUN_DAEMON === "1") {
+  if (process.platform !== "win32") {
+    const loginPath = loadLoginShellPath();
+    if (loginPath) {
+      process.env.PATH = mergePathLists(process.env.PATH ?? "", loginPath, process.platform);
+    }
+  }
   const host = process.env.HAOAGENT_HOST || DEFAULT_DAEMON_HOST;
   const port = Number(process.env.HAOAGENT_PORT || DEFAULT_DAEMON_PORT);
 

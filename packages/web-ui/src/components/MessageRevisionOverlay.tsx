@@ -63,7 +63,7 @@ function clampPopoverPosition(
 function formatRevisionTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" });
 }
 
 function interpolate(template: string, vars?: Record<string, string | number>): string {

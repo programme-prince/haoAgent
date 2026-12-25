@@ -18,6 +18,7 @@ import {
   IconZap,
 } from "../icons.js";
 import { pendingActionable } from "../notifications.js";
+import { localizeNotification } from "../i18n/localize-notification.js";
 
 function formatRelativeTime(iso: string, t: TFunction<"projects">): string {
   const ts = Date.parse(iso);
@@ -279,13 +280,16 @@ export function NotificationCenter(props: {
               >
                 <div className={`notif-item-icon ${toneClass}`}>{icon}</div>
                 <div className="notif-item-content">
+                  {(() => {
+                    const localized = localizeNotification(n);
+                    return (
                   <button
                     type="button"
                     className="notif-item-main"
                     onClick={() => openItem(n)}
                   >
                     <div className="notif-item-top">
-                      <span className="notif-item-title">{n.title}</span>
+                      <span className="notif-item-title">{localized.title}</span>
                       <span className="notif-item-meta">
                         {n.channelId && mutedSet.has(n.channelId) && (
                           <span title={t("notifications.mutedFlagTitle")} className="notif-muted-flag">
@@ -296,8 +300,10 @@ export function NotificationCenter(props: {
                         {!n.readAt && <span className="notif-unread-dot" aria-label={t("notifications.unreadAria")} />}
                       </span>
                     </div>
-                    {n.body && <div className="notif-item-body">{n.body}</div>}
+                    {localized.body && <div className="notif-item-body">{localized.body}</div>}
                   </button>
+                    );
+                  })()}
 
                   {isActionable && n.kind === "approval_requested" && (!ownsSession(n.channelId) || n.meta.question === true || n.body === "AskUserQuestion" ? (
                     <div className="notif-item-actions"><button type="button" className="btn xs" onClick={() => openItem(n)}>{t("notifications.goAnswer")}</button></div>

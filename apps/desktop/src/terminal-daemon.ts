@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -220,13 +221,13 @@ function scheduleIdleCheck(): void {
 }
 
 function startSession(options: DaemonStartPayload, socket: net.Socket): void {
-  if (options.shell === "ssh" || options.hostId !== undefined) throw new Error("本地 PTY 守护进程不接受远程终端");
+  if (options.shell === "ssh" || options.hostId !== undefined) throw new Error(dtCurrent("terminal.localDaemonNoRemote"));
   if (sessions.has(options.id) && sessions.get(options.id)!.status === "running") {
-    throw new Error("终端 ID 已存在");
+    throw new Error(dtCurrent("terminal.idExists"));
   }
   const maxAllowed = Math.max(4, Math.min(256, options.maxTerminals ?? 32));
   if (countRunning() >= maxAllowed) {
-    throw new Error(`请先关闭不再使用的终端（最多 ${maxAllowed} 个）`);
+    throw new Error(dtCurrent("terminal.tooMany"));
   }
 
   const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as NodeJS.ProcessEnv;

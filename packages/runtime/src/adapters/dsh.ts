@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { probeCliBinary } from "../shared/process.js";
+import { locateLocalExecutables } from "@haoagent/shared/local-executable";
+import { execCli, probeCliBinary } from "../shared/process.js";
 import { StdioJsonRpcClient } from "../jsonrpc/stdio-client.js";
 import {
   RUNTIME_METADATA,
@@ -352,6 +353,10 @@ function desktopExecutableInInstallDir(dir: string): string | undefined {
     if (fs.existsSync(app)) return app;
     return undefined;
   }
+  for (const name of ["deepseek-harness", "DeepSeek Harness", "DeepSeekHarness.AppImage", "deepseek-harness.AppImage"]) {
+    const candidate = path.join(dir, name);
+    if (isExistingFile(candidate)) return candidate;
+  }
   return undefined;
 }
 
@@ -539,22 +544,10 @@ async function toAbsoluteMcpCommand(command: string): Promise<string> {
   if (path.isAbsolute(trimmed)) return trimmed;
   const cached = commandPathCache.get(trimmed);
   if (cached) return cached;
-  try {
-    const locateCmd = process.platform === "win32" ? "where" : "which";
-    const { stdout } = await execFileAsync(locateCmd, [trimmed], {
-      shell: process.platform === "win32",
-      timeout: 5000,
-      windowsHide: true,
-    });
-    const candidates = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const winner =
-      candidates.find((line) => /\.(exe|cmd|bat)$/i.test(line)) ?? candidates[0];
-    if (winner && fs.existsSync(winner)) {
-      commandPathCache.set(trimmed, winner);
-      return winner;
-    }
-  } catch {
-    // Fall through: keep the original command; DSH will surface its own validation error.
+  const winner = locateLocalExecutables(trimmed)[0];
+  if (winner) {
+    commandPathCache.set(trimmed, winner);
+    return winner;
   }
   return command;
 }
@@ -860,6 +853,8 @@ export class DshAdapter implements AgentRuntimeAdapter {
         models: getCachedDshModels(explicit),
         available: false,
         hint: `未检测到 DeepSeek Harness CLI (${displayBin})。请先安装 DeepSeek Harness 桌面端，或在设置中填写 dsh.cmd / 完整路径。`,
+        hintCode: "runtime.hint.dshNotFound",
+        hintParams: { bin: displayBin },
       };
     }
     const meta = {
@@ -873,10 +868,8 @@ export class DshAdapter implements AgentRuntimeAdapter {
     };
 
     try {
-      const { stdout, stderr } = await execFileAsync(probe.probedBin, [...DSH_DEFAULT_ARGS, "--help"], {
-        shell: process.platform === "win32",
+      const { stdout, stderr } = await execCli(probe.probedBin, [...DSH_DEFAULT_ARGS, "--help"], {
         timeout: 5000,
-        windowsHide: true,
         maxBuffer: 1024 * 1024,
         env: env ? { ...process.env, ...env } : process.env,
       });
@@ -888,6 +881,7 @@ export class DshAdapter implements AgentRuntimeAdapter {
           version: probe.version,
           binaryPath: probe.binaryPath,
           hint: "检测到 dsh 命令，但 --profile acp 帮助信息与预期不符，请升级 DeepSeek Harness。",
+          hintCode: "runtime.hint.dshAcpHelpMismatch",
         };
       }
     } catch (error) {
@@ -898,6 +892,8 @@ export class DshAdapter implements AgentRuntimeAdapter {
         version: probe.version,
         binaryPath: probe.binaryPath,
         hint: `检测到 dsh (${probe.version})，但 ACP 服务不可用（${stripQuotes(probe.probedBin)} --profile acp --help 失败）：${detail}`,
+        hintCode: "runtime.hint.dshAcpUnavailable",
+        hintParams: { version: probe.version ?? "", bin: stripQuotes(probe.probedBin), detail },
       };
     }
 

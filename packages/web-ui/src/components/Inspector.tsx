@@ -16,7 +16,7 @@ import {
   type SystemInfoResponse,
   type WorkItemRecord,
 } from "@haoagent/shared";
-import { api, type FileTreeAction, type FileTreeBatchAction, type FileTreeBatchResult, type FileTreeMoveConflictStrategy, type FileTreeScope } from "../api.js";
+import { api, ApiError, type FileTreeAction, type FileTreeBatchAction, type FileTreeBatchResult, type FileTreeMoveConflictStrategy, type FileTreeScope } from "../api.js";
 import { confirmDialog } from "../app-dialog.js";
 import {
   FILE_TREE_DRAG_MIME,
@@ -936,7 +936,12 @@ export function Inspector(props: {
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : t("inspector.moveFailed");
-        if (conflictStrategy === "error" && /已存在|exists/i.test(message)) {
+        // CodedError from the daemon carries a machine-readable code; fall back
+        // to the localized text for remote/legacy paths.
+        const isConflict =
+          (error instanceof ApiError && error.code === "core.targetNameExists") ||
+          /已存在|exists/i.test(message);
+        if (conflictStrategy === "error" && isConflict) {
           if (await confirmDialog(t("inspector.moveConflictConfirm", { error: message }))) {
             await executeTreeMove(items, targetDirRel, "rename");
           }
@@ -967,7 +972,10 @@ export function Inspector(props: {
         props.onToast(t("inspector.movedBatch", { count: res.succeeded, dest: destLabel }));
       } else {
         const firstError = res.results.find((entry) => !entry.ok)?.error || t("inspector.partialFailure");
-        if (conflictStrategy === "error" && /已存在|exists/i.test(firstError)) {
+        const hasBatchConflict =
+          res.results.some((entry) => !entry.ok && entry.errorCode === "core.targetNameExists") ||
+          /已存在|exists/i.test(firstError);
+        if (conflictStrategy === "error" && hasBatchConflict) {
           const remaining = items.filter((item) =>
             res.results.some((entry) => entry.path === item.relPath && !entry.ok)
           );

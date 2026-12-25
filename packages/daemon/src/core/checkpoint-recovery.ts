@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { CheckpointPreview, RecoveryPlan, RecoveryRecord } from "@haoagent/shared";
@@ -45,7 +46,7 @@ export class CheckpointRecovery {
     const row = this.db.prepare("SELECT id,state,backup FROM checkpoint_recoveries WHERE checkpoint_id=?").get(id);
     if (!row) return;
     const state: State = JSON.parse(String(row.state));
-    if (state.id !== row.id) throw new Error("恢复记录校验失败");
+    if (state.id !== row.id) throw new CodedError("core.recoveryRecordVerifyFailed", undefined, 409);
     return { state, backup: unpack(row.backup as Uint8Array) };
   }
 
@@ -53,7 +54,7 @@ export class CheckpointRecovery {
     state.updatedAt = Date.now();
     const result = this.db.prepare("UPDATE checkpoint_recoveries SET state=?,updated_at=? WHERE checkpoint_id=? AND id=?")
       .run(JSON.stringify(state), state.updatedAt, id, state.id);
-    if (result.changes !== 1) throw new Error("恢复记录已失效");
+    if (result.changes !== 1) throw new CodedError("core.recoveryRecordExpired", undefined, 409);
   }
 
   private async inspect(channelId: string, id: string) {
@@ -62,7 +63,7 @@ export class CheckpointRecovery {
     const prior = this.journal(id);
     const state = prior?.state;
     const backup = prior?.backup ?? after;
-    if (prior && prior.backup.version !== after?.version) throw new Error("备份版本不符");
+    if (prior && prior.backup.version !== after?.version) throw new CodedError("core.backupVersionMismatch", undefined, 409);
     const channel = this.engine.getChannel(channelId);
     let paths: string[] = [];
     const extra: string[] = [];
@@ -123,8 +124,8 @@ export class CheckpointRecovery {
   async execute(channelId: string, id: string, request: Request): Promise<RecoveryRecord> {
     const grant = this.grants.get(request.confirmation);
     this.grants.delete(request.confirmation);
-    if (!grant || grant.expiresAt <= Date.now()) throw new Error("确认已过期，请重新检查");
-    if (this.busy) throw new Error("另一次恢复正在执行");
+    if (!grant || grant.expiresAt <= Date.now()) throw new CodedError("core.confirmExpired", undefined, 409);
+    if (this.busy) throw new CodedError("core.anotherRecoveryRunning", undefined, 409);
     this.busy = true;
     try {
       const data = await this.inspect(channelId, id);
@@ -132,7 +133,7 @@ export class CheckpointRecovery {
       if (plan.blockers.length) throw new Error(plan.blockers.join(" · "));
       if (!backup || !expected || grant.version !== version || request.action !== plan.action ||
           preview.previewVersion !== request.previewVersion || preview.current?.version !== expected.version) {
-        throw new Error("预览版本或操作已变化，请重新检查");
+        throw new CodedError("core.previewVersionChanged", undefined, 409);
       }
       // Persist a separately verifiable copy of the exact on-disk version before touching files.
       const undo = plan.action === "undo";
@@ -144,19 +145,19 @@ export class CheckpointRecovery {
       // Re-enumerate after IPC, including new untracked paths and changes outside the write set.
       const final = await store.preview(channelId, id, expected.version);
       if (final.blockers.length || final.current?.version !== expected.version || final.previewVersion !== preview.previewVersion) {
-        throw new Error("确认期间目录占用、HEAD、索引或磁盘已变化，请重新检查");
+        throw new CodedError("core.workspaceChangedDuringConfirm", undefined, 409);
       }
       const live = store.read(channelId, id);
-      if (live.before.version !== before.version || live.after?.version !== backup.version) throw new Error("快照版本已变化");
+      if (live.before.version !== before.version || live.after?.version !== backup.version) throw new CodedError("core.snapshotVersionChanged", undefined, 409);
       const guard = () => {
-        if (Date.now() >= grant.expiresAt || Date.now() - report.checkedAt > 3000) throw new Error("检查已过期");
+        if (Date.now() >= grant.expiresAt || Date.now() - report.checkedAt > 3000) throw new CodedError("core.checkExpired", undefined, 409);
         const windowReasons = this.currentWindowReasons?.(context);
         if (windowReasons?.length) throw new Error(windowReasons.join(" · "));
         checkGitLocks(expected);
         const channel = this.engine.getChannel(channelId);
         if (!channel || channel.archived || channel.workspaceRoot !== context.cwd ||
             channel.worktreeBranch !== before.branch || store.occupancy(channelId, context.cwd).length) {
-          throw new Error("会话或目录占用已变化");
+          throw new CodedError("core.sessionOccupancyChanged", undefined, 409);
         }
       };
       guard();
@@ -164,13 +165,13 @@ export class CheckpointRecovery {
       if (!state) {
         const bytes = pack(backup);
         const usage = this.db.prepare("SELECT coalesce(sum(length(backup)),0) AS total FROM checkpoint_recoveries").get()!;
-        if (Number(usage.total) + bytes.length > 128 * 1024 * 1024) throw new Error("本机恢复备份空间不足");
+        if (Number(usage.total) + bytes.length > 128 * 1024 * 1024) throw new CodedError("core.recoveryBackupSpaceLow", undefined, 507);
         this.db.prepare("INSERT INTO checkpoint_recoveries(checkpoint_id,id,backup,state,updated_at) VALUES(?,?,?,?,?)")
           .run(id, next.id, bytes, JSON.stringify(next), next.updatedAt);
       } else this.save(id, next);
       try {
         const saved = this.journal(id);
-        if (saved?.backup.version !== backup.version) throw new Error("备份校验失败");
+        if (saved?.backup.version !== backup.version) throw new CodedError("core.backupVerifyFailed", undefined, 500);
         const old = new Map(expected.entries.map(file => [file.path, file]));
         const target = new Map((undo ? saved.backup : before).entries.map(file => [file.path, file]));
         for (const name of undo ? paths.slice(0, next.cursor).reverse() : paths) {

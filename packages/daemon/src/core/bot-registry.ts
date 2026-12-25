@@ -13,6 +13,7 @@ import {
   type ResolvedUiLocale,
   type RuntimeConfig,
   type UpdateBotInput,
+  CodedError,
 } from "@haoagent/shared";
 import type { BotMemoryStore } from "@haoagent/memory";
 import { syncBotSkills } from "./skills-sync.js";
@@ -154,7 +155,7 @@ export class BotRegistry {
         .prepare("SELECT id, is_master FROM bots WHERE id = ?")
         .get(botId) as { id: string; is_master: number } | undefined;
       if (!target) {
-        throw new Error("Bot 不存在");
+        throw new CodedError("bot.notFound", undefined, 404);
       }
       if (target.is_master === 1) {
         this.db.exec("COMMIT");
@@ -229,7 +230,7 @@ export class BotRegistry {
     if (input.id?.trim()) {
       const explicit = input.id.trim().toLowerCase();
       if (this.getBot(explicit)) {
-        throw new Error(`实际名称（目录 ID）「${explicit}」已存在，请换一个英文名称`);
+        throw new CodedError("core.botIdAlreadyExists", { id: explicit }, 409);
       }
       return explicit;
     }

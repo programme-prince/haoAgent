@@ -6,6 +6,7 @@ import path from "node:path";
 import type { DatabaseSync as SqliteDatabase } from "node:sqlite";
 import { zstdDecompressSync } from "node:zlib";
 import { redactSensitiveText } from "@haoagent/memory";
+import { resolveAgentHome } from "@haoagent/shared";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as { DatabaseSync: typeof SqliteDatabase };
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -102,18 +103,17 @@ function unsafeSource(): Error {
   return Object.assign(new Error("History source is outside its configured directory or is a symbolic link"), { code: "EACCES" });
 }
 
-function sourceHome(agent: SourceAgent, env: NodeJS.ProcessEnv = process.env): string {
-  switch (agent) {
-    case "codex": return path.resolve((env.CODEX_HOME ?? process.env.CODEX_HOME)?.trim() || path.join(homedir(), ".codex"));
-    case "claude": return path.resolve((env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR)?.trim() || path.join(homedir(), ".claude"));
-    case "opencode": return path.resolve((env.XDG_DATA_HOME ?? process.env.XDG_DATA_HOME)?.trim() || path.join(homedir(), ".local", "share"));
-    case "pi": return path.resolve((env.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR)?.trim() || path.join(homedir(), ".pi", "agent"));
-    case "dsh": return path.resolve((env.DSH_HOME ?? process.env.DSH_HOME)?.trim() || path.join(homedir(), ".dsh"));
-    case "antigravity": return path.resolve(
-      (env.ANTIGRAVITY_CLI_HOME ?? process.env.ANTIGRAVITY_CLI_HOME)?.trim()
-      || path.join(homedir(), ".gemini", "antigravity-cli"),
-    );
+function mergeEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!env || env === process.env) return process.env;
+  const merged: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) merged[key] = value;
   }
+  return merged;
+}
+
+function sourceHome(agent: SourceAgent, env: NodeJS.ProcessEnv = process.env): string {
+  return resolveAgentHome(agent, { env: mergeEnv(env) });
 }
 
 export async function resolveHistoryHome(agent: SourceAgent, env?: NodeJS.ProcessEnv): Promise<string | undefined> {

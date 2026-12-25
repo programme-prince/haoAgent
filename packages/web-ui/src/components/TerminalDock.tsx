@@ -11,7 +11,11 @@ import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import { arrange, type Box } from "../terminal-layout.js";
 import { createTerminalReflow } from "../terminal-reflow.js";
-import { isStableTerminalLayout, type TerminalLayoutSize } from "../terminal-startup.js";
+import {
+  isStableTerminalLayout,
+  shouldWaitForAgentWidth,
+  type TerminalLayoutSize,
+} from "../terminal-startup.js";
 import type { Pane, TerminalState } from "../use-terminals.js";
 import type { ToolOutputState } from "../use-tool-outputs.js";
 import { formatByteCount, shortCommandTitle, stripAnsiForPreview, unwrapCommandLabel, type ToolOutputEntry } from "../tool-outputs.js";
@@ -378,6 +382,7 @@ function AiOutputScreen({
 function resumeCommandPreview(agent: TerminalAgentId): string {
   if (agent === "codex") return "codex resume";
   if (agent === "claude") return "claude --resume";
+  if (agent === "antigravity") return "agy --resume";
   return `${agent} --session`;
 }
 
@@ -391,6 +396,10 @@ function agentShortTag(agent: TerminalAgentId): string {
       return "OpenCode";
     case "pi":
       return "Pi";
+    case "dsh":
+      return "DSH";
+    case "antigravity":
+      return "Antigravity";
   }
 }
 
@@ -694,6 +703,7 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box
     // Wait for a stable layout before the first fit/start. Expanded docks and inspector
     // sidebars can report a transient narrow width during their layout transition.
     let lastStartupSize: TerminalLayoutSize | null = null;
+    let startupWaitStartedAt: number | null = null;
     let startupFrame: number | null = null;
     const cancelStartupFrame = () => {
       if (startupFrame !== null) {
@@ -782,11 +792,20 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box
               binaryOverride: tab.agent.binaryOverride,
             }
           : undefined;
+        const startSize = { width: node.clientWidth, height: node.clientHeight };
         if (!disposed) await api.start({
           id, channelId: tab.channelId, hostId: tab.hostId, cwd, shell, cols: term.cols, rows: term.rows, agentLaunch,
           ...(tab.persist ? { persist: true } : {}),
           ...(tab.leaseId ? { leaseId: tab.leaseId } : {}),
         });
+        // Guard against container layout shifts during async PTY startup by syncing once more.
+        if (!disposed && !exited) {
+          const postSize = { width: node.clientWidth, height: node.clientHeight };
+          if (postSize.width > 0 && postSize.height > 0 && (postSize.width !== startSize.width || postSize.height !== startSize.height)) {
+            fitAndSync();
+            api.send(id, { type: "resize", cols: term.cols, rows: term.rows });
+          }
+        }
     };
     const checkStartupLayout = () => {
       startupFrame = null;
@@ -794,9 +813,15 @@ function TerminalScreen({ insertDraft, openFile, prefs, terminalConfig, tab, box
       const currentSize = { width: node.clientWidth, height: node.clientHeight };
       if (!currentSize.width || !currentSize.height) {
         lastStartupSize = null;
+        startupWaitStartedAt = null;
         return;
       }
-      if (!isStableTerminalLayout(lastStartupSize, currentSize)) {
+      if (startupWaitStartedAt === null) startupWaitStartedAt = performance.now();
+      const elapsedMs = performance.now() - startupWaitStartedAt;
+      if (
+        !isStableTerminalLayout(lastStartupSize, currentSize) ||
+        shouldWaitForAgentWidth(currentSize, Boolean(tab.agent), elapsedMs)
+      ) {
         lastStartupSize = currentSize;
         startupFrame = window.requestAnimationFrame(checkStartupLayout);
         return;

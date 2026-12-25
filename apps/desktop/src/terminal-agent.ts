@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import { execFile } from "node:child_process";
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
@@ -17,7 +18,7 @@ const execFileAsync = promisify(execFile);
 export interface AgentCliSpec {
   id: TerminalAgentId;
   displayName: string;
-  runtimeType: "codex-app" | "claude-sdk" | "opencode" | "pi";
+  runtimeType: "codex-app" | "claude-sdk" | "opencode" | "pi" | "dsh" | "antigravity";
   defaultBin: string;
   installCommand: string;
   loginCommand: string;
@@ -29,6 +30,8 @@ export const TERMINAL_AGENT_IDS: readonly TerminalAgentId[] = [
   "claude",
   "opencode",
   "pi",
+  "dsh",
+  "antigravity",
 ];
 
 export const AGENT_CLI_SPECS: Record<TerminalAgentId, AgentCliSpec> = {
@@ -68,6 +71,24 @@ export const AGENT_CLI_SPECS: Record<TerminalAgentId, AgentCliSpec> = {
     loginCommand: "pi",
     docsUrl: "https://pi.dev/",
   },
+  dsh: {
+    id: "dsh",
+    displayName: "DeepSeek Harness",
+    runtimeType: "dsh",
+    defaultBin: "dsh",
+    installCommand: "https://github.com/deepseek-ai/deepseek-harness",
+    loginCommand: "dsh",
+    docsUrl: "https://github.com/deepseek-ai/deepseek-harness",
+  },
+  antigravity: {
+    id: "antigravity",
+    displayName: "Antigravity CLI",
+    runtimeType: "antigravity",
+    defaultBin: "agy",
+    installCommand: "https://antigravity.google/",
+    loginCommand: "agy login",
+    docsUrl: "https://antigravity.google/",
+  },
 };
 
 /**
@@ -89,7 +110,14 @@ export interface ResolvedAgentSpawn {
 }
 
 export function isTerminalAgentId(value: unknown): value is TerminalAgentId {
-  return value === "codex" || value === "claude" || value === "opencode" || value === "pi";
+  return (
+    value === "codex" ||
+    value === "claude" ||
+    value === "opencode" ||
+    value === "pi" ||
+    value === "dsh" ||
+    value === "antigravity"
+  );
 }
 
 export function validAgentBinaryOverride(value: unknown): value is string {
@@ -175,7 +203,17 @@ export async function locateExecutableCandidates(
   const candidates = locateLocalExecutables(bin, { env, platform,
     extraWindowsExtensions: [".mjs", ".cjs", ".js", ".ps1"],
   });
-  if (platform !== "win32") return candidates;
+  if (platform !== "win32") {
+    if (
+      candidates.length === 0 &&
+      (bin.includes("/") || bin.includes("\\")) &&
+      /\.(?:js|mjs|cjs)$/i.test(bin)
+    ) {
+      const resolved = path.resolve(bin);
+      if (isFile(resolved)) return [resolved];
+    }
+    return candidates;
+  }
   return candidates.filter((file) => scoreWindowsCandidate(file) < 99)
     .sort((a, b) => scoreWindowsCandidate(a) - scoreWindowsCandidate(b));
 }
@@ -207,7 +245,7 @@ export async function unwrapWindowsExecutable(
       file: locatedPath,
       prefixArgs: [],
       quality: "broken",
-      problem: `${locatedPath} 不是有效的 Windows 可执行文件（常见于 npm 安装未完成时写入的占位文件）`,
+      problem: dtCurrent("terminalAgent.invalidWinExe", { path: locatedPath }),
     };
   }
 
@@ -244,7 +282,7 @@ export async function unwrapWindowsExecutable(
       // 1. npm shim wrapping a native Windows executable (e.g. claude.cmd -> claude.exe)
       const exeMatch = content.match(/"%dp0%\\([^"\r\n]+\.exe)"/i);
       if (exeMatch?.[1]) {
-        const nativeExe = path.resolve(dir, exeMatch[1]);
+        const nativeExe = path.resolve(dir, exeMatch[1].replace(/\\/g, path.sep));
         if (isFile(nativeExe) && isValidWindowsExecutable(nativeExe)) {
           return { file: nativeExe, prefixArgs: [], quality: "direct" };
         }
@@ -252,15 +290,13 @@ export async function unwrapWindowsExecutable(
           // Placeholder written by an interrupted npm install: running it
           // directly yields `spawn UNKNOWN`, so fall through to cmd.exe and
           // let the shim's own stderr explain what is missing.
-          placeholderProblem =
-            `垫片指向的 ${nativeExe} 不是有效的 Windows 可执行文件，` +
-            `通常是 npm 安装时原生二进制未下载成功留下的占位文件`;
+          placeholderProblem = dtCurrent("terminalAgent.invalidShimExe", { path: nativeExe });
         }
       }
       // 2. npm shim wrapping a Node JS entry script (e.g. codex.cmd -> node codex.js)
       const jsMatch = content.match(/"%dp0%\\([^"\r\n]+\.(?:js|cjs|mjs))"/i);
       if (jsMatch?.[1]) {
-        const scriptPath = path.resolve(dir, jsMatch[1]);
+        const scriptPath = path.resolve(dir, jsMatch[1].replace(/\\/g, path.sep));
         if (isFile(scriptPath)) {
           const node = await resolveNode(dir);
           return {
@@ -293,7 +329,7 @@ export async function unwrapWindowsExecutable(
 export function buildAgentLaunchArgs(launch: TerminalAgentLaunch): string[] {
   if (launch.mode === "resume" && launch.resumeSessionId) {
     if (launch.agent === "codex") return ["resume", launch.resumeSessionId];
-    if (launch.agent === "claude") return ["--resume", launch.resumeSessionId];
+    if (launch.agent === "claude" || launch.agent === "antigravity") return ["--resume", launch.resumeSessionId];
     return ["--session", launch.resumeSessionId];
   }
   return [];
@@ -352,11 +388,11 @@ export async function resolveAgentSpawn(
   if (candidates.length === 0) {
     if (override) {
       throw new Error(
-        `自定义的 ${spec.displayName} 路径无效或不存在（${override}），请在「设置 → 智能体引擎」检查可执行路径`
+        dtCurrent("terminalAgent.customPathInvalid", { name: spec.displayName, override })
       );
     }
     throw new Error(
-      `未检测到 ${spec.displayName}，请先运行 ${spec.installCommand} 安装，或在「设置 → 智能体引擎」中配置可执行路径`
+      dtCurrent("terminalAgent.notFound", { name: spec.displayName, cmd: spec.installCommand })
     );
   }
 
@@ -370,8 +406,7 @@ export async function resolveAgentSpawn(
   }
 
   throw new Error(
-    `${spec.displayName} 的安装文件不完整（${broken?.problem ?? candidates[0]}）。` +
-      `请重新运行 ${spec.installCommand} 完成安装。`
+    dtCurrent("terminalAgent.incompleteInstall", { name: spec.displayName, detail: broken?.problem ?? candidates[0], cmd: spec.installCommand })
   );
 }
 
@@ -411,8 +446,8 @@ export async function probeAgentCli(
       available: false,
       status: "missing",
       hint: override
-        ? `自定义的 ${spec.displayName} 路径无效或不存在（${override}），请在「设置 → 智能体引擎」检查可执行路径`
-        : `未检测到 ${spec.displayName}，请先运行 ${spec.installCommand} 安装，或在「设置 → 智能体引擎」中配置可执行路径`,
+        ? dtCurrent("terminalAgent.customPathInvalid", { name: spec.displayName, override })
+        : dtCurrent("terminalAgent.notFound", { name: spec.displayName, cmd: spec.installCommand }),
     };
   }
 
@@ -430,7 +465,7 @@ export async function probeAgentCli(
     if (resolved.quality === "broken") {
       failures.push({
         path: candidate,
-        hint: `${spec.displayName}（${candidate}）的安装文件不完整：${resolved.problem ?? "无法执行"}。请重新运行 ${spec.installCommand}。`,
+        hint: dtCurrent("terminalAgent.incompleteWithPath", { name: spec.displayName, path: candidate, detail: resolved.problem ?? dtCurrent("terminalAgent.cannotExec"), cmd: spec.installCommand }),
       });
       continue;
     }
@@ -459,8 +494,8 @@ export async function probeAgentCli(
       failures.push({
         path: candidate,
         hint: resolved.problem
-          ? `检测到 ${spec.displayName}（${candidate}），但安装不完整：${trimSentence(resolved.problem)}。请重新运行 ${spec.installCommand} 完成安装。`
-          : `检测到 ${spec.displayName}（${candidate}），但版本探测失败：${detail}。请检查安装或重新配置路径。`,
+          ? dtCurrent("terminalAgent.probeIncomplete", { name: spec.displayName, path: candidate, detail: trimSentence(resolved.problem), cmd: spec.installCommand })
+          : dtCurrent("terminalAgent.probeFailed", { name: spec.displayName, path: candidate, detail }),
       });
     }
   }

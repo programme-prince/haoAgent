@@ -9,6 +9,7 @@ interface BrowserRootSpec {
   win?: string[];
   mac?: string[];
   linux?: string[];
+  linuxAlt?: string[][];
   kind: "chromium" | "firefox";
 }
 
@@ -20,6 +21,7 @@ const BROWSER_ROOTS: BrowserRootSpec[] = [
     win: ["Google", "Chrome", "User Data"],
     mac: ["Library", "Application Support", "Google", "Chrome"],
     linux: [".config", "google-chrome"],
+    linuxAlt: [[".var", "app", "com.google.Chrome", "config", "google-chrome"]],
   },
   {
     id: "edge",
@@ -28,6 +30,7 @@ const BROWSER_ROOTS: BrowserRootSpec[] = [
     win: ["Microsoft", "Edge", "User Data"],
     mac: ["Library", "Application Support", "Microsoft Edge"],
     linux: [".config", "microsoft-edge"],
+    linuxAlt: [[".var", "app", "com.microsoft.Edge", "config", "microsoft-edge"]],
   },
   {
     id: "brave",
@@ -36,6 +39,10 @@ const BROWSER_ROOTS: BrowserRootSpec[] = [
     win: ["BraveSoftware", "Brave-Browser", "User Data"],
     mac: ["Library", "Application Support", "BraveSoftware", "Brave-Browser"],
     linux: [".config", "BraveSoftware", "Brave-Browser"],
+    linuxAlt: [
+      [".var", "app", "com.brave.Browser", "config", "BraveSoftware", "Brave-Browser"],
+      ["snap", "brave", "current", ".config", "BraveSoftware", "Brave-Browser"],
+    ],
   },
   {
     id: "vivaldi",
@@ -44,6 +51,7 @@ const BROWSER_ROOTS: BrowserRootSpec[] = [
     win: ["Vivaldi", "User Data"],
     mac: ["Library", "Application Support", "Vivaldi"],
     linux: [".config", "vivaldi"],
+    linuxAlt: [[".var", "app", "com.vivaldi.Vivaldi", "config", "vivaldi"]],
   },
   {
     id: "chromium",
@@ -52,6 +60,10 @@ const BROWSER_ROOTS: BrowserRootSpec[] = [
     win: ["Chromium", "User Data"],
     mac: ["Library", "Application Support", "Chromium"],
     linux: [".config", "chromium"],
+    linuxAlt: [
+      ["snap", "chromium", "common", "chromium"],
+      [".var", "app", "org.chromium.Chromium", "config", "chromium"],
+    ],
   },
   {
     id: "firefox",
@@ -60,6 +72,10 @@ const BROWSER_ROOTS: BrowserRootSpec[] = [
     win: ["Mozilla", "Firefox"],
     mac: ["Library", "Application Support", "Firefox"],
     linux: [".mozilla", "firefox"],
+    linuxAlt: [
+      ["snap", "firefox", "common", ".mozilla", "firefox"],
+      [".var", "app", "org.mozilla.firefox", ".mozilla", "firefox"],
+    ],
   },
 ];
 
@@ -87,7 +103,10 @@ export function resolveBrowserUserDataDir(browserId: BrowserImportSourceId): {
     return { spec, dir: path.join(os.homedir(), ...spec.mac) };
   }
   if (spec.linux) {
-    return { spec, dir: path.join(os.homedir(), ...spec.linux) };
+    const home = os.homedir();
+    const candidates = [spec.linux, ...(spec.linuxAlt ?? [])].map((parts) => path.join(home, ...parts));
+    const existing = candidates.find((dir) => fs.existsSync(dir));
+    return { spec, dir: existing ?? candidates[0] };
   }
   return null;
 }
@@ -171,10 +190,17 @@ function detectChromiumProfiles(spec: BrowserRootSpec, userDataDir: string): Bro
     const profilePath = path.join(userDataDir, profileDir);
     if (!fs.existsSync(profilePath)) continue;
 
-    const cookies = Boolean(findCookiesDbPath(profilePath, "chromium"));
+    const canDecryptChromium = process.platform === "win32";
+    const cookies = Boolean(findCookiesDbPath(profilePath, "chromium")) && canDecryptChromium;
     const history = Boolean(findHistoryDbPath(profilePath, "chromium"));
-    const passwords = findLoginDataPaths(profilePath).length > 0;
+    const passwords = findLoginDataPaths(profilePath).length > 0 && canDecryptChromium;
     const extensions = fs.existsSync(path.join(profilePath, "Extensions"));
+    const unsupportedReasons: BrowserImportProfile["unsupportedReasons"] = canDecryptChromium
+      ? undefined
+      : {
+          ...(findCookiesDbPath(profilePath, "chromium") ? { cookies: "platform_unsupported" as const } : {}),
+          ...(findLoginDataPaths(profilePath).length > 0 ? { passwords: "platform_unsupported" as const } : {}),
+        };
 
     results.push({
       browserId: spec.id,
@@ -184,6 +210,7 @@ function detectChromiumProfiles(spec: BrowserRootSpec, userDataDir: string): Bro
       email: info?.user_name ? String(info.user_name).trim() || undefined : undefined,
       lastUsed: profileDir === lastUsedDir ? Number.MAX_SAFE_INTEGER : Number(info?.active_time || 0),
       available: { cookies, passwords, history, extensions },
+      ...(unsupportedReasons && Object.keys(unsupportedReasons).length > 0 ? { unsupportedReasons } : {}),
     });
   }
 
@@ -241,6 +268,16 @@ function detectFirefoxProfiles(spec: BrowserRootSpec, rootDir: string): BrowserI
   }
   flush();
   return results.sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0));
+}
+
+export function getBrowserImportCapabilities() {
+  return {
+    chromiumDecrypt: process.platform === "win32",
+    firefoxCookies: true,
+    cookieFile: true,
+    passwordCsv: true,
+    history: true,
+  };
 }
 
 export function detectAllBrowserProfiles(): BrowserImportProfile[] {

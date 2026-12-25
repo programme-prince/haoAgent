@@ -168,7 +168,9 @@
       "enable": "Enable",
       "delete": "Delete",
       "noRuns": "No run history yet",
-      "openSession": "Open session"
+      "openSession": "Open session",
+      "scheduleMeta_one": "{{schedule}} · {{count}} run",
+      "scheduleMeta_other": "{{schedule}} · {{count}} runs"
     }
   },
   "panel": {
@@ -369,7 +371,9 @@
       "detailsCount": "{{count}} details",
       "updatedAt": "Updated {{time}}",
       "edit": "Edit",
-      "delete": "Delete"
+      "delete": "Delete",
+      "detailsCount_one": "{{count}} detail",
+      "detailsCount_other": "{{count}} details"
     },
     "facts": {
       "empty": "No {{category}} memories yet",

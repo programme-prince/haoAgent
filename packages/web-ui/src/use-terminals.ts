@@ -66,6 +66,8 @@ const agentDisplayNames: Record<TerminalAgentId, string> = {
   claude: "Claude Code",
   opencode: "OpenCode CLI",
   pi: "Pi CLI",
+  dsh: "DeepSeek Harness",
+  antigravity: "Antigravity CLI",
 };
 
 export type Group = { root: string; id: string; channelId: string; cwd: string; layout: Layout; focus: string; panes: Pane[] };

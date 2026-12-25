@@ -1,12 +1,10 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { promisify } from "node:util";
+import { resolveAgentHome } from "@haoagent/shared";
+import { execCli } from "./shared/process.js";
 import type { RuntimeAuthStatus } from "@haoagent/shared";
-
-const execFileAsync = promisify(execFile);
 
 export interface RuntimeAuthProbeResult {
   authStatus: RuntimeAuthStatus;
@@ -137,10 +135,9 @@ export async function probeClaudeAuthStatus(
   }
 
   try {
-    const { stdout, stderr } = await execFileAsync(executable, ["auth", "status"], {
+    const { stdout, stderr } = await execCli(executable, ["auth", "status"], {
       env,
       timeout: 3500,
-      windowsHide: true,
     });
     const rawOut = stdout || stderr;
     const parsed = parseClaudeAuthStatusOutput(rawOut);
@@ -274,11 +271,9 @@ export async function probeCodexAuthStatus(
   }
 
   try {
-    const { stdout, stderr } = await execFileAsync(bin, ["login", "status"], {
+    const { stdout, stderr } = await execCli(bin, ["login", "status"], {
       env,
-      shell: process.platform === "win32",
       timeout: 3500,
-      windowsHide: true,
     });
     const text = stripAnsi(`${stdout || ""}\n${stderr || ""}`).trim();
     if (/logged\s+in/i.test(text) && !/not\s+logged\s+in/i.test(text)) {
@@ -654,11 +649,9 @@ export async function probeOpenCodeAuthStatus(
     ? ["auth", "list", "--standalone"]
     : ["auth", "list"];
   try {
-    const { stdout, stderr } = await execFileAsync(bin, listArgs, {
+    const { stdout, stderr } = await execCli(bin, listArgs, {
       env,
-      shell: process.platform === "win32",
       timeout: 4000,
-      windowsHide: true,
     });
     cliSucceeded = true;
     cliParsed = parseOpenCodeAuthListDetails(`${stdout || ""}\n${stderr || ""}`);
@@ -718,10 +711,8 @@ export async function probeOpenCodeAuthStatus(
 
 export async function probeAntigravityAuthStatus(bin: string): Promise<RuntimeAuthProbeResult> {
   try {
-    const { stdout, stderr } = await execFileAsync(bin, ["auth", "status"], {
-      shell: process.platform === "win32",
+    const { stdout, stderr } = await execCli(bin, ["auth", "status"], {
       timeout: 3500,
-      windowsHide: true,
     });
     const text = stripAnsi(`${stdout || ""}\n${stderr || ""}`).trim();
     if (/logged\s+in|authenticated|signed\s+in/i.test(text) && !/not\s+(logged|signed)\s+in/i.test(text)) {
@@ -740,7 +731,7 @@ export function probePiAuthStatus(
   homeDir = os.homedir(),
   env: NodeJS.ProcessEnv = process.env
 ): RuntimeAuthProbeResult {
-  const keys = readJsonObjectKeys(path.join(homeDir, ".pi", "agent", "auth.json"));
+  const keys = readJsonObjectKeys(path.join(resolveAgentHome("pi", { env, home: homeDir }), "auth.json"));
   if (keys.length > 0) {
     const preview = keys.slice(0, 3).join("、");
     return {

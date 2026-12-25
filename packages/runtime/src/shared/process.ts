@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess, type ExecFileOptions, type SpawnOptions } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -81,6 +81,99 @@ export function resolveDirectCli(binary: string, env: NodeJS.ProcessEnv, cwd?: s
   const invocation = directCliInvocation(candidate, env);
   if (invocation) return invocation;
   throw new Error(`Cannot launch Windows CLI wrapper directly: ${candidate}`);
+}
+
+export interface ResolvedCliInvocation {
+  file: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  windowsVerbatimArguments?: boolean;
+}
+
+/**
+ * Resolves a CLI binary + args for execution without passing raw paths or user arguments
+ * through `shell: true`. On Windows, `.cmd`/`.bat` shims are unwrapped to native `.exe` or
+ * `node.exe + script` whenever possible; opaque third-party wrappers fall back to
+ * `cmd.exe /d /v:off /s /c` with environment-variable argument indirection.
+ */
+export function resolveCliCommand(
+  binary: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  cwd?: string,
+  options?: { directOnly?: boolean }
+): ResolvedCliInvocation {
+  const located = locateLocalExecutables(binary, { env, cwd })[0];
+  if (!located) {
+    return {
+      file: binary,
+      args: [...args],
+      env,
+    };
+  }
+  const direct = directCliInvocation(located, env);
+  if (direct) {
+    return {
+      file: direct.file,
+      args: [...direct.args, ...args],
+      env: direct.env,
+    };
+  }
+  if (
+    options?.directOnly ||
+    process.platform !== "win32" ||
+    !path.isAbsolute(located) ||
+    /[\0"\r\n%]/.test(located) ||
+    args.some((arg) => /[\0"\r\n%]/.test(arg))
+  ) {
+    throw new Error(`Cannot launch Windows CLI wrapper safely: ${located}`);
+  }
+  const envWithArgs: NodeJS.ProcessEnv = { ...env, HAOAGENT_CLI_CMD: located };
+  const argRefs = args.map((arg, index) => {
+    const key = `HAOAGENT_CLI_ARG_${index}`;
+    envWithArgs[key] = arg;
+    return `"%${key}%"`;
+  });
+  const cmdLine = `""%HAOAGENT_CLI_CMD%"${argRefs.length ? ` ${argRefs.join(" ")}` : ""}"`;
+  return {
+    file: executableEnvValue(env, "ComSpec", true) || "cmd.exe",
+    args: ["/d", "/v:off", "/s", "/c", cmdLine],
+    env: envWithArgs,
+    windowsVerbatimArguments: true,
+  };
+}
+
+export function execCli(
+  binary: string,
+  args: readonly string[],
+  options?: Omit<ExecFileOptions, "shell" | "windowsVerbatimArguments"> & { directOnly?: boolean }
+): Promise<{ stdout: string; stderr: string }> {
+  const env = (options?.env as NodeJS.ProcessEnv | undefined) ?? process.env;
+  const cwd = typeof options?.cwd === "string" ? options.cwd : undefined;
+  const invocation = resolveCliCommand(binary, args, env, cwd, { directOnly: options?.directOnly });
+  return execFileAsync(invocation.file, invocation.args, {
+    ...options,
+    env: invocation.env,
+    encoding: "utf8",
+    windowsHide: options?.windowsHide ?? true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+  }) as Promise<{ stdout: string; stderr: string }>;
+}
+
+export function spawnCli(
+  binary: string,
+  args: readonly string[],
+  options?: Omit<SpawnOptions, "shell" | "windowsVerbatimArguments"> & { directOnly?: boolean }
+): ChildProcess {
+  const env = (options?.env as NodeJS.ProcessEnv | undefined) ?? process.env;
+  const cwd = typeof options?.cwd === "string" ? options.cwd : undefined;
+  const invocation = resolveCliCommand(binary, args, env, cwd, { directOnly: options?.directOnly });
+  return spawn(invocation.file, invocation.args, {
+    ...options,
+    env: invocation.env,
+    windowsHide: options?.windowsHide ?? true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+  });
 }
 
 function versionProbeInvocation(binaryPath: string, env: NodeJS.ProcessEnv, directOnly: boolean) {

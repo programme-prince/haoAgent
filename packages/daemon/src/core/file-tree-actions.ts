@@ -1,25 +1,26 @@
+import { CodedError } from "@haoagent/shared";
 import fs from "node:fs";
 import path from "node:path";
 
 function getTarget(root: string, relative: unknown, managedNames: readonly string[]): string {
-  if (typeof relative !== "string") throw new Error("缺少文件路径");
+  if (typeof relative !== "string") throw new CodedError("core.filePathMissing", undefined, 400);
   const parts = relative.split("/");
   if (parts.some(part => !part || part === "." || part === ".." ||
       /[\\<>:"|?*\x00-\x1f]|[. ]$/.test(part) ||
       /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) {
-    throw new Error("文件路径无效");
+    throw new CodedError("core.filePathInvalid", undefined, 400);
   }
   if (parts.length === 1 && managedNames.includes(parts[0].toLowerCase())) {
-    throw new Error("该文件由 haoAgent 管理，请在应用设置中修改");
+    throw new CodedError("core.fileManagedByApp", undefined, 403);
   }
   const target = path.join(root, ...parts);
   const parent = fs.realpathSync(path.dirname(target));
   const relativeParent = path.relative(root, parent);
   if (relativeParent === ".." || relativeParent.startsWith(".." + path.sep) || path.isAbsolute(relativeParent)) {
-    throw new Error("文件位于当前目录外");
+    throw new CodedError("core.fileOutsideDir", undefined, 403);
   }
   if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    throw new Error("无法直接修改符号链接");
+    throw new CodedError("core.symlinkNotEditable", undefined, 400);
   }
   return target;
 }
@@ -31,6 +32,8 @@ export interface FileTreeBatchItemResult {
   destination?: string;
   ok: boolean;
   error?: string;
+  /** SharedMessageKey of a CodedError, so clients can branch on machine codes. */
+  errorCode?: string;
 }
 
 export interface FileTreeBatchResult {
@@ -45,6 +48,14 @@ function formatFileTreeError(error: unknown): string {
   if (fsError?.code === "EISDIR") return "目标名称已被同名文件夹占用";
   if (fsError?.code === "ENOENT") return "文件或目录不存在，请刷新文件树";
   return error instanceof Error ? error.message : "文件操作失败";
+}
+
+function fileTreeErrorCode(error: unknown): string | undefined {
+  if (error instanceof CodedError) return error.code;
+  const fsCode = (error as NodeJS.ErrnoException)?.code;
+  if (fsCode === "EEXIST") return "core.targetNameExists";
+  if (fsCode === "ENOENT") return "core.fileMissingRefresh";
+  return undefined;
 }
 
 function dedupeNestedRelativePaths(paths: readonly string[]): string[] {
@@ -84,7 +95,7 @@ function validateRelativeDir(root: string, relative: unknown, managedNames: read
   const absDir = getTarget(root, relative, managedNames);
   const st = fs.lstatSync(absDir, { throwIfNoEntry: false });
   if (!st || !st.isDirectory() || st.isSymbolicLink()) {
-    throw new Error("目标目录不存在或不是文件夹");
+    throw new CodedError("core.moveDestDirInvalid", undefined, 400);
   }
   return { absDir, relDir: relative as string };
 }
@@ -119,17 +130,18 @@ function resolveMoveConflict(
   const sourceStat = fs.lstatSync(source);
   const caseOnly =
     process.platform === "win32" &&
+    Boolean(existing) &&
     source.toLowerCase() === initialAbs.toLowerCase() &&
-    sourceStat.ino === existing.ino &&
-    sourceStat.dev === existing.dev;
+    sourceStat.ino === existing?.ino &&
+    sourceStat.dev === existing?.dev;
   if (caseOnly) return { nextAbs: initialAbs, nextRel: initialRel };
 
   if (conflictStrategy === "error") {
-    throw new Error("目标名称已存在");
+    throw new CodedError("core.targetNameExists", undefined, 409);
   }
-  if (conflictStrategy === "overwrite" && !claimedByBatch) {
+  if (conflictStrategy === "overwrite" && existing && !claimedByBatch) {
     if (existing.isDirectory() !== sourceStat.isDirectory()) {
-      throw new Error("无法用文件覆盖目录或用目录覆盖文件");
+      throw new CodedError("core.moveOverwriteTypeMismatch", undefined, 400);
     }
     fs.rmSync(initialAbs, { recursive: true });
     return { nextAbs: initialAbs, nextRel: initialRel };
@@ -142,7 +154,7 @@ function resolveMoveConflict(
       return { nextAbs: candidateAbs, nextRel: candidateRel };
     }
   }
-  throw new Error("无法分配移动后的文件名");
+  throw new CodedError("core.moveNameAllocFailed", undefined, 409);
 }
 
 function moveSingleLocalEntry(
@@ -156,7 +168,7 @@ function moveSingleLocalEntry(
 ): { path: string; skipped?: boolean } {
   const source = getTarget(root, relative, managedNames);
   if (!fs.lstatSync(source, { throwIfNoEntry: false })) {
-    throw new Error("文件或目录不存在，请刷新文件树");
+    throw new CodedError("core.fileMissingRefresh", undefined, 404);
   }
   let destDirRel = "";
   let baseName = relative.slice(relative.lastIndexOf("/") + 1);
@@ -175,7 +187,7 @@ function moveSingleLocalEntry(
     normalizedDestDir === normalizedSrc ||
     normalizedDestDir.startsWith(normalizedSrc + "/")
   ) {
-    throw new Error("不能移动到自身或其子目录中");
+    throw new CodedError("core.moveIntoSelf", undefined, 400);
   }
 
   const desiredRel = normalizedDestDir ? `${normalizedDestDir}/${baseName}` : baseName;
@@ -206,15 +218,15 @@ export function applyFileTreeBatchAction(
 ): FileTreeBatchResult {
   const { action, paths, destinationDir, conflictStrategy: rawStrategy } = (input ?? {}) as Record<string, unknown>;
   if (action !== "delete" && action !== "duplicate" && action !== "move") {
-    throw new Error("批量操作仅支持删除、移动或创建副本");
+    throw new CodedError("core.batchActionUnsupported", undefined, 400);
   }
   const conflictStrategy =
     rawStrategy === "rename" || rawStrategy === "overwrite" ? rawStrategy : "error";
   if (!Array.isArray(paths) || paths.length === 0) {
-    throw new Error("请至少选择一个文件或目录");
+    throw new CodedError("core.batchSelectionEmpty", undefined, 400);
   }
   if (paths.length > MAX_BATCH_FILE_ACTIONS) {
-    throw new Error(`单次批量操作不能超过 ${MAX_BATCH_FILE_ACTIONS} 项`);
+    throw new CodedError("core.batchActionLimit", { limit: MAX_BATCH_FILE_ACTIONS }, 400);
   }
   const normalizedPaths = paths.map((entry) => (typeof entry === "string" ? entry : ""));
   const targets =
@@ -271,8 +283,8 @@ export function applyFileTreeBatchAction(
           fs.rmSync(target, { recursive: true });
           results.push({ path: relative, ok: true });
         } else {
-          if (!sourceExisted.get(relative)) throw new Error("文件或目录不存在，请刷新文件树");
-          if (!fs.statSync(target).isFile()) throw new Error("只能复制文件");
+          if (!sourceExisted.get(relative)) throw new CodedError("core.fileMissingRefresh", undefined, 404);
+          if (!fs.statSync(target).isFile()) throw new CodedError("core.copyFilesOnly", undefined, 400);
           const slash = relative.lastIndexOf("/");
           const parentRel = slash >= 0 ? relative.slice(0, slash + 1) : "";
           const baseName = slash >= 0 ? relative.slice(slash + 1) : relative;
@@ -292,14 +304,14 @@ export function applyFileTreeBatchAction(
               throw copyError;
             }
           }
-          if (!createdDest) throw new Error("无法分配副本文件名");
+          if (!createdDest) throw new CodedError("core.duplicateNameFailed", undefined, 409);
           results.push({ path: relative, destination: createdDest, ok: true });
         }
       }
       succeeded++;
     } catch (error) {
       failed++;
-      results.push({ path: relative, ok: false, error: formatFileTreeError(error) });
+      results.push({ path: relative, ok: false, error: formatFileTreeError(error), errorCode: fileTreeErrorCode(error) });
     }
   }
 
@@ -316,7 +328,7 @@ export function applyFileTreeAction(rootDir: string, managedNames: readonly stri
   } = (input ?? {}) as Record<string, unknown>;
   const root = fs.realpathSync(rootDir);
   if (action === "move") {
-    if (typeof relative !== "string") throw new Error("缺少文件路径");
+    if (typeof relative !== "string") throw new CodedError("core.filePathMissing", undefined, 400);
     const conflictStrategy =
       rawStrategy === "rename" || rawStrategy === "overwrite" ? rawStrategy : "error";
     return moveSingleLocalEntry(root, managedNames, relative, destinationDir, destination, conflictStrategy);
@@ -332,9 +344,9 @@ export function applyFileTreeAction(rootDir: string, managedNames: readonly stri
     case "duplicate":
     case "rename": {
       const next = getTarget(root, destination, managedNames);
-      if (path.dirname(target) !== path.dirname(next)) throw new Error("请选择同一目录下的名称");
+      if (path.dirname(target) !== path.dirname(next)) throw new CodedError("core.sameDirRenameRequired", undefined, 400);
       if (action === "duplicate") {
-        if (!fs.statSync(target).isFile()) throw new Error("只能复制文件");
+        if (!fs.statSync(target).isFile()) throw new CodedError("core.copyFilesOnly", undefined, 400);
         fs.copyFileSync(target, next, fs.constants.COPYFILE_EXCL);
       } else {
         if (target === next) break;
@@ -343,7 +355,7 @@ export function applyFileTreeAction(rootDir: string, managedNames: readonly stri
           const source = fs.lstatSync(target);
           const caseOnly = process.platform === "win32" && target.toLowerCase() === next.toLowerCase() &&
             source.ino === existing.ino && source.dev === existing.dev;
-          if (!caseOnly) throw new Error("目标名称已存在");
+          if (!caseOnly) throw new CodedError("core.targetNameExists", undefined, 409);
         }
         fs.renameSync(target, next);
       }
@@ -353,7 +365,7 @@ export function applyFileTreeAction(rootDir: string, managedNames: readonly stri
       fs.rmSync(target, { recursive: true });
       break;
     default:
-      throw new Error("未知的文件操作");
+      throw new CodedError("core.unknownFileAction", undefined, 400);
   }
   return { path: typeof destination === "string" ? destination : relative as string };
 }

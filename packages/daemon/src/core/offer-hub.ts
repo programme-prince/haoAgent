@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { OfferKind, OfferRecord, OfferStatus } from "@haoagent/shared";
@@ -103,9 +104,9 @@ export class OfferHub {
     }
   ): OfferRecord {
     const existing = this.getOffer(offerId);
-    if (!existing) throw new Error(`提议卡片不存在: ${offerId}`);
+    if (!existing) throw new CodedError("core.offerNotFound", { id: offerId }, 404);
     if (existing.status !== "pending") {
-      throw new Error(`提议卡片 ${offerId} 已处理（当前状态: ${existing.status}）`);
+      throw new CodedError("core.offerAlreadyHandled", { id: offerId, status: existing.status }, 409);
     }
 
     const now = new Date().toISOString();

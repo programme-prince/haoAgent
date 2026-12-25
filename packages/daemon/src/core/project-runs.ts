@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import path from "node:path";
@@ -31,7 +32,7 @@ export class ProjectRuns {
     const row = this.db.prepare("SELECT preferences FROM projects WHERE id=?").get(projectId);
     const prefs: ProjectPreferences = JSON.parse(String(row?.preferences ?? "{}"));
     const action = prefs.actions?.find(item => item.id === actionId);
-    if (!action) throw new Error("项目动作不存在，请刷新项目设置");
+    if (!action) throw new CodedError("core.projectActionNotFound", undefined, 404);
     return action;
   }
 
@@ -74,22 +75,22 @@ export class ProjectRuns {
       const { channelId, projectId, cwd, action } = request;
       const channel = this.engine.getChannel(channelId);
       if (!channel || channel.archived || channel.projectId !== projectId || localDirectory(channel.workspaceRoot) !== cwd) {
-        throw new Error("项目或工作目录已变化，请重新确认");
+        throw new CodedError("core.projectOrDirChanged", undefined, 409);
       }
       this.engine.assertWorkspaceAvailable(cwd);
       const gate = this.blocked(cwd);
       if (gate ? gate.id !== request.initializationId || gate.channelId !== channelId || gate.action.id !== action.id : request.initializationId) {
-        throw new Error("初始化状态已变化，请检查当前 Worktree");
+        throw new CodedError("core.projectInitStateChanged", undefined, 409);
       }
-      if (!isDeepStrictEqual(this.action(projectId, action.id), action)) throw new Error("项目动作已修改，请刷新后重新确认");
-      if (gate ? isRunning(gate) : this.protectsChannel(channelId)) throw new Error("此会话已有项目动作在运行");
+      if (!isDeepStrictEqual(this.action(projectId, action.id), action)) throw new CodedError("core.projectActionModified", undefined, 409);
+      if (gate ? isRunning(gate) : this.protectsChannel(channelId)) throw new CodedError("core.projectActionRunning", undefined, 409);
       return this.save(channelId, { id: randomUUID(), channelId, projectId, cwd, action, initialization: !!gate, status: "running" });
     }
     const row = this.db.prepare("SELECT scope, state FROM project_runs WHERE run_id=?").get(request.id);
-    if (!row) throw new Error("该次执行已过期");
+    if (!row) throw new CodedError("core.projectRunExpired", undefined, 409);
     const run: ProjectRun = JSON.parse(String(row.state));
     if (request.type === "skip") {
-      if (isRunning(run) || !run.initialization) throw new Error("请先取消正在运行的初始化");
+      if (isRunning(run) || !run.initialization) throw new CodedError("core.projectCancelInitFirst", undefined, 409);
       if (run.status === "skipped" || run.status === "succeeded") return run;
       return this.save(run.channelId, { ...run, status: "skipped" });
     }

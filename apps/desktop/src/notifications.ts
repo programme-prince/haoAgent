@@ -1,3 +1,5 @@
+import { dt } from "./desktop-locale.js";
+import { getDesktopLocale } from "./application-menu.js";
 import fs from "node:fs";
 import { app, nativeImage, Notification, type BrowserWindow } from "electron";
 
@@ -271,7 +273,7 @@ export function registerNotificationBridge(
       if (!window.isDestroyed()) {
         window.setOverlayIcon(
           count > 0 ? getBadgeIcon(count) : null,
-          count > 0 ? `${count} 条未读通知` : ""
+          count > 0 ? dt(getDesktopLocale(), "badge.unreadCount", { count }) : ""
         );
       }
     } else {

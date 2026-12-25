@@ -126,7 +126,9 @@
     "analysisRequestInserted": "分析请求已填入草稿，确认后发送",
     "createdBot": "已创建 Bot「{{name}}」(@{{id}})",
     "createdGroup": "已创建协作群聊「{{name}}」",
-    "feedbackStatusUpdateFailed": "反馈卡片状态更新失败：{{error}}"
+    "feedbackStatusUpdateFailed": "反馈卡片状态更新失败：{{error}}",
+    "forkedSession_one": "已从此处分支创建「{{name}}」（保留 {{count}} 条上下文）",
+    "forkedSession_other": "已从此处分支创建「{{name}}」（保留 {{count}} 条上下文）"
   },
   "confirm": {
     "discardFile": "放弃「{{name}}」未保存的修改？",
@@ -507,7 +509,9 @@
     "defaultLocalModel": "本机 CLI 默认",
     "defaultRemoteModel": "远端 CLI 默认",
     "onlyThisSession": "（仅当前会话）",
-    "feedbackOpenedNote": "用户已打开 GitHub 填写页，提交状态未知"
+    "feedbackOpenedNote": "用户已打开 GitHub 填写页，提交状态未知",
+    "groupChip_one": "群聊 · {{count}} Bots",
+    "groupChip_other": "群聊 · {{count}} Bots"
   },
   "deleteDialog": {
     "botTitle": "删除 Bot「{{name}}」",

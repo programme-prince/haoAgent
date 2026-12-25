@@ -1,3 +1,4 @@
+import { GIT_STAGED_MARKER, GIT_UNSTAGED_MARKER } from "@haoagent/shared";
 import { tr } from "./i18n/tr.js";
 
 export interface DiffAnchor {
@@ -21,7 +22,7 @@ export function gitBases(rows: Array<string | undefined>, options: DiffAnchor["g
   let base = options?.base ?? (options?.section === "staged" ? "HEAD" : tr("inspector:codeReferencesLib.indexBase"));
   let blob = "";
   return rows.map(meta => {
-    if (meta === "已暂存" || meta === "未暂存") base = meta === "已暂存" ? "HEAD" : tr("inspector:codeReferencesLib.indexBase");
+    if (meta === GIT_STAGED_MARKER || meta === GIT_UNSTAGED_MARKER) base = meta === GIT_STAGED_MARKER ? "HEAD" : tr("inspector:codeReferencesLib.indexBase");
     if (meta?.startsWith("diff --git ")) blob = "";
     const match = meta?.match(/^index ([a-f0-9]+)\.\./);
     if (match) blob = match[1];

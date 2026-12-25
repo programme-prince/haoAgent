@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { locateLocalExecutables } from "./local-executable.js";
+import {
+  locateLocalExecutables,
+  mergePathLists,
+  parseLoginShellPathOutput,
+} from "./local-executable.js";
 
 describe("local CLI discovery", () => {
   let home: string;
@@ -50,5 +54,18 @@ describe("local CLI discovery", () => {
     executable(dir, "hao-cli-fixture", 0o644);
     executable(home, "hao-cli-fixture");
     expect(locateLocalExecutables("hao-cli-fixture", { cwd: home, home, env: { PATH: `:${dir}` } })).toEqual([]);
+  });
+
+  it("parses login shell PATH output and merges unique entries", () => {
+    const raw = "\x1b[32mwelcome\x1b[0m\n__HAOAGENT_PATH_BEGIN__/opt/homebrew/bin:/usr/local/bin__HAOAGENT_PATH_END__\n";
+    const parsed = parseLoginShellPathOutput(raw);
+    expect(parsed).toBe("/opt/homebrew/bin:/usr/local/bin");
+    expect(mergePathLists("/usr/bin:/usr/local/bin", parsed!, "linux")).toBe("/usr/bin:/usr/local/bin:/opt/homebrew/bin");
+  });
+
+  it("searches caller-supplied extraDirs", () => {
+    const extra = path.join(home, "vendor-bin");
+    const bin = executable(extra, process.platform === "win32" ? "hao-extra.exe" : "hao-extra");
+    expect(locateLocalExecutables("hao-extra", { home, env: { PATH: "" }, extraDirs: [extra] })).toEqual([bin]);
   });
 });

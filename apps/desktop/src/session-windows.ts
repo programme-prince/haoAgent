@@ -1,3 +1,4 @@
+import { dtCurrent } from "./desktop-locale.js";
 import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -146,13 +147,13 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
     });
     wc.ipc.handle("haoagent:window-open", (event, id, data: WindowHandoff) => {
       if (channelId || !trusted(event, id) || !data.channelId || !h.rows?.some(r => r.channelId === data.channelId))
-        throw new Error("会话状态已变化，请重试");
+        throw new Error(dtCurrent("window.stateChanged"));
       const existing = children.get(data.channelId);
       if (existing) return focus(existing.win);
-      if (terminals.hasRemote(data.channelId)) throw new Error("请先关闭此会话的 SSH 终端，再打开独立窗口");
+      if (terminals.hasRemote(data.channelId)) throw new Error(dtCurrent("window.closeRemoteTerminalFirst"));
       const child = new BrowserWindow({
         width: 1200, height: 820, minWidth: 850, minHeight: 590, show: false, icon: options.icon,
-        autoHideMenuBar: true, title: "独立会话 · haoAgent",
+        autoHideMenuBar: true, title: dtCurrent("window.sessionTitle"),
         webPreferences: { preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
           additionalArguments: ["--hao-session-host"], contextIsolation: true, nodeIntegration: false,
           backgroundThrottling: false, webviewTag: true },
@@ -172,7 +173,7 @@ export function registerSessionWindows(main: BrowserWindow, entry: string, optio
       void child.loadURL(entry).catch(() => { if (!child.isDestroyed()) child.destroy(); });
     });
     wc.ipc.handle("haoagent:window-release", (event, id, data: WindowHandoff) => {
-      if (!channelId || !trusted(event, id) || data.channelId !== channelId) throw new Error("窗口已失效");
+      if (!channelId || !trusted(event, id) || data.channelId !== channelId) throw new Error(dtCurrent("window.invalid"));
       h.handoff = data;
       h.released = true;
       win.destroy();

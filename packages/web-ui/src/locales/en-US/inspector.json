@@ -73,7 +73,13 @@
     "scanError": "Could not start the scan.",
     "transcriptError": "Could not read the original transcript.",
     "restoreError": "Could not link the original session.",
-    "cacheError": "Could not clear the index entry."
+    "cacheError": "Could not clear the index entry.",
+    "partial_one": "Some sources could not be indexed ({{count}} error).",
+    "partial_other": "Some sources could not be indexed ({{count}} errors).",
+    "agentErrors_one": "{{agent}} · {{count}} error",
+    "agentErrors_other": "{{agent}} · {{count}} errors",
+    "tokens_one": "{{count}} token",
+    "tokens_other": "{{count}} tokens"
   },
   "documentPreview": {
     "readFailed": "Failed to read file",
@@ -112,7 +118,9 @@
     "commentAria": "Annotation comment",
     "commentPlaceholder": "Describe the requested change…",
     "cancel": "Cancel",
-    "addToDraft": "Add to draft"
+    "addToDraft": "Add to draft",
+    "draftHeader_one": "Send to {{receiver}} · {{count}} reference",
+    "draftHeader_other": "Send to {{receiver}} · {{count}} references"
   },
   "tabContextMenu": {
     "menuAria": "Tab menu",
@@ -206,7 +214,13 @@
     "singleDeleteConfirm": "Permanently delete \"{{name}}\"?",
     "singleDeleteConfirmDir": "Permanently delete \"{{name}}\" and its contents?",
     "nameLabel": "Name",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "copyPaths_one": "Copy {{count}} path",
+    "copyPaths_other": "Copy {{count}} paths",
+    "duplicateFiles_one": "Duplicate {{count}} file",
+    "duplicateFiles_other": "Duplicate {{count}} files",
+    "deleteItems_one": "Delete {{count}} item",
+    "deleteItems_other": "Delete {{count}} items"
   },
   "model3DViewer": {
     "webglInitError": "Unable to initialize WebGL renderer: {{error}}",
@@ -232,7 +246,11 @@
     "pauseAnim": "Pause animation",
     "playAnim": "Play animation",
     "animTitle": "Play or pause model animation",
-    "hint": "Left-drag rotate · Right-drag pan · Scroll zoom"
+    "hint": "Left-drag rotate · Right-drag pan · Scroll zoom",
+    "meshes_one": "{{count}} mesh",
+    "meshes_other": "{{count}} meshes",
+    "triangles_one": "{{count}} triangle",
+    "triangles_other": "{{count}} triangles"
   },
   "imageLightbox": {
     "copied": "Image copied",
@@ -399,8 +417,19 @@
     "uploadedToFolder": "Uploaded {{count}} file(s) to {{dest}}",
     "uploadFailed": "Failed to upload files",
     "actionMove": "Move",
-    "uploadCapped": "Only the first 20 files were uploaded ({{skipped}} skipped)"
-  },
+    "uploadCapped": "Only the first 20 files were uploaded ({{skipped}} skipped)",
+    "deletedBatch_one": "Deleted {{count}} item",
+    "deletedBatch_other": "Deleted {{count}} items",
+    "duplicatedBatch_one": "Duplicated {{count}} file",
+    "duplicatedBatch_other": "Duplicated {{count}} files",
+    "copiedPaths_one": "Copied {{count}} path",
+    "copiedPaths_other": "Copied {{count}} paths",
+    "memberCount_one": "{{count}} member",
+    "memberCount_other": "{{count}} members",
+    "copyPathsTitle_one": "Copy {{count}} path",
+    "copyPathsTitle_other": "Copy {{count}} paths",
+    "deleteItemsTitle_one": "Delete {{count}} item",
+    "deleteItemsTitle_other": "Delete {{count}} items"  },
   "subviews": {
     "runtimeLabels": {
       "acp": "ACP Agent",
@@ -515,7 +544,9 @@
       "statusSuppressed": "Archived",
       "statusError": "Failed",
       "statusRunning": "Running",
-      "openSession": "Open session"
+      "openSession": "Open session",
+      "runCount_one": "Ran {{count}} time",
+      "runCount_other": "Ran {{count}} times"
     },
     "botSettings": {
       "saveFailed": "Failed to save",
@@ -594,7 +625,9 @@
       "editInFullSettings": "Edit in full settings",
       "resetSession": "Reset current session",
       "confirmDeleteBot": "Click again to confirm deleting this Bot",
-      "deleteBot": "Delete this Bot"
+      "deleteBot": "Delete this Bot",
+      "memoryCount_one": "{{count}} item",
+      "memoryCount_other": "{{count}} items"
     },
     "groupSettings": {
       "saveFailed": "Failed to save",
@@ -637,7 +670,13 @@
       "copyFailed": "Copy failed",
       "resetSession": "Reset group session",
       "confirmDeleteGroup": "Click again to confirm deleting group",
-      "deleteGroup": "Delete group"
+      "deleteGroup": "Delete group",
+      "subtitle_one": "Group chat · {{count}} member",
+      "subtitle_other": "Group chat · {{count}} members",
+      "hopsValue_one": "{{count}} hop",
+      "hopsValue_other": "{{count}} hops",
+      "memberCount_one": "{{count}} member",
+      "memberCount_other": "{{count}} members"
     }
   },
   "codeHighlightLib": {
@@ -646,7 +685,9 @@
   },
   "toolOutputsLib": {
     "commandOutput": "Command output",
-    "chars": "{{count}} chars"
+    "chars": "{{count}} chars",
+    "chars_one": "{{count}} char",
+    "chars_other": "{{count}} chars"
   },
   "codeReferencesLib": {
     "indexBase": "Index",

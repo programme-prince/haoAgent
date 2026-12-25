@@ -190,6 +190,11 @@ export class NotificationService {
       kind: "github_pull", priority: "normal", channelId, refId, botId: "", actionable: false,
       title: `PR 有新动态 · ${repo}#${number}`,
       body: "检查、审查或活动已更新。打开原会话查看详情。",
+      meta: {
+        titleCode: "notifications.events.githubPull.title",
+        bodyCode: "notifications.events.githubPull.body",
+        params: { repo, number },
+      },
     });
   }
 
@@ -210,6 +215,13 @@ export class NotificationService {
       if (input.channelId && prefs.mutedChannelIds.includes(input.channelId)) return null;
     }
 
+    const meta = input.meta ?? {};
+    const titleCode = typeof meta.titleCode === "string" ? meta.titleCode : undefined;
+    const bodyCode = typeof meta.bodyCode === "string" ? meta.bodyCode : undefined;
+    const params = meta.params && typeof meta.params === "object" && !Array.isArray(meta.params)
+      ? (meta.params as Record<string, string | number>)
+      : undefined;
+
     const record: NotificationRecord = {
       id: makeNotificationId(),
       kind: input.kind,
@@ -218,9 +230,12 @@ export class NotificationService {
       botId: input.botId,
       title: input.title,
       body: input.body,
+      ...(titleCode ? { titleCode } : {}),
+      ...(bodyCode ? { bodyCode } : {}),
+      ...(params ? { params } : {}),
       refId: input.refId,
       actionable: input.actionable,
-      meta: input.meta ?? {},
+      meta,
       createdAt: new Date().toISOString(),
       readAt: "",
       resolvedAt: "",
@@ -290,16 +305,24 @@ export class NotificationService {
     switch (ev.type) {
       case "approval.requested": {
         const botName = this.getBotName(ev.approval.botId);
+        const isQuestion = ev.approval.detail.toolName === "AskUserQuestion";
         this.create({
           kind: "approval_requested",
           priority: "high",
           channelId: ev.approval.channelId,
           botId: ev.approval.botId,
-          title: ev.approval.detail.toolName === "AskUserQuestion" ? `${botName} 等你回答` : `${botName} 请求审批`,
+          title: isQuestion ? `${botName} 等你回答` : `${botName} 请求审批`,
           body: collapsePreview(ev.approval.summary),
           refId: ev.approval.id,
           actionable: true,
-          meta: { actionType: ev.approval.actionType, ...(ev.approval.detail.toolName === "AskUserQuestion" && { question: true }) },
+          meta: {
+            actionType: ev.approval.actionType,
+            ...(isQuestion && { question: true }),
+            titleCode: isQuestion
+              ? "notifications.events.questionRequested.title"
+              : "notifications.events.approvalRequested.title",
+            params: { botName },
+          },
         });
         break;
       }
@@ -321,7 +344,11 @@ export class NotificationService {
           body: collapsePreview(ev.offer.summary),
           refId: ev.offer.id,
           actionable: true,
-          meta: { offerKind: ev.offer.kind },
+          meta: {
+            offerKind: ev.offer.kind,
+            titleCode: "notifications.events.offerRequested.title",
+            params: { botName, title: ev.offer.title },
+          },
         });
         break;
       }
@@ -422,6 +449,10 @@ export class NotificationService {
             automationId: ev.automationId,
             status: ev.run.status,
             ...(ev.run.channelId ? { runChannelId: ev.run.channelId } : {}),
+            titleCode: isError
+              ? "notifications.events.automationFailed.title"
+              : "notifications.events.automationCompleted.title",
+            params: { name: autoName },
           },
         });
         break;
@@ -443,7 +474,11 @@ export class NotificationService {
           body: collapsePreview(ev.comment.content),
           refId: ev.comment.id,
           actionable: false,
-          meta: { itemId: ev.itemId },
+          meta: {
+            itemId: ev.itemId,
+            titleCode: "notifications.events.itemCommented.title",
+            params: { botName, itemTitle },
+          },
         });
         break;
       }
@@ -466,14 +501,24 @@ export class NotificationService {
     const priority: NotificationPriority = buf.anyError ? "high" : "normal";
 
     let title: string;
+    let titleCode: string;
+    let params: Record<string, string | number>;
     if (channelInfo?.type === "group" && botIds.length > 1) {
       const chName = channelInfo.name || "群聊";
       title = buf.anyError
         ? `${chName}：${botIds.length} 个 Bot 已回复（含出错）`
         : `${chName}：${botIds.length} 个 Bot 已回复`;
+      titleCode = buf.anyError
+        ? "notifications.events.groupTurnFailed.title"
+        : "notifications.events.groupTurnCompleted.title";
+      params = { channelName: chName, count: botIds.length };
     } else {
       const botName = primaryBotId ? this.getBotName(primaryBotId) : "Bot";
       title = buf.anyError ? `${botName} 运行出错` : `${botName} 已完成`;
+      titleCode = buf.anyError
+        ? "notifications.events.turnFailed.title"
+        : "notifications.events.turnCompleted.title";
+      params = { botName };
     }
 
     const durationMs = Math.max(0, buf.finishedAtMs - buf.startedAtMs);
@@ -492,6 +537,8 @@ export class NotificationService {
         messageId: buf.lastMessageId,
         channelName: channelInfo?.name ?? "",
         channelType: channelInfo?.type ?? "dm",
+        titleCode,
+        params,
       },
     });
   }
@@ -518,6 +565,11 @@ export class NotificationService {
     } catch {
       meta = {};
     }
+    const titleCode = typeof meta.titleCode === "string" ? meta.titleCode : undefined;
+    const bodyCode = typeof meta.bodyCode === "string" ? meta.bodyCode : undefined;
+    const params = meta.params && typeof meta.params === "object" && !Array.isArray(meta.params)
+      ? (meta.params as Record<string, string | number>)
+      : undefined;
     return {
       id: row.id,
       kind: row.kind,
@@ -526,6 +578,9 @@ export class NotificationService {
       botId: row.bot_id,
       title: row.title,
       body: row.body,
+      ...(titleCode ? { titleCode } : {}),
+      ...(bodyCode ? { bodyCode } : {}),
+      ...(params ? { params } : {}),
       refId: row.ref_id,
       actionable: Boolean(row.actionable),
       meta,

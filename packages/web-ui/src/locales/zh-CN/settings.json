@@ -94,27 +94,55 @@
       "reducedNote": "系统已开启减少动态效果，背景将保持静止",
       "modeLabel": "动效样式",
       "modes": {
-        "code": { "label": "代码", "desc": "字符拼成的锦鲤鱼群" },
-        "coins": { "label": "金币", "desc": "金币叠鳞的流金锦鲤" },
-        "koi": { "label": "锦鲤", "desc": "写实锦鲤，配睡莲与鹅卵石" },
-        "lollipops": { "label": "棒棒糖", "desc": "糖果配色的棒棒糖鱼群" },
-        "text": { "label": "文字", "desc": "用你的句子拼成鱼身" },
-        "hearts": { "label": "爱心", "desc": "两侧缓慢上飘的琉璃小心" }
+        "code": {
+          "label": "代码",
+          "desc": "字符拼成的锦鲤鱼群"
+        },
+        "coins": {
+          "label": "金币",
+          "desc": "金币叠鳞的流金锦鲤"
+        },
+        "koi": {
+          "label": "锦鲤",
+          "desc": "写实锦鲤，配睡莲与鹅卵石"
+        },
+        "lollipops": {
+          "label": "棒棒糖",
+          "desc": "糖果配色的棒棒糖鱼群"
+        },
+        "text": {
+          "label": "文字",
+          "desc": "用你的句子拼成鱼身"
+        },
+        "hearts": {
+          "label": "爱心",
+          "desc": "两侧缓慢上飘的琉璃小心"
+        }
       },
       "customTextLabel": "自定义文字",
       "scopeLabel": "显示范围",
       "scopeWorkbenchDesc": "横跨左侧会话栏、中央画布与右侧检查器，动效空间更开阔",
       "scopeChatDesc": "仅在中央聊天消息区显示，左右侧栏保持实体底色",
-      "scopes": { "workbench": "全工作台", "chat": "仅聊天区" },
+      "scopes": {
+        "workbench": "全工作台",
+        "chat": "仅聊天区"
+      },
       "fileViewLabel": "打开文件时",
       "fileViewSidesWorkbenchDesc": "中央文件面板保持纯白清晰，鱼群优先在左右侧栏游动",
       "fileViewSidesChatDesc": "当前范围为“仅聊天区”，无侧栏可展示，打开文件时将自动隐藏",
       "fileViewTranslucentDesc": "文件预览与编辑器背景轻度半透明，动效从内容下方柔和透出",
       "fileViewOffDesc": "切换到文件标签时暂停并隐藏动效，专注阅读与编辑",
-      "fileViews": { "sides": "两侧游动", "translucent": "半透明透出", "off": "自动隐藏" },
+      "fileViews": {
+        "sides": "两侧游动",
+        "translucent": "半透明透出",
+        "off": "自动隐藏"
+      },
       "intensityLabel": "强度",
       "intensityDesc": "柔和强度更利于专注阅读，标准强度呈现更清晰的画面层次",
-      "intensities": { "soft": "柔和", "normal": "标准" },
+      "intensities": {
+        "soft": "柔和",
+        "normal": "标准"
+      },
       "dimLabel": "阅读区淡化",
       "dimDesc": "降低消息阅读列下方的动效对比度",
       "heartLabel": "爱心游动",
@@ -239,14 +267,18 @@
       "reinstallLatest": "重新安装最新版",
       "pathDrawerLabel": "自定义可执行文件路径（留空自动从系统 PATH 检测）",
       "pathDrawerPlaceholder": "例如：C:\\Users\\...\\claude.exe（留空自动查找默认命令）",
+      "pathDrawerPlaceholderPosix": "例如：/usr/local/bin/claude 或 /opt/homebrew/bin/claude（留空自动查找默认命令）",
       "pathDrawerPlaceholderDsh": "例如：dsh.cmd 或 C:\\Users\\...\\dsh.cmd（留空自动从 PATH 查找 dsh）",
+      "pathDrawerPlaceholderDshPosix": "例如：dsh 或 /usr/local/bin/dsh（留空自动从 PATH 查找 dsh）",
       "pathSaved": "已保存 {{runtime}} 可执行文件路径并重新检测",
       "logOutput": "执行输出",
       "logError": "执行失败日志",
       "retrying": "执行中...",
       "retry": "重试",
       "closeLog": "关闭执行日志"
-    }
+    },
+    "agentCount_one": "{{count}} 代理",
+    "agentCount_other": "{{count}} 代理"
   },
   "mcp": {
     "title": "MCP 服务器",
@@ -260,7 +292,9 @@
       "moreOptions": "更多选项",
       "importAndEdit": "导入并自定义编辑",
       "importedFrom": "导入自 {{sources}}",
-      "movedToast": "已将「{{name}}」移至 haoAgent"
+      "movedToast": "已将「{{name}}」移至 haoAgent",
+      "summary_one": "在 {{sources}} 中找到 {{count}} 个服务器",
+      "summary_other": "在 {{sources}} 中找到 {{count}} 个服务器"
     },
     "servers": {
       "title": "你的服务器",
@@ -367,7 +401,9 @@
       "saveFailed": "保存工作区失败",
       "migrateTitle": "同时复制旧工作区文件到新目录",
       "migrateHint": "仅复制目标目录中不存在的文件，不覆盖同名文件、不删除原目录，自动跳过 .git / node_modules",
-      "resetSessionTitle": "保存后重置当前主会话，使新工作区立即生效"
+      "resetSessionTitle": "保存后重置当前主会话，使新工作区立即生效",
+      "migrationCopied_one": "已复制 {{count}} 个文件{{skip}}",
+      "migrationCopied_other": "已复制 {{count}} 个文件{{skip}}"
     },
     "schedule": {
       "heading": "计划",
@@ -394,7 +430,9 @@
       "memoryManaged": "SQLite 托管",
       "storageEngine": "存储引擎",
       "storageEngineVal": "SQLite 双层记忆（全局个人 + Bot 专属）",
-      "memoryEmpty": "暂无 Bot 专属记忆。可在右侧检查器「长期记忆」面板管理全局个人记忆或导入 DSH 备份。"
+      "memoryEmpty": "暂无 Bot 专属记忆。可在右侧检查器「长期记忆」面板管理全局个人记忆或导入 DSH 备份。",
+      "memoryCount_one": "{{count}} 条记录",
+      "memoryCount_other": "{{count}} 条记录"
     },
     "access": {
       "heading": "访问权限",
@@ -417,7 +455,9 @@
       "confirmText": "确认永久删除 Bot「{{name}}」？此操作不可撤销。",
       "confirmDelete": "确认删除",
       "deletedToast": "已删除 Bot「{{name}}」"
-    }
+    },
+    "count_one": "{{count}} 个 Bot",
+    "count_other": "{{count}} 个 Bot"
   },
   "notifications": {
     "title": "通知与系统提醒",

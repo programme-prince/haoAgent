@@ -769,11 +769,11 @@ async function readClaudeLocalModels(executable?: string, env?: Record<string, s
 
       // 2. 补充 settings.model 与 env 中配置的模型
       const envCandidates = [
-        { id: defaultModel, desc: "来自 ~/.claude/settings.json 默认模型" },
-        { id: cfg.env?.ANTHROPIC_DEFAULT_SONNET_MODEL?.trim(), desc: "Claude CLI 默认 Sonnet 映射" },
-        { id: cfg.env?.ANTHROPIC_DEFAULT_OPUS_MODEL?.trim(), desc: "Claude CLI 默认 Opus 映射" },
-        { id: cfg.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL?.trim(), desc: "Claude CLI 默认 Haiku 映射" },
-        { id: cfg.env?.ANTHROPIC_SMALL_FAST_MODEL?.trim(), desc: "Claude CLI 默认快速模型" },
+        { id: defaultModel, desc: "来自 ~/.claude/settings.json 默认模型", code: "runtime.modelDesc.claudeDefault" },
+        { id: cfg.env?.ANTHROPIC_DEFAULT_SONNET_MODEL?.trim(), desc: "Claude CLI 默认 Sonnet 映射", code: "runtime.modelDesc.claudeSonnet" },
+        { id: cfg.env?.ANTHROPIC_DEFAULT_OPUS_MODEL?.trim(), desc: "Claude CLI 默认 Opus 映射", code: "runtime.modelDesc.claudeOpus" },
+        { id: cfg.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL?.trim(), desc: "Claude CLI 默认 Haiku 映射", code: "runtime.modelDesc.claudeHaiku" },
+        { id: cfg.env?.ANTHROPIC_SMALL_FAST_MODEL?.trim(), desc: "Claude CLI 默认快速模型", code: "runtime.modelDesc.claudeFast" },
       ];
       for (const c of envCandidates) {
         if (!c.id || seen.has(c.id)) continue;
@@ -784,6 +784,7 @@ async function readClaudeLocalModels(executable?: string, env?: Record<string, s
           id: c.id,
           label: stripProviderSuffix(live?.displayName?.trim() || c.id, provider),
           description: c.desc,
+          descriptionCode: c.code,
           isDefault: Boolean(effectiveDefault && c.id === effectiveDefault),
           ...provider,
           ...buildEffortFields(live),
@@ -919,6 +920,7 @@ export class ClaudeSdkAdapter implements AgentRuntimeAdapter {
         available: false,
         models: [],
         hint: "未检测到 claude CLI，请先安装 Claude Code 并完成登录 (claude auth login)",
+        hintCode: "runtime.hint.claudeNotFound",
       };
     }
   }

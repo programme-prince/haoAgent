@@ -559,7 +559,11 @@
         "nameRequired": "Enter a server name or paste a URL / command / JSON config above",
         "commandRequired": "Launch command is required",
         "urlRequired": "Server URL is required"
-      }
+      },
+      "detectedMulti_one": "Detected {{count}} server from JSON: {{names}}",
+      "detectedMulti_other": "Detected {{count}} servers from JSON: {{names}}",
+      "addBatch_one": "Add {{count}} server",
+      "addBatch_other": "Add {{count}} servers"
     }
   },
   "skills": {
@@ -581,6 +585,7 @@
       "global": "User global",
       "builtin": "Built-in"
     },
+    "antigravityBuiltin": "Antigravity Built-in Skills",
     "clearSourceTitle": "Click to clear source filter",
     "searchPlaceholder": "Search skill name, summary, or source...",
     "searchAria": "Search skills",
@@ -620,7 +625,13 @@
       "pathCopied": "Skill path copied",
       "contentCopied": "SKILL.md content copied",
       "copyFailed": "Copy failed"
-    }
+    },
+    "totalBadge_one": "{{count}} Skill",
+    "totalBadge_other": "{{count}} Skills",
+    "scannedSources_one": "Scanned {{count}} source",
+    "scannedSources_other": "Scanned {{count}} sources",
+    "countAll_one": "{{count}} item",
+    "countAll_other": "{{count}} items"
   },
   "usage": {
     "title": "Usage",
@@ -740,7 +751,9 @@
       "customApi": "Custom API",
       "apiKey": "API Key",
       "credentials": "Credentials configured",
-      "credentialCount": "{{count}} credentials"
+      "credentialCount": "{{count}} credentials",
+      "credentialCount_one": "{{count}} credential",
+      "credentialCount_other": "{{count}} credentials"
     },
     "detail": {
       "signedInWith": "Signed in ({{account}})",

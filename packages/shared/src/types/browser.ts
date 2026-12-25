@@ -121,6 +121,14 @@ export interface BrowserAgentOpResult {
 
 export type BrowserImportSourceId = "chrome" | "edge" | "brave" | "vivaldi" | "chromium" | "firefox";
 
+export interface BrowserImportCapabilities {
+  chromiumDecrypt: boolean;
+  firefoxCookies: boolean;
+  cookieFile: boolean;
+  passwordCsv: boolean;
+  history: boolean;
+}
+
 export interface BrowserImportProfile {
   browserId: BrowserImportSourceId;
   browserName: string;
@@ -133,6 +141,10 @@ export interface BrowserImportProfile {
     passwords: boolean;
     history: boolean;
     extensions: boolean;
+  };
+  unsupportedReasons?: {
+    cookies?: "platform_unsupported";
+    passwords?: "platform_unsupported";
   };
 }
 
@@ -221,7 +233,10 @@ export interface DesktopBrowserBridge {
   onShortcut?: (cb: (data: { guestId: number; action: string }) => void) => () => void;
   onNewTabRequest?: (cb: (data: { guestId: number; url: string }) => void) => () => void;
   execAgentOp?: (guestId: number, op: BrowserAgentOpPayload) => Promise<BrowserAgentOpResult>;
-  detectImportProfiles?: () => Promise<{ profiles: BrowserImportProfile[] }>;
+  detectImportProfiles?: () => Promise<{
+    profiles: BrowserImportProfile[];
+    capabilities?: BrowserImportCapabilities;
+  }>;
   listImportCookieSites?: (params: {
     browserId: BrowserImportSourceId;
     profileDir: string;

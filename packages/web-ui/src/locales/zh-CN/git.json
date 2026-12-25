@@ -349,8 +349,10 @@
         "CLOSED": "已关闭",
         "ALL": "全部"
       }
-    }
-  },
+    },
+    "updatedComments_one": "最近更新 {{time}} · {{count}} 条评论",
+    "updatedComments_other": "最近更新 {{time}} · {{count}} 条评论"
+    },
   "sessionChanges": {
     "truncatedRows": "仅显示前 {{max}} 行，共 {{total}} 行",
     "scopeSession": "本次会话",
@@ -398,7 +400,9 @@
     "openInEditorAria": "在编辑器中打开 {{path}}",
     "showTop": "收起，仅显示前 {{count}} 个",
     "showMoreOne": "展开其余 {{count}} 个文件",
-    "showMoreOther": "展开其余 {{count}} 个文件"
+    "showMoreOther": "展开其余 {{count}} 个文件",
+    "warnMissing_one": "{{count}} 次写入缺少补丁。",
+    "warnMissing_other": "{{count}} 次写入缺少补丁。"
   },
   "checkpoint": {
     "states": {
@@ -457,7 +461,9 @@
     "forkAndKeep": "从这里另开对话，保留当前文件",
     "undoRecovery": "撤销恢复",
     "restoreAndContinue": "从此轮之前恢复文件并继续",
-    "recheck": "重新检查"
+    "recheck": "重新检查",
+    "versionSummary_one": "{{title}} · HEAD {{head}} · 索引 {{index}} · {{count}} 个文件",
+    "versionSummary_other": "{{title}} · HEAD {{head}} · 索引 {{index}} · {{count}} 个文件"
   },
   "recovery": {
     "states": {

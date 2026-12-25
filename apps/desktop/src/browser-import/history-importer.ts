@@ -1,3 +1,4 @@
+import { dtCurrent } from "../desktop-locale.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { BrowserHistoryEntry, BrowserImportSourceId } from "@haoagent/shared";
@@ -85,7 +86,7 @@ export function importHistoryFromProfile(
   profileDir: string
 ): { imported: number; skipped: number; failed: number; locked?: boolean; error?: string } {
   const resolved = resolveProfilePath(browserId, profileDir);
-  if (!resolved) return { imported: 0, skipped: 0, failed: 0, error: "未找到指定的浏览器配置文件" };
+  if (!resolved) return { imported: 0, skipped: 0, failed: 0, error: dtCurrent("browserImport.profileNotFound") };
   const dbPath = findHistoryDbPath(resolved.profilePath, resolved.kind);
   if (!dbPath) return { imported: 0, skipped: 0, failed: 0 };
 

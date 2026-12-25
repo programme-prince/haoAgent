@@ -1,3 +1,4 @@
+import { CodedError } from "@haoagent/shared";
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -186,7 +187,7 @@ type DigestPatchInput = Partial<{
  */
 export function validateDigestPatch(rawPatch: unknown): DigestPatchInput {
   if (!rawPatch || typeof rawPatch !== "object" || Array.isArray(rawPatch)) {
-    throw new Error("状态卡更新内容必须是 JSON 对象");
+    throw new CodedError("core.statusCardObjectRequired", undefined, 400);
   }
   const rec = rawPatch as Record<string, unknown>;
   const has = (key: string) => Object.prototype.hasOwnProperty.call(rec, key);
@@ -194,51 +195,51 @@ export function validateDigestPatch(rawPatch: unknown): DigestPatchInput {
   let fields = 0;
 
   if (has("currentGoal")) {
-    if (typeof rec.currentGoal !== "string") throw new Error("currentGoal 必须是字符串");
+    if (typeof rec.currentGoal !== "string") throw new CodedError("core.statusCardGoalString", undefined, 400);
     patch.currentGoal = rec.currentGoal;
     fields++;
   }
   if (has("digestMarkdown")) {
     if (typeof rec.digestMarkdown !== "string" || !rec.digestMarkdown.trim()) {
-      throw new Error("状态卡 Markdown 内容不能为空");
+      throw new CodedError("core.statusCardMarkdownEmpty", undefined, 400);
     }
     patch.digestMarkdown = rec.digestMarkdown;
     fields++;
   }
   if (has("decisions")) {
-    if (!Array.isArray(rec.decisions)) throw new Error("decisions 必须是数组");
+    if (!Array.isArray(rec.decisions)) throw new CodedError("core.statusCardDecisionsArray", undefined, 400);
     const normalized: GroupDigestDecision[] = [];
     for (const item of rec.decisions) {
       const value = normalizeDecision(item);
-      if (!value) throw new Error("decisions 包含非法条目");
+      if (!value) throw new CodedError("core.statusCardDecisionsInvalid", undefined, 400);
       normalized.push(value);
     }
     patch.decisions = normalized;
     fields++;
   }
   if (has("milestones")) {
-    if (!Array.isArray(rec.milestones)) throw new Error("milestones 必须是数组");
+    if (!Array.isArray(rec.milestones)) throw new CodedError("core.statusCardMilestonesArray", undefined, 400);
     const normalized: GroupDigestMilestone[] = [];
     for (const item of rec.milestones) {
       const value = normalizeMilestone(item);
-      if (!value) throw new Error("milestones 包含非法条目");
+      if (!value) throw new CodedError("core.statusCardMilestonesInvalid", undefined, 400);
       normalized.push(value);
     }
     patch.milestones = normalized;
     fields++;
   }
   if (has("openQuestions")) {
-    if (!Array.isArray(rec.openQuestions)) throw new Error("openQuestions 必须是数组");
+    if (!Array.isArray(rec.openQuestions)) throw new CodedError("core.statusCardQuestionsArray", undefined, 400);
     const normalized: string[] = [];
     for (const item of rec.openQuestions) {
       const value = normalizeOpenQuestion(item);
-      if (!value) throw new Error("openQuestions 包含非法条目");
+      if (!value) throw new CodedError("core.statusCardQuestionsInvalid", undefined, 400);
       normalized.push(value);
     }
     patch.openQuestions = normalized;
     fields++;
   }
-  if (fields === 0) throw new Error("状态卡更新内容不能为空");
+  if (fields === 0) throw new CodedError("core.statusCardEmpty", undefined, 400);
   return patch;
 }
 
@@ -541,7 +542,7 @@ export class GroupContextCompactor {
       validated.digestMarkdown !== undefined
         ? validated.digestMarkdown.trim().slice(0, MAX_DIGEST_MARKDOWN_CHARS)
         : formatDigestMarkdown(nextPayload);
-    if (!markdown.trim()) throw new Error("状态卡内容不能为空");
+    if (!markdown.trim()) throw new CodedError("core.statusCardContentEmpty", undefined, 400);
     const now = new Date().toISOString();
     const epoch = existingRow?.epoch ?? 1;
     const coveredUntil = existingRow?.covered_until_message_id ?? null;
